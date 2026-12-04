@@ -38,8 +38,8 @@ SOURCES = {
         "jetbrains.zip",
     ),
     "geist": (
-        "https://github.com/vercel/geist-font/archive/refs/tags/1.8.0.zip",
-        "geist.zip",
+        "https://github.com/vercel/geist-font/releases/download/v1.9.2/geist-font-v1.9.2.zip",
+        "geist-v1.9.2.zip",
     ),
 }
 
@@ -249,7 +249,7 @@ def main() -> int:
     for name, (url, filename) in SOURCES.items():
         archive = CACHE / filename
         download(url, archive)
-        extracted[name] = unzip(archive, CACHE / name)
+        extracted[name] = unzip(archive, CACHE / archive.stem)
 
     inter = extracted["inter"]
     geist = extracted["geist"]

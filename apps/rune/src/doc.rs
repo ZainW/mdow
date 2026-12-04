@@ -352,6 +352,7 @@ fn alert_kind(kind: AlertType) -> AlertKind {
         AlertType::Important => AlertKind::Important,
         AlertType::Warning => AlertKind::Warning,
         AlertType::Caution => AlertKind::Caution,
+        _ => AlertKind::Note,
     }
 }
 
@@ -429,14 +430,14 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
             let mut head = Vec::new();
             let mut rows = Vec::new();
             for row in node.children() {
-                let is_header = matches!(row.data().value, NodeValue::TableRow(true));
+                let is_header = matches!(&row.data().value, NodeValue::TableRow(r) if r.header);
                 let cells: Vec<Vec<Inline>> =
                     row.children().map(|cell| convert_inlines(cell)).collect();
                 if is_header { head = cells } else { rows.push(cells) }
             }
             out.push(Block::Table(Table { aligns, head, rows }));
         }
-        NodeValue::ThematicBreak => out.push(Block::Rule),
+        NodeValue::ThematicBreak(_) => out.push(Block::Rule),
         NodeValue::HtmlBlock(html) => {
             if ctx.html_depth < 2 {
                 let markdown = html_to_markdown(&html.literal);
@@ -639,9 +640,9 @@ fn convert_inlines<'a>(node: Node<'a>) -> Vec<Inline> {
             NodeValue::SoftBreak => push(&mut stack, Inline::Text(" ".to_string())),
             NodeValue::LineBreak => push(&mut stack, Inline::Break),
             NodeValue::Code(code) => push(&mut stack, Inline::Code(code.literal.clone())),
-            NodeValue::Emph => push(&mut stack, Inline::Emph(convert_inlines(child))),
-            NodeValue::Strong => push(&mut stack, Inline::Strong(convert_inlines(child))),
-            NodeValue::Strikethrough => push(&mut stack, Inline::Strike(convert_inlines(child))),
+            NodeValue::Emph(_) => push(&mut stack, Inline::Emph(convert_inlines(child))),
+            NodeValue::Strong(_) => push(&mut stack, Inline::Strong(convert_inlines(child))),
+            NodeValue::Strikethrough(_) => push(&mut stack, Inline::Strike(convert_inlines(child))),
             NodeValue::Underline => push(&mut stack, Inline::Underline(convert_inlines(child))),
             NodeValue::Highlight | NodeValue::Insert => {
                 push(&mut stack, Inline::Mark(convert_inlines(child)))

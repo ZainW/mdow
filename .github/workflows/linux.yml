@@ -80,7 +80,17 @@ jobs:
         run: |
           echo "version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)" >> "$GITHUB_OUTPUT"
 
-      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@master
+      # Some runner hosts cannot rename image-layer directories when Flatpak updates a runtime.
+      - name: Copy the Flatpak installation into the writable layer
+        run: |
+          set -eu
+          installation=/var/lib/flatpak
+          cp -a "$installation" "$installation.copy-up"
+          rm -rf "$installation"
+          mv "$installation.copy-up" "$installation"
+
+      # The action lives in flatpak/; the image above stays in the flathub-infra namespace.
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           manifest-path: apps/rune/packaging/com.zain.mdow.yml
           bundle: Mdow-${{ steps.version.outputs.version }}-x86_64.flatpak
