@@ -12,7 +12,7 @@ accent, Charter for text, Inter for the interface and Geist Mono for code.
 - **macOS**: **Mdow Rune.app** (`com.zain.mdow.Rune`), with settings in
   `~/Library/Application Support/Mdow Rune/settings.json`.
 - **Linux**: the `mdow` binary, with a desktop entry (`com.zain.mdow`) and settings in
-  `~/.config/mdow/settings.json`. CI packages it as an AppImage and a Flatpak
+  `~/.config/mdow/settings.json`. CI packages it as an AppImage
   (`packaging/`).
 
 ## Run, test, install

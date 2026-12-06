@@ -62,9 +62,6 @@ function buildPlatforms(release: ReleaseInfo): PlatformBlock[] {
         ...(release.assets.appImage
           ? [{ label: 'AppImage', detail: '.AppImage', url: release.assets.appImage }]
           : []),
-        ...(release.assets.flatpak
-          ? [{ label: 'Flatpak', detail: '.flatpak', url: release.assets.flatpak }]
-          : []),
       ],
     },
   ]

@@ -53,22 +53,20 @@ describe('parseRelease', () => {
     expect(parsed.assets.mac).toBeNull()
   })
 
-  it('finds the Linux AppImage and Flatpak', () => {
+  it('finds the Linux AppImage', () => {
     const parsed = parseRelease(
       releaseWithAssets([
         asset('Mdow-Rune-2.0.0.zip', 'rune'),
         asset('Mdow-2.0.0-x86_64.AppImage', 'appimage'),
-        asset('Mdow-2.0.0-x86_64.flatpak', 'flatpak'),
         asset('Mdow-2.0.0-linux-SHA256SUMS', 'sums'),
       ]),
     )!
-    expect(parsed.assets).toEqual({ mac: 'rune', appImage: 'appimage', flatpak: 'flatpak' })
+    expect(parsed.assets).toEqual({ mac: 'rune', appImage: 'appimage' })
   })
 
   it('leaves Linux empty for a release without it', () => {
     const parsed = parseRelease(sample)!
     expect(parsed.assets.appImage).toBeNull()
-    expect(parsed.assets.flatpak).toBeNull()
   })
 
   it('strips the leading v from tag_name', () => {

@@ -40,7 +40,7 @@ export function LandingCta({ release }: LandingCtaProps) {
               <AppleIcon className="size-3.5" /> macOS
             </Link>
             <Link to="/download" className="flex items-center gap-1.5 hover:text-foreground">
-              <LinuxIcon className="size-3.5" /> AppImage and Flatpak
+              <LinuxIcon className="size-3.5" /> AppImage
             </Link>
           </div>
         </div>
