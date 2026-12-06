@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   ci:
-    runs-on: depot-ubuntu-24.04-4
+    runs-on: boat
     steps:
       - uses: actions/checkout@v7
 
@@ -25,18 +25,17 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - parallel:
-          - name: Typecheck
-            run: pnpm run typecheck
+      - name: Typecheck
+        run: pnpm run typecheck
 
-          - name: Lint
-            run: pnpm run lint
+      - name: Lint
+        run: pnpm run lint
 
-          - name: Format check
-            run: pnpm run fmt:check
+      - name: Format check
+        run: pnpm run fmt:check
 
-          - name: Test
-            run: pnpm run test
+      - name: Test
+        run: pnpm run test
 
       - name: Build
         run: pnpm run build

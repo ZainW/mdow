@@ -15,7 +15,7 @@ concurrency:
 jobs:
   # One draft for both apps to attach to: two jobs each making "the" draft would make two.
   draft:
-    runs-on: ubuntu-latest
+    runs-on: boat-small
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
@@ -154,7 +154,7 @@ jobs:
 
   linux:
     needs: [draft, linux-build]
-    runs-on: ubuntu-latest
+    runs-on: boat-small
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
@@ -202,7 +202,7 @@ jobs:
     needs:
       - rune-mac
       - linux
-    runs-on: ubuntu-latest
+    runs-on: boat-small
     permissions:
       contents: write
     steps:
