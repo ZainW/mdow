@@ -148,7 +148,7 @@ jobs:
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/rune-mac-signing.keychain-db" 2>/dev/null || true
 
-  # Mdow for Linux: the same Rune app, built and tested by linux.yml as an AppImage and a Flatpak.
+  # Mdow for Linux: the same Rune app, built and tested by linux.yml as an AppImage.
   linux-build:
     uses: ./.github/workflows/linux.yml
 
@@ -177,11 +177,6 @@ jobs:
           name: appimage
           path: linux
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: flatpak
-          path: linux
-
       - name: Upload Mdow for Linux
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -189,12 +184,9 @@ jobs:
           set -euo pipefail
           cd linux
           test -f "Mdow-$VERSION-x86_64.AppImage"
-          test -f "Mdow-$VERSION-x86_64.flatpak"
-          sha256sum "Mdow-$VERSION-x86_64.AppImage" "Mdow-$VERSION-x86_64.flatpak" \
-            > "Mdow-$VERSION-linux-SHA256SUMS"
+          sha256sum "Mdow-$VERSION-x86_64.AppImage" > "Mdow-$VERSION-linux-SHA256SUMS"
           gh release upload "$GITHUB_REF_NAME" \
             "Mdow-$VERSION-x86_64.AppImage" \
-            "Mdow-$VERSION-x86_64.flatpak" \
             "Mdow-$VERSION-linux-SHA256SUMS" \
             --clobber
 
@@ -213,8 +205,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
-          # Keep the release in draft until the Mac app, the AppImage and the Flatpak are all on it.
+          # Keep the release in draft until the Mac app and the AppImage are both on it.
           gh release view "$TAG" --json assets --jq '.assets[].name' | grep -E '^Mdow-Rune-.*\.zip$'
           gh release view "$TAG" --json assets --jq '.assets[].name' | grep -E '^Mdow-.*-x86_64\.AppImage$'
-          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -E '^Mdow-.*-x86_64\.flatpak$'
           gh release edit "$TAG" --draft=false --latest

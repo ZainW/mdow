@@ -1,8 +1,8 @@
 name: Linux
 
-# Builds and tests Mdow for Linux (the Rune app in apps/rune) as an AppImage and a Flatpak bundle,
-# and uploads them as artifacts. Releases are built by release.yml, which calls this workflow from
-# the same `vX.Y.Z` tags as the Mac app and attaches both bundles to the release.
+# Builds and tests Mdow for Linux (the Rune app in apps/rune) as an AppImage,
+# and uploads it as an artifact. Releases are built by release.yml, which calls this workflow from
+# the same `vX.Y.Z` tags as the Mac app and attaches it to the release.
 'on':
   pull_request:
     paths:
@@ -66,29 +66,3 @@ jobs:
           path: dist/linux/*.AppImage
           if-no-files-found: error
 
-  flatpak:
-    runs-on: boat-large
-    timeout-minutes: 40
-    container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
-      options: --privileged
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Read version
-        id: version
-        run: |
-          echo "version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)" >> "$GITHUB_OUTPUT"
-
-      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@master
-        with:
-          manifest-path: apps/rune/packaging/com.zain.mdow.yml
-          bundle: Mdow-${{ steps.version.outputs.version }}-x86_64.flatpak
-          cache-key: flatpak-builder-${{ hashFiles('apps/rune/Cargo.lock') }}
-          upload-artifact: false
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: flatpak
-          path: Mdow-*.flatpak
-          if-no-files-found: error
