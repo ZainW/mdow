@@ -26,7 +26,7 @@ From the repo root, turbo orchestrates the pnpm workspaces (the website):
 
 The app:
 
-- `pnpm run dev:rune` / `test:rune` / `install:rune` — run, test, or install Mdow (the Rune app) on this machine, Linux or Mac (Rust 1.100.0, pinned in its `rust-toolchain.toml`; fonts and the logo are in `apps/rune/assets/`); `.github/workflows/linux.yml` builds and tests its AppImage and Flatpak (`apps/rune/packaging/`), `macos.yml` does the same on a Mac, and `release.yml` attaches both systems' builds to each `vX.Y.Z` release
+- `pnpm run dev:rune` / `test:rune` / `install:rune` — run, test, or install Mdow (the Rune app) on this machine, Linux or Mac (Rust 1.100.1, pinned in its `rust-toolchain.toml`; fonts and the logo are in `apps/rune/assets/`); `.github/workflows/linux.yml` builds and tests its AppImage and Flatpak (`apps/rune/packaging/`), `macos.yml` does the same on a Mac, and `release.yml` attaches both systems' builds to each `vX.Y.Z` release
 - `MDOW_PERF=1` logs how long the app takes to start, open documents, scroll, zoom and restyle, and `MDOW_ACTIONS` scripts it (`apps/rune/src/actions.rs`)
 
 Always use `pnpm run` scripts — never invoke oxlint, oxfmt, or tsgo directly.

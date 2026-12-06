@@ -10,16 +10,17 @@ CONFIGURATION="${CONFIGURATION:-release}"
 VERSION="${VERSION:-$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' ../../package.json | head -1)}"
 BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 APP="dist/Mdow Rune.app"
+TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 
 if [[ "$CONFIGURATION" == "release" ]]; then
-  cargo build --release
+  cargo build --release --locked
 else
   cargo build
 fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "target/$CONFIGURATION/mdow" "$APP/Contents/MacOS/mdow"
+cp "$TARGET_DIR/$CONFIGURATION/mdow" "$APP/Contents/MacOS/mdow"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" Resources/Info.plist > "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
