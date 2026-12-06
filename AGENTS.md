@@ -7,7 +7,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 This is a pnpm monorepo managed by Turborepo.
 
 - `apps/web/` — marketing site and docs (TanStack Start, Cloudflare)
-- `apps/rune/` — Mdow, on Linux and macOS: Rust on Rune (GPU-rendered), one codebase for both, which takes its colours from the Omarchy theme on Omarchy; ships as an AppImage and a Flatpak on Linux and as `Mdow Rune.app` on the Mac (not a pnpm workspace; built with Cargo)
+- `apps/rune/` — Mdow, on Linux and macOS: Rust on Rune (GPU-rendered), one codebase for both, which takes its colours from the Omarchy theme on Omarchy; ships as an AppImage on Linux and as `Mdow Rune.app` on the Mac (not a pnpm workspace; built with Cargo)
 - `packages/` — shared libraries (none yet)
 
 The release version lives in the root `package.json`.
@@ -26,7 +26,7 @@ From the repo root, turbo orchestrates the pnpm workspaces (the website):
 
 The app:
 
-- `pnpm run dev:rune` / `test:rune` / `install:rune` — run, test, or install Mdow (the Rune app) on this machine, Linux or Mac (Rust 1.100.1, pinned in its `rust-toolchain.toml`; fonts and the logo are in `apps/rune/assets/`); `.github/workflows/linux.yml` builds and tests its AppImage and Flatpak (`apps/rune/packaging/`), `macos.yml` does the same on a Mac, and `release.yml` attaches both systems' builds to each `vX.Y.Z` release
+- `pnpm run dev:rune` / `test:rune` / `install:rune` — run, test, or install Mdow (the Rune app) on this machine, Linux or Mac (Rust 1.100.1, pinned in its `rust-toolchain.toml`; fonts and the logo are in `apps/rune/assets/`); `.github/workflows/linux.yml` builds and tests its AppImage (`apps/rune/packaging/`), `macos.yml` does the same on a Mac, and `release.yml` attaches both systems' builds to each `vX.Y.Z` release
 - `MDOW_PERF=1` logs how long the app takes to start, open documents, scroll, zoom and restyle, and `MDOW_ACTIONS` scripts it (`apps/rune/src/actions.rs`)
 
 Always use `pnpm run` scripts — never invoke oxlint, oxfmt, or tsgo directly.

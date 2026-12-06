@@ -27,20 +27,13 @@ version and Mdow Native's beta are retired too.
 Mdow for Linux is the same app as on the Mac, for x64, on any desktop with Wayland or X11 and
 a GPU with Vulkan or OpenGL. Each release carries it as an AppImage
 (`Mdow-<version>-x86_64.AppImage`, for glibc 2.39 or newer: Ubuntu 24.04+, Debian 13+,
-Fedora 40+, Arch) and a Flatpak bundle (`Mdow-<version>-x86_64.flatpak`, which pulls the GNOME
-runtime from Flathub on first install). Printing and PDF export aren't on Linux yet.
+Fedora 40+, Arch). Printing and PDF export aren't on Linux yet.
 
 To run the AppImage, make it executable:
 
 ```bash
 chmod +x Mdow-*-x86_64.AppImage
 ./Mdow-*-x86_64.AppImage
-```
-
-Or install the Flatpak bundle:
-
-```bash
-flatpak install --user Mdow-*-x86_64.flatpak
 ```
 
 On [Omarchy](https://omarchy.org) it takes its colours and corners from the current theme and
