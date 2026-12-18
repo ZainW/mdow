@@ -233,11 +233,11 @@ impl FolderSearch {
         std::thread::spawn(move || {
             let cancelled = || counter.load(Ordering::Relaxed) != generation;
             std::thread::sleep(PAUSE);
-            if let Some(results) = search(&paths, &query, &cache, &cancelled) {
-                *done.lock().unwrap() = Some((generation, results));
-                if let Some(w) = waker {
-                    w();
-                }
+            if let Some(results) = search(&paths, &query, &cache, &cancelled)
+                && publish(&done, &counter, generation, results)
+                && let Some(w) = waker
+            {
+                w();
             }
         });
         true
@@ -269,6 +269,22 @@ impl FolderSearch {
     pub fn rescan(&mut self) {
         self.asked = None;
     }
+}
+
+/// Leaves search `generation`'s results for `poll`, unless a newer search has started: the newer
+/// one's may be waiting already. Checked under the lock, so a late finish can't overwrite them.
+fn publish(
+    done: &Mutex<Option<(u64, Results)>>,
+    current: &AtomicU64,
+    generation: u64,
+    results: Results,
+) -> bool {
+    let mut done = done.lock().unwrap();
+    if current.load(Ordering::Relaxed) != generation {
+        return false;
+    }
+    *done = Some((generation, results));
+    true
 }
 
 /// Shows match `ordinal` of `path`, with find filled in to step through the others.
@@ -672,6 +688,15 @@ mod tests {
         fs.query.replace_text("");
         fs.poll(Some(&*dir), Vec::new, None);
         assert_eq!(fs.results, None);
+    }
+
+    #[test]
+    fn a_search_finishing_late_leaves_the_newer_ones_results() {
+        let (done, current) = (Mutex::default(), AtomicU64::new(2));
+        let newer = Results { total: 1, ..Results::default() };
+        assert!(publish(&done, &current, 2, newer.clone()));
+        assert!(!publish(&done, &current, 1, Results::default()));
+        assert_eq!(done.lock().unwrap().take(), Some((2, newer)));
     }
 
     #[test]
