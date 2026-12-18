@@ -112,7 +112,7 @@ impl Out<'_> {
         let spans = highlight::highlight(lang, code);
         let mut at = 0usize;
         self.html.push_str("<pre><code>");
-        for s in spans.iter() {
+        for s in &spans {
             let (start, end) = (s.start as usize, s.end as usize);
             if start > at {
                 self.html.push_str(&esc(&code[at..start]));

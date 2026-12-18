@@ -4,7 +4,6 @@
 //! serves both the light and the dark palette.
 
 use rune_kit::syntax::{Paint, Syntax};
-use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -76,7 +75,7 @@ pub fn fence_language(info: &str) -> String {
 
 /// A code block's highlighted ranges. Rune caches its lexers' output per language and code, so
 /// rows rebuilt on every commit don't lex again; it colours the first 128 KiB of the code.
-pub fn highlight(lang: &str, code: &str) -> Rc<[Span]> {
+pub fn highlight(lang: &str, code: &str) -> Vec<Span> {
     let lang = lang.trim().to_ascii_lowercase();
     let mut spans: Vec<Span> = Vec::new();
     for (range, paint) in rune_kit::syntax::highlight(Some(stand_in(&lang)), code).iter() {
@@ -91,7 +90,7 @@ pub fn highlight(lang: &str, code: &str) -> Rc<[Span]> {
             _ => spans.push(Span { start, end, tok }),
         }
     }
-    spans.into()
+    spans
 }
 
 /// The role a kind of token is drawn in.

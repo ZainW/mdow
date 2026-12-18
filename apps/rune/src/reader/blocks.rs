@@ -489,7 +489,7 @@ impl Ctx<'_> {
         let size = st.code_size();
         let mut spans = Vec::new();
         if code.len() < 400_000 {
-            for s in highlight::highlight(lang, code).iter() {
+            for s in highlight::highlight(lang, code) {
                 if let Some(color) = p.syntax(s.tok) {
                     let mut span = Span::new(s.start as usize, s.end as usize).color(color);
                     if s.tok == Tok::Keyword {
