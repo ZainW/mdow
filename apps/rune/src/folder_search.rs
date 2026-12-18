@@ -1,0 +1,639 @@
+//! Search in the folder (⇧⌘F): every document of the tab's folder searched as find searches the
+//! one in front, through the text the reader draws, off the main thread. Each edit cancels the
+//! search running and starts another after a short pause. Results list in the sidebar by file.
+
+use crate::app::{App, Cmd, FindState, OpenIn};
+use crate::files;
+use crate::icons;
+use crate::reader::blocks::{self, ReadStyle};
+use crate::theme::{self, Palette};
+use rune::{El, GrowthSpec, ScrollSpec, TextEdit, TextHighlight, Tx, col, el, icon, row, text};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+/// Results stop here: past it, a query is too common to read through.
+pub const MAX_MATCHES: usize = 2000;
+/// Larger files are skipped: no one writes documents this long.
+const MAX_BYTES: u64 = 4 << 20;
+const PAUSE: Duration = Duration::from_millis(150);
+/// Characters of the text kept before a match in its snippet.
+const LEAD: usize = 24;
+/// And after it: the sidebar truncates what doesn't fit.
+const TRAIL: usize = 120;
+
+/// One match: which of its document's it is (in find's order) and the line to show for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub ordinal: usize,
+    pub snippet: String,
+    /// The match, in `snippet`.
+    pub range: Range<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileHits {
+    pub path: PathBuf,
+    pub hits: Vec<Hit>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Results {
+    pub files: Vec<FileHits>,
+    pub total: usize,
+    /// Stopped at `MAX_MATCHES`.
+    pub capped: bool,
+}
+
+/// Each document's texts as find reads them, by path, with the modification time and size they
+/// were read at: parsing is most of a search, and the next keystroke's needn't repeat it.
+pub type Cache = Arc<Mutex<HashMap<PathBuf, (Stamp, Arc<[String]>)>>>;
+type Stamp = (Option<SystemTime>, u64);
+
+/// Every match of `query` in `paths`, in order, up to `MAX_MATCHES`; None once `cancelled`.
+pub fn search(
+    paths: &[PathBuf],
+    query: &str,
+    cache: &Cache,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Results> {
+    let mut out = Results::default();
+    if query.is_empty() {
+        return Some(out);
+    }
+    let started = std::time::Instant::now();
+    let fold = rune_kit::search::Fold::default();
+    for path in paths {
+        if cancelled() {
+            return None;
+        }
+        let Some(texts) = texts(path, cache) else { continue };
+        let mut hits = Vec::new();
+        'texts: for t in texts.iter() {
+            for range in fold.find(t, query) {
+                if out.total == MAX_MATCHES {
+                    out.capped = true;
+                    break 'texts;
+                }
+                let (snippet, range) = snippet(t, range);
+                hits.push(Hit { ordinal: hits.len(), snippet, range });
+                out.total += 1;
+            }
+        }
+        if !hits.is_empty() {
+            out.files.push(FileHits { path: path.clone(), hits });
+        }
+        if out.capped {
+            break;
+        }
+    }
+    crate::perf::note(&format!("search {} documents", paths.len()), started);
+    Some(out)
+}
+
+/// Texts don't depend on how they're set; `blocks::texts` only wants a style to flatten with.
+fn style() -> ReadStyle {
+    ReadStyle {
+        size: 16.0,
+        body_family: theme::UI_FAMILY,
+        code_family: rune::Family::Mono,
+        line: 1.5,
+        column: 600.0,
+    }
+}
+
+/// The texts of the document at `path`, from `cache` while it's unchanged; none for a file too
+/// large or not text.
+fn texts(path: &Path, cache: &Cache) -> Option<Arc<[String]>> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > MAX_BYTES {
+        return None;
+    }
+    let stamp = (meta.modified().ok(), meta.len());
+    if let Some((at, texts)) = cache.lock().unwrap().get(path)
+        && *at == stamp
+    {
+        return Some(texts.clone());
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let mut out = Vec::new();
+    if !bytes[..bytes.len().min(8192)].contains(&0) {
+        let text = String::from_utf8_lossy(&bytes);
+        let doc = if files::is_html(path) {
+            crate::doc::parse_html(&text, path)
+        } else {
+            crate::doc::parse_markdown(&text, path)
+        };
+        let (st, p) = (style(), Palette::get(false));
+        for b in &doc.blocks {
+            blocks::texts(b, &mut out, &st, &p);
+        }
+    }
+    let texts: Arc<[String]> = out.into();
+    cache.lock().unwrap().insert(path.to_path_buf(), (stamp, texts.clone()));
+    Some(texts)
+}
+
+/// One line around `range` of `text`: from a word start shortly before it, whitespace runs as
+/// single spaces, with an ellipsis where it was cut. Returns the line and the match in it.
+fn snippet(text: &str, range: Range<usize>) -> (String, Range<usize>) {
+    let before = &text[..range.start];
+    let mut start = before.char_indices().rev().nth(LEAD - 1).map_or(0, |(i, _)| i);
+    if start > 0 {
+        // Begin at the next word, so the line doesn't open on half of one.
+        if let Some((i, c)) = before[start..].char_indices().find(|(_, c)| c.is_whitespace()) {
+            start += i + c.len_utf8();
+        }
+    }
+    let after = &text[range.end..];
+    let end = range.end + after.char_indices().nth(TRAIL).map_or(after.len(), |(i, _)| i);
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    let squash = |s: &str, out: &mut String| {
+        for c in s.chars() {
+            let c = if c.is_whitespace() { ' ' } else { c };
+            if !(c == ' ' && (out.ends_with(' ') || out.is_empty())) {
+                out.push(c);
+            }
+        }
+    };
+    squash(&text[start..range.start], &mut out);
+    let hit_start = out.len();
+    squash(&text[range.clone()], &mut out);
+    let hit_end = out.len();
+    squash(&text[range.end..end], &mut out);
+    if end < text.len() {
+        out.push('…');
+    }
+    (out, hit_start..hit_end)
+}
+
+/// The sidebar's search: its field, the search running and the last results.
+#[derive(Default)]
+pub struct FolderSearch {
+    pub query: TextEdit,
+    /// Bumped by each search; a worker whose number is behind stops.
+    generation: Arc<AtomicU64>,
+    /// A finished search's results, by generation, waiting for `poll`.
+    done: Arc<Mutex<Option<(u64, Results)>>>,
+    cache: Cache,
+    /// The folder and query searched last.
+    asked: Option<(PathBuf, String)>,
+    pub results: Option<Results>,
+    pub running: bool,
+    /// Files whose matches are folded away.
+    pub collapsed: HashSet<PathBuf>,
+    /// Bumped when the results change, so their rows rebuild.
+    pub revision: u64,
+}
+
+impl FolderSearch {
+    /// Takes a finished search, and starts one when the folder or query changed. True when
+    /// there's something new to draw.
+    pub fn poll(
+        &mut self,
+        folder: Option<&Path>,
+        paths: impl FnOnce() -> Vec<PathBuf>,
+        waker: Option<rune::Waker>,
+    ) -> bool {
+        let mut changed = false;
+        let current = self.generation.load(Ordering::Relaxed);
+        if let Some((generation, results)) = self.done.lock().unwrap().take()
+            && generation == current
+        {
+            self.results = Some(results);
+            self.running = false;
+            self.revision += 1;
+            changed = true;
+        }
+        let query = self.query.text.trim().to_string();
+        let ask = folder.map(|f| (f.to_path_buf(), query.clone()));
+        if ask == self.asked {
+            return changed;
+        }
+        if ask.as_ref().map(|a| &a.0) != self.asked.as_ref().map(|a| &a.0) {
+            self.cache.lock().unwrap().clear();
+        }
+        self.asked = ask;
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        if folder.is_none() || query.is_empty() {
+            self.results = None;
+            self.running = false;
+            self.revision += 1;
+            return true;
+        }
+        let paths = paths();
+        // Snapshots run on a clock of their own, which a worker's pause doesn't follow.
+        if rune::is_headless() {
+            self.results = search(&paths, &query, &self.cache, &|| false);
+            self.revision += 1;
+            return true;
+        }
+        self.running = true;
+        let (counter, done, cache) =
+            (self.generation.clone(), self.done.clone(), self.cache.clone());
+        std::thread::spawn(move || {
+            let cancelled = || counter.load(Ordering::Relaxed) != generation;
+            std::thread::sleep(PAUSE);
+            if let Some(results) = search(&paths, &query, &cache, &cancelled) {
+                *done.lock().unwrap() = Some((generation, results));
+                if let Some(w) = waker {
+                    w();
+                }
+            }
+        });
+        true
+    }
+
+    /// The folder's documents changed: search again.
+    pub fn rescan(&mut self) {
+        self.asked = None;
+    }
+}
+
+/// Shows match `ordinal` of `path`, with find filled in to step through the others.
+pub fn open_hit(s: &mut App, path: &Path, ordinal: usize, new_tab: bool, tx: &mut Tx) {
+    let query = s.folder_search.query.text.trim().to_string();
+    if new_tab {
+        s.open_path(path, OpenIn::NewTab);
+    } else {
+        let id = s.tab().pane().id;
+        s.navigate(id, path, None, true);
+    }
+    tx.set_title(s.window_title());
+    let pane = s.tab().pane().id;
+    s.find = Some(FindState {
+        query: TextEdit::new(&query),
+        pane,
+        matches: Vec::new(),
+        current: None,
+        web_found: None,
+    });
+    if s.front_is_html() {
+        s.find_changed(tx);
+        return;
+    }
+    s.refresh_find();
+    if let Some(f) = s.find.as_mut()
+        && !f.matches.is_empty()
+    {
+        f.current = Some(ordinal.min(f.matches.len() - 1));
+    }
+    // The document's rows are laid out next frame; `poll` scrolls then.
+    s.reveal_find = true;
+}
+
+pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
+    let fs = &s.folder_search;
+    let field = rune_kit::TextInput::new(&fs.query)
+        .placeholder("Search")
+        .label("Search in folder")
+        .leading_icon(&icons::SEARCH)
+        .on_edit(|s: &mut App| &mut s.folder_search.query)
+        .on_key(|s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| match &ev.key {
+            rune::Key::Enter => {
+                let first = s.folder_search.results.as_ref().and_then(|r| r.files.first());
+                let Some(path) = first.map(|f| f.path.clone()) else { return false };
+                open_hit(s, &path, 0, false, tx);
+                true
+            }
+            _ => false,
+        })
+        .build(k)
+        .key("search-field");
+    let mut c =
+        col().w_full().grow(1.0).min_h(0.0).child(row().px(10.0).pb(6.0).child(field.grow(1.0)));
+    if s.tab().folder.is_none() {
+        return c.child(
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(note("Open a folder to search its documents.", p).pt(8.0))
+                .child(
+                    rune_kit::Button::new("Open Folder…")
+                        .on_press(|s: &mut App| crate::windows::send(&s.key, Cmd::OpenFolderDialog))
+                        .build(k)
+                        .key("search-open-folder")
+                        .mx(18.0),
+                ),
+        );
+    }
+    let Some(results) = fs.results.as_ref() else {
+        return c.child(if fs.running {
+            status(None, true, p, k)
+        } else {
+            note("Find text across the folder's documents.", p).pt(8.0)
+        });
+    };
+    let summary = match (results.total, results.files.len()) {
+        (0, _) => "No matches".to_string(),
+        (1, _) => "1 match".to_string(),
+        (n, 1) => format!("{} matches in 1 file", count(n)),
+        (n, f) => format!("{} matches in {} files", count(n), count(f)),
+    };
+    c = c.child(status(Some(summary), fs.running, p, k));
+    if results.total == 0 {
+        return c;
+    }
+    let folder = s.tab().folder.clone().unwrap_or_default();
+    let rows = flatten(results, &fs.collapsed);
+    let list = col()
+        .key("search-rows")
+        .w_full()
+        .px(8.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            rows.len(),
+            24.0,
+            {
+                let rows = rows.clone();
+                move |_s: &App, i| rows[i].key().into()
+            },
+            move |s: &App, i| result_row(s, &rows[i], &folder),
+        )
+        .virtual_rows_version((fs.revision, fs.collapsed.len(), p.id));
+    c = c.child(
+        col()
+            .key("search-results")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(list),
+    );
+    if results.capped {
+        c = c.child(note(&format!("Showing the first {} matches.", count(MAX_MATCHES)), p).py(4.0));
+    }
+    c
+}
+
+/// A row of the results: a file with its count, or one of its matches.
+#[derive(Clone)]
+enum Line {
+    File(PathBuf, usize),
+    Hit(PathBuf, Hit),
+}
+
+impl Line {
+    fn key(&self) -> String {
+        match self {
+            Line::File(path, _) => format!("search-file-{}", path.display()),
+            Line::Hit(path, h) => format!("search-hit-{}-{}", path.display(), h.ordinal),
+        }
+    }
+}
+
+fn flatten(results: &Results, collapsed: &HashSet<PathBuf>) -> Arc<Vec<Line>> {
+    let mut rows = Vec::new();
+    for f in &results.files {
+        rows.push(Line::File(f.path.clone(), f.hits.len()));
+        if !collapsed.contains(&f.path) {
+            rows.extend(f.hits.iter().map(|h| Line::Hit(f.path.clone(), h.clone())));
+        }
+    }
+    Arc::new(rows)
+}
+
+fn result_row(s: &App, line: &Line, folder: &Path) -> El {
+    let p = s.palette();
+    match line.clone() {
+        Line::File(path, n) => {
+            let open = !s.folder_search.collapsed.contains(&path);
+            let dir = path
+                .parent()
+                .and_then(|d| d.strip_prefix(folder).ok())
+                .map(|d| d.display().to_string())
+                .unwrap_or_default();
+            row()
+                .key(line.key())
+                .w_full()
+                .h(26.0)
+                .center_y()
+                .gap(6.0)
+                .pl(6.0)
+                .pr(8.0)
+                .radius(6.0)
+                .role("treeitem")
+                .label(files::display_name(&path))
+                .expanded(open)
+                .hover(p.hover)
+                .help(path.display().to_string())
+                .child(
+                    icon(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12.0)
+                        .color(p.tertiary),
+                )
+                .child(icon(&icons::DOC, 14.0).color(p.tertiary))
+                .child(
+                    text(files::display_name(&path))
+                        .font(theme::ui(12.5, 600.0))
+                        .color(p.text)
+                        .truncate()
+                        .min_w(0.0)
+                        .shrink(),
+                )
+                .child(
+                    text(dir)
+                        .font(theme::ui(11.0, 400.0))
+                        .color(p.tertiary)
+                        .truncate()
+                        .min_w(0.0)
+                        .grow(1.0),
+                )
+                .child(text(count(n)).font(theme::ui(11.0, 500.0)).color(p.tertiary))
+                .on_press(move |s: &mut App| {
+                    let c = &mut s.folder_search.collapsed;
+                    if !c.remove(&path) {
+                        c.insert(path.clone());
+                    }
+                })
+        }
+        Line::Hit(path, hit) => {
+            let ordinal = hit.ordinal;
+            row()
+                .key(line.key())
+                .w_full()
+                .h(24.0)
+                .center_y()
+                .pl(30.0)
+                .pr(8.0)
+                .radius(6.0)
+                .role("treeitem")
+                .label(hit.snippet.clone())
+                .hover(p.hover)
+                .child(
+                    text(hit.snippet.clone())
+                        .font(theme::ui(12.0, 400.0))
+                        .color(p.secondary)
+                        .text_highlights(vec![TextHighlight::new(hit.range.clone(), p.find_match)])
+                        .truncate()
+                        .min_w(0.0)
+                        .grow(1.0),
+                )
+                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                    open_hit(s, &path, ordinal, tx.mods().cmd, tx)
+                })
+        }
+    }
+}
+
+/// The line under the field: what was found, with a spinner while a search runs.
+fn status(summary: Option<String>, running: bool, p: &Palette, k: &rune_kit::Kit) -> El {
+    let mut r = row().key("search-status").w_full().h(22.0).gap(6.0).center_y().px(18.0);
+    if let Some(t) = summary {
+        r = r.child(text(t).font(theme::ui(11.0, 500.0)).color(p.tertiary));
+    } else {
+        r = r.child(text("Searching…").font(theme::ui(11.0, 500.0)).color(p.tertiary));
+    }
+    r = r.child(el().grow(1.0));
+    if running {
+        r = r.child(rune_kit::Spinner::new().size(12.0).color(p.tertiary).build(k));
+    }
+    r
+}
+
+fn note(label: &str, p: &Palette) -> El {
+    text(label.to_string()).font(theme::ui(12.0, 400.0)).color(p.tertiary).wrap().px(18.0)
+}
+
+/// `n` with thousands separated, as counts read.
+fn count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(files: &[(&str, &str)]) -> (PathBuf, Vec<PathBuf>) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("mdow-search-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, body) in files {
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+        let mut paths = Vec::new();
+        files::flatten_files(&files::scan_folder(&dir).tree, &mut paths);
+        (dir, paths)
+    }
+
+    fn never() -> bool {
+        false
+    }
+
+    #[test]
+    fn matches_rendered_text_grouped_by_file() {
+        let (_dir, paths) = folder(&[
+            ("a.md", "# Café\n\nThe **ca**fe opens. A [cafe](x.md) link.\n"),
+            ("b.md", "Nothing here.\n"),
+            ("c.html", "<p>One <b>CAFE</b> on the page.</p>"),
+        ]);
+        let r = search(&paths, "cafe", &Cache::default(), &never).unwrap();
+        let names: Vec<_> = r.files.iter().map(|f| files::display_name(&f.path)).collect();
+        assert_eq!(names, ["a.md", "c.html"]);
+        assert_eq!(r.total, 4, "accents and case fold, and emphasis doesn't split a word");
+        let a = &r.files[0].hits;
+        assert_eq!(a.iter().map(|h| h.ordinal).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(a[1].snippet, "The cafe opens. A cafe link.", "markup is gone");
+        assert_eq!(&a[1].snippet[a[1].range.clone()], "cafe");
+        assert!(!r.capped);
+    }
+
+    #[test]
+    fn ordinals_follow_find_in_the_document() {
+        let (_dir, paths) = folder(&[(
+            "a.md",
+            "Alpha beta.\n\n- beta one\n- two beta\n\n| beta |\n|---|\n| x |\n",
+        )]);
+        let r = search(&paths, "beta", &Cache::default(), &never).unwrap();
+        let loaded = crate::app::LoadedDoc::load(&paths[0], 0);
+        let found = crate::reader::find(&loaded, "beta", &style(), &Palette::get(true));
+        assert_eq!(r.files[0].hits.len(), found.len());
+    }
+
+    #[test]
+    fn snippets_are_one_line_around_the_match() {
+        let text = "one two three four five six seven eight nine ten\nneedle and the rest";
+        let at = text.find("needle").unwrap();
+        let (line, range) = snippet(text, at..at + 6);
+        assert_eq!(line, "…seven eight nine ten needle and the rest");
+        assert_eq!(&line[range], "needle");
+        let (line, range) = snippet("héllo wörld", 7..13);
+        assert_eq!((line.as_str(), &line[range.clone()]), ("héllo wörld", "wörld"));
+        let text = "aaaaaaaaaaaaaaaaaaaaa\u{2009}bb cc needle";
+        let at = text.find("needle").unwrap();
+        let (line, _) = snippet(text, at..at + 6);
+        assert_eq!(line, "…bb cc needle", "a wide space is one character");
+    }
+
+    #[test]
+    fn stops_at_the_cap() {
+        let body = "word ".repeat(MAX_MATCHES + 10);
+        let (_dir, paths) = folder(&[("a.md", &body), ("b.md", "word")]);
+        let r = search(&paths, "word", &Cache::default(), &never).unwrap();
+        assert_eq!(r.total, MAX_MATCHES);
+        assert!(r.capped);
+        assert_eq!(r.files.len(), 1);
+    }
+
+    #[test]
+    fn skips_binary_and_cancels() {
+        let (_dir, paths) = folder(&[("a.md", "word\0word"), ("b.md", "word")]);
+        let r = search(&paths, "word", &Cache::default(), &never).unwrap();
+        assert_eq!(r.files.len(), 1);
+        assert_eq!(files::display_name(&r.files[0].path), "b.md");
+        assert_eq!(search(&paths, "word", &Cache::default(), &|| true), None);
+    }
+
+    #[test]
+    fn edited_documents_are_read_again() {
+        let (dir, paths) = folder(&[("a.md", "old words")]);
+        let cache = Cache::default();
+        assert_eq!(search(&paths, "new", &cache, &never).unwrap().total, 0);
+        std::fs::write(dir.join("a.md"), "brand new words").unwrap();
+        assert_eq!(search(&paths, "new", &cache, &never).unwrap().total, 1);
+    }
+
+    #[test]
+    fn a_newer_search_replaces_the_one_running() {
+        let (dir, paths) = folder(&[("a.md", "apple banana"), ("b.md", "banana")]);
+        let mut fs = FolderSearch::default();
+        fs.query.replace_text("apple");
+        assert!(fs.poll(Some(&dir), || paths.clone(), None));
+        assert!(fs.running);
+        fs.query.replace_text("banana");
+        fs.poll(Some(&dir), || paths.clone(), None);
+        for _ in 0..200 {
+            if fs.poll(Some(&dir), Vec::new, None) && !fs.running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let r = fs.results.as_ref().expect("the second search finished");
+        assert_eq!(r.files.len(), 2, "banana's results, not apple's");
+        fs.query.replace_text("");
+        fs.poll(Some(&dir), Vec::new, None);
+        assert_eq!(fs.results, None);
+    }
+
+    #[test]
+    fn counts_read_with_separators() {
+        assert_eq!(count(7), "7");
+        assert_eq!(count(2000), "2,000");
+        assert_eq!(count(1234567), "1,234,567");
+    }
+}

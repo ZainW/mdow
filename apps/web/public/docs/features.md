@@ -53,7 +53,7 @@ Open local `.html` and `.htm` files alongside Markdown. On the Mac, Mdow shows t
 
 ## File tree sidebar
 
-Open a folder and browse its contents in a collapsible tree view. Click any Markdown or HTML file to view it instantly, filter the tree by name, and switch between Outline, Files and Recents from the sidebar.
+Open a folder and browse its contents in a collapsible tree view. Click any Markdown or HTML file to view it instantly, filter the tree by name, and switch between Outline, Files, Recents and Search from the sidebar.
 
 ## Quick Open
 
@@ -62,6 +62,10 @@ Press `Cmd+K` (or `Ctrl+K` on Linux) to open Quick Open. Jump to a heading in th
 ## Find in document
 
 Press `Cmd+F` (or `Ctrl+F`) to search within the current document. Matches are highlighted and counted as you type; `Cmd+G` and `Shift+Cmd+G` (`Ctrl+G`, `Ctrl+Shift+G`) step between them.
+
+## Search in folder
+
+Press `Cmd+Shift+F` (or `Ctrl+Shift+F` on Linux) to search every document in the open folder from the sidebar. Results are grouped by file, one line per match. Click a match to open the document at it, with find filled in so `Cmd+G` steps through the rest.
 
 ## Live file watching
 

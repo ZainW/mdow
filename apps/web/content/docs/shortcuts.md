@@ -36,6 +36,7 @@ On Linux, Show in Finder is called Show in Files and opens the folder in your fi
 | Find in document       | ⌘F    | Ctrl+F       |
 | Find next              | ⌘G    | Ctrl+G       |
 | Find previous          | ⇧⌘G   | Ctrl+Shift+G |
+| Search in folder       | ⇧⌘F   | Ctrl+Shift+F |
 | Use selection for find | ⌘E    | Ctrl+E       |
 | Quick Open             | ⌘K    | Ctrl+K       |
 
@@ -47,6 +48,7 @@ On Linux, Show in Finder is called Show in Files and opens the folder in your fi
 | Outline           | ⌃⌘1   | Ctrl+Alt+1         |
 | Files             | ⌃⌘2   | Ctrl+Alt+2         |
 | Recents           | ⌃⌘3   | Ctrl+Alt+3         |
+| Search            | ⌃⌘4   | Ctrl+Alt+4         |
 | Show companion    | ⌥⌘0   | Ctrl+Alt+0         |
 | Split view        | ⌘\\   | Ctrl+\\            |
 | Actual size       | ⌘0    | Ctrl+0             |

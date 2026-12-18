@@ -371,6 +371,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "Find",
         &[
             ("Find…", "⌘F"),
+            ("Find in Folder…", "⇧⌘F"),
             ("Find Next", "⌘G"),
             ("Find Previous", "⇧⌘G"),
             ("Use Selection for Find", "⌘E"),
@@ -384,6 +385,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Outline", "⌃⌘1"),
             ("Files", "⌃⌘2"),
             ("Recents", "⌃⌘3"),
+            ("Search", "⌃⌘4"),
             ("Show Companion", "⌥⌘0"),
             ("Split View", "⌘\\"),
             ("Actual Size", "⌘0"),

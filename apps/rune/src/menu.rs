@@ -105,6 +105,9 @@ pub fn items() -> Vec<MenuItem<App>> {
         item("View", "Recents", Some("cmd+ctrl+3"), |s, tx| {
             route(s, tx, Cmd::Sidebar(SidebarMode::Recents))
         }),
+        item("View", "Search", Some("cmd+ctrl+4"), |s, tx| {
+            route(s, tx, Cmd::Sidebar(SidebarMode::Search))
+        }),
         item("View", "Show Companion", Some("cmd+alt+0"), |s, tx| {
             route(s, tx, Cmd::ToggleCompanion)
         }),
@@ -208,17 +211,14 @@ pub fn fallback_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             ('c', false, true, false) => Cmd::CopyPath,
             ('b', false, false, false) if linux => Cmd::ToggleSidebar,
             ('q', false, false, false) if linux => Cmd::Quit,
-            (d @ '1'..='3', false, true, false) if linux => Cmd::Sidebar(match d {
-                '1' => SidebarMode::Outline,
-                '2' => SidebarMode::Files,
-                _ => SidebarMode::Recents,
-            }),
+            (d @ '1'..='4', false, true, false) if linux => Cmd::Sidebar(sidebar_mode(d)),
             ('t', false, false, false) => Cmd::NewTab,
             ('w', false, false, false) => Cmd::CloseTab,
             ('o', false, false, false) => Cmd::OpenDialog,
             ('o', true, _, _) => Cmd::OpenFolderDialog,
             ('r', false, false, false) => Cmd::Reload,
             ('f', false, false, false) => Cmd::Find,
+            ('f' | 'F', true, false, false) => Cmd::FindInFolder,
             ('g', false, false, false) => Cmd::FindNext,
             ('g', true, _, _) => Cmd::FindPrevious,
             ('k', false, false, false) => Cmd::QuickOpen,
@@ -235,15 +235,21 @@ pub fn fallback_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             (',', false, false, false) => Cmd::Settings,
             ('/', false, false, false) => Cmd::Shortcuts,
             (d @ '1'..='9', false, false, false) => Cmd::SelectTab(d as usize - '1' as usize),
-            (d @ '1'..='3', false, false, true) => Cmd::Sidebar(match d {
-                '1' => SidebarMode::Outline,
-                '2' => SidebarMode::Files,
-                _ => SidebarMode::Recents,
-            }),
+            (d @ '1'..='4', false, false, true) => Cmd::Sidebar(sidebar_mode(d)),
             _ => return false,
         },
         _ => return false,
     };
     s.run(cmd, tx);
     true
+}
+
+/// The sidebar mode ⌃⌘1–4 shows.
+fn sidebar_mode(digit: char) -> SidebarMode {
+    match digit {
+        '1' => SidebarMode::Outline,
+        '2' => SidebarMode::Files,
+        '3' => SidebarMode::Recents,
+        _ => SidebarMode::Search,
+    }
 }

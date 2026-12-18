@@ -106,8 +106,8 @@ What it does:
   more windows with ⌘N.
 - **Header**: sidebar, history, Quick Open, companion and ⋯ (Show in Finder, Open in Editor,
   Copy Path, Reload, Split View) buttons, with the window buttons in it.
-- **Sidebar**: Outline (follows the reading position), Files (with a filter), Recents, with
-  Settings and a light/dark switch at the bottom.
+- **Sidebar**: Outline (follows the reading position), Files (with a filter), Recents, and
+  Search across the folder's documents (⇧⌘F), with Settings and a light/dark switch at the bottom.
 - **Quick Open** (⌘K) for headings, files and commands; **Find** (⌘F, ⌘G, ⇧⌘G, ⌘E) highlights
   every match and counts them.
 - **Settings** and **Keyboard Shortcuts**: theme, text and code fonts, text size, zoom, line

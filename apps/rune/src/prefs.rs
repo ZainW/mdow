@@ -177,6 +177,7 @@ pub enum SidebarMode {
     Outline,
     Files,
     Recents,
+    Search,
 }
 
 impl SidebarMode {
@@ -185,6 +186,7 @@ impl SidebarMode {
             SidebarMode::Outline => "Outline",
             SidebarMode::Files => "Files",
             SidebarMode::Recents => "Recents",
+            SidebarMode::Search => "Search",
         }
     }
 }
