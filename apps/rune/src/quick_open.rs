@@ -7,7 +7,7 @@ use crate::icons;
 use crate::theme::{self, Palette};
 use rune::{El, Icon, Key, KeyEvent, Tx, col, icon, row, text};
 use rune_kit::ScrollBar;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -55,71 +55,56 @@ const COMMANDS: &[Command] = &[
     ("Keyboard Shortcuts", "⌘/", || Cmd::Shortcuts),
 ];
 
-/// The ranked results for the current query.
-pub fn items(s: &App, query: &str) -> Vec<Item> {
+/// What a result is, before it's made into an `Item`: a heading's index, a file, or a command's
+/// index in `COMMANDS`.
+enum Pick<'a> {
+    Heading(usize),
+    File(&'a Path),
+    Command(usize),
+}
+
+/// The files of a scanned folder, in the tree's order.
+fn tree_files<'a>(nodes: &'a [files::TreeNode], out: &mut Vec<&'a Path>) {
+    for node in nodes {
+        match &node.children {
+            Some(children) => tree_files(children, out),
+            None => out.push(&node.path),
+        }
+    }
+}
+
+/// The ranked results for the current query. Everything is scored first and only the results
+/// shown become items: a folder can hold thousands of files, scored on every keystroke.
+pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
     let q = query.trim();
-    let mut scored: Vec<(f64, usize, Item)> = Vec::new();
-    let mut push = |score: f64, item: Item, order: usize| {
+    let mut scored: Vec<(f64, usize, Pick)> = Vec::new();
+    let mut push = |score: f64, pick: Pick<'a>, order: usize| {
         if q.is_empty() || score > 0.0 {
-            scored.push((score, order, item));
+            scored.push((score, order, pick));
         }
     };
     let pane = s.tab().pane();
-    if let Some(doc) = pane.doc.as_ref() {
-        for (i, h) in doc.doc.headings.iter().enumerate() {
-            let score = files::fuzzy_score(q, &h.text) * 1.2;
-            push(
-                score,
-                Item {
-                    title: h.text.clone(),
-                    detail: format!("H{}", h.level),
-                    glyph: &icons::HASH,
-                    hint: "",
-                    action: Action::Heading(pane.id, h.row),
-                },
-                i,
-            );
-        }
+    let headings = pane.doc.as_ref().map(|d| &d.doc.headings[..]).unwrap_or_default();
+    for (i, h) in headings.iter().enumerate() {
+        push(files::fuzzy_score(q, &h.text) * 1.2, Pick::Heading(i), i);
     }
     let mut seen = std::collections::HashSet::new();
-    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut paths: Vec<&Path> = Vec::new();
     if let Some(scan) = s.tab().scan.as_ref() {
-        files::flatten_files(&scan.tree, &mut paths);
+        tree_files(&scan.tree, &mut paths);
     }
-    paths.extend(s.prefs.recents.iter().filter(|p| p.is_file()).cloned());
+    paths.extend(s.prefs.recents.iter().filter(|p| p.is_file()).map(PathBuf::as_path));
     for (i, path) in paths.into_iter().enumerate() {
-        if !seen.insert(path.clone()) {
+        if !seen.insert(path) {
             continue;
         }
-        let name = files::display_name(&path);
-        let full = path.display().to_string();
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+        let full = path.to_string_lossy();
         let score = (files::fuzzy_score(q, &name) * 1.5).max(files::fuzzy_score(q, &full));
-        push(
-            score,
-            Item {
-                title: name,
-                detail: files::display_dir(&path),
-                glyph: &icons::DOC,
-                hint: "",
-                action: Action::File(path),
-            },
-            1000 + i,
-        );
+        push(score, Pick::File(path), 1000 + i);
     }
-    for (i, (title, hint, cmd)) in COMMANDS.iter().enumerate() {
-        let title = crate::platform::label(title);
-        let score = files::fuzzy_score(q, title);
-        push(
-            score,
-            Item {
-                title: title.to_string(),
-                detail: String::new(),
-                glyph: &icons::COMMAND,
-                hint: crate::platform::label(hint),
-                action: Action::Command(cmd()),
-            },
-            100_000 + i,
-        );
+    for (i, (title, _, _)) in COMMANDS.iter().enumerate() {
+        push(files::fuzzy_score(q, crate::platform::label(title)), Pick::Command(i), 100_000 + i);
     }
     if q.is_empty() {
         // With nothing typed: the outline first, then files, then commands, as listed.
@@ -129,7 +114,39 @@ pub fn items(s: &App, query: &str) -> Vec<Item> {
             b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1))
         });
     }
-    scored.into_iter().take(60).map(|(_, _, item)| item).collect()
+    scored
+        .into_iter()
+        .take(60)
+        .map(|(_, _, pick)| match pick {
+            Pick::Heading(i) => {
+                let h = &headings[i];
+                Item {
+                    title: h.text.clone(),
+                    detail: format!("H{}", h.level),
+                    glyph: &icons::HASH,
+                    hint: "",
+                    action: Action::Heading(pane.id, h.row),
+                }
+            }
+            Pick::File(path) => Item {
+                title: files::display_name(path),
+                detail: files::display_dir(path),
+                glyph: &icons::DOC,
+                hint: "",
+                action: Action::File(path.to_path_buf()),
+            },
+            Pick::Command(i) => {
+                let (title, hint, cmd) = COMMANDS[i];
+                Item {
+                    title: crate::platform::label(title).to_string(),
+                    detail: String::new(),
+                    glyph: &icons::COMMAND,
+                    hint: crate::platform::label(hint),
+                    action: Action::Command(cmd()),
+                }
+            }
+        })
+        .collect()
 }
 
 fn choose(s: &mut App, tx: &mut Tx) {
@@ -164,9 +181,14 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_heigh
             }
         })
         .on_key(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-            let n = {
-                let query = s.quick_open.as_ref().map(|q| q.query.text.clone()).unwrap_or_default();
-                items(s, &query).len()
+            // Only Up and Down need the results: every other key would score them for nothing.
+            let n = match ev.key {
+                Key::Up | Key::Down => {
+                    let query =
+                        s.quick_open.as_ref().map(|q| q.query.text.clone()).unwrap_or_default();
+                    items(s, &query).len()
+                }
+                _ => 0,
             };
             let Some(q) = s.quick_open.as_mut() else { return false };
             match &ev.key {

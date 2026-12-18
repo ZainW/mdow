@@ -94,6 +94,8 @@ pub struct LoadedDoc {
     pub modified: Option<SystemTime>,
     /// The `<details>` the reader opened or closed, by id: the rest are as the document has them.
     pub toggled: HashSet<usize>,
+    /// Each row's texts as find searches them, made once the find bar first opens on it.
+    pub find_texts: Arc<std::sync::OnceLock<Vec<Vec<String>>>>,
 }
 
 impl LoadedDoc {
@@ -120,6 +122,7 @@ impl LoadedDoc {
             version,
             modified,
             toggled: HashSet::new(),
+            find_texts: Default::default(),
         }
     }
 
@@ -592,8 +595,10 @@ impl App {
         let mut wanted = Vec::new();
         for tab in &self.tabs {
             for pane in &tab.panes {
-                for b in pane.doc.iter().flat_map(|d| &d.doc.blocks) {
-                    reader::blocks::wanted(b, &st, &mut wanted);
+                if let Some(d) = &pane.doc {
+                    for b in &d.doc.blocks[near(&pane.visible, d.doc.blocks.len())] {
+                        reader::blocks::wanted(b, &st, &mut wanted);
+                    }
                 }
             }
         }
@@ -705,8 +710,11 @@ impl App {
     pub fn add_tab(&mut self) -> usize {
         let id = self.id();
         let pane = self.id();
-        let folder = self.tabs.get(self.active).and_then(|t| t.folder.clone());
-        let scan = folder.as_ref().map(|f| files::scan_folder(f));
+        // A new tab shows the same folder, kept current by the watcher: no need to read it again.
+        let (folder, scan) = match self.tabs.get(self.active) {
+            Some(t) => (t.folder.clone(), t.scan.clone()),
+            None => (None, None),
+        };
         let files = scan.as_ref().map(|s| FilesTree::new(&s.tree)).unwrap_or_default();
         self.tabs.push(Tab {
             id,
@@ -891,7 +899,9 @@ impl App {
         let Some(p) = self.pane_mut(pane) else { return false };
         let before = p.current_heading();
         p.visible = range;
-        p.current_heading() != before
+        let changed = p.current_heading() != before;
+        self.request_assets();
+        changed
     }
 
     pub fn show_toast(&mut self, text: String) {
@@ -1318,6 +1328,9 @@ impl App {
                     let n = f.query.text.len();
                     f.query.set_selection(0, n);
                 }
+                if let Some(d) = self.tab().pane().doc.as_ref() {
+                    reader::prepare_find(d, self.read_style(), self.palette());
+                }
             }
             Cmd::FindInFolder => {
                 self.prefs = prefs::update(|p| {
@@ -1740,6 +1753,16 @@ fn first_document(tree: &[files::TreeNode], folder: &Path) -> Option<PathBuf> {
         None
     }
     first(tree)
+}
+
+/// Rows either side of the visible ones whose pictures and formulas are made before they scroll
+/// into view. A long document has thousands; making them all at once held up opening it.
+const ASSET_ROWS: usize = 60;
+
+/// The rows of a document `len` rows long near `visible`, for `request_assets`.
+fn near(visible: &Range<usize>, len: usize) -> Range<usize> {
+    let end = (visible.end.max(visible.start) + ASSET_ROWS).min(len);
+    visible.start.saturating_sub(ASSET_ROWS).min(end)..end
 }
 
 /// Whether `b` holds a reference to footnote `label`.

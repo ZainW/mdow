@@ -8,6 +8,7 @@ pub mod inline;
 mod table;
 
 use crate::app::{App, LoadedDoc};
+use crate::doc::Doc;
 use crate::theme::{self, Palette};
 use blocks::{Ctx, Hit, ReadStyle};
 use rune::{El, GrowthSpec, ScrollSpec, col, row, text};
@@ -41,24 +42,76 @@ pub struct Match {
     pub range: Range<usize>,
 }
 
+/// Each row's texts, which don't change with the style or palette, so a document flattens them
+/// once rather than on every find keystroke. Their ASCII letters are lowercase: folding ignores
+/// case.
+fn find_texts(doc: &Doc, st: &ReadStyle, p: &Palette) -> Vec<Vec<String>> {
+    doc.blocks
+        .iter()
+        .map(|b| {
+            let mut texts = Vec::new();
+            blocks::texts(b, &mut texts, st, p);
+            texts.iter_mut().for_each(|t| t.make_ascii_lowercase());
+            texts
+        })
+        .collect()
+}
+
+/// Flattens `doc`'s texts for find on another thread, as the find bar opens, so the first
+/// keystroke in a long document doesn't wait for them.
+pub fn prepare_find(doc: &LoadedDoc, st: ReadStyle, p: Palette) {
+    if doc.find_texts.get().is_some() {
+        return;
+    }
+    let (cell, doc) = (doc.find_texts.clone(), doc.doc.clone());
+    std::thread::spawn(move || {
+        cell.get_or_init(|| find_texts(&doc, &st, &p));
+    });
+}
+
 /// Every match of `query` in `doc`, in reading order: case-insensitive, and accent-insensitive
 /// while the query has no accents (`cafe` finds `café`), as Safari's find is.
 pub fn find(doc: &LoadedDoc, query: &str, st: &ReadStyle, p: &Palette) -> Vec<Match> {
     if query.is_empty() {
         return Vec::new();
     }
+    let rows = doc.find_texts.get_or_init(|| find_texts(&doc.doc, st, p));
+    // An ASCII query finds itself in ASCII text, lowercased, which a plain search does far faster
+    // than folding. Nothing it matches crosses a line or the thin spaces padding inline code, so
+    // only the pieces between them that hold other characters are folded.
+    let needle = query.to_ascii_lowercase();
+    let finder = (query.is_ascii() && !query.contains('\n'))
+        .then(|| memchr::memmem::Finder::new(needle.as_bytes()));
     let fold = rune_kit::search::Fold::default();
     let mut out = Vec::new();
-    let mut texts = Vec::new();
-    for (row, b) in doc.doc.blocks.iter().enumerate() {
-        texts.clear();
-        blocks::texts(b, &mut texts, st, p);
+    for (row, texts) in rows.iter().enumerate() {
         for (ti, t) in texts.iter().enumerate() {
-            for range in fold.find(t, query) {
-                out.push(Match { row, text: ti, range });
-                if out.len() >= 10_000 {
-                    return out;
+            let mut hit = |range: Range<usize>| out.push(Match { row, text: ti, range });
+            match &finder {
+                Some(finder) if t.is_ascii() => {
+                    finder.find_iter(t.as_bytes()).for_each(|at| hit(at..at + needle.len()))
                 }
+                Some(finder) => {
+                    let mut start = 0;
+                    for piece in t.split_inclusive(['\n', '\u{2009}']) {
+                        let part = piece.trim_end_matches(['\n', '\u{2009}']);
+                        if part.is_ascii() {
+                            for at in finder.find_iter(part.as_bytes()) {
+                                hit(start + at..start + at + needle.len());
+                            }
+                        } else {
+                            for r in fold.find(part, query) {
+                                hit(start + r.start..start + r.end);
+                            }
+                        }
+                        start += piece.len();
+                    }
+                }
+                None => fold.find(t, query).into_iter().for_each(hit),
+            }
+            if out.len() >= 10_000 {
+                out.truncate(10_000);
+                return out;
             }
         }
     }
