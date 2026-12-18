@@ -554,14 +554,15 @@ fn diagrams_draw_and_keep_their_labels_out_of_a_selection() {
 fn every_picture_and_formula_drawn_is_requested() {
     let dir = fixture();
     let doc = concat!(
-        "# Heading $e^x$\n\n#### Small $h_4$\n\n",
+        "# Heading $e^x$ ![icon](h.png)\n\n#### Small $h_4$\n\n",
+        "Badges: [![b](b.png)](https://x.dev) and ![c](c.png).\n\n",
         "> ![quoted](q.png)\n>\n> Quoted $q^2$.\n>\n> $$\nq\n$$\n\n",
         "> [!NOTE]\n> ![alert](a.png)\n>\n> $n_1$\n\n",
         "<details open>\n<summary>Open</summary>\n\n$$\n\\int_0^1 x\\,dx\n$$\n\n![in](d.png)\n\n</details>\n\n",
-        "| $c$ | b |\n|---|---|\n| $e^x$ | [**$l$**](https://x.dev) |\n\n",
+        "| $c$ | b ![t](t.png) |\n|---|---|\n| $e^x$ | [**$l$**](https://x.dev) |\n\n",
         "- ![item](i.png)\n- item $\\sqrt{2}$\n  > ![deep](deep.png)\n\n",
         "Term $t$\n: ![def](def.png)\n\n: $$\nd\n$$\n\n",
-        "Footnote[^1].\n\n[^1]: Note $f(x)$.\n\n    ![note](n.png)\n\n    $$\n    \\sum_i i\n    $$\n",
+        "Footnote[^1].\n\n[^1]: Note $f(x)$ ![fn](f.png).\n\n    ![note](n.png)\n\n    $$\n    \\sum_i i\n    $$\n",
     );
     std::fs::write(dir.join("media.md"), doc).unwrap();
     let env = Env { system_dark: false, scale: 1.0 };
@@ -592,8 +593,51 @@ fn every_picture_and_formula_drawn_is_requested() {
         count(|w| matches!(w, Wanted::Math(..))),
         count(|w| matches!(w, Wanted::InlineMath(..))),
     );
-    assert_eq!(counts, (7, 4, 10), "{wanted:?}");
+    assert_eq!(counts, (12, 4, 10), "{wanted:?}");
     assert_eq!(drawn, wanted.iter().map(|w| w.key(p)).collect());
+}
+
+#[test]
+fn pictures_and_formulas_in_a_line_stand_in_it_follow_links_and_copy_as_text() {
+    let dir = fixture();
+    let badge = "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='20'><rect width='90' height='20' fill='teal'/></svg>";
+    std::fs::write(dir.join("badge.svg"), badge).unwrap();
+    std::fs::write(
+        dir.join("line.md"),
+        "[![CI](badge.svg)](guide/intro.md) is green and $x^2$ is typeset.\n",
+    )
+    .unwrap();
+    let mut rt = runtime(vec![dir.join("line.md")]);
+    rt.update(|s, _| s.media.setup(std::sync::Arc::new(|| {})));
+    let began = std::time::Instant::now();
+    while rt.state.media.loading() {
+        assert!(began.elapsed().as_secs() < 10, "the picture and formula load");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rt.update(|s, _| {
+            s.media.poll();
+            s.media_revision += 1;
+        });
+    }
+    rt.frame(1.0 / 60.0);
+
+    let pane = rt.state.tab().pane().id;
+    rt.update(|_, tx| tx.select_all_text(crate::reader::rows_key(pane)));
+    rt.frame(2.0 / 60.0);
+    let selected = rt.selected_text().unwrap_or_default();
+    assert!(selected.contains("CI is green and x² is typeset."), "{selected:?}");
+
+    // The badge is wider than its alt text: a click past the text but on the badge follows it.
+    let line = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("CI is green")))
+        .expect("the line draws");
+    let [x, y, _, h] = line.rect;
+    rt.pointer_move(x + 70.0, y + h / 2.0);
+    rt.pointer_down(x + 70.0, y + h / 2.0);
+    rt.pointer_up(x + 70.0, y + h / 2.0);
+    rt.frame(3.0 / 60.0);
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
 }
 
 /// A runtime showing `doc` from a folder with two pictures, `a.svg` and `b.svg`, both loaded.

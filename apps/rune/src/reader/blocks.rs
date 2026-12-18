@@ -8,8 +8,8 @@ use crate::highlight::{self, Tok};
 use crate::media::{self, Asset, Media};
 use crate::theme::{self, Palette};
 use rune::{
-    Align, Color, El, Family, Link, LinkPaint, Span, TextHighlight, TextStyle, col, el, icon, rich,
-    row, text,
+    Align, Color, El, Family, InlineImage, Link, LinkPaint, Span, TextHighlight, TextStyle, col,
+    el, icon, rich, row, text,
 };
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -93,10 +93,11 @@ impl Wanted {
 pub fn wanted(b: &Block, st: &ReadStyle, out: &mut Vec<Wanted>) {
     fn inline(list: &[Inline], size: f32, out: &mut Vec<Wanted>) {
         for i in list {
-            if let Inline::Math(tex) = i {
-                out.push(Wanted::InlineMath(tex.clone(), size));
+            match i {
+                Inline::Math(tex) => out.push(Wanted::InlineMath(tex.clone(), size)),
+                Inline::Image { src, .. } => out.push(Wanted::Image(src.clone())),
+                _ => inline(i.children(), size, out),
             }
-            inline(i.children(), size, out);
         }
     }
     match b {
@@ -172,7 +173,11 @@ impl Ctx<'_> {
         hits: &[(Range<usize>, bool)],
     ) -> El {
         let has_links = !flat.links.is_empty();
+        let images = self.inline_images(&flat, style);
         let mut e = rich(flat.text, flat.spans).font(style).color(color).wrap();
+        for (range, _, image) in images {
+            e = e.inline_image(range, image);
+        }
         for (range, url) in flat.links {
             e = e.link(
                 Link::new(range, url.clone())
@@ -203,6 +208,35 @@ impl Ctx<'_> {
         if highlights.is_empty() { e } else { e.text_highlights(highlights) }
     }
 
+    /// The typeset formulas and loaded pictures in `flat`, each with its width: they stand on
+    /// the baseline in place of their text, which selection, copy and find still see.
+    pub(super) fn inline_images(
+        &self,
+        flat: &Flat,
+        style: TextStyle,
+    ) -> Vec<(Range<usize>, f32, InlineImage)> {
+        let mut out = Vec::new();
+        for (range, tex) in &flat.maths {
+            let key = media::inline_math_key(tex, self.p.id, style.size);
+            if let Some(Asset::Ready(image, [w, h])) = self.media.get(&key) {
+                let depth = self.media.depth(&key);
+                let image = InlineImage::new(image.pixels().clone(), *w, h - depth, depth);
+                out.push((range.clone(), *w, image.label(tex.as_str())));
+            }
+        }
+        for (range, src) in &flat.images {
+            if let Some(Asset::Ready(image, size)) = self.media.get(&media::image_key(src))
+                && size[0] > 0.0
+            {
+                let [w, h] = inline_size(*size, style.line_height, self.st.column);
+                let alt = flat.text[range.clone()].to_string();
+                let image = InlineImage::new(image.pixels().clone(), w, h, 0.0).label(alt);
+                out.push((range.clone(), w, image));
+            }
+        }
+        out
+    }
+
     pub(super) fn inlines(
         &self,
         inlines: &[Inline],
@@ -217,112 +251,7 @@ impl Ctx<'_> {
             line_height: line.round(),
             ..TextStyle::new(size, weight)
         };
-        let typeset = flat.maths.iter().any(|(_, tex)| {
-            let key = media::inline_math_key(tex, self.p.id, size);
-            matches!(self.media.get(&key), Some(Asset::Ready(..)))
-        });
-        if typeset { self.flow(flat, style, color) } else { self.text(flat, style, color) }
-    }
-
-    /// Text with typeset inline formulas: its words and formulas flow and wrap together, each
-    /// formula sitting on the text's baseline. It counts as one text for find, and copies as one.
-    fn flow(&self, flat: Flat, style: TextStyle, color: Color) -> El {
-        let index = self.texts.get();
-        self.texts.set(index + 1);
-        let hits = self.hits_for(index);
-        let size = style.size;
-        let line = if style.line_height > 0.0 { style.line_height } else { size * 1.25 };
-        // From the bottom of a line's box up to its baseline.
-        let baseline = (line - size) / 2.0 + size * 0.17;
-        // Pieces: a word (with the space after it) or a formula.
-        let mut pieces: Vec<(Range<usize>, Option<&str>)> = Vec::new();
-        let mut at = 0;
-        let text = &flat.text;
-        let words = |from: usize, to: usize, pieces: &mut Vec<(Range<usize>, Option<&str>)>| {
-            let mut start = from;
-            for (i, c) in text[from..to].char_indices() {
-                let i = from + i;
-                if c.is_whitespace() {
-                    let end = i + c.len_utf8();
-                    pieces.push((start..end, None));
-                    start = end;
-                }
-            }
-            if start < to {
-                pieces.push((start..to, None));
-            }
-        };
-        for (range, tex) in &flat.maths {
-            words(at, range.start, &mut pieces);
-            pieces.push((range.clone(), Some(tex.as_str())));
-            at = range.end;
-        }
-        words(at, text.len(), &mut pieces);
-
-        let clip = |r: &Range<usize>, piece: &Range<usize>| -> Option<Range<usize>> {
-            let start = r.start.max(piece.start);
-            let end = r.end.min(piece.end);
-            (start < end).then(|| start - piece.start..end - piece.start)
-        };
-        let mut row = row().w_full().flex_wrap().items_end();
-        for (piece, tex) in pieces {
-            if let Some(tex) = tex {
-                let key = media::inline_math_key(tex, self.p.id, size);
-                if let Some(Asset::Ready(image, [w, h])) = self.media.get(&key) {
-                    let depth = self.media.depth(&key);
-                    row = row.child(
-                        el().size(*w, *h)
-                            .pixels(image.pixels())
-                            .offset(0.0, depth - baseline)
-                            .label(tex.to_string()),
-                    );
-                    continue;
-                }
-            }
-            let mut sub = Flat { text: text[piece.clone()].to_string(), ..Default::default() };
-            for s in &flat.spans {
-                if let Some(r) = clip(&(s.start as usize..s.end as usize), &piece) {
-                    let mut s = s.clone();
-                    (s.start, s.end) = (r.start as u32, r.end as u32);
-                    sub.spans.push(s);
-                }
-            }
-            for (r, url) in &flat.links {
-                if let Some(r) = clip(r, &piece) {
-                    sub.links.push((r, url.clone()));
-                }
-            }
-            sub.strikes = flat.strikes.iter().filter_map(|r| clip(r, &piece)).collect();
-            sub.uncopied = flat.uncopied.iter().filter_map(|r| clip(r, &piece)).collect();
-            let piece_hits: Vec<(Range<usize>, bool)> =
-                hits.iter().filter_map(|(r, cur)| clip(r, &piece).map(|r| (r, *cur))).collect();
-            let word = sub.text.ends_with('\n');
-            if word {
-                sub.text.pop();
-                let len = sub.text.len();
-                for s in &mut sub.spans {
-                    s.end = s.end.min(len as u32);
-                }
-                for (r, _) in &mut sub.links {
-                    r.end = r.end.min(len);
-                }
-            }
-            row = row.child(self.text_el(sub, style, color, &piece_hits));
-            if word {
-                // A line break: the rest starts on a new line.
-                row = row.child(el().w_full().h(0.0));
-            }
-        }
-        // Copy the words as the text they are, not as cells side by side.
-        row.selection_copy(|sel| {
-            Some(
-                sel.texts()
-                    .iter()
-                    .filter(|t| t.is_selected())
-                    .map(|t| t.text())
-                    .collect::<String>(),
-            )
-        })
+        self.text(flat, style, color)
     }
 
     fn paragraph(&self, inlines: &[Inline], color: Color) -> El {
@@ -691,11 +620,7 @@ impl Ctx<'_> {
                     picture(img, fit(*size, width), width)
                 }
                 (Some(Asset::Failed(_)), _) | (_, ImageSrc::Missing) => {
-                    let name = match &image.src {
-                        ImageSrc::File(path) => crate::doc::file_name(&path.to_string_lossy()),
-                        ImageSrc::Remote(url) => crate::doc::file_name(url),
-                        ImageSrc::Missing => String::new(),
-                    };
+                    let name = image.src.name();
                     let label = [image.alt.trim(), name.as_str(), "Image"]
                         .into_iter()
                         .find(|l| !l.is_empty())
@@ -765,6 +690,14 @@ impl ElExt for El {
 /// `size` scaled down to fit `width`, keeping its shape.
 fn fit(size: [f32; 2], width: f32) -> [f32; 2] {
     if size[0] <= width || size[0] <= 0.0 { size } else { [width, size[1] * width / size[0]] }
+}
+
+/// A picture's size in a line of text: an icon or badge up to twice the line's height is made
+/// no taller than the line, and anything narrower than `width` keeps its own size.
+fn inline_size(size: [f32; 2], line: f32, width: f32) -> [f32; 2] {
+    let [w, h] = size;
+    let size = if h > line && h <= line * 2.0 { [w * line / h, line] } else { size };
+    fit(size, width)
 }
 
 fn picture(image: &rune::Image, size: [f32; 2], width: f32) -> El {
@@ -856,6 +789,14 @@ fn back_link(pane: u64, label: &str, size: f32, p: &Palette) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_in_a_line_keep_to_it() {
+        assert_eq!(inline_size([90.0, 20.0], 24.0, 600.0), [90.0, 20.0], "a badge as it is");
+        assert_eq!(inline_size([40.0, 40.0], 24.0, 600.0), [24.0, 24.0], "an icon to the line");
+        assert_eq!(inline_size([200.0, 100.0], 24.0, 600.0), [200.0, 100.0], "a picture as it is");
+        assert_eq!(inline_size([1200.0, 300.0], 24.0, 600.0), [600.0, 150.0], "to the column");
+    }
 
     #[test]
     fn find_reaches_into_closed_details() {

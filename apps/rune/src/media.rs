@@ -2,7 +2,8 @@
 //!
 //! Raster files decode on Rune's image worker. SVG (local, remote, and every formula) is
 //! rasterised here by resvg at twice its size, with the system fonts loaded, so badges keep their
-//! text. Remote files are fetched with ureq.
+//! text. Remote files are fetched with ureq. The work runs on a few threads, with remote files on
+//! their own, so a slow server doesn't hold up what's on disk.
 
 use crate::doc::ImageSrc;
 use crate::theme::Palette;
@@ -10,7 +11,7 @@ use resvg::{tiny_skia, usvg};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Pixels per point for everything this module rasterises.
 pub const SCALE: f32 = 2.0;
@@ -20,6 +21,8 @@ const CACHE_LIMIT: usize = 600;
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 /// How long a remote picture may take, so a server that never answers doesn't leave it loading.
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Threads fetching remote files at once.
+const REMOTE_THREADS: usize = 4;
 
 #[derive(Clone)]
 pub enum Asset {
@@ -37,6 +40,39 @@ enum Done {
     Failed(String, String),
 }
 
+type Job = Box<dyn FnOnce() + Send>;
+
+/// A few threads taking jobs in the order they come, started with the first.
+struct Pool {
+    threads: usize,
+    jobs: Option<Sender<Job>>,
+}
+
+impl Pool {
+    fn new(threads: usize) -> Pool {
+        Pool { threads, jobs: None }
+    }
+
+    fn run(&mut self, job: Job) {
+        let threads = self.threads;
+        let jobs = self.jobs.get_or_insert_with(|| {
+            let (tx, rx) = channel::<Job>();
+            let rx = Arc::new(Mutex::new(rx));
+            for _ in 0..threads {
+                let rx = rx.clone();
+                // They end once the pool is dropped and its queue is empty.
+                let _ = std::thread::Builder::new().name("mdow-media".into()).spawn(move || {
+                    while let Some(job) = rx.lock().ok().and_then(|r| r.recv().ok()) {
+                        job();
+                    }
+                });
+            }
+            tx
+        });
+        let _ = jobs.send(job);
+    }
+}
+
 pub struct Media {
     cache: Option<rune::ImageCache>,
     waker: Option<rune::Waker>,
@@ -49,6 +85,8 @@ pub struct Media {
     depth_rx: Receiver<(String, f32)>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
+    local: Pool,
+    remote: Pool,
     /// Keys looked up that were never requested, which would never draw.
     #[cfg(test)]
     pub missed: std::cell::RefCell<Vec<String>>,
@@ -68,6 +106,8 @@ impl Default for Media {
             depth_rx,
             tx,
             rx,
+            local: Pool::new(std::thread::available_parallelism().map_or(2, |n| n.get().min(4))),
+            remote: Pool::new(REMOTE_THREADS),
             #[cfg(test)]
             missed: Default::default(),
         }
@@ -131,17 +171,19 @@ impl Media {
         self.depths.retain(|k, _| assets.contains_key(k));
     }
 
-    fn spawn(&self, work: impl FnOnce() -> Done + Send + 'static) {
+    /// Runs `work` on the remote pool or the local one, and lands what it makes.
+    fn spawn(&mut self, remote: bool, work: impl FnOnce() -> Done + Send + 'static) {
         let tx = self.tx.clone();
         let waker = self.waker.clone();
-        std::thread::spawn(move || {
+        let pool = if remote { &mut self.remote } else { &mut self.local };
+        pool.run(Box::new(move || {
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
                 .unwrap_or_else(|_| Done::Failed(String::new(), "The worker stopped.".into()));
             let _ = tx.send(done);
             if let Some(w) = waker {
                 w();
             }
-        });
+        }));
     }
 
     pub fn request_image(&mut self, src: &ImageSrc) {
@@ -155,13 +197,15 @@ impl Media {
             }
             ImageSrc::File(path) => {
                 let dir = path.parent().map(|p| p.to_path_buf());
-                self.spawn(move || match crate::files::read_bounded(&path, MAX_IMAGE_BYTES) {
-                    Ok(bytes) => decode(key, bytes, dir),
-                    Err(e) => Done::Failed(key, e.title().to_string()),
+                self.spawn(false, move || {
+                    match crate::files::read_bounded(&path, MAX_IMAGE_BYTES) {
+                        Ok(bytes) => decode(key, bytes, dir),
+                        Err(e) => Done::Failed(key, e.title().to_string()),
+                    }
                 });
             }
             ImageSrc::Remote(url) => {
-                self.spawn(move || match fetch(&url, FETCH_TIMEOUT) {
+                self.spawn(true, move || match fetch(&url, FETCH_TIMEOUT) {
                     Ok(bytes) => decode(key, bytes, None),
                     Err(e) => Done::Failed(key, e),
                 });
@@ -176,7 +220,7 @@ impl Media {
         }
         let tex = tex.to_string();
         let color = palette.text.hex();
-        self.spawn(move || match math_svg(&tex, &color, size, true) {
+        self.spawn(false, move || match math_svg(&tex, &color, size, true) {
             Ok((svg, _)) => raster(key, svg.as_bytes(), None),
             Err(e) => Done::Failed(key, e),
         });
@@ -193,13 +237,18 @@ impl Media {
         let depths = self.depth_tx.clone();
         // STIX Two's x-height is larger than the body faces', so formulas set a little smaller.
         let set = (size * 0.92).round();
-        self.spawn(move || match math_svg(&tex, &color, set, false) {
+        self.spawn(false, move || match math_svg(&tex, &color, set, false) {
             Ok((svg, depth)) => {
                 let _ = depths.send((key.clone(), depth));
                 raster(key, svg.as_bytes(), None)
             }
             Err(e) => Done::Failed(key, e),
         });
+    }
+
+    /// Something requested is still on its way.
+    pub fn loading(&self) -> bool {
+        !self.decoding.is_empty() || self.assets.values().any(|a| matches!(a, Asset::Pending))
     }
 
     pub fn depth(&self, key: &str) -> f32 {
@@ -373,6 +422,34 @@ mod tests {
         // It loses most of them: the cache lets go of those.
         pass(&mut media, 5);
         assert!(media.assets.len() < CACHE_LIMIT, "{}", media.assets.len());
+    }
+
+    #[test]
+    fn thousands_of_requests_share_a_few_threads_and_all_land() {
+        let threads = || std::fs::read_dir("/proc/self/task").map_or(0, |d| d.count());
+        let before = threads();
+        let mut media = Media::default();
+        media.setup(Arc::new(|| {}));
+        let p = Palette::get(false);
+        let files: Vec<ImageSrc> = (0..1500)
+            .map(|i| ImageSrc::File(std::path::PathBuf::from(format!("/nonexistent/{i}.png"))))
+            .collect();
+        files.iter().for_each(|src| media.request_image(src));
+        (0..500).for_each(|i| media.request_inline_math(&format!("x^{{{i}}}"), &p, 16.0));
+        // Other tests run alongside and have threads of their own, but not hundreds.
+        if cfg!(target_os = "linux") {
+            assert!(threads() < before + 50, "{before} threads, then {}", threads());
+        }
+        let began = std::time::Instant::now();
+        while media.loading() {
+            assert!(began.elapsed().as_secs() < 60, "everything lands");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            media.poll();
+        }
+        assert_eq!(media.assets.len(), 2000);
+        assert!(files.iter().all(|f| matches!(media.get(&image_key(f)), Some(Asset::Failed(_)))));
+        let formulas = media.assets.values().filter(|a| matches!(a, Asset::Ready(..))).count();
+        assert_eq!(formulas, 500);
     }
 
     #[test]

@@ -60,7 +60,7 @@ pub enum Inline {
     Sup(Vec<Inline>),
     Sub(Vec<Inline>),
     Link { url: String, children: Vec<Inline> },
-    Image { src: String, alt: String },
+    Image { src: ImageSrc, alt: String },
     Break,
     Math(String),
     FootnoteRef(String),
@@ -157,6 +157,17 @@ pub enum ImageSrc {
     File(PathBuf),
     Remote(String),
     Missing,
+}
+
+impl ImageSrc {
+    /// Its file's name, without folders or query: what a picture with no alt text is called.
+    pub fn name(&self) -> String {
+        match self {
+            ImageSrc::File(path) => file_name(&path.to_string_lossy()),
+            ImageSrc::Remote(url) => file_name(url),
+            ImageSrc::Missing => String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -495,11 +506,11 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
             ctx.title = frontmatter_title(raw);
         }
         NodeValue::Paragraph => {
-            let inlines = convert_inlines(node);
-            paragraph_blocks(inlines, ctx, out);
+            let inlines = convert_inlines(node, ctx.base_dir);
+            paragraph_blocks(inlines, out);
         }
         NodeValue::Heading(heading) => {
-            let inlines = convert_inlines(node);
+            let inlines = convert_inlines(node, ctx.base_dir);
             out.push(Block::Heading { level: heading.level, inlines, slug: String::new() });
         }
         NodeValue::CodeBlock(code) => {
@@ -564,7 +575,7 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
             for row in node.children() {
                 let is_header = matches!(&row.data().value, NodeValue::TableRow(r) if r.header);
                 let cells: Vec<Vec<Inline>> =
-                    row.children().map(|cell| convert_inlines(cell)).collect();
+                    row.children().map(|cell| convert_inlines(cell, ctx.base_dir)).collect();
                 if is_header { head = cells } else { rows.push(cells) }
             }
             out.push(Block::Table(Table { aligns, head, rows }));
@@ -583,7 +594,10 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
                 for part in item.children() {
                     match &part.data().value {
                         NodeValue::DescriptionTerm => {
-                            let term = part.children().flat_map(convert_inlines).collect();
+                            let term = part
+                                .children()
+                                .flat_map(|n| convert_inlines(n, ctx.base_dir))
+                                .collect();
                             defs.push(Definition { term, details: Vec::new() });
                         }
                         _ => {
@@ -602,7 +616,7 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
         NodeValue::Document => out.extend(children_blocks(node, ctx, depth)),
         _ => {
             // Anything else that holds inline content reads as a paragraph.
-            let inlines = convert_inlines(node);
+            let inlines = convert_inlines(node, ctx.base_dir);
             if !inlines.is_empty() {
                 out.push(Block::Paragraph(inlines));
             }
@@ -612,7 +626,7 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
 
 /// A paragraph of nothing but images (badges, screenshots) becomes an image row; a lone display
 /// formula becomes a math block.
-fn paragraph_blocks(inlines: Vec<Inline>, ctx: &Ctx, out: &mut Vec<Block>) {
+fn paragraph_blocks(inlines: Vec<Inline>, out: &mut Vec<Block>) {
     let blank = |i: &Inline| {
         matches!(i, Inline::Break) || matches!(i, Inline::Text(t) if t.trim().is_empty())
     };
@@ -623,16 +637,14 @@ fn paragraph_blocks(inlines: Vec<Inline>, ctx: &Ctx, out: &mut Vec<Block>) {
     let image_of = |inline: &Inline| -> Option<Image> {
         match inline {
             Inline::Image { src, alt } => {
-                Some(Image { src: resolve_image(src, ctx.base_dir), alt: alt.clone(), link: None })
+                Some(Image { src: src.clone(), alt: alt.clone(), link: None })
             }
             Inline::Link { url, children } => {
                 let inner: Vec<&Inline> = children.iter().filter(|i| !blank(i)).collect();
                 match inner.as_slice() {
-                    [Inline::Image { src, alt }] => Some(Image {
-                        src: resolve_image(src, ctx.base_dir),
-                        alt: alt.clone(),
-                        link: Some(url.clone()),
-                    }),
+                    [Inline::Image { src, alt }] => {
+                        Some(Image { src: src.clone(), alt: alt.clone(), link: Some(url.clone()) })
+                    }
                     _ => None,
                 }
             }
@@ -756,11 +768,12 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-fn convert_inlines<'a>(node: Node<'a>) -> Vec<Inline> {
-    inlines_at(node, 0)
+/// The inlines in `node`, its pictures found from `base`, the document's folder.
+fn convert_inlines<'a>(node: Node<'a>, base: &Path) -> Vec<Inline> {
+    inlines_at(node, 0, base)
 }
 
-fn inlines_at<'a>(node: Node<'a>, depth: usize) -> Vec<Inline> {
+fn inlines_at<'a>(node: Node<'a>, depth: usize, base: &Path) -> Vec<Inline> {
     if depth >= MAX_INLINE_NESTING {
         return vec![Inline::Text(flat_text(node))];
     }
@@ -779,30 +792,44 @@ fn inlines_at<'a>(node: Node<'a>, depth: usize) -> Vec<Inline> {
             NodeValue::SoftBreak => push(&mut stack, Inline::Text(" ".to_string())),
             NodeValue::LineBreak => push(&mut stack, Inline::Break),
             NodeValue::Code(code) => push(&mut stack, Inline::Code(code.literal.clone())),
-            NodeValue::Emph(_) => push(&mut stack, Inline::Emph(inlines_at(child, depth + 1))),
-            NodeValue::Strong(_) => push(&mut stack, Inline::Strong(inlines_at(child, depth + 1))),
+            NodeValue::Emph(_) => {
+                push(&mut stack, Inline::Emph(inlines_at(child, depth + 1, base)))
+            }
+            NodeValue::Strong(_) => {
+                push(&mut stack, Inline::Strong(inlines_at(child, depth + 1, base)))
+            }
             NodeValue::Strikethrough(_) => {
-                push(&mut stack, Inline::Strike(inlines_at(child, depth + 1)))
+                push(&mut stack, Inline::Strike(inlines_at(child, depth + 1, base)))
             }
             NodeValue::Underline => {
-                push(&mut stack, Inline::Underline(inlines_at(child, depth + 1)))
+                push(&mut stack, Inline::Underline(inlines_at(child, depth + 1, base)))
             }
             NodeValue::Highlight | NodeValue::Insert => {
-                push(&mut stack, Inline::Mark(inlines_at(child, depth + 1)))
+                push(&mut stack, Inline::Mark(inlines_at(child, depth + 1, base)))
             }
-            NodeValue::Superscript => push(&mut stack, Inline::Sup(inlines_at(child, depth + 1))),
-            NodeValue::Subscript => push(&mut stack, Inline::Sub(inlines_at(child, depth + 1))),
+            NodeValue::Superscript => {
+                push(&mut stack, Inline::Sup(inlines_at(child, depth + 1, base)))
+            }
+            NodeValue::Subscript => {
+                push(&mut stack, Inline::Sub(inlines_at(child, depth + 1, base)))
+            }
             NodeValue::Link(link) => push(
                 &mut stack,
-                Inline::Link { url: link.url.clone(), children: inlines_at(child, depth + 1) },
+                Inline::Link {
+                    url: link.url.clone(),
+                    children: inlines_at(child, depth + 1, base),
+                },
             ),
             NodeValue::WikiLink(link) => push(
                 &mut stack,
-                Inline::Link { url: link.url.clone(), children: inlines_at(child, depth + 1) },
+                Inline::Link {
+                    url: link.url.clone(),
+                    children: inlines_at(child, depth + 1, base),
+                },
             ),
             NodeValue::Image(link) => {
-                let alt = inline_text(&inlines_at(child, depth + 1));
-                push(&mut stack, Inline::Image { src: link.url.clone(), alt })
+                let alt = inline_text(&inlines_at(child, depth + 1, base));
+                push(&mut stack, Inline::Image { src: resolve_image(&link.url, base), alt })
             }
             NodeValue::FootnoteReference(r) => {
                 push(&mut stack, Inline::FootnoteRef(r.ix.to_string()))
@@ -838,7 +865,7 @@ fn inlines_at<'a>(node: Node<'a>, depth: usize) -> Vec<Inline> {
                 } else if name == "img" {
                     let src = attr(tag, "src").unwrap_or_default();
                     let alt = attr(tag, "alt").unwrap_or_default();
-                    push(&mut stack, Inline::Image { src, alt });
+                    push(&mut stack, Inline::Image { src: resolve_image(&src, base), alt });
                 } else if !tag.ends_with("/>")
                     && !name.is_empty()
                     && name != "wbr"
@@ -850,7 +877,7 @@ fn inlines_at<'a>(node: Node<'a>, depth: usize) -> Vec<Inline> {
                 }
             }
             _ => {
-                let nested = inlines_at(child, depth + 1);
+                let nested = inlines_at(child, depth + 1, base);
                 stack.last_mut().expect("frame").2.extend(nested);
             }
         }
