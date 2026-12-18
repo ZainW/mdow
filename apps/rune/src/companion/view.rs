@@ -1410,7 +1410,15 @@ fn open_reply_link(s: &mut App, href: &str, tx: &mut Tx) {
         Some(LinkTarget::External(url)) => {
             let _ = tx.open_url(&url);
         }
-        Some(LinkTarget::Document(path, _)) if path.exists() => s.open_paths(&[path], tx),
+        Some(LinkTarget::Document(path, anchor)) if path.exists() => {
+            s.open_paths(std::slice::from_ref(&path), tx);
+            // Wherever it shows, opened just now or already, it scrolls to the heading.
+            let path = crate::files::normalize(&path);
+            let shown = s.tab().panes.iter().find(|p| p.path() == Some(path.as_path()));
+            if let (Some(pane), Some(anchor)) = (shown.map(|p| p.id), anchor) {
+                s.navigate(pane, &path, Some(anchor), false);
+            }
+        }
         Some(LinkTarget::Document(path, _)) => {
             s.show_toast(format!("{} doesn't exist.", crate::files::display_name(&path)))
         }
@@ -2310,6 +2318,28 @@ mod tests {
         assert_eq!(mention_query("mail me@x"), None);
         assert_eq!(mention_query("@notes done"), None);
         assert_eq!(mention_query("plain"), None);
+    }
+
+    #[test]
+    fn reply_links_to_documents_scroll_to_their_heading() {
+        let dir = crate::tests::TempDir::new("reply-link");
+        let filler: String = (0..100).map(|i| format!("Paragraph {i}.\n\n")).collect();
+        std::fs::write(dir.join("long.md"), format!("# Long\n\n{filler}## Setup\n\n{filler}"))
+            .unwrap();
+        let env = rune::Env { system_dark: false, scale: 2.0 };
+        let app = App::new("test".into(), Vec::new());
+        let mut rt = rune::Runtime::new(app, crate::ui::view, (1100.0, 800.0), env);
+        rt.poll = Some(|s, now, tx| s.poll(now, tx));
+        rt.update(|s, tx| {
+            s.companion.directory = Some(dir.to_string_lossy().into_owned());
+            open_reply_link(s, "long.md#setup", tx);
+        });
+        for i in 1..10 {
+            rt.frame(i as f64 / 60.0);
+        }
+        let pane = rt.state.tab().pane();
+        assert_eq!(pane.path(), Some(crate::files::normalize(&dir.join("long.md")).as_path()));
+        assert_eq!(pane.visible.start, 101, "the Setup heading is at the top");
     }
 
     #[test]
