@@ -267,6 +267,8 @@ fn main() {
             perf::frame_drawn();
             perf::bench_frame();
         })
+        // A `--settle` snapshot waits for the pictures and formulas it shows.
+        .settle_ready(std::time::Duration::from_secs(20), |s: &App| !s.media.loading())
         .chrome(CHROME)
         .titlebar(Titlebar::new(theme::HEADER_HEIGHT));
     let app = if platform::MAC {

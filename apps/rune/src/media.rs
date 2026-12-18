@@ -202,6 +202,11 @@ impl Media {
         });
     }
 
+    /// Something requested is still on its way.
+    pub fn loading(&self) -> bool {
+        !self.decoding.is_empty() || self.assets.values().any(|a| matches!(a, Asset::Pending))
+    }
+
     pub fn depth(&self, key: &str) -> f32 {
         self.depths.get(key).copied().unwrap_or(0.0)
     }
