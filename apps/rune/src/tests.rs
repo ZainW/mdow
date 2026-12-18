@@ -1,14 +1,41 @@
 //! The window driven through Rune's headless runtime: open, navigate, find, tabs, split.
 
-use crate::app::{App, Cmd, OpenIn};
+use crate::app::{App, Cmd};
+use crate::reader::blocks::Wanted;
 use rune::{Env, Runtime};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-fn fixture() -> PathBuf {
-    // One folder per test: tests run in parallel and rewrite their files.
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("mdow-rune-tests-{}-{n}", std::process::id()));
+/// A folder of its own under the system's temporary one, removed with what's in it when dropped.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new(name: &str) -> TempDir {
+        // One folder each: tests run in parallel and rewrite their files.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("mdow-{name}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture() -> TempDir {
+    let dir = TempDir::new("rune-tests");
     std::fs::create_dir_all(dir.join("guide")).unwrap();
     std::fs::write(dir.join("README.md"), "# Readme\n\nSee [the guide](guide/intro.md#setup) and [below](#usage).\n\n## Usage\n\nUse the thing. The thing works.\n").unwrap();
     std::fs::write(dir.join("guide/intro.md"), "# Intro\n\ntext\n\n## Setup\n\nsteps\n").unwrap();
@@ -19,6 +46,7 @@ fn runtime(paths: Vec<PathBuf>) -> Runtime<App> {
     let env = Env { system_dark: false, scale: 2.0 };
     let mut rt =
         Runtime::new(App::new("test".into(), paths), crate::ui::view, (1100.0, 800.0), env);
+    rt.poll = Some(|s, now, tx| s.poll(now, tx));
     rt.frame(0.0);
     rt
 }
@@ -40,6 +68,14 @@ fn links_open_documents_in_place_and_back_returns() {
     rt.frame(1.0 / 60.0);
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
     assert!(rt.state.can_go(true));
+
+    // With ⌘, in a new tab.
+    let cmd = rune::Mods { cmd: true, ..rune::Mods::default() };
+    rt.physical_input(rune::PhysicalInput::Modifiers(cmd));
+    rt.update(|s, tx| s.open_link(pane, "guide/intro.md", tx));
+    assert_eq!((rt.state.tabs.len(), rt.state.active), (2, 1));
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
+    assert!(!rt.state.can_go(false));
 }
 
 #[test]
@@ -62,10 +98,49 @@ fn find_counts_and_steps_through_matches() {
 }
 
 #[test]
+fn find_ignores_case_and_accents() {
+    let dir = fixture();
+    std::fs::write(dir.join("cafe.md"), "# Café\n\nThe CAFE and the café.\n\n- a `Cafe` item\n")
+        .unwrap();
+    let mut rt = runtime(vec![dir.join("cafe.md")]);
+    let ranges = |rt: &mut Runtime<App>, query: &str| {
+        rt.update(|s, tx| {
+            s.run(Cmd::Find, tx);
+            s.find.as_mut().unwrap().query.replace_text(query);
+            s.find_changed(tx);
+        });
+        let f = rt.state.find.as_ref().unwrap();
+        f.matches.iter().map(|m| (m.row, m.text, m.range.clone())).collect::<Vec<_>>()
+    };
+    let caf = vec![(0, 0, 0..3), (1, 0, 4..7), (1, 0, 17..20), (2, 0, 5..8)];
+    assert_eq!(ranges(&mut rt, "CAF"), caf);
+    assert_eq!(ranges(&mut rt, "cafe").len(), 4, "an unaccented query finds both spellings");
+    assert_eq!(ranges(&mut rt, "café").len(), 2, "an accented one only the accented");
+}
+
+#[test]
+fn formulas_are_made_as_their_rows_come_near() {
+    let dir = fixture();
+    let filler: String = (0..300).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    std::fs::write(dir.join("math.md"), format!("{filler}```math\nx^2\n```\n")).unwrap();
+    let mut rt = runtime(vec![dir.join("math.md")]);
+    let key = |s: &App| crate::media::math_key("x^2", s.palette().id, s.prefs.font_size() * 1.1);
+    rt.update(|s, tx| {
+        s.poll(0.0, tx);
+    });
+    assert!(rt.state.media.get(&key(&rt.state)).is_none(), "not while it's far off");
+    let pane = rt.state.tab().pane().id;
+    rt.update(|s, _| {
+        s.rows_visible(pane, 270..290);
+    });
+    assert!(rt.state.media.get(&key(&rt.state)).is_some(), "made once it's near");
+}
+
+#[test]
 fn tabs_open_close_and_switch() {
     let dir = fixture();
     let mut rt = runtime(vec![dir.join("README.md")]);
-    rt.update(|s, _| s.open_path(&dir.join("guide/intro.md"), OpenIn::NewTab));
+    rt.update(|s, tx| s.open_in_front(&dir.join("guide/intro.md"), true, tx));
     assert_eq!(rt.state.tabs.len(), 2);
     assert_eq!(rt.state.active, 1);
     rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
@@ -74,6 +149,37 @@ fn tabs_open_close_and_switch() {
     assert_eq!(rt.state.tabs.len(), 1);
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
     rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn the_tab_strip_scrolls_to_the_tab_in_front() {
+    let dir = fixture();
+    let paths: Vec<PathBuf> = (0..12)
+        .map(|i| {
+            let p = dir.join(format!("doc{i}.md"));
+            std::fs::write(&p, format!("# Doc {i}\n")).unwrap();
+            p
+        })
+        .collect();
+    let mut rt = runtime(paths);
+    let settle = |rt: &mut Runtime<App>, from: f64| {
+        for i in 0..60 {
+            rt.frame(from + i as f64 / 60.0);
+        }
+    };
+    settle(&mut rt, 0.0);
+    // The strip scrolls between the Forward and New Tab buttons.
+    let (left, right) = (rt.find("forward").unwrap().0, rt.find("new-tab").unwrap().0);
+    let shown = |rt: &Runtime<App>, i: usize| {
+        let (x, _) = rt.find(&format!("t-{}", rt.state.tabs[i].id)).unwrap();
+        (left..right).contains(&x)
+    };
+    assert_eq!(rt.state.active, 11);
+    assert!(shown(&rt, 11), "the last one opened shows");
+    assert!(!shown(&rt, 0), "the tabs don't all fit");
+    rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
+    settle(&mut rt, 1.0);
+    assert!(shown(&rt, 0));
 }
 
 #[test]
@@ -99,6 +205,397 @@ fn opening_a_folder_lists_it_and_opens_its_readme() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.tab().scan.as_ref().is_some_and(|s| !s.tree.is_empty()));
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
+    let scan = rt.state.tab().scan.clone();
+    rt.update(|s, tx| s.run(Cmd::NewTab, tx));
+    assert_eq!(rt.state.active, 1);
+    assert_eq!(rt.state.tab().scan, scan, "a new tab lists the same folder");
+}
+
+/// Runs frames until the folder search for the query in the field has finished.
+fn finish_search(rt: &mut Runtime<App>) {
+    for _ in 0..300 {
+        rt.frame(1.0 / 60.0);
+        if rt.state.folder_search.results.is_some() && !rt.state.folder_search.running {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the search didn't finish");
+}
+
+#[test]
+fn searching_the_folder_opens_a_match_with_find_on_it() {
+    let dir = fixture();
+    let long: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    std::fs::write(dir.join("long.md"), long + "The needle.\n\nAnother needle.\n").unwrap();
+    let mut rt = runtime(Vec::new());
+    // The search starts, and its results land, in `poll`, as in the app.
+    rt.poll = Some(|s, now, tx| s.poll(now, tx));
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    let results = rt.state.folder_search.results.clone().expect("the search finished");
+    assert_eq!(results.total, 2);
+    let file = &results.files[0];
+    assert_eq!(file.path, crate::files::normalize(&dir.join("long.md")));
+    let path = file.path.clone();
+    rt.update(|s, tx| crate::folder_search::open_hit(s, &path, 1, false, tx));
+    rt.frame(10.0);
+    rt.frame(10.0 + 1.0 / 60.0);
+    assert_eq!(current(&rt), Some(path));
+    let f = rt.state.find.as_ref().expect("find is open");
+    assert_eq!((f.query.text.as_str(), f.matches.len(), f.current), ("needle", 2, Some(1)));
+    let pane = rt.state.tab().pane().id;
+    let row = f.matches[1].row;
+    assert!(rt.find(&crate::reader::row_key(pane, row)).is_some(), "scrolled to the match");
+}
+
+#[test]
+fn an_html_hit_waits_for_its_page_and_another_document_cancels_it() {
+    let dir = fixture();
+    std::fs::write(dir.join("page.html"), "<p>One needle.</p><p>Two needles.</p>").unwrap();
+    let page = crate::files::normalize(&dir.join("page.html"));
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    rt.update(|s, tx| s.open_in_front(&page, false, tx));
+    rt.frame(1.0 / 60.0);
+    let pane = rt.state.tab().pane().id;
+    rt.update(|s, tx| {
+        // Stands in for the Mac, which shows the page itself in a web view.
+        s.tab_mut().pane_mut().doc.as_mut().unwrap().html = true;
+        crate::folder_search::open_hit(s, &page, 1, false, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let wanted =
+        crate::webview::Reveal { pane, path: page.clone(), query: "needle".into(), ordinal: 1 };
+    assert_eq!(rt.state.web_reveal, Some(wanted), "kept until the page's web view takes it");
+    rt.update(|s, tx| s.open_in_front(&dir.join("README.md"), false, tx));
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.web_reveal, None);
+}
+
+#[test]
+fn the_keyboard_moves_through_folder_search_results() {
+    let dir = fixture();
+    std::fs::write(dir.join("notes.md"), "One needle.\n\nTwo needles.\n\nThree needles.\n")
+        .unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    let key = |key, cmd| rune::KeyEvent { key, mods: rune::Mods { cmd, ..rune::Mods::default() } };
+    for k in [rune::Key::Down, rune::Key::Down, rune::Key::Down, rune::Key::Down, rune::Key::Up] {
+        rt.key(key(k, false));
+        rt.frame(10.0);
+    }
+    assert_eq!(rt.state.folder_search.selected, Some((notes.clone(), 1)), "stops at the last");
+    rt.key(key(rune::Key::Enter, false));
+    rt.frame(10.0);
+    assert_eq!(current(&rt), Some(notes.clone()));
+    assert_eq!(rt.state.find.as_ref().unwrap().current, Some(1));
+
+    rt.update(|s, _| s.folder_search.query.focused = true);
+    rt.frame(10.0 + 1.0 / 60.0);
+    rt.key(key(rune::Key::Up, false));
+    rt.key(key(rune::Key::Enter, true));
+    rt.frame(10.0 + 2.0 / 60.0);
+    assert_eq!(rt.state.tabs.len(), 2, "⌘Return opens a new tab");
+    assert_eq!(rt.state.find.as_ref().unwrap().current, Some(0));
+}
+
+#[test]
+fn editing_a_document_searches_the_folder_again() {
+    let dir = fixture();
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    std::fs::write(&notes, "One needle.\n").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 1);
+    // Saved again: the folder lists the same documents.
+    std::fs::write(&notes, "One needle.\n\nTwo needles.\n").unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&notes), tx);
+    });
+    finish_search(&mut rt);
+    assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 2);
+}
+
+#[test]
+fn folder_search_opens_no_match_of_a_query_it_has_replaced() {
+    let dir = fixture();
+    std::fs::write(dir.join("notes.md"), "A needle.\n").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    let readme = current(&rt);
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    let enter = rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() };
+
+    // Return as the query changes, and a click while the new search runs.
+    rt.update(|s, _| s.folder_search.query.replace_text("thing"));
+    rt.key(enter.clone());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.folder_search.running);
+    rt.click(&format!("search-hit-{}-0", notes.display()));
+    assert_eq!(current(&rt), readme, "needle's matches don't open while thing is searched");
+
+    finish_search(&mut rt);
+    rt.click("search-field");
+    rt.key(enter);
+    rt.frame(1.0 / 60.0);
+    let f = rt.state.find.as_ref().expect("thing's first match opened");
+    assert_eq!((f.query.text.as_str(), f.matches.len()), ("thing", 2));
+}
+
+#[test]
+fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.set_folder(&dir));
+    rt.frame(1.0 / 60.0);
+    let id = |p: PathBuf| crate::files::tree_id(&crate::files::normalize(&p));
+    let (readme, guide, intro) =
+        (id(dir.join("README.md")), id(dir.join("guide")), id(dir.join("guide/intro.md")));
+    let selected = |rt: &Runtime<App>, id: &str| rt.state.tab().files.model.is_selected(id);
+    assert!(selected(&rt, &readme));
+
+    rt.click(&guide);
+    assert!(rt.state.tab().files.model.is_expanded(&guide));
+    assert!(selected(&rt, &readme), "opening a folder leaves the document selected");
+    std::fs::write(dir.join("guide/new.md"), "# New\n").unwrap();
+    rt.update(|s, tx| s.run(Cmd::Reload, tx));
+    assert!(rt.state.tab().files.model.is_expanded(&guide), "a rescan keeps open folders");
+    assert!(rt.state.tab().files.model.contains(&id(dir.join("guide/new.md"))));
+
+    rt.click(&intro);
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
+    assert!(selected(&rt, &intro));
+
+    // The keyboard moves through the tree, and Return opens.
+    rt.click(&guide);
+    rt.click(&guide);
+    let key = |key| rune::KeyEvent { key, mods: rune::Mods::default() };
+    rt.key(key(rune::Key::Down));
+    rt.key(key(rune::Key::Down));
+    rt.frame(1.0 / 60.0);
+    assert!(selected(&rt, &readme));
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
+    rt.key(key(rune::Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
+
+    let (x, y) = rt.find(&intro).unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.popup_menu().is_some());
+    rt.resolve_popup(Some("tab")).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.tabs.len(), 2);
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
+}
+
+#[test]
+fn a_tab_coming_forward_shows_the_files_filter() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::NewTab, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let shown = |rt: &Runtime<App>| rt.state.tab().files.model.visible_len();
+    assert_eq!(shown(&rt), 2, "guide and README.md");
+    rt.update(|s, _| s.files_filter.replace_text("intro"));
+    rt.frame(2.0 / 60.0);
+    assert_eq!(shown(&rt), 2, "guide and intro.md");
+    rt.click(&format!("t-{}", rt.state.tabs[0].id));
+    assert_eq!(rt.state.active, 0);
+    assert!(rt.state.tab().files.model.is_filtering(), "the first tab's tree is filtered too");
+    let readme = crate::files::tree_id(&crate::files::normalize(&dir.join("README.md")));
+    assert_eq!(rt.state.tab().files.model.visible_row(&readme), None);
+}
+
+#[test]
+fn documents_open_in_the_pane_in_front_or_with_cmd_in_a_new_tab() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.set_folder(&dir));
+    rt.update(|s, tx| s.run(Cmd::ToggleSplit, tx));
+    rt.frame(1.0 / 60.0);
+    let (readme, intro) = (dir.join("README.md"), dir.join("guide/intro.md"));
+    let (readme, intro) = (crate::files::normalize(&readme), crate::files::normalize(&intro));
+    let id = |p: &Path| crate::files::tree_id(&crate::files::normalize(p));
+    let panes = |rt: &Runtime<App>| -> Vec<Option<PathBuf>> {
+        rt.state.tab().panes.iter().map(|p| p.path().map(Path::to_path_buf)).collect()
+    };
+    let hold_cmd = |rt: &mut Runtime<App>, cmd: bool| {
+        let mods = rune::Mods { cmd, ..rune::Mods::default() };
+        rt.physical_input(rune::PhysicalInput::Modifiers(mods));
+    };
+
+    // A click opens in the pane with the keyboard, the split's second, which can go back.
+    rt.click(&id(&dir.join("guide")));
+    rt.click(&id(&intro));
+    assert_eq!(panes(&rt), [Some(readme.clone()), Some(intro.clone())]);
+    assert_eq!(rt.state.tab().pane().back.len(), 1);
+    assert_eq!((rt.state.tabs.len(), rt.state.window_title()), (1, "intro.md".into()));
+
+    // With ⌘, a new tab; an empty tab in front is used instead.
+    hold_cmd(&mut rt, true);
+    rt.click(&id(&readme));
+    hold_cmd(&mut rt, false);
+    assert_eq!((rt.state.tabs.len(), rt.state.active), (2, 1));
+    assert_eq!(panes(&rt), [Some(readme.clone())]);
+    assert!(rt.state.tab().pane().back.is_empty());
+    rt.update(|s, tx| s.run(Cmd::NewTab, tx));
+    rt.frame(1.0 / 60.0);
+    hold_cmd(&mut rt, true);
+    rt.click(&id(&readme));
+    hold_cmd(&mut rt, false);
+    assert_eq!((rt.state.tabs.len(), panes(&rt)), (3, vec![Some(readme.clone())]));
+
+    // Quick Open: Return opens here, ⌘Return in a new tab.
+    let quick_open = |rt: &mut Runtime<App>, query: &str, cmd: bool| {
+        // The modifier keys are down before the key, as a keyboard sends them.
+        rt.update(|s, tx| {
+            s.run(Cmd::QuickOpen, tx);
+            s.quick_open.as_mut().unwrap().query.replace_text(query);
+        });
+        rt.frame(1.0 / 60.0);
+        let mods = rune::Mods { cmd, ..rune::Mods::default() };
+        rt.physical_input(rune::PhysicalInput::Modifiers(mods));
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods });
+        rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
+        rt.frame(1.0 / 60.0);
+    };
+    quick_open(&mut rt, "intro", false);
+    assert_eq!((rt.state.tabs.len(), panes(&rt)), (3, vec![Some(intro.clone())]));
+    assert_eq!(rt.state.tab().pane().back.len(), 1);
+    quick_open(&mut rt, "readme", true);
+    assert_eq!((rt.state.tabs.len(), panes(&rt)), (4, vec![Some(readme.clone())]));
+    assert_eq!(rt.state.window_title(), "README.md");
+}
+
+#[test]
+fn the_sidebar_tabs_and_outline_take_the_keyboard() {
+    use crate::prefs::{self, SidebarMode};
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|s, _| {
+        s.prefs = prefs::update(|p| {
+            p.sidebar_open = true;
+            p.sidebar_mode = SidebarMode::Outline;
+        })
+    });
+    rt.frame(1.0 / 60.0);
+    let key = |key| rune::KeyEvent { key, mods: rune::Mods::default() };
+    let focused = |rt: &mut Runtime<App>| {
+        let mut out = None;
+        rt.update(|_, tx| out = tx.focused().map(str::to_owned));
+        out
+    };
+
+    rt.update(|_, tx| tx.focus("outline-0", true));
+    rt.key(key(rune::Key::Down));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(focused(&mut rt).as_deref(), Some("outline-1"));
+
+    rt.update(|_, tx| tx.focus("sidebar-outline", true));
+    rt.key(key(rune::Key::Right));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.prefs.sidebar_mode, SidebarMode::Files);
+    assert_eq!(focused(&mut rt).as_deref(), Some("sidebar-files"));
+}
+
+#[test]
+fn launching_with_a_folder_and_its_readme_opens_it_once() {
+    let dir = fixture();
+    let rt = runtime(vec![dir.to_path_buf(), dir.join("README.md")]);
+    assert_eq!(rt.state.tabs.len(), 1);
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
+    let rt =
+        runtime(vec![dir.join("README.md"), dir.join("guide/intro.md"), dir.join("README.md")]);
+    assert_eq!(rt.state.tabs.len(), 2);
+    assert_eq!(rt.state.active, 0, "the document named again is brought forward");
+}
+
+#[test]
+fn a_document_that_goes_away_shows_why() {
+    use crate::files::ErrorKind;
+    let dir = fixture();
+    let path = dir.join("README.md");
+    let mut rt = runtime(vec![path.clone()]);
+    let error = |rt: &mut Runtime<App>| {
+        rt.update(|s, tx| s.run(Cmd::Reload, tx));
+        rt.frame(1.0 / 60.0);
+        rt.state.tab().pane().doc.as_ref().and_then(|d| d.error)
+    };
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(error(&mut rt), Some(ErrorKind::NotFound));
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(error(&mut rt), Some(ErrorKind::ReadError), "a folder where the file was");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, "# Back\n").unwrap();
+    assert_eq!(error(&mut rt), None);
+    assert_eq!(rt.state.window_title(), "README.md");
+}
+
+#[test]
+fn opened_details_stay_open_while_the_document_has_as_many() {
+    use crate::app::LoadedDoc;
+    let dir = fixture();
+    let path = dir.join("details.md");
+    let two =
+        "<details><summary>A</summary>a</details>\n\n<details><summary>B</summary>b</details>\n";
+    std::fs::write(&path, two).unwrap();
+    let mut doc = LoadedDoc::load(&path, 0);
+    doc.toggled.insert(2);
+    std::fs::write(&path, two.replace("b<", "bee<")).unwrap();
+    let doc = LoadedDoc::load(&path, 1).keeping(Some(doc));
+    assert_eq!(doc.toggled, [2].into(), "an edit inside one keeps it open");
+    std::fs::write(&path, format!("<details><summary>New</summary>n</details>\n\n{two}")).unwrap();
+    let doc = LoadedDoc::load(&path, 2).keeping(Some(doc));
+    assert!(doc.toggled.is_empty(), "with one more, the second is a different one");
+}
+
+#[test]
+fn quick_open_ranks_headings_files_and_commands() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|s, _| s.set_folder(&dir));
+    let titles = |s: &App, q: &str| -> Vec<String> {
+        crate::quick_open::items(s, q).into_iter().map(|i| i.title).collect()
+    };
+    let all = titles(&rt.state, "");
+    assert_eq!(all[..4], ["Readme", "Usage", "intro.md", "README.md"], "outline, then files");
+    assert_eq!(titles(&rt.state, "intro")[0], "intro.md");
+    assert_eq!(titles(&rt.state, "zoom in")[0], "Zoom In");
+    let first = crate::quick_open::items(&rt.state, "intro").into_iter().next().unwrap();
+    assert!(
+        matches!(first.action, crate::quick_open::Action::File(p) if p.ends_with("guide/intro.md"))
+    );
 }
 
 #[test]
@@ -112,10 +609,332 @@ fn select_all_copies_rows_that_were_never_on_screen() {
     let pane = rt.state.tab().pane().id;
     assert_eq!(rt.state.select_all, Some(pane));
     let doc = rt.state.tab().pane().doc.as_ref().unwrap();
-    let text =
-        crate::reader::plain_text(doc, &rt.state.read_style(), &crate::theme::Palette::get(false));
+    let text = crate::reader::plain_text(doc);
     assert!(text.starts_with("Paragraph 0."));
     assert!(text.ends_with("Paragraph 399."), "the whole document, not only mounted rows");
+}
+
+#[test]
+fn diagrams_draw_and_keep_their_labels_out_of_a_selection() {
+    let dir = fixture();
+    let doc = "Before.\n\n```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo[Gamma]\n```\n\nAfter.\n";
+    std::fs::write(dir.join("diagram.md"), doc).unwrap();
+    let mut rt = runtime(vec![dir.join("diagram.md")]);
+    rt.frame(1.0 / 60.0);
+    let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+    assert_eq!(keys.iter().filter(|k| *k == "diagram").count(), 1, "the flowchart draws");
+    let pane = rt.state.tab().pane().id;
+    rt.update(|_, tx| tx.select_all_text(crate::reader::rows_key(pane)));
+    rt.frame(2.0 / 60.0);
+    let selected = rt.selected_text().unwrap_or_default();
+    assert!(selected.contains("Before.") && selected.contains("After."), "{selected:?}");
+    assert!(!selected.contains("Alpha"), "a drawn diagram's labels aren't text: {selected:?}");
+    assert!(selected.contains("todo[Gamma]"), "an unknown type shows its source: {selected:?}");
+}
+
+#[test]
+fn every_picture_and_formula_drawn_is_requested() {
+    let dir = fixture();
+    let doc = concat!(
+        "# Heading $e^x$ ![icon](h.png)\n\n#### Small $h_4$\n\n",
+        "Badges: [![b](b.png)](https://x.dev) and ![c](c.png).\n\n",
+        "> ![quoted](q.png)\n>\n> Quoted $q^2$.\n>\n> $$\nq\n$$\n\n",
+        "> [!NOTE]\n> ![alert](a.png)\n>\n> $n_1$\n\n",
+        "<details open>\n<summary>Open</summary>\n\n$$\n\\int_0^1 x\\,dx\n$$\n\n![in](d.png)\n\n</details>\n\n",
+        "| $c$ | b ![t](t.png) |\n|---|---|\n| $e^x$ | [**$l$**](https://x.dev) |\n\n",
+        "- ![item](i.png)\n- item $\\sqrt{2}$\n  > ![deep](deep.png)\n\n",
+        "Term $t$\n: ![def](def.png)\n\n: $$\nd\n$$\n\n",
+        "Footnote[^1].\n\n[^1]: Note $f(x)$ ![fn](f.png).\n\n    ![note](n.png)\n\n    $$\n    \\sum_i i\n    $$\n",
+    );
+    std::fs::write(dir.join("media.md"), doc).unwrap();
+    let env = Env { system_dark: false, scale: 1.0 };
+    let app = App::new("test".into(), vec![dir.join("media.md")]);
+    let mut rt = Runtime::new(app, crate::ui::view, (1100.0, 4000.0), env);
+    rt.poll = Some(|s, now, tx| s.poll(now, tx));
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    let missed = rt.state.media.missed.take();
+    assert!(missed.is_empty(), "drawn but never requested: {missed:?}");
+
+    // With nothing loaded, what the reader looks for is exactly what was requested.
+    rt.update(|s, _| {
+        s.media = crate::media::Media::default();
+        s.media_revision += 1;
+    });
+    rt.frame(2.0 / 60.0);
+    let drawn: HashSet<String> = rt.state.media.missed.take().into_iter().collect();
+    let p = rt.state.palette().id;
+    let doc = rt.state.tab().pane().doc.as_ref().unwrap();
+    let mut wanted = Vec::new();
+    for b in &doc.doc.blocks {
+        crate::reader::blocks::wanted(b, &rt.state.read_style(), &mut wanted);
+    }
+    let count = |f: fn(&Wanted) -> bool| wanted.iter().filter(|w| f(w)).count();
+    let counts = (
+        count(|w| matches!(w, Wanted::Image(_))),
+        count(|w| matches!(w, Wanted::Math(..))),
+        count(|w| matches!(w, Wanted::InlineMath(..))),
+    );
+    assert_eq!(counts, (12, 4, 10), "{wanted:?}");
+    assert_eq!(drawn, wanted.iter().map(|w| w.key(p)).collect());
+}
+
+#[test]
+fn pictures_and_formulas_in_a_line_stand_in_it_follow_links_and_copy_as_text() {
+    let dir = fixture();
+    let badge = "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='20'><rect width='90' height='20' fill='teal'/></svg>";
+    std::fs::write(dir.join("badge.svg"), badge).unwrap();
+    std::fs::write(
+        dir.join("line.md"),
+        "[![CI](badge.svg)](guide/intro.md) is green and $x^2$ is typeset.\n",
+    )
+    .unwrap();
+    let mut rt = runtime(vec![dir.join("line.md")]);
+    rt.update(|s, _| s.media.setup(std::sync::Arc::new(|| {})));
+    let began = std::time::Instant::now();
+    while rt.state.media.loading() {
+        assert!(began.elapsed().as_secs() < 10, "the picture and formula load");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rt.update(|s, _| {
+            s.media.poll();
+            s.media_revision += 1;
+        });
+    }
+    rt.frame(1.0 / 60.0);
+
+    let pane = rt.state.tab().pane().id;
+    rt.update(|_, tx| tx.select_all_text(crate::reader::rows_key(pane)));
+    rt.frame(2.0 / 60.0);
+    let selected = rt.selected_text().unwrap_or_default();
+    assert!(selected.contains("CI is green and x² is typeset."), "{selected:?}");
+
+    // The badge is wider than its alt text: a click past the text but on the badge follows it.
+    let line = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("CI is green")))
+        .expect("the line draws");
+    let [x, y, _, h] = line.rect;
+    rt.pointer_move(x + 70.0, y + h / 2.0);
+    rt.pointer_down(x + 70.0, y + h / 2.0);
+    rt.pointer_up(x + 70.0, y + h / 2.0);
+    rt.frame(3.0 / 60.0);
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
+}
+
+/// A runtime showing `doc` from a folder with three pictures, `a.svg` and `b.svg` loaded and
+/// `c.svg` not yet, and the folder.
+fn with_pictures(doc: &str) -> (TempDir, Runtime<App>) {
+    let dir = fixture();
+    let svg = |w, h| {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{h}'><rect width='{w}' height='{h}' fill='teal'/></svg>"
+        )
+    };
+    std::fs::write(dir.join("a.svg"), svg(400, 200)).unwrap();
+    std::fs::write(dir.join("b.svg"), svg(300, 300)).unwrap();
+    std::fs::write(dir.join("c.svg"), svg(200, 100)).unwrap();
+    std::fs::write(dir.join("pictures.md"), doc).unwrap();
+    let mut rt = runtime(vec![dir.join("pictures.md")]);
+    let sources = ["a.svg", "b.svg"].map(|n| crate::doc::ImageSrc::File(dir.join(n)));
+    rt.update(|s, _| {
+        s.media.setup(std::sync::Arc::new(|| {}));
+        sources.iter().for_each(|src| s.media.request_image(src));
+    });
+    let began = std::time::Instant::now();
+    while !sources.iter().all(|src| {
+        matches!(
+            rt.state.media.get(&crate::media::image_key(src)),
+            Some(crate::media::Asset::Ready(..))
+        )
+    }) {
+        assert!(began.elapsed().as_secs() < 10, "the pictures load");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rt.update(|s, _| {
+            s.media.poll();
+            s.media_revision += 1;
+        });
+    }
+    rt.frame(1.0 / 60.0);
+    (dir, rt)
+}
+
+#[test]
+fn pictures_open_large_step_and_close() {
+    use crate::zoom::Zoomed;
+    use rune::{Key, KeyEvent, Mods};
+    let (_dir, mut rt) = with_pictures(
+        "# Pictures\n\n![A](a.svg)\n\nBetween.\n\n![B](b.svg)\n\n[![Linked](a.svg)](https://example.com)\n",
+    );
+    let pane = rt.state.tab().pane().id;
+    let a = Zoomed { pane, row: 1, index: 0 };
+    let b = Zoomed { pane, row: 3, index: 0 };
+    let (x, y) = rt.find(&a.id()).expect("the picture draws");
+    rt.pointer_move(x, y);
+    assert_eq!(rt.cursor(), rune::Cursor::Pointer);
+    let linked = Zoomed { pane, row: 4, index: 0 };
+    assert!(rt.find(&linked.id()).is_none(), "a linked picture follows its link instead");
+
+    rt.click(&a.id());
+    assert_eq!(rt.state.zoomed, Some(a));
+    assert!(
+        rt.find(&format!("image-preview-body/{}", a.id())).is_some(),
+        "it shows in the preview"
+    );
+    assert!(rt.find(&format!("{}-open", a.id())).is_some(), "its place in the page is kept");
+    let key = |rt: &mut Runtime<App>, key: Key| {
+        rt.key(KeyEvent { key, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+    };
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.zoomed, Some(b));
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.zoomed, Some(b), "the linked picture isn't a stop");
+    key(&mut rt, Key::Left);
+    assert_eq!(rt.state.zoomed, Some(a));
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.zoomed, None);
+
+    rt.click(&a.id());
+    assert_eq!(rt.state.zoomed, Some(a));
+    rt.pointer_move(8.0, 400.0);
+    rt.pointer_down(8.0, 400.0);
+    rt.pointer_up(8.0, 400.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.zoomed, None, "a click outside the picture closes it");
+}
+
+#[test]
+fn pictures_far_down_the_page_are_stops_too() {
+    use crate::zoom::Zoomed;
+    use rune::{Key, KeyEvent, Mods};
+    let filler: String = (0..200).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    let (dir, mut rt) = with_pictures(&format!(
+        "![A](a.svg)\n\n![Gone](gone.svg)\n\n{filler}![C](c.svg)\n\n![B](b.svg)\n"
+    ));
+    let pane = rt.state.tab().pane().id;
+    let at = |row| Zoomed { pane, row, index: 0 };
+    let key = |rt: &mut Runtime<App>, key: Key| {
+        rt.key(KeyEvent { key, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+    };
+    let wait = |rt: &mut Runtime<App>, what: &str, done: &dyn Fn(&App) -> bool| {
+        let began = std::time::Instant::now();
+        while !done(&rt.state) {
+            assert!(began.elapsed().as_secs() < 10, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    let gone = crate::media::image_key(&crate::doc::ImageSrc::File(dir.join("gone.svg")));
+    wait(&mut rt, "the missing picture fails", &|s| {
+        matches!(s.media.get(&gone), Some(crate::media::Asset::Failed(_)))
+    });
+
+    rt.click(&at(0).id());
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.zoomed, Some(at(0)), "it stays until the next one loads");
+    wait(&mut rt, "the next picture loads and shows", &|s| s.zoomed == Some(at(202)));
+    assert!(rt.find(&format!("image-preview-body/{}", at(202).id())).is_some(), "it shows");
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.zoomed, Some(at(203)), "a picture already loaded shows at once");
+    key(&mut rt, Key::Left);
+    key(&mut rt, Key::Left);
+    assert_eq!(rt.state.zoomed, Some(at(0)), "one that failed to load isn't a stop");
+}
+
+#[test]
+fn pictures_after_closed_details_open_themselves() {
+    use crate::zoom::Zoomed;
+    use rune::{Key, KeyEvent, Mods};
+    let (_dir, mut rt) = with_pictures(concat!(
+        "<details open>\n<summary>Outer</summary>\n\n",
+        "<details>\n<summary>Inner</summary>\n\n![X](a.svg)\n\n</details>\n\n",
+        "![Y](b.svg)\n\n</details>\n",
+    ));
+    let pane = rt.state.tab().pane().id;
+    let y = Zoomed { pane, row: 0, index: 1 };
+    rt.click(&y.id());
+    assert_eq!(rt.state.zoomed, Some(y));
+    assert_eq!(crate::zoom::image(&rt.state, y).map(|i| i.alt.as_str()), Some("Y"));
+    rt.key(KeyEvent { key: Key::Left, mods: Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.zoomed, Some(y), "the picture in the closed details isn't a stop");
+}
+
+#[test]
+fn deeply_nested_documents_draw() {
+    let dir = fixture();
+    // A few hundred nested quotes overflowed the stack laying the row out.
+    std::fs::write(dir.join("quotes.md"), format!("{} deep\n", ">".repeat(1_000))).unwrap();
+    let list: String = (0..1_000).map(|i| format!("{}- > item {i}\n", "    ".repeat(i))).collect();
+    std::fs::write(dir.join("list.md"), list).unwrap();
+    let html = format!("{}<p>inside</p>{}", "<div>".repeat(5_000), "</div>".repeat(5_000));
+    std::fs::write(dir.join("page.html"), html).unwrap();
+    for name in ["quotes.md", "list.md", "page.html"] {
+        let mut rt = runtime(vec![dir.join(name)]);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.tab().pane().doc.as_ref().is_some_and(|d| !d.doc.blocks.is_empty()));
+    }
+}
+
+/// How long the frame that first draws twenty Mermaid diagrams takes, and one that rebuilds their
+/// rows after. `cargo test --release bench_diagram_rows -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_diagram_rows() {
+    let dir = fixture();
+    let diagram = "```mermaid\nflowchart TD\n  A[Open] --> B{Markdown?}\n  B -- yes --> C[Parse]\n  B -- no --> D[HTML]\n  C --> E[Rows]\n```\n\n";
+    std::fs::write(dir.join("diagrams.md"), diagram.repeat(20)).unwrap();
+    let env = Env { system_dark: false, scale: 2.0 };
+    let app = App::new("test".into(), vec![dir.join("diagrams.md")]);
+    let began = std::time::Instant::now();
+    let mut rt = Runtime::new(app, crate::ui::view, (1100.0, 20000.0), env);
+    rt.frame(0.0);
+    let drawn = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("diagram")).count();
+    eprintln!("first frame {:?}, {drawn} diagrams", began.elapsed());
+    for i in 1..=5 {
+        rt.update_if(|s, _| {
+            s.media_revision += 1;
+            true
+        });
+        let began = std::time::Instant::now();
+        rt.frame(i as f64 / 60.0);
+        eprintln!("rows rebuilt {:?}", began.elapsed());
+    }
+}
+
+/// Off the Mac every shortcut is spelled out: no ⌘, ⌃, ⌥ or ⇧ in anything the window shows or
+/// reads out, in the chrome, the sheets, Quick Open or the empty tab.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn no_mac_key_symbols_off_the_mac() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    let scenes: [fn(&mut App, &mut rune::Tx); 7] = [
+        |_, _| {},
+        |s, _| s.sheet = Some(crate::app::Sheet::Settings),
+        |s, _| s.sheet = Some(crate::app::Sheet::Shortcuts),
+        |s, tx| s.run(Cmd::QuickOpen, tx),
+        |s, tx| s.run(Cmd::Find, tx),
+        |s, _| s.prefs.sidebar_mode = crate::prefs::SidebarMode::Files,
+        |s, tx| s.run(Cmd::NewTab, tx),
+    ];
+    for (i, scene) in scenes.into_iter().enumerate() {
+        rt.update_if(|s, tx| {
+            s.sheet = None;
+            s.quick_open = None;
+            s.find = None;
+            scene(s, tx);
+            true
+        });
+        rt.frame(1.0 / 60.0);
+        let tree = rt.accessibility_json().to_string();
+        if let Some(at) = tree.find(['⌘', '⌃', '⌥', '⇧']) {
+            let line = tree[..at].rsplit('"').next().unwrap_or_default();
+            panic!("scene {i} shows a Mac key: {line}{}", tree[at..].split('"').next().unwrap());
+        }
+    }
 }
 
 /// How long a frame takes while a reply streams into a long chat in the companion.
@@ -148,5 +967,93 @@ fn bench_companion_frame() {
             times[times.len() / 2],
             times[times.len() - 1]
         );
+    }
+}
+
+/// How long find takes in a big document, the first time (flattening its texts) and after.
+/// `MDOW_BENCH=big.md cargo test --release bench_find -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_find() {
+    let path = PathBuf::from(std::env::var("MDOW_BENCH").expect("MDOW_BENCH=path/to/big.md"));
+    let doc = crate::app::LoadedDoc::load(&path, 1);
+    for query in ["a", "as", "asy", "async", "async", "zzzq", "café"] {
+        let mut times = Vec::new();
+        let mut n = 0;
+        for _ in 0..5 {
+            let began = std::time::Instant::now();
+            n = crate::reader::find(&doc, query).len();
+            times.push(began.elapsed());
+        }
+        times.sort();
+        eprintln!("{query:>6}: {n:>5} matches, first {:?}, best {:?}", times[4], times[0]);
+    }
+}
+
+/// How long `App::poll` takes in a frame where nothing happens, with a big folder open in a
+/// dozen tabs, a filter on the Files tree and a search in it.
+/// `MDOW_BENCH_DIR=~/.cargo/registry/src cargo test --release bench_poll -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_poll() {
+    let dir = PathBuf::from(std::env::var("MDOW_BENCH_DIR").expect("MDOW_BENCH_DIR=folder"));
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        for _ in 0..11 {
+            s.run(Cmd::NewTab, tx);
+        }
+        s.files_filter.replace_text("readme");
+        s.folder_search.query.replace_text("zzzq");
+    });
+    for i in 0..10 {
+        rt.frame(i as f64 / 60.0);
+    }
+    let mut times = Vec::new();
+    for i in 0..200 {
+        rt.update_if(|s, tx| {
+            let began = std::time::Instant::now();
+            s.poll(1.0 + i as f64 / 60.0, tx);
+            times.push(began.elapsed());
+            false
+        });
+    }
+    times.sort();
+    eprintln!("poll: median {:?}, worst {:?}", times[times.len() / 2], times[times.len() - 1]);
+}
+
+/// How long scanning a big folder takes, and filtering Quick Open's files over it.
+/// `MDOW_BENCH_DIR=~/.cargo/registry/src cargo test --release bench_folder -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_folder() {
+    let dir = PathBuf::from(std::env::var("MDOW_BENCH_DIR").expect("MDOW_BENCH_DIR=folder"));
+    let mut times = Vec::new();
+    let mut scan = Default::default();
+    for _ in 0..5 {
+        let began = std::time::Instant::now();
+        scan = crate::files::scan_folder(&dir);
+        times.push(began.elapsed());
+    }
+    times.sort();
+    let n = crate::files::count_files(&scan.tree);
+    eprintln!(
+        "scan: {n} documents, {} folders, best {:?}, median {:?}",
+        scan.dirs.len(),
+        times[0],
+        times[2]
+    );
+    let mut app = App::new("bench".into(), Vec::new());
+    app.tab_mut().scan = Some(scan);
+    for query in ["", "r", "readme", "srcmd", "zzzq"] {
+        let mut times = Vec::new();
+        let mut n = 0;
+        for _ in 0..5 {
+            let began = std::time::Instant::now();
+            n = crate::quick_open::items(&app, query).len();
+            times.push(began.elapsed());
+        }
+        times.sort();
+        eprintln!("quick open {query:>7}: {n} items, best {:?}, median {:?}", times[0], times[2]);
     }
 }

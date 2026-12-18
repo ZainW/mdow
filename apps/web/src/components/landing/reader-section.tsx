@@ -53,7 +53,7 @@ export function LandingReaderSection() {
         </div>
         <AppWindow
           name="outline"
-          alt="Mdow's outline sidebar highlighting the current section of a long document, with a table, a blockquote, and links"
+          alt="Mdow's outline sidebar highlighting the current section of a long document, with a list, a table, a blockquote and a formula"
         />
       </div>
     </section>

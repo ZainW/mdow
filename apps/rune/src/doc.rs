@@ -6,8 +6,13 @@
 
 #![allow(dead_code)]
 
+mod html;
+
 use comrak::nodes::{AlertType, ListType, Node, NodeValue, TableAlignment};
 use comrak::{Arena, Options};
+use html::{
+    Disclosures, decode_entities, has_details_tag, html_blocks, html_title, html_to_markdown,
+};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -16,6 +21,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const CODE_CHUNK_LINES: usize = 60;
 pub const LIST_CHUNK_ITEMS: usize = 24;
+/// How deep quotes, lists and other containers nest before what's inside reads as plain text.
+/// Each level is a few elements deep in the window, and a few hundred overflow the stack.
+const MAX_NESTING: usize = 32;
+/// The same for emphasis, links and the other inline formatting.
+const MAX_INLINE_NESTING: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertKind {
@@ -50,10 +60,32 @@ pub enum Inline {
     Sup(Vec<Inline>),
     Sub(Vec<Inline>),
     Link { url: String, children: Vec<Inline> },
-    Image { src: String, alt: String },
+    Image { src: ImageSrc, alt: String },
     Break,
     Math(String),
     FootnoteRef(String),
+}
+
+impl Inline {
+    /// The inlines this one formats: what's emphasised, linked and the like.
+    pub fn children(&self) -> &[Inline] {
+        match self {
+            Inline::Strong(c)
+            | Inline::Emph(c)
+            | Inline::Strike(c)
+            | Inline::Underline(c)
+            | Inline::Mark(c)
+            | Inline::Sup(c)
+            | Inline::Sub(c)
+            | Inline::Link { children: c, .. } => c,
+            Inline::Text(_)
+            | Inline::Code(_)
+            | Inline::Image { .. }
+            | Inline::Break
+            | Inline::Math(_)
+            | Inline::FootnoteRef(_) => &[],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +159,17 @@ pub enum ImageSrc {
     Missing,
 }
 
+impl ImageSrc {
+    /// Its file's name, without folders or query: what a picture with no alt text is called.
+    pub fn name(&self) -> String {
+        match self {
+            ImageSrc::File(path) => file_name(&path.to_string_lossy()),
+            ImageSrc::Remote(url) => file_name(url),
+            ImageSrc::Missing => String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Image {
     pub src: ImageSrc,
@@ -140,9 +183,20 @@ pub struct Footnote {
     pub blocks: Vec<Block>,
 }
 
+/// A term of a description list and its definitions.
+#[derive(Clone, Debug)]
+pub struct Definition {
+    pub term: Vec<Inline>,
+    pub details: Vec<Vec<Block>>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Block {
-    Heading { level: u8, inlines: Vec<Inline>, slug: String },
+    Heading {
+        level: u8,
+        inlines: Vec<Inline>,
+        slug: String,
+    },
     Paragraph(Vec<Inline>),
     Code(CodeChunk),
     Mermaid(Arc<str>),
@@ -154,6 +208,14 @@ pub enum Block {
     Rule,
     Math(String),
     Footnotes(Vec<Footnote>),
+    Definitions(Vec<Definition>),
+    /// An HTML `<details>` disclosure: `id` numbers it in the document, `open` is how it starts.
+    Details {
+        id: usize,
+        open: bool,
+        summary: Vec<Inline>,
+        blocks: Vec<Block>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,6 +234,8 @@ pub struct Doc {
     pub title: Option<String>,
     /// Heading slug → row, for `#anchor` links.
     pub anchors: HashMap<String, usize>,
+    /// How many `<details>` it has, numbered 1 up.
+    pub details: usize,
 }
 
 const HEADING_SCALE: [f64; 6] = [1.875, 1.5, 1.15, 1.0, 0.95, 0.875];
@@ -186,7 +250,11 @@ impl Block {
                 let i = (*level as usize).clamp(1, 6) - 1;
                 (HEADING_TOP[i] * HEADING_SCALE[i], HEADING_BOTTOM[i] * HEADING_SCALE[i])
             }
-            Block::Paragraph(_) | Block::Images(_) | Block::Quote(_) => (0.0, 1.0),
+            Block::Paragraph(_)
+            | Block::Images(_)
+            | Block::Quote(_)
+            | Block::Definitions(_)
+            | Block::Details { .. } => (0.0, 1.0),
             Block::Code(chunk) => match chunk.part {
                 Part::Whole => (1.25, 1.25),
                 Part::First => (1.25, 0.0),
@@ -201,6 +269,52 @@ impl Block {
             Block::Rule => (2.0, 2.0),
             Block::Math(_) => (1.0, 1.0),
             Block::Footnotes(_) => (2.0, 0.0),
+        }
+    }
+
+    /// The runs of blocks directly inside this one, in reading order.
+    pub fn children(&self) -> Box<dyn Iterator<Item = &[Block]> + '_> {
+        match self {
+            Block::Quote(blocks) | Block::Alert(_, blocks) | Block::Details { blocks, .. } => {
+                Box::new(std::iter::once(&blocks[..]))
+            }
+            Block::List(list) => Box::new(list.items.iter().map(|i| &i.blocks[..])),
+            Block::Footnotes(notes) => Box::new(notes.iter().map(|n| &n.blocks[..])),
+            Block::Definitions(defs) => {
+                Box::new(defs.iter().flat_map(|d| d.details.iter().map(Vec::as_slice)))
+            }
+            Block::Heading { .. }
+            | Block::Paragraph(_)
+            | Block::Code(_)
+            | Block::Mermaid(_)
+            | Block::Table(_)
+            | Block::Images(_)
+            | Block::Rule
+            | Block::Math(_) => Box::new(std::iter::empty()),
+        }
+    }
+
+    /// The runs of text this block holds itself, outside its children: a paragraph, a heading,
+    /// a summary, a term or a table cell.
+    pub fn inlines(&self) -> Box<dyn Iterator<Item = &[Inline]> + '_> {
+        match self {
+            Block::Heading { inlines, .. } | Block::Paragraph(inlines) => {
+                Box::new(std::iter::once(&inlines[..]))
+            }
+            Block::Details { summary, .. } => Box::new(std::iter::once(&summary[..])),
+            Block::Definitions(defs) => Box::new(defs.iter().map(|d| &d.term[..])),
+            Block::Table(t) => {
+                Box::new(std::iter::once(&t.head).chain(&t.rows).flatten().map(Vec::as_slice))
+            }
+            Block::Quote(_)
+            | Block::Alert(..)
+            | Block::List(_)
+            | Block::Footnotes(_)
+            | Block::Code(_)
+            | Block::Mermaid(_)
+            | Block::Images(_)
+            | Block::Rule
+            | Block::Math(_) => Box::new(std::iter::empty()),
         }
     }
 }
@@ -232,8 +346,19 @@ pub fn slugify(text: &str) -> String {
 }
 
 pub fn inline_text(inlines: &[Inline]) -> String {
+    text_of(inlines, true)
+}
+
+/// A heading's name in the outline and its anchor: its text without pictures' alt text, as
+/// GitHub names them, unless a picture is all it has.
+fn heading_text(inlines: &[Inline]) -> String {
+    let text = text_of(inlines, false).trim().to_string();
+    if text.is_empty() { inline_text(inlines).trim().to_string() } else { text }
+}
+
+fn text_of(inlines: &[Inline], alt: bool) -> String {
     let mut out = String::new();
-    fn walk(inlines: &[Inline], out: &mut String) {
+    fn walk(inlines: &[Inline], out: &mut String, alt: bool) {
         for inline in inlines {
             match inline {
                 Inline::Text(t) | Inline::Code(t) | Inline::Math(t) => out.push_str(t),
@@ -244,14 +369,15 @@ pub fn inline_text(inlines: &[Inline]) -> String {
                 | Inline::Mark(c)
                 | Inline::Sup(c)
                 | Inline::Sub(c)
-                | Inline::Link { children: c, .. } => walk(c, out),
-                Inline::Image { alt, .. } => out.push_str(alt),
+                | Inline::Link { children: c, .. } => walk(c, out, alt),
+                Inline::Image { alt: text, .. } if alt => out.push_str(text),
+                Inline::Image { .. } => {}
                 Inline::Break => out.push(' '),
                 Inline::FootnoteRef(r) => out.push_str(r),
             }
         }
     }
-    walk(inlines, &mut out);
+    walk(inlines, &mut out, alt);
     out
 }
 
@@ -265,6 +391,7 @@ fn options() -> Options<'static> {
     options.extension.alerts = true;
     options.extension.math_dollars = true;
     options.extension.superscript = false;
+    options.extension.description_lists = true;
     options.extension.front_matter_delimiter = Some("---".to_string());
     options
 }
@@ -276,17 +403,33 @@ struct Ctx<'p> {
     title: Option<String>,
     footnotes: Vec<Footnote>,
     html_depth: usize,
+    /// `<details>` blocks so far, to number the next.
+    details: usize,
+    /// Containers open around the block being converted.
+    nesting: usize,
+}
+
+/// The document `text` read from `path`: a page for an HTML file, markdown for anything else.
+pub fn parse(text: &str, path: &Path) -> Doc {
+    if crate::files::is_html(path) { parse_html(text, path) } else { parse_markdown(text, path) }
 }
 
 pub fn parse_markdown(text: &str, path: &Path) -> Doc {
     let base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let mut ctx = Ctx { base_dir: &base_dir, title: None, footnotes: Vec::new(), html_depth: 0 };
+    let mut ctx = Ctx {
+        base_dir: &base_dir,
+        title: None,
+        footnotes: Vec::new(),
+        html_depth: 0,
+        details: 0,
+        nesting: 0,
+    };
     let mut blocks = parse_blocks(text, &mut ctx);
     if !ctx.footnotes.is_empty() {
         blocks.push(Block::Footnotes(std::mem::take(&mut ctx.footnotes)));
     }
     let title = ctx.title.take();
-    finish(blocks, title)
+    Doc { details: ctx.details, ..finish(blocks, title) }
 }
 
 /// HTML documents read through the same pipeline: converted to markdown, then parsed. Scripts and
@@ -301,46 +444,58 @@ pub fn parse_html(html: &str, path: &Path) -> Doc {
     doc
 }
 
-pub fn html_to_markdown(html: &str) -> String {
-    htmd::HtmlToMarkdown::builder()
-        .skip_tags(vec!["script", "style", "noscript", "template", "head", "iframe", "svg"])
-        .build()
-        .convert(html)
-        .unwrap_or_default()
-}
-
-fn html_title(html: &str) -> Option<String> {
-    let lower = html.to_ascii_lowercase();
-    let start = lower.find("<title")?;
-    let open_end = start + lower[start..].find('>')? + 1;
-    let close = open_end + lower[open_end..].find("</title>")?;
-    let title = decode_entities(html[open_end..close].trim());
-    (!title.is_empty()).then_some(title)
-}
-
-fn decode_entities(text: &str) -> String {
-    text.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
-}
-
 fn parse_blocks(text: &str, ctx: &mut Ctx) -> Vec<Block> {
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, text, &options());
-    let mut out = Vec::new();
-    for child in root.children() {
-        convert_block(child, ctx, 0, &mut out);
+    children_blocks(root, ctx, 0)
+}
+
+/// A node's child blocks. A `<details>` tag opens a disclosure that holds the blocks after it
+/// up to its closing tag, which may come blocks later: markdown between HTML lines is markdown.
+fn children_blocks<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize) -> Vec<Block> {
+    if ctx.nesting >= MAX_NESTING {
+        let text = flat_text(node);
+        return if text.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![Block::Paragraph(vec![Inline::Text(text)])]
+        };
     }
+    ctx.nesting += 1;
+    let mut details = Disclosures::default();
+    let mut out = Vec::new();
+    for child in node.children() {
+        if let NodeValue::HtmlBlock(html) = &child.data().value
+            && has_details_tag(&html.literal)
+        {
+            details.html(&html.literal, ctx, &mut out);
+            continue;
+        }
+        convert_block(child, ctx, depth, details.target(&mut out));
+    }
+    details.close_all(ctx, &mut out);
+    ctx.nesting -= 1;
     out
 }
 
-fn children_blocks<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize) -> Vec<Block> {
-    let mut out = Vec::new();
-    for child in node.children() {
-        convert_block(child, ctx, depth, &mut out);
+/// The text under `node`, without its structure, for what nests too deep to draw. It walks the
+/// tree without recursing, however deep it goes.
+fn flat_text<'a>(node: Node<'a>) -> String {
+    let mut out = String::new();
+    for n in node.descendants().skip(1) {
+        match &n.data().value {
+            NodeValue::Text(t) => out.push_str(t),
+            NodeValue::Code(c) => out.push_str(&c.literal),
+            NodeValue::CodeBlock(c) => out.push_str(&c.literal),
+            NodeValue::Math(m) => out.push_str(&m.literal),
+            NodeValue::SoftBreak | NodeValue::LineBreak => out.push(' '),
+            NodeValue::Paragraph | NodeValue::Heading(_) | NodeValue::Item(_)
+                if !out.is_empty() && !out.ends_with(' ') =>
+            {
+                out.push(' ')
+            }
+            _ => {}
+        }
     }
     out
 }
@@ -363,11 +518,11 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
             ctx.title = frontmatter_title(raw);
         }
         NodeValue::Paragraph => {
-            let inlines = convert_inlines(node);
-            paragraph_blocks(inlines, ctx, out);
+            let inlines = convert_inlines(node, ctx.base_dir);
+            paragraph_blocks(inlines, out);
         }
         NodeValue::Heading(heading) => {
-            let inlines = convert_inlines(node);
+            let inlines = convert_inlines(node, ctx.base_dir);
             out.push(Block::Heading { level: heading.level, inlines, slug: String::new() });
         }
         NodeValue::CodeBlock(code) => {
@@ -432,23 +587,13 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
             for row in node.children() {
                 let is_header = matches!(&row.data().value, NodeValue::TableRow(r) if r.header);
                 let cells: Vec<Vec<Inline>> =
-                    row.children().map(|cell| convert_inlines(cell)).collect();
+                    row.children().map(|cell| convert_inlines(cell, ctx.base_dir)).collect();
                 if is_header { head = cells } else { rows.push(cells) }
             }
             out.push(Block::Table(Table { aligns, head, rows }));
         }
         NodeValue::ThematicBreak(_) => out.push(Block::Rule),
-        NodeValue::HtmlBlock(html) => {
-            if ctx.html_depth < 2 {
-                let markdown = html_to_markdown(&html.literal);
-                if !markdown.trim().is_empty() {
-                    ctx.html_depth += 1;
-                    let blocks = parse_blocks(&markdown, ctx);
-                    ctx.html_depth -= 1;
-                    out.extend(blocks);
-                }
-            }
-        }
+        NodeValue::HtmlBlock(html) => out.extend(html_blocks(&html.literal, ctx)),
         NodeValue::FootnoteDefinition(def) => {
             let blocks = children_blocks(node, ctx, depth);
             let label = (ctx.footnotes.len() + 1).to_string();
@@ -456,28 +601,34 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
             ctx.footnotes.push(Footnote { label, blocks });
         }
         NodeValue::DescriptionList => {
+            let mut defs: Vec<Definition> = Vec::new();
             for item in node.children() {
                 for part in item.children() {
                     match &part.data().value {
                         NodeValue::DescriptionTerm => {
-                            for p in part.children() {
-                                let inlines = convert_inlines(p);
-                                out.push(Block::Paragraph(vec![Inline::Strong(inlines)]));
+                            let term = part
+                                .children()
+                                .flat_map(|n| convert_inlines(n, ctx.base_dir))
+                                .collect();
+                            defs.push(Definition { term, details: Vec::new() });
+                        }
+                        _ => {
+                            let blocks = children_blocks(part, ctx, depth);
+                            match defs.last_mut() {
+                                Some(def) => def.details.push(blocks),
+                                None => defs
+                                    .push(Definition { term: Vec::new(), details: vec![blocks] }),
                             }
                         }
-                        _ => out.push(Block::Quote(children_blocks(part, ctx, depth))),
                     }
                 }
             }
+            out.push(Block::Definitions(defs));
         }
-        NodeValue::Document => {
-            for child in node.children() {
-                convert_block(child, ctx, depth, out);
-            }
-        }
+        NodeValue::Document => out.extend(children_blocks(node, ctx, depth)),
         _ => {
             // Anything else that holds inline content reads as a paragraph.
-            let inlines = convert_inlines(node);
+            let inlines = convert_inlines(node, ctx.base_dir);
             if !inlines.is_empty() {
                 out.push(Block::Paragraph(inlines));
             }
@@ -487,7 +638,7 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
 
 /// A paragraph of nothing but images (badges, screenshots) becomes an image row; a lone display
 /// formula becomes a math block.
-fn paragraph_blocks(inlines: Vec<Inline>, ctx: &Ctx, out: &mut Vec<Block>) {
+fn paragraph_blocks(inlines: Vec<Inline>, out: &mut Vec<Block>) {
     let blank = |i: &Inline| {
         matches!(i, Inline::Break) || matches!(i, Inline::Text(t) if t.trim().is_empty())
     };
@@ -498,16 +649,14 @@ fn paragraph_blocks(inlines: Vec<Inline>, ctx: &Ctx, out: &mut Vec<Block>) {
     let image_of = |inline: &Inline| -> Option<Image> {
         match inline {
             Inline::Image { src, alt } => {
-                Some(Image { src: resolve_image(src, ctx.base_dir), alt: alt.clone(), link: None })
+                Some(Image { src: src.clone(), alt: alt.clone(), link: None })
             }
             Inline::Link { url, children } => {
                 let inner: Vec<&Inline> = children.iter().filter(|i| !blank(i)).collect();
                 match inner.as_slice() {
-                    [Inline::Image { src, alt }] => Some(Image {
-                        src: resolve_image(src, ctx.base_dir),
-                        alt: alt.clone(),
-                        link: Some(url.clone()),
-                    }),
+                    [Inline::Image { src, alt }] => {
+                        Some(Image { src: src.clone(), alt: alt.clone(), link: Some(url.clone()) })
+                    }
                     _ => None,
                 }
             }
@@ -558,6 +707,13 @@ pub fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The last part of a path or URL, without its query or fragment: an image's name when it has
+/// no alt text.
+pub fn file_name(src: &str) -> String {
+    let clean = src.split(['?', '#']).next().unwrap_or(src).trim_end_matches('/');
+    percent_decode(clean.rsplit(['/', '\\']).next().unwrap_or(clean))
 }
 
 pub fn resolve_image(src: &str, base_dir: &Path) -> ImageSrc {
@@ -624,7 +780,15 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-fn convert_inlines<'a>(node: Node<'a>) -> Vec<Inline> {
+/// The inlines in `node`, its pictures found from `base`, the document's folder.
+fn convert_inlines<'a>(node: Node<'a>, base: &Path) -> Vec<Inline> {
+    inlines_at(node, 0, base)
+}
+
+fn inlines_at<'a>(node: Node<'a>, depth: usize, base: &Path) -> Vec<Inline> {
+    if depth >= MAX_INLINE_NESTING {
+        return vec![Inline::Text(flat_text(node))];
+    }
     // A stack of open inline HTML tags: (tag, href, collected children).
     let mut stack: Vec<(String, Option<String>, Vec<Inline>)> =
         vec![(String::new(), None, Vec::new())];
@@ -640,26 +804,44 @@ fn convert_inlines<'a>(node: Node<'a>) -> Vec<Inline> {
             NodeValue::SoftBreak => push(&mut stack, Inline::Text(" ".to_string())),
             NodeValue::LineBreak => push(&mut stack, Inline::Break),
             NodeValue::Code(code) => push(&mut stack, Inline::Code(code.literal.clone())),
-            NodeValue::Emph(_) => push(&mut stack, Inline::Emph(convert_inlines(child))),
-            NodeValue::Strong(_) => push(&mut stack, Inline::Strong(convert_inlines(child))),
-            NodeValue::Strikethrough(_) => push(&mut stack, Inline::Strike(convert_inlines(child))),
-            NodeValue::Underline => push(&mut stack, Inline::Underline(convert_inlines(child))),
-            NodeValue::Highlight | NodeValue::Insert => {
-                push(&mut stack, Inline::Mark(convert_inlines(child)))
+            NodeValue::Emph(_) => {
+                push(&mut stack, Inline::Emph(inlines_at(child, depth + 1, base)))
             }
-            NodeValue::Superscript => push(&mut stack, Inline::Sup(convert_inlines(child))),
-            NodeValue::Subscript => push(&mut stack, Inline::Sub(convert_inlines(child))),
+            NodeValue::Strong(_) => {
+                push(&mut stack, Inline::Strong(inlines_at(child, depth + 1, base)))
+            }
+            NodeValue::Strikethrough(_) => {
+                push(&mut stack, Inline::Strike(inlines_at(child, depth + 1, base)))
+            }
+            NodeValue::Underline => {
+                push(&mut stack, Inline::Underline(inlines_at(child, depth + 1, base)))
+            }
+            NodeValue::Highlight | NodeValue::Insert => {
+                push(&mut stack, Inline::Mark(inlines_at(child, depth + 1, base)))
+            }
+            NodeValue::Superscript => {
+                push(&mut stack, Inline::Sup(inlines_at(child, depth + 1, base)))
+            }
+            NodeValue::Subscript => {
+                push(&mut stack, Inline::Sub(inlines_at(child, depth + 1, base)))
+            }
             NodeValue::Link(link) => push(
                 &mut stack,
-                Inline::Link { url: link.url.clone(), children: convert_inlines(child) },
+                Inline::Link {
+                    url: link.url.clone(),
+                    children: inlines_at(child, depth + 1, base),
+                },
             ),
             NodeValue::WikiLink(link) => push(
                 &mut stack,
-                Inline::Link { url: link.url.clone(), children: convert_inlines(child) },
+                Inline::Link {
+                    url: link.url.clone(),
+                    children: inlines_at(child, depth + 1, base),
+                },
             ),
             NodeValue::Image(link) => {
-                let alt = inline_text(&convert_inlines(child));
-                push(&mut stack, Inline::Image { src: link.url.clone(), alt })
+                let alt = inline_text(&inlines_at(child, depth + 1, base));
+                push(&mut stack, Inline::Image { src: resolve_image(&link.url, base), alt })
             }
             NodeValue::FootnoteReference(r) => {
                 push(&mut stack, Inline::FootnoteRef(r.ix.to_string()))
@@ -695,15 +877,19 @@ fn convert_inlines<'a>(node: Node<'a>) -> Vec<Inline> {
                 } else if name == "img" {
                     let src = attr(tag, "src").unwrap_or_default();
                     let alt = attr(tag, "alt").unwrap_or_default();
-                    push(&mut stack, Inline::Image { src, alt });
-                } else if !tag.ends_with("/>") && !name.is_empty() && name != "wbr" && name != "hr"
+                    push(&mut stack, Inline::Image { src: resolve_image(&src, base), alt });
+                } else if !tag.ends_with("/>")
+                    && !name.is_empty()
+                    && name != "wbr"
+                    && name != "hr"
+                    && depth + stack.len() < MAX_INLINE_NESTING
                 {
                     let href = if name == "a" { attr(tag, "href") } else { None };
                     stack.push((name, href, Vec::new()));
                 }
             }
             _ => {
-                let nested = convert_inlines(child);
+                let nested = inlines_at(child, depth + 1, base);
                 stack.last_mut().expect("frame").2.extend(nested);
             }
         }
@@ -733,7 +919,7 @@ fn finish(blocks: Vec<Block>, title: Option<String>) -> Doc {
     for (row, block) in rows.iter_mut().enumerate() {
         match block {
             Block::Heading { level, inlines, slug } => {
-                let text = inline_text(inlines).trim().to_string();
+                let text = heading_text(inlines);
                 let base = slugify(&text);
                 let count = seen.entry(base.clone()).or_insert(0);
                 let unique = if *count == 0 { base.clone() } else { format!("{base}-{count}") };
@@ -758,7 +944,7 @@ fn finish(blocks: Vec<Block>, title: Option<String>) -> Doc {
             chunk.rows = range.clone();
         }
     }
-    Doc { blocks: rows, headings, title, anchors }
+    Doc { blocks: rows, headings, title, anchors, details: 0 }
 }
 
 fn split_code(chunk: CodeChunk, rows: &mut Vec<Block>) {
@@ -836,6 +1022,14 @@ mod tests {
         let slugs: Vec<_> = doc.headings.iter().map(|h| h.slug.as_str()).collect();
         assert_eq!(slugs, ["intro", "intro-1", "usage"]);
         assert_eq!(doc.anchors["usage"], 3);
+    }
+
+    #[test]
+    fn headings_name_themselves_without_their_pictures() {
+        let doc = parse("# ![logo](logo.png) Mdow\n\n## ![only](a.png)\n");
+        let names: Vec<_> =
+            doc.headings.iter().map(|h| (h.text.as_str(), h.slug.as_str())).collect();
+        assert_eq!(names, [("Mdow", "mdow"), ("only", "only")]);
     }
 
     #[test]
@@ -932,6 +1126,85 @@ mod tests {
     }
 
     #[test]
+    fn description_lists_keep_terms_and_definitions() {
+        let doc =
+            parse("Term\n: Definition\n\nOther *term*\n: First\n: Second **bold**\n\nafter\n");
+        let Block::Definitions(defs) = &doc.blocks[0] else { panic!("{:?}", doc.blocks) };
+        let terms: Vec<String> = defs.iter().map(|d| inline_text(&d.term)).collect();
+        assert_eq!(terms, ["Term", "Other term"]);
+        assert_eq!(defs[0].details.len(), 1);
+        assert_eq!(defs[1].details.len(), 2);
+        assert!(
+            matches!(&defs[1].details[1][0], Block::Paragraph(i) if inline_text(i) == "Second bold")
+        );
+        assert!(matches!(&doc.blocks[1], Block::Paragraph(_)));
+    }
+
+    #[test]
+    fn image_names_drop_folders_and_queries() {
+        assert_eq!(file_name("img/my%20shot.png?raw=1"), "my shot.png");
+        assert_eq!(file_name("https://x.dev/a/logo.svg#dark"), "logo.svg");
+        assert_eq!(file_name("plain.gif"), "plain.gif");
+    }
+
+    #[test]
+    fn details_hold_the_blocks_up_to_their_closing_tag() {
+        let doc = parse(concat!(
+            "<details><summary>Click me</summary>Hidden content</details>\n\n",
+            "<details>\n<summary>Multi-line <b>summary</b></summary>\n\n",
+            "Some **markdown**.\n\n- one\n- two\n\n</details>\n\n",
+            "<details open>\n\nNo summary.\n\n</details>\n\nafter\n",
+        ));
+        let Block::Details { id, open, summary, blocks } = &doc.blocks[0] else {
+            panic!("{:?}", doc.blocks)
+        };
+        assert_eq!((*id, *open, inline_text(summary).as_str()), (1, false, "Click me"));
+        assert!(matches!(&blocks[..], [Block::Paragraph(i)] if inline_text(i) == "Hidden content"));
+        let Block::Details { id, summary, blocks, .. } = &doc.blocks[1] else { panic!() };
+        assert_eq!(*id, 2);
+        assert!(summary.contains(&Inline::Strong(vec![Inline::Text("summary".into())])));
+        assert!(matches!(&blocks[..], [Block::Paragraph(_), Block::List(_)]));
+        let Block::Details { open, summary, .. } = &doc.blocks[2] else { panic!() };
+        assert!(*open);
+        assert_eq!(inline_text(summary), "Details");
+        assert!(matches!(&doc.blocks[3], Block::Paragraph(i) if inline_text(i) == "after"));
+        assert_eq!(doc.blocks.len(), 4);
+    }
+
+    #[test]
+    fn details_nest_and_close_at_the_end() {
+        let doc = parse(
+            "<details>\n<summary>Outer</summary>\n\n<details><summary>Inner</summary>x</details>\n\ntail\n",
+        );
+        let Block::Details { blocks, .. } = &doc.blocks[0] else { panic!("{:?}", doc.blocks) };
+        assert!(matches!(&blocks[0], Block::Details { id: 2, .. }));
+        assert!(matches!(&blocks[1], Block::Paragraph(_)));
+        assert_eq!(doc.blocks.len(), 1);
+    }
+
+    #[test]
+    fn details_in_comments_and_attributes_are_not_tags() {
+        let doc = parse(concat!(
+            "<!-- <details> -->\n\nfirst\n\n",
+            "<!--\n<details>\n<summary>Old</summary>\n-->\n\nsecond\n\n",
+            "<p title = \"<details>\">third</p>\n\n",
+            "<details><summary>Plain</summary><b class=it's>one</b></details>\n\n",
+            "<details><summary title='a>b'>Real</summary><!-- </details> -->inside</details>\n\n",
+            "after\n",
+        ));
+        let texts: Vec<String> = doc
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(i) => inline_text(i),
+                Block::Details { summary, .. } => format!("details {}", inline_text(summary)),
+                b => format!("{b:?}"),
+            })
+            .collect();
+        assert_eq!(texts, ["first", "second", "third", "details Plain", "details Real", "after"]);
+    }
+
+    #[test]
     fn frontmatter_title_is_read() {
         let doc = parse("---\ntitle: \"My Doc\"\n---\n\n# Body\n");
         assert_eq!(doc.title.as_deref(), Some("My Doc"));
@@ -951,6 +1224,70 @@ mod tests {
         assert_eq!(g[0], 0.0);
         assert!((g[1] - 2.0 * 1.875).abs() < 1e-9);
         assert!((g[2] - 0.6 * 1.875).abs() < 1e-9);
+    }
+
+    fn block_depth(blocks: &[Block]) -> usize {
+        let inner = |b: &Block| b.children().map(block_depth).max().unwrap_or(0);
+        blocks.iter().map(|b| 1 + inner(b)).max().unwrap_or(0)
+    }
+
+    fn inline_depth(inlines: &[Inline]) -> usize {
+        let inner = |i: &Inline| match i {
+            Inline::Strong(c) | Inline::Emph(c) | Inline::Link { children: c, .. } => {
+                inline_depth(c)
+            }
+            _ => 0,
+        };
+        inlines.iter().map(|i| 1 + inner(i)).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn deep_nesting_flattens_instead_of_overflowing() {
+        let doc = parse(&format!("{} deep\n", ">".repeat(100_000)));
+        assert!(block_depth(&doc.blocks) <= MAX_NESTING + 2);
+        assert!(format!("{:?}", doc.blocks).contains("deep"));
+
+        let doc = parse(&format!("[^1]\n\n[^1]: {}note\n", "> ".repeat(3000)));
+        assert!(block_depth(&doc.blocks) <= MAX_NESTING + 2);
+
+        let list: String = (0..3000).map(|i| format!("{}- item {i}\n", "  ".repeat(i))).collect();
+        let doc = parse(&list);
+        assert!(block_depth(&doc.blocks) <= MAX_NESTING + 2);
+        assert!(format!("{:?}", doc.blocks).contains("item 2999"));
+
+        for text in [
+            format!("{}a{}", "*".repeat(20_000), "*".repeat(20_000)),
+            format!("{}x{}", "<b>".repeat(50_000), "</b>".repeat(50_000)),
+        ] {
+            let doc = parse(&text);
+            let Block::Paragraph(inlines) = &doc.blocks[0] else { panic!() };
+            assert!(inline_depth(inlines) <= MAX_INLINE_NESTING + 1);
+            assert!(!inline_text(inlines).trim_matches('*').is_empty());
+        }
+
+        for text in [
+            format!("{}deep\n", "<details open>\n".repeat(300)),
+            format!("{}deep\n", "<details>\n".repeat(20_000)),
+            format!("> {}deep\n", "<details>\n> ".repeat(300)),
+        ] {
+            let doc = parse(&text);
+            assert!(block_depth(&doc.blocks) <= MAX_NESTING + 2);
+            assert!(format!("{:?}", doc.blocks).contains("deep"));
+        }
+    }
+
+    #[test]
+    fn deep_html_keeps_its_text() {
+        let html = format!(
+            "<h1>Top</h1>{}<p>inside</p><script>alert(1)</script>{}",
+            "<div><blockquote>".repeat(2_000),
+            "</blockquote></div>".repeat(2_000)
+        );
+        let doc = parse_html(&html, Path::new("/a/b.html"));
+        let all = format!("{:?}", doc.blocks);
+        assert_eq!(doc.headings[0].text, "Top");
+        assert!(all.contains("inside") && !all.contains("alert(1)"));
+        assert!(block_depth(&doc.blocks) <= MAX_NESTING + 2);
     }
 
     #[test]

@@ -381,6 +381,7 @@ mod menus {
             3 => Cmd::FindPrevious,
             4 => Cmd::UseSelectionForFind,
             5 => Cmd::JumpToSelection,
+            6 => Cmd::FindInFolder,
             10 => Cmd::StartSpeaking,
             11 => Cmd::StopSpeaking,
             20 => Cmd::ReadingWidth(ReadingWidth::Narrow),
@@ -505,6 +506,7 @@ mod menus {
             "Find",
             vec![
                 item(mtm, "Find…", 1, "f", cmd),
+                item(mtm, "Find in Folder…", 6, "f", cmd | NSEventModifierFlags::Shift),
                 item(mtm, "Find Next", 2, "g", cmd),
                 item(mtm, "Find Previous", 3, "g", cmd | NSEventModifierFlags::Shift),
                 item(mtm, "Use Selection for Find", 4, "e", cmd),

@@ -19,7 +19,7 @@ export const Route = createRootRoute({
       { name: 'theme-color', content: '#faf8f5', media: '(prefers-color-scheme: light)' },
       { name: 'theme-color', content: '#1b1a19', media: '(prefers-color-scheme: dark)' },
       ...seo({
-        title: 'Mdow: A Quiet Markdown Reader for Mac',
+        title: 'Mdow: A Native Markdown Reader for macOS and Linux',
         description:
           'A fast, native markdown reader for macOS and Linux. Mermaid, math and code drawn on the GPU, your Omarchy theme, and answers from Claude, Codex, Cursor or OpenCode. Free and open source.',
       }),
@@ -59,25 +59,24 @@ function RootComponent() {
   )
 }
 
+/** Rendered inside the root component's outlet, so it brings no document of its own. */
 function NotFound() {
   return (
-    <RootDocument>
-      <div className="mx-auto flex min-h-[65vh] max-w-xl flex-col items-center justify-center px-5 py-20 text-center">
-        <p className="font-mono text-sm text-muted-foreground">404</p>
-        <h1 className="font-display mt-4 text-5xl">This page isn&rsquo;t here.</h1>
-        <p className="mt-4 text-lg leading-relaxed text-muted-foreground">
-          It may have moved, or the link might be mistyped.
-        </p>
-        <div className="mt-8 flex flex-col gap-3 sm:flex-row">
-          <Link to="/" className={btnPrimary('md')}>
-            Back to home
-          </Link>
-          <Link to="/docs" className={btnSecondary('md')}>
-            Browse the docs
-          </Link>
-        </div>
+    <div className="mx-auto flex min-h-[65vh] max-w-xl flex-col items-center justify-center px-5 py-20 text-center">
+      <p className="font-mono text-sm text-muted-foreground">404</p>
+      <h1 className="font-display mt-4 text-5xl">This page isn&rsquo;t here.</h1>
+      <p className="mt-4 text-lg leading-relaxed text-muted-foreground">
+        It may have moved, or the link might be mistyped.
+      </p>
+      <div className="mt-8 flex flex-col gap-3 sm:flex-row">
+        <Link to="/" className={btnPrimary('md')}>
+          Back to home
+        </Link>
+        <Link to="/docs" className={btnSecondary('md')}>
+          Browse the docs
+        </Link>
       </div>
-    </RootDocument>
+    </div>
   )
 }
 

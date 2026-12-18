@@ -33,8 +33,10 @@ export function DocsSearchTrigger({
       )}
     >
       <SearchIcon className="size-4" />
-      <span>Search docs</span>
-      {modKey && <kbd className="kbd ml-auto">{formatShortcut(modKey, 'K')}</kbd>}
+      <span className="whitespace-nowrap">Search docs</span>
+      {modKey && (
+        <kbd className="kbd ml-auto hidden sm:inline-flex">{formatShortcut(modKey, 'K')}</kbd>
+      )}
     </button>
   )
 }

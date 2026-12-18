@@ -9,6 +9,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const DEFAULT_TEXT_SIZE: f32 = 16.0;
+pub const TEXT_SIZES: (f32, f32) = (11.0, 28.0);
+pub const SIDEBAR_WIDTHS: (f32, f32) = (180.0, 420.0);
 pub const ZOOM_STEPS: [f32; 13] =
     [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 const MAX_RECENTS: usize = 30;
@@ -177,14 +179,19 @@ pub enum SidebarMode {
     Outline,
     Files,
     Recents,
+    Search,
 }
 
 impl SidebarMode {
+    pub const ALL: [SidebarMode; 4] =
+        [SidebarMode::Outline, SidebarMode::Files, SidebarMode::Recents, SidebarMode::Search];
+
     pub fn name(self) -> &'static str {
         match self {
             SidebarMode::Outline => "Outline",
             SidebarMode::Files => "Files",
             SidebarMode::Recents => "Recents",
+            SidebarMode::Search => "Search",
         }
     }
 }
@@ -290,6 +297,23 @@ impl Prefs {
         self.zoom = d.zoom;
     }
 
+    /// These settings within what Settings and the window can set: the file may have been
+    /// edited by hand.
+    fn clamped(mut self) -> Prefs {
+        let d = Prefs::default();
+        let within = |v: f32, (min, max): (f32, f32), default: f32| {
+            if v.is_finite() { v.clamp(min, max) } else { default }
+        };
+        let zooms = (ZOOM_STEPS[0], ZOOM_STEPS[ZOOM_STEPS.len() - 1]);
+        let companion = (crate::companion::MIN_WIDTH, crate::companion::MAX_WIDTH);
+        self.text_size = within(self.text_size, TEXT_SIZES, d.text_size);
+        self.zoom = within(self.zoom, zooms, d.zoom);
+        self.sidebar_width = within(self.sidebar_width, SIDEBAR_WIDTHS, d.sidebar_width);
+        self.companion_width = within(self.companion_width, companion, d.companion_width);
+        self.recents.truncate(MAX_RECENTS);
+        self
+    }
+
     pub fn note_recent(&mut self, path: &Path) {
         let path = crate::files::normalize(path);
         self.recents.retain(|p| *p != path);
@@ -298,7 +322,20 @@ impl Prefs {
     }
 }
 
+#[cfg(not(test))]
 static PREFS: Mutex<Option<Prefs>> = Mutex::new(None);
+// Tests run in parallel, each on its own thread, so each keeps its own settings.
+#[cfg(test)]
+thread_local! {
+    static PREFS: Mutex<Option<Prefs>> = const { Mutex::new(None) };
+}
+
+fn with_prefs<R>(f: impl FnOnce(&mut Prefs) -> R) -> R {
+    #[cfg(not(test))]
+    return f(PREFS.lock().unwrap().get_or_insert_with(load));
+    #[cfg(test)]
+    PREFS.with(|p| f(p.lock().unwrap().get_or_insert_with(load)))
+}
 static REVISION: AtomicU64 = AtomicU64::new(1);
 
 fn file() -> PathBuf {
@@ -310,22 +347,25 @@ fn load() -> Prefs {
     if rune::is_headless() || cfg!(test) {
         return Prefs::default();
     }
-    std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    std::fs::read(file())
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Prefs>(&b).ok())
+        .map(Prefs::clamped)
+        .unwrap_or_default()
 }
 
 /// The settings as they stand.
 pub fn get() -> Prefs {
-    PREFS.lock().unwrap().get_or_insert_with(load).clone()
+    with_prefs(|p| p.clone())
 }
 
 /// Changes the settings, saves them and bumps the revision every window watches.
 pub fn update(f: impl FnOnce(&mut Prefs)) -> Prefs {
-    let mut guard = PREFS.lock().unwrap();
-    let prefs = guard.get_or_insert_with(load);
-    let before = prefs.clone();
-    f(prefs);
-    let after = prefs.clone();
-    drop(guard);
+    let (before, after) = with_prefs(|prefs| {
+        let before = prefs.clone();
+        f(prefs);
+        (before, prefs.clone())
+    });
     if after != before {
         REVISION.fetch_add(1, Ordering::Relaxed);
         // Like `load`, tests and headless runs keep to memory and leave the real file alone.
@@ -345,4 +385,23 @@ pub fn update(f: impl FnOnce(&mut Prefs)) -> Prefs {
 
 pub fn revision() -> u64 {
     REVISION.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hand_edited_settings_are_brought_back_in_range() {
+        let json =
+            r#"{"textSize": 400, "zoom": 0.001, "sidebarWidth": 1e39, "companionWidth": -5}"#;
+        let p = serde_json::from_str::<Prefs>(json).unwrap().clamped();
+        assert_eq!((p.text_size, p.zoom), (TEXT_SIZES.1, ZOOM_STEPS[0]));
+        assert_eq!(p.sidebar_width, Prefs::default().sidebar_width, "not a number it can draw");
+        assert_eq!(p.companion_width, crate::companion::MIN_WIDTH);
+        let recents = (0..100).map(|i| PathBuf::from(format!("/{i}.md"))).collect();
+        let many = Prefs { recents, ..Prefs::default() };
+        assert_eq!(many.clamped().recents.len(), MAX_RECENTS);
+        assert_eq!(Prefs::default().clamped(), Prefs::default(), "the defaults are in range");
+    }
 }

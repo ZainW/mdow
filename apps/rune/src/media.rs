@@ -1,21 +1,28 @@
-//! Images, Mermaid diagrams and display math, made off the main thread and shown as Rune images.
+//! Images and display math, made off the main thread and shown as Rune images.
 //!
-//! Raster files decode on Rune's image worker. SVG (local, remote, every Mermaid diagram and
-//! every formula) is rasterised here by resvg at twice its size, with the system fonts loaded,
-//! so badges and diagram labels keep their text. Remote files are fetched with ureq.
+//! Raster files decode on Rune's image worker. SVG (local, remote, and every formula) is
+//! rasterised here by resvg at twice its size, with the system fonts loaded, so badges keep their
+//! text. Remote files are fetched with ureq. The work runs on a few threads, with remote files on
+//! their own, so a slow server doesn't hold up what's on disk.
 
 use crate::doc::ImageSrc;
 use crate::theme::Palette;
 use resvg::{tiny_skia, usvg};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Pixels per point for everything this module rasterises.
 pub const SCALE: f32 = 2.0;
 const MAX_PIXELS: f32 = 8192.0;
 const CACHE_LIMIT: usize = 600;
+/// The most bytes read for one picture, from disk or the web.
+const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+/// How long a remote picture may take, so a server that never answers doesn't leave it loading.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Threads fetching remote files at once.
+const REMOTE_THREADS: usize = 4;
 
 #[derive(Clone)]
 pub enum Asset {
@@ -33,6 +40,39 @@ enum Done {
     Failed(String, String),
 }
 
+type Job = Box<dyn FnOnce() + Send>;
+
+/// A few threads taking jobs in the order they come, started with the first.
+struct Pool {
+    threads: usize,
+    jobs: Option<Sender<Job>>,
+}
+
+impl Pool {
+    fn new(threads: usize) -> Pool {
+        Pool { threads, jobs: None }
+    }
+
+    fn run(&mut self, job: Job) {
+        let threads = self.threads;
+        let jobs = self.jobs.get_or_insert_with(|| {
+            let (tx, rx) = channel::<Job>();
+            let rx = Arc::new(Mutex::new(rx));
+            for _ in 0..threads {
+                let rx = rx.clone();
+                // They end once the pool is dropped and its queue is empty.
+                let _ = std::thread::Builder::new().name("mdow-media".into()).spawn(move || {
+                    while let Some(job) = rx.lock().ok().and_then(|r| r.recv().ok()) {
+                        job();
+                    }
+                });
+            }
+            tx
+        });
+        let _ = jobs.send(job);
+    }
+}
+
 pub struct Media {
     cache: Option<rune::ImageCache>,
     waker: Option<rune::Waker>,
@@ -45,6 +85,11 @@ pub struct Media {
     depth_rx: Receiver<(String, f32)>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
+    local: Pool,
+    remote: Pool,
+    /// Keys looked up that were never requested, which would never draw.
+    #[cfg(test)]
+    pub missed: std::cell::RefCell<Vec<String>>,
 }
 
 impl Default for Media {
@@ -61,6 +106,10 @@ impl Default for Media {
             depth_rx,
             tx,
             rx,
+            local: Pool::new(std::thread::available_parallelism().map_or(2, |n| n.get().min(4))),
+            remote: Pool::new(REMOTE_THREADS),
+            #[cfg(test)]
+            missed: Default::default(),
         }
     }
 }
@@ -79,10 +128,6 @@ fn hash(parts: impl Hash) -> u64 {
     h.finish()
 }
 
-pub fn mermaid_key(code: &str, palette: u32) -> String {
-    format!("mermaid:{palette}:{:x}", hash(code))
-}
-
 pub fn math_key(tex: &str, palette: u32, size: f32) -> String {
     format!("math:{palette}:{}:{:x}", size.round() as i32, hash(tex))
 }
@@ -99,31 +144,46 @@ impl Media {
     }
 
     pub fn get(&self, key: &str) -> Option<&Asset> {
-        self.assets.get(key)
+        let asset = self.assets.get(key);
+        #[cfg(test)]
+        if asset.is_none() {
+            self.missed.borrow_mut().push(key.to_string());
+        }
+        asset
     }
 
     fn start(&mut self, key: &str) -> bool {
         if self.assets.contains_key(key) {
             return false;
         }
-        if self.assets.len() > CACHE_LIMIT {
-            self.assets.retain(|_, a| matches!(a, Asset::Pending));
-        }
         self.assets.insert(key.to_string(), Asset::Pending);
         true
     }
 
-    fn spawn(&self, work: impl FnOnce() -> Done + Send + 'static) {
+    /// Once the cache holds more than `CACHE_LIMIT`, forgets what isn't in `wanted` and has
+    /// finished loading.
+    pub fn retain(&mut self, wanted: &HashSet<String>) {
+        if self.assets.len() <= CACHE_LIMIT {
+            return;
+        }
+        self.assets.retain(|k, a| wanted.contains(k) || matches!(a, Asset::Pending));
+        let assets = &self.assets;
+        self.depths.retain(|k, _| assets.contains_key(k));
+    }
+
+    /// Runs `work` on the remote pool or the local one, and lands what it makes.
+    fn spawn(&mut self, remote: bool, work: impl FnOnce() -> Done + Send + 'static) {
         let tx = self.tx.clone();
         let waker = self.waker.clone();
-        std::thread::spawn(move || {
+        let pool = if remote { &mut self.remote } else { &mut self.local };
+        pool.run(Box::new(move || {
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
                 .unwrap_or_else(|_| Done::Failed(String::new(), "The worker stopped.".into()));
             let _ = tx.send(done);
             if let Some(w) = waker {
                 w();
             }
-        });
+        }));
     }
 
     pub fn request_image(&mut self, src: &ImageSrc) {
@@ -137,37 +197,20 @@ impl Media {
             }
             ImageSrc::File(path) => {
                 let dir = path.parent().map(|p| p.to_path_buf());
-                self.spawn(move || match std::fs::read(&path) {
-                    Ok(bytes) => decode(key, bytes, dir),
-                    Err(e) => Done::Failed(key, e.to_string()),
+                self.spawn(false, move || {
+                    match crate::files::read_bounded(&path, MAX_IMAGE_BYTES) {
+                        Ok(bytes) => decode(key, bytes, dir),
+                        Err(e) => Done::Failed(key, e.title().to_string()),
+                    }
                 });
             }
             ImageSrc::Remote(url) => {
-                self.spawn(move || match fetch(&url) {
+                self.spawn(true, move || match fetch(&url, FETCH_TIMEOUT) {
                     Ok(bytes) => decode(key, bytes, None),
                     Err(e) => Done::Failed(key, e),
                 });
             }
         }
-    }
-
-    pub fn request_mermaid(&mut self, code: &Arc<str>, palette: &Palette) {
-        let key = mermaid_key(code, palette.id);
-        if !self.start(&key) {
-            return;
-        }
-        let theme = mermaid_theme(palette);
-        let code = code.clone();
-        self.spawn(move || {
-            let options = mermaid_rs_renderer::RenderOptions {
-                theme,
-                layout: mermaid_rs_renderer::LayoutConfig::default(),
-            };
-            match mermaid_rs_renderer::render_with_options(&code, options) {
-                Ok(svg) => raster(key, svg.as_bytes(), None),
-                Err(e) => Done::Failed(key, e.to_string()),
-            }
-        });
     }
 
     pub fn request_math(&mut self, tex: &str, palette: &Palette, size: f32) {
@@ -177,7 +220,7 @@ impl Media {
         }
         let tex = tex.to_string();
         let color = palette.text.hex();
-        self.spawn(move || match math_svg(&tex, &color, size, true) {
+        self.spawn(false, move || match math_svg(&tex, &color, size, true) {
             Ok((svg, _)) => raster(key, svg.as_bytes(), None),
             Err(e) => Done::Failed(key, e),
         });
@@ -194,13 +237,18 @@ impl Media {
         let depths = self.depth_tx.clone();
         // STIX Two's x-height is larger than the body faces', so formulas set a little smaller.
         let set = (size * 0.92).round();
-        self.spawn(move || match math_svg(&tex, &color, set, false) {
+        self.spawn(false, move || match math_svg(&tex, &color, set, false) {
             Ok((svg, depth)) => {
                 let _ = depths.send((key.clone(), depth));
                 raster(key, svg.as_bytes(), None)
             }
             Err(e) => Done::Failed(key, e),
         });
+    }
+
+    /// Something requested is still on its way.
+    pub fn loading(&self) -> bool {
+        !self.decoding.is_empty() || self.assets.values().any(|a| matches!(a, Asset::Pending))
     }
 
     pub fn depth(&self, key: &str) -> f32 {
@@ -262,12 +310,14 @@ impl Media {
     }
 }
 
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    let response = ureq::get(url).header("User-Agent", "Mdow").call().map_err(|e| e.to_string())?;
+fn fetch(url: &str, timeout: std::time::Duration) -> Result<Vec<u8>, String> {
+    let config = ureq::Agent::config_builder().timeout_global(Some(timeout)).build();
+    let agent = ureq::Agent::new_with_config(config);
+    let response = agent.get(url).header("User-Agent", "Mdow").call().map_err(|e| e.to_string())?;
     response
         .into_body()
         .with_config()
-        .limit(32 * 1024 * 1024)
+        .limit(MAX_IMAGE_BYTES)
         .read_to_vec()
         .map_err(|e| e.to_string())
 }
@@ -346,58 +396,69 @@ pub fn math_svg(tex: &str, color: &str, size: f32, display: bool) -> Result<(Str
     Ok((svg, depth))
 }
 
-/// Mermaid colours from the Mdow palette: nodes on the well of code blocks, lines in secondary
-/// ink, labels in the text colour, clusters a step lighter.
-pub fn mermaid_theme(p: &Palette) -> mermaid_rs_renderer::Theme {
-    let mut t = mermaid_rs_renderer::Theme::modern();
-    let hex = |c: rune::Color| c.hex()[..7].to_string();
-    let bg = hex(p.paper);
-    let fg = hex(p.text);
-    let surface = hex(p.well);
-    let surface_alt = hex(p.well.mix(p.paper, 0.5));
-    let border = hex(p.strong_line.alpha(1.0).mix(p.paper, 0.75));
-    let line = hex(p.secondary);
-    t.font_family = crate::theme::UI_FAMILY.to_string();
-    t.font_size = 13.5;
-    t.primary_color = surface.clone();
-    t.primary_text_color = fg.clone();
-    t.primary_border_color = border.clone();
-    t.line_color = line.clone();
-    t.secondary_color = surface_alt.clone();
-    t.tertiary_color = bg.clone();
-    t.edge_label_background = bg.clone();
-    t.cluster_background = surface_alt.clone();
-    t.cluster_border = border.clone();
-    t.background = bg.clone();
-    t.sequence_actor_fill = surface.clone();
-    t.sequence_actor_border = border.clone();
-    t.sequence_actor_line = line.clone();
-    t.sequence_note_fill = surface_alt.clone();
-    t.sequence_note_border = border.clone();
-    t.sequence_activation_fill = surface_alt;
-    t.sequence_activation_border = border.clone();
-    t.text_color = fg.clone();
-    let series = [
-        p.accent,
-        p.syntax(crate::highlight::Tok::String).unwrap_or(p.accent),
-        p.syntax(crate::highlight::Tok::Entity).unwrap_or(p.accent),
-        p.syntax(crate::highlight::Tok::Constant).unwrap_or(p.accent),
-        p.syntax(crate::highlight::Tok::Keyword).unwrap_or(p.accent),
-    ];
-    for (i, slot) in t.git_colors.iter_mut().enumerate() {
-        *slot = hex(series[i % series.len()]);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_cache_keeps_what_is_still_wanted() {
+        let mut media = Media::default();
+        let src = |i| ImageSrc::File(std::path::PathBuf::from(format!("/nonexistent/{i}.png")));
+        // A pass as the app makes one: request everything open documents show, then retain it.
+        let pass = |media: &mut Media, n| {
+            (0..n).for_each(|i| media.request_image(&src(i)));
+            media.retain(&(0..n).map(|i| image_key(&src(i))).collect());
+        };
+        let n = CACHE_LIMIT + 10;
+        pass(&mut media, n);
+        let began = std::time::Instant::now();
+        while media.assets.values().any(|a| matches!(a, Asset::Pending)) {
+            assert!(began.elapsed().as_secs() < 10);
+            media.poll();
+        }
+        // The document gains a picture: the ones it had stay.
+        pass(&mut media, n + 1);
+        assert!((0..n + 1).all(|i| media.get(&image_key(&src(i))).is_some()));
+        // It loses most of them: the cache lets go of those.
+        pass(&mut media, 5);
+        assert!(media.assets.len() < CACHE_LIMIT, "{}", media.assets.len());
     }
-    for slot in t.git_branch_label_colors.iter_mut() {
-        *slot = bg.clone();
+
+    #[test]
+    fn thousands_of_requests_share_a_few_threads_and_all_land() {
+        let threads = || std::fs::read_dir("/proc/self/task").map_or(0, |d| d.count());
+        let before = threads();
+        let mut media = Media::default();
+        media.setup(Arc::new(|| {}));
+        let p = Palette::get(false);
+        let files: Vec<ImageSrc> = (0..1500)
+            .map(|i| ImageSrc::File(std::path::PathBuf::from(format!("/nonexistent/{i}.png"))))
+            .collect();
+        files.iter().for_each(|src| media.request_image(src));
+        (0..500).for_each(|i| media.request_inline_math(&format!("x^{{{i}}}"), &p, 16.0));
+        // Other tests run alongside and have threads of their own, but not hundreds.
+        if cfg!(target_os = "linux") {
+            assert!(threads() < before + 50, "{before} threads, then {}", threads());
+        }
+        let began = std::time::Instant::now();
+        while media.loading() {
+            assert!(began.elapsed().as_secs() < 60, "everything lands");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            media.poll();
+        }
+        assert_eq!(media.assets.len(), 2000);
+        assert!(files.iter().all(|f| matches!(media.get(&image_key(f)), Some(Asset::Failed(_)))));
+        let formulas = media.assets.values().filter(|a| matches!(a, Asset::Ready(..))).count();
+        assert_eq!(formulas, 500);
     }
-    for (i, slot) in t.pie_colors.iter_mut().enumerate() {
-        *slot =
-            hex(series[i % series.len()].mix(p.paper, if i < series.len() { 0.0 } else { 0.35 }));
+
+    #[test]
+    fn a_server_that_never_answers_times_out() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x.png", server.local_addr().unwrap());
+        let started = std::time::Instant::now();
+        assert!(fetch(&url, std::time::Duration::from_millis(300)).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        drop(server);
     }
-    t.pie_title_text_color = fg.clone();
-    t.pie_section_text_color = if p.dark { bg.clone() } else { "#ffffff".into() };
-    t.pie_legend_text_color = fg;
-    t.pie_stroke_color = bg;
-    t.pie_outer_stroke_color = border;
-    t
 }

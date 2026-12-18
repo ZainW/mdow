@@ -1051,6 +1051,20 @@ mod tests {
         assert_eq!(effort_name("low"), "Low");
     }
 
+    /// Cursor's agent keeps running when its stdin closes, so quitting has to stop it.
+    #[test]
+    fn quitting_stops_the_agents() {
+        let mut child = Command::new("sleep").arg("30").stdin(Stdio::piped()).spawn().unwrap();
+        let c = client(Agent::Cursor);
+        {
+            let mut s = c.lock();
+            s.stdin = child.stdin.take();
+            s.child = Some(child);
+        }
+        super::super::stop_server();
+        assert!(!c.is_running() && c.lock().child.is_none());
+    }
+
     #[test]
     fn diffs_a_one_line_fix_with_context() {
         let (patch, add, del) =

@@ -1,16 +1,9 @@
-//! Syntax highlighting with syntect and bat's grammar collection (two-face).
+//! Syntax highlighting with Rune's lexers (`rune_kit::syntax`).
 //!
-//! Tokens are classified into the six roles of the desktop's GitHub themes rather than coloured
-//! directly, so one highlight pass serves both the light and the dark palette.
+//! Tokens are classified into six roles rather than coloured directly, so one highlight pass
+//! serves both the light and the dark palette.
 
-use std::str::FromStr;
-use std::sync::OnceLock;
-use syntect::easy::HighlightLines;
-use syntect::highlighting::{
-    Color, ScopeSelectors, StyleModifier, Theme, ThemeItem, ThemeSettings,
-};
-use syntect::parsing::{SyntaxReference, SyntaxSet};
-use syntect::util::LinesWithEndings;
+use rune_kit::syntax::{Paint, Syntax};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -31,70 +24,8 @@ pub struct Span {
     pub tok: Tok,
 }
 
-/// Larger blocks stay plain: highlighting them would take seconds.
-const MAX_HIGHLIGHT_BYTES: usize = 512 * 1024;
-
-fn syntaxes() -> &'static SyntaxSet {
-    static SET: OnceLock<SyntaxSet> = OnceLock::new();
-    SET.get_or_init(two_face::syntax::extra_newlines)
-}
-
-fn classifier() -> &'static Theme {
-    static THEME: OnceLock<Theme> = OnceLock::new();
-    THEME.get_or_init(|| {
-        let rules: &[(&str, Tok)] = &[
-            ("comment, punctuation.definition.comment", Tok::Comment),
-            (
-                "keyword, storage, storage.type, storage.modifier, keyword.operator, \
-                 entity.name.tag, support.type.primitive, support.type.builtin, \
-                 storage.type.primitive, constant.language.import-export-all",
-                Tok::Keyword,
-            ),
-            (
-                "string, punctuation.definition.string, string.regexp, \
-                 markup.inline.raw, string.quoted",
-                Tok::String,
-            ),
-            (
-                "entity.name.function, support.function, entity.name.type, entity.name.class, \
-                 support.class, entity.other.inherited-class, entity.name.struct, \
-                 entity.name.enum, entity.name.trait, entity.name.interface, variable.function, \
-                 entity.name.label, entity.name.macro, support.macro, meta.function-call.generic, \
-                 entity.name.section, markup.heading",
-                Tok::Entity,
-            ),
-            (
-                "constant, variable.language, support.constant, constant.character.escape, \
-                 entity.other.attribute-name, meta.property-name, support.type.property-name, \
-                 variable.other.property, variable.other.constant, variable.other.enummember, \
-                 meta.object-literal.key, entity.name.constant, variable.other.member, \
-                 meta.attribute, markup.underline.link",
-                Tok::Constant,
-            ),
-        ];
-        Theme {
-            name: Some("mdow-roles".into()),
-            author: None,
-            settings: ThemeSettings {
-                foreground: Some(Color { r: Tok::Plain as u8, g: 0, b: 0, a: 255 }),
-                ..ThemeSettings::default()
-            },
-            scopes: rules
-                .iter()
-                .map(|(selector, tok)| ThemeItem {
-                    scope: ScopeSelectors::from_str(selector).expect("valid scope selector"),
-                    style: StyleModifier {
-                        foreground: Some(Color { r: *tok as u8, g: 0, b: 0, a: 255 }),
-                        background: None,
-                        font_style: None,
-                    },
-                })
-                .collect(),
-        }
-    })
-}
-
-/// Fence info strings the grammars don't know by name, as in the desktop's `normalizeLanguage`.
+/// A fence's language under its usual name, for the code block's label, as in the desktop's
+/// `normalizeLanguage`.
 fn alias(lang: &str) -> &str {
     match lang {
         "shell" | "console" | "shellscript" | "sh-session" | "zsh" | "fish" => "bash",
@@ -122,16 +53,15 @@ fn alias(lang: &str) -> &str {
     }
 }
 
-fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
-    let set = syntaxes();
-    let lang = lang.trim().to_ascii_lowercase();
-    if lang.is_empty() || matches!(lang.as_str(), "text" | "txt" | "plain" | "plaintext") {
-        return None;
+/// Fence names Rune's lexers don't know, read by the lexer that reads them best.
+fn stand_in(lang: &str) -> &str {
+    match lang {
+        "console" | "sh-session" | "fish" => "bash",
+        "node" => "javascript",
+        "python3" => "python",
+        "xhtml" => "html",
+        other => other,
     }
-    let name = alias(&lang);
-    set.find_syntax_by_token(name)
-        .or_else(|| set.find_syntax_by_name(name))
-        .or_else(|| set.syntaxes().iter().find(|s| s.name.eq_ignore_ascii_case(name)))
 }
 
 /// The language label for a fence's info string: its first word.
@@ -143,29 +73,36 @@ pub fn fence_language(info: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// `highlight`, cached: rows are rebuilt on every commit that mounts them, so a block is
-/// highlighted once and reused until it changes.
-pub fn highlight(lang: &str, code: &str) -> std::rc::Rc<[Span]> {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    use std::hash::{Hash, Hasher};
-    thread_local! {
-        static CACHE: RefCell<HashMap<u64, std::rc::Rc<[Span]>>> = RefCell::new(HashMap::new());
-    }
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (lang, code).hash(&mut h);
-    let key = h.finish();
-    if let Some(hit) = CACHE.with_borrow(|c| c.get(&key).cloned()) {
-        return hit;
-    }
-    let spans: std::rc::Rc<[Span]> = highlight_uncached(lang, code).into();
-    CACHE.with_borrow_mut(|c| {
-        if c.len() > 2000 {
-            c.clear();
+/// A code block's highlighted ranges. Rune caches its lexers' output per language and code, so
+/// rows rebuilt on every commit don't lex again; it colours the first 128 KiB of the code.
+pub fn highlight(lang: &str, code: &str) -> Vec<Span> {
+    let lang = lang.trim().to_ascii_lowercase();
+    let mut spans: Vec<Span> = Vec::new();
+    for (range, paint) in rune_kit::syntax::highlight(Some(stand_in(&lang)), code).iter() {
+        let Paint::Kind(kind) = paint else { continue };
+        let tok = role(*kind);
+        if tok == Tok::Plain {
+            continue;
         }
-        c.insert(key, spans.clone());
-    });
+        let (start, end) = (range.start as u32, range.end as u32);
+        match spans.last_mut() {
+            Some(last) if last.tok == tok && last.end == start => last.end = end,
+            _ => spans.push(Span { start, end, tok }),
+        }
+    }
     spans
+}
+
+/// The role a kind of token is drawn in.
+fn role(kind: Syntax) -> Tok {
+    match kind {
+        Syntax::Comment => Tok::Comment,
+        Syntax::Keyword | Syntax::Operator | Syntax::Deleted => Tok::Keyword,
+        Syntax::String | Syntax::Regex | Syntax::Inserted => Tok::String,
+        Syntax::Type | Syntax::Function | Syntax::Heading => Tok::Entity,
+        Syntax::Number | Syntax::Property | Syntax::Attribute | Syntax::Link => Tok::Constant,
+        _ => Tok::Plain,
+    }
 }
 
 /// The language's name for a code block's label.
@@ -221,72 +158,58 @@ pub fn display_name(lang: &str) -> Option<String> {
     Some(pretty.to_string())
 }
 
-fn highlight_uncached(lang: &str, code: &str) -> Vec<Span> {
-    if code.len() > MAX_HIGHLIGHT_BYTES {
-        return Vec::new();
-    }
-    let Some(syntax) = find_syntax(lang) else { return Vec::new() };
-    let set = syntaxes();
-    let mut lines = HighlightLines::new(syntax, classifier());
-    let mut spans: Vec<Span> = Vec::new();
-    let mut offset = 0u32;
-    for line in LinesWithEndings::from(code) {
-        let Ok(regions) = lines.highlight_line(line, set) else { return Vec::new() };
-        for (style, text) in regions {
-            let len = text.len() as u32;
-            let tok = match style.foreground.r {
-                1 => Tok::Comment,
-                2 => Tok::Keyword,
-                3 => Tok::String,
-                4 => Tok::Entity,
-                5 => Tok::Constant,
-                _ => Tok::Plain,
-            };
-            if tok != Tok::Plain && len > 0 {
-                match spans.last_mut() {
-                    Some(last) if last.tok == tok && last.end == offset => last.end += len,
-                    _ => spans.push(Span { start: offset, end: offset + len, tok }),
-                }
-            }
-            offset += len;
-        }
-    }
-    spans
-}
-
-/// Warm the grammar set off the main thread so the first code block doesn't stall.
-pub fn preload() {
-    std::thread::spawn(|| {
-        let _ = highlight_uncached("rust", "fn main() {}\n");
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn tok_at(lang: &str, code: &str, needle: &str) -> Option<Tok> {
+        let at = code.find(needle).unwrap() as u32;
+        highlight(lang, code).iter().find(|s| s.start <= at && at < s.end).map(|s| s.tok)
+    }
+
     #[test]
     fn classifies_rust_tokens() {
         let code = "// hi\nfn main() { let x = \"s\"; 42 }\n";
-        let spans = highlight_uncached("rust", code);
-        let tok_of = |needle: &str| {
-            let start = code.find(needle).unwrap() as u32;
-            spans.iter().find(|s| s.start <= start && start < s.end).map(|s| s.tok)
-        };
-        assert_eq!(tok_of("// hi"), Some(Tok::Comment));
-        assert_eq!(tok_of("fn"), Some(Tok::Keyword));
-        assert_eq!(tok_of("\"s\""), Some(Tok::String));
-        assert_eq!(tok_of("main"), Some(Tok::Entity));
-        assert_eq!(tok_of("42"), Some(Tok::Constant));
+        assert_eq!(tok_at("rust", code, "// hi"), Some(Tok::Comment));
+        assert_eq!(tok_at("rust", code, "fn"), Some(Tok::Keyword));
+        assert_eq!(tok_at("rust", code, "\"s\""), Some(Tok::String));
+        assert_eq!(tok_at("rust", code, "main"), Some(Tok::Entity));
+        assert_eq!(tok_at("rust", code, "42"), Some(Tok::Constant));
     }
 
     #[test]
     fn knows_common_aliases() {
-        for lang in ["ts", "tsx", "js", "sh", "shell", "py", "yml", "json", "go", "toml"] {
-            assert!(find_syntax(lang).is_some(), "{lang}");
+        for lang in [
+            "ts",
+            "tsx",
+            "js",
+            "sh",
+            "shell",
+            "py",
+            "yml",
+            "go",
+            "c++",
+            "cs",
+            "dockerfile",
+            "console",
+            "sh-session",
+            "fish",
+            "node",
+            "python3",
+            "xhtml",
+        ] {
+            assert!(rune_kit::syntax::known(stand_in(lang)), "{lang}");
         }
-        assert!(find_syntax("text").is_none());
-        assert!(highlight_uncached("nope-lang", "x").is_empty());
+        assert_eq!(tok_at("RS", "let x = \"s\";", "\"s\""), Some(Tok::String));
+        assert!(highlight("text", "let x = \"s\";").is_empty());
+        assert!(highlight("nope-lang", "let x = \"s\";").is_empty());
+    }
+
+    #[test]
+    fn colours_diffs() {
+        let code = "-old\n+new\n";
+        assert_eq!(tok_at("diff", code, "old"), Some(Tok::Keyword));
+        assert_eq!(tok_at("diff", code, "new"), Some(Tok::String));
     }
 
     #[test]

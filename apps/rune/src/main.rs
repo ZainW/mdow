@@ -10,6 +10,7 @@ mod companion;
 mod doc;
 mod export;
 mod files;
+mod folder_search;
 mod highlight;
 mod icons;
 mod media;
@@ -28,6 +29,7 @@ mod watch;
 mod webview;
 mod welcome;
 mod windows;
+mod zoom;
 
 use app::App;
 use rune::{AppSpec, Chrome, Titlebar};
@@ -156,6 +158,20 @@ const SCENES: &[Scene] = &[
             p.sidebar_mode = prefs::SidebarMode::Recents;
         })
     }),
+    ("search", |s| {
+        if s.tab().folder.is_none()
+            && let Some(dir) =
+                s.tab().pane().path().and_then(|p| p.parent()).map(|p| p.to_path_buf())
+        {
+            s.set_folder(&dir);
+        }
+        s.prefs = prefs::update(|p| {
+            p.sidebar_open = true;
+            p.sidebar_mode = prefs::SidebarMode::Search;
+        });
+        s.folder_search.query.replace_text("the");
+        s.folder_search.query.focused = true;
+    }),
     ("no-sidebar", |s| s.prefs = prefs::update(|p| p.sidebar_open = false)),
     ("split", |s| {
         let tab = s.tab_mut();
@@ -166,6 +182,7 @@ const SCENES: &[Scene] = &[
     }),
     ("companion", |s| s.companion.open = true),
     ("companion-demo", |s| s.companion.demo()),
+    ("image-zoom", |s| s.zoomed = zoom::first(s, s.tab().pane().id)),
 ];
 
 /// The Mac's window buttons sit in the header. Linux keeps the frame its desktop draws.
@@ -250,6 +267,8 @@ fn main() {
             perf::frame_drawn();
             perf::bench_frame();
         })
+        // A `--settle` snapshot waits for the pictures and formulas it shows.
+        .settle_ready(std::time::Duration::from_secs(20), |s: &App| !s.media.loading())
         .chrome(CHROME)
         .titlebar(Titlebar::new(theme::HEADER_HEIGHT));
     let app = if platform::MAC {

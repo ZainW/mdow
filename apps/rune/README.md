@@ -82,9 +82,9 @@ settings and never write them. `src/tests.rs` drives the window the same way fro
 
 | Path                                                                  | What it does                                                                                                                                                                           |
 | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/doc.rs`, `files.rs`, `highlight.rs`                              | Markdown (comrak) and HTML into blocks, folder scans, links, syntect highlighting.                                                                                                     |
+| `src/doc.rs`, `files.rs`, `highlight.rs`                              | Markdown (comrak) and HTML into blocks, folder scans, links, highlighting with Rune's lexers.                                                                                          |
 | `src/reader/`                                                         | Blocks to Rune elements: one virtual row per top-level block, so long documents open and scroll as fast as short ones. Inline markdown becomes one selectable rich text per paragraph. |
-| `src/media.rs`                                                        | Images (local, remote, SVG), Mermaid (mermaid-rs-renderer) and display math (latex-rust), rasterised off the main thread.                                                              |
+| `src/media.rs`                                                        | Images (local, remote, SVG) and display math (latex-rust), rasterised off the main thread. Mermaid isn't: Rune's `rune-mermaid` draws it as shapes (`reader/diagram.rs`).              |
 | `src/app.rs`                                                          | A window's state: tabs, panes, history, find, and every command.                                                                                                                       |
 | `src/ui.rs`, `sidebar.rs`, `quick_open.rs`, `sheets.rs`, `welcome.rs` | The header with tabs, the sidebar, Quick Open, Settings and Keyboard Shortcuts, the empty tab.                                                                                         |
 | `src/menu.rs`, `windows.rs`                                           | The menu bar and Dock menu; commands go to the window in front.                                                                                                                        |
@@ -106,8 +106,8 @@ What it does:
   more windows with ⌘N.
 - **Header**: sidebar, history, Quick Open, companion and ⋯ (Show in Finder, Open in Editor,
   Copy Path, Reload, Split View) buttons, with the window buttons in it.
-- **Sidebar**: Outline (follows the reading position), Files (with a filter), Recents, with
-  Settings and a light/dark switch at the bottom.
+- **Sidebar**: Outline (follows the reading position), Files (with a filter), Recents, and
+  Search across the folder's documents (⇧⌘F), with Settings and a light/dark switch at the bottom.
 - **Quick Open** (⌘K) for headings, files and commands; **Find** (⌘F, ⌘G, ⇧⌘G, ⌘E) highlights
   every match and counts them.
 - **Settings** and **Keyboard Shortcuts**: theme, text and code fonts, text size, zoom, line

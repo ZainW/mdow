@@ -6,6 +6,7 @@ use crate::files::{self, ErrorKind, LinkTarget, Scan};
 use crate::media::Media;
 use crate::prefs::{self, Appearance, Prefs, ReadingWidth, SidebarMode};
 use crate::reader::{self, Match};
+use crate::sidebar::FilesTree;
 use crate::watch::Watcher;
 use crate::windows;
 use rune::{TextEdit, Tx};
@@ -37,6 +38,8 @@ pub enum Cmd {
     OpenInEditor,
     CopyPath,
     Find,
+    /// Search the folder's documents, in the sidebar.
+    FindInFolder,
     FindNext,
     FindPrevious,
     UseSelectionForFind,
@@ -89,6 +92,10 @@ pub struct LoadedDoc {
     /// Bumped on every reload, so rows rebuild.
     pub version: u64,
     pub modified: Option<SystemTime>,
+    /// The `<details>` the reader opened or closed, by id: the rest are as the document has them.
+    pub toggled: HashSet<usize>,
+    /// Each row's texts as find searches them, made once the find bar first opens on it.
+    pub find_texts: Arc<std::sync::OnceLock<Vec<Vec<String>>>>,
 }
 
 impl LoadedDoc {
@@ -98,8 +105,7 @@ impl LoadedDoc {
         let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         let html = files::is_html(&path);
         let (doc, error) = match files::read_document(&path) {
-            Ok(text) if html => (doc::parse_html(&text, &path), None),
-            Ok(text) => (doc::parse_markdown(&text, &path), None),
+            Ok(text) => (doc::parse(&text, &path), None),
             Err(e) => (Doc::default(), Some(e)),
         };
         // The Mac shows the page itself in a web view. Elsewhere there's no WebKit to lean on,
@@ -107,11 +113,32 @@ impl LoadedDoc {
         let html = html && crate::platform::MAC;
         let gaps = doc::gaps(&doc.blocks);
         crate::perf::note(&format!("parse {}", files::display_name(&path)), started);
-        LoadedDoc { path, doc: Arc::new(doc), gaps, html, error, version, modified }
+        LoadedDoc {
+            path,
+            doc: Arc::new(doc),
+            gaps,
+            html,
+            error,
+            version,
+            modified,
+            toggled: HashSet::new(),
+            find_texts: Default::default(),
+        }
     }
 
     pub fn title(&self) -> String {
         self.doc.title.clone().unwrap_or_else(|| files::display_name(&self.path))
+    }
+
+    /// This document read again in place of `old`, with the `<details>` the reader opened or
+    /// closed there kept while it has as many: they're known only by their place.
+    pub fn keeping(self, old: Option<LoadedDoc>) -> LoadedDoc {
+        match old {
+            Some(old) if old.doc.details == self.doc.details => {
+                LoadedDoc { toggled: old.toggled, ..self }
+            }
+            _ => self,
+        }
     }
 }
 
@@ -162,17 +189,21 @@ pub struct Tab {
     pub focus: usize,
     pub folder: Option<PathBuf>,
     pub scan: Option<Scan>,
-    pub expanded: HashSet<PathBuf>,
+    pub files: FilesTree,
     /// How much of the width the first pane of a split takes.
     pub split: f32,
 }
 
 impl Tab {
+    /// The index of the pane with the keyboard.
+    fn focused(&self) -> usize {
+        self.focus.min(self.panes.len() - 1)
+    }
     pub fn pane(&self) -> &Pane {
-        &self.panes[self.focus.min(self.panes.len() - 1)]
+        &self.panes[self.focused()]
     }
     pub fn pane_mut(&mut self) -> &mut Pane {
-        let i = self.focus.min(self.panes.len() - 1);
+        let i = self.focused();
         &mut self.panes[i]
     }
     pub fn title(&self) -> String {
@@ -219,20 +250,30 @@ pub struct App {
     pub prefs: Prefs,
     prefs_revision: u64,
     pub media: Media,
-    /// Bumped when an image or diagram lands, so rows that show it rebuild.
+    /// Bumped when an image or formula lands, so rows that show it rebuild.
     pub media_revision: u64,
     pub files_filter: TextEdit,
+    pub folder_search: crate::folder_search::FolderSearch,
     pub find: Option<FindState>,
     pub find_revision: u64,
+    /// Scroll to find's current match once the document's rows are laid out.
+    pub reveal_find: bool,
+    /// A folder-search hit in an HTML page, for its pane's web view to select once it exists.
+    pub web_reveal: Option<crate::webview::Reveal>,
+    /// The tab last scrolled into the tab strip's view.
+    shown_tab: Option<u64>,
     pub quick_open: Option<QuickOpen>,
     pub sheet: Option<Sheet>,
     pub toast: Option<Toast>,
+    /// The picture open large, and how far it's zoomed and panned.
+    pub zoomed: Option<crate::zoom::Zoomed>,
+    /// The picture ← or → went to, while it loads.
+    pub zoom_next: Option<crate::zoom::Zoomed>,
+    pub picture_zoom: rune_kit::ImageZoom,
     pub companion: crate::companion::Companion,
     pub watcher: Watcher,
     pub copied_code: Option<(usize, f64)>,
     pub waker: Option<rune::Waker>,
-    /// Where the ⋯ button is, for anchoring the Share menu.
-    pub more_at: [f32; 2],
     /// Where each HTML pane is drawn, and in which appearance.
     pub web_rects: std::collections::HashMap<u64, ([f32; 4], bool)>,
     /// The `say` process reading the document aloud.
@@ -258,7 +299,7 @@ pub struct App {
 }
 
 thread_local! {
-    /// The appearance the last view was drawn in, so `poll` can make diagrams to match.
+    /// The appearance the last view was drawn in, so `poll` can make formulas to match.
     pub static DRAWN_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -276,16 +317,22 @@ impl App {
             media: Media::default(),
             media_revision: 0,
             files_filter: TextEdit::new(""),
+            folder_search: Default::default(),
             find: None,
             find_revision: 0,
+            reveal_find: false,
+            web_reveal: None,
+            shown_tab: None,
             quick_open: None,
             sheet: None,
             toast: None,
+            zoomed: None,
+            zoom_next: None,
+            picture_zoom: rune_kit::ImageZoom::new(),
             companion: Default::default(),
             watcher: Watcher::default(),
             copied_code: None,
             waker: None,
-            more_at: [0.0, 0.0],
             web_rects: Default::default(),
             speech: None,
             select_all: None,
@@ -307,7 +354,7 @@ impl App {
         };
         app.add_tab();
         for path in paths {
-            app.open_path(&path, OpenIn::Auto);
+            app.open_or_select(&path);
         }
         app
     }
@@ -317,11 +364,15 @@ impl App {
         self.next_id
     }
 
+    /// The index of the tab in front.
+    fn front(&self) -> usize {
+        self.active.min(self.tabs.len() - 1)
+    }
     pub fn tab(&self) -> &Tab {
-        &self.tabs[self.active.min(self.tabs.len() - 1)]
+        &self.tabs[self.front()]
     }
     pub fn tab_mut(&mut self) -> &mut Tab {
-        let i = self.active.min(self.tabs.len() - 1);
+        let i = self.front();
         &mut self.tabs[i]
     }
 
@@ -349,7 +400,6 @@ impl App {
         self.media.setup(waker.clone());
         self.watcher.setup(waker.clone());
         self.companion.setup(waker);
-        crate::highlight::preload();
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
@@ -446,40 +496,19 @@ impl App {
             self.toast = None;
             changed = true;
         }
-        // Anchors wait for their rows to be laid out.
-        let pending: Vec<(u64, String)> = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes.iter())
-            .filter_map(|p| p.pending_anchor.clone().map(|a| (p.id, a)))
-            .collect();
-        for (pane, anchor) in pending {
-            if let Some(p) = self.pane_mut(pane) {
-                p.pending_anchor = None;
-            }
-            self.scroll_to_anchor(pane, &anchor, tx);
-        }
-        let rows: Vec<(u64, usize)> = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes.iter())
-            .filter_map(|p| p.pending_row.map(|r| (p.id, r)))
-            .collect();
-        for (pane, row) in rows {
-            if let Some(p) = self.pane_mut(pane) {
-                p.pending_row = None;
-            }
-            self.scroll_to_row(pane, row, tx);
+        self.scroll_pending(tx);
+        if self.sync_derived(tx) {
+            changed = true;
         }
         // The main window's tabs come back at the next launch.
         if self.key == windows::MAIN && !rune::is_headless() {
-            let session = self.session();
-            if session != self.saved_session {
-                self.saved_session = session.clone();
+            let open = self.tabs.iter().filter_map(|t| t.pane().path());
+            if !open.eq(self.saved_session.iter().map(PathBuf::as_path)) {
+                self.saved_session = self.session();
+                let session = self.saved_session.clone();
                 prefs::update(|p| p.session = vec![session]);
             }
         }
-        self.sync_web_views();
         if let Some(f) = self.find.as_mut()
             && let Some(found) = crate::webview::found(&self.key, f.pane)
         {
@@ -491,6 +520,76 @@ impl App {
         {
             self.speech = None;
         }
+        if self.companion.poll(tx) {
+            changed = true;
+        }
+        if self.picture_zoom.gliding() && self.picture_zoom.poll(now, tx) {
+            changed = true;
+        }
+        changed
+    }
+
+    /// Scrolls waiting for a document's rows to be laid out: to an anchor, to a row (Back and
+    /// Forward), and to find's match in a document folder search opened.
+    fn scroll_pending(&mut self, tx: &mut Tx) {
+        let pending: Vec<(u64, Option<String>, Option<usize>)> = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.panes.iter())
+            .filter(|p| p.pending_anchor.is_some() || p.pending_row.is_some())
+            .map(|p| (p.id, p.pending_anchor.clone(), p.pending_row))
+            .collect();
+        for (pane, anchor, row) in pending {
+            if let Some(p) = self.pane_mut(pane) {
+                p.pending_anchor = None;
+                p.pending_row = None;
+            }
+            if let Some(anchor) = anchor {
+                self.scroll_to_anchor(pane, &anchor, tx);
+            }
+            if let Some(row) = row {
+                self.scroll_to_row(pane, row, tx);
+            }
+        }
+        if self.reveal_find {
+            self.reveal_find = false;
+            self.reveal_match(tx);
+        }
+    }
+
+    /// Brings what follows the tabs and their documents up to date with them. Checking each
+    /// frame costs a few comparisons, and catches every place the tabs and documents change.
+    fn sync_derived(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        // A tab that opens or comes forward scrolls into the tab strip's view.
+        let front = self.front();
+        let id = self.tabs[front].id;
+        if self.shown_tab != Some(id) {
+            self.shown_tab = Some(id);
+            tx.scroll_into_view_in("tabs-scroll", format!("t-{id}"));
+        }
+        // The Files tree in front follows the filter and the document; the others catch up as
+        // they come forward.
+        let tab = &mut self.tabs[front];
+        let doc = tab.panes[tab.focused()].path();
+        if let Some(folder) = &tab.folder
+            && tab.files.sync(folder, &self.files_filter.text, doc)
+        {
+            changed = true;
+        }
+        let tab = &self.tabs[front];
+        let paths = || {
+            let mut paths = Vec::new();
+            if let Some(scan) = &tab.scan {
+                files::flatten_files(&scan.tree, &mut paths);
+            }
+            paths
+        };
+        if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
+            changed = true;
+        }
+        self.sync_web_views();
+        // Rows scrolled into view after ⌘A are selected too.
         if let Some(id) = self.select_all
             && let Some(p) = self.pane(id)
             && p.visible != self.select_all_rows
@@ -498,82 +597,86 @@ impl App {
             self.select_all_rows = p.visible.clone();
             tx.select_all_text(reader::rows_key(id));
         }
-        if self.companion.poll(tx) {
+        if self.sync_zoom(tx) {
             changed = true;
         }
         changed
     }
 
     fn request_assets(&mut self) {
-        let p = self.palette();
-        let size = self.prefs.font_size() * 1.1;
-        let inline_size = self.prefs.font_size();
-        let mut formulas: Vec<String> = Vec::new();
-        let mut wanted: Vec<Block> = Vec::new();
+        use reader::blocks::Wanted;
+        let (p, st) = (self.palette(), self.read_style());
+        let mut wanted = Vec::new();
         for tab in &self.tabs {
             for pane in &tab.panes {
                 if let Some(d) = &pane.doc {
-                    collect_assets(&d.doc.blocks, &mut wanted);
-                    collect_formulas(&d.doc.blocks, &mut formulas);
-                }
-            }
-        }
-        formulas.sort();
-        formulas.dedup();
-        for tex in &formulas {
-            self.media.request_inline_math(tex, &p, inline_size);
-        }
-        for b in &wanted {
-            match b {
-                Block::Mermaid(code) => self.media.request_mermaid(code, &p),
-                Block::Math(tex) => self.media.request_math(tex, &p, size),
-                Block::Images(images) => {
-                    for image in images {
-                        self.media.request_image(&image.src);
+                    for b in &d.doc.blocks[near(&pane.visible, d.doc.blocks.len())] {
+                        reader::blocks::wanted(b, &st, &mut wanted);
                     }
                 }
-                _ => {}
             }
         }
+        for w in &wanted {
+            match w {
+                Wanted::Image(src) => self.media.request_image(src),
+                Wanted::Math(tex, size) => self.media.request_math(tex, &p, *size),
+                Wanted::InlineMath(tex, size) => self.media.request_inline_math(tex, &p, *size),
+            }
+        }
+        self.media.retain(&wanted.iter().map(|w| w.key(p.id)).collect());
     }
 
     fn update_watches(&mut self) {
         let mut files = HashSet::new();
         let mut folders = HashSet::new();
+        let mut dirs = HashSet::new();
         for tab in &self.tabs {
             for pane in &tab.panes {
                 if let Some(p) = pane.path() {
                     files.insert(p.to_path_buf());
                 }
             }
-            if let Some(f) = &tab.folder {
-                folders.insert(f.clone());
+            // FSEvents watches a whole tree at once. inotify needs a watch per folder, and a
+            // recursive one would walk all of it, hidden and ignored folders too (all of a home
+            // folder, on the main thread): so only the folders the scan read.
+            if crate::platform::MAC {
+                folders.extend(tab.folder.clone());
+            } else if let Some(scan) = &tab.scan {
+                dirs.extend(scan.dirs.iter().cloned());
             }
         }
-        self.watcher.set(files, folders);
+        self.watcher.set(files, folders, dirs);
     }
 
-    fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) -> bool {
+    pub(crate) fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) -> bool {
         let mut changed = false;
         let reload = self.prefs.reload_on_change;
         // FSEvents reports resolved paths (/private/tmp, not /tmp), so compare those.
         let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
         let mut rescans = Vec::new();
+        let front = self.front();
         for (ti, tab) in self.tabs.iter().enumerate() {
-            if let Some(folder) = tab.folder.as_deref().map(real)
-                && changes.iter().any(|c| {
-                    c.starts_with(&folder) && (files::is_document(c) || c.extension().is_none())
-                })
-            {
+            let (Some(folder), Some(scan)) = (tab.folder.as_deref(), tab.scan.as_ref()) else {
+                continue;
+            };
+            let real_folder = real(folder);
+            // The scan lists paths under the folder as it was opened.
+            let paths: Vec<PathBuf> = changes
+                .iter()
+                .filter_map(|c| c.strip_prefix(&real_folder).ok())
+                .map(|rel| folder.join(rel))
+                .collect();
+            if paths.iter().any(|p| scan.changed_by(folder, p)) {
                 rescans.push(ti);
+            } else if ti == front && paths.iter().any(|p| scan.lists_document(p)) {
+                // An edit leaves the listing as it was, but not what search finds.
+                self.folder_search.rescan();
             }
         }
         for ti in rescans {
-            if let Some(folder) = self.tabs[ti].folder.clone() {
-                self.tabs[ti].scan = Some(files::scan_folder(&folder));
-                changed = true;
-            }
+            self.rescan_tab(ti);
+            changed = true;
         }
         if !reload {
             return changed;
@@ -605,8 +708,9 @@ impl App {
             let version = self.id();
             if let Some(p) = self.pane_mut(id) {
                 // Keeps the reader's place: rows keep their keys, so the virtual list holds the
-                // row at the top of the view while the content under it changes.
-                p.doc = Some(LoadedDoc::load(&path, version));
+                // row at the top of the view while the content under it changes. Open details
+                // stay open.
+                p.doc = Some(LoadedDoc::load(&path, version).keeping(p.doc.take()));
             }
             self.assets_dirty = true;
             changed = true;
@@ -618,41 +722,68 @@ impl App {
         changed
     }
 
+    /// Scans tab `ti`'s folder again, keeping the Files tree's open folders, and searches it
+    /// again.
+    fn rescan_tab(&mut self, ti: usize) {
+        let tab = &mut self.tabs[ti];
+        if let Some(folder) = &tab.folder {
+            let scan = files::scan_folder(folder);
+            tab.files.rescan(&scan.tree);
+            tab.scan = Some(scan);
+        }
+        self.folder_search.rescan();
+        // New folders in it need watching.
+        self.watch_dirty = true;
+    }
+
     // MARK: Opening
 
     pub fn add_tab(&mut self) -> usize {
         let id = self.id();
         let pane = self.id();
-        let folder = self.tabs.get(self.active).and_then(|t| t.folder.clone());
-        let scan = folder.as_ref().map(|f| files::scan_folder(f));
+        // A new tab shows the same folder, kept current by the watcher: no need to read it again.
+        let (folder, scan) = match self.tabs.get(self.active) {
+            Some(t) => (t.folder.clone(), t.scan.clone()),
+            None => (None, None),
+        };
+        let files = scan.as_ref().map(|s| FilesTree::new(&s.tree)).unwrap_or_default();
         self.tabs.push(Tab {
             id,
             panes: vec![Pane::new(pane)],
             focus: 0,
             folder,
             scan,
-            expanded: HashSet::new(),
+            files,
             split: 0.5,
         });
         self.active = self.tabs.len() - 1;
         self.active
     }
 
-    /// Opens `path` (a document or a folder).
-    pub fn open_path(&mut self, path: &Path, how: OpenIn) {
-        let path = files::normalize(path);
-        if path.is_dir() {
-            self.set_folder(&path);
-            return;
-        }
-        let target_tab = match how {
-            OpenIn::NewTab => self.tab_for_new_document(true),
-            OpenIn::Auto => self.tab_for_new_document(false),
-            OpenIn::Here => self.active,
+    /// Shows document `path` in pane `pane`, keeping its history, or with `new_tab` (⌘ held) in
+    /// a new tab, or the tab in front while it's empty; scrolled to `anchor`.
+    pub fn open_document(
+        &mut self,
+        pane: u64,
+        path: &Path,
+        anchor: Option<String>,
+        new_tab: bool,
+        tx: &mut Tx,
+    ) {
+        let pane = if new_tab {
+            self.active = self.tab_for_new_document(true);
+            self.tab().pane().id
+        } else {
+            pane
         };
-        self.active = target_tab;
-        let id = self.tab().pane().id;
-        self.navigate(id, &path, None, true);
+        self.navigate(pane, path, anchor, true);
+        tx.set_title(self.window_title());
+    }
+
+    /// [`App::open_document`] in the pane in front.
+    pub fn open_in_front(&mut self, path: &Path, new_tab: bool, tx: &mut Tx) {
+        let pane = self.tab().pane().id;
+        self.open_document(pane, path, None, new_tab, tx);
     }
 
     /// The tab a newly opened document goes in: an empty current tab, else (with "open in
@@ -666,16 +797,30 @@ impl App {
 
     pub fn open_paths(&mut self, paths: &[PathBuf], tx: &mut Tx) {
         for p in paths {
-            // A document already open in this window is brought forward.
-            if let Some(ti) = self.tabs.iter().position(|t| {
-                t.panes.iter().any(|pane| pane.path() == Some(files::normalize(p).as_path()))
-            }) {
-                self.active = ti;
-                continue;
-            }
-            self.open_path(p, OpenIn::Auto);
+            self.open_or_select(p);
         }
         tx.set_title(self.window_title());
+    }
+
+    /// Opens `path`, or brings it forward if this window shows it already (opening a folder
+    /// shows its README, which may be the next path).
+    fn open_or_select(&mut self, path: &Path) {
+        let path = files::normalize(path);
+        if let Some(ti) = self
+            .tabs
+            .iter()
+            .position(|t| t.panes.iter().any(|pane| pane.path() == Some(path.as_path())))
+        {
+            self.active = ti;
+            return;
+        }
+        if path.is_dir() {
+            self.set_folder(&path);
+            return;
+        }
+        self.active = self.tab_for_new_document(false);
+        let id = self.tab().pane().id;
+        self.navigate(id, &path, None, true);
     }
 
     pub fn set_folder(&mut self, folder: &Path) {
@@ -684,8 +829,8 @@ impl App {
         let first = first_document(&scan.tree, &folder);
         let tab = self.tab_mut();
         tab.folder = Some(folder.clone());
+        tab.files = FilesTree::new(&scan.tree);
         tab.scan = Some(scan);
-        tab.expanded.clear();
         self.prefs = prefs::update(|p| {
             p.note_recent(&folder);
             p.sidebar_open = true;
@@ -757,15 +902,8 @@ impl App {
                     self.show_toast(format!("{} doesn't exist.", files::display_name(&target)));
                     return;
                 }
-                if tx.mods().cmd {
-                    self.add_tab();
-                    let id = self.tab().pane().id;
-                    self.navigate(id, &target, anchor, true);
-                } else {
-                    self.navigate(pane, &target, anchor, true);
-                }
+                self.open_document(pane, &target, anchor, tx.mods().cmd, tx);
                 tx.scroll_to_instant(reader::scroll_key(self.tab().pane().id), 0.0, 0.0);
-                tx.set_title(self.window_title());
             }
             LinkTarget::File(target) => {
                 if target.exists() {
@@ -800,7 +938,9 @@ impl App {
         let Some(p) = self.pane_mut(pane) else { return false };
         let before = p.current_heading();
         p.visible = range;
-        p.current_heading() != before
+        let changed = p.current_heading() != before;
+        self.request_assets();
+        changed
     }
 
     pub fn show_toast(&mut self, text: String) {
@@ -850,7 +990,8 @@ impl App {
 
     // MARK: Find
 
-    /// How documents are set right now (the column width doesn't matter to text).
+    /// How documents are set right now (the column width doesn't matter to the sizes of the
+    /// pictures and formulas in them).
     pub fn read_style(&self) -> reader::blocks::ReadStyle {
         reader::blocks::ReadStyle {
             size: self.prefs.font_size(),
@@ -903,7 +1044,19 @@ impl App {
         for id in &front {
             self.place_web(*id);
         }
-        crate::webview::sync(&self.key, &front, self.quick_open.is_some() || self.sheet.is_some());
+        let covered = self.quick_open.is_some() || self.sheet.is_some() || self.zoomed.is_some();
+        crate::webview::sync(&self.key, &front, covered);
+        // A folder-search hit waits for its page's web view; another document in the pane
+        // cancels it.
+        if let Some(r) = self.web_reveal.take()
+            && self
+                .pane(r.pane)
+                .and_then(|p| p.doc.as_ref())
+                .is_some_and(|d| d.html && d.path == r.path)
+            && !crate::webview::reveal(&self.key, &r, self.waker.clone())
+        {
+            self.web_reveal = Some(r);
+        }
     }
 
     /// The document in front as a page for WebKit to print, or None for an HTML page (WebKit
@@ -936,33 +1089,17 @@ impl App {
         if id != pane.id {
             return false;
         }
-        let p = self.palette();
-        tx.copy(reader::plain_text(doc, &self.read_style(), &p));
+        tx.copy(reader::plain_text(doc));
         true
     }
 
     pub fn refresh_find(&mut self) {
+        let Some(query) = self.find.as_ref().map(|f| f.query.text.clone()) else { return };
+        let pane = self.tab().pane();
+        let (id, matches) = (pane.id, pane.doc.as_ref().map(|d| reader::find(d, &query)));
+        let matches = matches.unwrap_or_default();
         let Some(find) = self.find.as_mut() else { return };
-        let query = find.query.text.clone();
-        let pane_id = self.tabs[self.active.min(self.tabs.len() - 1)].pane().id;
-        find.pane = pane_id;
-        let st = reader::blocks::ReadStyle {
-            size: self.prefs.font_size(),
-            body_family: self.prefs.body_font.family(),
-            code_family: self.prefs.code_font.family(),
-            line: self.prefs.line_spacing.multiple(),
-            column: 600.0,
-        };
-        let p = self.palette();
-        let matches = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes.iter())
-            .find(|p| p.id == pane_id)
-            .and_then(|p| p.doc.as_ref())
-            .map(|d| reader::find(d, &query, &st, &p))
-            .unwrap_or_default();
-        let find = self.find.as_mut().unwrap();
+        find.pane = id;
         find.current = if matches.is_empty() {
             None
         } else {
@@ -972,7 +1109,6 @@ impl App {
         self.find_revision += 1;
     }
 
-    /// After typing: the first match at or below the reader's place.
     /// The pane in front shows an HTML page.
     pub fn front_is_html(&self) -> bool {
         self.tab().pane().doc.as_ref().is_some_and(|d| d.html && d.error.is_none())
@@ -990,6 +1126,7 @@ impl App {
         crate::webview::find(&self.key, pane, &query, backwards, self.waker.clone());
     }
 
+    /// After typing: the first match at or below the reader's place.
     pub fn find_changed(&mut self, tx: &mut Tx) {
         if self.front_is_html() {
             self.find_in_page(false);
@@ -1027,10 +1164,37 @@ impl App {
         self.reveal_match(tx);
     }
 
+    /// Opens or closes the `<details>` numbered `id` in pane `pane`'s document.
+    pub fn toggle_details(&mut self, pane: u64, id: usize) {
+        let version = self.id();
+        let Some(doc) = self.pane_mut(pane).and_then(|p| p.doc.as_mut()) else { return };
+        if !doc.toggled.remove(&id) {
+            doc.toggled.insert(id);
+        }
+        doc.version = version;
+    }
+
     fn reveal_match(&mut self, tx: &mut Tx) {
         let Some(f) = self.find.as_ref() else { return };
-        let Some(m) = f.current.and_then(|c| f.matches.get(c)) else { return };
-        let key = reader::row_key(f.pane, m.row);
+        let Some(m) = f.current.and_then(|c| f.matches.get(c)).cloned() else { return };
+        let pane = f.pane;
+        // A match inside closed details opens them.
+        let closed: Vec<usize> = self
+            .pane(pane)
+            .and_then(|p| p.doc.as_ref())
+            .and_then(|d| d.doc.blocks.get(m.row).map(|b| (d, b)))
+            .map(|(d, b)| {
+                reader::blocks::details_around(b, m.text)
+                    .into_iter()
+                    .filter(|(id, open)| *open == d.toggled.contains(id))
+                    .map(|(id, _)| id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in closed {
+            self.toggle_details(pane, id);
+        }
+        let key = reader::row_key(pane, m.row);
         tx.scroll_into_view(key);
         tx.scroll_center("find-current");
     }
@@ -1151,9 +1315,7 @@ impl App {
                 tx.quit();
             }
             Cmd::Reload => {
-                if let Some(folder) = self.tab().folder.clone() {
-                    self.tab_mut().scan = Some(files::scan_folder(&folder));
-                }
+                self.rescan_tab(self.front());
                 let version = self.id();
                 let pane = self.tab_mut().pane_mut();
                 if let Some(path) = pane.path().map(Path::to_path_buf) {
@@ -1198,6 +1360,24 @@ impl App {
                     let n = f.query.text.len();
                     f.query.set_selection(0, n);
                 }
+                if let Some(d) = self.tab().pane().doc.as_ref() {
+                    reader::prepare_find(d);
+                }
+            }
+            Cmd::FindInFolder => {
+                self.prefs = prefs::update(|p| {
+                    p.sidebar_open = true;
+                    p.sidebar_mode = SidebarMode::Search;
+                });
+                let selected =
+                    tx.text_selection().map(|s| s.text().trim().to_string()).unwrap_or_default();
+                let q = &mut self.folder_search.query;
+                if !selected.is_empty() && !selected.contains('\n') {
+                    q.replace_text(&selected);
+                }
+                q.focused = true;
+                let n = q.text.len();
+                q.set_selection(0, n);
             }
             Cmd::FindNext => {
                 if self.find.is_none() {
@@ -1333,7 +1513,7 @@ impl App {
             Cmd::PageSetup => crate::webview::page_setup(),
             Cmd::Share => {
                 if let Some(p) = self.tab().pane().path() {
-                    crate::webview::share(&self.key, p, self.more_at);
+                    tx.share(rune::Share::new().file(p), "more", |_: &mut App, _, _| {});
                 }
             }
             Cmd::StartSpeaking => {
@@ -1342,14 +1522,8 @@ impl App {
                     .text_selection()
                     .map(|s| s.text().to_string())
                     .filter(|t| !t.trim().is_empty());
-                let text = selected.or_else(|| {
-                    let p = self.palette();
-                    self.tab()
-                        .pane()
-                        .doc
-                        .as_ref()
-                        .map(|d| reader::plain_text(d, &self.read_style(), &p))
-                });
+                let text =
+                    selected.or_else(|| self.tab().pane().doc.as_ref().map(reader::plain_text));
                 if let Some(text) = text {
                     self.stop_speaking();
                     self.speech = crate::platform::speak(&text);
@@ -1486,10 +1660,7 @@ impl App {
         tx.popup_menu(menu, press, move |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
             match picked {
                 Some("open") => s.open_paths(std::slice::from_ref(&path), tx),
-                Some("tab") => {
-                    s.open_path(&path, OpenIn::NewTab);
-                    tx.set_title(s.window_title());
-                }
+                Some("tab") => s.open_in_front(&path, true, tx),
                 Some("finder") => crate::platform::reveal_in_files(&path),
                 Some("path") => tx.copy(path.display().to_string()),
                 Some("remove") => {
@@ -1525,14 +1696,7 @@ impl App {
             }
             return;
         }
-        if new_tab {
-            self.add_tab();
-            let id = self.tab().pane().id;
-            self.navigate(id, &path, anchor, true);
-        } else {
-            self.navigate(pane, &path, anchor, true);
-        }
-        tx.set_title(self.window_title());
+        self.open_document(pane, &path, anchor, new_tab, tx);
     }
 
     /// The tabs to restore at the next launch.
@@ -1575,14 +1739,6 @@ impl App {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OpenIn {
-    /// Follow the "open in tabs" setting.
-    Auto,
-    NewTab,
-    Here,
-}
-
 fn first_document(tree: &[files::TreeNode], folder: &Path) -> Option<PathBuf> {
     // A README at the top of the folder, else the first document.
     for name in ["README.md", "readme.md", "Readme.md", "index.md"] {
@@ -1607,93 +1763,22 @@ fn first_document(tree: &[files::TreeNode], folder: &Path) -> Option<PathBuf> {
     first(tree)
 }
 
-fn collect_assets(blocks: &[Block], out: &mut Vec<Block>) {
-    for b in blocks {
-        match b {
-            Block::Mermaid(_) | Block::Math(_) | Block::Images(_) => out.push(b.clone()),
-            Block::Quote(c) | Block::Alert(_, c) => collect_assets(c, out),
-            Block::List(l) => {
-                for item in &l.items {
-                    collect_assets(&item.blocks, out);
-                }
-            }
-            Block::Footnotes(notes) => {
-                for n in notes {
-                    collect_assets(&n.blocks, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
+/// Rows either side of the visible ones whose pictures and formulas are made before they scroll
+/// into view. A long document has thousands; making them all at once held up opening it.
+const ASSET_ROWS: usize = 60;
 
-/// Inline formulas anywhere in `blocks`, for typesetting ahead of drawing.
-fn collect_formulas(blocks: &[Block], out: &mut Vec<String>) {
-    fn inlines(list: &[doc::Inline], out: &mut Vec<String>) {
-        for i in list {
-            match i {
-                doc::Inline::Math(tex) => out.push(tex.clone()),
-                doc::Inline::Strong(c)
-                | doc::Inline::Emph(c)
-                | doc::Inline::Strike(c)
-                | doc::Inline::Underline(c)
-                | doc::Inline::Mark(c)
-                | doc::Inline::Sup(c)
-                | doc::Inline::Sub(c)
-                | doc::Inline::Link { children: c, .. } => inlines(c, out),
-                _ => {}
-            }
-        }
-    }
-    for b in blocks {
-        match b {
-            Block::Paragraph(i) | Block::Heading { inlines: i, .. } => inlines(i, out),
-            Block::Quote(c) | Block::Alert(_, c) => collect_formulas(c, out),
-            Block::List(l) => {
-                for item in &l.items {
-                    collect_formulas(&item.blocks, out);
-                }
-            }
-            Block::Table(t) => {
-                for row in std::iter::once(&t.head).chain(t.rows.iter()) {
-                    for cell in row {
-                        inlines(cell, out);
-                    }
-                }
-            }
-            Block::Footnotes(notes) => {
-                for n in notes {
-                    collect_formulas(&n.blocks, out);
-                }
-            }
-            _ => {}
-        }
-    }
+/// The rows of a document `len` rows long near `visible`, for `request_assets`.
+fn near(visible: &Range<usize>, len: usize) -> Range<usize> {
+    let end = (visible.end.max(visible.start) + ASSET_ROWS).min(len);
+    visible.start.saturating_sub(ASSET_ROWS).min(end)..end
 }
 
 /// Whether `b` holds a reference to footnote `label`.
 fn block_refers(b: &Block, label: &str) -> bool {
     fn inlines(list: &[doc::Inline], label: &str) -> bool {
-        list.iter().any(|i| match i {
-            doc::Inline::FootnoteRef(l) => l == label,
-            doc::Inline::Strong(c)
-            | doc::Inline::Emph(c)
-            | doc::Inline::Strike(c)
-            | doc::Inline::Underline(c)
-            | doc::Inline::Mark(c)
-            | doc::Inline::Sup(c)
-            | doc::Inline::Sub(c)
-            | doc::Inline::Link { children: c, .. } => inlines(c, label),
-            _ => false,
+        list.iter().any(|i| {
+            matches!(i, doc::Inline::FootnoteRef(l) if l == label) || inlines(i.children(), label)
         })
     }
-    match b {
-        Block::Paragraph(i) | Block::Heading { inlines: i, .. } => inlines(i, label),
-        Block::Quote(c) | Block::Alert(_, c) => c.iter().any(|b| block_refers(b, label)),
-        Block::List(l) => l.items.iter().any(|it| it.blocks.iter().any(|b| block_refers(b, label))),
-        Block::Table(t) => std::iter::once(&t.head)
-            .chain(t.rows.iter())
-            .any(|r| r.iter().any(|c| inlines(c, label))),
-        _ => false,
-    }
+    b.inlines().any(|i| inlines(i, label)) || b.children().flatten().any(|b| block_refers(b, label))
 }

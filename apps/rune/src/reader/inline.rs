@@ -1,7 +1,8 @@
 //! Inline markdown flattened into one string with Rune spans: bold, italic, code, marks, links,
-//! footnote references and inline math, so a paragraph is a single selectable text element.
+//! footnote references, inline math and pictures, so a paragraph is a single selectable text
+//! element.
 
-use crate::doc::Inline;
+use crate::doc::{ImageSrc, Inline};
 use crate::theme::Palette;
 use rune::Span;
 use std::ops::Range;
@@ -18,6 +19,8 @@ pub struct Flat {
     pub uncopied: Vec<Range<usize>>,
     /// Inline formulas: the range their readable text takes, and their TeX.
     pub maths: Vec<(Range<usize>, String)>,
+    /// Pictures in the text: the range their alt text takes, and their source.
+    pub images: Vec<(Range<usize>, ImageSrc)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -28,6 +31,8 @@ struct Fmt {
     mark: bool,
     small: bool,
     link: bool,
+    /// Text set as Unicode's superscript (`Some(true)`) or subscript characters.
+    script: Option<bool>,
 }
 
 pub struct InlineStyle<'a> {
@@ -36,6 +41,14 @@ pub struct InlineStyle<'a> {
     pub code_family_mono: bool,
     /// The weight plain text has (headings are bold).
     pub base_weight: f32,
+}
+
+/// The text `flatten` makes of `inlines`, which find, copying and folder search read: it
+/// doesn't depend on how the text is set, so any style makes it.
+pub fn plain(inlines: &[Inline]) -> String {
+    let p = Palette::get(false);
+    let size = crate::prefs::DEFAULT_TEXT_SIZE;
+    flatten(inlines, &InlineStyle { p: &p, size, code_family_mono: true, base_weight: 400.0 }).text
 }
 
 pub fn flatten(inlines: &[Inline], st: &InlineStyle) -> Flat {
@@ -88,7 +101,10 @@ fn push_text(text: &str, fmt: Fmt, st: &InlineStyle, out: &mut Flat) {
         return;
     }
     let start = out.text.len();
-    out.text.push_str(text);
+    match fmt.script {
+        Some(sup) => out.text.extend(text.chars().map(|c| script(c, sup).unwrap_or(c))),
+        None => out.text.push_str(text),
+    }
     if let Some(s) = styled(fmt, st, start, out.text.len()) {
         out.spans.push(s);
     }
@@ -126,7 +142,16 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
             Inline::Emph(c) => walk(c, st, Fmt { italic: true, ..fmt }, out),
             Inline::Underline(c) => walk(c, st, Fmt { underline: true, ..fmt }, out),
             Inline::Mark(c) => walk(c, st, Fmt { mark: true, ..fmt }, out),
-            Inline::Sup(c) | Inline::Sub(c) => walk(c, st, Fmt { small: true, ..fmt }, out),
+            Inline::Sup(c) | Inline::Sub(c) => {
+                // Raised or lowered as Unicode's script characters when it has them all (x², H₂O);
+                // otherwise small, on the line.
+                let sup = matches!(inline, Inline::Sup(_));
+                if fmt.script.is_none() && scriptable(c, sup) && !c.is_empty() {
+                    walk(c, st, Fmt { script: Some(sup), ..fmt }, out);
+                } else {
+                    walk(c, st, Fmt { small: true, ..fmt }, out);
+                }
+            }
             Inline::Strike(c) => {
                 let start = out.text.len();
                 walk(c, st, fmt, out);
@@ -140,11 +165,17 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
                 }
                 out.links.push((start..out.text.len(), url.clone()));
             }
-            Inline::Image { alt, .. } => {
-                let label = if alt.trim().is_empty() { "image".to_string() } else { alt.clone() };
+            Inline::Image { src, alt } => {
+                let label = match (alt.trim(), src.name()) {
+                    ("", name) if name.is_empty() => "image".to_string(),
+                    ("", name) => name,
+                    (alt, _) => alt.to_string(),
+                };
                 let start = out.text.len();
                 out.text.push_str(&label);
-                out.spans.push(Span::new(start, out.text.len()).color(st.p.secondary).italic());
+                let color = if fmt.link { st.p.accent } else { st.p.secondary };
+                out.spans.push(Span::new(start, out.text.len()).color(color).italic());
+                out.images.push((start..out.text.len(), src.clone()));
             }
             Inline::Math(tex) => {
                 let shown = tex_to_unicode(tex);
@@ -177,6 +208,30 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
             }
         }
     }
+}
+
+/// `c` as a superscript or subscript character, if Unicode has one.
+/// Whether `inlines` are text, formatted or linked, that Unicode has script characters for.
+fn scriptable(inlines: &[Inline], sup: bool) -> bool {
+    inlines.iter().all(|i| match i {
+        Inline::Text(t) => t.chars().all(|c| script(c, sup).is_some()),
+        Inline::Strong(c)
+        | Inline::Emph(c)
+        | Inline::Underline(c)
+        | Inline::Mark(c)
+        | Inline::Strike(c)
+        | Inline::Link { children: c, .. } => !c.is_empty() && scriptable(c, sup),
+        _ => false,
+    })
+}
+
+fn script(c: char, sup: bool) -> Option<char> {
+    let (from, to) = if sup {
+        ("0123456789+-=()ni", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ")
+    } else {
+        ("0123456789+-=()aeoxij", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼ")
+    };
+    from.chars().position(|f| f == c).and_then(|i| to.chars().nth(i))
 }
 
 /// Inline TeX as readable text: Greek letters, common operators, and super- and subscript
@@ -302,14 +357,6 @@ pub fn tex_to_unicode(tex: &str) -> String {
         ("min", "min"),
         ("det", "det"),
     ];
-    fn script(c: char, sup: bool) -> Option<char> {
-        let (from, to) = if sup {
-            ("0123456789+-=()ni", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ")
-        } else {
-            ("0123456789+-=()aeoxij", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼ")
-        };
-        from.chars().position(|f| f == c).and_then(|i| to.chars().nth(i))
-    }
     let chars: Vec<char> = tex.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -393,6 +440,29 @@ mod tests {
     fn inline_tex_reads_as_text() {
         assert_eq!(tex_to_unicode(r"\alpha^2 + \beta_{10}"), "α² + β₁₀");
         assert_eq!(tex_to_unicode(r"x \leq \infty"), "x ≤ ∞");
+    }
+
+    #[test]
+    fn scripts_use_unicode_when_they_can() {
+        let p = Palette::get(false);
+        let st = InlineStyle { p: &p, size: 16.0, code_family_mono: true, base_weight: 400.0 };
+        let text = |inlines: &[Inline]| flatten(inlines, &st).text;
+        let t = |s: &str| vec![Inline::Text(s.into())];
+        assert_eq!(text(&[Inline::Text("x".into()), Inline::Sup(t("2"))]), "x²");
+        assert_eq!(
+            text(&[Inline::Text("H".into()), Inline::Sub(t("2")), Inline::Text("O".into())]),
+            "H₂O"
+        );
+        // No superscript t or h: kept as small text.
+        assert_eq!(text(&[Inline::Text("19".into()), Inline::Sup(t("th"))]), "19th");
+
+        // A footnote-style link stays a link.
+        let link = |c| Inline::Link { url: "#note".into(), children: c };
+        let flat = flatten(&[Inline::Text("a".into()), Inline::Sup(vec![link(t("12"))])], &st);
+        assert_eq!(flat.text, "a¹²");
+        assert_eq!(flat.links, [(1..flat.text.len(), "#note".to_string())]);
+        let flat = flatten(&[Inline::Sup(vec![link(t("note"))])], &st);
+        assert_eq!(flat.links, [(0..4, "#note".to_string())]);
     }
 
     #[test]

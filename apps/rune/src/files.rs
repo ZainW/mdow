@@ -30,6 +30,7 @@ pub enum ErrorKind {
     PermissionDenied,
     Deleted,
     ReadError,
+    TooLarge,
 }
 
 impl ErrorKind {
@@ -39,6 +40,7 @@ impl ErrorKind {
             ErrorKind::Deleted => "File moved or deleted",
             ErrorKind::PermissionDenied => "Access denied",
             ErrorKind::ReadError => "Couldn't read file",
+            ErrorKind::TooLarge => "File too large",
         }
     }
     pub fn body(self) -> &'static str {
@@ -55,6 +57,7 @@ impl ErrorKind {
             ErrorKind::ReadError => {
                 "Something went wrong trying to read this file. It might be corrupted or locked by another process."
             }
+            ErrorKind::TooLarge => "Mdow reads documents up to 64 MB. Open this one in an editor.",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -62,24 +65,46 @@ impl ErrorKind {
             ErrorKind::NotFound => "action-unavailable-symbolic",
             ErrorKind::Deleted => "user-trash-symbolic",
             ErrorKind::PermissionDenied => "dialog-password-symbolic",
-            ErrorKind::ReadError => "dialog-error-symbolic",
+            ErrorKind::ReadError | ErrorKind::TooLarge => "dialog-error-symbolic",
         }
     }
 }
 
+/// The largest document Mdow reads; past it parsing and drawing would take gigabytes.
+pub const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
+
 pub fn read_document(path: &Path) -> Result<String, ErrorKind> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(match String::from_utf8(bytes) {
-            Ok(text) => text,
-            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-        }),
-        Err(err) => Err(match err.kind() {
-            std::io::ErrorKind::NotFound => ErrorKind::NotFound,
-            std::io::ErrorKind::PermissionDenied => ErrorKind::PermissionDenied,
-            _ if path.is_dir() => ErrorKind::ReadError,
-            _ => ErrorKind::ReadError,
-        }),
+    let bytes = read_bounded(path, MAX_DOCUMENT_BYTES)?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
+/// The bytes of the file at `path`, no more than `max` of them. Only regular files: a pipe never
+/// answers and a device never ends.
+pub fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, ErrorKind> {
+    use std::io::Read;
+    let kind = |err: std::io::Error| match err.kind() {
+        std::io::ErrorKind::NotFound => ErrorKind::NotFound,
+        std::io::ErrorKind::PermissionDenied => ErrorKind::PermissionDenied,
+        _ => ErrorKind::ReadError,
+    };
+    let meta = std::fs::metadata(path).map_err(kind)?;
+    if !meta.is_file() {
+        return Err(ErrorKind::ReadError);
     }
+    if meta.len() > max {
+        return Err(ErrorKind::TooLarge);
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(path)
+        .and_then(|f| f.take(max + 1).read_to_end(&mut bytes))
+        .map_err(kind)?;
+    if bytes.len() as u64 > max {
+        return Err(ErrorKind::TooLarge);
+    }
+    Ok(bytes)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,15 +126,51 @@ pub struct Scan {
     pub truncated: bool,
     /// Every directory visited, for change monitoring.
     pub dirs: Vec<PathBuf>,
+    /// Those directories and the documents listed, each with whether it's a directory.
+    listed: std::collections::HashMap<PathBuf, bool>,
+}
+
+impl Scan {
+    /// Whether a change at `path`, in the scanned folder `root`, adds or removes something the
+    /// scan would list. An edit to a listed document doesn't, so a file being written to over and
+    /// over doesn't rescan its folder each time.
+    pub fn changed_by(&self, root: &Path, path: &Path) -> bool {
+        let Ok(rel) = path.strip_prefix(root) else { return false };
+        if rel.components().any(|c| skip(&c.as_os_str().to_string_lossy())) {
+            return false;
+        }
+        // A folder's name can have a dot in it, so it's told from a document by what it is.
+        let now = if path.is_dir() {
+            Some(true)
+        } else {
+            (is_document(path) && path.is_file()).then_some(false)
+        };
+        now != self.listed.get(path).copied()
+    }
+
+    pub fn lists_document(&self, path: &Path) -> bool {
+        self.listed.get(path) == Some(&false)
+    }
 }
 
 const IGNORED_DIRS: [&str; 8] =
     ["node_modules", "dist", "out", "build", "target", ".next", ".turbo", "coverage"];
 pub const MAX_FILES: usize = 5000;
 const MAX_DEPTH: usize = 8;
+/// Folders with no documents don't count towards `MAX_FILES`, so these are capped too.
+const MAX_DIRS: usize = 20_000;
 
 fn skip(name: &str) -> bool {
     name.starts_with('.') || IGNORED_DIRS.contains(&name)
+}
+
+struct Walk {
+    count: usize,
+    truncated: bool,
+    dirs: Vec<PathBuf>,
+    /// The real path of every folder scanned, so a symlink back into the tree isn't followed.
+    seen: std::collections::HashSet<PathBuf>,
+    root: PathBuf,
 }
 
 /// Names in the order a person reads them: the system's collator, digit runs by value
@@ -120,25 +181,41 @@ pub fn compare_names(a: &str, b: &str) -> Ordering {
 
 /// Documents under `root`, folders first, empty folders dropped, capped at `MAX_FILES`.
 pub fn scan_folder(root: &Path) -> Scan {
-    let mut scan = Scan::default();
-    let mut count = 0;
-    scan.tree = scan_into(root, 0, &mut count, &mut scan.truncated, &mut scan.dirs);
-    scan
+    let mut walk = Walk {
+        count: 0,
+        truncated: false,
+        dirs: Vec::new(),
+        seen: Default::default(),
+        root: std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+    };
+    let real = walk.root.clone();
+    let tree = scan_into(root, real, 0, &mut walk);
+    let mut listed = Vec::new();
+    flatten_files(&tree, &mut listed);
+    let listed = listed
+        .into_iter()
+        .map(|p| (p, false))
+        .chain(walk.dirs.iter().map(|d| (d.clone(), true)))
+        .collect();
+    Scan { tree, truncated: walk.truncated, dirs: walk.dirs, listed }
 }
 
-fn scan_into(
-    dir: &Path,
-    depth: usize,
-    count: &mut usize,
-    truncated: &mut bool,
-    dirs: &mut Vec<PathBuf>,
-) -> Vec<TreeNode> {
-    if *truncated {
+/// Scans `dir`, whose path with every symlink resolved is `real`.
+fn scan_into(dir: &Path, real: PathBuf, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
+    if walk.truncated {
         return Vec::new();
     }
-    dirs.push(dir.to_path_buf());
+    // A folder seen already, or one the root is inside, is a symlink loop.
+    if !walk.seen.insert(real.clone()) || (depth > 0 && walk.root.starts_with(&real)) {
+        return Vec::new();
+    }
+    if walk.dirs.len() >= MAX_DIRS {
+        walk.truncated = true;
+        return Vec::new();
+    }
+    walk.dirs.push(dir.to_path_buf());
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut entries: Vec<(String, PathBuf, bool)> = entries
+    let mut entries: Vec<(String, PathBuf, bool, bool)> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -146,31 +223,43 @@ fn scan_into(
                 return None;
             }
             let path = entry.path();
-            // Follow symlinks for the kind, as readdir+stat would.
-            let is_dir = std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
-            Some((name, path, is_dir))
+            // The kind comes with the listing; only a symlink needs a stat to follow it.
+            let kind = entry.file_type().ok();
+            let link = kind.is_none_or(|k| k.is_symlink());
+            let is_dir = match kind {
+                Some(k) if !link => k.is_dir(),
+                _ => std::fs::metadata(&path).is_ok_and(|m| m.is_dir()),
+            };
+            // Other files never show, so they aren't sorted.
+            (is_dir || is_document(&path)).then_some((name, path, is_dir, link))
         })
         .collect();
     entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| compare_names(&a.0, &b.0)));
     let mut nodes = Vec::new();
-    for (name, path, is_dir) in entries {
-        if *truncated {
+    for (name, path, is_dir, link) in entries {
+        if walk.truncated {
             break;
         }
         if is_dir {
             if depth >= MAX_DEPTH {
                 continue;
             }
-            let children = scan_into(&path, depth + 1, count, truncated, dirs);
+            // Only a symlink can lead somewhere else: any other folder is where its name says.
+            let real = if link {
+                std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone())
+            } else {
+                real.join(&name)
+            };
+            let children = scan_into(&path, real, depth + 1, walk);
             if !children.is_empty() {
                 nodes.push(TreeNode { name, path, children: Some(children) });
             }
         } else if is_document(&path) {
-            if *count >= MAX_FILES {
-                *truncated = true;
+            if walk.count >= MAX_FILES {
+                walk.truncated = true;
                 break;
             }
-            *count += 1;
+            walk.count += 1;
             nodes.push(TreeNode { name, path, children: None });
         }
     }
@@ -186,30 +275,55 @@ pub fn flatten_files(nodes: &[TreeNode], out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Keep files whose path relative to the root, or name, contains the query; their folders stay.
-pub fn filter_tree(nodes: &[TreeNode], root: &Path, query: &str) -> Vec<TreeNode> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return nodes.to_vec();
+/// A row of the Files tree, keyed by its path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub dir: bool,
+}
+
+impl FileEntry {
+    pub fn label(&self) -> &str {
+        &self.name
     }
-    fn walk(nodes: &[TreeNode], root: &Path, q: &str) -> Vec<TreeNode> {
-        nodes
-            .iter()
-            .filter_map(|node| match &node.children {
+}
+
+/// The id of `path`'s row in the Files tree.
+pub fn tree_id(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// The scan as a tree model, every folder closed.
+pub fn tree_model(nodes: &[TreeNode]) -> rune_kit::TreeModel<FileEntry> {
+    fn add(m: &mut rune_kit::TreeModel<FileEntry>, parent: Option<&str>, nodes: &[TreeNode]) {
+        for n in nodes {
+            let id = tree_id(&n.path);
+            let entry = FileEntry { name: n.name.clone(), path: n.path.clone(), dir: n.is_dir() };
+            match &n.children {
                 Some(children) => {
-                    let kept = walk(children, root, q);
-                    (!kept.is_empty()).then(|| TreeNode { children: Some(kept), ..node.clone() })
+                    if m.insert_branch(parent, id.clone(), entry) {
+                        add(m, Some(&id), children);
+                    }
                 }
                 None => {
-                    let rel = node.path.strip_prefix(root).unwrap_or(&node.path);
-                    let hit = rel.to_string_lossy().to_lowercase().contains(q)
-                        || node.name.to_lowercase().contains(q);
-                    hit.then(|| node.clone())
+                    m.insert(parent, id, entry);
                 }
-            })
-            .collect()
+            }
+        }
     }
-    walk(nodes, root, &q)
+    let mut m = rune_kit::TreeModel::new().key("files");
+    add(&mut m, None, nodes);
+    m
+}
+
+/// Whether the Files filter keeps `entry`: a file whose path relative to the root, or name,
+/// contains `query` (lowercase).
+pub fn filter_keeps(entry: &FileEntry, root: &Path, query: &str) -> bool {
+    let rel = entry.path.strip_prefix(root).unwrap_or(&entry.path);
+    !entry.dir
+        && (rel.to_string_lossy().to_lowercase().contains(query)
+            || entry.name.to_lowercase().contains(query))
 }
 
 pub fn count_files(nodes: &[TreeNode]) -> usize {
@@ -352,21 +466,31 @@ pub fn breadcrumb_segments(file: &Path, root: Option<&Path>) -> Vec<(String, Pat
 /// matching first character.
 pub fn fuzzy_score(query: &str, target: &str) -> f64 {
     let q: Vec<char> = query.to_lowercase().chars().collect();
-    let t: Vec<char> = target.to_lowercase().chars().collect();
+    // Quick Open scores every file in the folder on each keystroke: ASCII names are lowercased
+    // as they're read rather than copied.
+    if target.is_ascii() {
+        subsequence_score(&q, target.bytes().map(|b| b.to_ascii_lowercase() as char))
+    } else {
+        subsequence_score(&q, target.to_lowercase().chars())
+    }
+}
+
+fn subsequence_score(q: &[char], target: impl Iterator<Item = char>) -> f64 {
     let mut score = 0.0;
     let mut qi = 0;
     let mut consecutive = 0.0;
-    for i in 0..t.len() {
+    let mut prev = None;
+    for (i, c) in target.enumerate() {
         if qi >= q.len() {
             break;
         }
-        if t[i] == q[qi] {
+        if c == q[qi] {
             score += 1.0;
             if consecutive > 0.0 {
                 score += consecutive * 2.0;
             }
             consecutive += 1.0;
-            if i == 0 || matches!(t[i - 1], '/' | '-' | '_' | '.') {
+            if i == 0 || matches!(prev, Some('/' | '-' | '_' | '.')) {
                 score += 5.0;
             }
             if qi == 0 && i == 0 {
@@ -376,6 +500,7 @@ pub fn fuzzy_score(query: &str, target: &str) -> f64 {
         } else {
             consecutive = 0.0;
         }
+        prev = Some(c);
     }
     if qi < q.len() { 0.0 } else { score }
 }
@@ -403,6 +528,7 @@ pub fn fuzzy_search<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::TempDir;
 
     #[test]
     fn document_types() {
@@ -437,8 +563,7 @@ mod tests {
 
     #[test]
     fn scans_documents_only() {
-        let root = std::env::temp_dir().join(format!("mdow-scan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = TempDir::new("scan");
         std::fs::create_dir_all(root.join("b/deep")).unwrap();
         std::fs::create_dir_all(root.join("empty")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
@@ -451,9 +576,76 @@ mod tests {
         let names: Vec<_> = scan.tree.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["b", "alpha.md", "Zed.md"]);
         assert_eq!(count_files(&scan.tree), 3);
-        let filtered = filter_tree(&scan.tree, &root, "page");
-        assert_eq!(count_files(&filtered), 1);
-        std::fs::remove_dir_all(root).unwrap();
+        let mut tree = tree_model(&scan.tree);
+        assert_eq!(tree.visible_len(), 3, "folders start closed");
+        tree.filter(|e| filter_keeps(e, &root, "deep/p"));
+        let rows: Vec<_> =
+            (0..tree.visible_len()).map(|i| tree.row(i).unwrap().0.name.clone()).collect();
+        assert_eq!(rows, ["b", "deep", "page.html"], "the folders above a match open");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_loops_are_scanned_once() {
+        let root = TempDir::new("loops");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.md"), "").unwrap();
+        std::fs::write(root.join("top.md"), "").unwrap();
+        // Ten links to itself would be 10⁸ folders deep down to MAX_DEPTH.
+        for i in 0..10 {
+            std::os::unix::fs::symlink(".", root.join(format!("self{i}"))).unwrap();
+        }
+        std::os::unix::fs::symlink("..", root.join("docs/up")).unwrap();
+        let scan = scan_folder(&root);
+        let mut files = Vec::new();
+        flatten_files(&scan.tree, &mut files);
+        assert_eq!(files, [root.join("docs/a.md"), root.join("top.md")]);
+        assert!(!scan.truncated);
+    }
+
+    #[test]
+    fn only_added_or_removed_paths_change_a_scan() {
+        let root = TempDir::new("changes");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.md"), "").unwrap();
+        std::fs::write(root.join("gone.md"), "").unwrap();
+        let scan = scan_folder(&root);
+        std::fs::remove_file(root.join("gone.md")).unwrap();
+        std::fs::write(root.join("new.md"), "").unwrap();
+        std::fs::create_dir(root.join("fresh")).unwrap();
+        std::fs::create_dir(root.join("v1.2")).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/index"), "").unwrap();
+        std::fs::write(root.join("docs/a.md"), "edited").unwrap();
+        let changed = |rel: &str| scan.changed_by(&root, &root.join(rel));
+        assert!(!changed("docs/a.md"), "an edit");
+        assert!(changed("gone.md") && changed("new.md") && changed("fresh"));
+        assert!(changed("v1.2"), "a folder with a dot in its name");
+        assert!(!changed(".git/index") && !changed("notes.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_regular_files_of_a_sane_size_are_read() {
+        let dir = TempDir::new("read");
+        // A device never ends; a pipe blocks the reader forever.
+        std::os::unix::fs::symlink("/dev/zero", dir.join("zero.md")).unwrap();
+        assert_eq!(read_document(&dir.join("zero.md")), Err(ErrorKind::ReadError));
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(dir.join("pipe.md"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(read_document(&dir.join("pipe.md")), Err(ErrorKind::ReadError));
+        std::fs::create_dir(dir.join("folder.md")).unwrap();
+        assert_eq!(read_document(&dir.join("folder.md")), Err(ErrorKind::ReadError));
+        let big = std::fs::File::create(dir.join("big.md")).unwrap();
+        big.set_len(MAX_DOCUMENT_BYTES + 1).unwrap();
+        assert_eq!(read_document(&dir.join("big.md")), Err(ErrorKind::TooLarge));
+        std::fs::write(dir.join("ok.md"), b"# hi \xff").unwrap();
+        assert_eq!(read_document(&dir.join("ok.md")).unwrap(), "# hi \u{fffd}");
     }
 
     #[test]
@@ -484,6 +676,40 @@ mod tests {
         assert_eq!(hits[0].1, "readme.md");
         assert!(hits.iter().all(|h| h.1 != "other.md"));
         assert_eq!(fuzzy_search("", &items, 2).len(), 2);
+    }
+
+    #[test]
+    fn fuzzy_scores_as_it_did_over_char_vectors() {
+        fn reference(query: &str, target: &str) -> f64 {
+            let q: Vec<char> = query.to_lowercase().chars().collect();
+            let t: Vec<char> = target.to_lowercase().chars().collect();
+            let (mut score, mut qi, mut consecutive) = (0.0, 0, 0.0);
+            for i in 0..t.len() {
+                if qi >= q.len() {
+                    break;
+                }
+                if t[i] == q[qi] {
+                    score += 1.0 + if consecutive > 0.0 { consecutive * 2.0 } else { 0.0 };
+                    consecutive += 1.0;
+                    if i == 0 || matches!(t[i - 1], '/' | '-' | '_' | '.') {
+                        score += 5.0;
+                    }
+                    if qi == 0 && i == 0 {
+                        score += 3.0;
+                    }
+                    qi += 1;
+                } else {
+                    consecutive = 0.0;
+                }
+            }
+            if qi < q.len() { 0.0 } else { score }
+        }
+        let targets = ["README.md", "/x/docs/Getting-Started.md", "/x/Été/Ünïcode_ΣΑΣ.md", "a.b"];
+        for q in ["", "rdm", "READ", "gs", "/x", "été", "ÜNI", "σας", "zz", "a.b"] {
+            for t in targets {
+                assert_eq!(fuzzy_score(q, t), reference(q, t), "{q:?} in {t:?}");
+            }
+        }
     }
 
     #[test]

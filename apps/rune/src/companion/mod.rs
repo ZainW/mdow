@@ -40,13 +40,15 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use types::*;
 
-/// Stops the OpenCode server as the app ends (`rune::fast_exit`). Rune ends a quitting app
-/// without dropping its windows or running `atexit`, so neither the last window's `Handle` nor
-/// `process::install_cleanup`'s hook gets to stop it. A server still starting isn't in the
-/// service yet, so it goes by its process id too.
+/// Stops the OpenCode server and the other agents as the app ends (`rune::fast_exit`). Rune ends
+/// a quitting app without dropping its windows or running `atexit`, so neither the last window's
+/// `Handle` nor `process::install_cleanup`'s hook gets to stop them, and Cursor's agent outlives
+/// its stdin closing. A server still starting isn't in the service yet, so it goes by its process
+/// id too.
 pub fn stop_server() {
     service::stop_now();
     process::stop_server_process();
+    acp::stop_all();
 }
 
 pub struct Companion {
@@ -460,7 +462,7 @@ impl Companion {
             label: "README.md".into(),
         }));
         c.apply(Update::Delta(
-            "**Mdow** is a calm reader for Markdown and HTML.\n\n- Native apps for *Mac* and *Linux*\n- Renders `mermaid` diagrams and math\n\n```sh\npnpm run dev\n```\n\nI fixed the typo below.".into(),
+            "**Mdow** is a calm reader for Markdown and HTML.\n\n- Native apps for *Mac* and *Linux*\n- Renders `mermaid` diagrams and math\n\n| System | Package |\n| --- | --- |\n| Linux | AppImage |\n| macOS | `Mdow Rune.app` |\n\nThe [install guide](docs/install.md) has the details, and [OpenCode's docs](https://opencode.ai/docs) cover the companion.\n\n```sh\npnpm run dev\n```\n\nI fixed the typo below.".into(),
         ));
         let patch = "--- README.md\n+++ README.md\n@@ -1,4 +1,4 @@\n # Mdow\n \n-A quiet reader for Markdwon.\n+A quiet reader for Markdown.\n Open a folder to browse it.\n";
         c.apply(Update::Change {

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
-import { useModKey } from '~/hooks/use-mod-key'
+import { formatShortcut, useModKey } from '~/hooks/use-mod-key'
 import { cn } from '~/lib/utils'
 import { ArrowRightIcon, CheckIcon } from '../icons'
 import {
@@ -86,7 +86,7 @@ export function LandingFeatures() {
           <FeatureCard
             className="lg:col-span-3"
             title="Keyboard first"
-            description={`Quick Open (${modKey}K) finds any heading, file or command. Every shortcut is one ${modKey}/ away.`}
+            description={`Quick Open (${formatShortcut(modKey, 'K')}) finds any heading, file or command. Every shortcut is one ${formatShortcut(modKey, '/')} away.`}
             link={{ label: 'All shortcuts', slug: 'shortcuts' }}
           >
             <PaletteMock modKey={modKey} />

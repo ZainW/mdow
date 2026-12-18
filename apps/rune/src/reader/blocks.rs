@@ -1,17 +1,18 @@
 //! Blocks to Rune elements. Every text goes through [`Ctx::text`], which numbers it, so find can
 //! address a match as (row, text, range): [`texts`] walks the blocks in the same order.
 
-use super::inline::{Flat, InlineStyle, flatten};
+use super::inline::{Flat, InlineStyle, flatten, plain};
 use crate::app::App;
-use crate::doc::{Align as CellAlign, Block, Image, ImageSrc, Inline, List, Part, Table};
+use crate::doc::{Block, Image, ImageSrc, Inline, List, Part};
 use crate::highlight::{self, Tok};
 use crate::media::{self, Asset, Media};
 use crate::theme::{self, Palette};
 use rune::{
-    Align, Color, El, Family, Link, LinkPaint, Span, TextHighlight, TextStyle, col, el, icon, rich,
-    row, text,
+    Align, Color, El, Family, InlineImage, Link, LinkPaint, Span, TextHighlight, TextStyle, col,
+    el, icon, rich, row, text,
 };
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
@@ -58,6 +59,60 @@ impl ReadStyle {
         };
         (self.size * scale).round()
     }
+    /// The size display math is typeset at.
+    pub fn math_size(&self) -> f32 {
+        self.size * 1.1
+    }
+    /// How footnotes are set: smaller than the body.
+    pub fn footnotes(&self) -> ReadStyle {
+        ReadStyle { size: (self.size * 0.86).round(), ..*self }
+    }
+}
+
+/// Something the reader draws from [`Media`]: a picture, or a formula at the size it's set at.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wanted {
+    Image(ImageSrc),
+    Math(String, f32),
+    InlineMath(String, f32),
+}
+
+impl Wanted {
+    /// Its key in [`Media`], in palette `palette`.
+    pub fn key(&self, palette: u32) -> String {
+        match self {
+            Wanted::Image(src) => media::image_key(src),
+            Wanted::Math(tex, size) => media::math_key(tex, palette, *size),
+            Wanted::InlineMath(tex, size) => media::inline_math_key(tex, palette, *size),
+        }
+    }
+}
+
+/// Everything `b` draws from [`Media`], at the sizes [`Ctx::block`] draws it. What's inside a
+/// closed `<details>` counts too, so it's ready when it opens.
+pub fn wanted(b: &Block, st: &ReadStyle, out: &mut Vec<Wanted>) {
+    fn inline(list: &[Inline], size: f32, out: &mut Vec<Wanted>) {
+        for i in list {
+            match i {
+                Inline::Math(tex) => out.push(Wanted::InlineMath(tex.clone(), size)),
+                Inline::Image { src, .. } => out.push(Wanted::Image(src.clone())),
+                _ => inline(i.children(), size, out),
+            }
+        }
+    }
+    match b {
+        Block::Heading { level, inlines, .. } => inline(inlines, st.heading_size(*level), out),
+        Block::Math(tex) => out.push(Wanted::Math(tex.clone(), st.math_size())),
+        Block::Images(images) => out.extend(images.iter().map(|i| Wanted::Image(i.src.clone()))),
+        Block::Footnotes(_) => {
+            let small = st.footnotes();
+            b.children().flatten().for_each(|b| wanted(b, &small, out));
+        }
+        _ => {
+            b.inlines().for_each(|i| inline(i, st.size, out));
+            b.children().flatten().for_each(|b| wanted(b, st, out));
+        }
+    }
 }
 
 /// A find match inside one row: which of its texts, the byte range, and whether it's current.
@@ -78,6 +133,14 @@ pub struct Ctx<'a> {
     pub texts: Cell<usize>,
     /// The code block the pointer is over, for its copy button.
     pub copied: Option<usize>,
+    /// The `<details>` the reader opened or closed.
+    pub toggled: &'a HashSet<usize>,
+    /// The row being built, and its pictures so far, numbered as [`crate::zoom::pictures`]
+    /// numbers them.
+    pub row: usize,
+    pub pictures: &'a Cell<usize>,
+    /// The picture in this row that's open large.
+    pub zoomed: Option<usize>,
 }
 
 impl Ctx<'_> {
@@ -85,7 +148,7 @@ impl Ctx<'_> {
         self.texts.set(self.texts.get() + 1);
     }
 
-    fn inline_style(&self, size: f32, weight: f32) -> InlineStyle<'_> {
+    pub(super) fn inline_style(&self, size: f32, weight: f32) -> InlineStyle<'_> {
         InlineStyle { p: self.p, size, code_family_mono: true, base_weight: weight }
     }
 
@@ -110,7 +173,11 @@ impl Ctx<'_> {
         hits: &[(Range<usize>, bool)],
     ) -> El {
         let has_links = !flat.links.is_empty();
+        let images = self.inline_images(&flat, style);
         let mut e = rich(flat.text, flat.spans).font(style).color(color).wrap();
+        for (range, _, image) in images {
+            e = e.inline_image(range, image);
+        }
         for (range, url) in flat.links {
             e = e.link(
                 Link::new(range, url.clone())
@@ -141,119 +208,50 @@ impl Ctx<'_> {
         if highlights.is_empty() { e } else { e.text_highlights(highlights) }
     }
 
-    fn inlines(&self, inlines: &[Inline], size: f32, weight: f32, color: Color, line: f32) -> El {
+    /// The typeset formulas and loaded pictures in `flat`, each with its width: they stand on
+    /// the baseline in place of their text, which selection, copy and find still see.
+    pub(super) fn inline_images(
+        &self,
+        flat: &Flat,
+        style: TextStyle,
+    ) -> Vec<(Range<usize>, f32, InlineImage)> {
+        let mut out = Vec::new();
+        for (range, tex) in &flat.maths {
+            let key = media::inline_math_key(tex, self.p.id, style.size);
+            if let Some(Asset::Ready(image, [w, h])) = self.media.get(&key) {
+                let depth = self.media.depth(&key);
+                let image = InlineImage::new(image.pixels().clone(), *w, h - depth, depth);
+                out.push((range.clone(), *w, image.label(tex.as_str())));
+            }
+        }
+        for (range, src) in &flat.images {
+            if let Some(Asset::Ready(image, size)) = self.media.get(&media::image_key(src))
+                && size[0] > 0.0
+            {
+                let [w, h] = inline_size(*size, style.line_height, self.st.column);
+                let alt = flat.text[range.clone()].to_string();
+                let image = InlineImage::new(image.pixels().clone(), w, h, 0.0).label(alt);
+                out.push((range.clone(), w, image));
+            }
+        }
+        out
+    }
+
+    pub(super) fn inlines(
+        &self,
+        inlines: &[Inline],
+        size: f32,
+        weight: f32,
+        color: Color,
+        line: f32,
+    ) -> El {
         let flat = flatten(inlines, &self.inline_style(size, weight));
         let style = TextStyle {
             family: Family::Named(self.st.body_family),
             line_height: line.round(),
             ..TextStyle::new(size, weight)
         };
-        let typeset = flat.maths.iter().any(|(_, tex)| {
-            let key = media::inline_math_key(tex, self.p.id, size);
-            matches!(self.media.get(&key), Some(Asset::Ready(..)))
-        });
-        if typeset { self.flow(flat, style, color) } else { self.text(flat, style, color) }
-    }
-
-    /// Text with typeset inline formulas: its words and formulas flow and wrap together, each
-    /// formula sitting on the text's baseline. It counts as one text for find, and copies as one.
-    fn flow(&self, flat: Flat, style: TextStyle, color: Color) -> El {
-        let index = self.texts.get();
-        self.texts.set(index + 1);
-        let hits = self.hits_for(index);
-        let size = style.size;
-        let line = if style.line_height > 0.0 { style.line_height } else { size * 1.25 };
-        // From the bottom of a line's box up to its baseline.
-        let baseline = (line - size) / 2.0 + size * 0.17;
-        // Pieces: a word (with the space after it) or a formula.
-        let mut pieces: Vec<(Range<usize>, Option<&str>)> = Vec::new();
-        let mut at = 0;
-        let text = &flat.text;
-        let words = |from: usize, to: usize, pieces: &mut Vec<(Range<usize>, Option<&str>)>| {
-            let mut start = from;
-            for (i, c) in text[from..to].char_indices() {
-                let i = from + i;
-                if c.is_whitespace() {
-                    let end = i + c.len_utf8();
-                    pieces.push((start..end, None));
-                    start = end;
-                }
-            }
-            if start < to {
-                pieces.push((start..to, None));
-            }
-        };
-        for (range, tex) in &flat.maths {
-            words(at, range.start, &mut pieces);
-            pieces.push((range.clone(), Some(tex.as_str())));
-            at = range.end;
-        }
-        words(at, text.len(), &mut pieces);
-
-        let clip = |r: &Range<usize>, piece: &Range<usize>| -> Option<Range<usize>> {
-            let start = r.start.max(piece.start);
-            let end = r.end.min(piece.end);
-            (start < end).then(|| start - piece.start..end - piece.start)
-        };
-        let mut row = row().w_full().flex_wrap().items_end();
-        for (piece, tex) in pieces {
-            if let Some(tex) = tex {
-                let key = media::inline_math_key(tex, self.p.id, size);
-                if let Some(Asset::Ready(image, [w, h])) = self.media.get(&key) {
-                    let depth = self.media.depth(&key);
-                    row = row.child(
-                        el().size(*w, *h)
-                            .pixels(image.pixels())
-                            .offset(0.0, depth - baseline)
-                            .label(tex.to_string()),
-                    );
-                    continue;
-                }
-            }
-            let mut sub = Flat { text: text[piece.clone()].to_string(), ..Default::default() };
-            for s in &flat.spans {
-                if let Some(r) = clip(&(s.start as usize..s.end as usize), &piece) {
-                    let mut s = s.clone();
-                    (s.start, s.end) = (r.start as u32, r.end as u32);
-                    sub.spans.push(s);
-                }
-            }
-            for (r, url) in &flat.links {
-                if let Some(r) = clip(r, &piece) {
-                    sub.links.push((r, url.clone()));
-                }
-            }
-            sub.strikes = flat.strikes.iter().filter_map(|r| clip(r, &piece)).collect();
-            sub.uncopied = flat.uncopied.iter().filter_map(|r| clip(r, &piece)).collect();
-            let piece_hits: Vec<(Range<usize>, bool)> =
-                hits.iter().filter_map(|(r, cur)| clip(r, &piece).map(|r| (r, *cur))).collect();
-            let word = sub.text.ends_with('\n');
-            if word {
-                sub.text.pop();
-                let len = sub.text.len();
-                for s in &mut sub.spans {
-                    s.end = s.end.min(len as u32);
-                }
-                for (r, _) in &mut sub.links {
-                    r.end = r.end.min(len);
-                }
-            }
-            row = row.child(self.text_el(sub, style, color, &piece_hits));
-            if word {
-                // A line break: the rest starts on a new line.
-                row = row.child(el().w_full().h(0.0));
-            }
-        }
-        // Copy the words as the text they are, not as cells side by side.
-        row.selection_copy(|sel| {
-            Some(
-                sel.texts()
-                    .iter()
-                    .filter(|t| t.is_selected())
-                    .map(|t| t.text())
-                    .collect::<String>(),
-            )
-        })
+        self.text(flat, style, color)
     }
 
     fn paragraph(&self, inlines: &[Inline], color: Color) -> El {
@@ -278,18 +276,14 @@ impl Ctx<'_> {
                 chunk.source.id,
                 &chunk.source.text,
             ),
-            Block::Mermaid(code) => match self.media.get(&media::mermaid_key(code, p.id)) {
-                Some(Asset::Ready(image, size)) => {
+            Block::Mermaid(code) => match self.diagram(code, width) {
+                Some(diagram) => {
                     self.skip_text();
-                    picture(image, *size, width).self_center()
+                    diagram
                 }
-                Some(Asset::Failed(_)) => self.code(code, "mermaid", Part::Whole, usize::MAX, code),
-                _ => {
-                    self.skip_text();
-                    placeholder(p, "Drawing diagram…", 120.0, width)
-                }
+                None => self.code(code, "mermaid", Part::Whole, usize::MAX, code),
             },
-            Block::Math(tex) => match self.media.get(&media::math_key(tex, p.id, st.size * 1.1)) {
+            Block::Math(tex) => match self.media.get(&media::math_key(tex, p.id, st.math_size())) {
                 Some(Asset::Ready(image, size)) => {
                     self.skip_text();
                     let scaled = fit(*size, width);
@@ -345,15 +339,68 @@ impl Ctx<'_> {
                     )
             }
             Block::List(list) => self.list(list, width, color, list_depth),
+            Block::Definitions(defs) => {
+                let indent = (st.size * 1.5).round();
+                let mut c = col().w_full().gap(st.block_spacing());
+                for def in defs {
+                    let line = st.size * st.line;
+                    let mut item = col().w_full().gap((st.size * 0.25).round());
+                    item = item.child(self.inlines(&def.term, st.size, 600.0, color, line));
+                    for details in &def.details {
+                        let body = self.blocks(details, width - indent, color, list_depth);
+                        item = item.child(col().w_full().pl(indent).child(body));
+                    }
+                    c = c.child(item);
+                }
+                c
+            }
+            Block::Details { id, open, summary, blocks } => {
+                let shown = *open != self.toggled.contains(id);
+                let line = (st.size * st.line).round();
+                let indent = (st.size * 1.5).round();
+                let chevron =
+                    if shown { &crate::icons::CHEVRON_DOWN } else { &crate::icons::CHEVRON_RIGHT };
+                let (pane, id) = (self.pane, *id);
+                let head = row()
+                    .w_full()
+                    .items_start()
+                    .cursor(rune::Cursor::Pointer)
+                    .label(if shown { "Collapse" } else { "Expand" })
+                    .on_press(move |s: &mut App| s.toggle_details(pane, id))
+                    .child(
+                        row()
+                            .w(indent)
+                            .h(line)
+                            .center_y()
+                            .child(icon(chevron, (st.size * 0.9).round()).color(p.secondary)),
+                    )
+                    .child(self.inlines(summary, st.size, 400.0, color, line).grow(1.0).min_w(0.0));
+                let mut c = col().w_full().child(head);
+                if shown {
+                    let body = self.blocks(blocks, width - indent, color, list_depth);
+                    c = c.child(col().w_full().pl(indent).pt(st.block_spacing()).child(body));
+                } else {
+                    // Hidden texts and pictures still count, so find's numbering matches `texts`
+                    // and the pictures after these match `zoom::pictures`.
+                    let mut hidden = Vec::new();
+                    for b in blocks {
+                        texts(b, &mut hidden);
+                    }
+                    self.texts.set(self.texts.get() + hidden.len());
+                    let pictures = crate::zoom::pictures(b, self.toggled).len();
+                    self.pictures.set(self.pictures.get() + pictures);
+                }
+                c
+            }
             Block::Table(table) => self.table(table, width, color),
             Block::Images(images) => self.images(images, width),
             Block::Rule => el().w_full().h(1.0).fill(p.strong_line),
             Block::Footnotes(notes) => {
                 let mut c =
                     col().w_full().gap(6.0).child(el().w_full().h(1.0).fill(p.line).mb(10.0));
-                let small = (st.size * 0.86).round();
+                let st_small = st.footnotes();
+                let small = st_small.size;
                 for note in notes {
-                    let st_small = ReadStyle { size: small, ..*st };
                     let ctx = Ctx { st: &st_small, ..self.reborrow() };
                     let body = ctx.blocks(&note.blocks, width - 28.0, p.secondary, list_depth);
                     self.texts.set(ctx.texts.get());
@@ -388,6 +435,10 @@ impl Ctx<'_> {
             hits: self.hits,
             texts: Cell::new(self.texts.get()),
             copied: self.copied,
+            toggled: self.toggled,
+            row: self.row,
+            pictures: self.pictures,
+            zoomed: self.zoomed,
         }
     }
 
@@ -420,7 +471,7 @@ impl Ctx<'_> {
         let size = st.code_size();
         let mut spans = Vec::new();
         if code.len() < 400_000 {
-            for s in highlight::highlight(lang, code).iter() {
+            for s in highlight::highlight(lang, code) {
                 if let Some(color) = p.syntax(s.tok) {
                     let mut span = Span::new(s.start as usize, s.end as usize).color(color);
                     if s.tok == Tok::Keyword {
@@ -512,13 +563,9 @@ impl Ctx<'_> {
     fn list(&self, list: &List, width: f32, color: Color, depth: usize) -> El {
         let p = self.p;
         let st = self.st;
-        let marker_w = if list.ordered {
-            let last = list.start + list.items.len();
-            (st.size * 0.62 * (last.to_string().len() as f32 + 1.0)).max(st.size * 1.4).round()
-                + 4.0
-        } else {
-            (st.size * 1.4).round()
-        };
+        // Bullets and numbers share one gutter, so every list's text starts at the same place;
+        // a number too wide for it hangs out to the left, as a browser's list marker does.
+        let marker_w = (st.size * 1.4).round();
         let gap = if list.tight { (st.size * 0.25).round() } else { st.block_spacing() };
         let mut c = col().w_full().gap(gap);
         let bullets = ["•", "◦", "▪"];
@@ -535,12 +582,11 @@ impl Ctx<'_> {
                     };
                     row().w(marker_w).h((st.size * st.line).round()).center_y().child(b)
                 }
-                None if list.ordered => text(format!("{}.", list.start + i))
-                    .font(TextStyle { features: "'tnum' 1", ..st.body(400.0) })
-                    .color(p.secondary)
-                    .w(marker_w)
-                    .align(Align::End)
-                    .pr(8.0),
+                None if list.ordered => row().w(marker_w).justify_end().pr(6.0).child(
+                    text(format!("{}.", list.start + i))
+                        .font(TextStyle { features: "'tnum' 1", ..st.body(400.0) })
+                        .color(p.secondary),
+                ),
                 None => text(bullets[depth.min(2)])
                     .font(st.body(400.0))
                     .color(p.secondary)
@@ -555,78 +601,6 @@ impl Ctx<'_> {
         c
     }
 
-    fn table(&self, table: &Table, width: f32, color: Color) -> El {
-        let p = self.p;
-        let st = self.st;
-        let columns = table_columns(table);
-        // Columns share the width by their longest text, as an auto table layout would.
-        let mut weights = vec![1.0f32; columns];
-        for r in std::iter::once(&table.head).chain(table.rows.iter()) {
-            for (i, cell) in r.iter().enumerate().take(columns) {
-                let len = crate::doc::inline_text(cell).chars().count() as f32;
-                weights[i] = weights[i].max(len.clamp(3.0, 60.0));
-            }
-        }
-        // Each column's natural width: its longest cell on one line, plus padding.
-        let pad =
-            |i: usize| if i == 0 { 2.0 } else { 10.0 } + if i + 1 == columns { 2.0 } else { 10.0 };
-        let mut natural = vec![0.0f32; columns];
-        for (ri, r) in std::iter::once(&table.head).chain(table.rows.iter()).enumerate() {
-            let per_char = st.size * if ri == 0 { 0.56 } else { 0.5 };
-            for (i, cell) in r.iter().enumerate().take(columns) {
-                let len = crate::doc::inline_text(cell).chars().count() as f32;
-                natural[i] = natural[i].max((len * per_char).ceil() + pad(i));
-            }
-        }
-        // A table with room sets its columns at their natural widths, as a browser does;
-        // one without shares the width by content.
-        let fits = natural.iter().sum::<f32>() <= width;
-        let line = (st.size * (st.line - 0.12).max(1.1 * 1.2)).round();
-        let cell = |ctx: &Ctx, inlines: &[Inline], i: usize, header: bool| -> El {
-            let weight = if header { 600.0 } else { 400.0 };
-            let t = ctx.inlines(inlines, st.size, weight, color, line);
-            let align = match table.aligns.get(i).copied().unwrap_or(CellAlign::None) {
-                CellAlign::Center => Align::Center,
-                CellAlign::Right => Align::End,
-                _ => Align::Start,
-            };
-            let c =
-                if fits { col().w(natural[i].max(40.0)) } else { col().grow(weights[i]).w(0.0) };
-            c.min_w(40.0)
-                .py(7.0)
-                .pl(if i == 0 { 2.0 } else { 10.0 })
-                .pr(if i + 1 == columns { 2.0 } else { 10.0 })
-                .child(t.w_full().align(align))
-        };
-        let mut c = if fits {
-            col().w(natural.iter().map(|w| w.max(40.0)).sum::<f32>())
-        } else {
-            col().w_full()
-        };
-        if !table.head.is_empty() {
-            let mut r = row().w_full().border_sides([0.0, 0.0, 1.0, 0.0], p.strong_line);
-            for i in 0..columns {
-                let empty = Vec::new();
-                r = r.child(cell(self, table.head.get(i).unwrap_or(&empty), i, true));
-            }
-            c = c.child(r);
-        }
-        let n = table.rows.len();
-        for (ri, cells) in table.rows.iter().enumerate() {
-            let mut r = row().w_full();
-            if ri + 1 < n {
-                r = r.border_sides([0.0, 0.0, 0.5, 0.0], p.line);
-            }
-            for i in 0..columns {
-                let empty = Vec::new();
-                r = r.child(cell(self, cells.get(i).unwrap_or(&empty), i, false));
-            }
-            c = c.child(r);
-        }
-        let min_width = columns as f32 * 90.0;
-        if min_width > width { c.w(min_width).scroll_wrap() } else { c }
-    }
-
     fn images(&self, images: &[Image], width: f32) -> El {
         let p = self.p;
         let single = images.len() == 1;
@@ -635,25 +609,41 @@ impl Ctx<'_> {
             r = r.justify_center();
         }
         for image in images {
+            let index = self.pictures.get();
+            self.pictures.set(index + 1);
             let key = media::image_key(&image.src);
             let mut e = match (self.media.get(&key), &image.src) {
+                (Some(Asset::Ready(img, size)), _) if size[0] > 0.0 && image.link.is_none() => {
+                    self.zoomable(img, fit(*size, width), &image.alt, index)
+                }
                 (Some(Asset::Ready(img, size)), _) if size[0] > 0.0 => {
                     picture(img, fit(*size, width), width)
                 }
                 (Some(Asset::Failed(_)), _) | (_, ImageSrc::Missing) => {
-                    let alt = if image.alt.trim().is_empty() {
-                        "Image".to_string()
-                    } else {
-                        image.alt.clone()
-                    };
+                    let name = image.src.name();
+                    let label = [image.alt.trim(), name.as_str(), "Image"]
+                        .into_iter()
+                        .find(|l| !l.is_empty())
+                        .unwrap_or_default()
+                        .to_string();
                     row()
                         .gap(6.0)
                         .center_y()
-                        .px(8.0)
-                        .h(24.0)
-                        .radius(5.0)
+                        .max_w(width)
+                        .px(10.0)
+                        .h(30.0)
+                        .radius(6.0)
+                        .fill(p.well)
                         .border(1.0, p.line)
-                        .child(text(alt).font(theme::ui(12.0, 500.0)).color(p.tertiary).truncate())
+                        .label(format!("Missing image: {label}"))
+                        .child(icon(&crate::icons::IMAGE_MISSING, 15.0).color(p.tertiary))
+                        .child(
+                            text(label)
+                                .font(theme::ui(12.0, 500.0))
+                                .color(p.secondary)
+                                .truncate()
+                                .min_w(0.0),
+                        )
                 }
                 _ => el().size(if single { 160.0 } else { 80.0 }, 20.0).radius(4.0).fill(p.well),
             };
@@ -667,20 +657,33 @@ impl Ctx<'_> {
         }
         r
     }
+
+    /// A picture that opens large when clicked. While it's open its place stays empty: it has
+    /// flown into the preview, and it flies back as the preview closes.
+    fn zoomable(&self, image: &rune::Image, size: [f32; 2], alt: &str, index: usize) -> El {
+        let z = crate::zoom::Zoomed { pane: self.pane, row: self.row, index };
+        let id = z.id();
+        if self.zoomed == Some(index) {
+            return el().key(format!("{id}-open")).size(size[0].max(1.0), size[1].max(1.0));
+        }
+        let label = if alt.trim().is_empty() { "Image" } else { alt };
+        picture(image, size, size[0])
+            .key(id.clone())
+            .matched(id)
+            .role("button")
+            .label(label.to_string())
+            .cursor(rune::Cursor::Pointer)
+            .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| s.open_picture(z, tx))
+    }
 }
 
 trait ElExt {
     fn justify_end_items(self) -> Self;
-    fn scroll_wrap(self) -> Self;
 }
 
 impl ElExt for El {
     fn justify_end_items(self) -> Self {
         self.justify_end()
-    }
-    /// A table wider than the column scrolls sideways inside it.
-    fn scroll_wrap(self) -> Self {
-        row().w_full().scroll_x().child(self)
     }
 }
 
@@ -689,75 +692,76 @@ fn fit(size: [f32; 2], width: f32) -> [f32; 2] {
     if size[0] <= width || size[0] <= 0.0 { size } else { [width, size[1] * width / size[0]] }
 }
 
+/// A picture's size in a line of text: an icon or badge up to twice the line's height is made
+/// no taller than the line, and anything narrower than `width` keeps its own size.
+fn inline_size(size: [f32; 2], line: f32, width: f32) -> [f32; 2] {
+    let [w, h] = size;
+    let size = if h > line && h <= line * 2.0 { [w * line / h, line] } else { size };
+    fit(size, width)
+}
+
 fn picture(image: &rune::Image, size: [f32; 2], width: f32) -> El {
     let [w, h] = fit(size, width);
     el().size(w.max(1.0), h.max(1.0)).radius(2.0).pixels(image.pixels())
 }
 
-fn placeholder(p: &Palette, label: &str, height: f32, width: f32) -> El {
-    row()
-        .w(width.min(720.0))
-        .h(height)
-        .self_center()
-        .center()
-        .radius(8.0)
-        .fill(p.well)
-        .child(text(label.to_string()).font(theme::ui(12.0, 500.0)).color(p.tertiary))
+/// The texts of a block in the order [`Ctx::block`] draws them, for find. Closed details count
+/// theirs too, so find reaches them.
+pub fn texts(b: &Block, out: &mut Vec<String>) {
+    walk_texts(b, out, &mut Vec::new());
 }
 
-/// The texts of a block in the order [`Ctx::block`] draws them, for find.
-pub fn texts(b: &Block, out: &mut Vec<String>, st: &ReadStyle, p: &Palette) {
-    let flat = |inlines: &[Inline]| {
-        flatten(
-            inlines,
-            &InlineStyle { p, size: st.size, code_family_mono: true, base_weight: 400.0 },
-        )
-        .text
-    };
+/// The `<details>` in `b` around its text number `text`, each with whether the document has it
+/// open: the ones to open to show a find match there.
+pub fn details_around(b: &Block, text: usize) -> Vec<(usize, bool)> {
+    let mut details = Vec::new();
+    walk_texts(b, &mut Vec::new(), &mut details);
+    details
+        .into_iter()
+        .filter(|(_, _, r)| r.contains(&text))
+        .map(|(id, open, _)| (id, open))
+        .collect()
+}
+
+/// [`texts`], noting each `<details>`'s id, starting state and the texts inside it.
+fn walk_texts(b: &Block, out: &mut Vec<String>, details: &mut Vec<(usize, bool, Range<usize>)>) {
     match b {
-        Block::Heading { inlines, .. } | Block::Paragraph(inlines) => out.push(flat(inlines)),
+        Block::Heading { inlines, .. } | Block::Paragraph(inlines) => out.push(plain(inlines)),
         Block::Code(chunk) => out.push(chunk.text().to_string()),
         Block::Mermaid(code) => out.push(code.to_string()),
         Block::Math(tex) => out.push(tex.trim().to_string()),
-        Block::Quote(blocks) | Block::Alert(_, blocks) => {
-            for b in blocks {
-                texts(b, out, st, p);
-            }
-        }
-        Block::List(list) => {
-            for item in &list.items {
-                for b in &item.blocks {
-                    texts(b, out, st, p);
-                }
+        Block::Quote(_) | Block::Alert(..) | Block::List(_) | Block::Footnotes(_) => {
+            for b in b.children().flatten() {
+                walk_texts(b, out, details);
             }
         }
         Block::Table(table) => {
-            let columns = table_columns(table);
+            let columns = super::table::columns(table);
             for r in std::iter::once(&table.head).filter(|h| !h.is_empty()).chain(table.rows.iter())
             {
                 for i in 0..columns {
-                    out.push(r.get(i).map(|c| flat(c)).unwrap_or_default());
+                    out.push(r.get(i).map(|c| plain(c)).unwrap_or_default());
                 }
             }
+        }
+        Block::Definitions(defs) => {
+            for def in defs {
+                out.push(plain(&def.term));
+                for b in def.details.iter().flatten() {
+                    walk_texts(b, out, details);
+                }
+            }
+        }
+        Block::Details { id, open, summary, blocks } => {
+            out.push(plain(summary));
+            let start = out.len();
+            for b in blocks {
+                walk_texts(b, out, details);
+            }
+            details.push((*id, *open, start..out.len()));
         }
         Block::Images(_) | Block::Rule => {}
-        Block::Footnotes(notes) => {
-            for note in notes {
-                for b in &note.blocks {
-                    texts(b, out, st, p);
-                }
-            }
-        }
     }
-}
-
-fn table_columns(table: &Table) -> usize {
-    table
-        .aligns
-        .len()
-        .max(table.head.len())
-        .max(table.rows.iter().map(|r| r.len()).max().unwrap_or(0))
-        .max(1)
 }
 
 fn alert_icon(kind: crate::doc::AlertKind) -> &'static rune::Icon {
@@ -780,4 +784,39 @@ fn back_link(pane: u64, label: &str, size: f32, p: &Palette) -> El {
         .on_link(move |s: &mut App, id: &str, tx: &mut rune::Tx| s.open_link(pane, id, tx))
         .label("Back to reference")
         .pl(6.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_in_a_line_keep_to_it() {
+        assert_eq!(inline_size([90.0, 20.0], 24.0, 600.0), [90.0, 20.0], "a badge as it is");
+        assert_eq!(inline_size([40.0, 40.0], 24.0, 600.0), [24.0, 24.0], "an icon to the line");
+        assert_eq!(inline_size([200.0, 100.0], 24.0, 600.0), [200.0, 100.0], "a picture as it is");
+        assert_eq!(inline_size([1200.0, 300.0], 24.0, 600.0), [600.0, 150.0], "to the column");
+    }
+
+    #[test]
+    fn find_reaches_into_closed_details() {
+        let doc = crate::doc::parse_markdown(
+            "<details>\n<summary>Outer</summary>\n\nfirst\n\n<details open><summary>Inner</summary>needle</details>\n\n</details>\n",
+            Path::new("/a.md"),
+        );
+        let mut found = Vec::new();
+        texts(&doc.blocks[0], &mut found);
+        assert_eq!(found, ["Outer", "first", "Inner", "needle"]);
+        assert_eq!(details_around(&doc.blocks[0], 3), [(2, true), (1, false)]);
+        assert_eq!(details_around(&doc.blocks[0], 0), []);
+
+        // Thousands of unclosed details nest only so deep, so walking them can't overflow.
+        let deep = format!("{}needle\n", "<details>\n".repeat(20_000));
+        let doc = crate::doc::parse_markdown(&deep, Path::new("/a.md"));
+        let mut found = Vec::new();
+        for b in &doc.blocks {
+            texts(b, &mut found);
+        }
+        assert!(found.iter().any(|t| t.contains("needle")));
+    }
 }
