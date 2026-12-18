@@ -6,8 +6,13 @@
 
 #![allow(dead_code)]
 
+mod html;
+
 use comrak::nodes::{AlertType, ListType, Node, NodeValue, TableAlignment};
 use comrak::{Arena, Options};
+use html::{
+    Disclosures, decode_entities, has_details_tag, html_blocks, html_title, html_to_markdown,
+};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -59,6 +64,28 @@ pub enum Inline {
     Break,
     Math(String),
     FootnoteRef(String),
+}
+
+impl Inline {
+    /// The inlines this one formats: what's emphasised, linked and the like.
+    pub fn children(&self) -> &[Inline] {
+        match self {
+            Inline::Strong(c)
+            | Inline::Emph(c)
+            | Inline::Strike(c)
+            | Inline::Underline(c)
+            | Inline::Mark(c)
+            | Inline::Sup(c)
+            | Inline::Sub(c)
+            | Inline::Link { children: c, .. } => c,
+            Inline::Text(_)
+            | Inline::Code(_)
+            | Inline::Image { .. }
+            | Inline::Break
+            | Inline::Math(_)
+            | Inline::FootnoteRef(_) => &[],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +223,8 @@ pub struct Doc {
     pub title: Option<String>,
     /// Heading slug → row, for `#anchor` links.
     pub anchors: HashMap<String, usize>,
+    /// How many `<details>` it has, numbered 1 up.
+    pub details: usize,
 }
 
 const HEADING_SCALE: [f64; 6] = [1.875, 1.5, 1.15, 1.0, 0.95, 0.875];
@@ -229,6 +258,52 @@ impl Block {
             Block::Rule => (2.0, 2.0),
             Block::Math(_) => (1.0, 1.0),
             Block::Footnotes(_) => (2.0, 0.0),
+        }
+    }
+
+    /// The runs of blocks directly inside this one, in reading order.
+    pub fn children(&self) -> Box<dyn Iterator<Item = &[Block]> + '_> {
+        match self {
+            Block::Quote(blocks) | Block::Alert(_, blocks) | Block::Details { blocks, .. } => {
+                Box::new(std::iter::once(&blocks[..]))
+            }
+            Block::List(list) => Box::new(list.items.iter().map(|i| &i.blocks[..])),
+            Block::Footnotes(notes) => Box::new(notes.iter().map(|n| &n.blocks[..])),
+            Block::Definitions(defs) => {
+                Box::new(defs.iter().flat_map(|d| d.details.iter().map(Vec::as_slice)))
+            }
+            Block::Heading { .. }
+            | Block::Paragraph(_)
+            | Block::Code(_)
+            | Block::Mermaid(_)
+            | Block::Table(_)
+            | Block::Images(_)
+            | Block::Rule
+            | Block::Math(_) => Box::new(std::iter::empty()),
+        }
+    }
+
+    /// The runs of text this block holds itself, outside its children: a paragraph, a heading,
+    /// a summary, a term or a table cell.
+    pub fn inlines(&self) -> Box<dyn Iterator<Item = &[Inline]> + '_> {
+        match self {
+            Block::Heading { inlines, .. } | Block::Paragraph(inlines) => {
+                Box::new(std::iter::once(&inlines[..]))
+            }
+            Block::Details { summary, .. } => Box::new(std::iter::once(&summary[..])),
+            Block::Definitions(defs) => Box::new(defs.iter().map(|d| &d.term[..])),
+            Block::Table(t) => {
+                Box::new(std::iter::once(&t.head).chain(&t.rows).flatten().map(Vec::as_slice))
+            }
+            Block::Quote(_)
+            | Block::Alert(..)
+            | Block::List(_)
+            | Block::Footnotes(_)
+            | Block::Code(_)
+            | Block::Mermaid(_)
+            | Block::Images(_)
+            | Block::Rule
+            | Block::Math(_) => Box::new(std::iter::empty()),
         }
     }
 }
@@ -311,14 +386,6 @@ struct Ctx<'p> {
     nesting: usize,
 }
 
-/// A `<details>` whose closing tag hasn't come yet: the blocks after it go inside.
-struct OpenDetails {
-    id: usize,
-    open: bool,
-    summary: Vec<Inline>,
-    blocks: Vec<Block>,
-}
-
 /// The document `text` read from `path`: a page for an HTML file, markdown for anything else.
 pub fn parse(text: &str, path: &Path) -> Doc {
     if crate::files::is_html(path) { parse_html(text, path) } else { parse_markdown(text, path) }
@@ -339,7 +406,7 @@ pub fn parse_markdown(text: &str, path: &Path) -> Doc {
         blocks.push(Block::Footnotes(std::mem::take(&mut ctx.footnotes)));
     }
     let title = ctx.title.take();
-    finish(blocks, title)
+    Doc { details: ctx.details, ..finish(blocks, title) }
 }
 
 /// HTML documents read through the same pipeline: converted to markdown, then parsed. Scripts and
@@ -352,103 +419,6 @@ pub fn parse_html(html: &str, path: &Path) -> Doc {
         doc.title = title;
     }
     doc
-}
-
-const SKIPPED_TAGS: [&str; 7] =
-    ["script", "style", "noscript", "template", "head", "iframe", "svg"];
-/// How deep HTML elements nest before the ones inside are dropped and their text kept: htmd
-/// converts by recursing, and many thousand levels overflow the stack.
-const MAX_HTML_NESTING: usize = 128;
-
-pub fn html_to_markdown(html: &str) -> String {
-    let converter = htmd::HtmlToMarkdown::builder().skip_tags(SKIPPED_TAGS.to_vec()).build();
-    let Ok(tree) = converter.html_to_tree(html) else { return String::new() };
-    let mut deepest = 0;
-    walk_html(tree.root(), |_, depth, _| deepest = deepest.max(depth));
-    let markdown = if deepest <= MAX_HTML_NESTING {
-        converter.convert(&tree)
-    } else {
-        converter.convert(flatten_html(tree.root()))
-    };
-    markdown.unwrap_or_default()
-}
-
-/// Visits every node under `root` in document order, without recursing: `f(node, depth, true)`
-/// on the way in and `f(node, depth, false)` on the way out.
-fn walk_html(root: htmd::node::Node<'_>, mut f: impl FnMut(&htmd::node::Node<'_>, usize, bool)) {
-    let mut node = root;
-    let mut depth = 0;
-    loop {
-        f(&node, depth, true);
-        if let Some(child) = node.first_child() {
-            node = child;
-            depth += 1;
-            continue;
-        }
-        loop {
-            f(&node, depth, false);
-            if depth == 0 {
-                return;
-            }
-            if let Some(next) = node.next_sibling() {
-                node = next;
-                break;
-            }
-            match node.parent() {
-                Some(parent) => node = parent,
-                None => return,
-            }
-            depth -= 1;
-        }
-    }
-}
-
-/// The page as HTML again, with the elements nested deeper than `MAX_HTML_NESTING` reduced to
-/// their text.
-fn flatten_html(root: htmd::node::Node<'_>) -> String {
-    let mut out = String::new();
-    // The depth of a skipped element (a script, say) being walked through.
-    let mut skipping: Option<usize> = None;
-    walk_html(root, |node, depth, entering| {
-        if skipping.is_some_and(|d| d < depth) {
-            return;
-        }
-        if let Some(text) = node.text() {
-            if entering {
-                out.push_str(&text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
-            }
-            return;
-        }
-        let Some(tag) = node.tag_name() else { return };
-        if SKIPPED_TAGS.contains(&tag) {
-            skipping = if entering { Some(depth) } else { None };
-            return;
-        }
-        if depth > MAX_HTML_NESTING {
-            return;
-        }
-        let html = if entering { node.opening_tag() } else { node.closing_tag() };
-        out.push_str(&html.unwrap_or_default());
-    });
-    out
-}
-
-fn html_title(html: &str) -> Option<String> {
-    let lower = html.to_ascii_lowercase();
-    let start = lower.find("<title")?;
-    let open_end = start + lower[start..].find('>')? + 1;
-    let close = open_end + lower[open_end..].find("</title>")?;
-    let title = decode_entities(html[open_end..close].trim());
-    (!title.is_empty()).then_some(title)
-}
-
-fn decode_entities(text: &str) -> String {
-    text.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
 }
 
 fn parse_blocks(text: &str, ctx: &mut Ctx) -> Vec<Block> {
@@ -469,24 +439,18 @@ fn children_blocks<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize) -> Vec<Block
         };
     }
     ctx.nesting += 1;
-    let mut open: Vec<OpenDetails> = Vec::new();
+    let mut details = Disclosures::default();
     let mut out = Vec::new();
     for child in node.children() {
         if let NodeValue::HtmlBlock(html) = &child.data().value
             && has_details_tag(&html.literal)
         {
-            details_html(&html.literal, ctx, &mut open, &mut out);
+            details.html(&html.literal, ctx, &mut out);
             continue;
         }
-        let target = match open.last_mut() {
-            Some(d) => &mut d.blocks,
-            None => &mut out,
-        };
-        convert_block(child, ctx, depth, target);
+        convert_block(child, ctx, depth, details.target(&mut out));
     }
-    while let Some(d) = open.pop() {
-        close_details(d, &mut open, &mut out);
-    }
+    details.close_all(ctx, &mut out);
     ctx.nesting -= 1;
     out
 }
@@ -508,101 +472,6 @@ fn flat_text<'a>(node: Node<'a>) -> String {
                 out.push(' ')
             }
             _ => {}
-        }
-    }
-    out
-}
-
-fn has_details_tag(html: &str) -> bool {
-    let lower = html.to_ascii_lowercase();
-    lower.contains("<details") || lower.contains("</details")
-}
-
-fn close_details(d: OpenDetails, open: &mut [OpenDetails], out: &mut Vec<Block>) {
-    let target = match open.last_mut() {
-        Some(parent) => &mut parent.blocks,
-        None => out,
-    };
-    let summary =
-        if d.summary.is_empty() { vec![Inline::Text("Details".into())] } else { d.summary };
-    target.push(Block::Details { id: d.id, open: d.open, summary, blocks: d.blocks });
-}
-
-/// An HTML block with `<details>`, `<summary>` or `</details>` tags in it: the tags open and
-/// close disclosures, and the HTML between them is content.
-fn details_html(html: &str, ctx: &mut Ctx, open: &mut Vec<OpenDetails>, out: &mut Vec<Block>) {
-    let lower = html.to_ascii_lowercase();
-    let mut at = 0;
-    loop {
-        let next = ["<details", "</details", "<summary"]
-            .into_iter()
-            .filter_map(|tag| lower[at..].find(tag).map(|i| (at + i, tag)))
-            .min_by_key(|(i, _)| *i);
-        let end = next.map_or(html.len(), |(i, _)| i);
-        let content = html_blocks(&html[at..end], ctx);
-        match open.last_mut() {
-            Some(d) => d.blocks.extend(content),
-            None => out.extend(content),
-        }
-        let Some((start, tag)) = next else { break };
-        let Some(tag_end) = lower[start..].find('>').map(|i| start + i + 1) else { break };
-        at = tag_end;
-        match tag {
-            "<details" => {
-                ctx.details += 1;
-                let open_attr = lower[start..tag_end]
-                    .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
-                    .any(|word| word == "open" || word.starts_with("open="));
-                open.push(OpenDetails {
-                    id: ctx.details,
-                    open: open_attr,
-                    summary: Vec::new(),
-                    blocks: Vec::new(),
-                });
-            }
-            "</details" => {
-                if let Some(d) = open.pop() {
-                    close_details(d, open, out);
-                }
-            }
-            _ => {
-                let close = lower[tag_end..].find("</summary").map_or(html.len(), |i| tag_end + i);
-                let summary = html_inlines(&html[tag_end..close], ctx);
-                match open.last_mut() {
-                    Some(d) if d.summary.is_empty() => d.summary = summary,
-                    Some(d) => d.blocks.push(Block::Paragraph(summary)),
-                    None => out.push(Block::Paragraph(summary)),
-                }
-                at = lower[close..].find('>').map_or(html.len(), |i| close + i + 1);
-            }
-        }
-    }
-}
-
-/// An HTML fragment's blocks, read as markdown.
-fn html_blocks(html: &str, ctx: &mut Ctx) -> Vec<Block> {
-    if html.trim().is_empty() || ctx.html_depth >= 2 {
-        return Vec::new();
-    }
-    let markdown = html_to_markdown(html);
-    if markdown.trim().is_empty() {
-        return Vec::new();
-    }
-    ctx.html_depth += 1;
-    let blocks = parse_blocks(&markdown, ctx);
-    ctx.html_depth -= 1;
-    blocks
-}
-
-/// An HTML fragment's text and formatting, as one line.
-fn html_inlines(html: &str, ctx: &mut Ctx) -> Vec<Inline> {
-    let mut out = Vec::new();
-    for block in html_blocks(html, ctx) {
-        if let Block::Paragraph(inlines) | Block::Heading { inlines, .. } = block {
-            if !out.is_empty() {
-                out.push(Inline::Text(" ".into()));
-            }
-            out.extend(inlines);
         }
     }
     out
@@ -1036,7 +905,7 @@ fn finish(blocks: Vec<Block>, title: Option<String>) -> Doc {
             chunk.rows = range.clone();
         }
     }
-    Doc { blocks: rows, headings, title, anchors }
+    Doc { blocks: rows, headings, title, anchors, details: 0 }
 }
 
 fn split_code(chunk: CodeChunk, rows: &mut Vec<Block>) {
@@ -1289,12 +1158,7 @@ mod tests {
     }
 
     fn block_depth(blocks: &[Block]) -> usize {
-        let inner = |b: &Block| match b {
-            Block::Quote(c) | Block::Alert(_, c) => block_depth(c),
-            Block::List(l) => l.items.iter().map(|i| block_depth(&i.blocks)).max().unwrap_or(0),
-            Block::Footnotes(f) => f.iter().map(|n| block_depth(&n.blocks)).max().unwrap_or(0),
-            _ => 0,
-        };
+        let inner = |b: &Block| b.children().map(block_depth).max().unwrap_or(0);
         blocks.iter().map(|b| 1 + inner(b)).max().unwrap_or(0)
     }
 
@@ -1330,6 +1194,16 @@ mod tests {
             let Block::Paragraph(inlines) = &doc.blocks[0] else { panic!() };
             assert!(inline_depth(inlines) <= MAX_INLINE_NESTING + 1);
             assert!(!inline_text(inlines).trim_matches('*').is_empty());
+        }
+
+        for text in [
+            format!("{}deep\n", "<details open>\n".repeat(300)),
+            format!("{}deep\n", "<details>\n".repeat(20_000)),
+            format!("> {}deep\n", "<details>\n> ".repeat(300)),
+        ] {
+            let doc = parse(&text);
+            assert!(block_depth(&doc.blocks) <= MAX_NESTING + 2);
+            assert!(format!("{:?}", doc.blocks).contains("deep"));
         }
     }
 

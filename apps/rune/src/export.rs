@@ -208,7 +208,7 @@ impl Out<'_> {
                     }
                 }
                 Block::Mermaid(code) => {
-                    let style = crate::reader::blocks::diagram_style(self.p, 16.0, 680.0);
+                    let style = crate::reader::diagram::diagram_style(self.p, 16.0, 680.0);
                     match rune_mermaid::render_svg_bare(code, &style) {
                         Some(svg) => {
                             let _ = write!(self.html, "<div class=\"diagram\">{svg}</div>");
