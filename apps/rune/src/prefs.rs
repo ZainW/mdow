@@ -181,6 +181,9 @@ pub enum SidebarMode {
 }
 
 impl SidebarMode {
+    pub const ALL: [SidebarMode; 4] =
+        [SidebarMode::Outline, SidebarMode::Files, SidebarMode::Recents, SidebarMode::Search];
+
     pub fn name(self) -> &'static str {
         match self {
             SidebarMode::Outline => "Outline",

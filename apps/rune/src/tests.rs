@@ -78,6 +78,37 @@ fn tabs_open_close_and_switch() {
 }
 
 #[test]
+fn the_tab_strip_scrolls_to_the_tab_in_front() {
+    let dir = fixture();
+    let paths: Vec<PathBuf> = (0..12)
+        .map(|i| {
+            let p = dir.join(format!("doc{i}.md"));
+            std::fs::write(&p, format!("# Doc {i}\n")).unwrap();
+            p
+        })
+        .collect();
+    let mut rt = runtime(paths);
+    let settle = |rt: &mut Runtime<App>, from: f64| {
+        for i in 0..60 {
+            rt.frame(from + i as f64 / 60.0);
+        }
+    };
+    settle(&mut rt, 0.0);
+    // The strip scrolls between the Forward and New Tab buttons.
+    let (left, right) = (rt.find("forward").unwrap().0, rt.find("new-tab").unwrap().0);
+    let shown = |rt: &Runtime<App>, i: usize| {
+        let (x, _) = rt.find(&format!("t-{}", rt.state.tabs[i].id)).unwrap();
+        (left..right).contains(&x)
+    };
+    assert_eq!(rt.state.active, 11);
+    assert!(shown(&rt, 11), "the last one opened shows");
+    assert!(!shown(&rt, 0), "the tabs don't all fit");
+    rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
+    settle(&mut rt, 1.0);
+    assert!(shown(&rt, 0));
+}
+
+#[test]
 fn split_view_shows_the_document_twice() {
     let dir = fixture();
     let mut rt = runtime(vec![dir.join("README.md")]);
@@ -139,6 +170,45 @@ fn searching_the_folder_opens_a_match_with_find_on_it() {
 }
 
 #[test]
+fn the_keyboard_moves_through_folder_search_results() {
+    let dir = fixture();
+    std::fs::write(dir.join("notes.md"), "One needle.\n\nTwo needles.\n\nThree needles.\n")
+        .unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    for i in 0..300 {
+        rt.frame(i as f64 / 60.0);
+        if rt.state.folder_search.results.is_some() && !rt.state.folder_search.running {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    let key = |key, cmd| rune::KeyEvent { key, mods: rune::Mods { cmd, ..rune::Mods::default() } };
+    for k in [rune::Key::Down, rune::Key::Down, rune::Key::Down, rune::Key::Down, rune::Key::Up] {
+        rt.key(key(k, false));
+        rt.frame(10.0);
+    }
+    assert_eq!(rt.state.folder_search.selected, Some((notes.clone(), 1)), "stops at the last");
+    rt.key(key(rune::Key::Enter, false));
+    rt.frame(10.0);
+    assert_eq!(current(&rt), Some(notes.clone()));
+    assert_eq!(rt.state.find.as_ref().unwrap().current, Some(1));
+
+    rt.update(|s, _| s.folder_search.query.focused = true);
+    rt.frame(10.0 + 1.0 / 60.0);
+    rt.key(key(rune::Key::Up, false));
+    rt.key(key(rune::Key::Enter, true));
+    rt.frame(10.0 + 2.0 / 60.0);
+    assert_eq!(rt.state.tabs.len(), 2, "⌘Return opens a new tab");
+    assert_eq!(rt.state.find.as_ref().unwrap().current, Some(0));
+}
+
+#[test]
 fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
     let dir = fixture();
     let mut rt = runtime(Vec::new());
@@ -182,6 +252,37 @@ fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.tabs.len(), 2);
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
+}
+
+#[test]
+fn the_sidebar_tabs_and_outline_take_the_keyboard() {
+    use crate::prefs::{self, SidebarMode};
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|s, _| {
+        s.prefs = prefs::update(|p| {
+            p.sidebar_open = true;
+            p.sidebar_mode = SidebarMode::Outline;
+        })
+    });
+    rt.frame(1.0 / 60.0);
+    let key = |key| rune::KeyEvent { key, mods: rune::Mods::default() };
+    let focused = |rt: &mut Runtime<App>| {
+        let mut out = None;
+        rt.update(|_, tx| out = tx.focused().map(str::to_owned));
+        out
+    };
+
+    rt.update(|_, tx| tx.focus("outline-0", true));
+    rt.key(key(rune::Key::Down));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(focused(&mut rt).as_deref(), Some("outline-1"));
+
+    rt.update(|_, tx| tx.focus("sidebar-outline", true));
+    rt.key(key(rune::Key::Right));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.prefs.sidebar_mode, SidebarMode::Files);
+    assert_eq!(focused(&mut rt).as_deref(), Some("sidebar-files"));
 }
 
 #[test]

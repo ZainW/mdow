@@ -68,6 +68,7 @@ fn build_row(
     s: &App,
     pane_id: u64,
     i: usize,
+    side: f32,
     st: &ReadStyle,
     p: &Palette,
     hits: &HashMap<usize, Vec<Hit>>,
@@ -99,16 +100,23 @@ fn build_row(
     row()
         .w_full()
         .justify_center()
-        .px(SIDE)
+        .px(side)
         .pt(top)
         .pb(bottom)
         .child(col().w(st.column).min_w(0.0).child(content))
 }
 
+/// The room each side of the text column and the column's width in a pane `width` points wide:
+/// a narrow pane gives up its margins, down to 16 points, before its text.
+fn measure(prefs: &crate::prefs::Prefs, width: f32) -> (f32, f32) {
+    let side = ((width - 280.0) / 2.0).clamp(16.0, SIDE);
+    (side, prefs.column_width((width - 2.0 * side).max(120.0)).floor())
+}
+
 /// The document in pane `pane_id`, `width` points wide.
 pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette) -> El {
     let prefs = &s.prefs;
-    let column = prefs.column_width((width - 2.0 * SIDE).max(200.0)).floor();
+    let (side, column) = measure(prefs, width);
     let st = ReadStyle {
         size: prefs.font_size(),
         body_family: prefs.body_font.family(),
@@ -132,7 +140,7 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
     let version = (
         doc.version,
         st.size.to_bits(),
-        column.to_bits(),
+        (column.to_bits(), side.to_bits()),
         p.id,
         s.media_revision,
         s.find_revision,
@@ -161,7 +169,7 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
             count,
             st.size * 3.0,
             move |_s: &App, i| row_key(pane_id, i).into(),
-            move |s: &App, i| build_row(s, pane_id, i, &st, &palette, &hits),
+            move |s: &App, i| build_row(s, pane_id, i, side, &st, &palette, &hits),
         )
         .virtual_rows_version(version)
         .on_visible_rows(move |s: &mut App, range| s.rows_visible(pane_id, range));
@@ -208,4 +216,17 @@ pub fn plain_text(doc: &LoadedDoc, st: &ReadStyle, p: &Palette) -> String {
         blocks::texts(b, &mut texts, st, p);
     }
     texts.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn narrow_panes_keep_their_text_inside() {
+        let prefs = crate::prefs::Prefs::default();
+        for width in [160.0, 190.0, 240.0, 300.0, 384.0] {
+            let (side, column) = super::measure(&prefs, width);
+            assert!(2.0 * side + column <= width, "{width}: {side} + {column}");
+        }
+        assert_eq!(super::measure(&prefs, 1000.0).0, super::SIDE, "wide panes keep their margins");
+    }
 }

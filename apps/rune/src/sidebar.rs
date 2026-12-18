@@ -9,19 +9,29 @@ use crate::prefs::{self, SidebarMode};
 use crate::theme::{self, Palette};
 use crate::ui::chrome_button;
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
+use rune_kit::headless::{TabItem, Tabs};
 use rune_kit::{ScrollBar, Tree, TreeItem, TreeModel, TreeStyle};
 use std::path::{Path, PathBuf};
 
 pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let mode = s.prefs.sidebar_mode;
-    let mut tabs = row().gap(2.0).px(10.0).pb(6.0);
-    for (m, glyph) in [
-        (SidebarMode::Outline, &icons::OUTLINE),
-        (SidebarMode::Files, &icons::FOLDER),
-        (SidebarMode::Recents, &icons::CLOCK),
-        (SidebarMode::Search, &icons::SEARCH),
-    ] {
+    let mut tabs = Tabs::new("sidebar-modes")
+        .label("Sidebar")
+        .selected(SidebarMode::ALL.iter().position(|m| *m == mode).unwrap_or(0))
+        .tablist(row().gap(2.0).px(10.0).pb(6.0))
+        .on_select(|s: &mut App, i, _id: &str| {
+            if let Some(m) = SidebarMode::ALL.get(i).copied() {
+                s.prefs = prefs::update(|pr| pr.sidebar_mode = m);
+            }
+        });
+    for m in SidebarMode::ALL {
         let on = m == mode;
+        let glyph = match m {
+            SidebarMode::Outline => &icons::OUTLINE,
+            SidebarMode::Files => &icons::FOLDER,
+            SidebarMode::Recents => &icons::CLOCK,
+            SidebarMode::Search => &icons::SEARCH,
+        };
         let mut tab = row()
             .key(format!("sidebar-{}", m.name().to_lowercase()))
             .h(26.0)
@@ -29,9 +39,6 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             .center()
             .gap(5.0)
             .radius(6.0)
-            .role("tab")
-            .label(m.name())
-            .checked(on)
             .fill(if on { p.selected } else { rune::Color::TRANSPARENT })
             .hover(p.hover)
             .child(icon(glyph, 14.0).color(if on { p.text } else { p.secondary }));
@@ -41,9 +48,11 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         } else {
             tab.help(m.name())
         };
-        tabs = tabs.child(tab.on_press(move |s: &mut App| {
-            s.prefs = prefs::update(|pr| pr.sidebar_mode = m);
-        }));
+        tabs = tabs.tab(
+            TabItem::new(m.name(), m.name())
+                .controls("sidebar-panel")
+                .trigger(k.focus_ring(tab, 2.0, -2.0)),
+        );
     }
     let content = match mode {
         SidebarMode::Outline => outline(s, p, k),
@@ -88,8 +97,17 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .h_full()
         .min_h(0.0)
         .pt(2.0)
-        .child(tabs)
-        .child(content)
+        .child(tabs.build_tablist())
+        .child(
+            col()
+                .key("sidebar-panel")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .role("tabpanel")
+                .label(mode.name())
+                .child(content),
+        )
         .child(footer)
 }
 
@@ -124,6 +142,10 @@ fn sidebar_row(key: String, label: String, depth: usize, selected: bool, p: &Pal
         .radius(6.0)
         .role("treeitem")
         .label(label.clone())
+        .level(depth as u32 + 1)
+        .focusable(true)
+        .focus_selected(selected)
+        .focus_ring(2.0, -2.0, p.accent.alpha(0.6))
         .fill(if selected { p.selected } else { rune::Color::TRANSPARENT })
         .hover(p.hover)
         .child(
@@ -155,6 +177,9 @@ fn outline(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .key("outline-rows")
         .w_full()
         .px(8.0)
+        .role("tree")
+        .label("Outline")
+        .focus_group()
         .growth(GrowthSpec::default())
         .virtual_rows(
             heads.len(),
@@ -411,7 +436,7 @@ fn recents(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     if recents.is_empty() {
         return empty("Documents and folders you open show up here.", p);
     }
-    let mut c = col().w_full().px(8.0);
+    let mut c = col().w_full().px(8.0).role("list").label("Recents").focus_group();
     for (i, path) in recents.iter().enumerate() {
         let dir = path.is_dir();
         let label = files::display_name(path);
@@ -428,6 +453,8 @@ fn recents(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                 .role("button")
                 .label(label.clone())
                 .help(path.display().to_string())
+                .focusable(true)
+                .focus_ring(2.0, -2.0, p.accent.alpha(0.6))
                 .child(
                     row()
                         .gap(6.0)
