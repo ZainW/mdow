@@ -73,15 +73,21 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .pb(28.0)
                 .inert()
                 .child(
-                    text(t.text.clone())
-                        .font(theme::ui(12.5, 500.0))
-                        .color(p.text)
-                        .px(14.0)
-                        .py(8.0)
-                        .radius(8.0)
-                        .fill(p.elevated)
-                        .border(1.0, p.line)
-                        .shadow(6.0, 20.0, p.shadow)
+                    // A polite status, so screen readers say it too.
+                    rune_kit::headless::Toast::new("toast-text")
+                        .label(t.text.clone())
+                        .content(
+                            text(t.text.clone())
+                                .font(theme::ui(12.5, 500.0))
+                                .color(p.text)
+                                .px(14.0)
+                                .py(8.0)
+                                .radius(8.0)
+                                .fill(p.elevated)
+                                .border(1.0, p.line)
+                                .shadow(6.0, 20.0, p.shadow),
+                        )
+                        .build()
                         .transition(rune::Transition::opacity()),
                 ),
         );
