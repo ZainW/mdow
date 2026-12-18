@@ -512,13 +512,9 @@ impl Ctx<'_> {
     fn list(&self, list: &List, width: f32, color: Color, depth: usize) -> El {
         let p = self.p;
         let st = self.st;
-        let marker_w = if list.ordered {
-            let last = list.start + list.items.len();
-            (st.size * 0.62 * (last.to_string().len() as f32 + 1.0)).max(st.size * 1.4).round()
-                + 4.0
-        } else {
-            (st.size * 1.4).round()
-        };
+        // Bullets and numbers share one gutter, so every list's text starts at the same place;
+        // a number too wide for it hangs out to the left, as a browser's list marker does.
+        let marker_w = (st.size * 1.4).round();
         let gap = if list.tight { (st.size * 0.25).round() } else { st.block_spacing() };
         let mut c = col().w_full().gap(gap);
         let bullets = ["•", "◦", "▪"];
@@ -535,12 +531,11 @@ impl Ctx<'_> {
                     };
                     row().w(marker_w).h((st.size * st.line).round()).center_y().child(b)
                 }
-                None if list.ordered => text(format!("{}.", list.start + i))
-                    .font(TextStyle { features: "'tnum' 1", ..st.body(400.0) })
-                    .color(p.secondary)
-                    .w(marker_w)
-                    .align(Align::End)
-                    .pr(8.0),
+                None if list.ordered => row().w(marker_w).justify_end().pr(6.0).child(
+                    text(format!("{}.", list.start + i))
+                        .font(TextStyle { features: "'tnum' 1", ..st.body(400.0) })
+                        .color(p.secondary),
+                ),
                 None => text(bullets[depth.min(2)])
                     .font(st.body(400.0))
                     .color(p.secondary)
