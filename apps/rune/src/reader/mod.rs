@@ -202,10 +202,13 @@ pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, p: &Palette)
                 .align(rune::Align::Center),
         )
         .child(
-            text(crate::files::display_dir(path) + "/" + &crate::files::display_name(path))
-                .font(theme::mono(11.0, 400.0))
-                .color(p.tertiary)
-                .pt(6.0),
+            text(crate::files::truncate_middle(
+                &(crate::files::display_dir(path) + "/" + &crate::files::display_name(path)),
+                64,
+            ))
+            .font(theme::mono(11.0, 400.0))
+            .color(p.tertiary)
+            .pt(6.0),
         )
 }
 

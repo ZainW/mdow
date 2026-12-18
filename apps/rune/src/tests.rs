@@ -286,6 +286,39 @@ fn the_sidebar_tabs_and_outline_take_the_keyboard() {
 }
 
 #[test]
+fn launching_with_a_folder_and_its_readme_opens_it_once() {
+    let dir = fixture();
+    let rt = runtime(vec![dir.clone(), dir.join("README.md")]);
+    assert_eq!(rt.state.tabs.len(), 1);
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
+    let rt =
+        runtime(vec![dir.join("README.md"), dir.join("guide/intro.md"), dir.join("README.md")]);
+    assert_eq!(rt.state.tabs.len(), 2);
+    assert_eq!(rt.state.active, 0, "the document named again is brought forward");
+}
+
+#[test]
+fn a_document_that_goes_away_shows_why() {
+    use crate::files::ErrorKind;
+    let dir = fixture();
+    let path = dir.join("README.md");
+    let mut rt = runtime(vec![path.clone()]);
+    let error = |rt: &mut Runtime<App>| {
+        rt.update(|s, tx| s.run(Cmd::Reload, tx));
+        rt.frame(1.0 / 60.0);
+        rt.state.tab().pane().doc.as_ref().and_then(|d| d.error)
+    };
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(error(&mut rt), Some(ErrorKind::NotFound));
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(error(&mut rt), Some(ErrorKind::ReadError), "a folder where the file was");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, "# Back\n").unwrap();
+    assert_eq!(error(&mut rt), None);
+    assert_eq!(rt.state.window_title(), "README.md");
+}
+
+#[test]
 fn select_all_copies_rows_that_were_never_on_screen() {
     let dir = fixture();
     let long: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();
@@ -391,6 +424,22 @@ fn pictures_open_large_step_and_close() {
     rt.pointer_up(8.0, 400.0);
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.zoomed, None, "a click outside the picture closes it");
+}
+
+#[test]
+fn deeply_nested_documents_draw() {
+    let dir = fixture();
+    // A few hundred nested quotes overflowed the stack laying the row out.
+    std::fs::write(dir.join("quotes.md"), format!("{} deep\n", ">".repeat(1_000))).unwrap();
+    let list: String = (0..1_000).map(|i| format!("{}- > item {i}\n", "    ".repeat(i))).collect();
+    std::fs::write(dir.join("list.md"), list).unwrap();
+    let html = format!("{}<p>inside</p>{}", "<div>".repeat(5_000), "</div>".repeat(5_000));
+    std::fs::write(dir.join("page.html"), html).unwrap();
+    for name in ["quotes.md", "list.md", "page.html"] {
+        let mut rt = runtime(vec![dir.join(name)]);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.tab().pane().doc.as_ref().is_some_and(|d| !d.doc.blocks.is_empty()));
+    }
 }
 
 /// How long the frame that first draws twenty Mermaid diagrams takes, and one that rebuilds their

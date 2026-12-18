@@ -340,7 +340,7 @@ impl App {
         };
         app.add_tab();
         for path in paths {
-            app.open_path(&path, OpenIn::Auto);
+            app.open_or_select(&path);
         }
         app
     }
@@ -611,17 +611,23 @@ impl App {
     fn update_watches(&mut self) {
         let mut files = HashSet::new();
         let mut folders = HashSet::new();
+        let mut dirs = HashSet::new();
         for tab in &self.tabs {
             for pane in &tab.panes {
                 if let Some(p) = pane.path() {
                     files.insert(p.to_path_buf());
                 }
             }
-            if let Some(f) = &tab.folder {
-                folders.insert(f.clone());
+            // FSEvents watches a whole tree at once. inotify needs a watch per folder, and a
+            // recursive one would walk all of it, hidden and ignored folders too (all of a home
+            // folder, on the main thread): so only the folders the scan read.
+            if crate::platform::MAC {
+                folders.extend(tab.folder.clone());
+            } else if let Some(scan) = &tab.scan {
+                dirs.extend(scan.dirs.iter().cloned());
             }
         }
-        self.watcher.set(files, folders);
+        self.watcher.set(files, folders, dirs);
     }
 
     fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) -> bool {
@@ -632,17 +638,23 @@ impl App {
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
         let mut rescans = Vec::new();
         for (ti, tab) in self.tabs.iter().enumerate() {
-            if let Some(folder) = tab.folder.as_deref().map(real)
-                && changes.iter().any(|c| {
-                    c.starts_with(&folder) && (files::is_document(c) || c.extension().is_none())
-                })
-            {
+            let (Some(folder), Some(scan)) = (tab.folder.as_deref(), tab.scan.as_ref()) else {
+                continue;
+            };
+            let real_folder = real(folder);
+            // The scan lists paths under the folder as it was opened.
+            if changes.iter().any(|c| {
+                c.strip_prefix(&real_folder)
+                    .is_ok_and(|rel| scan.changed_by(folder, &folder.join(rel)))
+            }) {
                 rescans.push(ti);
             }
         }
         for ti in rescans {
             self.tabs[ti].rescan();
             self.folder_search.rescan();
+            // New folders in it need watching.
+            self.watch_dirty = true;
             changed = true;
         }
         if !reload {
@@ -739,16 +751,24 @@ impl App {
 
     pub fn open_paths(&mut self, paths: &[PathBuf], tx: &mut Tx) {
         for p in paths {
-            // A document already open in this window is brought forward.
-            if let Some(ti) = self.tabs.iter().position(|t| {
-                t.panes.iter().any(|pane| pane.path() == Some(files::normalize(p).as_path()))
-            }) {
-                self.active = ti;
-                continue;
-            }
-            self.open_path(p, OpenIn::Auto);
+            self.open_or_select(p);
         }
         tx.set_title(self.window_title());
+    }
+
+    /// Opens `path`, or brings it forward if this window shows it already (opening a folder
+    /// shows its README, which may be the next path).
+    fn open_or_select(&mut self, path: &Path) {
+        let normal = files::normalize(path);
+        if let Some(ti) = self
+            .tabs
+            .iter()
+            .position(|t| t.panes.iter().any(|pane| pane.path() == Some(normal.as_path())))
+        {
+            self.active = ti;
+            return;
+        }
+        self.open_path(path, OpenIn::Auto);
     }
 
     pub fn set_folder(&mut self, folder: &Path) {
@@ -1254,6 +1274,8 @@ impl App {
             Cmd::Reload => {
                 self.tab_mut().rescan();
                 self.folder_search.rescan();
+                // New folders in it need watching.
+                self.watch_dirty = true;
                 let version = self.id();
                 let pane = self.tab_mut().pane_mut();
                 if let Some(path) = pane.path().map(Path::to_path_buf) {
