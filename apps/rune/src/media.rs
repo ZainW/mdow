@@ -16,6 +16,10 @@ use std::sync::{Arc, OnceLock};
 pub const SCALE: f32 = 2.0;
 const MAX_PIXELS: f32 = 8192.0;
 const CACHE_LIMIT: usize = 600;
+/// The most bytes read for one picture, from disk or the web.
+const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+/// How long a remote picture may take, so a server that never answers doesn't leave it loading.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone)]
 pub enum Asset {
@@ -133,13 +137,13 @@ impl Media {
             }
             ImageSrc::File(path) => {
                 let dir = path.parent().map(|p| p.to_path_buf());
-                self.spawn(move || match std::fs::read(&path) {
+                self.spawn(move || match read_file(&path) {
                     Ok(bytes) => decode(key, bytes, dir),
-                    Err(e) => Done::Failed(key, e.to_string()),
+                    Err(e) => Done::Failed(key, e),
                 });
             }
             ImageSrc::Remote(url) => {
-                self.spawn(move || match fetch(&url) {
+                self.spawn(move || match fetch(&url, FETCH_TIMEOUT) {
                     Ok(bytes) => decode(key, bytes, None),
                     Err(e) => Done::Failed(key, e),
                 });
@@ -239,12 +243,31 @@ impl Media {
     }
 }
 
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    let response = ureq::get(url).header("User-Agent", "Mdow").call().map_err(|e| e.to_string())?;
+/// A local picture: a regular file (a pipe would block and a device never ends), of a sane size.
+fn read_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Not a file".into());
+    }
+    if meta.len() > MAX_IMAGE_BYTES {
+        return Err("The image is too large.".into());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_IMAGE_BYTES).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+fn fetch(url: &str, timeout: std::time::Duration) -> Result<Vec<u8>, String> {
+    let config = ureq::Agent::config_builder().timeout_global(Some(timeout)).build();
+    let agent = ureq::Agent::new_with_config(config);
+    let response = agent.get(url).header("User-Agent", "Mdow").call().map_err(|e| e.to_string())?;
     response
         .into_body()
         .with_config()
-        .limit(32 * 1024 * 1024)
+        .limit(MAX_IMAGE_BYTES)
         .read_to_vec()
         .map_err(|e| e.to_string())
 }
@@ -321,4 +344,26 @@ pub fn math_svg(tex: &str, color: &str, size: f32, display: bool) -> Result<(Str
     let depth = f32::from_bits(tree.depth.to_ieee32_bits()) * size.round();
     let svg = render_svg(&tree, font, &options).map_err(|e| e.to_string())?;
     Ok((svg, depth))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn pictures_that_never_end_fail() {
+        assert!(read_file(std::path::Path::new("/dev/zero")).is_err());
+        assert!(read_file(std::path::Path::new("/")).is_err());
+    }
+
+    #[test]
+    fn a_server_that_never_answers_times_out() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x.png", server.local_addr().unwrap());
+        let started = std::time::Instant::now();
+        assert!(fetch(&url, std::time::Duration::from_millis(300)).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        drop(server);
+    }
 }
