@@ -81,7 +81,7 @@ const html = `<!DOCTYPE html>
     <h1>A quiet place to read <em>markdown</em>.</h1>
     <p>A fast, focused reader for your notes, docs, and READMEs.</p>
   </div>
-  <div class="url">mdow.wania.app · Free for macOS, Windows &amp; Linux</div>
+  <div class="url">mdow.wania.app · Free for macOS &amp; Linux</div>
   <div class="shot">
     <img src="data:image/webp;base64,${screenshot}" alt="" />
     <div class="lights"><span style="background:#ff5f57"></span><span style="background:#febc2e"></span><span style="background:#28c840"></span></div>
