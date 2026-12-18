@@ -11,9 +11,13 @@ use rune::{
     Align, Color, El, Family, Link, LinkPaint, Span, TextHighlight, TextStyle, col, el, icon, rich,
     row, text,
 };
-use std::cell::Cell;
+use rune_mermaid::{DiagramStyle, Hover};
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 /// How a document is set: sizes in points, at the current zoom.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -278,16 +282,12 @@ impl Ctx<'_> {
                 chunk.source.id,
                 &chunk.source.text,
             ),
-            Block::Mermaid(code) => match self.media.get(&media::mermaid_key(code, p.id)) {
-                Some(Asset::Ready(image, size)) => {
+            Block::Mermaid(code) => match self.diagram(code, width) {
+                Some(diagram) => {
                     self.skip_text();
-                    picture(image, *size, width).self_center()
+                    diagram
                 }
-                Some(Asset::Failed(_)) => self.code(code, "mermaid", Part::Whole, usize::MAX, code),
-                _ => {
-                    self.skip_text();
-                    placeholder(p, "Drawing diagram…", 120.0, width)
-                }
+                None => self.code(code, "mermaid", Part::Whole, usize::MAX, code),
             },
             Block::Math(tex) => match self.media.get(&media::math_key(tex, p.id, st.size * 1.1)) {
                 Some(Asset::Ready(image, size)) => {
@@ -376,6 +376,37 @@ impl Ctx<'_> {
                 c
             }
         }
+    }
+
+    /// A Mermaid diagram drawn by Rune as shapes and labels that aren't selectable, so find and
+    /// copying the whole document read its source; `None` for one Rune doesn't draw. Rows
+    /// rebuild on every find keystroke, so the drawing is kept until its source or look changes.
+    fn diagram(&self, code: &Arc<str>, width: f32) -> Option<El> {
+        thread_local! {
+            /// Versions that didn't draw, so a kept drawing is known to be one without rendering.
+            static UNDRAWN: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+        }
+        let style = diagram_style(self.p, self.st.size, width);
+        let mut h = std::hash::DefaultHasher::new();
+        (code, style, self.p.accent).hash(&mut h);
+        let version = h.finish();
+        if UNDRAWN.with_borrow(|u| u.contains(&version)) {
+            return None;
+        }
+        // Split view draws the same block twice.
+        let id = format!("diagram-{}-{:p}", self.pane, Arc::as_ptr(code));
+        let mut drawn = true;
+        let diagram = rune::memo(id, version, || {
+            rune_mermaid::render_with_hover(code, &style, Hover::Edges, self.p.accent)
+                .unwrap_or_else(|| {
+                    drawn = false;
+                    el()
+                })
+        });
+        if !drawn {
+            UNDRAWN.with_borrow_mut(|u| u.insert(version));
+        }
+        drawn.then_some(diagram)
     }
 
     fn reborrow(&self) -> Ctx<'_> {
@@ -694,15 +725,26 @@ fn picture(image: &rune::Image, size: [f32; 2], width: f32) -> El {
     el().size(w.max(1.0), h.max(1.0)).radius(2.0).pixels(image.pixels())
 }
 
-fn placeholder(p: &Palette, label: &str, height: f32, width: f32) -> El {
-    row()
-        .w(width.min(720.0))
-        .h(height)
-        .self_center()
-        .center()
-        .radius(8.0)
-        .fill(p.well)
-        .child(text(label.to_string()).font(theme::ui(12.0, 500.0)).color(p.tertiary))
+/// Mermaid colours from the Mdow palette: nodes on the well of code blocks, lines in secondary
+/// ink, labels in the text colour, groups and notes a step lighter. Labels set a little smaller
+/// than the body text, and the diagram shrinks as far as it must to fit `width`.
+pub fn diagram_style(p: &Palette, size: f32, width: f32) -> DiagramStyle {
+    let label = (size * 0.82).round();
+    let border = p.strong_line.alpha(1.0).mix(p.paper, 0.75);
+    let mut s = DiagramStyle::neutral(p.dark).min_scale(0.0);
+    s.text = p.text;
+    s.muted = p.secondary;
+    s.surface = p.paper;
+    s.surface_border = p.line;
+    s.node_fill = p.well;
+    s.node_border = border;
+    s.line = p.secondary;
+    s.cluster_fill = p.well.mix(p.paper, 0.5);
+    s.note_fill = p.well.mix(p.paper, 0.5);
+    s.note_border = border;
+    s.font = theme::ui(label, 400.0).lh((label * 1.38).round());
+    s.max_width = width;
+    s
 }
 
 /// The texts of a block in the order [`Ctx::block`] draws them, for find.

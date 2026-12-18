@@ -118,6 +118,50 @@ fn select_all_copies_rows_that_were_never_on_screen() {
     assert!(text.ends_with("Paragraph 399."), "the whole document, not only mounted rows");
 }
 
+#[test]
+fn diagrams_draw_and_keep_their_labels_out_of_a_selection() {
+    let dir = fixture();
+    let doc = "Before.\n\n```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo[Gamma]\n```\n\nAfter.\n";
+    std::fs::write(dir.join("diagram.md"), doc).unwrap();
+    let mut rt = runtime(vec![dir.join("diagram.md")]);
+    rt.frame(1.0 / 60.0);
+    let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+    assert_eq!(keys.iter().filter(|k| *k == "diagram").count(), 1, "the flowchart draws");
+    let pane = rt.state.tab().pane().id;
+    rt.update(|_, tx| tx.select_all_text(crate::reader::rows_key(pane)));
+    rt.frame(2.0 / 60.0);
+    let selected = rt.selected_text().unwrap_or_default();
+    assert!(selected.contains("Before.") && selected.contains("After."), "{selected:?}");
+    assert!(!selected.contains("Alpha"), "a drawn diagram's labels aren't text: {selected:?}");
+    assert!(selected.contains("todo[Gamma]"), "an unknown type shows its source: {selected:?}");
+}
+
+/// How long the frame that first draws twenty Mermaid diagrams takes, and one that rebuilds their
+/// rows after. `cargo test --release bench_diagram_rows -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_diagram_rows() {
+    let dir = fixture();
+    let diagram = "```mermaid\nflowchart TD\n  A[Open] --> B{Markdown?}\n  B -- yes --> C[Parse]\n  B -- no --> D[HTML]\n  C --> E[Rows]\n```\n\n";
+    std::fs::write(dir.join("diagrams.md"), diagram.repeat(20)).unwrap();
+    let env = Env { system_dark: false, scale: 2.0 };
+    let app = App::new("test".into(), vec![dir.join("diagrams.md")]);
+    let began = std::time::Instant::now();
+    let mut rt = Runtime::new(app, crate::ui::view, (1100.0, 20000.0), env);
+    rt.frame(0.0);
+    let drawn = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("diagram")).count();
+    eprintln!("first frame {:?}, {drawn} diagrams", began.elapsed());
+    for i in 1..=5 {
+        rt.update_if(|s, _| {
+            s.media_revision += 1;
+            true
+        });
+        let began = std::time::Instant::now();
+        rt.frame(i as f64 / 60.0);
+        eprintln!("rows rebuilt {:?}", began.elapsed());
+    }
+}
+
 /// How long a frame takes while a reply streams into a long chat in the companion.
 /// `cargo test --release bench_companion_frame -- --ignored --nocapture`
 #[test]
