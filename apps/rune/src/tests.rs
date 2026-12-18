@@ -258,12 +258,19 @@ fn an_html_hit_waits_for_its_page_and_another_document_cancels_it() {
     let dir = fixture();
     std::fs::write(dir.join("page.html"), "<p>One needle.</p><p>Two needles.</p>").unwrap();
     let page = crate::files::normalize(&dir.join("page.html"));
-    let mut rt = runtime(vec![page.clone()]);
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    rt.update(|s, tx| s.open_in_front(&page, false, tx));
+    rt.frame(1.0 / 60.0);
     let pane = rt.state.tab().pane().id;
     rt.update(|s, tx| {
         // Stands in for the Mac, which shows the page itself in a web view.
         s.tab_mut().pane_mut().doc.as_mut().unwrap().html = true;
-        s.folder_search.query.replace_text("needle");
         crate::folder_search::open_hit(s, &page, 1, false, tx);
     });
     rt.frame(1.0 / 60.0);
