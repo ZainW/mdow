@@ -295,12 +295,26 @@ fn drain(
 
 // MARK: Cleanup
 
+/// Caches on the Mac, the XDG cache folder elsewhere.
 fn pid_file() -> PathBuf {
-    PathBuf::from(logic::home()).join("Library/Caches/com.zain.mdow.Rune/opencode-server.pid")
+    let home = PathBuf::from(logic::home());
+    let dir = if crate::platform::MAC {
+        home.join("Library/Caches/com.zain.mdow.Rune")
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| home.join(".cache"))
+            .join("mdow")
+    };
+    dir.join("opencode-server.pid")
 }
 
-fn recorded_pid() -> Option<i32> {
-    std::fs::read_to_string(pid_file()).ok()?.trim().parse().ok()
+/// The server's pid and the pid of the Mdow that started it (absent in older files).
+fn recorded() -> Option<(i32, Option<i32>)> {
+    let text = std::fs::read_to_string(pid_file()).ok()?;
+    let mut pids = text.split_whitespace().map(|p| p.parse::<i32>().ok());
+    Some((pids.next()??, pids.next().flatten()))
 }
 
 fn record(pid: i32) {
@@ -308,32 +322,38 @@ fn record(pid: i32) {
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(file, pid.to_string());
+    let _ = std::fs::write(file, format!("{pid} {}", std::process::id()));
 }
 
 fn clear(pid: i32) {
-    if recorded_pid() == Some(pid) {
+    if recorded().is_some_and(|r| r.0 == pid) {
         let _ = std::fs::remove_file(pid_file());
     }
 }
 
-/// Stops a server recorded by an earlier Mdow that is still running without it: its parent is
-/// now launchd and it is still `opencode`, so it can't be anything else.
+/// Whether `ps -o ppid=,args=` shows Mdow's server living on without the Mdow (`owner`) that
+/// started it: it has another parent now (launchd on the Mac, the user's systemd or pid 1 on
+/// Linux) and is still `opencode serve` as Mdow runs it, so it can't be anything else.
+fn is_orphan(ps: &str, owner: Option<i32>) -> bool {
+    let Some((ppid, args)) = ps.trim().split_once(char::is_whitespace) else { return false };
+    let Ok(ppid) = ppid.parse::<i32>() else { return false };
+    let ours = args.contains("opencode") && args.contains(" serve --hostname=127.0.0.1 --port=0");
+    ours && owner.map_or(ppid == 1, |owner| ppid != owner)
+}
+
+/// Stops a server recorded by an earlier Mdow that is still running without it.
 fn stop_orphan() {
-    let Some(pid) = recorded_pid().filter(|p| *p > 1) else { return };
+    let Some((pid, owner)) = recorded().filter(|r| r.0 > 1) else { return };
     let _ = std::fs::remove_file(pid_file());
     let Some(out) = run(
         "/bin/ps",
-        &["-o", "ppid=,comm=", "-p", &pid.to_string()],
+        &["-o", "ppid=,args=", "-p", &pid.to_string()],
         Duration::from_secs(2),
         None,
     ) else {
         return;
     };
-    let mut fields = out.split_whitespace();
-    let ppid = fields.next().and_then(|p| p.parse::<i32>().ok());
-    let comm = fields.collect::<Vec<_>>().join(" ");
-    if ppid == Some(1) && Path::new(&comm).file_name().is_some_and(|n| n == "opencode") {
+    if is_orphan(&out, owner) {
         unsafe { kill(pid, SIGTERM) };
     }
 }
@@ -369,4 +389,25 @@ pub fn install_cleanup() {
             signal(sig, stop_on_signal as extern "C" fn(i32) as usize);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_orphan_is_a_server_whose_mdow_is_gone() {
+        let npm =
+            "/h/.mise/@opencode+cli@2.5.1/bin/opencode.exe serve --hostname=127.0.0.1 --port=0";
+        // Linux hands an orphan to the user's systemd, not to pid 1.
+        assert!(is_orphan(&format!("  1379 {npm}\n"), Some(4242)));
+        assert!(!is_orphan(&format!("4242 {npm}"), Some(4242)));
+        assert!(is_orphan("1 /usr/local/bin/opencode serve --hostname=127.0.0.1 --port=0", None));
+        assert!(!is_orphan("1 /usr/local/bin/opencode", Some(4242)));
+        assert!(!is_orphan("1379 /usr/bin/vim notes.md", Some(4242)));
+        assert!(!is_orphan("", Some(4242)));
+        if !crate::platform::MAC {
+            assert!(!pid_file().starts_with(PathBuf::from(logic::home()).join("Library")));
+        }
+    }
 }
