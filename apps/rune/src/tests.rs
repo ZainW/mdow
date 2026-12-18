@@ -637,3 +637,39 @@ fn bench_find() {
         eprintln!("{query:>6}: {n:>5} matches, first {:?}, best {:?}", times[4], times[0]);
     }
 }
+
+/// How long scanning a big folder takes, and filtering Quick Open's files over it.
+/// `MDOW_BENCH_DIR=~/.cargo/registry/src cargo test --release bench_folder -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_folder() {
+    let dir = PathBuf::from(std::env::var("MDOW_BENCH_DIR").expect("MDOW_BENCH_DIR=folder"));
+    let mut times = Vec::new();
+    let mut scan = Default::default();
+    for _ in 0..5 {
+        let began = std::time::Instant::now();
+        scan = crate::files::scan_folder(&dir);
+        times.push(began.elapsed());
+    }
+    times.sort();
+    let n = crate::files::count_files(&scan.tree);
+    eprintln!(
+        "scan: {n} documents, {} folders, best {:?}, median {:?}",
+        scan.dirs.len(),
+        times[0],
+        times[2]
+    );
+    let mut app = App::new("bench".into(), Vec::new());
+    app.tab_mut().scan = Some(scan);
+    for query in ["", "r", "readme", "srcmd", "zzzq"] {
+        let mut times = Vec::new();
+        let mut n = 0;
+        for _ in 0..5 {
+            let began = std::time::Instant::now();
+            n = crate::quick_open::items(&app, query).len();
+            times.push(began.elapsed());
+        }
+        times.sort();
+        eprintln!("quick open {query:>7}: {n} items, best {:?}, median {:?}", times[0], times[2]);
+    }
+}

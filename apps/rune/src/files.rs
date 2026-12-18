@@ -210,9 +210,13 @@ fn scan_into(dir: &Path, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
                 return None;
             }
             let path = entry.path();
-            // Follow symlinks for the kind, as readdir+stat would.
-            let is_dir = std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
-            Some((name, path, is_dir))
+            // The kind comes with the listing; only a symlink needs a stat to follow it.
+            let is_dir = match entry.file_type() {
+                Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+                _ => std::fs::metadata(&path).is_ok_and(|m| m.is_dir()),
+            };
+            // Other files never show, so they aren't sorted.
+            (is_dir || is_document(&path)).then_some((name, path, is_dir))
         })
         .collect();
     entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| compare_names(&a.0, &b.0)));
