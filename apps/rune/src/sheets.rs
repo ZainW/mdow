@@ -7,6 +7,7 @@ use crate::prefs::{self, Appearance, BodyFont, CodeFont, LineSpacing, ReadingWid
 use crate::theme::{self, Palette};
 use crate::ui::chrome_button;
 use rune::{El, Tx, col, el, row, text};
+use rune_kit::ScrollBar;
 
 pub fn view(
     s: &App,
@@ -48,7 +49,8 @@ pub fn view(
                 .w_full()
                 .h(height)
                 .scroll(rune::ScrollSpec { stick_bottom: false })
-                .child(body),
+                .child(body)
+                .scroll_bar(k),
         )
         .transition(rune::Transition::opacity());
     col()
@@ -96,7 +98,8 @@ pub fn window_view(
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(rune::ScrollSpec { stick_bottom: false })
-                .child(body),
+                .child(body)
+                .scroll_bar(k),
         )
 }
 
