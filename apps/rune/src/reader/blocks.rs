@@ -3,7 +3,7 @@
 
 use super::inline::{Flat, InlineStyle, flatten};
 use crate::app::App;
-use crate::doc::{Align as CellAlign, Block, Image, ImageSrc, Inline, List, Part, Table};
+use crate::doc::{Block, Image, ImageSrc, Inline, List, Part};
 use crate::highlight::{self, Tok};
 use crate::media::{self, Asset, Media};
 use crate::theme::{self, Palette};
@@ -11,13 +11,10 @@ use rune::{
     Align, Color, El, Family, Link, LinkPaint, Span, TextHighlight, TextStyle, col, el, icon, rich,
     row, text,
 };
-use rune_mermaid::{DiagramStyle, Hover};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashSet;
-use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Arc;
 
 /// How a document is set: sizes in points, at the current zoom.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,7 +94,7 @@ impl Ctx<'_> {
         self.texts.set(self.texts.get() + 1);
     }
 
-    fn inline_style(&self, size: f32, weight: f32) -> InlineStyle<'_> {
+    pub(super) fn inline_style(&self, size: f32, weight: f32) -> InlineStyle<'_> {
         InlineStyle { p: self.p, size, code_family_mono: true, base_weight: weight }
     }
 
@@ -153,7 +150,14 @@ impl Ctx<'_> {
         if highlights.is_empty() { e } else { e.text_highlights(highlights) }
     }
 
-    fn inlines(&self, inlines: &[Inline], size: f32, weight: f32, color: Color, line: f32) -> El {
+    pub(super) fn inlines(
+        &self,
+        inlines: &[Inline],
+        size: f32,
+        weight: f32,
+        color: Color,
+        line: f32,
+    ) -> El {
         let flat = flatten(inlines, &self.inline_style(size, weight));
         let style = TextStyle {
             family: Family::Named(self.st.body_family),
@@ -439,37 +443,6 @@ impl Ctx<'_> {
         }
     }
 
-    /// A Mermaid diagram drawn by Rune as shapes and labels that aren't selectable, so find and
-    /// copying the whole document read its source; `None` for one Rune doesn't draw. Rows
-    /// rebuild on every find keystroke, so the drawing is kept until its source or look changes.
-    fn diagram(&self, code: &Arc<str>, width: f32) -> Option<El> {
-        thread_local! {
-            /// Versions that didn't draw, so a kept drawing is known to be one without rendering.
-            static UNDRAWN: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
-        }
-        let style = diagram_style(self.p, self.st.size, width);
-        let mut h = std::hash::DefaultHasher::new();
-        (code, style, self.p.accent).hash(&mut h);
-        let version = h.finish();
-        if UNDRAWN.with_borrow(|u| u.contains(&version)) {
-            return None;
-        }
-        // Split view draws the same block twice.
-        let id = format!("diagram-{}-{:p}", self.pane, Arc::as_ptr(code));
-        let mut drawn = true;
-        let diagram = rune::memo(id, version, || {
-            rune_mermaid::render_with_hover(code, &style, Hover::Edges, self.p.accent)
-                .unwrap_or_else(|| {
-                    drawn = false;
-                    el()
-                })
-        });
-        if !drawn {
-            UNDRAWN.with_borrow_mut(|u| u.insert(version));
-        }
-        drawn.then_some(diagram)
-    }
-
     fn reborrow(&self) -> Ctx<'_> {
         Ctx {
             p: self.p,
@@ -646,78 +619,6 @@ impl Ctx<'_> {
         c
     }
 
-    fn table(&self, table: &Table, width: f32, color: Color) -> El {
-        let p = self.p;
-        let st = self.st;
-        let columns = table_columns(table);
-        let line = (st.size * (st.line - 0.12).max(1.1 * 1.2)).round();
-        let font = |weight: f32| TextStyle {
-            family: Family::Named(st.body_family),
-            line_height: line,
-            ..TextStyle::new(st.size, weight)
-        };
-        let pad =
-            |i: usize| if i == 0 { 2.0 } else { 10.0 } + if i + 1 == columns { 2.0 } else { 10.0 };
-        // Each column's min- and max-content width, as a browser's automatic table layout reads
-        // them. A long unbreakable run (a URL) counts for at most `MIN_CAP` and breaks anywhere.
-        let min_cap = (st.size * 12.0).round();
-        let mut min = vec![0.0f32; columns];
-        let mut max = vec![0.0f32; columns];
-        let head = std::iter::once(&table.head).filter(|h| !h.is_empty()).map(|r| (r, 600.0));
-        for (r, weight) in head.chain(table.rows.iter().map(|r| (r, 400.0))) {
-            for (i, cell) in r.iter().enumerate().take(columns) {
-                let flat = flatten(cell, &self.inline_style(st.size, weight));
-                let (lo, hi) = rune::text::content_widths(&flat.text, &flat.spans, font(weight));
-                min[i] = min[i].max(lo.min(min_cap).ceil());
-                max[i] = max[i].max(hi.ceil());
-            }
-        }
-        for i in 0..columns {
-            max[i] = max[i].max(min[i]) + pad(i);
-            min[i] += pad(i);
-        }
-        let widths = column_widths(&min, &max, width);
-        let cell = |ctx: &Ctx, inlines: &[Inline], i: usize, header: bool| -> El {
-            let weight = if header { 600.0 } else { 400.0 };
-            let t = ctx.inlines(inlines, st.size, weight, color, line);
-            let align = match table.aligns.get(i).copied().unwrap_or(CellAlign::None) {
-                CellAlign::Center => Align::Center,
-                CellAlign::Right => Align::End,
-                _ => Align::Start,
-            };
-            col()
-                .w(widths[i])
-                .py(7.0)
-                .pl(if i == 0 { 2.0 } else { 10.0 })
-                .pr(if i + 1 == columns { 2.0 } else { 10.0 })
-                .child(t.w_full().align(align).wrap_anywhere())
-        };
-        let total: f32 = widths.iter().sum();
-        let mut c = col().w(total);
-        if !table.head.is_empty() {
-            let mut r = row().w_full().border_sides([0.0, 0.0, 1.0, 0.0], p.strong_line);
-            for i in 0..columns {
-                let empty = Vec::new();
-                r = r.child(cell(self, table.head.get(i).unwrap_or(&empty), i, true));
-            }
-            c = c.child(r);
-        }
-        let n = table.rows.len();
-        for (ri, cells) in table.rows.iter().enumerate() {
-            let mut r = row().w_full();
-            if ri + 1 < n {
-                r = r.border_sides([0.0, 0.0, 0.5, 0.0], p.line);
-            }
-            for i in 0..columns {
-                let empty = Vec::new();
-                r = r.child(cell(self, cells.get(i).unwrap_or(&empty), i, false));
-            }
-            c = c.child(r);
-        }
-        // A table whose columns can't narrow enough scrolls sideways inside the text column.
-        if total > width + 0.5 { row().w_full().scroll_x().child(c) } else { c }
-    }
-
     fn images(&self, images: &[Image], width: f32) -> El {
         let p = self.p;
         let single = images.len() == 1;
@@ -808,44 +709,6 @@ impl ElExt for El {
     }
 }
 
-/// A table's column widths in `width` points, from each column's min- and max-content widths.
-/// When every column fits on one line it gets that; when even the min-content widths don't fit,
-/// it gets those and the table scrolls. Otherwise columns that fit in an even share keep their
-/// line, and the rest share what's left as CSS's automatic table layout does: each gets room in
-/// proportion to how much more than its min-content width it wants.
-fn column_widths(min: &[f32], max: &[f32], width: f32) -> Vec<f32> {
-    let (lo, hi): (f32, f32) = (min.iter().sum(), max.iter().sum());
-    if hi <= width {
-        return max.to_vec();
-    }
-    if lo >= width {
-        return min.to_vec();
-    }
-    let even = width / min.len() as f32;
-    let mut keep: Vec<bool> = max.iter().map(|m| *m <= even).collect();
-    let kept = |keep: &[bool]| -> (f32, f32, f32) {
-        let mut sums = (0.0, 0.0, 0.0);
-        for (i, k) in keep.iter().enumerate() {
-            if *k {
-                sums.0 += max[i];
-            } else {
-                sums.1 += min[i];
-                sums.2 += max[i];
-            }
-        }
-        sums
-    };
-    let (mut fixed, mut lo, mut hi) = kept(&keep);
-    if fixed + lo >= width || hi <= lo {
-        keep.fill(false);
-        (fixed, lo, hi) = kept(&keep);
-    }
-    let share = (width - fixed - lo) / (hi - lo);
-    (0..min.len())
-        .map(|i| if keep[i] { max[i] } else { (min[i] + (max[i] - min[i]) * share).floor() })
-        .collect()
-}
-
 /// `size` scaled down to fit `width`, keeping its shape.
 fn fit(size: [f32; 2], width: f32) -> [f32; 2] {
     if size[0] <= width || size[0] <= 0.0 { size } else { [width, size[1] * width / size[0]] }
@@ -854,28 +717,6 @@ fn fit(size: [f32; 2], width: f32) -> [f32; 2] {
 fn picture(image: &rune::Image, size: [f32; 2], width: f32) -> El {
     let [w, h] = fit(size, width);
     el().size(w.max(1.0), h.max(1.0)).radius(2.0).pixels(image.pixels())
-}
-
-/// Mermaid colours from the Mdow palette: nodes on the well of code blocks, lines in secondary
-/// ink, labels in the text colour, groups and notes a step lighter. Labels set a little smaller
-/// than the body text, and the diagram shrinks as far as it must to fit `width`.
-pub fn diagram_style(p: &Palette, size: f32, width: f32) -> DiagramStyle {
-    let label = (size * 0.82).round();
-    let border = p.strong_line.alpha(1.0).mix(p.paper, 0.75);
-    let mut s = DiagramStyle::neutral(p.dark).min_scale(0.0);
-    s.text = p.text;
-    s.muted = p.secondary;
-    s.surface = p.paper;
-    s.surface_border = p.line;
-    s.node_fill = p.well;
-    s.node_border = border;
-    s.line = p.secondary;
-    s.cluster_fill = p.well.mix(p.paper, 0.5);
-    s.note_fill = p.well.mix(p.paper, 0.5);
-    s.note_border = border;
-    s.font = theme::ui(label, 400.0).lh((label * 1.38).round());
-    s.max_width = width;
-    s
 }
 
 /// The texts of a block in the order [`Ctx::block`] draws them, for find. Closed details count
@@ -922,7 +763,7 @@ fn walk_texts(
             }
         }
         Block::Table(table) => {
-            let columns = table_columns(table);
+            let columns = super::table::columns(table);
             for r in std::iter::once(&table.head).filter(|h| !h.is_empty()).chain(table.rows.iter())
             {
                 for i in 0..columns {
@@ -948,15 +789,6 @@ fn walk_texts(
         }
         Block::Images(_) | Block::Rule => {}
     }
-}
-
-fn table_columns(table: &Table) -> usize {
-    table
-        .aligns
-        .len()
-        .max(table.head.len())
-        .max(table.rows.iter().map(|r| r.len()).max().unwrap_or(0))
-        .max(1)
 }
 
 fn alert_icon(kind: crate::doc::AlertKind) -> &'static rune::Icon {
@@ -1013,18 +845,5 @@ mod tests {
             texts(b, &mut found, &st, &p);
         }
         assert!(found.iter().any(|t| t.contains("needle")));
-    }
-
-    #[test]
-    fn table_columns_take_their_content_width() {
-        // Room for everything: each column as wide as its content on one line.
-        assert_eq!(column_widths(&[40.0, 60.0], &[80.0, 100.0], 400.0), [80.0, 100.0]);
-        // Too narrow even for the longest words: the table keeps them and scrolls.
-        assert_eq!(column_widths(&[300.0, 300.0], &[900.0, 400.0], 500.0), [300.0, 300.0]);
-        // In between: the short column keeps its line and the prose column wraps in the rest.
-        assert_eq!(column_widths(&[50.0, 100.0], &[60.0, 1000.0], 500.0), [60.0, 440.0]);
-        // Long columns share by how much more they want.
-        let w = column_widths(&[100.0, 100.0], &[300.0, 700.0], 500.0);
-        assert!(w.iter().sum::<f32>() <= 500.0 && w[1] > w[0] && w[0] > 100.0, "{w:?}");
     }
 }

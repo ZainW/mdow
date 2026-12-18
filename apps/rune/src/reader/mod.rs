@@ -3,7 +3,9 @@
 //! built, so very long documents open and scroll as fast as short ones.
 
 pub mod blocks;
+pub mod diagram;
 pub mod inline;
+mod table;
 
 use crate::app::{App, LoadedDoc};
 use crate::theme::{self, Palette};
