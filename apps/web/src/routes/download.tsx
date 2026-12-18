@@ -58,11 +58,9 @@ function buildPlatforms(release: ReleaseInfo): PlatformBlock[] {
       id: 'linux',
       platform: 'Linux',
       description: 'x64 · Wayland or X11 · a GPU with Vulkan or OpenGL',
-      formats: [
-        ...(release.assets.appImage
-          ? [{ label: 'AppImage', detail: '.AppImage', url: release.assets.appImage }]
-          : []),
-      ],
+      formats: release.assets.appImage
+        ? [{ label: 'AppImage', detail: '.AppImage', url: release.assets.appImage }]
+        : [],
     },
   ]
 }
