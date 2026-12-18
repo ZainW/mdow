@@ -3,12 +3,13 @@
 //! the bottom.
 
 use crate::app::{App, Cmd, OpenIn};
-use crate::files::{self, TreeNode};
+use crate::files::{self, FileEntry, TreeNode};
 use crate::icons;
 use crate::prefs::{self, SidebarMode};
 use crate::theme::{self, Palette};
 use crate::ui::chrome_button;
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
+use rune_kit::{ScrollBar, Tree, TreeItem, TreeModel, TreeStyle};
 use std::path::{Path, PathBuf};
 
 pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
@@ -45,9 +46,9 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         }));
     }
     let content = match mode {
-        SidebarMode::Outline => outline(s, p),
+        SidebarMode::Outline => outline(s, p, k),
         SidebarMode::Files => files_view(s, p, k),
-        SidebarMode::Recents => recents(s, p),
+        SidebarMode::Recents => recents(s, p, k),
         SidebarMode::Search => crate::folder_search::view(s, p, k),
     };
     let dark = p.dark;
@@ -111,15 +112,8 @@ fn empty(label: &str, p: &Palette) -> El {
         .child(text(label.to_string()).font(theme::ui(12.0, 400.0)).color(p.tertiary).wrap())
 }
 
-fn sidebar_row(
-    key: String,
-    label: String,
-    depth: usize,
-    selected: bool,
-    glyph: Option<&'static rune::Icon>,
-    p: &Palette,
-) -> El {
-    let mut r = row()
+fn sidebar_row(key: String, label: String, depth: usize, selected: bool, p: &Palette) -> El {
+    row()
         .key(key)
         .w_full()
         .h(26.0)
@@ -131,21 +125,18 @@ fn sidebar_row(
         .role("treeitem")
         .label(label.clone())
         .fill(if selected { p.selected } else { rune::Color::TRANSPARENT })
-        .hover(p.hover);
-    if let Some(g) = glyph {
-        r = r.child(icon(g, 14.0).color(p.tertiary));
-    }
-    r.child(
-        text(label)
-            .font(theme::ui(12.5, if selected { 600.0 } else { 400.0 }))
-            .color(if selected { p.text } else { p.secondary })
-            .truncate()
-            .grow(1.0)
-            .min_w(0.0),
-    )
+        .hover(p.hover)
+        .child(
+            text(label)
+                .font(theme::ui(12.5, if selected { 600.0 } else { 400.0 }))
+                .color(if selected { p.text } else { p.secondary })
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
 }
 
-fn outline(s: &App, p: &Palette) -> El {
+fn outline(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let pane = s.tab().pane();
     let Some(doc) = pane.doc.as_ref() else {
         return empty("Open a document to see its outline.", p);
@@ -183,31 +174,24 @@ fn outline(s: &App, p: &Palette) -> El {
                         .unwrap_or_default(),
                     h.slug
                 );
-                sidebar_row(
-                    format!("outline-{i}"),
-                    h.text.clone(),
-                    depth,
-                    current == Some(i),
-                    None,
-                    &p,
-                )
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                    s.scroll_to_row(pane_id, row_index, tx)
-                })
-                .on_secondary_press(move |_s: &mut App, press, tx: &mut Tx| {
-                    let link = link.clone();
-                    let menu = rune::PopupMenu::new()
-                        .item(rune::PopupItem::new("link", "Copy Link to Heading"));
-                    tx.popup_menu(
-                        menu,
-                        press,
-                        move |_s: &mut App, picked: Option<&str>, tx: &mut Tx| {
-                            if picked == Some("link") {
-                                tx.copy(link.clone());
-                            }
-                        },
-                    );
-                })
+                sidebar_row(format!("outline-{i}"), h.text.clone(), depth, current == Some(i), &p)
+                    .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                        s.scroll_to_row(pane_id, row_index, tx)
+                    })
+                    .on_secondary_press(move |_s: &mut App, press, tx: &mut Tx| {
+                        let link = link.clone();
+                        let menu = rune::PopupMenu::new()
+                            .item(rune::PopupItem::new("link", "Copy Link to Heading"));
+                        tx.popup_menu(
+                            menu,
+                            press,
+                            move |_s: &mut App, picked: Option<&str>, tx: &mut Tx| {
+                                if picked == Some("link") {
+                                    tx.copy(link.clone());
+                                }
+                            },
+                        );
+                    })
             },
         )
         .virtual_rows_version((doc.version, current, p.id));
@@ -218,24 +202,113 @@ fn outline(s: &App, p: &Palette) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(rows)
+        .scroll_bar(k)
 }
 
-/// The tree's rows as drawn: (node, depth), with closed folders' children left out.
-fn flatten<'a>(
-    nodes: &'a [TreeNode],
-    expanded: &std::collections::HashSet<PathBuf>,
-    filtering: bool,
-    depth: usize,
-    out: &mut Vec<(&'a TreeNode, usize)>,
-) {
-    for n in nodes {
-        out.push((n, depth));
-        if let Some(children) = &n.children
-            && (filtering || expanded.contains(&n.path))
-        {
-            flatten(children, expanded, filtering, depth + 1, out);
+/// A tab's Files tree: its open folders, selection and keyboard cursor over the tab's scan.
+#[derive(Default)]
+pub struct FilesTree {
+    pub model: TreeModel<FileEntry>,
+    /// The filter and the document the model last followed (`sync`).
+    query: String,
+    doc: Option<PathBuf>,
+}
+
+impl FilesTree {
+    pub fn new(nodes: &[TreeNode]) -> FilesTree {
+        FilesTree { model: files::tree_model(nodes), ..FilesTree::default() }
+    }
+
+    /// A new scan of the same folder; folders open before stay open.
+    pub fn rescan(&mut self, nodes: &[TreeNode]) {
+        fn open(m: &TreeModel<FileEntry>, parent: Option<&str>, out: &mut Vec<String>) {
+            for id in m.children(parent) {
+                if m.is_branch(id) {
+                    if m.is_expanded(id) {
+                        out.push(id.to_owned());
+                    }
+                    open(m, Some(id), out);
+                }
+            }
+        }
+        // Under a filter a folder shows open for the filter's sake; its own state is beneath.
+        self.model.clear_filter();
+        let mut ids = Vec::new();
+        open(&self.model, None, &mut ids);
+        *self = FilesTree::new(nodes);
+        for id in ids {
+            self.model.set_expanded(&id, true);
         }
     }
+
+    /// Applies the filter, and selects `doc` when it changes (it isn't otherwise selected while
+    /// the keyboard moves through the tree). Returns whether anything changed.
+    pub fn sync(&mut self, root: &Path, query: &str, doc: Option<&Path>) -> bool {
+        let query = query.trim().to_lowercase();
+        let mut changed = false;
+        if query != self.query {
+            if query.is_empty() {
+                self.model.clear_filter();
+            } else {
+                self.model.filter(|e| files::filter_keeps(e, root, &query));
+            }
+            self.query = query;
+            changed = true;
+        }
+        if doc != self.doc.as_deref() {
+            self.doc = doc.map(Path::to_path_buf);
+            match doc.map(files::tree_id).filter(|id| self.model.contains(id)) {
+                Some(id) => self.model.select(&id),
+                None => self.model.clear_selection(),
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    /// Selects the document again at the next `sync`.
+    fn follow_doc(&mut self) {
+        self.doc = None;
+    }
+}
+
+/// A click on a row: a document opens here, or in a new tab with ⌘, and the reader gets the
+/// keys back. A folder opens or closes (the tree did that) and the document stays selected.
+fn clicked(s: &mut App, id: &str, tx: &mut Tx) {
+    let Some(entry) = s.tab().files.model.get(id) else { return };
+    let (path, dir) = (entry.path.clone(), entry.dir);
+    let new_tab = tx.mods().cmd;
+    if dir || new_tab {
+        s.tab_mut().files.follow_doc();
+    }
+    if dir {
+        return;
+    }
+    if new_tab {
+        s.open_path(&path, OpenIn::NewTab);
+    } else {
+        let pane = s.tab().pane().id;
+        s.navigate(pane, &path, None, true);
+    }
+    tx.set_title(s.window_title());
+    tx.blur();
+}
+
+fn tree_style(p: &Palette, k: &rune_kit::Kit) -> TreeStyle {
+    let mut style = TreeStyle::from_kit(k)
+        .chevron_only_folders(true)
+        .chevron(&icons::CHEVRON_DOWN)
+        .chevron_colors(p.tertiary, p.tertiary)
+        .label(theme::ui(12.5, 400.0), p.secondary, p.text)
+        .hover(p.hover)
+        .gap(6.0)
+        .radius(6.0);
+    style.row_height = 26.0;
+    style.indent = 12.0;
+    style.padding = 8.0;
+    style.guides = false;
+    style.selected = p.selected;
+    style
 }
 
 fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
@@ -263,14 +336,7 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             );
     };
     let Some(scan) = tab.scan.as_ref() else { return empty("Reading the folder…", p) };
-    let query = s.files_filter.text.trim().to_string();
-    let filtered;
-    let nodes: &[TreeNode] = if query.is_empty() {
-        &scan.tree
-    } else {
-        filtered = files::filter_tree(&scan.tree, folder, &query);
-        &filtered
-    };
+    let filtering = !s.files_filter.text.trim().is_empty();
     let filter = rune_kit::TextInput::new(&s.files_filter)
         .placeholder("Filter")
         .label("Filter files")
@@ -278,67 +344,41 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .on_edit(|s: &mut App| &mut s.files_filter)
         .build(k)
         .key("files-filter");
-    let mut flat = Vec::new();
-    flatten(nodes, &tab.expanded, !query.is_empty(), 0, &mut flat);
-    let current = tab.pane().path().map(Path::to_path_buf);
-    let rows: Vec<(PathBuf, String, usize, bool)> =
-        flat.iter().map(|(n, d)| (n.path.clone(), n.name.clone(), *d, n.is_dir())).collect();
-    let count = rows.len();
-    let version =
-        (rows.len(), query.clone(), tab.expanded.len(), current.clone(), p.id, scan.tree.len());
-    let list = col()
-        .key("files-rows")
-        .w_full()
-        .px(8.0)
-        .growth(GrowthSpec::default())
-        .virtual_rows(
-            count,
-            26.0,
-            {
-                let rows = rows.clone();
-                move |_s: &App, i| format!("file-{}", rows[i].0.display()).into()
-            },
-            move |s: &App, i| {
-                let (path, name, depth, dir) = rows[i].clone();
-                let menu_path = path.clone();
-                let p = s.palette();
-                let open = dir && s.tab().expanded.contains(&path);
-                let selected = current.as_deref() == Some(path.as_path());
-                let glyph = if dir {
-                    if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }
-                } else {
-                    &icons::DOC
-                };
-                sidebar_row(
-                    format!("file-{}", path.display()),
-                    name,
-                    depth,
-                    selected,
-                    Some(glyph),
-                    &p,
-                )
-                .on_secondary_press(move |s: &mut App, press, tx: &mut Tx| {
-                    s.file_menu(menu_path.clone(), false, press, tx)
-                })
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                    if dir {
-                        let tab = s.tab_mut();
-                        if !tab.expanded.remove(&path) {
-                            tab.expanded.insert(path.clone());
-                        }
-                    } else {
-                        let id = s.tab().pane().id;
-                        if tx.mods().cmd {
-                            s.open_path(&path, OpenIn::NewTab);
-                        } else {
-                            s.navigate(id, &path, None, true);
-                        }
-                        tx.set_title(s.window_title());
-                    }
-                })
-            },
-        )
-        .virtual_rows_version(version);
+    let count = tab.files.model.visible_len();
+    let icon_color = p.tertiary;
+    let list = Tree::new(
+        |s: &App| &s.tab().files.model,
+        |s: &mut App| &mut s.tab_mut().files.model,
+        FileEntry::label,
+    )
+    .row(move |e: &FileEntry, _| {
+        let item = TreeItem::new(e.name.clone());
+        if e.dir { item } else { item.icon(&icons::DOC).icon_color(icon_color) }
+    })
+    .on_select(|s: &mut App, id, tx| {
+        // The keyboard only moves the selection; Return opens.
+        if tx.press_point().is_some() {
+            clicked(s, id, tx);
+        }
+    })
+    .on_open(|s: &mut App, id, tx| {
+        let Some(path) = s.tab().files.model.get(id).map(|e| e.path.clone()) else { return };
+        let pane = s.tab().pane().id;
+        s.navigate(pane, &path, None, true);
+        tx.set_title(s.window_title());
+    })
+    .on_menu(|s: &mut App, id, press, tx| {
+        if let Some(path) = s.tab().files.model.get(id).map(|e| e.path.clone()) {
+            s.file_menu(path, false, press, tx);
+        }
+    })
+    .style(tree_style(p, k))
+    .name("Files")
+    .scroll_bar(true)
+    .build(s, k)
+    .grow(1.0)
+    .min_h(0.0);
+    let list = col().w_full().grow(1.0).min_h(0.0).px(8.0).child(list);
     let name = files::display_name(folder);
     let mut c = col()
         .w_full()
@@ -348,19 +388,11 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .child(section_title(&name, p));
     if count == 0 {
         c = c.child(empty(
-            if query.is_empty() { "No documents in this folder." } else { "No matching files." },
+            if filtering { "No matching files." } else { "No documents in this folder." },
             p,
         ));
     } else {
-        c = c.child(
-            col()
-                .key("files")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(list),
-        );
+        c = c.child(list);
     }
     if scan.truncated {
         c = c.child(
@@ -374,7 +406,7 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     c
 }
 
-fn recents(s: &App, p: &Palette) -> El {
+fn recents(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let recents = &s.prefs.recents;
     if recents.is_empty() {
         return empty("Documents and folders you open show up here.", p);
@@ -434,4 +466,5 @@ fn recents(s: &App, p: &Palette) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(c)
+        .scroll_bar(k)
 }

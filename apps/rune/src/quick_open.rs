@@ -6,6 +6,7 @@ use crate::files;
 use crate::icons;
 use crate::theme::{self, Palette};
 use rune::{El, Icon, Key, KeyEvent, Tx, col, icon, row, text};
+use rune_kit::ScrollBar;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
@@ -263,7 +264,8 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit) -> El {
                 .w_full()
                 .h((list.len().max(1) as f32 * 36.0 + 12.0).min(384.0))
                 .scroll(rune::ScrollSpec { stick_bottom: false })
-                .child(rows),
+                .child(rows)
+                .scroll_bar(k),
         )
         .transition(rune::Transition::opacity());
     col()

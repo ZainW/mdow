@@ -186,30 +186,55 @@ pub fn flatten_files(nodes: &[TreeNode], out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Keep files whose path relative to the root, or name, contains the query; their folders stay.
-pub fn filter_tree(nodes: &[TreeNode], root: &Path, query: &str) -> Vec<TreeNode> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return nodes.to_vec();
+/// A row of the Files tree, keyed by its path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub dir: bool,
+}
+
+impl FileEntry {
+    pub fn label(&self) -> &str {
+        &self.name
     }
-    fn walk(nodes: &[TreeNode], root: &Path, q: &str) -> Vec<TreeNode> {
-        nodes
-            .iter()
-            .filter_map(|node| match &node.children {
+}
+
+/// The id of `path`'s row in the Files tree.
+pub fn tree_id(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// The scan as a tree model, every folder closed.
+pub fn tree_model(nodes: &[TreeNode]) -> rune_kit::TreeModel<FileEntry> {
+    fn add(m: &mut rune_kit::TreeModel<FileEntry>, parent: Option<&str>, nodes: &[TreeNode]) {
+        for n in nodes {
+            let id = tree_id(&n.path);
+            let entry = FileEntry { name: n.name.clone(), path: n.path.clone(), dir: n.is_dir() };
+            match &n.children {
                 Some(children) => {
-                    let kept = walk(children, root, q);
-                    (!kept.is_empty()).then(|| TreeNode { children: Some(kept), ..node.clone() })
+                    if m.insert_branch(parent, id.clone(), entry) {
+                        add(m, Some(&id), children);
+                    }
                 }
                 None => {
-                    let rel = node.path.strip_prefix(root).unwrap_or(&node.path);
-                    let hit = rel.to_string_lossy().to_lowercase().contains(q)
-                        || node.name.to_lowercase().contains(q);
-                    hit.then(|| node.clone())
+                    m.insert(parent, id, entry);
                 }
-            })
-            .collect()
+            }
+        }
     }
-    walk(nodes, root, &q)
+    let mut m = rune_kit::TreeModel::new().key("files");
+    add(&mut m, None, nodes);
+    m
+}
+
+/// Whether the Files filter keeps `entry`: a file whose path relative to the root, or name,
+/// contains `query` (lowercase).
+pub fn filter_keeps(entry: &FileEntry, root: &Path, query: &str) -> bool {
+    let rel = entry.path.strip_prefix(root).unwrap_or(&entry.path);
+    !entry.dir
+        && (rel.to_string_lossy().to_lowercase().contains(query)
+            || entry.name.to_lowercase().contains(query))
 }
 
 pub fn count_files(nodes: &[TreeNode]) -> usize {
@@ -451,8 +476,12 @@ mod tests {
         let names: Vec<_> = scan.tree.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["b", "alpha.md", "Zed.md"]);
         assert_eq!(count_files(&scan.tree), 3);
-        let filtered = filter_tree(&scan.tree, &root, "page");
-        assert_eq!(count_files(&filtered), 1);
+        let mut tree = tree_model(&scan.tree);
+        assert_eq!(tree.visible_len(), 3, "folders start closed");
+        tree.filter(|e| filter_keeps(e, &root, "deep/p"));
+        let rows: Vec<_> =
+            (0..tree.visible_len()).map(|i| tree.row(i).unwrap().0.name.clone()).collect();
+        assert_eq!(rows, ["b", "deep", "page.html"], "the folders above a match open");
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -9,6 +9,7 @@ use crate::app::{App, LoadedDoc};
 use crate::theme::{self, Palette};
 use blocks::{Ctx, Hit, ReadStyle};
 use rune::{El, GrowthSpec, ScrollSpec, col, row, text};
+use rune_kit::ScrollBar;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -166,6 +167,7 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_anchor()
         .child(rows)
+        .scroll_bar(&p.kit())
 }
 
 /// A file that couldn't be read.
