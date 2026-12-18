@@ -300,7 +300,20 @@ impl Prefs {
     }
 }
 
+#[cfg(not(test))]
 static PREFS: Mutex<Option<Prefs>> = Mutex::new(None);
+// Tests run in parallel, each on its own thread, so each keeps its own settings.
+#[cfg(test)]
+thread_local! {
+    static PREFS: Mutex<Option<Prefs>> = const { Mutex::new(None) };
+}
+
+fn with_prefs<R>(f: impl FnOnce(&mut Prefs) -> R) -> R {
+    #[cfg(not(test))]
+    return f(PREFS.lock().unwrap().get_or_insert_with(load));
+    #[cfg(test)]
+    PREFS.with(|p| f(p.lock().unwrap().get_or_insert_with(load)))
+}
 static REVISION: AtomicU64 = AtomicU64::new(1);
 
 fn file() -> PathBuf {
@@ -317,17 +330,16 @@ fn load() -> Prefs {
 
 /// The settings as they stand.
 pub fn get() -> Prefs {
-    PREFS.lock().unwrap().get_or_insert_with(load).clone()
+    with_prefs(|p| p.clone())
 }
 
 /// Changes the settings, saves them and bumps the revision every window watches.
 pub fn update(f: impl FnOnce(&mut Prefs)) -> Prefs {
-    let mut guard = PREFS.lock().unwrap();
-    let prefs = guard.get_or_insert_with(load);
-    let before = prefs.clone();
-    f(prefs);
-    let after = prefs.clone();
-    drop(guard);
+    let (before, after) = with_prefs(|prefs| {
+        let before = prefs.clone();
+        f(prefs);
+        (before, prefs.clone())
+    });
     if after != before {
         REVISION.fetch_add(1, Ordering::Relaxed);
         // Like `load`, tests and headless runs keep to memory and leave the real file alone.
