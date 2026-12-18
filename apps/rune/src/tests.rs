@@ -379,6 +379,24 @@ fn opened_details_stay_open_while_the_document_has_as_many() {
 }
 
 #[test]
+fn quick_open_ranks_headings_files_and_commands() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|s, _| s.set_folder(&dir));
+    let titles = |s: &App, q: &str| -> Vec<String> {
+        crate::quick_open::items(s, q).into_iter().map(|i| i.title).collect()
+    };
+    let all = titles(&rt.state, "");
+    assert_eq!(all[..4], ["Readme", "Usage", "intro.md", "README.md"], "outline, then files");
+    assert_eq!(titles(&rt.state, "intro")[0], "intro.md");
+    assert_eq!(titles(&rt.state, "zoom in")[0], "Zoom In");
+    let first = crate::quick_open::items(&rt.state, "intro").into_iter().next().unwrap();
+    assert!(
+        matches!(first.action, crate::quick_open::Action::File(p) if p.ends_with("guide/intro.md"))
+    );
+}
+
+#[test]
 fn select_all_copies_rows_that_were_never_on_screen() {
     let dir = fixture();
     let long: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();
