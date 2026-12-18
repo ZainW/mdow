@@ -211,6 +211,18 @@ fn opening_a_folder_lists_it_and_opens_its_readme() {
     assert_eq!(rt.state.tab().scan, scan, "a new tab lists the same folder");
 }
 
+/// Runs frames until the folder search for the query in the field has finished.
+fn finish_search(rt: &mut Runtime<App>) {
+    for _ in 0..300 {
+        rt.frame(1.0 / 60.0);
+        if rt.state.folder_search.results.is_some() && !rt.state.folder_search.running {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the search didn't finish");
+}
+
 #[test]
 fn searching_the_folder_opens_a_match_with_find_on_it() {
     let dir = fixture();
@@ -224,13 +236,7 @@ fn searching_the_folder_opens_a_match_with_find_on_it() {
         s.run(Cmd::FindInFolder, tx);
         s.folder_search.query.replace_text("needle");
     });
-    for i in 0..300 {
-        rt.frame(i as f64 / 60.0);
-        if rt.state.folder_search.results.is_some() && !rt.state.folder_search.running {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    finish_search(&mut rt);
     let results = rt.state.folder_search.results.clone().expect("the search finished");
     assert_eq!(results.total, 2);
     let file = &results.files[0];
@@ -280,13 +286,7 @@ fn the_keyboard_moves_through_folder_search_results() {
         s.run(Cmd::FindInFolder, tx);
         s.folder_search.query.replace_text("needle");
     });
-    for i in 0..300 {
-        rt.frame(i as f64 / 60.0);
-        if rt.state.folder_search.results.is_some() && !rt.state.folder_search.running {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    finish_search(&mut rt);
     let notes = crate::files::normalize(&dir.join("notes.md"));
     let key = |key, cmd| rune::KeyEvent { key, mods: rune::Mods { cmd, ..rune::Mods::default() } };
     for k in [rune::Key::Down, rune::Key::Down, rune::Key::Down, rune::Key::Down, rune::Key::Up] {
@@ -306,6 +306,59 @@ fn the_keyboard_moves_through_folder_search_results() {
     rt.frame(10.0 + 2.0 / 60.0);
     assert_eq!(rt.state.tabs.len(), 2, "⌘Return opens a new tab");
     assert_eq!(rt.state.find.as_ref().unwrap().current, Some(0));
+}
+
+#[test]
+fn editing_a_document_searches_the_folder_again() {
+    let dir = fixture();
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    std::fs::write(&notes, "One needle.\n").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 1);
+    // Saved again: the folder lists the same documents.
+    std::fs::write(&notes, "One needle.\n\nTwo needles.\n").unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&notes), tx);
+    });
+    finish_search(&mut rt);
+    assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 2);
+}
+
+#[test]
+fn folder_search_opens_no_match_of_a_query_it_has_replaced() {
+    let dir = fixture();
+    std::fs::write(dir.join("notes.md"), "A needle.\n").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    let readme = current(&rt);
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    let enter = rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() };
+
+    // Return as the query changes, and a click while the new search runs.
+    rt.update(|s, _| s.folder_search.query.replace_text("thing"));
+    rt.key(enter.clone());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.folder_search.running);
+    rt.click(&format!("search-hit-{}-0", notes.display()));
+    assert_eq!(current(&rt), readme, "needle's matches don't open while thing is searched");
+
+    finish_search(&mut rt);
+    rt.click("search-field");
+    rt.key(enter);
+    rt.frame(1.0 / 60.0);
+    let f = rt.state.find.as_ref().expect("thing's first match opened");
+    assert_eq!((f.query.text.as_str(), f.matches.len()), ("thing", 2));
 }
 
 #[test]

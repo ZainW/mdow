@@ -3,7 +3,7 @@
 //! search running and starts another after a short pause. Results list in the sidebar by file.
 
 use crate::app::{App, Cmd, FindState};
-use crate::files;
+use crate::files::{self, ErrorKind};
 use crate::icons;
 use crate::reader::blocks;
 use crate::sidebar;
@@ -19,7 +19,8 @@ use std::time::{Duration, SystemTime};
 
 /// Results stop here: past it, a query is too common to read through.
 pub const MAX_MATCHES: usize = 2000;
-/// Larger files are skipped: no one writes documents this long.
+/// Larger documents aren't searched, and the results say how many: parsing one stalls every
+/// search for seconds. Find in the document still reaches it.
 const MAX_BYTES: u64 = 4 << 20;
 const PAUSE: Duration = Duration::from_millis(150);
 /// Characters of the text kept before a match in its snippet.
@@ -48,6 +49,11 @@ pub struct Results {
     pub total: usize,
     /// Stopped at `MAX_MATCHES`.
     pub capped: bool,
+    /// Documents past `MAX_BYTES`, and ones that couldn't be read.
+    pub too_large: usize,
+    pub unread: usize,
+    /// How many documents there were to search.
+    pub searched: usize,
 }
 
 /// Each document's texts as find reads them, by path, with the modification time and size they
@@ -62,7 +68,7 @@ pub fn search(
     cache: &Cache,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Results> {
-    let mut out = Results::default();
+    let mut out = Results { searched: paths.len(), ..Results::default() };
     if query.is_empty() {
         return Some(out);
     }
@@ -72,7 +78,19 @@ pub fn search(
         if cancelled() {
             return None;
         }
-        let Some(texts) = texts(path, cache) else { continue };
+        let texts = match texts(path, cache) {
+            Ok(texts) => texts,
+            // Gone since the folder was scanned.
+            Err(ErrorKind::NotFound) => continue,
+            Err(ErrorKind::TooLarge) => {
+                out.too_large += 1;
+                continue;
+            }
+            Err(_) => {
+                out.unread += 1;
+                continue;
+            }
+        };
         let mut hits = Vec::new();
         'texts: for t in texts.iter() {
             for range in fold.find(t, query) {
@@ -96,17 +114,17 @@ pub fn search(
     Some(out)
 }
 
-/// The texts of the document at `path`, from `cache` while it's unchanged; none for a file that
-/// can't be read or is too large, and an empty list for one that isn't text.
-fn texts(path: &Path, cache: &Cache) -> Option<Arc<[String]>> {
-    let meta = std::fs::metadata(path).ok()?;
+/// The texts of the document at `path`, from `cache` while it's unchanged; an empty list for one
+/// that isn't text.
+fn texts(path: &Path, cache: &Cache) -> Result<Arc<[String]>, ErrorKind> {
+    let meta = std::fs::metadata(path).map_err(|_| ErrorKind::NotFound)?;
     let stamp = (meta.modified().ok(), meta.len());
     if let Some((at, texts)) = cache.lock().unwrap().get(path)
         && *at == stamp
     {
-        return Some(texts.clone());
+        return Ok(texts.clone());
     }
-    let bytes = files::read_bounded(path, MAX_BYTES).ok()?;
+    let bytes = files::read_bounded(path, MAX_BYTES)?;
     let mut out = Vec::new();
     if !bytes[..bytes.len().min(8192)].contains(&0) {
         let text = String::from_utf8_lossy(&bytes);
@@ -117,7 +135,7 @@ fn texts(path: &Path, cache: &Cache) -> Option<Arc<[String]>> {
     }
     let texts: Arc<[String]> = out.into();
     cache.lock().unwrap().insert(path.to_path_buf(), (stamp, texts.clone()));
-    Some(texts)
+    Ok(texts)
 }
 
 /// One line around `range` of `text`: from a word start shortly before it, whitespace runs as
@@ -168,6 +186,9 @@ pub struct FolderSearch {
     /// The folder and query searched last.
     asked: Option<(PathBuf, String)>,
     pub results: Option<Results>,
+    /// The folder and query `results` are for. Until they're the field's, their matches don't
+    /// open: a match of the last query would open with find on this one.
+    results_for: Option<(PathBuf, String)>,
     pub running: bool,
     /// Files whose matches are folded away.
     pub collapsed: HashSet<PathBuf>,
@@ -192,6 +213,7 @@ impl FolderSearch {
             && generation == current
         {
             self.results = Some(results);
+            self.results_for = self.asked.clone();
             self.selected = None;
             self.running = false;
             self.revision += 1;
@@ -223,6 +245,7 @@ impl FolderSearch {
         // Snapshots run on a clock of their own, which a worker's pause doesn't follow.
         if rune::is_headless() {
             self.results = search(&paths, &query, &self.cache, &|| false);
+            self.results_for = self.asked.clone();
             self.selected = None;
             self.revision += 1;
             return true;
@@ -233,11 +256,11 @@ impl FolderSearch {
         std::thread::spawn(move || {
             let cancelled = || counter.load(Ordering::Relaxed) != generation;
             std::thread::sleep(PAUSE);
-            if let Some(results) = search(&paths, &query, &cache, &cancelled) {
-                *done.lock().unwrap() = Some((generation, results));
-                if let Some(w) = waker {
-                    w();
-                }
+            if let Some(results) = search(&paths, &query, &cache, &cancelled)
+                && publish(&done, &counter, generation, results)
+                && let Some(w) = waker
+            {
+                w();
             }
         });
         true
@@ -265,15 +288,43 @@ impl FolderSearch {
         self.selected = hits.get(next).map(|(p, o)| (p.to_path_buf(), *o));
     }
 
-    /// The folder's documents changed: search again.
+    /// The folder's documents changed: search again, dropping a search of them as they were.
     pub fn rescan(&mut self) {
         self.asked = None;
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The query in the field, when the results shown are its matches in `folder`.
+    fn live_query(&self, folder: Option<&Path>) -> Option<&str> {
+        let (searched, query) = self.results_for.as_ref()?;
+        let query = query.as_str();
+        (Some(searched.as_path()) == folder && query == self.query.text.trim()).then_some(query)
     }
 }
 
-/// Shows match `ordinal` of `path`, with find filled in to step through the others.
+/// Leaves search `generation`'s results for `poll`, unless a newer search has started: the newer
+/// one's may be waiting already. Checked under the lock, so a late finish can't overwrite them.
+fn publish(
+    done: &Mutex<Option<(u64, Results)>>,
+    current: &AtomicU64,
+    generation: u64,
+    results: Results,
+) -> bool {
+    let mut done = done.lock().unwrap();
+    if current.load(Ordering::Relaxed) != generation {
+        return false;
+    }
+    *done = Some((generation, results));
+    true
+}
+
+/// Shows match `ordinal` of `path`, with find filled in to step through the others; nothing while
+/// the results shown are for another query or folder.
 pub fn open_hit(s: &mut App, path: &Path, ordinal: usize, new_tab: bool, tx: &mut Tx) {
-    let query = s.folder_search.query.text.trim().to_string();
+    let Some(query) = s.folder_search.live_query(s.tab().folder.as_deref()).map(str::to_string)
+    else {
+        return;
+    };
     s.open_in_front(path, new_tab, tx);
     let pane = s.tab().pane().id;
     s.find = Some(FindState {
@@ -354,9 +405,36 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         (n, f) => format!("{} matches in {} files", count(n), count(f)),
     };
     c = c.child(status(Some(summary), fs.running, p, k));
-    if results.total == 0 {
-        return c;
+    if results.total > 0 {
+        c = c.child(list(s, results, p, k));
     }
+    // What wasn't searched, so "No matches" means none in the folder.
+    let truncated = s.tab().scan.as_ref().is_some_and(|scan| scan.truncated);
+    let notes = [
+        results.capped.then(|| format!("Showing the first {} matches.", count(MAX_MATCHES))),
+        (results.too_large > 0)
+            .then(|| format!("{} too large to search.", documents(results.too_large))),
+        (results.unread > 0).then(|| format!("{} couldn't be read.", documents(results.unread))),
+        truncated.then(|| {
+            format!("Only the first {} documents were searched.", count(results.searched))
+        }),
+    ];
+    for note in notes.into_iter().flatten() {
+        c = c.child(
+            text(note).font(theme::ui(11.0, 400.0)).color(p.tertiary).px(18.0).py(4.0).wrap(),
+        );
+    }
+    c
+}
+
+/// "1 document was" or "N documents were".
+fn documents(n: usize) -> String {
+    if n == 1 { "1 document was".into() } else { format!("{} documents were", count(n)) }
+}
+
+/// The matches, by file, in a scrolling list.
+fn list(s: &App, results: &Results, p: &Palette, k: &rune_kit::Kit) -> El {
+    let fs = &s.folder_search;
     let folder = s.tab().folder.clone().unwrap_or_default();
     let rows = flatten(results, &fs.collapsed);
     let selected = fs.selected.as_ref().map(|(path, n)| hit_key(path, *n));
@@ -379,26 +457,14 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .virtual_rows_version((fs.revision, fs.collapsed.len(), p.id, &fs.selected))
         .reveal_selected(true)
         .virtual_selected_row(selected.as_deref());
-    c = c.child(
-        col()
-            .key("search-results")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec { stick_bottom: false })
-            .child(list)
-            .scroll_bar(k),
-    );
-    if results.capped {
-        c = c.child(
-            text(format!("Showing the first {} matches.", count(MAX_MATCHES)))
-                .font(theme::ui(11.0, 400.0))
-                .color(p.tertiary)
-                .px(18.0)
-                .py(4.0),
-        );
-    }
-    c
+    col()
+        .key("search-results")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(list)
+        .scroll_bar(k)
 }
 
 /// A row of the results: a file with its count, or one of its matches.
@@ -629,6 +695,15 @@ mod tests {
         assert_eq!(search(&paths, "word", &Cache::default(), &|| true), None);
     }
 
+    #[test]
+    fn counts_the_documents_it_couldnt_search() {
+        let (dir, mut paths) = folder(&[("a.md", "word"), ("big.md", "")]);
+        std::fs::File::create(dir.join("big.md")).unwrap().set_len(MAX_BYTES + 1).unwrap();
+        paths.push(dir.join("deleted.md"));
+        let r = search(&paths, "word", &Cache::default(), &never).unwrap();
+        assert_eq!((r.total, r.too_large, r.unread, r.searched), (1, 1, 0, 3));
+    }
+
     #[cfg(unix)]
     #[test]
     fn skips_pipes_and_devices() {
@@ -643,6 +718,7 @@ mod tests {
         let r = search(&paths, "word", &Cache::default(), &never).unwrap();
         assert_eq!(r.files.len(), 1);
         assert_eq!(files::display_name(&r.files[0].path), "b.md");
+        assert_eq!(r.unread, 2);
     }
 
     #[test]
@@ -674,6 +750,15 @@ mod tests {
         fs.query.replace_text("");
         fs.poll(Some(&*dir), Vec::new, None);
         assert_eq!(fs.results, None);
+    }
+
+    #[test]
+    fn a_search_finishing_late_leaves_the_newer_ones_results() {
+        let (done, current) = (Mutex::default(), AtomicU64::new(2));
+        let newer = Results { total: 1, ..Results::default() };
+        assert!(publish(&done, &current, 2, newer.clone()));
+        assert!(!publish(&done, &current, 1, Results::default()));
+        assert_eq!(done.lock().unwrap().take(), Some((2, newer)));
     }
 
     #[test]
