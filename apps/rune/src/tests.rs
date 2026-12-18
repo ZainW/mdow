@@ -353,10 +353,8 @@ fn diagrams_draw_and_keep_their_labels_out_of_a_selection() {
     assert!(selected.contains("todo[Gamma]"), "an unknown type shows its source: {selected:?}");
 }
 
-#[test]
-fn pictures_open_large_step_and_close() {
-    use crate::zoom::Zoomed;
-    use rune::{Key, KeyEvent, Mods};
+/// A runtime showing `doc` from a folder with two pictures, `a.svg` and `b.svg`, both loaded.
+fn with_pictures(doc: &str) -> Runtime<App> {
     let dir = fixture();
     let svg = |w, h| {
         format!(
@@ -365,7 +363,6 @@ fn pictures_open_large_step_and_close() {
     };
     std::fs::write(dir.join("a.svg"), svg(400, 200)).unwrap();
     std::fs::write(dir.join("b.svg"), svg(300, 300)).unwrap();
-    let doc = "# Pictures\n\n![A](a.svg)\n\nBetween.\n\n![B](b.svg)\n\n[![Linked](a.svg)](https://example.com)\n";
     std::fs::write(dir.join("pictures.md"), doc).unwrap();
     let mut rt = runtime(vec![dir.join("pictures.md")]);
     let sources = ["a.svg", "b.svg"].map(|n| crate::doc::ImageSrc::File(dir.join(n)));
@@ -388,6 +385,16 @@ fn pictures_open_large_step_and_close() {
         });
     }
     rt.frame(1.0 / 60.0);
+    rt
+}
+
+#[test]
+fn pictures_open_large_step_and_close() {
+    use crate::zoom::Zoomed;
+    use rune::{Key, KeyEvent, Mods};
+    let mut rt = with_pictures(
+        "# Pictures\n\n![A](a.svg)\n\nBetween.\n\n![B](b.svg)\n\n[![Linked](a.svg)](https://example.com)\n",
+    );
     let pane = rt.state.tab().pane().id;
     let a = Zoomed { pane, row: 1, index: 0 };
     let b = Zoomed { pane, row: 3, index: 0 };
@@ -424,6 +431,25 @@ fn pictures_open_large_step_and_close() {
     rt.pointer_up(8.0, 400.0);
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.zoomed, None, "a click outside the picture closes it");
+}
+
+#[test]
+fn pictures_after_closed_details_open_themselves() {
+    use crate::zoom::Zoomed;
+    use rune::{Key, KeyEvent, Mods};
+    let mut rt = with_pictures(concat!(
+        "<details open>\n<summary>Outer</summary>\n\n",
+        "<details>\n<summary>Inner</summary>\n\n![X](a.svg)\n\n</details>\n\n",
+        "![Y](b.svg)\n\n</details>\n",
+    ));
+    let pane = rt.state.tab().pane().id;
+    let y = Zoomed { pane, row: 0, index: 1 };
+    rt.click(&y.id());
+    assert_eq!(rt.state.zoomed, Some(y));
+    assert_eq!(crate::zoom::image(&rt.state, y).map(|i| i.alt.as_str()), Some("Y"));
+    rt.key(KeyEvent { key: Key::Left, mods: Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.zoomed, Some(y), "the picture in the closed details isn't a stop");
 }
 
 #[test]

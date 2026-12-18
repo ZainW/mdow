@@ -10,6 +10,7 @@ use crate::reader;
 use crate::theme::Palette;
 use rune::{Cx, El, Key, KeyEvent, Transition, Tx, el};
 use rune_kit::{Kit, Preview, image_zoom};
+use std::collections::HashSet;
 
 /// A picture by where the reader draws it: the pane, its row, and its place among the row's
 /// pictures.
@@ -27,22 +28,33 @@ impl Zoomed {
     }
 }
 
-/// Every picture in `block`, in the order the reader draws them.
-pub fn pictures(block: &Block) -> Vec<&Image> {
-    fn walk<'a>(b: &'a Block, out: &mut Vec<&'a Image>) {
+/// Every picture in `block`, in the order the reader numbers them, each with whether it shows:
+/// one inside a closed `<details>` keeps its number but isn't drawn.
+pub fn pictures<'a>(block: &'a Block, toggled: &HashSet<usize>) -> Vec<(&'a Image, bool)> {
+    fn walk<'a>(
+        b: &'a Block,
+        shown: bool,
+        toggled: &HashSet<usize>,
+        out: &mut Vec<(&'a Image, bool)>,
+    ) {
         match b {
-            Block::Images(images) => out.extend(images),
-            Block::Quote(blocks) | Block::Alert(_, blocks) | Block::Details { blocks, .. } => {
-                blocks.iter().for_each(|b| walk(b, out));
+            Block::Images(images) => out.extend(images.iter().map(|i| (i, shown))),
+            Block::Details { id, open, blocks, .. } => {
+                let shown = shown && *open != toggled.contains(id);
+                blocks.iter().for_each(|b| walk(b, shown, toggled, out));
             }
-            Block::Definitions(defs) => {
-                defs.iter().flat_map(|d| d.details.iter().flatten()).for_each(|b| walk(b, out))
+            Block::Quote(blocks) | Block::Alert(_, blocks) => {
+                blocks.iter().for_each(|b| walk(b, shown, toggled, out));
             }
+            Block::Definitions(defs) => defs
+                .iter()
+                .flat_map(|d| d.details.iter().flatten())
+                .for_each(|b| walk(b, shown, toggled, out)),
             Block::List(list) => {
-                list.items.iter().flat_map(|i| &i.blocks).for_each(|b| walk(b, out))
+                list.items.iter().flat_map(|i| &i.blocks).for_each(|b| walk(b, shown, toggled, out))
             }
             Block::Footnotes(notes) => {
-                notes.iter().flat_map(|n| &n.blocks).for_each(|b| walk(b, out))
+                notes.iter().flat_map(|n| &n.blocks).for_each(|b| walk(b, shown, toggled, out))
             }
             Block::Heading { .. }
             | Block::Paragraph(_)
@@ -54,24 +66,27 @@ pub fn pictures(block: &Block) -> Vec<&Image> {
         }
     }
     let mut out = Vec::new();
-    walk(block, &mut out);
+    walk(block, true, toggled, &mut out);
     out
 }
 
 /// The picture `z` names, while its document still has it.
 pub fn image(s: &App, z: Zoomed) -> Option<&Image> {
     let doc = s.pane(z.pane)?.doc.as_ref()?;
-    pictures(doc.doc.blocks.get(z.row)?).get(z.index).copied()
+    pictures(doc.doc.blocks.get(z.row)?, &doc.toggled).get(z.index).map(|(image, _)| *image)
 }
 
-/// Every picture in pane `pane`'s document, in reading order.
+/// Every picture that shows in pane `pane`'s document, in reading order.
 fn every_picture(s: &App, pane: u64) -> impl Iterator<Item = (Zoomed, &Image)> {
-    let blocks = s.pane(pane).and_then(|p| p.doc.as_ref()).map_or(&[][..], |d| &d.doc.blocks);
-    blocks.iter().enumerate().flat_map(move |(row, b)| {
-        pictures(b)
-            .into_iter()
-            .enumerate()
-            .map(move |(index, image)| (Zoomed { pane, row, index }, image))
+    let doc = s.pane(pane).and_then(|p| p.doc.as_ref());
+    doc.into_iter().flat_map(move |d| {
+        d.doc.blocks.iter().enumerate().flat_map(move |(row, b)| {
+            pictures(b, &d.toggled)
+                .into_iter()
+                .enumerate()
+                .filter(|(_, (_, shown))| *shown)
+                .map(move |(index, (image, _))| (Zoomed { pane, row, index }, image))
+        })
     })
 }
 

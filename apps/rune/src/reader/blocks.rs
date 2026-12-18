@@ -394,12 +394,15 @@ impl Ctx<'_> {
                     let body = self.blocks(blocks, width - indent, color, list_depth);
                     c = c.child(col().w_full().pl(indent).pt(st.block_spacing()).child(body));
                 } else {
-                    // Hidden texts still count, so find's numbering matches `texts`.
+                    // Hidden texts and pictures still count, so find's numbering matches `texts`
+                    // and the pictures after these match `zoom::pictures`.
                     let mut hidden = Vec::new();
                     for b in blocks {
                         texts(b, &mut hidden, st, p);
                     }
                     self.texts.set(self.texts.get() + hidden.len());
+                    let pictures = crate::zoom::pictures(b, self.toggled).len();
+                    self.pictures.set(self.pictures.get() + pictures);
                 }
                 c
             }
