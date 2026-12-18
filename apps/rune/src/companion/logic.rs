@@ -201,7 +201,7 @@ pub fn is_supported_version(version: &str) -> bool {
 
 /// The server's address in `opencode serve`'s "listening on http://…" line.
 pub fn parse_listening_url(output: &str) -> Option<String> {
-    let lower = output.to_lowercase();
+    let lower = output.to_ascii_lowercase();
     let at = lower.find("listening on ")? + "listening on ".len();
     let rest = &output[at..];
     if !(rest.starts_with("http://") || rest.starts_with("https://")) {
@@ -700,6 +700,11 @@ mod tests {
             Some("/a:/b")
         );
         assert_eq!(parse_shell_path("nothing"), None);
+        // Lowercasing "İ" adds a byte, which mustn't shift where the address is read from.
+        assert_eq!(
+            parse_listening_url("İstanbul\nListening on http://127.0.0.1:4096\n").as_deref(),
+            Some("http://127.0.0.1:4096")
+        );
     }
 
     #[test]
