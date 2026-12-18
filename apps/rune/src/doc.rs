@@ -16,6 +16,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const CODE_CHUNK_LINES: usize = 60;
 pub const LIST_CHUNK_ITEMS: usize = 24;
+/// How deep quotes, lists and other containers nest before what's inside reads as plain text.
+/// Each level is a few elements deep in the window, and a few hundred overflow the stack.
+const MAX_NESTING: usize = 32;
+/// The same for emphasis, links and the other inline formatting.
+const MAX_INLINE_NESTING: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertKind {
@@ -276,11 +281,14 @@ struct Ctx<'p> {
     title: Option<String>,
     footnotes: Vec<Footnote>,
     html_depth: usize,
+    /// Containers open around the block being converted.
+    nesting: usize,
 }
 
 pub fn parse_markdown(text: &str, path: &Path) -> Doc {
     let base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let mut ctx = Ctx { base_dir: &base_dir, title: None, footnotes: Vec::new(), html_depth: 0 };
+    let mut ctx =
+        Ctx { base_dir: &base_dir, title: None, footnotes: Vec::new(), html_depth: 0, nesting: 0 };
     let mut blocks = parse_blocks(text, &mut ctx);
     if !ctx.footnotes.is_empty() {
         blocks.push(Block::Footnotes(std::mem::take(&mut ctx.footnotes)));
@@ -301,12 +309,83 @@ pub fn parse_html(html: &str, path: &Path) -> Doc {
     doc
 }
 
+const SKIPPED_TAGS: [&str; 7] =
+    ["script", "style", "noscript", "template", "head", "iframe", "svg"];
+/// How deep HTML elements nest before the ones inside are dropped and their text kept: htmd
+/// converts by recursing, and many thousand levels overflow the stack.
+const MAX_HTML_NESTING: usize = 128;
+
 pub fn html_to_markdown(html: &str) -> String {
-    htmd::HtmlToMarkdown::builder()
-        .skip_tags(vec!["script", "style", "noscript", "template", "head", "iframe", "svg"])
-        .build()
-        .convert(html)
-        .unwrap_or_default()
+    let converter = htmd::HtmlToMarkdown::builder().skip_tags(SKIPPED_TAGS.to_vec()).build();
+    let Ok(tree) = converter.html_to_tree(html) else { return String::new() };
+    let mut deepest = 0;
+    walk_html(tree.root(), |_, depth, _| deepest = deepest.max(depth));
+    let markdown = if deepest <= MAX_HTML_NESTING {
+        converter.convert(&tree)
+    } else {
+        converter.convert(flatten_html(tree.root()))
+    };
+    markdown.unwrap_or_default()
+}
+
+/// Visits every node under `root` in document order, without recursing: `f(node, depth, true)`
+/// on the way in and `f(node, depth, false)` on the way out.
+fn walk_html(root: htmd::node::Node<'_>, mut f: impl FnMut(&htmd::node::Node<'_>, usize, bool)) {
+    let mut node = root;
+    let mut depth = 0;
+    loop {
+        f(&node, depth, true);
+        if let Some(child) = node.first_child() {
+            node = child;
+            depth += 1;
+            continue;
+        }
+        loop {
+            f(&node, depth, false);
+            if depth == 0 {
+                return;
+            }
+            if let Some(next) = node.next_sibling() {
+                node = next;
+                break;
+            }
+            match node.parent() {
+                Some(parent) => node = parent,
+                None => return,
+            }
+            depth -= 1;
+        }
+    }
+}
+
+/// The page as HTML again, with the elements nested deeper than `MAX_HTML_NESTING` reduced to
+/// their text.
+fn flatten_html(root: htmd::node::Node<'_>) -> String {
+    let mut out = String::new();
+    // The depth of a skipped element (a script, say) being walked through.
+    let mut skipping: Option<usize> = None;
+    walk_html(root, |node, depth, entering| {
+        if skipping.is_some_and(|d| d < depth) {
+            return;
+        }
+        if let Some(text) = node.text() {
+            if entering {
+                out.push_str(&text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
+            }
+            return;
+        }
+        let Some(tag) = node.tag_name() else { return };
+        if SKIPPED_TAGS.contains(&tag) {
+            skipping = if entering { Some(depth) } else { None };
+            return;
+        }
+        if depth > MAX_HTML_NESTING {
+            return;
+        }
+        let html = if entering { node.opening_tag() } else { node.closing_tag() };
+        out.push_str(&html.unwrap_or_default());
+    });
+    out
 }
 
 fn html_title(html: &str) -> Option<String> {
@@ -338,9 +417,41 @@ fn parse_blocks(text: &str, ctx: &mut Ctx) -> Vec<Block> {
 }
 
 fn children_blocks<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize) -> Vec<Block> {
+    if ctx.nesting >= MAX_NESTING {
+        let text = flat_text(node);
+        return if text.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![Block::Paragraph(vec![Inline::Text(text)])]
+        };
+    }
+    ctx.nesting += 1;
     let mut out = Vec::new();
     for child in node.children() {
         convert_block(child, ctx, depth, &mut out);
+    }
+    ctx.nesting -= 1;
+    out
+}
+
+/// The text under `node`, without its structure, for what nests too deep to draw. It walks the
+/// tree without recursing, however deep it goes.
+fn flat_text<'a>(node: Node<'a>) -> String {
+    let mut out = String::new();
+    for n in node.descendants().skip(1) {
+        match &n.data().value {
+            NodeValue::Text(t) => out.push_str(t),
+            NodeValue::Code(c) => out.push_str(&c.literal),
+            NodeValue::CodeBlock(c) => out.push_str(&c.literal),
+            NodeValue::Math(m) => out.push_str(&m.literal),
+            NodeValue::SoftBreak | NodeValue::LineBreak => out.push(' '),
+            NodeValue::Paragraph | NodeValue::Heading(_) | NodeValue::Item(_)
+                if !out.is_empty() && !out.ends_with(' ') =>
+            {
+                out.push(' ')
+            }
+            _ => {}
+        }
     }
     out
 }
@@ -625,6 +736,13 @@ fn attr(tag: &str, name: &str) -> Option<String> {
 }
 
 fn convert_inlines<'a>(node: Node<'a>) -> Vec<Inline> {
+    inlines_at(node, 0)
+}
+
+fn inlines_at<'a>(node: Node<'a>, depth: usize) -> Vec<Inline> {
+    if depth >= MAX_INLINE_NESTING {
+        return vec![Inline::Text(flat_text(node))];
+    }
     // A stack of open inline HTML tags: (tag, href, collected children).
     let mut stack: Vec<(String, Option<String>, Vec<Inline>)> =
         vec![(String::new(), None, Vec::new())];
@@ -640,25 +758,29 @@ fn convert_inlines<'a>(node: Node<'a>) -> Vec<Inline> {
             NodeValue::SoftBreak => push(&mut stack, Inline::Text(" ".to_string())),
             NodeValue::LineBreak => push(&mut stack, Inline::Break),
             NodeValue::Code(code) => push(&mut stack, Inline::Code(code.literal.clone())),
-            NodeValue::Emph(_) => push(&mut stack, Inline::Emph(convert_inlines(child))),
-            NodeValue::Strong(_) => push(&mut stack, Inline::Strong(convert_inlines(child))),
-            NodeValue::Strikethrough(_) => push(&mut stack, Inline::Strike(convert_inlines(child))),
-            NodeValue::Underline => push(&mut stack, Inline::Underline(convert_inlines(child))),
-            NodeValue::Highlight | NodeValue::Insert => {
-                push(&mut stack, Inline::Mark(convert_inlines(child)))
+            NodeValue::Emph(_) => push(&mut stack, Inline::Emph(inlines_at(child, depth + 1))),
+            NodeValue::Strong(_) => push(&mut stack, Inline::Strong(inlines_at(child, depth + 1))),
+            NodeValue::Strikethrough(_) => {
+                push(&mut stack, Inline::Strike(inlines_at(child, depth + 1)))
             }
-            NodeValue::Superscript => push(&mut stack, Inline::Sup(convert_inlines(child))),
-            NodeValue::Subscript => push(&mut stack, Inline::Sub(convert_inlines(child))),
+            NodeValue::Underline => {
+                push(&mut stack, Inline::Underline(inlines_at(child, depth + 1)))
+            }
+            NodeValue::Highlight | NodeValue::Insert => {
+                push(&mut stack, Inline::Mark(inlines_at(child, depth + 1)))
+            }
+            NodeValue::Superscript => push(&mut stack, Inline::Sup(inlines_at(child, depth + 1))),
+            NodeValue::Subscript => push(&mut stack, Inline::Sub(inlines_at(child, depth + 1))),
             NodeValue::Link(link) => push(
                 &mut stack,
-                Inline::Link { url: link.url.clone(), children: convert_inlines(child) },
+                Inline::Link { url: link.url.clone(), children: inlines_at(child, depth + 1) },
             ),
             NodeValue::WikiLink(link) => push(
                 &mut stack,
-                Inline::Link { url: link.url.clone(), children: convert_inlines(child) },
+                Inline::Link { url: link.url.clone(), children: inlines_at(child, depth + 1) },
             ),
             NodeValue::Image(link) => {
-                let alt = inline_text(&convert_inlines(child));
+                let alt = inline_text(&inlines_at(child, depth + 1));
                 push(&mut stack, Inline::Image { src: link.url.clone(), alt })
             }
             NodeValue::FootnoteReference(r) => {
@@ -696,14 +818,18 @@ fn convert_inlines<'a>(node: Node<'a>) -> Vec<Inline> {
                     let src = attr(tag, "src").unwrap_or_default();
                     let alt = attr(tag, "alt").unwrap_or_default();
                     push(&mut stack, Inline::Image { src, alt });
-                } else if !tag.ends_with("/>") && !name.is_empty() && name != "wbr" && name != "hr"
+                } else if !tag.ends_with("/>")
+                    && !name.is_empty()
+                    && name != "wbr"
+                    && name != "hr"
+                    && depth + stack.len() < MAX_INLINE_NESTING
                 {
                     let href = if name == "a" { attr(tag, "href") } else { None };
                     stack.push((name, href, Vec::new()));
                 }
             }
             _ => {
-                let nested = convert_inlines(child);
+                let nested = inlines_at(child, depth + 1);
                 stack.last_mut().expect("frame").2.extend(nested);
             }
         }
@@ -951,6 +1077,65 @@ mod tests {
         assert_eq!(g[0], 0.0);
         assert!((g[1] - 2.0 * 1.875).abs() < 1e-9);
         assert!((g[2] - 0.6 * 1.875).abs() < 1e-9);
+    }
+
+    fn block_depth(blocks: &[Block]) -> usize {
+        let inner = |b: &Block| match b {
+            Block::Quote(c) | Block::Alert(_, c) => block_depth(c),
+            Block::List(l) => l.items.iter().map(|i| block_depth(&i.blocks)).max().unwrap_or(0),
+            Block::Footnotes(f) => f.iter().map(|n| block_depth(&n.blocks)).max().unwrap_or(0),
+            _ => 0,
+        };
+        blocks.iter().map(|b| 1 + inner(b)).max().unwrap_or(0)
+    }
+
+    fn inline_depth(inlines: &[Inline]) -> usize {
+        let inner = |i: &Inline| match i {
+            Inline::Strong(c) | Inline::Emph(c) | Inline::Link { children: c, .. } => {
+                inline_depth(c)
+            }
+            _ => 0,
+        };
+        inlines.iter().map(|i| 1 + inner(i)).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn deep_nesting_flattens_instead_of_overflowing() {
+        let doc = parse(&format!("{} deep\n", ">".repeat(100_000)));
+        assert!(block_depth(&doc.blocks) <= MAX_NESTING + 2);
+        assert!(format!("{:?}", doc.blocks).contains("deep"));
+
+        let doc = parse(&format!("[^1]\n\n[^1]: {}note\n", "> ".repeat(3000)));
+        assert!(block_depth(&doc.blocks) <= MAX_NESTING + 2);
+
+        let list: String = (0..3000).map(|i| format!("{}- item {i}\n", "  ".repeat(i))).collect();
+        let doc = parse(&list);
+        assert!(block_depth(&doc.blocks) <= MAX_NESTING + 2);
+        assert!(format!("{:?}", doc.blocks).contains("item 2999"));
+
+        for text in [
+            format!("{}a{}", "*".repeat(20_000), "*".repeat(20_000)),
+            format!("{}x{}", "<b>".repeat(50_000), "</b>".repeat(50_000)),
+        ] {
+            let doc = parse(&text);
+            let Block::Paragraph(inlines) = &doc.blocks[0] else { panic!() };
+            assert!(inline_depth(inlines) <= MAX_INLINE_NESTING + 1);
+            assert!(!inline_text(inlines).trim_matches('*').is_empty());
+        }
+    }
+
+    #[test]
+    fn deep_html_keeps_its_text() {
+        let html = format!(
+            "<h1>Top</h1>{}<p>inside</p><script>alert(1)</script>{}",
+            "<div><blockquote>".repeat(2_000),
+            "</blockquote></div>".repeat(2_000)
+        );
+        let doc = parse_html(&html, Path::new("/a/b.html"));
+        let all = format!("{:?}", doc.blocks);
+        assert_eq!(doc.headings[0].text, "Top");
+        assert!(all.contains("inside") && !all.contains("alert(1)"));
+        assert!(block_depth(&doc.blocks) <= MAX_NESTING + 2);
     }
 
     #[test]

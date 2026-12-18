@@ -136,6 +136,22 @@ fn diagrams_draw_and_keep_their_labels_out_of_a_selection() {
     assert!(selected.contains("todo[Gamma]"), "an unknown type shows its source: {selected:?}");
 }
 
+#[test]
+fn deeply_nested_documents_draw() {
+    let dir = fixture();
+    // A few hundred nested quotes overflowed the stack laying the row out.
+    std::fs::write(dir.join("quotes.md"), format!("{} deep\n", ">".repeat(1_000))).unwrap();
+    let list: String = (0..1_000).map(|i| format!("{}- > item {i}\n", "    ".repeat(i))).collect();
+    std::fs::write(dir.join("list.md"), list).unwrap();
+    let html = format!("{}<p>inside</p>{}", "<div>".repeat(5_000), "</div>".repeat(5_000));
+    std::fs::write(dir.join("page.html"), html).unwrap();
+    for name in ["quotes.md", "list.md", "page.html"] {
+        let mut rt = runtime(vec![dir.join(name)]);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.tab().pane().doc.as_ref().is_some_and(|d| !d.doc.blocks.is_empty()));
+    }
+}
+
 /// How long the frame that first draws twenty Mermaid diagrams takes, and one that rebuilds their
 /// rows after. `cargo test --release bench_diagram_rows -- --ignored --nocapture`
 #[test]
