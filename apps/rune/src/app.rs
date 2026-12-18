@@ -349,7 +349,6 @@ impl App {
         self.media.setup(waker.clone());
         self.watcher.setup(waker.clone());
         self.companion.setup(waker);
-        crate::highlight::preload();
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
