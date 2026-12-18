@@ -140,8 +140,12 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
                 }
                 out.links.push((start..out.text.len(), url.clone()));
             }
-            Inline::Image { alt, .. } => {
-                let label = if alt.trim().is_empty() { "image".to_string() } else { alt.clone() };
+            Inline::Image { src, alt } => {
+                let label = match (alt.trim(), crate::doc::file_name(src)) {
+                    ("", name) if name.is_empty() => "image".to_string(),
+                    ("", name) => name,
+                    (alt, _) => alt.to_string(),
+                };
                 let start = out.text.len();
                 out.text.push_str(&label);
                 out.spans.push(Span::new(start, out.text.len()).color(st.p.secondary).italic());

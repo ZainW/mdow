@@ -154,3 +154,8 @@ icon!(
     "mdow-alert-caution",
     r#"<path d="M7.1 2.8h5.8l4.3 4.3v5.8l-4.3 4.3H7.1l-4.3-4.3V7.1z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M10 6.4v4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="10" cy="13.2" r=".95" fill="currentColor"/>"#
 );
+icon!(
+    IMAGE_MISSING,
+    "mdow-image-missing",
+    r#"<path d="M5 4h10a2 2 0 012 2v8m-1.2 1.8a2 2 0 01-.8.2H5a2 2 0 01-2-2V6a2 2 0 01.6-1.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M3.5 13.5l3.5-3.5 2.5 2.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12.5" cy="7.8" r="1.2" fill="currentColor"/><path d="M2.5 2.5l15 15" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#
+);

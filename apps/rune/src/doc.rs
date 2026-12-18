@@ -578,6 +578,13 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The last part of a path or URL, without its query or fragment: an image's name when it has
+/// no alt text.
+pub fn file_name(src: &str) -> String {
+    let clean = src.split(['?', '#']).next().unwrap_or(src).trim_end_matches('/');
+    percent_decode(clean.rsplit(['/', '\\']).next().unwrap_or(clean))
+}
+
 pub fn resolve_image(src: &str, base_dir: &Path) -> ImageSrc {
     let src = src.trim();
     if src.is_empty() {
@@ -962,6 +969,13 @@ mod tests {
             matches!(&defs[1].details[1][0], Block::Paragraph(i) if inline_text(i) == "Second bold")
         );
         assert!(matches!(&doc.blocks[1], Block::Paragraph(_)));
+    }
+
+    #[test]
+    fn image_names_drop_folders_and_queries() {
+        assert_eq!(file_name("img/my%20shot.png?raw=1"), "my shot.png");
+        assert_eq!(file_name("https://x.dev/a/logo.svg#dark"), "logo.svg");
+        assert_eq!(file_name("plain.gif"), "plain.gif");
     }
 
     #[test]

@@ -651,19 +651,34 @@ impl Ctx<'_> {
                     picture(img, fit(*size, width), width)
                 }
                 (Some(Asset::Failed(_)), _) | (_, ImageSrc::Missing) => {
-                    let alt = if image.alt.trim().is_empty() {
-                        "Image".to_string()
-                    } else {
-                        image.alt.clone()
+                    let name = match &image.src {
+                        ImageSrc::File(path) => crate::doc::file_name(&path.to_string_lossy()),
+                        ImageSrc::Remote(url) => crate::doc::file_name(url),
+                        ImageSrc::Missing => String::new(),
                     };
+                    let label = [image.alt.trim(), name.as_str(), "Image"]
+                        .into_iter()
+                        .find(|l| !l.is_empty())
+                        .unwrap_or_default()
+                        .to_string();
                     row()
                         .gap(6.0)
                         .center_y()
-                        .px(8.0)
-                        .h(24.0)
-                        .radius(5.0)
+                        .max_w(width)
+                        .px(10.0)
+                        .h(30.0)
+                        .radius(6.0)
+                        .fill(p.well)
                         .border(1.0, p.line)
-                        .child(text(alt).font(theme::ui(12.0, 500.0)).color(p.tertiary).truncate())
+                        .label(format!("Missing image: {label}"))
+                        .child(icon(&crate::icons::IMAGE_MISSING, 15.0).color(p.tertiary))
+                        .child(
+                            text(label)
+                                .font(theme::ui(12.0, 500.0))
+                                .color(p.secondary)
+                                .truncate()
+                                .min_w(0.0),
+                        )
                 }
                 _ => el().size(if single { 160.0 } else { 80.0 }, 20.0).radius(4.0).fill(p.well),
             };
