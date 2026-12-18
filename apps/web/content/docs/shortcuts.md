@@ -24,6 +24,7 @@ Mdow is built for keyboard-first reading. Press **⌘/** (macOS) or **Ctrl+/** (
 | ------------------ | ----- | -------------- |
 | Command palette    | ⌘K    | Ctrl+K         |
 | Find in document   | ⌘F    | Ctrl+F         |
+| Search in folder   | ⇧⌘F   | Ctrl+Shift+F   |
 | Switch tab by slot | ⌘1–9  | Ctrl+1–9       |
 | Close tab          | ⌘W    | Ctrl+W         |
 | Next tab           | ⇧⌘]   | Ctrl+Tab       |

@@ -53,7 +53,7 @@ Open local `.html` and `.htm` files alongside Markdown. Mdow renders HTML previe
 
 ## File tree sidebar
 
-Open a folder and browse its contents in a collapsible tree view. Click any Markdown or HTML file to view it instantly, filter the visible folder list, and switch between Recents, Outline, and Folder views from the sidebar.
+Open a folder and browse its contents in a collapsible tree view. Click any Markdown or HTML file to view it instantly, filter the visible folder list, and switch between Recents, Outline, Folder, and Search views from the sidebar.
 
 ## Command palette
 
@@ -62,6 +62,10 @@ Press `Cmd+K` (or `Ctrl+K` on Linux) to open the command palette. Jump to files,
 ## Find in document
 
 Press `Cmd+F` to search within the current document. Matches are highlighted as you type, with keyboard navigation between results.
+
+## Search in folder
+
+Press `Cmd+Shift+F` (or `Ctrl+Shift+F` on Linux) to search every document in the open folder from the sidebar. Results are grouped by file, one line per match. Click a match to open the document at it, with find filled in so `Cmd+G` steps through the rest.
 
 ## Live file watching
 
