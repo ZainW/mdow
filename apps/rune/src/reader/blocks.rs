@@ -1,7 +1,7 @@
 //! Blocks to Rune elements. Every text goes through [`Ctx::text`], which numbers it, so find can
 //! address a match as (row, text, range): [`texts`] walks the blocks in the same order.
 
-use super::inline::{Flat, InlineStyle, flatten};
+use super::inline::{Flat, InlineStyle, flatten, plain};
 use crate::app::App;
 use crate::doc::{Block, Image, ImageSrc, Inline, List, Part};
 use crate::highlight::{self, Tok};
@@ -402,7 +402,7 @@ impl Ctx<'_> {
                     // and the pictures after these match `zoom::pictures`.
                     let mut hidden = Vec::new();
                     for b in blocks {
-                        texts(b, &mut hidden, st, p);
+                        texts(b, &mut hidden);
                     }
                     self.texts.set(self.texts.get() + hidden.len());
                     let pictures = crate::zoom::pictures(b, self.toggled).len();
@@ -721,15 +721,15 @@ fn picture(image: &rune::Image, size: [f32; 2], width: f32) -> El {
 
 /// The texts of a block in the order [`Ctx::block`] draws them, for find. Closed details count
 /// theirs too, so find reaches them.
-pub fn texts(b: &Block, out: &mut Vec<String>, st: &ReadStyle, p: &Palette) {
-    walk_texts(b, out, &mut Vec::new(), st, p);
+pub fn texts(b: &Block, out: &mut Vec<String>) {
+    walk_texts(b, out, &mut Vec::new());
 }
 
 /// The `<details>` in `b` around its text number `text`, each with whether the document has it
 /// open: the ones to open to show a find match there.
-pub fn details_around(b: &Block, text: usize, st: &ReadStyle, p: &Palette) -> Vec<(usize, bool)> {
+pub fn details_around(b: &Block, text: usize) -> Vec<(usize, bool)> {
     let mut details = Vec::new();
-    walk_texts(b, &mut Vec::new(), &mut details, st, p);
+    walk_texts(b, &mut Vec::new(), &mut details);
     details
         .into_iter()
         .filter(|(_, _, r)| r.contains(&text))
@@ -738,28 +738,15 @@ pub fn details_around(b: &Block, text: usize, st: &ReadStyle, p: &Palette) -> Ve
 }
 
 /// [`texts`], noting each `<details>`'s id, starting state and the texts inside it.
-fn walk_texts(
-    b: &Block,
-    out: &mut Vec<String>,
-    details: &mut Vec<(usize, bool, Range<usize>)>,
-    st: &ReadStyle,
-    p: &Palette,
-) {
-    let flat = |inlines: &[Inline]| {
-        flatten(
-            inlines,
-            &InlineStyle { p, size: st.size, code_family_mono: true, base_weight: 400.0 },
-        )
-        .text
-    };
+fn walk_texts(b: &Block, out: &mut Vec<String>, details: &mut Vec<(usize, bool, Range<usize>)>) {
     match b {
-        Block::Heading { inlines, .. } | Block::Paragraph(inlines) => out.push(flat(inlines)),
+        Block::Heading { inlines, .. } | Block::Paragraph(inlines) => out.push(plain(inlines)),
         Block::Code(chunk) => out.push(chunk.text().to_string()),
         Block::Mermaid(code) => out.push(code.to_string()),
         Block::Math(tex) => out.push(tex.trim().to_string()),
         Block::Quote(_) | Block::Alert(..) | Block::List(_) | Block::Footnotes(_) => {
             for b in b.children().flatten() {
-                walk_texts(b, out, details, st, p);
+                walk_texts(b, out, details);
             }
         }
         Block::Table(table) => {
@@ -767,23 +754,23 @@ fn walk_texts(
             for r in std::iter::once(&table.head).filter(|h| !h.is_empty()).chain(table.rows.iter())
             {
                 for i in 0..columns {
-                    out.push(r.get(i).map(|c| flat(c)).unwrap_or_default());
+                    out.push(r.get(i).map(|c| plain(c)).unwrap_or_default());
                 }
             }
         }
         Block::Definitions(defs) => {
             for def in defs {
-                out.push(flat(&def.term));
+                out.push(plain(&def.term));
                 for b in def.details.iter().flatten() {
-                    walk_texts(b, out, details, st, p);
+                    walk_texts(b, out, details);
                 }
             }
         }
         Block::Details { id, open, summary, blocks } => {
-            out.push(flat(summary));
+            out.push(plain(summary));
             let start = out.len();
             for b in blocks {
-                walk_texts(b, out, details, st, p);
+                walk_texts(b, out, details);
             }
             details.push((*id, *open, start..out.len()));
         }
@@ -823,26 +810,18 @@ mod tests {
             "<details>\n<summary>Outer</summary>\n\nfirst\n\n<details open><summary>Inner</summary>needle</details>\n\n</details>\n",
             Path::new("/a.md"),
         );
-        let p = Palette::get(false);
-        let st = ReadStyle {
-            size: 16.0,
-            body_family: "Body",
-            code_family: Family::Mono,
-            line: 1.5,
-            column: 600.0,
-        };
         let mut found = Vec::new();
-        texts(&doc.blocks[0], &mut found, &st, &p);
+        texts(&doc.blocks[0], &mut found);
         assert_eq!(found, ["Outer", "first", "Inner", "needle"]);
-        assert_eq!(details_around(&doc.blocks[0], 3, &st, &p), [(2, true), (1, false)]);
-        assert_eq!(details_around(&doc.blocks[0], 0, &st, &p), []);
+        assert_eq!(details_around(&doc.blocks[0], 3), [(2, true), (1, false)]);
+        assert_eq!(details_around(&doc.blocks[0], 0), []);
 
         // Thousands of unclosed details nest only so deep, so walking them can't overflow.
         let deep = format!("{}needle\n", "<details>\n".repeat(20_000));
         let doc = crate::doc::parse_markdown(&deep, Path::new("/a.md"));
         let mut found = Vec::new();
         for b in &doc.blocks {
-            texts(b, &mut found, &st, &p);
+            texts(b, &mut found);
         }
         assert!(found.iter().any(|t| t.contains("needle")));
     }

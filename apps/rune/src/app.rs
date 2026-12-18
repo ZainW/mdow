@@ -954,17 +954,6 @@ impl App {
 
     // MARK: Find
 
-    /// How documents are set right now (the column width doesn't matter to text).
-    pub fn read_style(&self) -> reader::blocks::ReadStyle {
-        reader::blocks::ReadStyle {
-            size: self.prefs.font_size(),
-            body_family: self.prefs.body_font.family(),
-            code_family: self.prefs.code_font.family(),
-            line: self.prefs.line_spacing.multiple(),
-            column: 600.0,
-        }
-    }
-
     /// Lays pane `id`'s web view over it, below the find bar while that's open.
     pub fn place_web(&self, id: u64) {
         let Some(([x, y, w, h], dark)) = self.web_rects.get(&id).copied() else { return };
@@ -1040,8 +1029,7 @@ impl App {
         if id != pane.id {
             return false;
         }
-        let p = self.palette();
-        tx.copy(reader::plain_text(doc, &self.read_style(), &p));
+        tx.copy(reader::plain_text(doc));
         true
     }
 
@@ -1050,21 +1038,13 @@ impl App {
         let query = find.query.text.clone();
         let pane_id = self.tabs[self.active.min(self.tabs.len() - 1)].pane().id;
         find.pane = pane_id;
-        let st = reader::blocks::ReadStyle {
-            size: self.prefs.font_size(),
-            body_family: self.prefs.body_font.family(),
-            code_family: self.prefs.code_font.family(),
-            line: self.prefs.line_spacing.multiple(),
-            column: 600.0,
-        };
-        let p = self.palette();
         let matches = self
             .tabs
             .iter()
             .flat_map(|t| t.panes.iter())
             .find(|p| p.id == pane_id)
             .and_then(|p| p.doc.as_ref())
-            .map(|d| reader::find(d, &query, &st, &p))
+            .map(|d| reader::find(d, &query))
             .unwrap_or_default();
         let find = self.find.as_mut().unwrap();
         find.current = if matches.is_empty() {
@@ -1146,13 +1126,12 @@ impl App {
         let Some(m) = f.current.and_then(|c| f.matches.get(c)).cloned() else { return };
         let pane = f.pane;
         // A match inside closed details opens them.
-        let (st, p) = (self.read_style(), self.palette());
         let closed: Vec<usize> = self
             .pane(pane)
             .and_then(|p| p.doc.as_ref())
             .and_then(|d| d.doc.blocks.get(m.row).map(|b| (d, b)))
             .map(|(d, b)| {
-                reader::blocks::details_around(b, m.text, &st, &p)
+                reader::blocks::details_around(b, m.text)
                     .into_iter()
                     .filter(|(id, open)| *open == d.toggled.contains(id))
                     .map(|(id, _)| id)
@@ -1487,14 +1466,8 @@ impl App {
                     .text_selection()
                     .map(|s| s.text().to_string())
                     .filter(|t| !t.trim().is_empty());
-                let text = selected.or_else(|| {
-                    let p = self.palette();
-                    self.tab()
-                        .pane()
-                        .doc
-                        .as_ref()
-                        .map(|d| reader::plain_text(d, &self.read_style(), &p))
-                });
+                let text =
+                    selected.or_else(|| self.tab().pane().doc.as_ref().map(reader::plain_text));
                 if let Some(text) = text {
                     self.stop_speaking();
                     self.speech = crate::platform::speak(&text);

@@ -374,8 +374,7 @@ fn select_all_copies_rows_that_were_never_on_screen() {
     let pane = rt.state.tab().pane().id;
     assert_eq!(rt.state.select_all, Some(pane));
     let doc = rt.state.tab().pane().doc.as_ref().unwrap();
-    let text =
-        crate::reader::plain_text(doc, &rt.state.read_style(), &crate::theme::Palette::get(false));
+    let text = crate::reader::plain_text(doc);
     assert!(text.starts_with("Paragraph 0."));
     assert!(text.ends_with("Paragraph 399."), "the whole document, not only mounted rows");
 }

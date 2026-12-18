@@ -5,7 +5,7 @@
 use crate::app::{App, Cmd, FindState, OpenIn};
 use crate::files;
 use crate::icons;
-use crate::reader::blocks::{self, ReadStyle};
+use crate::reader::blocks;
 use crate::sidebar;
 use crate::theme::{self, Palette};
 use rune::{El, GrowthSpec, ScrollSpec, TextEdit, TextHighlight, Tx, col, el, icon, row, text};
@@ -96,17 +96,6 @@ pub fn search(
     Some(out)
 }
 
-/// Texts don't depend on how they're set; `blocks::texts` only wants a style to flatten with.
-fn style() -> ReadStyle {
-    ReadStyle {
-        size: 16.0,
-        body_family: theme::UI_FAMILY,
-        code_family: rune::Family::Mono,
-        line: 1.5,
-        column: 600.0,
-    }
-}
-
 /// The texts of the document at `path`, from `cache` while it's unchanged; none for a file that
 /// can't be read or is too large, and an empty list for one that isn't text.
 fn texts(path: &Path, cache: &Cache) -> Option<Arc<[String]>> {
@@ -122,9 +111,8 @@ fn texts(path: &Path, cache: &Cache) -> Option<Arc<[String]>> {
     if !bytes[..bytes.len().min(8192)].contains(&0) {
         let text = String::from_utf8_lossy(&bytes);
         let doc = crate::doc::parse(&text, path);
-        let (st, p) = (style(), Palette::get(false));
         for b in &doc.blocks {
-            blocks::texts(b, &mut out, &st, &p);
+            blocks::texts(b, &mut out);
         }
     }
     let texts: Arc<[String]> = out.into();
@@ -602,7 +590,7 @@ mod tests {
         )]);
         let r = search(&paths, "beta", &Cache::default(), &never).unwrap();
         let loaded = crate::app::LoadedDoc::load(&paths[0], 0);
-        let found = crate::reader::find(&loaded, "beta", &style(), &Palette::get(true));
+        let found = crate::reader::find(&loaded, "beta");
         assert_eq!(r.files[0].hits.len(), found.len());
     }
 

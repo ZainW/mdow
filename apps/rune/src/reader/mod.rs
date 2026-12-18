@@ -43,7 +43,7 @@ pub struct Match {
 
 /// Every match of `query` in `doc`, in reading order: case-insensitive, and accent-insensitive
 /// while the query has no accents (`cafe` finds `café`), as Safari's find is.
-pub fn find(doc: &LoadedDoc, query: &str, st: &ReadStyle, p: &Palette) -> Vec<Match> {
+pub fn find(doc: &LoadedDoc, query: &str) -> Vec<Match> {
     if query.is_empty() {
         return Vec::new();
     }
@@ -52,7 +52,7 @@ pub fn find(doc: &LoadedDoc, query: &str, st: &ReadStyle, p: &Palette) -> Vec<Ma
     let mut texts = Vec::new();
     for (row, b) in doc.doc.blocks.iter().enumerate() {
         texts.clear();
-        blocks::texts(b, &mut texts, st, p);
+        blocks::texts(b, &mut texts);
         for (ti, t) in texts.iter().enumerate() {
             for range in fold.find(t, query) {
                 out.push(Match { row, text: ti, range });
@@ -215,10 +215,10 @@ pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, p: &Palette)
 }
 
 /// The document as plain text, as copying all of it gives: each text on its own line.
-pub fn plain_text(doc: &LoadedDoc, st: &ReadStyle, p: &Palette) -> String {
+pub fn plain_text(doc: &LoadedDoc) -> String {
     let mut texts = Vec::new();
     for b in &doc.doc.blocks {
-        blocks::texts(b, &mut texts, st, p);
+        blocks::texts(b, &mut texts);
     }
     texts.join("\n")
 }

@@ -38,6 +38,14 @@ pub struct InlineStyle<'a> {
     pub base_weight: f32,
 }
 
+/// The text `flatten` makes of `inlines`, which find, copying and folder search read: it
+/// doesn't depend on how the text is set, so any style makes it.
+pub fn plain(inlines: &[Inline]) -> String {
+    let p = Palette::get(false);
+    let size = crate::prefs::DEFAULT_TEXT_SIZE;
+    flatten(inlines, &InlineStyle { p: &p, size, code_family_mono: true, base_weight: 400.0 }).text
+}
+
 pub fn flatten(inlines: &[Inline], st: &InlineStyle) -> Flat {
     let mut out = Flat::default();
     walk(inlines, st, Fmt::default(), &mut out);
