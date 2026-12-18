@@ -320,22 +320,16 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
 fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
     let tab = s.tab();
     let width = cx.layout_size("card").map(|z| z[0]).unwrap_or(900.0);
-    let panes = tab.panes.len().max(1);
-    let split = tab.split.clamp(0.2, 0.8);
-    let mut inner = row().w_full().h_full().min_h(0.0);
+    let split = tab.panes.len() > 1;
+    let mut panes = Vec::new();
     for (i, pane) in tab.panes.iter().enumerate() {
-        if i > 0 {
-            inner = inner.child(split_handle(p, width));
-        }
-        let share = if panes == 1 {
-            1.0
-        } else if i == 0 {
-            split
-        } else {
-            1.0 - split
+        let share = match (split, i) {
+            (false, _) => 1.0,
+            (true, 0) => tab.split,
+            (true, _) => 1.0 - tab.split,
         };
-        let pane_width = (width - (panes as f32 - 1.0) * 7.0) * share;
-        let focused = i == tab.focus && panes > 1;
+        // Less the 1 point divider between split panes.
+        let pane_width = if split { (width - 1.0) * share } else { width };
         let id = pane.id;
         let content = match &pane.doc {
             None => {
@@ -362,8 +356,7 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         };
         let mut c = col()
             .key(format!("pane-{id}"))
-            .grow(share)
-            .w(0.0)
+            .w_full()
             .min_w(0.0)
             .h_full()
             .min_h(0.0)
@@ -376,11 +369,28 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
             // A press only picks the pane: not a button.
             .role("group")
             .child(content);
-        if focused {
+        if split && i == tab.focus {
             c = c.child(el().absolute(0.0, 0.0).w_full().h(2.0).fill(p.accent.alpha(0.5)).inert());
         }
-        inner = inner.child(c);
+        panes.push(c);
     }
+    let mut panes = panes.into_iter();
+    let first = panes.next().unwrap_or_else(el);
+    let inner = match panes.next() {
+        // Drag or arrow the line between them to share the width differently; double-click
+        // evens it.
+        Some(second) => rune_kit::SplitPane::horizontal(tab.split, first, second)
+            .key("split")
+            .min_sizes(200.0, 200.0)
+            .handle_size(7.0)
+            .divider_color(p.line)
+            .label("Resize panes")
+            .tab_stop(true)
+            .on_change(|s: &mut App, r| s.tab_mut().split = r)
+            .on_double_press(|s: &mut App| s.tab_mut().split = 0.5)
+            .build(k),
+        None => first,
+    };
     let mut card = col()
         .key("card")
         .w_full()
@@ -486,23 +496,4 @@ fn sidebar_handle() -> El {
             }
         })
         .on_double_press(|s: &mut App| s.prefs = crate::prefs::update(|p| p.sidebar_width = 240.0))
-}
-
-/// The line between split panes: drag to share the width differently, double-click to even it.
-fn split_handle(p: &Palette, width: f32) -> El {
-    row()
-        .key("split-resize")
-        .w(7.0)
-        .h_full()
-        .justify_center()
-        .cursor(rune::Cursor::ResizeColumn)
-        .label("Resize panes")
-        .child(el().w(1.0).h_full().fill(p.line))
-        .on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
-            if d.phase == rune::Phase::Down {
-                d.data = s.tab().split;
-            }
-            s.tab_mut().split = (d.data + d.dx / width.max(1.0)).clamp(0.2, 0.8);
-        })
-        .on_double_press(|s: &mut App| s.tab_mut().split = 0.5)
 }
