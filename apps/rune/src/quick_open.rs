@@ -145,7 +145,7 @@ fn choose(s: &mut App, tx: &mut Tx) {
     }
 }
 
-pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit) -> El {
+pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_height: f32) -> El {
     let list = items(s, &q.query.text);
     let selected = q.selected.min(list.len().saturating_sub(1));
     let field = rune_kit::TextInput::new(&q.query)
@@ -259,7 +259,8 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit) -> El {
             col()
                 .key("quick-open-list")
                 .w_full()
-                .h((list.len().max(1) as f32 * 36.0 + 12.0).min(384.0))
+                // Ten rows, fewer when the window is too short to show them below the field.
+                .h((list.len().max(1) as f32 * 36.0 + 12.0).min(384.0).min(window_height - 160.0))
                 .scroll(rune::ScrollSpec { stick_bottom: false })
                 .child(rows),
         )

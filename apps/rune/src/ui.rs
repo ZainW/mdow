@@ -86,11 +86,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 ),
         );
     }
+    let height = cx.layout_size("window").map_or(800.0, |z| z[1]);
     if let Some(q) = &s.quick_open {
-        layer.push(crate::quick_open::view(s, q, &p, &k));
+        layer.push(crate::quick_open::view(s, q, &p, &k, height));
     }
     if let Some(sheet) = s.sheet {
-        let height = cx.layout_size("window").map_or(800.0, |z| z[1]);
         let mut above = Vec::new();
         layer.push(crate::sheets::view(s, sheet, &p, &k, height, &mut above));
         layer.extend(above);
@@ -338,7 +338,10 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         let focused = i == tab.focus && panes > 1;
         let id = pane.id;
         let content = match &pane.doc {
-            None => crate::welcome::view(s, p, k),
+            None => {
+                let height = cx.layout_size(&format!("pane-{id}")).map_or(0.0, |z| z[1]);
+                crate::welcome::view(s, p, height)
+            }
             Some(d) if d.error.is_some() => reader::error(d.error.unwrap(), &d.path, p),
             // WebKit draws the page in a native view laid over this one.
             Some(d) if d.html => {

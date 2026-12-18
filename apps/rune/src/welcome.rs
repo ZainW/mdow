@@ -34,8 +34,9 @@ fn action(
         .on_press_tx(move |s: &mut App, tx: &mut Tx| s.run(cmd.clone(), tx))
 }
 
-pub fn view(s: &App, p: &Palette, _k: &rune_kit::Kit) -> El {
-    let mut recent = col().w(452.0).gap(6.0);
+/// The page, at least `height` tall so it sits in the middle, and scrolling in a small window.
+pub fn view(s: &App, p: &Palette, height: f32) -> El {
+    let mut recent = col().w_full().max_w(452.0).gap(6.0);
     let items: Vec<_> = s.prefs.recents.iter().filter(|p| p.exists()).take(6).cloned().collect();
     if !items.is_empty() {
         recent = recent.child(
@@ -50,9 +51,12 @@ pub fn view(s: &App, p: &Palette, _k: &rune_kit::Kit) -> El {
             let name = files::display_name(&path);
             let detail = files::truncate_middle(&files::display_dir(&path), 34);
             grid = grid.child(
+                // Two to a row, or one as wide as the page when two don't fit.
                 col()
                     .key(format!("welcome-recent-{i}"))
-                    .w(222.0)
+                    .w(0.0)
+                    .min_w(222.0)
+                    .grow(1.0)
                     .gap(3.0)
                     .px(12.0)
                     .py(10.0)
@@ -90,13 +94,13 @@ pub fn view(s: &App, p: &Palette, _k: &rune_kit::Kit) -> El {
         }
         recent = recent.child(grid);
     }
-    col()
-        .key("welcome")
+    let page = col()
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
+        .min_h(height)
         .center()
         .gap(22.0)
+        .px(20.0)
+        .py(24.0)
         .child(
             col()
                 .items_center()
@@ -111,6 +115,9 @@ pub fn view(s: &App, p: &Palette, _k: &rune_kit::Kit) -> El {
         )
         .child(
             row()
+                .w_full()
+                .flex_wrap()
+                .justify_center()
                 .gap(12.0)
                 .child(action(
                     "welcome-open",
@@ -134,5 +141,12 @@ pub fn view(s: &App, p: &Palette, _k: &rune_kit::Kit) -> El {
             text("Or drop a file or folder onto the window.")
                 .font(theme::ui(11.5, 400.0))
                 .color(p.tertiary),
-        )
+        );
+    col()
+        .key("welcome")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .child(page)
 }
