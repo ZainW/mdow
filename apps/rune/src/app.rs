@@ -250,6 +250,8 @@ pub struct App {
     pub find_revision: u64,
     /// Scroll to find's current match once the document's rows are laid out.
     pub reveal_find: bool,
+    /// The tab last scrolled into the tab strip's view.
+    shown_tab: Option<u64>,
     pub quick_open: Option<QuickOpen>,
     pub sheet: Option<Sheet>,
     pub toast: Option<Toast>,
@@ -304,6 +306,7 @@ impl App {
             find: None,
             find_revision: 0,
             reveal_find: false,
+            shown_tab: None,
             quick_open: None,
             sheet: None,
             toast: None,
@@ -498,6 +501,12 @@ impl App {
         if self.reveal_find {
             self.reveal_find = false;
             self.reveal_match(tx);
+        }
+        // A tab that opens or comes forward scrolls into the tab strip's view.
+        let front = self.tab().id;
+        if self.shown_tab != Some(front) {
+            self.shown_tab = Some(front);
+            tx.scroll_into_view_in("tabs-scroll", format!("t-{front}"));
         }
         let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
         if self.folder_search.poll(

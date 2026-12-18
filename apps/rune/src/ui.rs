@@ -7,7 +7,7 @@ use crate::platform::{self, label};
 use crate::reader;
 use crate::theme::{self, GUTTER, HEADER_HEIGHT, Palette, TRAFFIC_LIGHTS_WIDTH};
 use rune::{Color, Cx, El, Icon, Key, KeyEvent, Tx, col, el, icon, row, text};
-use rune_kit::shell::{TabItem, TabOrientation, TabReorder, TabStrip};
+use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabReorder, TabStrip};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // AppKit applies the setting to the app, and Rune reports it back; elsewhere it is ours.
@@ -198,6 +198,13 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         .tabs(items)
         .active(Some(active.as_str()))
         .viewport_width(cx.layout_size("tabs").map(|z| z[0]))
+        // Wide enough for a few letters of each title; past that the strip scrolls.
+        .overflow(TabOverflow::ShrinkThenScroll {
+            min_width: 112.0,
+            max_width: 224.0,
+            pinned_width: 36.0,
+            fade_width: 24.0,
+        })
         .drag_state(&s.tab_drag, |s: &mut App| &mut s.tab_drag)
         .close_icon(&icons::CLOSE)
         .fill(p.chrome)

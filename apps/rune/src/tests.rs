@@ -78,6 +78,37 @@ fn tabs_open_close_and_switch() {
 }
 
 #[test]
+fn the_tab_strip_scrolls_to_the_tab_in_front() {
+    let dir = fixture();
+    let paths: Vec<PathBuf> = (0..12)
+        .map(|i| {
+            let p = dir.join(format!("doc{i}.md"));
+            std::fs::write(&p, format!("# Doc {i}\n")).unwrap();
+            p
+        })
+        .collect();
+    let mut rt = runtime(paths);
+    let settle = |rt: &mut Runtime<App>, from: f64| {
+        for i in 0..60 {
+            rt.frame(from + i as f64 / 60.0);
+        }
+    };
+    settle(&mut rt, 0.0);
+    // The strip scrolls between the Forward and New Tab buttons.
+    let (left, right) = (rt.find("forward").unwrap().0, rt.find("new-tab").unwrap().0);
+    let shown = |rt: &Runtime<App>, i: usize| {
+        let (x, _) = rt.find(&format!("t-{}", rt.state.tabs[i].id)).unwrap();
+        (left..right).contains(&x)
+    };
+    assert_eq!(rt.state.active, 11);
+    assert!(shown(&rt, 11), "the last one opened shows");
+    assert!(!shown(&rt, 0), "the tabs don't all fit");
+    rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
+    settle(&mut rt, 1.0);
+    assert!(shown(&rt, 0));
+}
+
+#[test]
 fn split_view_shows_the_document_twice() {
     let dir = fixture();
     let mut rt = runtime(vec![dir.join("README.md")]);
