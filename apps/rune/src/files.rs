@@ -180,18 +180,19 @@ pub fn scan_folder(root: &Path) -> Scan {
         seen: Default::default(),
         root: std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
     };
-    let tree = scan_into(root, 0, &mut walk);
+    let real = walk.root.clone();
+    let tree = scan_into(root, real, 0, &mut walk);
     let mut listed = Vec::new();
     flatten_files(&tree, &mut listed);
     let listed = listed.into_iter().chain(walk.dirs.iter().cloned()).collect();
     Scan { tree, truncated: walk.truncated, dirs: walk.dirs, listed }
 }
 
-fn scan_into(dir: &Path, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
+/// Scans `dir`, whose path with every symlink resolved is `real`.
+fn scan_into(dir: &Path, real: PathBuf, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
     if walk.truncated {
         return Vec::new();
     }
-    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     // A folder seen already, or one the root is inside, is a symlink loop.
     if !walk.seen.insert(real.clone()) || (depth > 0 && walk.root.starts_with(&real)) {
         return Vec::new();
@@ -202,7 +203,7 @@ fn scan_into(dir: &Path, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
     }
     walk.dirs.push(dir.to_path_buf());
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut entries: Vec<(String, PathBuf, bool)> = entries
+    let mut entries: Vec<(String, PathBuf, bool, bool)> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -210,14 +211,20 @@ fn scan_into(dir: &Path, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
                 return None;
             }
             let path = entry.path();
-            // Follow symlinks for the kind, as readdir+stat would.
-            let is_dir = std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
-            Some((name, path, is_dir))
+            // The kind comes with the listing; only a symlink needs a stat to follow it.
+            let kind = entry.file_type().ok();
+            let link = kind.is_none_or(|k| k.is_symlink());
+            let is_dir = match kind {
+                Some(k) if !link => k.is_dir(),
+                _ => std::fs::metadata(&path).is_ok_and(|m| m.is_dir()),
+            };
+            // Other files never show, so they aren't sorted.
+            (is_dir || is_document(&path)).then_some((name, path, is_dir, link))
         })
         .collect();
     entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| compare_names(&a.0, &b.0)));
     let mut nodes = Vec::new();
-    for (name, path, is_dir) in entries {
+    for (name, path, is_dir, link) in entries {
         if walk.truncated {
             break;
         }
@@ -225,7 +232,13 @@ fn scan_into(dir: &Path, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
             if depth >= MAX_DEPTH {
                 continue;
             }
-            let children = scan_into(&path, depth + 1, walk);
+            // Only a symlink can lead somewhere else: any other folder is where its name says.
+            let real = if link {
+                std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone())
+            } else {
+                real.join(&name)
+            };
+            let children = scan_into(&path, real, depth + 1, walk);
             if !children.is_empty() {
                 nodes.push(TreeNode { name, path, children: Some(children) });
             }
@@ -441,21 +454,31 @@ pub fn breadcrumb_segments(file: &Path, root: Option<&Path>) -> Vec<(String, Pat
 /// matching first character.
 pub fn fuzzy_score(query: &str, target: &str) -> f64 {
     let q: Vec<char> = query.to_lowercase().chars().collect();
-    let t: Vec<char> = target.to_lowercase().chars().collect();
+    // Quick Open scores every file in the folder on each keystroke: ASCII names are lowercased
+    // as they're read rather than copied.
+    if target.is_ascii() {
+        subsequence_score(&q, target.bytes().map(|b| b.to_ascii_lowercase() as char))
+    } else {
+        subsequence_score(&q, target.to_lowercase().chars())
+    }
+}
+
+fn subsequence_score(q: &[char], target: impl Iterator<Item = char>) -> f64 {
     let mut score = 0.0;
     let mut qi = 0;
     let mut consecutive = 0.0;
-    for i in 0..t.len() {
+    let mut prev = None;
+    for (i, c) in target.enumerate() {
         if qi >= q.len() {
             break;
         }
-        if t[i] == q[qi] {
+        if c == q[qi] {
             score += 1.0;
             if consecutive > 0.0 {
                 score += consecutive * 2.0;
             }
             consecutive += 1.0;
-            if i == 0 || matches!(t[i - 1], '/' | '-' | '_' | '.') {
+            if i == 0 || matches!(prev, Some('/' | '-' | '_' | '.')) {
                 score += 5.0;
             }
             if qi == 0 && i == 0 {
@@ -465,6 +488,7 @@ pub fn fuzzy_score(query: &str, target: &str) -> f64 {
         } else {
             consecutive = 0.0;
         }
+        prev = Some(c);
     }
     if qi < q.len() { 0.0 } else { score }
 }
@@ -638,6 +662,40 @@ mod tests {
         assert_eq!(hits[0].1, "readme.md");
         assert!(hits.iter().all(|h| h.1 != "other.md"));
         assert_eq!(fuzzy_search("", &items, 2).len(), 2);
+    }
+
+    #[test]
+    fn fuzzy_scores_as_it_did_over_char_vectors() {
+        fn reference(query: &str, target: &str) -> f64 {
+            let q: Vec<char> = query.to_lowercase().chars().collect();
+            let t: Vec<char> = target.to_lowercase().chars().collect();
+            let (mut score, mut qi, mut consecutive) = (0.0, 0, 0.0);
+            for i in 0..t.len() {
+                if qi >= q.len() {
+                    break;
+                }
+                if t[i] == q[qi] {
+                    score += 1.0 + if consecutive > 0.0 { consecutive * 2.0 } else { 0.0 };
+                    consecutive += 1.0;
+                    if i == 0 || matches!(t[i - 1], '/' | '-' | '_' | '.') {
+                        score += 5.0;
+                    }
+                    if qi == 0 && i == 0 {
+                        score += 3.0;
+                    }
+                    qi += 1;
+                } else {
+                    consecutive = 0.0;
+                }
+            }
+            if qi < q.len() { 0.0 } else { score }
+        }
+        let targets = ["README.md", "/x/docs/Getting-Started.md", "/x/Été/Ünïcode_ΣΑΣ.md", "a.b"];
+        for q in ["", "rdm", "READ", "gs", "/x", "été", "ÜNI", "σας", "zz", "a.b"] {
+            for t in targets {
+                assert_eq!(fuzzy_score(q, t), reference(q, t), "{q:?} in {t:?}");
+            }
+        }
     }
 
     #[test]

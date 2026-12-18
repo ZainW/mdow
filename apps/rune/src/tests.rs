@@ -88,6 +88,45 @@ fn find_counts_and_steps_through_matches() {
 }
 
 #[test]
+fn find_ignores_case_and_accents() {
+    let dir = fixture();
+    std::fs::write(dir.join("cafe.md"), "# Café\n\nThe CAFE and the café.\n\n- a `Cafe` item\n")
+        .unwrap();
+    let mut rt = runtime(vec![dir.join("cafe.md")]);
+    let ranges = |rt: &mut Runtime<App>, query: &str| {
+        rt.update(|s, tx| {
+            s.run(Cmd::Find, tx);
+            s.find.as_mut().unwrap().query.replace_text(query);
+            s.find_changed(tx);
+        });
+        let f = rt.state.find.as_ref().unwrap();
+        f.matches.iter().map(|m| (m.row, m.text, m.range.clone())).collect::<Vec<_>>()
+    };
+    let caf = vec![(0, 0, 0..3), (1, 0, 4..7), (1, 0, 17..20), (2, 0, 5..8)];
+    assert_eq!(ranges(&mut rt, "CAF"), caf);
+    assert_eq!(ranges(&mut rt, "cafe").len(), 4, "an unaccented query finds both spellings");
+    assert_eq!(ranges(&mut rt, "café").len(), 2, "an accented one only the accented");
+}
+
+#[test]
+fn formulas_are_made_as_their_rows_come_near() {
+    let dir = fixture();
+    let filler: String = (0..300).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    std::fs::write(dir.join("math.md"), format!("{filler}```math\nx^2\n```\n")).unwrap();
+    let mut rt = runtime(vec![dir.join("math.md")]);
+    let key = |s: &App| crate::media::math_key("x^2", s.palette().id, s.prefs.font_size() * 1.1);
+    rt.update(|s, tx| {
+        s.poll(0.0, tx);
+    });
+    assert!(rt.state.media.get(&key(&rt.state)).is_none(), "not while it's far off");
+    let pane = rt.state.tab().pane().id;
+    rt.update(|s, _| {
+        s.rows_visible(pane, 270..290);
+    });
+    assert!(rt.state.media.get(&key(&rt.state)).is_some(), "made once it's near");
+}
+
+#[test]
 fn tabs_open_close_and_switch() {
     let dir = fixture();
     let mut rt = runtime(vec![dir.join("README.md")]);
@@ -156,6 +195,10 @@ fn opening_a_folder_lists_it_and_opens_its_readme() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.tab().scan.as_ref().is_some_and(|s| !s.tree.is_empty()));
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
+    let scan = rt.state.tab().scan.clone();
+    rt.update(|s, tx| s.run(Cmd::NewTab, tx));
+    assert_eq!(rt.state.active, 1);
+    assert_eq!(rt.state.tab().scan, scan, "a new tab lists the same folder");
 }
 
 #[test]
@@ -361,6 +404,24 @@ fn opened_details_stay_open_while_the_document_has_as_many() {
     std::fs::write(&path, format!("<details><summary>New</summary>n</details>\n\n{two}")).unwrap();
     let doc = LoadedDoc::load(&path, 2).keeping(Some(doc));
     assert!(doc.toggled.is_empty(), "with one more, the second is a different one");
+}
+
+#[test]
+fn quick_open_ranks_headings_files_and_commands() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|s, _| s.set_folder(&dir));
+    let titles = |s: &App, q: &str| -> Vec<String> {
+        crate::quick_open::items(s, q).into_iter().map(|i| i.title).collect()
+    };
+    let all = titles(&rt.state, "");
+    assert_eq!(all[..4], ["Readme", "Usage", "intro.md", "README.md"], "outline, then files");
+    assert_eq!(titles(&rt.state, "intro")[0], "intro.md");
+    assert_eq!(titles(&rt.state, "zoom in")[0], "Zoom In");
+    let first = crate::quick_open::items(&rt.state, "intro").into_iter().next().unwrap();
+    assert!(
+        matches!(first.action, crate::quick_open::Action::File(p) if p.ends_with("guide/intro.md"))
+    );
 }
 
 #[test]
@@ -601,5 +662,61 @@ fn bench_companion_frame() {
             times[times.len() / 2],
             times[times.len() - 1]
         );
+    }
+}
+
+/// How long find takes in a big document, the first time (flattening its texts) and after.
+/// `MDOW_BENCH=big.md cargo test --release bench_find -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_find() {
+    let path = PathBuf::from(std::env::var("MDOW_BENCH").expect("MDOW_BENCH=path/to/big.md"));
+    let doc = crate::app::LoadedDoc::load(&path, 1);
+    for query in ["a", "as", "asy", "async", "async", "zzzq", "café"] {
+        let mut times = Vec::new();
+        let mut n = 0;
+        for _ in 0..5 {
+            let began = std::time::Instant::now();
+            n = crate::reader::find(&doc, query).len();
+            times.push(began.elapsed());
+        }
+        times.sort();
+        eprintln!("{query:>6}: {n:>5} matches, first {:?}, best {:?}", times[4], times[0]);
+    }
+}
+
+/// How long scanning a big folder takes, and filtering Quick Open's files over it.
+/// `MDOW_BENCH_DIR=~/.cargo/registry/src cargo test --release bench_folder -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_folder() {
+    let dir = PathBuf::from(std::env::var("MDOW_BENCH_DIR").expect("MDOW_BENCH_DIR=folder"));
+    let mut times = Vec::new();
+    let mut scan = Default::default();
+    for _ in 0..5 {
+        let began = std::time::Instant::now();
+        scan = crate::files::scan_folder(&dir);
+        times.push(began.elapsed());
+    }
+    times.sort();
+    let n = crate::files::count_files(&scan.tree);
+    eprintln!(
+        "scan: {n} documents, {} folders, best {:?}, median {:?}",
+        scan.dirs.len(),
+        times[0],
+        times[2]
+    );
+    let mut app = App::new("bench".into(), Vec::new());
+    app.tab_mut().scan = Some(scan);
+    for query in ["", "r", "readme", "srcmd", "zzzq"] {
+        let mut times = Vec::new();
+        let mut n = 0;
+        for _ in 0..5 {
+            let began = std::time::Instant::now();
+            n = crate::quick_open::items(&app, query).len();
+            times.push(began.elapsed());
+        }
+        times.sort();
+        eprintln!("quick open {query:>7}: {n} items, best {:?}, median {:?}", times[0], times[2]);
     }
 }
