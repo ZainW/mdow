@@ -180,18 +180,19 @@ pub fn scan_folder(root: &Path) -> Scan {
         seen: Default::default(),
         root: std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
     };
-    let tree = scan_into(root, 0, &mut walk);
+    let real = walk.root.clone();
+    let tree = scan_into(root, real, 0, &mut walk);
     let mut listed = Vec::new();
     flatten_files(&tree, &mut listed);
     let listed = listed.into_iter().chain(walk.dirs.iter().cloned()).collect();
     Scan { tree, truncated: walk.truncated, dirs: walk.dirs, listed }
 }
 
-fn scan_into(dir: &Path, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
+/// Scans `dir`, whose path with every symlink resolved is `real`.
+fn scan_into(dir: &Path, real: PathBuf, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
     if walk.truncated {
         return Vec::new();
     }
-    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     // A folder seen already, or one the root is inside, is a symlink loop.
     if !walk.seen.insert(real.clone()) || (depth > 0 && walk.root.starts_with(&real)) {
         return Vec::new();
@@ -202,7 +203,7 @@ fn scan_into(dir: &Path, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
     }
     walk.dirs.push(dir.to_path_buf());
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut entries: Vec<(String, PathBuf, bool)> = entries
+    let mut entries: Vec<(String, PathBuf, bool, bool)> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -211,17 +212,19 @@ fn scan_into(dir: &Path, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
             }
             let path = entry.path();
             // The kind comes with the listing; only a symlink needs a stat to follow it.
-            let is_dir = match entry.file_type() {
-                Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            let kind = entry.file_type().ok();
+            let link = kind.is_none_or(|k| k.is_symlink());
+            let is_dir = match kind {
+                Some(k) if !link => k.is_dir(),
                 _ => std::fs::metadata(&path).is_ok_and(|m| m.is_dir()),
             };
             // Other files never show, so they aren't sorted.
-            (is_dir || is_document(&path)).then_some((name, path, is_dir))
+            (is_dir || is_document(&path)).then_some((name, path, is_dir, link))
         })
         .collect();
     entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| compare_names(&a.0, &b.0)));
     let mut nodes = Vec::new();
-    for (name, path, is_dir) in entries {
+    for (name, path, is_dir, link) in entries {
         if walk.truncated {
             break;
         }
@@ -229,7 +232,13 @@ fn scan_into(dir: &Path, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
             if depth >= MAX_DEPTH {
                 continue;
             }
-            let children = scan_into(&path, depth + 1, walk);
+            // Only a symlink can lead somewhere else: any other folder is where its name says.
+            let real = if link {
+                std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone())
+            } else {
+                real.join(&name)
+            };
+            let children = scan_into(&path, real, depth + 1, walk);
             if !children.is_empty() {
                 nodes.push(TreeNode { name, path, children: Some(children) });
             }
