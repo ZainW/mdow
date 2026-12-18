@@ -10,6 +10,15 @@ use std::path::{Path, PathBuf};
 /// Where an HTML pane sits, in the window's points from its top-left.
 pub type Rect = [f32; 4];
 
+/// Match `ordinal` (from 0) of `query` in the page at `path`, to select in pane `pane`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reveal {
+    pub pane: u64,
+    pub path: PathBuf,
+    pub query: String,
+    pub ordinal: usize,
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
@@ -38,6 +47,9 @@ mod imp {
         /// Print this page once it has loaded: (window to attach the panel to, save-to path).
         print: RefCell<Option<(String, Option<PathBuf>, String)>>,
         dark: Cell<bool>,
+        loaded: Cell<bool>,
+        /// A match to select once the page has loaded.
+        reveal: RefCell<Option<(Reveal, Option<rune::Waker>)>>,
     }
 
     define_class!(
@@ -58,6 +70,10 @@ mod imp {
                     return;
                 }
                 apply_dark(web, iv.dark.get());
+                iv.loaded.set(true);
+                if let Some((reveal, waker)) = iv.reveal.borrow_mut().take() {
+                    select_match(web, &iv.window, &reveal, waker);
+                }
             }
 
             #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
@@ -100,6 +116,8 @@ mod imp {
                 pane,
                 print: RefCell::new(None),
                 dark: Cell::new(false),
+                loaded: Cell::new(false),
+                reveal: RefCell::new(None),
             });
             unsafe { msg_send![super(this), init] }
         }
@@ -284,7 +302,7 @@ mod imp {
     }
 
     /// Hides the web views of `window` other than `keep`, and all of them while `covered`
-    /// (Quick Open or a sheet is up: Rune draws those under native views).
+    /// (Quick Open, a sheet or a picture's preview is up: Rune draws those under native views).
     pub fn sync(window: &str, keep: &[u64], covered: bool) {
         WEBS.with_borrow(|webs| {
             for ((_, pane), web) in webs.iter().filter(|(_, w)| w.window == window) {
@@ -317,29 +335,89 @@ mod imp {
     /// Finds `query` in the page, selecting the next (or previous) match; the answer arrives
     /// in `found` once WebKit has looked.
     pub fn find(window: &str, pane: u64, query: &str, backwards: bool, waker: Option<rune::Waker>) {
-        let Some(mtm) = MainThreadMarker::new() else { return };
         WEBS.with_borrow(|webs| {
-            let Some(w) = webs.get(&(window.to_string(), pane)) else { return };
             let key = (window.to_string(), pane);
-            unsafe {
-                let config = WKFindConfiguration::new(mtm);
-                config.setBackwards(backwards);
-                config.setCaseSensitive(false);
-                config.setWraps(true);
-                let done = RcBlock::new(move |result: NonNull<WKFindResult>| {
-                    let found = result.as_ref().matchFound();
-                    FOUND.with_borrow_mut(|f| f.insert(key.clone(), found));
-                    if let Some(w) = &waker {
-                        w();
-                    }
-                });
-                w.view.findString_withConfiguration_completionHandler(
-                    &NSString::from_str(query),
-                    Some(&config),
-                    &done,
-                );
-            }
+            let Some(w) = webs.get(&key) else { return };
+            find_in(&w.view, key, query.to_string(), backwards, 0, waker);
         });
+    }
+
+    /// Finds `query` in `web`, then `more` times again while it finds it, and records whether
+    /// the last time did.
+    fn find_in(
+        web: &WKWebView,
+        key: (String, u64),
+        query: String,
+        backwards: bool,
+        more: usize,
+        waker: Option<rune::Waker>,
+    ) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let target: Retained<WKWebView> = web.retain();
+        let text = NSString::from_str(&query);
+        unsafe {
+            let config = WKFindConfiguration::new(mtm);
+            config.setBackwards(backwards);
+            config.setCaseSensitive(false);
+            config.setWraps(true);
+            let done = RcBlock::new(move |result: NonNull<WKFindResult>| {
+                let found = result.as_ref().matchFound();
+                if found && more > 0 {
+                    find_in(
+                        &target,
+                        key.clone(),
+                        query.clone(),
+                        backwards,
+                        more - 1,
+                        waker.clone(),
+                    );
+                    return;
+                }
+                FOUND.with_borrow_mut(|f| f.insert(key.clone(), found));
+                if let Some(w) = &waker {
+                    w();
+                }
+            });
+            web.findString_withConfiguration_completionHandler(&text, Some(&config), &done);
+        }
+    }
+
+    /// Selects match `reveal.ordinal`, counting from the top: with nothing selected, WebKit's
+    /// find starts there.
+    fn select_match(web: &WKWebView, window: &str, reveal: &Reveal, waker: Option<rune::Waker>) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let target: Retained<WKWebView> = web.retain();
+        let key = (window.to_string(), reveal.pane);
+        let (query, ordinal) = (reveal.query.clone(), reveal.ordinal);
+        let done = RcBlock::new(move |_result: *mut AnyObject, _err: *mut NSError| {
+            find_in(&target, key.clone(), query.clone(), false, ordinal, waker.clone());
+        });
+        unsafe {
+            web.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str("getSelection().removeAllRanges(); true"),
+                None,
+                &WKContentWorld::defaultClientWorld(mtm),
+                Some(&done),
+            )
+        };
+    }
+
+    /// Selects `reveal`'s match in its pane's page, now or once the page has loaded; false
+    /// while the pane has no web view showing `reveal.path` yet.
+    pub fn reveal(window: &str, reveal: &Reveal, waker: Option<rune::Waker>) -> bool {
+        WEBS.with_borrow(|webs| {
+            let Some(w) = webs.get(&(window.to_string(), reveal.pane)) else { return false };
+            if w.path != reveal.path {
+                return false;
+            }
+            let iv = w._delegate.ivars();
+            if iv.loaded.get() {
+                select_match(&w.view, window, reveal, waker);
+            } else {
+                *iv.reveal.borrow_mut() = Some((reveal.clone(), waker));
+            }
+            true
+        })
     }
 
     pub fn found(window: &str, pane: u64) -> Option<bool> {
@@ -430,7 +508,7 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::{attach, find, found, page_setup, place, print, reload, retain_panes, sync};
+pub use imp::{attach, find, found, page_setup, place, print, reload, retain_panes, reveal, sync};
 
 #[cfg(not(target_os = "macos"))]
 mod stub {
@@ -443,6 +521,9 @@ mod stub {
     pub fn find(_: &str, _: u64, _: &str, _: bool, _: Option<rune::Waker>) {}
     pub fn found(_: &str, _: u64) -> Option<bool> {
         None
+    }
+    pub fn reveal(_: &str, _: &Reveal, _: Option<rune::Waker>) -> bool {
+        false
     }
     pub fn print(_: &str, _: u64, _: Option<PathBuf>, _: Option<PathBuf>, _: &str) {}
     pub fn page_setup() {}

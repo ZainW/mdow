@@ -248,6 +248,28 @@ fn searching_the_folder_opens_a_match_with_find_on_it() {
 }
 
 #[test]
+fn an_html_hit_waits_for_its_page_and_another_document_cancels_it() {
+    let dir = fixture();
+    std::fs::write(dir.join("page.html"), "<p>One needle.</p><p>Two needles.</p>").unwrap();
+    let page = crate::files::normalize(&dir.join("page.html"));
+    let mut rt = runtime(vec![page.clone()]);
+    let pane = rt.state.tab().pane().id;
+    rt.update(|s, tx| {
+        // Stands in for the Mac, which shows the page itself in a web view.
+        s.tab_mut().pane_mut().doc.as_mut().unwrap().html = true;
+        s.folder_search.query.replace_text("needle");
+        crate::folder_search::open_hit(s, &page, 1, false, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let wanted =
+        crate::webview::Reveal { pane, path: page.clone(), query: "needle".into(), ordinal: 1 };
+    assert_eq!(rt.state.web_reveal, Some(wanted), "kept until the page's web view takes it");
+    rt.update(|s, tx| s.open_in_front(&dir.join("README.md"), false, tx));
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.web_reveal, None);
+}
+
+#[test]
 fn the_keyboard_moves_through_folder_search_results() {
     let dir = fixture();
     std::fs::write(dir.join("notes.md"), "One needle.\n\nTwo needles.\n\nThree needles.\n")

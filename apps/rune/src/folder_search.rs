@@ -284,7 +284,9 @@ pub fn open_hit(s: &mut App, path: &Path, ordinal: usize, new_tab: bool, tx: &mu
         web_found: None,
     });
     if s.front_is_html() {
-        s.find_changed(tx);
+        // The page loads in its web view later; `poll` hands the match over once that exists.
+        let path = s.tab().pane().doc.as_ref().map(|d| d.path.clone()).unwrap_or_default();
+        s.web_reveal = Some(crate::webview::Reveal { pane, path, query, ordinal });
         return;
     }
     s.refresh_find();
