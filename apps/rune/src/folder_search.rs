@@ -197,11 +197,16 @@ impl FolderSearch {
             self.revision += 1;
             changed = true;
         }
-        let query = self.query.text.trim().to_string();
-        let ask = folder.map(|f| (f.to_path_buf(), query.clone()));
-        if ask == self.asked {
+        let query = self.query.text.trim();
+        let same = match (&self.asked, folder) {
+            (Some((asked, q)), Some(folder)) => asked == folder && q == query,
+            (asked, folder) => asked.is_none() && folder.is_none(),
+        };
+        if same {
             return changed;
         }
+        let query = query.to_string();
+        let ask = folder.map(|f| (f.to_path_buf(), query.clone()));
         if ask.as_ref().map(|a| &a.0) != self.asked.as_ref().map(|a| &a.0) {
             self.cache.lock().unwrap().clear();
         }

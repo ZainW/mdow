@@ -195,11 +195,15 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// The index of the pane with the keyboard.
+    fn focused(&self) -> usize {
+        self.focus.min(self.panes.len() - 1)
+    }
     pub fn pane(&self) -> &Pane {
-        &self.panes[self.focus.min(self.panes.len() - 1)]
+        &self.panes[self.focused()]
     }
     pub fn pane_mut(&mut self) -> &mut Pane {
-        let i = self.focus.min(self.panes.len() - 1);
+        let i = self.focused();
         &mut self.panes[i]
     }
     pub fn title(&self) -> String {
@@ -354,11 +358,15 @@ impl App {
         self.next_id
     }
 
+    /// The index of the tab in front.
+    fn front(&self) -> usize {
+        self.active.min(self.tabs.len() - 1)
+    }
     pub fn tab(&self) -> &Tab {
-        &self.tabs[self.active.min(self.tabs.len() - 1)]
+        &self.tabs[self.front()]
     }
     pub fn tab_mut(&mut self) -> &mut Tab {
-        let i = self.active.min(self.tabs.len() - 1);
+        let i = self.front();
         &mut self.tabs[i]
     }
 
@@ -482,64 +490,19 @@ impl App {
             self.toast = None;
             changed = true;
         }
-        // Anchors wait for their rows to be laid out.
-        let pending: Vec<(u64, String)> = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes.iter())
-            .filter_map(|p| p.pending_anchor.clone().map(|a| (p.id, a)))
-            .collect();
-        for (pane, anchor) in pending {
-            if let Some(p) = self.pane_mut(pane) {
-                p.pending_anchor = None;
-            }
-            self.scroll_to_anchor(pane, &anchor, tx);
-        }
-        let rows: Vec<(u64, usize)> = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes.iter())
-            .filter_map(|p| p.pending_row.map(|r| (p.id, r)))
-            .collect();
-        for (pane, row) in rows {
-            if let Some(p) = self.pane_mut(pane) {
-                p.pending_row = None;
-            }
-            self.scroll_to_row(pane, row, tx);
-        }
-        if self.reveal_find {
-            self.reveal_find = false;
-            self.reveal_match(tx);
-        }
-        // A tab that opens or comes forward scrolls into the tab strip's view.
-        let front = self.tab().id;
-        if self.shown_tab != Some(front) {
-            self.shown_tab = Some(front);
-            tx.scroll_into_view_in("tabs-scroll", format!("t-{front}"));
-        }
-        let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
-        if self.folder_search.poll(
-            tab.folder.as_deref(),
-            || {
-                let mut paths = Vec::new();
-                if let Some(scan) = &tab.scan {
-                    files::flatten_files(&scan.tree, &mut paths);
-                }
-                paths
-            },
-            self.waker.clone(),
-        ) {
+        self.scroll_pending(tx);
+        if self.sync_derived(tx) {
             changed = true;
         }
         // The main window's tabs come back at the next launch.
         if self.key == windows::MAIN && !rune::is_headless() {
-            let session = self.session();
-            if session != self.saved_session {
-                self.saved_session = session.clone();
+            let open = self.tabs.iter().filter_map(|t| t.pane().path());
+            if !open.eq(self.saved_session.iter().map(PathBuf::as_path)) {
+                self.saved_session = self.session();
+                let session = self.saved_session.clone();
                 prefs::update(|p| p.session = vec![session]);
             }
         }
-        self.sync_web_views();
         if let Some(f) = self.find.as_mut()
             && let Some(found) = crate::webview::found(&self.key, f.pane)
         {
@@ -551,26 +514,82 @@ impl App {
         {
             self.speech = None;
         }
+        if self.companion.poll(tx) {
+            changed = true;
+        }
+        if self.picture_zoom.gliding() && self.picture_zoom.poll(now, tx) {
+            changed = true;
+        }
+        changed
+    }
+
+    /// Scrolls waiting for a document's rows to be laid out: to an anchor, to a row (Back and
+    /// Forward), and to find's match in a document folder search opened.
+    fn scroll_pending(&mut self, tx: &mut Tx) {
+        let pending: Vec<(u64, Option<String>, Option<usize>)> = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.panes.iter())
+            .filter(|p| p.pending_anchor.is_some() || p.pending_row.is_some())
+            .map(|p| (p.id, p.pending_anchor.clone(), p.pending_row))
+            .collect();
+        for (pane, anchor, row) in pending {
+            if let Some(p) = self.pane_mut(pane) {
+                p.pending_anchor = None;
+                p.pending_row = None;
+            }
+            if let Some(anchor) = anchor {
+                self.scroll_to_anchor(pane, &anchor, tx);
+            }
+            if let Some(row) = row {
+                self.scroll_to_row(pane, row, tx);
+            }
+        }
+        if self.reveal_find {
+            self.reveal_find = false;
+            self.reveal_match(tx);
+        }
+    }
+
+    /// Brings what follows the tabs and their documents up to date with them. Checking each
+    /// frame costs a few comparisons, and catches every place the tabs and documents change.
+    fn sync_derived(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        // A tab that opens or comes forward scrolls into the tab strip's view.
+        let front = self.front();
+        let id = self.tabs[front].id;
+        if self.shown_tab != Some(id) {
+            self.shown_tab = Some(id);
+            tx.scroll_into_view_in("tabs-scroll", format!("t-{id}"));
+        }
+        // The Files tree in front follows the filter and the document; the others catch up as
+        // they come forward.
+        let tab = &mut self.tabs[front];
+        let doc = tab.panes[tab.focused()].path();
+        if let Some(folder) = &tab.folder
+            && tab.files.sync(folder, &self.files_filter.text, doc)
+        {
+            changed = true;
+        }
+        let tab = &self.tabs[front];
+        let paths = || {
+            let mut paths = Vec::new();
+            if let Some(scan) = &tab.scan {
+                files::flatten_files(&scan.tree, &mut paths);
+            }
+            paths
+        };
+        if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
+            changed = true;
+        }
+        self.sync_web_views();
+        // Rows scrolled into view after ⌘A are selected too.
         if let Some(id) = self.select_all
             && let Some(p) = self.pane(id)
             && p.visible != self.select_all_rows
         {
             self.select_all_rows = p.visible.clone();
             tx.select_all_text(reader::rows_key(id));
-        }
-        if self.companion.poll(tx) {
-            changed = true;
-        }
-        for tab in &mut self.tabs {
-            let doc = tab.panes[tab.focus.min(tab.panes.len() - 1)].path();
-            if let Some(folder) = &tab.folder
-                && tab.files.sync(folder, &self.files_filter.text, doc)
-            {
-                changed = true;
-            }
-        }
-        if self.picture_zoom.gliding() && self.picture_zoom.poll(now, tx) {
-            changed = true;
         }
         // A picture whose document went away or changed under it closes.
         if self.zoomed.is_some_and(|z| crate::zoom::image(self, z).is_none()) {
@@ -1053,19 +1072,12 @@ impl App {
     }
 
     pub fn refresh_find(&mut self) {
+        let Some(query) = self.find.as_ref().map(|f| f.query.text.clone()) else { return };
+        let pane = self.tab().pane();
+        let (id, matches) = (pane.id, pane.doc.as_ref().map(|d| reader::find(d, &query)));
+        let matches = matches.unwrap_or_default();
         let Some(find) = self.find.as_mut() else { return };
-        let query = find.query.text.clone();
-        let pane_id = self.tabs[self.active.min(self.tabs.len() - 1)].pane().id;
-        find.pane = pane_id;
-        let matches = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes.iter())
-            .find(|p| p.id == pane_id)
-            .and_then(|p| p.doc.as_ref())
-            .map(|d| reader::find(d, &query))
-            .unwrap_or_default();
-        let find = self.find.as_mut().unwrap();
+        find.pane = id;
         find.current = if matches.is_empty() {
             None
         } else {
@@ -1075,7 +1087,6 @@ impl App {
         self.find_revision += 1;
     }
 
-    /// After typing: the first match at or below the reader's place.
     /// The pane in front shows an HTML page.
     pub fn front_is_html(&self) -> bool {
         self.tab().pane().doc.as_ref().is_some_and(|d| d.html && d.error.is_none())
@@ -1093,6 +1104,7 @@ impl App {
         crate::webview::find(&self.key, pane, &query, backwards, self.waker.clone());
     }
 
+    /// After typing: the first match at or below the reader's place.
     pub fn find_changed(&mut self, tx: &mut Tx) {
         if self.front_is_html() {
             self.find_in_page(false);
@@ -1281,7 +1293,7 @@ impl App {
                 tx.quit();
             }
             Cmd::Reload => {
-                self.rescan_tab(self.active.min(self.tabs.len() - 1));
+                self.rescan_tab(self.front());
                 let version = self.id();
                 let pane = self.tab_mut().pane_mut();
                 if let Some(path) = pane.path().map(Path::to_path_buf) {

@@ -335,6 +335,27 @@ fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
 }
 
 #[test]
+fn a_tab_coming_forward_shows_the_files_filter() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::NewTab, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let shown = |rt: &Runtime<App>| rt.state.tab().files.model.visible_len();
+    assert_eq!(shown(&rt), 2, "guide and README.md");
+    rt.update(|s, _| s.files_filter.replace_text("intro"));
+    rt.frame(2.0 / 60.0);
+    assert_eq!(shown(&rt), 2, "guide and intro.md");
+    rt.click(&format!("t-{}", rt.state.tabs[0].id));
+    assert_eq!(rt.state.active, 0);
+    assert!(rt.state.tab().files.model.is_filtering(), "the first tab's tree is filtered too");
+    let readme = crate::files::tree_id(&crate::files::normalize(&dir.join("README.md")));
+    assert_eq!(rt.state.tab().files.model.visible_row(&readme), None);
+}
+
+#[test]
 fn documents_open_in_the_pane_in_front_or_with_cmd_in_a_new_tab() {
     let dir = fixture();
     let mut rt = runtime(Vec::new());
@@ -800,6 +821,38 @@ fn bench_find() {
         times.sort();
         eprintln!("{query:>6}: {n:>5} matches, first {:?}, best {:?}", times[4], times[0]);
     }
+}
+
+/// How long `App::poll` takes in a frame where nothing happens, with a big folder open in a
+/// dozen tabs, a filter on the Files tree and a search in it.
+/// `MDOW_BENCH_DIR=~/.cargo/registry/src cargo test --release bench_poll -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_poll() {
+    let dir = PathBuf::from(std::env::var("MDOW_BENCH_DIR").expect("MDOW_BENCH_DIR=folder"));
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        for _ in 0..11 {
+            s.run(Cmd::NewTab, tx);
+        }
+        s.files_filter.replace_text("readme");
+        s.folder_search.query.replace_text("zzzq");
+    });
+    for i in 0..10 {
+        rt.frame(i as f64 / 60.0);
+    }
+    let mut times = Vec::new();
+    for i in 0..200 {
+        rt.update_if(|s, tx| {
+            let began = std::time::Instant::now();
+            s.poll(1.0 + i as f64 / 60.0, tx);
+            times.push(began.elapsed());
+            false
+        });
+    }
+    times.sort();
+    eprintln!("poll: median {:?}, worst {:?}", times[times.len() / 2], times[times.len() - 1]);
 }
 
 /// How long scanning a big folder takes, and filtering Quick Open's files over it.

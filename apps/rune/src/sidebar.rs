@@ -235,7 +235,8 @@ fn outline(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
 #[derive(Default)]
 pub struct FilesTree {
     pub model: TreeModel<FileEntry>,
-    /// The filter and the document the model last followed (`sync`).
+    /// The filter's text, the query it makes and the document the model last followed (`sync`).
+    filter: String,
     query: String,
     doc: Option<PathBuf>,
 }
@@ -269,10 +270,15 @@ impl FilesTree {
 
     /// Applies the filter, and selects `doc` when it changes (it isn't otherwise selected while
     /// the keyboard moves through the tree). Returns whether anything changed.
-    pub fn sync(&mut self, root: &Path, query: &str, doc: Option<&Path>) -> bool {
-        let query = query.trim().to_lowercase();
+    pub fn sync(&mut self, root: &Path, filter: &str, doc: Option<&Path>) -> bool {
         let mut changed = false;
-        if query != self.query {
+        let query = if filter == self.filter {
+            None
+        } else {
+            self.filter = filter.to_string();
+            Some(filter.trim().to_lowercase()).filter(|q| *q != self.query)
+        };
+        if let Some(query) = query {
             if query.is_empty() {
                 self.model.clear_filter();
             } else {
