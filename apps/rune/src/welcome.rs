@@ -62,6 +62,7 @@ pub fn view(s: &App, p: &Palette, _k: &rune_kit::Kit) -> El {
                     .hover(p.hover)
                     .role("button")
                     .label(name.clone())
+                    .focusable(true)
                     .help(path.display().to_string())
                     .child(
                         row()

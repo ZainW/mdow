@@ -247,6 +247,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         )
         .child(
             chrome_button("more", &icons::MORE, "More", p, s.tab().pane().doc.is_some(), None)
+                .has_popup(rune::HasPopup::Menu)
                 .on_drawn_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
                     s.more_at = [r[0] + r[2] / 2.0, r[1] + r[3]];
                     tx.live_only();
@@ -369,6 +370,8 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
                     tab.focus = i;
                 }
             })
+            // A press only picks the pane: not a button.
+            .role("group")
             .child(content);
         if focused {
             c = c.child(el().absolute(0.0, 0.0).w_full().h(2.0).fill(p.accent.alpha(0.5)).inert());

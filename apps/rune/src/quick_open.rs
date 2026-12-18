@@ -191,7 +191,7 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit) -> El {
         .build(k)
         .key("quick-open-field");
 
-    let mut rows = col().w_full().px(6.0).pb(6.0);
+    let mut rows = col().w_full().px(6.0).pb(6.0).role("listbox").label("Results");
     if list.is_empty() {
         rows = rows.child(
             text("No results").font(theme::ui(13.0, 400.0)).color(p.tertiary).px(12.0).py(10.0),
@@ -271,5 +271,6 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit) -> El {
         .h_full()
         .pt(72.0)
         .modal(true, |s: &mut App| s.quick_open = None)
+        .label("Quick Open")
         .child(row().w_full().justify_center().child(panel))
 }
