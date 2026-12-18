@@ -89,6 +89,8 @@ pub struct LoadedDoc {
     /// Bumped on every reload, so rows rebuild.
     pub version: u64,
     pub modified: Option<SystemTime>,
+    /// The `<details>` the reader opened or closed, by id: the rest are as the document has them.
+    pub toggled: HashSet<usize>,
 }
 
 impl LoadedDoc {
@@ -107,7 +109,16 @@ impl LoadedDoc {
         let html = html && crate::platform::MAC;
         let gaps = doc::gaps(&doc.blocks);
         crate::perf::note(&format!("parse {}", files::display_name(&path)), started);
-        LoadedDoc { path, doc: Arc::new(doc), gaps, html, error, version, modified }
+        LoadedDoc {
+            path,
+            doc: Arc::new(doc),
+            gaps,
+            html,
+            error,
+            version,
+            modified,
+            toggled: HashSet::new(),
+        }
     }
 
     pub fn title(&self) -> String {
@@ -605,8 +616,10 @@ impl App {
             let version = self.id();
             if let Some(p) = self.pane_mut(id) {
                 // Keeps the reader's place: rows keep their keys, so the virtual list holds the
-                // row at the top of the view while the content under it changes.
-                p.doc = Some(LoadedDoc::load(&path, version));
+                // row at the top of the view while the content under it changes. Open details
+                // stay open.
+                let toggled = p.doc.take().map(|d| d.toggled).unwrap_or_default();
+                p.doc = Some(LoadedDoc { toggled, ..LoadedDoc::load(&path, version) });
             }
             self.assets_dirty = true;
             changed = true;
@@ -1027,10 +1040,38 @@ impl App {
         self.reveal_match(tx);
     }
 
+    /// Opens or closes the `<details>` numbered `id` in pane `pane`'s document.
+    pub fn toggle_details(&mut self, pane: u64, id: usize) {
+        let version = self.id();
+        let Some(doc) = self.pane_mut(pane).and_then(|p| p.doc.as_mut()) else { return };
+        if !doc.toggled.remove(&id) {
+            doc.toggled.insert(id);
+        }
+        doc.version = version;
+    }
+
     fn reveal_match(&mut self, tx: &mut Tx) {
         let Some(f) = self.find.as_ref() else { return };
-        let Some(m) = f.current.and_then(|c| f.matches.get(c)) else { return };
-        let key = reader::row_key(f.pane, m.row);
+        let Some(m) = f.current.and_then(|c| f.matches.get(c)).cloned() else { return };
+        let pane = f.pane;
+        // A match inside closed details opens them.
+        let (st, p) = (self.read_style(), self.palette());
+        let closed: Vec<usize> = self
+            .pane(pane)
+            .and_then(|p| p.doc.as_ref())
+            .and_then(|d| d.doc.blocks.get(m.row).map(|b| (d, b)))
+            .map(|(d, b)| {
+                reader::blocks::details_around(b, m.text, &st, &p)
+                    .into_iter()
+                    .filter(|(id, open)| *open == d.toggled.contains(id))
+                    .map(|(id, _)| id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in closed {
+            self.toggle_details(pane, id);
+        }
+        let key = reader::row_key(pane, m.row);
         tx.scroll_into_view(key);
         tx.scroll_center("find-current");
     }
@@ -1611,7 +1652,9 @@ fn collect_assets(blocks: &[Block], out: &mut Vec<Block>) {
     for b in blocks {
         match b {
             Block::Mermaid(_) | Block::Math(_) | Block::Images(_) => out.push(b.clone()),
-            Block::Quote(c) | Block::Alert(_, c) => collect_assets(c, out),
+            Block::Quote(c) | Block::Alert(_, c) | Block::Details { blocks: c, .. } => {
+                collect_assets(c, out)
+            }
             Block::List(l) => {
                 for item in &l.items {
                     collect_assets(&item.blocks, out);
@@ -1654,6 +1697,10 @@ fn collect_formulas(blocks: &[Block], out: &mut Vec<String>) {
         match b {
             Block::Paragraph(i) | Block::Heading { inlines: i, .. } => inlines(i, out),
             Block::Quote(c) | Block::Alert(_, c) => collect_formulas(c, out),
+            Block::Details { summary, blocks, .. } => {
+                inlines(summary, out);
+                collect_formulas(blocks, out);
+            }
             Block::List(l) => {
                 for item in &l.items {
                     collect_formulas(&item.blocks, out);
@@ -1703,6 +1750,9 @@ fn block_refers(b: &Block, label: &str) -> bool {
     match b {
         Block::Paragraph(i) | Block::Heading { inlines: i, .. } => inlines(i, label),
         Block::Quote(c) | Block::Alert(_, c) => c.iter().any(|b| block_refers(b, label)),
+        Block::Details { summary, blocks, .. } => {
+            inlines(summary, label) || blocks.iter().any(|b| block_refers(b, label))
+        }
         Block::List(l) => l.items.iter().any(|it| it.blocks.iter().any(|b| block_refers(b, label))),
         Block::Definitions(defs) => defs.iter().any(|d| {
             inlines(&d.term, label) || d.details.iter().flatten().any(|b| block_refers(b, label))

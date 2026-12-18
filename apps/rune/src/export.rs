@@ -252,6 +252,13 @@ impl Out<'_> {
                     self.html.push_str("</dl>");
                 }
                 Block::Table(t) => self.table(t),
+                Block::Details { summary, blocks, .. } => {
+                    self.html.push_str("<details open><summary>");
+                    self.inlines(summary);
+                    self.html.push_str("</summary>");
+                    self.blocks(blocks);
+                    self.html.push_str("</details>");
+                }
                 Block::Images(images) => {
                     self.html.push_str("<p class=\"images\">");
                     for image in images {

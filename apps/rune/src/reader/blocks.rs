@@ -12,6 +12,7 @@ use rune::{
     row, text,
 };
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
@@ -78,6 +79,8 @@ pub struct Ctx<'a> {
     pub texts: Cell<usize>,
     /// The code block the pointer is over, for its copy button.
     pub copied: Option<usize>,
+    /// The `<details>` the reader opened or closed.
+    pub toggled: &'a HashSet<usize>,
 }
 
 impl Ctx<'_> {
@@ -360,6 +363,41 @@ impl Ctx<'_> {
                 }
                 c
             }
+            Block::Details { id, open, summary, blocks } => {
+                let shown = *open != self.toggled.contains(id);
+                let line = (st.size * st.line).round();
+                let indent = (st.size * 1.5).round();
+                let chevron =
+                    if shown { &crate::icons::CHEVRON_DOWN } else { &crate::icons::CHEVRON_RIGHT };
+                let (pane, id) = (self.pane, *id);
+                let head = row()
+                    .w_full()
+                    .items_start()
+                    .cursor(rune::Cursor::Pointer)
+                    .label(if shown { "Collapse" } else { "Expand" })
+                    .on_press(move |s: &mut App| s.toggle_details(pane, id))
+                    .child(
+                        row()
+                            .w(indent)
+                            .h(line)
+                            .center_y()
+                            .child(icon(chevron, (st.size * 0.9).round()).color(p.secondary)),
+                    )
+                    .child(self.inlines(summary, st.size, 400.0, color, line).grow(1.0).min_w(0.0));
+                let mut c = col().w_full().child(head);
+                if shown {
+                    let body = self.blocks(blocks, width - indent, color, list_depth);
+                    c = c.child(col().w_full().pl(indent).pt(st.block_spacing()).child(body));
+                } else {
+                    // Hidden texts still count, so find's numbering matches `texts`.
+                    let mut hidden = Vec::new();
+                    for b in blocks {
+                        texts(b, &mut hidden, st, p);
+                    }
+                    self.texts.set(self.texts.get() + hidden.len());
+                }
+                c
+            }
             Block::Table(table) => self.table(table, width, color),
             Block::Images(images) => self.images(images, width),
             Block::Rule => el().w_full().h(1.0).fill(p.strong_line),
@@ -403,6 +441,7 @@ impl Ctx<'_> {
             hits: self.hits,
             texts: Cell::new(self.texts.get()),
             copied: self.copied,
+            toggled: self.toggled,
         }
     }
 
@@ -763,8 +802,32 @@ fn placeholder(p: &Palette, label: &str, height: f32, width: f32) -> El {
         .child(text(label.to_string()).font(theme::ui(12.0, 500.0)).color(p.tertiary))
 }
 
-/// The texts of a block in the order [`Ctx::block`] draws them, for find.
+/// The texts of a block in the order [`Ctx::block`] draws them, for find. Closed details count
+/// theirs too, so find reaches them.
 pub fn texts(b: &Block, out: &mut Vec<String>, st: &ReadStyle, p: &Palette) {
+    walk_texts(b, out, &mut Vec::new(), st, p);
+}
+
+/// The `<details>` in `b` around its text number `text`, each with whether the document has it
+/// open: the ones to open to show a find match there.
+pub fn details_around(b: &Block, text: usize, st: &ReadStyle, p: &Palette) -> Vec<(usize, bool)> {
+    let mut details = Vec::new();
+    walk_texts(b, &mut Vec::new(), &mut details, st, p);
+    details
+        .into_iter()
+        .filter(|(_, _, r)| r.contains(&text))
+        .map(|(id, open, _)| (id, open))
+        .collect()
+}
+
+/// [`texts`], noting each `<details>`'s id, starting state and the texts inside it.
+fn walk_texts(
+    b: &Block,
+    out: &mut Vec<String>,
+    details: &mut Vec<(usize, bool, Range<usize>)>,
+    st: &ReadStyle,
+    p: &Palette,
+) {
     let flat = |inlines: &[Inline]| {
         flatten(
             inlines,
@@ -779,13 +842,13 @@ pub fn texts(b: &Block, out: &mut Vec<String>, st: &ReadStyle, p: &Palette) {
         Block::Math(tex) => out.push(tex.trim().to_string()),
         Block::Quote(blocks) | Block::Alert(_, blocks) => {
             for b in blocks {
-                texts(b, out, st, p);
+                walk_texts(b, out, details, st, p);
             }
         }
         Block::List(list) => {
             for item in &list.items {
                 for b in &item.blocks {
-                    texts(b, out, st, p);
+                    walk_texts(b, out, details, st, p);
                 }
             }
         }
@@ -802,15 +865,23 @@ pub fn texts(b: &Block, out: &mut Vec<String>, st: &ReadStyle, p: &Palette) {
             for def in defs {
                 out.push(flat(&def.term));
                 for b in def.details.iter().flatten() {
-                    texts(b, out, st, p);
+                    walk_texts(b, out, details, st, p);
                 }
             }
+        }
+        Block::Details { id, open, summary, blocks } => {
+            out.push(flat(summary));
+            let start = out.len();
+            for b in blocks {
+                walk_texts(b, out, details, st, p);
+            }
+            details.push((*id, *open, start..out.len()));
         }
         Block::Images(_) | Block::Rule => {}
         Block::Footnotes(notes) => {
             for note in notes {
                 for b in &note.blocks {
-                    texts(b, out, st, p);
+                    walk_texts(b, out, details, st, p);
                 }
             }
         }
@@ -851,6 +922,27 @@ fn back_link(pane: u64, label: &str, size: f32, p: &Palette) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_reaches_into_closed_details() {
+        let doc = crate::doc::parse_markdown(
+            "<details>\n<summary>Outer</summary>\n\nfirst\n\n<details open><summary>Inner</summary>needle</details>\n\n</details>\n",
+            Path::new("/a.md"),
+        );
+        let p = Palette::get(false);
+        let st = ReadStyle {
+            size: 16.0,
+            body_family: "Body",
+            code_family: Family::Mono,
+            line: 1.5,
+            column: 600.0,
+        };
+        let mut found = Vec::new();
+        texts(&doc.blocks[0], &mut found, &st, &p);
+        assert_eq!(found, ["Outer", "first", "Inner", "needle"]);
+        assert_eq!(details_around(&doc.blocks[0], 3, &st, &p), [(2, true), (1, false)]);
+        assert_eq!(details_around(&doc.blocks[0], 0, &st, &p), []);
+    }
 
     #[test]
     fn table_columns_take_their_content_width() {
