@@ -170,6 +170,10 @@ fn opening_a_folder_lists_it_and_opens_its_readme() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.tab().scan.as_ref().is_some_and(|s| !s.tree.is_empty()));
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
+    let scan = rt.state.tab().scan.clone();
+    rt.update(|s, tx| s.run(Cmd::NewTab, tx));
+    assert_eq!(rt.state.active, 1);
+    assert_eq!(rt.state.tab().scan, scan, "a new tab lists the same folder");
 }
 
 #[test]

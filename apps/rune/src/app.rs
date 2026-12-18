@@ -720,8 +720,11 @@ impl App {
     pub fn add_tab(&mut self) -> usize {
         let id = self.id();
         let pane = self.id();
-        let folder = self.tabs.get(self.active).and_then(|t| t.folder.clone());
-        let scan = folder.as_ref().map(|f| files::scan_folder(f));
+        // A new tab shows the same folder, kept current by the watcher: no need to read it again.
+        let (folder, scan) = match self.tabs.get(self.active) {
+            Some(t) => (t.folder.clone(), t.scan.clone()),
+            None => (None, None),
+        };
         let files = scan.as_ref().map(|s| FilesTree::new(&s.tree)).unwrap_or_default();
         self.tabs.push(Tab {
             id,
