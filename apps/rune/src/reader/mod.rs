@@ -69,8 +69,11 @@ pub fn prepare_find(doc: &LoadedDoc) {
     });
 }
 
-/// Every match of `query` in `doc`, in reading order: case-insensitive, and accent-insensitive
-/// while the query has no accents (`cafe` finds `café`), as Safari's find is.
+/// The most matches find collects.
+const FIND_LIMIT: usize = 10_000;
+
+/// The first matches of `query` in `doc`, in reading order: case-insensitive, and
+/// accent-insensitive while the query has no accents (`cafe` finds `café`), as Safari's find is.
 pub fn find(doc: &LoadedDoc, query: &str) -> Vec<Match> {
     if query.is_empty() {
         return Vec::new();
@@ -86,31 +89,39 @@ pub fn find(doc: &LoadedDoc, query: &str) -> Vec<Match> {
     let mut out = Vec::new();
     for (row, texts) in rows.iter().enumerate() {
         for (ti, t) in texts.iter().enumerate() {
-            let mut hit = |range: Range<usize>| out.push(Match { row, text: ti, range });
+            // Whether there is room for more.
+            let mut hit = |range: Range<usize>| {
+                out.push(Match { row, text: ti, range });
+                out.len() < FIND_LIMIT
+            };
             match &finder {
                 Some(finder) if t.is_ascii() => {
-                    finder.find_iter(t.as_bytes()).for_each(|at| hit(at..at + needle.len()))
+                    finder.find_iter(t.as_bytes()).all(|at| hit(at..at + needle.len()));
                 }
                 Some(finder) => {
                     let mut start = 0;
                     for piece in t.split_inclusive(['\n', '\u{2009}']) {
                         let part = piece.trim_end_matches(['\n', '\u{2009}']);
-                        if part.is_ascii() {
-                            for at in finder.find_iter(part.as_bytes()) {
-                                hit(start + at..start + at + needle.len());
-                            }
+                        let more = if part.is_ascii() {
+                            finder
+                                .find_iter(part.as_bytes())
+                                .all(|at| hit(start + at..start + at + needle.len()))
                         } else {
-                            for r in fold.find(part, query) {
-                                hit(start + r.start..start + r.end);
-                            }
+                            fold.find(part, query)
+                                .into_iter()
+                                .all(|r| hit(start + r.start..start + r.end))
+                        };
+                        if !more {
+                            break;
                         }
                         start += piece.len();
                     }
                 }
-                None => fold.find(t, query).into_iter().for_each(hit),
+                None => {
+                    fold.find(t, query).into_iter().all(hit);
+                }
             }
-            if out.len() >= 10_000 {
-                out.truncate(10_000);
+            if out.len() >= FIND_LIMIT {
                 return out;
             }
         }
@@ -271,6 +282,18 @@ pub fn plain_text(doc: &LoadedDoc) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn find_stops_at_its_limit() {
+        let dir = crate::tests::TempDir::new("find-limit");
+        let path = dir.join("a.md");
+        for (text, query) in [("a", "a"), ("é", "é")] {
+            std::fs::write(&path, format!("{}\n", text.repeat(500_000))).unwrap();
+            let found = super::find(&crate::app::LoadedDoc::load(&path, 0), query);
+            assert_eq!(found.len(), super::FIND_LIMIT);
+            assert!(found.capacity() < 20_000, "{query}: room for {}", found.capacity());
+        }
+    }
+
     #[test]
     fn narrow_panes_keep_their_text_inside() {
         let prefs = crate::prefs::Prefs::default();
