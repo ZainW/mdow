@@ -185,6 +185,37 @@ fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
 }
 
 #[test]
+fn the_sidebar_tabs_and_outline_take_the_keyboard() {
+    use crate::prefs::{self, SidebarMode};
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|s, _| {
+        s.prefs = prefs::update(|p| {
+            p.sidebar_open = true;
+            p.sidebar_mode = SidebarMode::Outline;
+        })
+    });
+    rt.frame(1.0 / 60.0);
+    let key = |key| rune::KeyEvent { key, mods: rune::Mods::default() };
+    let focused = |rt: &mut Runtime<App>| {
+        let mut out = None;
+        rt.update(|_, tx| out = tx.focused().map(str::to_owned));
+        out
+    };
+
+    rt.update(|_, tx| tx.focus("outline-0", true));
+    rt.key(key(rune::Key::Down));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(focused(&mut rt).as_deref(), Some("outline-1"));
+
+    rt.update(|_, tx| tx.focus("sidebar-outline", true));
+    rt.key(key(rune::Key::Right));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.prefs.sidebar_mode, SidebarMode::Files);
+    assert_eq!(focused(&mut rt).as_deref(), Some("sidebar-files"));
+}
+
+#[test]
 fn select_all_copies_rows_that_were_never_on_screen() {
     let dir = fixture();
     let long: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();
