@@ -1015,6 +1015,15 @@ mod tests {
         assert_eq!(found, ["Outer", "first", "Inner", "needle"]);
         assert_eq!(details_around(&doc.blocks[0], 3, &st, &p), [(2, true), (1, false)]);
         assert_eq!(details_around(&doc.blocks[0], 0, &st, &p), []);
+
+        // Thousands of unclosed details nest only so deep, so walking them can't overflow.
+        let deep = format!("{}needle\n", "<details>\n".repeat(20_000));
+        let doc = crate::doc::parse_markdown(&deep, Path::new("/a.md"));
+        let mut found = Vec::new();
+        for b in &doc.blocks {
+            texts(b, &mut found, &st, &p);
+        }
+        assert!(found.iter().any(|t| t.contains("needle")));
     }
 
     #[test]

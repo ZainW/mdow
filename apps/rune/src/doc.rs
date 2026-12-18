@@ -465,12 +465,14 @@ fn children_blocks<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize) -> Vec<Block
     }
     ctx.nesting += 1;
     let mut open: Vec<OpenDetails> = Vec::new();
+    // `<details>` tags past `MAX_NESTING`, read as content: their closing tags close nothing.
+    let mut ignored = 0;
     let mut out = Vec::new();
     for child in node.children() {
         if let NodeValue::HtmlBlock(html) = &child.data().value
             && has_details_tag(&html.literal)
         {
-            details_html(&html.literal, ctx, &mut open, &mut out);
+            details_html(&html.literal, ctx, &mut open, &mut ignored, &mut out);
             continue;
         }
         let target = match open.last_mut() {
@@ -480,7 +482,7 @@ fn children_blocks<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize) -> Vec<Block
         convert_block(child, ctx, depth, target);
     }
     while let Some(d) = open.pop() {
-        close_details(d, &mut open, &mut out);
+        close_details(d, ctx, &mut open, &mut out);
     }
     ctx.nesting -= 1;
     out
@@ -513,7 +515,8 @@ fn has_details_tag(html: &str) -> bool {
     lower.contains("<details") || lower.contains("</details")
 }
 
-fn close_details(d: OpenDetails, open: &mut [OpenDetails], out: &mut Vec<Block>) {
+fn close_details(d: OpenDetails, ctx: &mut Ctx, open: &mut [OpenDetails], out: &mut Vec<Block>) {
+    ctx.nesting -= 1;
     let target = match open.last_mut() {
         Some(parent) => &mut parent.blocks,
         None => out,
@@ -524,15 +527,23 @@ fn close_details(d: OpenDetails, open: &mut [OpenDetails], out: &mut Vec<Block>)
 }
 
 /// An HTML block with `<details>`, `<summary>` or `</details>` tags in it: the tags open and
-/// close disclosures, and the HTML between them is content.
-fn details_html(html: &str, ctx: &mut Ctx, open: &mut Vec<OpenDetails>, out: &mut Vec<Block>) {
+/// close disclosures, and the HTML between them is content. Each open disclosure counts as a
+/// container in `ctx.nesting`; past `MAX_NESTING` the tags are dropped and counted in `ignored`.
+fn details_html(
+    html: &str,
+    ctx: &mut Ctx,
+    open: &mut Vec<OpenDetails>,
+    ignored: &mut usize,
+    out: &mut Vec<Block>,
+) {
     let lower = html.to_ascii_lowercase();
     let mut at = 0;
     loop {
-        let next = ["<details", "</details", "<summary"]
-            .into_iter()
-            .filter_map(|tag| lower[at..].find(tag).map(|i| (at + i, tag)))
-            .min_by_key(|(i, _)| *i);
+        // Each `<` is looked at once, so thousands of tags read in one pass.
+        let next = lower[at..].match_indices('<').find_map(|(i, _)| {
+            let tags = ["<details", "</details", "<summary"];
+            tags.into_iter().find(|tag| lower[at + i..].starts_with(tag)).map(|tag| (at + i, tag))
+        });
         let end = next.map_or(html.len(), |(i, _)| i);
         let content = html_blocks(&html[at..end], ctx);
         match open.last_mut() {
@@ -543,7 +554,9 @@ fn details_html(html: &str, ctx: &mut Ctx, open: &mut Vec<OpenDetails>, out: &mu
         let Some(tag_end) = lower[start..].find('>').map(|i| start + i + 1) else { break };
         at = tag_end;
         match tag {
+            "<details" if ctx.nesting >= MAX_NESTING => *ignored += 1,
             "<details" => {
+                ctx.nesting += 1;
                 ctx.details += 1;
                 let open_attr = lower[start..tag_end]
                     .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
@@ -555,9 +568,10 @@ fn details_html(html: &str, ctx: &mut Ctx, open: &mut Vec<OpenDetails>, out: &mu
                     blocks: Vec::new(),
                 });
             }
+            "</details" if *ignored > 0 => *ignored -= 1,
             "</details" => {
                 if let Some(d) = open.pop() {
-                    close_details(d, open, out);
+                    close_details(d, ctx, open, out);
                 }
             }
             _ => {
@@ -1288,6 +1302,7 @@ mod tests {
             Block::Quote(c) | Block::Alert(_, c) => block_depth(c),
             Block::List(l) => l.items.iter().map(|i| block_depth(&i.blocks)).max().unwrap_or(0),
             Block::Footnotes(f) => f.iter().map(|n| block_depth(&n.blocks)).max().unwrap_or(0),
+            Block::Details { blocks, .. } => block_depth(blocks),
             _ => 0,
         };
         blocks.iter().map(|b| 1 + inner(b)).max().unwrap_or(0)
@@ -1325,6 +1340,16 @@ mod tests {
             let Block::Paragraph(inlines) = &doc.blocks[0] else { panic!() };
             assert!(inline_depth(inlines) <= MAX_INLINE_NESTING + 1);
             assert!(!inline_text(inlines).trim_matches('*').is_empty());
+        }
+
+        for text in [
+            format!("{}deep\n", "<details open>\n".repeat(300)),
+            format!("{}deep\n", "<details>\n".repeat(20_000)),
+            format!("> {}deep\n", "<details>\n> ".repeat(300)),
+        ] {
+            let doc = parse(&text);
+            assert!(block_depth(&doc.blocks) <= MAX_NESTING + 2);
+            assert!(format!("{:?}", doc.blocks).contains("deep"));
         }
     }
 
