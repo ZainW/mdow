@@ -1034,7 +1034,8 @@ impl App {
         for id in &front {
             self.place_web(*id);
         }
-        crate::webview::sync(&self.key, &front, self.quick_open.is_some() || self.sheet.is_some());
+        let covered = self.quick_open.is_some() || self.sheet.is_some() || self.zoomed.is_some();
+        crate::webview::sync(&self.key, &front, covered);
     }
 
     /// The document in front as a page for WebKit to print, or None for an HTML page (WebKit

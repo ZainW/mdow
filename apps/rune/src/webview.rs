@@ -284,7 +284,7 @@ mod imp {
     }
 
     /// Hides the web views of `window` other than `keep`, and all of them while `covered`
-    /// (Quick Open or a sheet is up: Rune draws those under native views).
+    /// (Quick Open, a sheet or a picture's preview is up: Rune draws those under native views).
     pub fn sync(window: &str, keep: &[u64], covered: bool) {
         WEBS.with_borrow(|webs| {
             for ((_, pane), web) in webs.iter().filter(|(_, w)| w.window == window) {
