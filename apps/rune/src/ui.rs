@@ -73,24 +73,30 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .pb(28.0)
                 .inert()
                 .child(
-                    text(t.text.clone())
-                        .font(theme::ui(12.5, 500.0))
-                        .color(p.text)
-                        .px(14.0)
-                        .py(8.0)
-                        .radius(8.0)
-                        .fill(p.elevated)
-                        .border(1.0, p.line)
-                        .shadow(6.0, 20.0, p.shadow)
+                    // A polite status, so screen readers say it too.
+                    rune_kit::headless::Toast::new("toast-text")
+                        .label(t.text.clone())
+                        .content(
+                            text(t.text.clone())
+                                .font(theme::ui(12.5, 500.0))
+                                .color(p.text)
+                                .px(14.0)
+                                .py(8.0)
+                                .radius(8.0)
+                                .fill(p.elevated)
+                                .border(1.0, p.line)
+                                .shadow(6.0, 20.0, p.shadow),
+                        )
+                        .build()
                         .transition(rune::Transition::opacity()),
                 ),
         );
     }
+    let height = cx.layout_size("window").map_or(800.0, |z| z[1]);
     if let Some(q) = &s.quick_open {
-        layer.push(crate::quick_open::view(s, q, &p, &k));
+        layer.push(crate::quick_open::view(s, q, &p, &k, height));
     }
     if let Some(sheet) = s.sheet {
-        let height = cx.layout_size("window").map_or(800.0, |z| z[1]);
         let mut above = Vec::new();
         layer.push(crate::sheets::view(s, sheet, &p, &k, height, &mut above));
         layer.extend(above);
@@ -247,10 +253,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         )
         .child(
             chrome_button("more", &icons::MORE, "More", p, s.tab().pane().doc.is_some(), None)
-                .on_drawn_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                    s.more_at = [r[0] + r[2] / 2.0, r[1] + r[3]];
-                    tx.live_only();
-                })
+                .has_popup(rune::HasPopup::Menu)
                 .on_press_tx(|s: &mut App, tx: &mut Tx| {
                     let split =
                         if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" };
@@ -319,25 +322,22 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
 fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
     let tab = s.tab();
     let width = cx.layout_size("card").map(|z| z[0]).unwrap_or(900.0);
-    let panes = tab.panes.len().max(1);
-    let split = tab.split.clamp(0.2, 0.8);
-    let mut inner = row().w_full().h_full().min_h(0.0);
+    let split = tab.panes.len() > 1;
+    let mut panes = Vec::new();
     for (i, pane) in tab.panes.iter().enumerate() {
-        if i > 0 {
-            inner = inner.child(split_handle(p, width));
-        }
-        let share = if panes == 1 {
-            1.0
-        } else if i == 0 {
-            split
-        } else {
-            1.0 - split
+        let share = match (split, i) {
+            (false, _) => 1.0,
+            (true, 0) => tab.split,
+            (true, _) => 1.0 - tab.split,
         };
-        let pane_width = (width - (panes as f32 - 1.0) * 7.0) * share;
-        let focused = i == tab.focus && panes > 1;
+        // Less the 1 point divider between split panes.
+        let pane_width = if split { (width - 1.0) * share } else { width };
         let id = pane.id;
         let content = match &pane.doc {
-            None => crate::welcome::view(s, p, k),
+            None => {
+                let height = cx.layout_size(&format!("pane-{id}")).map_or(0.0, |z| z[1]);
+                crate::welcome::view(s, p, height)
+            }
             Some(d) if d.error.is_some() => reader::error(d.error.unwrap(), &d.path, p),
             // WebKit draws the page in a native view laid over this one.
             Some(d) if d.html => {
@@ -358,8 +358,7 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         };
         let mut c = col()
             .key(format!("pane-{id}"))
-            .grow(share)
-            .w(0.0)
+            .w_full()
             .min_w(0.0)
             .h_full()
             .min_h(0.0)
@@ -369,12 +368,31 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
                     tab.focus = i;
                 }
             })
+            // A press only picks the pane: not a button.
+            .role("group")
             .child(content);
-        if focused {
+        if split && i == tab.focus {
             c = c.child(el().absolute(0.0, 0.0).w_full().h(2.0).fill(p.accent.alpha(0.5)).inert());
         }
-        inner = inner.child(c);
+        panes.push(c);
     }
+    let mut panes = panes.into_iter();
+    let first = panes.next().unwrap_or_else(el);
+    let inner = match panes.next() {
+        // Drag or arrow the line between them to share the width differently; double-click
+        // evens it.
+        Some(second) => rune_kit::SplitPane::horizontal(tab.split, first, second)
+            .key("split")
+            .min_sizes(200.0, 200.0)
+            .handle_size(7.0)
+            .divider_color(p.line)
+            .label("Resize panes")
+            .tab_stop(true)
+            .on_change(|s: &mut App, r| s.tab_mut().split = r)
+            .on_double_press(|s: &mut App| s.tab_mut().split = 0.5)
+            .build(k),
+        None => first,
+    };
     let mut card = col()
         .key("card")
         .w_full()
@@ -387,7 +405,7 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         .shadow(1.0, 3.0, p.shadow.alpha(p.shadow.a * 0.5))
         .child(inner);
     if let Some(f) = &s.find {
-        card = card.child(find_bar(f, s.front_is_html(), p, k));
+        card = card.child(find_bar(f, s.front_is_html(), k));
     }
     col()
         .grow(1.0)
@@ -401,91 +419,33 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         .child(card)
 }
 
-fn find_bar(f: &FindState, html: bool, p: &Palette, k: &rune_kit::Kit) -> El {
-    // WebKit says only whether a page has the text, not how often.
-    let count = if html {
-        match f.web_found {
-            Some(false) if !f.query.text.is_empty() => "No matches".into(),
-            _ => String::new(),
-        }
-    } else {
-        match (f.matches.len(), f.current) {
-            (0, _) if f.query.text.is_empty() => String::new(),
-            (0, _) => "No matches".into(),
-            (n, Some(c)) => format!("{} of {n}", c + 1),
-            (n, None) => format!("{n} matches"),
-        }
-    };
-    let field = rune_kit::TextInput::new(&f.query)
+fn find_bar(f: &FindState, html: bool, k: &rune_kit::Kit) -> El {
+    let mut bar = rune_kit::FindBar::new(&f.query)
         .placeholder("Find")
         .label("Find in document")
-        .leading_icon(&icons::SEARCH)
-        .width(Some(220.0))
+        .width(Some(380.0))
+        .control_size(rune_kit::ControlSize::Large)
+        .previous_shortcut("cmd+shift+g")
+        .next_shortcut("cmd+g")
+        .close_shortcut("escape")
         .on_edit(|s: &mut App| &mut s.find.as_mut().expect("find is open").query)
         .on_change(|s: &mut App, tx: &mut Tx| s.find_changed(tx))
-        .on_key(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| match &ev.key {
-            Key::Enter => {
-                s.find_step(!ev.mods.shift, tx);
-                true
-            }
-            Key::Escape => {
-                s.find = None;
-                true
-            }
-            _ => false,
-        })
-        .build(k)
-        .key("find-field");
-    row().key("find-bar").absolute(0.0, 10.0).w_full().justify_end().pr(14.0).child(
-        row()
-            .gap(6.0)
-            .center_y()
-            .padding(6.0)
-            .radius(10.0)
-            .fill(p.elevated)
-            .border(1.0, p.line)
-            .shadow(8.0, 24.0, p.shadow)
-            .child(field)
-            .child(
-                text(count)
-                    .font(TextStyle_tnum(theme::ui(11.5, 500.0)))
-                    .color(p.tertiary)
-                    .min_w(64.0)
-                    .align(rune::Align::End),
-            )
-            .child(
-                chrome_button(
-                    "find-prev",
-                    &icons::CHEVRON_UP,
-                    label("Previous (⇧⌘G)"),
-                    p,
-                    html || !f.matches.is_empty(),
-                    None,
-                )
-                .on_press_tx(|s: &mut App, tx: &mut Tx| s.find_step(false, tx)),
-            )
-            .child(
-                chrome_button(
-                    "find-next",
-                    &icons::CHEVRON_DOWN,
-                    label("Next (⌘G)"),
-                    p,
-                    html || !f.matches.is_empty(),
-                    None,
-                )
-                .on_press_tx(|s: &mut App, tx: &mut Tx| s.find_step(true, tx)),
-            )
-            .child(
-                chrome_button("find-close", &icons::CLOSE, "Close (Esc)", p, true, None)
-                    .on_press(|s: &mut App| s.find = None),
-            )
-            .transition(rune::Transition::opacity()),
-    )
-}
-
-#[allow(non_snake_case)]
-fn TextStyle_tnum(style: rune::TextStyle) -> rune::TextStyle {
-    rune::TextStyle { features: "'tnum' 1", ..style }
+        .on_step(|s: &mut App, forward, tx: &mut Tx| s.find_step(forward, tx))
+        .on_close(|s: &mut App, _tx: &mut Tx| s.find = None);
+    bar = if html {
+        // WebKit says only whether a page has the text, not how often.
+        let missing = f.web_found == Some(false) && !f.query.text.is_empty();
+        bar.status_text(if missing { "No matches" } else { "" })
+    } else {
+        bar.matches(f.current, f.matches.len())
+    };
+    row()
+        .key("find-bar")
+        .absolute(0.0, 10.0)
+        .w_full()
+        .justify_end()
+        .pr(14.0)
+        .child(bar.build(k).transition(rune::Transition::opacity()))
 }
 
 /// Keys the menus don't cover: Escape closes whatever floats, and ⌘1–9 pick tabs when the
@@ -538,23 +498,4 @@ fn sidebar_handle() -> El {
             }
         })
         .on_double_press(|s: &mut App| s.prefs = crate::prefs::update(|p| p.sidebar_width = 240.0))
-}
-
-/// The line between split panes: drag to share the width differently, double-click to even it.
-fn split_handle(p: &Palette, width: f32) -> El {
-    row()
-        .key("split-resize")
-        .w(7.0)
-        .h_full()
-        .justify_center()
-        .cursor(rune::Cursor::ResizeColumn)
-        .label("Resize panes")
-        .child(el().w(1.0).h_full().fill(p.line))
-        .on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
-            if d.phase == rune::Phase::Down {
-                d.data = s.tab().split;
-            }
-            s.tab_mut().split = (d.data + d.dx / width.max(1.0)).clamp(0.2, 0.8);
-        })
-        .on_double_press(|s: &mut App| s.tab_mut().split = 0.5)
 }

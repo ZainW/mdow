@@ -148,7 +148,7 @@ fn choose(s: &mut App, tx: &mut Tx) {
     }
 }
 
-pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit) -> El {
+pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_height: f32) -> El {
     let list = items(s, &q.query.text);
     let selected = q.selected.min(list.len().saturating_sub(1));
     let field = rune_kit::TextInput::new(&q.query)
@@ -194,7 +194,7 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit) -> El {
         .build(k)
         .key("quick-open-field");
 
-    let mut rows = col().w_full().px(6.0).pb(6.0);
+    let mut rows = col().w_full().px(6.0).pb(6.0).role("listbox").label("Results");
     if list.is_empty() {
         rows = rows.child(
             text("No results").font(theme::ui(13.0, 400.0)).color(p.tertiary).px(12.0).py(10.0),
@@ -262,7 +262,8 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit) -> El {
             col()
                 .key("quick-open-list")
                 .w_full()
-                .h((list.len().max(1) as f32 * 36.0 + 12.0).min(384.0))
+                // Ten rows, fewer when the window is too short to show them below the field.
+                .h((list.len().max(1) as f32 * 36.0 + 12.0).min(384.0).min(window_height - 160.0))
                 .scroll(rune::ScrollSpec { stick_bottom: false })
                 .child(rows)
                 .scroll_bar(k),
@@ -275,5 +276,6 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit) -> El {
         .h_full()
         .pt(72.0)
         .modal(true, |s: &mut App| s.quick_open = None)
+        .label("Quick Open")
         .child(row().w_full().justify_center().child(panel))
 }

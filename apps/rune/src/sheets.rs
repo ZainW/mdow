@@ -59,6 +59,7 @@ pub fn view(
         .center()
         .fill(rune::Color::BLACK.alpha(if p.dark { 0.35 } else { 0.12 }))
         .modal(true, |s: &mut App| s.sheet = None)
+        .label(title)
         .child(panel)
 }
 
@@ -131,9 +132,10 @@ fn setting(label: &str, detail: Option<&str>, control: El, p: &Palette) -> El {
     row().w_full().gap(16.0).center_y().child(left).child(control)
 }
 
-/// A native pop-up menu button listing `options`.
+/// A native pop-up menu button for the setting `name`, listing `options`.
 fn picker(
     key: &'static str,
+    name: &str,
     current: &str,
     options: Vec<(String, String)>,
     p: &Palette,
@@ -153,7 +155,8 @@ fn picker(
         .border(1.0, p.line)
         .hover(p.hover)
         .role("combobox")
-        .label(shown.clone())
+        .label(format!("{name}: {shown}"))
+        .focusable(true)
         .child(text(shown).font(theme::ui(12.5, 500.0)).color(p.text))
         .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(p.tertiary))
         .on_press_tx(move |_s: &mut App, tx: &mut Tx| {
@@ -167,6 +170,7 @@ fn picker(
 }
 
 fn segmented<T: Copy + PartialEq + 'static>(
+    label: &str,
     all: &'static [T],
     current: T,
     name: fn(T) -> &'static str,
@@ -176,6 +180,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
     let labels: Vec<&str> = all.iter().map(|v| name(*v)).collect();
     let selected = all.iter().position(|v| *v == current);
     rune_kit::SegmentedControl::new(&labels, selected)
+        .label(label)
         .fit()
         .on_pick(move |s: &mut App, i: usize, _tx: &mut Tx| {
             if let Some(v) = all.get(i).copied() {
@@ -188,9 +193,12 @@ fn segmented<T: Copy + PartialEq + 'static>(
 fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El {
     let pr = &s.prefs;
     let appearance =
-        segmented(&Appearance::ALL, pr.appearance, Appearance::name, k, |pr, v| pr.appearance = v);
+        segmented("Theme", &Appearance::ALL, pr.appearance, Appearance::name, k, |pr, v| {
+            pr.appearance = v
+        });
     let body_font = picker(
         "body-font",
+        "Text font",
         BodyFont::ALL.iter().position(|f| *f == pr.body_font).unwrap_or(0).to_string().as_str(),
         BodyFont::ALL
             .iter()
@@ -206,6 +214,7 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
     );
     let code_font = picker(
         "code-font",
+        "Code font",
         CodeFont::ALL.iter().position(|f| *f == pr.code_font).unwrap_or(0).to_string().as_str(),
         CodeFont::ALL
             .iter()
@@ -219,12 +228,22 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
             }
         },
     );
-    let spacing = segmented(&LineSpacing::ALL, pr.line_spacing, LineSpacing::name, k, |pr, v| {
-        pr.line_spacing = v
-    });
-    let width = segmented(&ReadingWidth::ALL, pr.reading_width, ReadingWidth::name, k, |pr, v| {
-        pr.reading_width = v
-    });
+    let spacing = segmented(
+        "Line spacing",
+        &LineSpacing::ALL,
+        pr.line_spacing,
+        LineSpacing::name,
+        k,
+        |pr, v| pr.line_spacing = v,
+    );
+    let width = segmented(
+        "Text width",
+        &ReadingWidth::ALL,
+        pr.reading_width,
+        ReadingWidth::name,
+        k,
+        |pr, v| pr.reading_width = v,
+    );
     let size = row()
         .gap(4.0)
         .center_y()
@@ -232,7 +251,7 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
             chrome_button(
                 "text-smaller",
                 &icons::CHEVRON_DOWN,
-                "Smaller",
+                "Smaller Text",
                 p,
                 pr.text_size > 11.0,
                 None,
@@ -252,7 +271,7 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
             chrome_button(
                 "text-larger",
                 &icons::CHEVRON_UP,
-                "Larger",
+                "Larger Text",
                 p,
                 pr.text_size < 28.0,
                 None,
@@ -317,7 +336,12 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
                 setting("Text font", None, body_font, p),
                 setting("Code font", None, code_font, p),
                 setting("Text size", None, size, p),
-                setting("Zoom", Some("⌘+ and ⌘- change it from anywhere."), zoom, p),
+                setting(
+                    "Zoom",
+                    Some(crate::platform::label("⌘+ and ⌘- change it from anywhere.")),
+                    zoom,
+                    p,
+                ),
                 setting("Line spacing", None, spacing, p),
                 setting("Text width", None, width, p),
             ],

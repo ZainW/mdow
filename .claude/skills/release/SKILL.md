@@ -9,7 +9,7 @@ Do this on a clean `main` that matches `origin/main`. Do not skip changelog/RSS.
 
 ## 1. Version
 
-Bump `version` in the root `package.json`. The Mac bundle (`apps/rune/scripts/bundle.sh`) and the Linux packages read it, and the release workflow fails if it does not match the tag. Leave `apps/web/package.json` alone.
+Bump `version` in the root `package.json`. The Mac bundle (`apps/rune/scripts/bundle.sh`) and the Linux packages read it, and the release workflow fails if it does not match the tag. Set the same `version` in `apps/rune/Cargo.toml` (the companion reports it to agents) and run `cargo check` in `apps/rune` so `Cargo.lock` follows. Leave `apps/web/package.json` alone.
 
 Patch for fixes and small additions. Minor for user-facing features. Match recent history (`1.5.1` command palette, `1.4.1` native beta).
 
