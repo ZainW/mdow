@@ -1888,7 +1888,7 @@ dependencies = [
 
 [[package]]
 name = "mdow-rune"
-version = "1.16.3"
+version = "1.18.0"
 dependencies = [
  "block2 0.6.2",
  "comrak",
