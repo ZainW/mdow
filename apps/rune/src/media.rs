@@ -137,9 +137,9 @@ impl Media {
             }
             ImageSrc::File(path) => {
                 let dir = path.parent().map(|p| p.to_path_buf());
-                self.spawn(move || match read_file(&path) {
+                self.spawn(move || match crate::files::read_bounded(&path, MAX_IMAGE_BYTES) {
                     Ok(bytes) => decode(key, bytes, dir),
-                    Err(e) => Done::Failed(key, e),
+                    Err(e) => Done::Failed(key, e.title().to_string()),
                 });
             }
             ImageSrc::Remote(url) => {
@@ -243,23 +243,6 @@ impl Media {
     }
 }
 
-/// A local picture: a regular file (a pipe would block and a device never ends), of a sane size.
-fn read_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() {
-        return Err("Not a file".into());
-    }
-    if meta.len() > MAX_IMAGE_BYTES {
-        return Err("The image is too large.".into());
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX_IMAGE_BYTES).read_to_end(&mut bytes))
-        .map_err(|e| e.to_string())?;
-    Ok(bytes)
-}
-
 fn fetch(url: &str, timeout: std::time::Duration) -> Result<Vec<u8>, String> {
     let config = ureq::Agent::config_builder().timeout_global(Some(timeout)).build();
     let agent = ureq::Agent::new_with_config(config);
@@ -349,13 +332,6 @@ pub fn math_svg(tex: &str, color: &str, size: f32, display: bool) -> Result<(Str
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn pictures_that_never_end_fail() {
-        assert!(read_file(std::path::Path::new("/dev/zero")).is_err());
-        assert!(read_file(std::path::Path::new("/")).is_err());
-    }
 
     #[test]
     fn a_server_that_never_answers_times_out() {

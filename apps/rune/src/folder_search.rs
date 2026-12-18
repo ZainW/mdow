@@ -106,20 +106,17 @@ fn style() -> ReadStyle {
     }
 }
 
-/// The texts of the document at `path`, from `cache` while it's unchanged; none for a file too
-/// large or not text.
+/// The texts of the document at `path`, from `cache` while it's unchanged; none for a file that
+/// can't be read or is too large, and an empty list for one that isn't text.
 fn texts(path: &Path, cache: &Cache) -> Option<Arc<[String]>> {
     let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > MAX_BYTES {
-        return None;
-    }
     let stamp = (meta.modified().ok(), meta.len());
     if let Some((at, texts)) = cache.lock().unwrap().get(path)
         && *at == stamp
     {
         return Some(texts.clone());
     }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = files::read_bounded(path, MAX_BYTES).ok()?;
     let mut out = Vec::new();
     if !bytes[..bytes.len().min(8192)].contains(&0) {
         let text = String::from_utf8_lossy(&bytes);
@@ -650,6 +647,22 @@ mod tests {
         assert_eq!(r.files.len(), 1);
         assert_eq!(files::display_name(&r.files[0].path), "b.md");
         assert_eq!(search(&paths, "word", &Cache::default(), &|| true), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_pipes_and_devices() {
+        let (dir, mut paths) = folder(&[("b.md", "word")]);
+        // A pipe would block the search forever; a device would fill memory.
+        assert!(
+            std::process::Command::new("mkfifo").arg(dir.join("a.md")).status().unwrap().success()
+        );
+        std::os::unix::fs::symlink("/dev/zero", dir.join("c.md")).unwrap();
+        paths.insert(0, dir.join("a.md"));
+        paths.push(dir.join("c.md"));
+        let r = search(&paths, "word", &Cache::default(), &never).unwrap();
+        assert_eq!(r.files.len(), 1);
+        assert_eq!(files::display_name(&r.files[0].path), "b.md");
     }
 
     #[test]

@@ -74,31 +74,37 @@ impl ErrorKind {
 pub const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn read_document(path: &Path) -> Result<String, ErrorKind> {
+    let bytes = read_bounded(path, MAX_DOCUMENT_BYTES)?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
+/// The bytes of the file at `path`, no more than `max` of them. Only regular files: a pipe never
+/// answers and a device never ends.
+pub fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, ErrorKind> {
     use std::io::Read;
     let kind = |err: std::io::Error| match err.kind() {
         std::io::ErrorKind::NotFound => ErrorKind::NotFound,
         std::io::ErrorKind::PermissionDenied => ErrorKind::PermissionDenied,
         _ => ErrorKind::ReadError,
     };
-    // Only regular files: a pipe never answers and a device never ends.
     let meta = std::fs::metadata(path).map_err(kind)?;
     if !meta.is_file() {
         return Err(ErrorKind::ReadError);
     }
-    if meta.len() > MAX_DOCUMENT_BYTES {
+    if meta.len() > max {
         return Err(ErrorKind::TooLarge);
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     std::fs::File::open(path)
-        .and_then(|f| f.take(MAX_DOCUMENT_BYTES + 1).read_to_end(&mut bytes))
+        .and_then(|f| f.take(max + 1).read_to_end(&mut bytes))
         .map_err(kind)?;
-    if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+    if bytes.len() as u64 > max {
         return Err(ErrorKind::TooLarge);
     }
-    Ok(match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-    })
+    Ok(bytes)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
