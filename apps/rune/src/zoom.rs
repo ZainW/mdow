@@ -37,33 +37,15 @@ pub fn pictures<'a>(block: &'a Block, toggled: &HashSet<usize>) -> Vec<(&'a Imag
         toggled: &HashSet<usize>,
         out: &mut Vec<(&'a Image, bool)>,
     ) {
-        match b {
-            Block::Images(images) => out.extend(images.iter().map(|i| (i, shown))),
-            Block::Details { id, open, blocks, .. } => {
-                let shown = shown && *open != toggled.contains(id);
-                blocks.iter().for_each(|b| walk(b, shown, toggled, out));
+        let shown = match b {
+            Block::Images(images) => {
+                out.extend(images.iter().map(|i| (i, shown)));
+                return;
             }
-            Block::Quote(blocks) | Block::Alert(_, blocks) => {
-                blocks.iter().for_each(|b| walk(b, shown, toggled, out));
-            }
-            Block::Definitions(defs) => defs
-                .iter()
-                .flat_map(|d| d.details.iter().flatten())
-                .for_each(|b| walk(b, shown, toggled, out)),
-            Block::List(list) => {
-                list.items.iter().flat_map(|i| &i.blocks).for_each(|b| walk(b, shown, toggled, out))
-            }
-            Block::Footnotes(notes) => {
-                notes.iter().flat_map(|n| &n.blocks).for_each(|b| walk(b, shown, toggled, out))
-            }
-            Block::Heading { .. }
-            | Block::Paragraph(_)
-            | Block::Code(_)
-            | Block::Mermaid(_)
-            | Block::Table(_)
-            | Block::Rule
-            | Block::Math(_) => {}
-        }
+            Block::Details { id, open, .. } => shown && *open != toggled.contains(id),
+            _ => shown,
+        };
+        b.children().flatten().for_each(|b| walk(b, shown, toggled, out));
     }
     let mut out = Vec::new();
     walk(block, true, toggled, &mut out);

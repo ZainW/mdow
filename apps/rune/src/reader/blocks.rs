@@ -916,16 +916,9 @@ fn walk_texts(
         Block::Code(chunk) => out.push(chunk.text().to_string()),
         Block::Mermaid(code) => out.push(code.to_string()),
         Block::Math(tex) => out.push(tex.trim().to_string()),
-        Block::Quote(blocks) | Block::Alert(_, blocks) => {
-            for b in blocks {
+        Block::Quote(_) | Block::Alert(..) | Block::List(_) | Block::Footnotes(_) => {
+            for b in b.children().flatten() {
                 walk_texts(b, out, details, st, p);
-            }
-        }
-        Block::List(list) => {
-            for item in &list.items {
-                for b in &item.blocks {
-                    walk_texts(b, out, details, st, p);
-                }
             }
         }
         Block::Table(table) => {
@@ -954,13 +947,6 @@ fn walk_texts(
             details.push((*id, *open, start..out.len()));
         }
         Block::Images(_) | Block::Rule => {}
-        Block::Footnotes(notes) => {
-            for note in notes {
-                for b in &note.blocks {
-                    walk_texts(b, out, details, st, p);
-                }
-            }
-        }
     }
 }
 

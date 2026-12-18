@@ -61,6 +61,28 @@ pub enum Inline {
     FootnoteRef(String),
 }
 
+impl Inline {
+    /// The inlines this one formats: what's emphasised, linked and the like.
+    pub fn children(&self) -> &[Inline] {
+        match self {
+            Inline::Strong(c)
+            | Inline::Emph(c)
+            | Inline::Strike(c)
+            | Inline::Underline(c)
+            | Inline::Mark(c)
+            | Inline::Sup(c)
+            | Inline::Sub(c)
+            | Inline::Link { children: c, .. } => c,
+            Inline::Text(_)
+            | Inline::Code(_)
+            | Inline::Image { .. }
+            | Inline::Break
+            | Inline::Math(_)
+            | Inline::FootnoteRef(_) => &[],
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Whole,
@@ -229,6 +251,52 @@ impl Block {
             Block::Rule => (2.0, 2.0),
             Block::Math(_) => (1.0, 1.0),
             Block::Footnotes(_) => (2.0, 0.0),
+        }
+    }
+
+    /// The runs of blocks directly inside this one, in reading order.
+    pub fn children(&self) -> Box<dyn Iterator<Item = &[Block]> + '_> {
+        match self {
+            Block::Quote(blocks) | Block::Alert(_, blocks) | Block::Details { blocks, .. } => {
+                Box::new(std::iter::once(&blocks[..]))
+            }
+            Block::List(list) => Box::new(list.items.iter().map(|i| &i.blocks[..])),
+            Block::Footnotes(notes) => Box::new(notes.iter().map(|n| &n.blocks[..])),
+            Block::Definitions(defs) => {
+                Box::new(defs.iter().flat_map(|d| d.details.iter().map(Vec::as_slice)))
+            }
+            Block::Heading { .. }
+            | Block::Paragraph(_)
+            | Block::Code(_)
+            | Block::Mermaid(_)
+            | Block::Table(_)
+            | Block::Images(_)
+            | Block::Rule
+            | Block::Math(_) => Box::new(std::iter::empty()),
+        }
+    }
+
+    /// The runs of text this block holds itself, outside its children: a paragraph, a heading,
+    /// a summary, a term or a table cell.
+    pub fn inlines(&self) -> Box<dyn Iterator<Item = &[Inline]> + '_> {
+        match self {
+            Block::Heading { inlines, .. } | Block::Paragraph(inlines) => {
+                Box::new(std::iter::once(&inlines[..]))
+            }
+            Block::Details { summary, .. } => Box::new(std::iter::once(&summary[..])),
+            Block::Definitions(defs) => Box::new(defs.iter().map(|d| &d.term[..])),
+            Block::Table(t) => {
+                Box::new(std::iter::once(&t.head).chain(&t.rows).flatten().map(Vec::as_slice))
+            }
+            Block::Quote(_)
+            | Block::Alert(..)
+            | Block::List(_)
+            | Block::Footnotes(_)
+            | Block::Code(_)
+            | Block::Mermaid(_)
+            | Block::Images(_)
+            | Block::Rule
+            | Block::Math(_) => Box::new(std::iter::empty()),
         }
     }
 }
@@ -1298,13 +1366,7 @@ mod tests {
     }
 
     fn block_depth(blocks: &[Block]) -> usize {
-        let inner = |b: &Block| match b {
-            Block::Quote(c) | Block::Alert(_, c) => block_depth(c),
-            Block::List(l) => l.items.iter().map(|i| block_depth(&i.blocks)).max().unwrap_or(0),
-            Block::Footnotes(f) => f.iter().map(|n| block_depth(&n.blocks)).max().unwrap_or(0),
-            Block::Details { blocks, .. } => block_depth(blocks),
-            _ => 0,
-        };
+        let inner = |b: &Block| b.children().map(block_depth).max().unwrap_or(0);
         blocks.iter().map(|b| 1 + inner(b)).max().unwrap_or(0)
     }
 

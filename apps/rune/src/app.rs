@@ -1746,28 +1746,10 @@ fn first_document(tree: &[files::TreeNode], folder: &Path) -> Option<PathBuf> {
 
 fn collect_assets(blocks: &[Block], out: &mut Vec<Block>) {
     for b in blocks {
-        match b {
-            Block::Math(_) | Block::Images(_) => out.push(b.clone()),
-            Block::Quote(c) | Block::Alert(_, c) | Block::Details { blocks: c, .. } => {
-                collect_assets(c, out)
-            }
-            Block::List(l) => {
-                for item in &l.items {
-                    collect_assets(&item.blocks, out);
-                }
-            }
-            Block::Footnotes(notes) => {
-                for n in notes {
-                    collect_assets(&n.blocks, out);
-                }
-            }
-            Block::Definitions(defs) => {
-                for details in defs.iter().flat_map(|d| d.details.iter()) {
-                    collect_assets(details, out);
-                }
-            }
-            _ => {}
+        if let Block::Math(_) | Block::Images(_) = b {
+            out.push(b.clone());
         }
+        b.children().for_each(|c| collect_assets(c, out));
     }
 }
 
@@ -1775,87 +1757,24 @@ fn collect_assets(blocks: &[Block], out: &mut Vec<Block>) {
 fn collect_formulas(blocks: &[Block], out: &mut Vec<String>) {
     fn inlines(list: &[doc::Inline], out: &mut Vec<String>) {
         for i in list {
-            match i {
-                doc::Inline::Math(tex) => out.push(tex.clone()),
-                doc::Inline::Strong(c)
-                | doc::Inline::Emph(c)
-                | doc::Inline::Strike(c)
-                | doc::Inline::Underline(c)
-                | doc::Inline::Mark(c)
-                | doc::Inline::Sup(c)
-                | doc::Inline::Sub(c)
-                | doc::Inline::Link { children: c, .. } => inlines(c, out),
-                _ => {}
+            if let doc::Inline::Math(tex) = i {
+                out.push(tex.clone());
             }
+            inlines(i.children(), out);
         }
     }
     for b in blocks {
-        match b {
-            Block::Paragraph(i) | Block::Heading { inlines: i, .. } => inlines(i, out),
-            Block::Quote(c) | Block::Alert(_, c) => collect_formulas(c, out),
-            Block::Details { summary, blocks, .. } => {
-                inlines(summary, out);
-                collect_formulas(blocks, out);
-            }
-            Block::List(l) => {
-                for item in &l.items {
-                    collect_formulas(&item.blocks, out);
-                }
-            }
-            Block::Table(t) => {
-                for row in std::iter::once(&t.head).chain(t.rows.iter()) {
-                    for cell in row {
-                        inlines(cell, out);
-                    }
-                }
-            }
-            Block::Footnotes(notes) => {
-                for n in notes {
-                    collect_formulas(&n.blocks, out);
-                }
-            }
-            Block::Definitions(defs) => {
-                for def in defs {
-                    inlines(&def.term, out);
-                    for details in &def.details {
-                        collect_formulas(details, out);
-                    }
-                }
-            }
-            _ => {}
-        }
+        b.inlines().for_each(|i| inlines(i, out));
+        b.children().for_each(|c| collect_formulas(c, out));
     }
 }
 
 /// Whether `b` holds a reference to footnote `label`.
 fn block_refers(b: &Block, label: &str) -> bool {
     fn inlines(list: &[doc::Inline], label: &str) -> bool {
-        list.iter().any(|i| match i {
-            doc::Inline::FootnoteRef(l) => l == label,
-            doc::Inline::Strong(c)
-            | doc::Inline::Emph(c)
-            | doc::Inline::Strike(c)
-            | doc::Inline::Underline(c)
-            | doc::Inline::Mark(c)
-            | doc::Inline::Sup(c)
-            | doc::Inline::Sub(c)
-            | doc::Inline::Link { children: c, .. } => inlines(c, label),
-            _ => false,
+        list.iter().any(|i| {
+            matches!(i, doc::Inline::FootnoteRef(l) if l == label) || inlines(i.children(), label)
         })
     }
-    match b {
-        Block::Paragraph(i) | Block::Heading { inlines: i, .. } => inlines(i, label),
-        Block::Quote(c) | Block::Alert(_, c) => c.iter().any(|b| block_refers(b, label)),
-        Block::Details { summary, blocks, .. } => {
-            inlines(summary, label) || blocks.iter().any(|b| block_refers(b, label))
-        }
-        Block::List(l) => l.items.iter().any(|it| it.blocks.iter().any(|b| block_refers(b, label))),
-        Block::Definitions(defs) => defs.iter().any(|d| {
-            inlines(&d.term, label) || d.details.iter().flatten().any(|b| block_refers(b, label))
-        }),
-        Block::Table(t) => std::iter::once(&t.head)
-            .chain(t.rows.iter())
-            .any(|r| r.iter().any(|c| inlines(c, label))),
-        _ => false,
-    }
+    b.inlines().any(|i| inlines(i, label)) || b.children().flatten().any(|b| block_refers(b, label))
 }
