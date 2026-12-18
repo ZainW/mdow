@@ -640,8 +640,9 @@ fn pictures_and_formulas_in_a_line_stand_in_it_follow_links_and_copy_as_text() {
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
 }
 
-/// A runtime showing `doc` from a folder with two pictures, `a.svg` and `b.svg`, both loaded.
-fn with_pictures(doc: &str) -> Runtime<App> {
+/// A runtime showing `doc` from a folder with three pictures, `a.svg` and `b.svg` loaded and
+/// `c.svg` not yet, and the folder.
+fn with_pictures(doc: &str) -> (TempDir, Runtime<App>) {
     let dir = fixture();
     let svg = |w, h| {
         format!(
@@ -650,6 +651,7 @@ fn with_pictures(doc: &str) -> Runtime<App> {
     };
     std::fs::write(dir.join("a.svg"), svg(400, 200)).unwrap();
     std::fs::write(dir.join("b.svg"), svg(300, 300)).unwrap();
+    std::fs::write(dir.join("c.svg"), svg(200, 100)).unwrap();
     std::fs::write(dir.join("pictures.md"), doc).unwrap();
     let mut rt = runtime(vec![dir.join("pictures.md")]);
     let sources = ["a.svg", "b.svg"].map(|n| crate::doc::ImageSrc::File(dir.join(n)));
@@ -672,14 +674,14 @@ fn with_pictures(doc: &str) -> Runtime<App> {
         });
     }
     rt.frame(1.0 / 60.0);
-    rt
+    (dir, rt)
 }
 
 #[test]
 fn pictures_open_large_step_and_close() {
     use crate::zoom::Zoomed;
     use rune::{Key, KeyEvent, Mods};
-    let mut rt = with_pictures(
+    let (_dir, mut rt) = with_pictures(
         "# Pictures\n\n![A](a.svg)\n\nBetween.\n\n![B](b.svg)\n\n[![Linked](a.svg)](https://example.com)\n",
     );
     let pane = rt.state.tab().pane().id;
@@ -721,10 +723,49 @@ fn pictures_open_large_step_and_close() {
 }
 
 #[test]
+fn pictures_far_down_the_page_are_stops_too() {
+    use crate::zoom::Zoomed;
+    use rune::{Key, KeyEvent, Mods};
+    let filler: String = (0..200).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    let (dir, mut rt) = with_pictures(&format!(
+        "![A](a.svg)\n\n![Gone](gone.svg)\n\n{filler}![C](c.svg)\n\n![B](b.svg)\n"
+    ));
+    let pane = rt.state.tab().pane().id;
+    let at = |row| Zoomed { pane, row, index: 0 };
+    let key = |rt: &mut Runtime<App>, key: Key| {
+        rt.key(KeyEvent { key, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+    };
+    let wait = |rt: &mut Runtime<App>, what: &str, done: &dyn Fn(&App) -> bool| {
+        let began = std::time::Instant::now();
+        while !done(&rt.state) {
+            assert!(began.elapsed().as_secs() < 10, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    let gone = crate::media::image_key(&crate::doc::ImageSrc::File(dir.join("gone.svg")));
+    wait(&mut rt, "the missing picture fails", &|s| {
+        matches!(s.media.get(&gone), Some(crate::media::Asset::Failed(_)))
+    });
+
+    rt.click(&at(0).id());
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.zoomed, Some(at(0)), "it stays until the next one loads");
+    wait(&mut rt, "the next picture loads and shows", &|s| s.zoomed == Some(at(202)));
+    assert!(rt.find(&format!("image-preview-body/{}", at(202).id())).is_some(), "it shows");
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.zoomed, Some(at(203)), "a picture already loaded shows at once");
+    key(&mut rt, Key::Left);
+    key(&mut rt, Key::Left);
+    assert_eq!(rt.state.zoomed, Some(at(0)), "one that failed to load isn't a stop");
+}
+
+#[test]
 fn pictures_after_closed_details_open_themselves() {
     use crate::zoom::Zoomed;
     use rune::{Key, KeyEvent, Mods};
-    let mut rt = with_pictures(concat!(
+    let (_dir, mut rt) = with_pictures(concat!(
         "<details open>\n<summary>Outer</summary>\n\n",
         "<details>\n<summary>Inner</summary>\n\n![X](a.svg)\n\n</details>\n\n",
         "![Y](b.svg)\n\n</details>\n",

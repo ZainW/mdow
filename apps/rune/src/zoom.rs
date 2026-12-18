@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 /// A picture by where the reader draws it: the pane, its row, and its place among the row's
 /// pictures.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Zoomed {
     pub pane: u64,
     pub row: usize,
@@ -89,31 +89,69 @@ fn ready(s: &App, image: &Image) -> Option<(rune::Image, [f32; 2])> {
     }
 }
 
+/// Whether ← and → stop at `image`: it opens large, and hasn't failed to load.
+fn stop(s: &App, image: &Image) -> bool {
+    image.link.is_none()
+        && !matches!(s.media.get(&media::image_key(&image.src)), Some(Asset::Failed(_)))
+}
+
 impl App {
     pub fn open_picture(&mut self, z: Zoomed, tx: &mut Tx) {
         self.picture_zoom.reset();
         self.zoomed = Some(z);
+        self.zoom_next = None;
         tx.focus(image_zoom::KEY, false);
     }
 
-    /// ← and → in the preview: the previous or next picture that opens large, at once, with
-    /// the page scrolled to it so it flies back to where it shows.
+    /// ← and → in the preview: the previous or next picture in the document that opens large,
+    /// with the page scrolled to it so it flies back to where it shows. One not loaded yet is
+    /// asked for, and shows once it has loaded.
     fn step_picture(&mut self, forward: bool, tx: &mut Tx) -> bool {
         let Some(z) = self.zoomed else { return false };
-        let all: Vec<Zoomed> = every_picture(self, z.pane)
-            .filter(|(_, image)| ready(self, image).is_some())
-            .map(|(z, _)| z)
-            .collect();
-        let at = all.iter().position(|x| *x == z).unwrap_or(0);
-        let next =
-            if forward { all.get(at + 1) } else { at.checked_sub(1).and_then(|i| all.get(i)) };
-        if let Some(&next) = next {
-            self.picture_zoom.reset();
-            self.zoomed = Some(next);
-            tx.instant();
-            tx.scroll_into_view(reader::row_key(next.pane, next.row));
+        let from = self.zoom_next.unwrap_or(z);
+        let next = {
+            let mut stops = every_picture(self, z.pane).filter(|(_, image)| stop(self, image));
+            let next = if forward {
+                stops.find(|(x, _)| *x > from)
+            } else {
+                stops.take_while(|(x, _)| *x < from).last()
+            };
+            next.map(|(next, image)| (next, image.src.clone(), ready(self, image).is_some()))
+        };
+        let Some((next, src, ready)) = next else { return true };
+        tx.scroll_into_view(reader::row_key(next.pane, next.row));
+        if ready {
+            self.show_next(next, tx);
+        } else {
+            self.media.request_image(&src);
+            self.zoom_next = Some(next);
         }
         true
+    }
+
+    fn show_next(&mut self, next: Zoomed, tx: &mut Tx) {
+        self.picture_zoom.reset();
+        self.zoomed = Some(next);
+        self.zoom_next = None;
+        tx.instant();
+    }
+
+    /// Closes the picture whose document went away or changed under it, and shows the one ←
+    /// or → went to once it has loaded. Whether anything changed.
+    pub fn sync_zoom(&mut self, tx: &mut Tx) -> bool {
+        let before = (self.zoomed, self.zoom_next);
+        if self.zoomed.is_none_or(|z| image(self, z).is_none()) {
+            self.zoomed = None;
+            self.zoom_next = None;
+        }
+        if let Some(next) = self.zoom_next {
+            match image(self, next) {
+                Some(i) if ready(self, i).is_some() => self.show_next(next, tx),
+                Some(i) if stop(self, i) => {}
+                _ => self.zoom_next = None,
+            }
+        }
+        (self.zoomed, self.zoom_next) != before
     }
 }
 
