@@ -153,12 +153,11 @@ pub fn close(thread: &str) {
 
 pub fn stop_all() {
     let mut st = lock();
+    let Some(mut child) = st.child.take() else { return };
     st.stdin = None;
     st.threads.clear();
-    if let Some(mut child) = st.child.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn write(message: &Value) {
