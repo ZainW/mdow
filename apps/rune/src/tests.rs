@@ -287,6 +287,28 @@ fn the_keyboard_moves_through_folder_search_results() {
 }
 
 #[test]
+fn editing_a_document_searches_the_folder_again() {
+    let dir = fixture();
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    std::fs::write(&notes, "One needle.\n").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 1);
+    // Saved again: the folder lists the same documents.
+    std::fs::write(&notes, "One needle.\n\nTwo needles.\n").unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&notes), tx);
+    });
+    finish_search(&mut rt);
+    assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 2);
+}
+
+#[test]
 fn folder_search_opens_no_match_of_a_query_it_has_replaced() {
     let dir = fixture();
     std::fs::write(dir.join("notes.md"), "A needle.\n").unwrap();

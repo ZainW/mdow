@@ -147,6 +147,10 @@ impl Scan {
         };
         now != self.listed.get(path).copied()
     }
+
+    pub fn lists_document(&self, path: &Path) -> bool {
+        self.listed.get(path) == Some(&false)
+    }
 }
 
 const IGNORED_DIRS: [&str; 8] =

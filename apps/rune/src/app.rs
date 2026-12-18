@@ -644,24 +644,30 @@ impl App {
         self.watcher.set(files, folders, dirs);
     }
 
-    fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) -> bool {
+    pub(crate) fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) -> bool {
         let mut changed = false;
         let reload = self.prefs.reload_on_change;
         // FSEvents reports resolved paths (/private/tmp, not /tmp), so compare those.
         let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
         let mut rescans = Vec::new();
+        let front = self.front();
         for (ti, tab) in self.tabs.iter().enumerate() {
             let (Some(folder), Some(scan)) = (tab.folder.as_deref(), tab.scan.as_ref()) else {
                 continue;
             };
             let real_folder = real(folder);
             // The scan lists paths under the folder as it was opened.
-            if changes.iter().any(|c| {
-                c.strip_prefix(&real_folder)
-                    .is_ok_and(|rel| scan.changed_by(folder, &folder.join(rel)))
-            }) {
+            let paths: Vec<PathBuf> = changes
+                .iter()
+                .filter_map(|c| c.strip_prefix(&real_folder).ok())
+                .map(|rel| folder.join(rel))
+                .collect();
+            if paths.iter().any(|p| scan.changed_by(folder, p)) {
                 rescans.push(ti);
+            } else if ti == front && paths.iter().any(|p| scan.lists_document(p)) {
+                // An edit leaves the listing as it was, but not what search finds.
+                self.folder_search.rescan();
             }
         }
         for ti in rescans {
