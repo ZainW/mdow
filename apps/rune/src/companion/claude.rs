@@ -639,10 +639,11 @@ fn describe(tool: &str, input: &Value) -> (&'static str, String) {
     }
 }
 
-/// An edit as ACP's diff content: the file now and after the edit.
+/// An edit as ACP's diff content: the file now and after the edit. Claude Code matches an edit
+/// against the file with "\n" line endings, so the preview does too.
 fn diff(tool: &str, input: &Value) -> Option<Value> {
     let path = input.get("file_path")?.as_str()?;
-    let old = std::fs::read_to_string(path).ok();
+    let old = std::fs::read_to_string(path).ok().map(|t| t.replace("\r\n", "\n"));
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let replace = |text: &str, e: &Value| {
         let (from, to) = (s(e, "old_string"), s(e, "new_string"));
@@ -696,6 +697,24 @@ mod tests {
         assert!(session.inside(&json!({"pattern": "*.md"})));
         assert!(!session.inside(&json!({"file_path": "/etc/hosts"})));
         assert!(!session.inside(&json!({"file_path": "../../.zshrc"})));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_edit_to_a_crlf_file_shows_its_change() {
+        let dir = std::env::temp_dir().join(format!("mdow-claude-crlf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.md");
+        std::fs::write(&file, "# Note\r\n\r\nTeh cat.\r\nSat.\r\n").unwrap();
+        // Claude Code matches edits against the file with its line endings made "\n".
+        let edit = json!({"file_path": file.to_string_lossy(), "old_string": "Teh cat.\nSat.", "new_string": "The cat.\nSat."});
+        let d = diff("Edit", &edit).unwrap();
+        let (_, add, del) = acp::unified_diff(
+            "note.md",
+            d["oldText"].as_str().unwrap(),
+            d["newText"].as_str().unwrap(),
+        );
+        assert_eq!((add, del), (1, 1));
         let _ = std::fs::remove_dir_all(dir);
     }
 

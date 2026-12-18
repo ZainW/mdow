@@ -1,4 +1,4 @@
-//! The pure parts of the companion service, and the splitting of reply text into parts.
+//! The pure parts of the companion service.
 
 use super::client::{ModelInfo, PermissionRule, ProviderInfo};
 use super::types::*;
@@ -201,7 +201,7 @@ pub fn is_supported_version(version: &str) -> bool {
 
 /// The server's address in `opencode serve`'s "listening on http://…" line.
 pub fn parse_listening_url(output: &str) -> Option<String> {
-    let lower = output.to_lowercase();
+    let lower = output.to_ascii_lowercase();
     let at = lower.find("listening on ")? + "listening on ".len();
     let rest = &output[at..];
     if !(rest.starts_with("http://") || rest.starts_with("https://")) {
@@ -332,286 +332,6 @@ pub fn parse_diff(patch: &str) -> Vec<DiffHunk> {
     hunks
 }
 
-// MARK: Assistant markdown
-
-/// A block of an assistant reply, for simple native rendering.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReplyBlock {
-    Paragraph(String),
-    Heading { level: usize, text: String },
-    Code { language: String, text: String },
-}
-
-/// Splits markdown into paragraphs (blank-line separated, line breaks kept), ATX headings and
-/// fenced code. Inline markdown is left for [`inline`] to style.
-pub fn split_reply(markdown: &str) -> Vec<ReplyBlock> {
-    let mut blocks: Vec<ReplyBlock> = Vec::new();
-    let mut paragraph: Vec<&str> = Vec::new();
-    // (marker, language, lines)
-    let mut fence: Option<(String, String, Vec<&str>)> = None;
-
-    fn flush(paragraph: &mut Vec<&str>, blocks: &mut Vec<ReplyBlock>) {
-        let text = paragraph.join("\n");
-        let text = text.trim_matches(|c| c == '\n' || c == '\r');
-        if !text.is_empty() {
-            blocks.push(ReplyBlock::Paragraph(text.to_string()));
-        }
-        paragraph.clear();
-    }
-
-    for line in markdown.split('\n') {
-        let trimmed = line.trim_start_matches(' ');
-        if let Some((marker, language, lines)) = &mut fence {
-            let first = marker.chars().next().unwrap_or('`');
-            if trimmed.starts_with(marker.as_str()) && trimmed.trim().chars().all(|c| c == first) {
-                blocks
-                    .push(ReplyBlock::Code { language: language.clone(), text: lines.join("\n") });
-                fence = None;
-            } else {
-                lines.push(line);
-            }
-            continue;
-        }
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            flush(&mut paragraph, &mut blocks);
-            let first = trimmed.chars().next().unwrap();
-            let marker: String = trimmed.chars().take_while(|c| *c == first).collect();
-            let language = trimmed[marker.len()..].trim().to_string();
-            fence = Some((marker, language, Vec::new()));
-            continue;
-        }
-        if trimmed.trim().is_empty() {
-            flush(&mut paragraph, &mut blocks);
-            continue;
-        }
-        if trimmed.starts_with('#') {
-            let hashes = trimmed.chars().take_while(|c| *c == '#').count();
-            let rest = &trimmed[hashes..];
-            if hashes <= 6 && (rest.is_empty() || rest.starts_with(' ')) {
-                flush(&mut paragraph, &mut blocks);
-                blocks.push(ReplyBlock::Heading { level: hashes, text: rest.trim().to_string() });
-                continue;
-            }
-        }
-        paragraph.push(line);
-    }
-    if let Some((_, language, lines)) = fence {
-        // Still streaming: show the unfinished block as code.
-        blocks.push(ReplyBlock::Code { language, text: lines.join("\n") });
-    }
-    flush(&mut paragraph, &mut blocks);
-    blocks
-}
-
-/// A paragraph's lines, with list items pulled out so they can hang their wrapped lines.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReplyLine {
-    Text(String),
-    Item { marker: String, depth: usize, text: String },
-}
-
-/// `-`, `*`, `+`, `1.` or `1)` followed by whitespace: the marker and the byte where text starts.
-fn list_marker(rest: &str) -> Option<(String, usize)> {
-    let b = rest.as_bytes();
-    let end = if matches!(b.first(), Some(b'-' | b'*' | b'+')) {
-        1
-    } else {
-        let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
-        if digits == 0 || !matches!(b.get(digits), Some(b'.' | b')')) {
-            return None;
-        }
-        digits + 1
-    };
-    let spaces = rest[end..].chars().take_while(|c| c.is_whitespace()).count();
-    if spaces == 0 {
-        return None;
-    }
-    Some((rest[..end].to_string(), end + spaces))
-}
-
-pub fn split_lines(paragraph: &str) -> Vec<ReplyLine> {
-    let mut out: Vec<ReplyLine> = Vec::new();
-    for line in paragraph.split('\n') {
-        let indent = line.chars().take_while(|c| *c == ' ').count();
-        let rest = &line[indent..];
-        if let Some((marker, at)) = list_marker(rest) {
-            let bullet = matches!(marker.as_str(), "-" | "*" | "+");
-            out.push(ReplyLine::Item {
-                marker: if bullet { "•".into() } else { marker },
-                depth: indent / 2,
-                text: rest[at..].to_string(),
-            });
-        } else if indent > 0
-            && let Some(ReplyLine::Item { text, .. }) = out.last_mut()
-        {
-            // An indented line under an item continues it.
-            text.push(' ');
-            text.push_str(rest.trim());
-        } else if let Some(ReplyLine::Text(text)) = out.last_mut() {
-            text.push('\n');
-            text.push_str(line);
-        } else {
-            out.push(ReplyLine::Text(line.to_string()));
-        }
-    }
-    out
-}
-
-/// Inline styles in a reply line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InlineStyle {
-    Strong,
-    Emphasis,
-    Code,
-    Strike,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Inline {
-    pub text: String,
-    pub styles: Vec<(std::ops::Range<usize>, InlineStyle)>,
-    pub links: Vec<(std::ops::Range<usize>, String)>,
-}
-
-/// Inline markdown (`**strong**`, `*emphasis*`, `` `code` ``, `~~strike~~` and
-/// `[links](url)`) as plain text with styled byte ranges. Markers without a partner stay as
-/// typed, as streaming text often has them.
-pub fn inline(source: &str) -> Inline {
-    let mut out = Inline::default();
-    parse_inline(source, &mut out, 0);
-    out
-}
-
-fn parse_inline(src: &str, out: &mut Inline, depth: usize) {
-    let mut i = 0;
-    while i < src.len() {
-        let rest = &src[i..];
-        let c = rest.chars().next().unwrap();
-        // Escapes.
-        if c == '\\'
-            && let Some(next) = rest[1..].chars().next()
-            && next.is_ascii_punctuation()
-        {
-            out.text.push(next);
-            i += 1 + next.len_utf8();
-            continue;
-        }
-        // Code: a run of backticks to the same run.
-        if c == '`' {
-            let ticks = rest.bytes().take_while(|b| *b == b'`').count();
-            let fence = &rest[..ticks];
-            if let Some(close) = rest[ticks..].find(fence) {
-                let code = &rest[ticks..ticks + close];
-                let code = if code.len() > 2 && code.starts_with(' ') && code.ends_with(' ') {
-                    &code[1..code.len() - 1]
-                } else {
-                    code
-                };
-                let start = out.text.len();
-                out.text.push_str(code);
-                out.styles.push((start..out.text.len(), InlineStyle::Code));
-                i += ticks + close + ticks;
-                continue;
-            }
-            out.text.push_str(fence);
-            i += ticks;
-            continue;
-        }
-        // Links.
-        if c == '['
-            && depth < 4
-            && let Some(close) = find_closing_bracket(rest)
-            && rest[close + 1..].starts_with('(')
-            && let Some(paren) = rest[close + 2..].find(')')
-        {
-            let label = &rest[1..close];
-            let url = rest[close + 2..close + 2 + paren].trim();
-            let start = out.text.len();
-            parse_inline(label, out, depth + 1);
-            out.links.push((start..out.text.len(), url.to_string()));
-            i += close + 2 + paren + 1;
-            continue;
-        }
-        // Emphasis, strong and strike.
-        if matches!(c, '*' | '_' | '~') && depth < 4 {
-            let run = rest.bytes().take_while(|b| *b == c as u8).count();
-            let (marker_len, style) = match (c, run) {
-                ('~', n) if n >= 2 => (2, InlineStyle::Strike),
-                ('~', _) => (0, InlineStyle::Strike),
-                (_, n) if n >= 2 => (2, InlineStyle::Strong),
-                _ => (1, InlineStyle::Emphasis),
-            };
-            let before = if i == 0 { None } else { src[..i].chars().next_back() };
-            let opens = marker_len > 0
-                && rest[marker_len..].chars().next().is_some_and(|n| !n.is_whitespace())
-                // `snake_case` words keep their underscores.
-                && !(c == '_' && before.is_some_and(char::is_alphanumeric));
-            if opens {
-                let marker = &rest[..marker_len];
-                if let Some(close) = find_closer(&rest[marker_len..], marker, c) {
-                    let inner = &rest[marker_len..marker_len + close];
-                    let start = out.text.len();
-                    parse_inline(inner, out, depth + 1);
-                    out.styles.push((start..out.text.len(), style));
-                    i += marker_len + close + marker_len;
-                    continue;
-                }
-            }
-            let n = run.max(1);
-            out.text.push_str(&rest[..n]);
-            i += n;
-            continue;
-        }
-        out.text.push(c);
-        i += c.len_utf8();
-    }
-}
-
-/// The `]` that closes the `[` at the start of `s`.
-fn find_closing_bracket(s: &str) -> Option<usize> {
-    let mut depth = 0;
-    for (i, c) in s.char_indices() {
-        match c {
-            '[' => depth += 1,
-            ']' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Where `marker` closes in `s`: not after whitespace, and (for `_`) not inside a word.
-fn find_closer(s: &str, marker: &str, c: char) -> Option<usize> {
-    let mut from = 0;
-    while let Some(at) = s[from..].find(marker) {
-        let at = from + at;
-        let before = s[..at].chars().next_back();
-        let after = s[at + marker.len()..].chars().next();
-        let single = marker.len() == 1;
-        // A single `*` that is half of a `**` belongs to the strong marker.
-        let doubled = single && (after == Some(c) || (at > 0 && s[..at].ends_with(c)));
-        let ok = at > 0
-            && before.is_some_and(|b| !b.is_whitespace())
-            && !doubled
-            && !(c == '_' && after.is_some_and(char::is_alphanumeric));
-        if ok {
-            // `***both***`: a strong marker closes at the end of its run.
-            let mut end = at + marker.len();
-            while !single && s[end..].starts_with(c) {
-                end += c.len_utf8();
-            }
-            return Some(end - marker.len());
-        }
-        from = at + marker.len();
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -700,6 +420,11 @@ mod tests {
             Some("/a:/b")
         );
         assert_eq!(parse_shell_path("nothing"), None);
+        // Lowercasing "İ" adds a byte, which mustn't shift where the address is read from.
+        assert_eq!(
+            parse_listening_url("İstanbul\nListening on http://127.0.0.1:4096\n").as_deref(),
+            Some("http://127.0.0.1:4096")
+        );
     }
 
     #[test]
@@ -738,59 +463,5 @@ mod tests {
             }
         );
         assert!(parse_diff("").is_empty());
-    }
-
-    #[test]
-    fn splits_replies_into_blocks() {
-        assert_eq!(
-            split_reply(
-                "## Title\nSome *text*\nmore\n\n```swift\nlet a = 1\n\nlet b = 2\n```\n- one\n- two"
-            ),
-            vec![
-                ReplyBlock::Heading { level: 2, text: "Title".into() },
-                ReplyBlock::Paragraph("Some *text*\nmore".into()),
-                ReplyBlock::Code {
-                    language: "swift".into(),
-                    text: "let a = 1\n\nlet b = 2".into()
-                },
-                ReplyBlock::Paragraph("- one\n- two".into()),
-            ]
-        );
-        assert_eq!(
-            split_reply("```\nunfinished"),
-            vec![ReplyBlock::Code { language: String::new(), text: "unfinished".into() }]
-        );
-        assert_eq!(split_reply("#hashtag"), vec![ReplyBlock::Paragraph("#hashtag".into())]);
-    }
-
-    #[test]
-    fn splits_paragraphs_into_lines_and_list_items() {
-        assert_eq!(
-            split_lines("Intro\nstill intro\n- one\n  wrapped\n  1. nested\n2) two"),
-            vec![
-                ReplyLine::Text("Intro\nstill intro".into()),
-                ReplyLine::Item { marker: "•".into(), depth: 0, text: "one wrapped".into() },
-                ReplyLine::Item { marker: "1.".into(), depth: 1, text: "nested".into() },
-                ReplyLine::Item { marker: "2)".into(), depth: 0, text: "two".into() },
-            ]
-        );
-    }
-
-    #[test]
-    fn styles_inline_markdown() {
-        let i = inline("A **bold** and *soft* `code` [link](https://x.y) snake_case_name 2 * 3");
-        assert_eq!(i.text, "A bold and soft code link snake_case_name 2 * 3");
-        let range = |s: &str| {
-            let at = i.text.find(s).unwrap();
-            at..at + s.len()
-        };
-        assert!(i.styles.contains(&(range("bold"), InlineStyle::Strong)));
-        assert!(i.styles.contains(&(range("soft"), InlineStyle::Emphasis)));
-        assert!(i.styles.contains(&(range("code"), InlineStyle::Code)));
-        assert_eq!(i.links, vec![(range("link"), "https://x.y".to_string())]);
-        // Unclosed markers stay as typed while a reply streams in.
-        assert_eq!(inline("**half").text, "**half");
-        assert_eq!(inline("`open").text, "`open");
-        assert_eq!(inline("***both***").text, "both");
     }
 }

@@ -353,10 +353,9 @@ mod tests {
         }
     }
 
-    /// A long answer, streamed word by word, with a tool call every so often.
-    /// `cargo test --release bench_long_stream -- --ignored --nocapture`
+    /// A long answer, streamed word by word, with reasoning every so often: a few milliseconds.
+    /// `cargo test --release bench_long_stream -- --nocapture` prints how long it took.
     #[test]
-    #[ignore]
     fn bench_long_stream() {
         let mut c = Conversation::default();
         c.append_user_message("Hi");
