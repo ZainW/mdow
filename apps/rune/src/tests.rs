@@ -415,15 +415,7 @@ fn every_picture_and_formula_drawn_is_requested() {
         count(|w| matches!(w, Wanted::InlineMath(..))),
     );
     assert_eq!(counts, (7, 4, 10), "{wanted:?}");
-    let keys: HashSet<String> = wanted
-        .iter()
-        .map(|w| match w {
-            Wanted::Image(src) => crate::media::image_key(src),
-            Wanted::Math(tex, size) => crate::media::math_key(tex, p, *size),
-            Wanted::InlineMath(tex, size) => crate::media::inline_math_key(tex, p, *size),
-        })
-        .collect();
-    assert_eq!(drawn, keys);
+    assert_eq!(drawn, wanted.iter().map(|w| w.key(p)).collect());
 }
 
 /// A runtime showing `doc` from a folder with two pictures, `a.svg` and `b.svg`, both loaded.

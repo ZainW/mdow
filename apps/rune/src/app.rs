@@ -604,6 +604,7 @@ impl App {
                 Wanted::InlineMath(tex, size) => self.media.request_inline_math(tex, &p, *size),
             }
         }
+        self.media.retain(&wanted.iter().map(|w| w.key(p.id)).collect());
     }
 
     fn update_watches(&mut self) {

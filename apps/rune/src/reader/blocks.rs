@@ -77,6 +77,17 @@ pub enum Wanted {
     InlineMath(String, f32),
 }
 
+impl Wanted {
+    /// Its key in [`Media`], in palette `palette`.
+    pub fn key(&self, palette: u32) -> String {
+        match self {
+            Wanted::Image(src) => media::image_key(src),
+            Wanted::Math(tex, size) => media::math_key(tex, palette, *size),
+            Wanted::InlineMath(tex, size) => media::inline_math_key(tex, palette, *size),
+        }
+    }
+}
+
 /// Everything `b` draws from [`Media`], at the sizes [`Ctx::block`] draws it. What's inside a
 /// closed `<details>` counts too, so it's ready when it opens.
 pub fn wanted(b: &Block, st: &ReadStyle, out: &mut Vec<Wanted>) {
