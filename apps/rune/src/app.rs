@@ -741,21 +741,30 @@ impl App {
         self.active
     }
 
-    /// Opens `path` (a document or a folder).
-    pub fn open_path(&mut self, path: &Path, how: OpenIn) {
-        let path = files::normalize(path);
-        if path.is_dir() {
-            self.set_folder(&path);
-            return;
-        }
-        let target_tab = match how {
-            OpenIn::NewTab => self.tab_for_new_document(true),
-            OpenIn::Auto => self.tab_for_new_document(false),
-            OpenIn::Here => self.active,
+    /// Shows document `path` in pane `pane`, keeping its history, or with `new_tab` (⌘ held) in
+    /// a new tab, or the tab in front while it's empty; scrolled to `anchor`.
+    pub fn open_document(
+        &mut self,
+        pane: u64,
+        path: &Path,
+        anchor: Option<String>,
+        new_tab: bool,
+        tx: &mut Tx,
+    ) {
+        let pane = if new_tab {
+            self.active = self.tab_for_new_document(true);
+            self.tab().pane().id
+        } else {
+            pane
         };
-        self.active = target_tab;
-        let id = self.tab().pane().id;
-        self.navigate(id, &path, None, true);
+        self.navigate(pane, path, anchor, true);
+        tx.set_title(self.window_title());
+    }
+
+    /// [`App::open_document`] in the pane in front.
+    pub fn open_in_front(&mut self, path: &Path, new_tab: bool, tx: &mut Tx) {
+        let pane = self.tab().pane().id;
+        self.open_document(pane, path, None, new_tab, tx);
     }
 
     /// The tab a newly opened document goes in: an empty current tab, else (with "open in
@@ -777,16 +786,22 @@ impl App {
     /// Opens `path`, or brings it forward if this window shows it already (opening a folder
     /// shows its README, which may be the next path).
     fn open_or_select(&mut self, path: &Path) {
-        let normal = files::normalize(path);
+        let path = files::normalize(path);
         if let Some(ti) = self
             .tabs
             .iter()
-            .position(|t| t.panes.iter().any(|pane| pane.path() == Some(normal.as_path())))
+            .position(|t| t.panes.iter().any(|pane| pane.path() == Some(path.as_path())))
         {
             self.active = ti;
             return;
         }
-        self.open_path(path, OpenIn::Auto);
+        if path.is_dir() {
+            self.set_folder(&path);
+            return;
+        }
+        self.active = self.tab_for_new_document(false);
+        let id = self.tab().pane().id;
+        self.navigate(id, &path, None, true);
     }
 
     pub fn set_folder(&mut self, folder: &Path) {
@@ -868,15 +883,8 @@ impl App {
                     self.show_toast(format!("{} doesn't exist.", files::display_name(&target)));
                     return;
                 }
-                if tx.mods().cmd {
-                    self.add_tab();
-                    let id = self.tab().pane().id;
-                    self.navigate(id, &target, anchor, true);
-                } else {
-                    self.navigate(pane, &target, anchor, true);
-                }
+                self.open_document(pane, &target, anchor, tx.mods().cmd, tx);
                 tx.scroll_to_instant(reader::scroll_key(self.tab().pane().id), 0.0, 0.0);
-                tx.set_title(self.window_title());
             }
             LinkTarget::File(target) => {
                 if target.exists() {
@@ -1616,10 +1624,7 @@ impl App {
         tx.popup_menu(menu, press, move |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
             match picked {
                 Some("open") => s.open_paths(std::slice::from_ref(&path), tx),
-                Some("tab") => {
-                    s.open_path(&path, OpenIn::NewTab);
-                    tx.set_title(s.window_title());
-                }
+                Some("tab") => s.open_in_front(&path, true, tx),
                 Some("finder") => crate::platform::reveal_in_files(&path),
                 Some("path") => tx.copy(path.display().to_string()),
                 Some("remove") => {
@@ -1655,14 +1660,7 @@ impl App {
             }
             return;
         }
-        if new_tab {
-            self.add_tab();
-            let id = self.tab().pane().id;
-            self.navigate(id, &path, anchor, true);
-        } else {
-            self.navigate(pane, &path, anchor, true);
-        }
-        tx.set_title(self.window_title());
+        self.open_document(pane, &path, anchor, new_tab, tx);
     }
 
     /// The tabs to restore at the next launch.
@@ -1703,14 +1701,6 @@ impl App {
         tab.focus = 1;
         self.assets_dirty = true;
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OpenIn {
-    /// Follow the "open in tabs" setting.
-    Auto,
-    NewTab,
-    Here,
 }
 
 fn first_document(tree: &[files::TreeNode], folder: &Path) -> Option<PathBuf> {

@@ -2,7 +2,7 @@
 //! with a filter, Recents, or Search across the folder, with Settings and a light/dark switch at
 //! the bottom.
 
-use crate::app::{App, Cmd, OpenIn};
+use crate::app::{App, Cmd};
 use crate::files::{self, FileEntry, TreeNode};
 use crate::icons;
 use crate::prefs::{self, SidebarMode};
@@ -310,13 +310,7 @@ fn clicked(s: &mut App, id: &str, tx: &mut Tx) {
     if dir {
         return;
     }
-    if new_tab {
-        s.open_path(&path, OpenIn::NewTab);
-    } else {
-        let pane = s.tab().pane().id;
-        s.navigate(pane, &path, None, true);
-    }
-    tx.set_title(s.window_title());
+    s.open_in_front(&path, new_tab, tx);
     tx.blur();
 }
 
@@ -375,9 +369,7 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     })
     .on_open(|s: &mut App, id, tx| {
         let Some(path) = s.tab().files.model.get(id).map(|e| e.path.clone()) else { return };
-        let pane = s.tab().pane().id;
-        s.navigate(pane, &path, None, true);
-        tx.set_title(s.window_title());
+        s.open_in_front(&path, false, tx);
     })
     .on_menu(|s: &mut App, id, press, tx| {
         if let Some(path) = s.tab().files.model.get(id).map(|e| e.path.clone()) {

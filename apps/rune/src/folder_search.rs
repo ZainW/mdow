@@ -2,7 +2,7 @@
 //! one in front, through the text the reader draws, off the main thread. Each edit cancels the
 //! search running and starts another after a short pause. Results list in the sidebar by file.
 
-use crate::app::{App, Cmd, FindState, OpenIn};
+use crate::app::{App, Cmd, FindState};
 use crate::files;
 use crate::icons;
 use crate::reader::blocks;
@@ -269,13 +269,7 @@ impl FolderSearch {
 /// Shows match `ordinal` of `path`, with find filled in to step through the others.
 pub fn open_hit(s: &mut App, path: &Path, ordinal: usize, new_tab: bool, tx: &mut Tx) {
     let query = s.folder_search.query.text.trim().to_string();
-    if new_tab {
-        s.open_path(path, OpenIn::NewTab);
-    } else {
-        let id = s.tab().pane().id;
-        s.navigate(id, path, None, true);
-    }
-    tx.set_title(s.window_title());
+    s.open_in_front(path, new_tab, tx);
     let pane = s.tab().pane().id;
     s.find = Some(FindState {
         query: TextEdit::new(&query),

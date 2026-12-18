@@ -1,6 +1,6 @@
 //! The window driven through Rune's headless runtime: open, navigate, find, tabs, split.
 
-use crate::app::{App, Cmd, OpenIn};
+use crate::app::{App, Cmd};
 use rune::{Env, Runtime};
 use std::path::{Path, PathBuf};
 
@@ -66,6 +66,14 @@ fn links_open_documents_in_place_and_back_returns() {
     rt.frame(1.0 / 60.0);
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
     assert!(rt.state.can_go(true));
+
+    // With ⌘, in a new tab.
+    let cmd = rune::Mods { cmd: true, ..rune::Mods::default() };
+    rt.physical_input(rune::PhysicalInput::Modifiers(cmd));
+    rt.update(|s, tx| s.open_link(pane, "guide/intro.md", tx));
+    assert_eq!((rt.state.tabs.len(), rt.state.active), (2, 1));
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
+    assert!(!rt.state.can_go(false));
 }
 
 #[test]
@@ -130,7 +138,7 @@ fn formulas_are_made_as_their_rows_come_near() {
 fn tabs_open_close_and_switch() {
     let dir = fixture();
     let mut rt = runtime(vec![dir.join("README.md")]);
-    rt.update(|s, _| s.open_path(&dir.join("guide/intro.md"), OpenIn::NewTab));
+    rt.update(|s, tx| s.open_in_front(&dir.join("guide/intro.md"), true, tx));
     assert_eq!(rt.state.tabs.len(), 2);
     assert_eq!(rt.state.active, 1);
     rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
@@ -322,6 +330,67 @@ fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.tabs.len(), 2);
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
+}
+
+#[test]
+fn documents_open_in_the_pane_in_front_or_with_cmd_in_a_new_tab() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.set_folder(&dir));
+    rt.update(|s, tx| s.run(Cmd::ToggleSplit, tx));
+    rt.frame(1.0 / 60.0);
+    let (readme, intro) = (dir.join("README.md"), dir.join("guide/intro.md"));
+    let (readme, intro) = (crate::files::normalize(&readme), crate::files::normalize(&intro));
+    let id = |p: &Path| crate::files::tree_id(&crate::files::normalize(p));
+    let panes = |rt: &Runtime<App>| -> Vec<Option<PathBuf>> {
+        rt.state.tab().panes.iter().map(|p| p.path().map(Path::to_path_buf)).collect()
+    };
+    let hold_cmd = |rt: &mut Runtime<App>, cmd: bool| {
+        let mods = rune::Mods { cmd, ..rune::Mods::default() };
+        rt.physical_input(rune::PhysicalInput::Modifiers(mods));
+    };
+
+    // A click opens in the pane with the keyboard, the split's second, which can go back.
+    rt.click(&id(&dir.join("guide")));
+    rt.click(&id(&intro));
+    assert_eq!(panes(&rt), [Some(readme.clone()), Some(intro.clone())]);
+    assert_eq!(rt.state.tab().pane().back.len(), 1);
+    assert_eq!((rt.state.tabs.len(), rt.state.window_title()), (1, "intro.md".into()));
+
+    // With ⌘, a new tab; an empty tab in front is used instead.
+    hold_cmd(&mut rt, true);
+    rt.click(&id(&readme));
+    hold_cmd(&mut rt, false);
+    assert_eq!((rt.state.tabs.len(), rt.state.active), (2, 1));
+    assert_eq!(panes(&rt), [Some(readme.clone())]);
+    assert!(rt.state.tab().pane().back.is_empty());
+    rt.update(|s, tx| s.run(Cmd::NewTab, tx));
+    rt.frame(1.0 / 60.0);
+    hold_cmd(&mut rt, true);
+    rt.click(&id(&readme));
+    hold_cmd(&mut rt, false);
+    assert_eq!((rt.state.tabs.len(), panes(&rt)), (3, vec![Some(readme.clone())]));
+
+    // Quick Open: Return opens here, ⌘Return in a new tab.
+    let quick_open = |rt: &mut Runtime<App>, query: &str, cmd: bool| {
+        // The modifier keys are down before the key, as a keyboard sends them.
+        rt.update(|s, tx| {
+            s.run(Cmd::QuickOpen, tx);
+            s.quick_open.as_mut().unwrap().query.replace_text(query);
+        });
+        rt.frame(1.0 / 60.0);
+        let mods = rune::Mods { cmd, ..rune::Mods::default() };
+        rt.physical_input(rune::PhysicalInput::Modifiers(mods));
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods });
+        rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
+        rt.frame(1.0 / 60.0);
+    };
+    quick_open(&mut rt, "intro", false);
+    assert_eq!((rt.state.tabs.len(), panes(&rt)), (3, vec![Some(intro.clone())]));
+    assert_eq!(rt.state.tab().pane().back.len(), 1);
+    quick_open(&mut rt, "readme", true);
+    assert_eq!((rt.state.tabs.len(), panes(&rt)), (4, vec![Some(readme.clone())]));
+    assert_eq!(rt.state.window_title(), "README.md");
 }
 
 #[test]

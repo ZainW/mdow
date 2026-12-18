@@ -1,7 +1,7 @@
 //! Quick Open (⌘K): headings of the open document, files in the folder and recents, and
 //! commands, ranked by fuzzy match. Up and Down move, Return opens, Escape closes.
 
-use crate::app::{App, Cmd, OpenIn, QuickOpen};
+use crate::app::{App, Cmd, QuickOpen};
 use crate::files;
 use crate::icons;
 use crate::theme::{self, Palette};
@@ -149,7 +149,8 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
         .collect()
 }
 
-fn choose(s: &mut App, tx: &mut Tx) {
+/// Runs the selected item; a file opens in a new tab with `new_tab` (⌘ held).
+fn choose(s: &mut App, new_tab: bool, tx: &mut Tx) {
     let query = s.quick_open.as_ref().map(|q| q.query.text.clone()).unwrap_or_default();
     let selected = s.quick_open.as_ref().map_or(0, |q| q.selected);
     let list = items(s, &query);
@@ -157,10 +158,7 @@ fn choose(s: &mut App, tx: &mut Tx) {
     s.quick_open = None;
     match item.action {
         Action::Heading(pane, row) => s.scroll_to_row(pane, row, tx),
-        Action::File(path) => {
-            s.open_path(&path, if tx.mods().cmd { OpenIn::NewTab } else { OpenIn::Here });
-            tx.set_title(s.window_title());
-        }
+        Action::File(path) => s.open_in_front(&path, new_tab, tx),
         Action::Command(cmd) => s.run(cmd, tx),
     }
 }
@@ -203,7 +201,7 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_heigh
                     true
                 }
                 Key::Enter => {
-                    choose(s, tx);
+                    choose(s, ev.mods.cmd, tx);
                     true
                 }
                 Key::Escape => {
@@ -261,7 +259,7 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_heigh
             if let Some(q) = s.quick_open.as_mut() {
                 q.selected = i;
             }
-            choose(s, tx);
+            choose(s, tx.mods().cmd, tx);
         }));
     }
     let panel = col()
