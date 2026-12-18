@@ -219,7 +219,7 @@ pub struct App {
     pub prefs: Prefs,
     prefs_revision: u64,
     pub media: Media,
-    /// Bumped when an image or diagram lands, so rows that show it rebuild.
+    /// Bumped when an image or formula lands, so rows that show it rebuild.
     pub media_revision: u64,
     pub files_filter: TextEdit,
     pub find: Option<FindState>,
@@ -258,7 +258,7 @@ pub struct App {
 }
 
 thread_local! {
-    /// The appearance the last view was drawn in, so `poll` can make diagrams to match.
+    /// The appearance the last view was drawn in, so `poll` can make formulas to match.
     pub static DRAWN_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -524,7 +524,6 @@ impl App {
         }
         for b in &wanted {
             match b {
-                Block::Mermaid(code) => self.media.request_mermaid(code, &p),
                 Block::Math(tex) => self.media.request_math(tex, &p, size),
                 Block::Images(images) => {
                     for image in images {
@@ -1609,7 +1608,7 @@ fn first_document(tree: &[files::TreeNode], folder: &Path) -> Option<PathBuf> {
 fn collect_assets(blocks: &[Block], out: &mut Vec<Block>) {
     for b in blocks {
         match b {
-            Block::Mermaid(_) | Block::Math(_) | Block::Images(_) => out.push(b.clone()),
+            Block::Math(_) | Block::Images(_) => out.push(b.clone()),
             Block::Quote(c) | Block::Alert(_, c) => collect_assets(c, out),
             Block::List(l) => {
                 for item in &l.items {

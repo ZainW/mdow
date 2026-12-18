@@ -208,15 +208,12 @@ impl Out<'_> {
                     }
                 }
                 Block::Mermaid(code) => {
-                    let options = mermaid_rs_renderer::RenderOptions {
-                        theme: crate::media::mermaid_theme(self.p),
-                        layout: mermaid_rs_renderer::LayoutConfig::default(),
-                    };
-                    match mermaid_rs_renderer::render_with_options(code, options) {
-                        Ok(svg) => {
+                    let style = crate::reader::blocks::diagram_style(self.p, 16.0, 680.0);
+                    match rune_mermaid::render_svg_bare(code, &style) {
+                        Some(svg) => {
                             let _ = write!(self.html, "<div class=\"diagram\">{svg}</div>");
                         }
-                        Err(_) => self.code("mermaid", code),
+                        None => self.code("mermaid", code),
                     }
                 }
                 Block::Math(tex) => self.math(tex, true),
@@ -333,6 +330,18 @@ mod tests {
         assert!(page.contains("<pre><code>"));
         assert!(page.contains("<span class=\"imath\""));
         assert!(page.contains("text-align:right"));
+    }
+
+    #[test]
+    fn diagrams_print_as_svg_and_unknown_ones_as_source() {
+        let doc = crate::doc::parse_markdown(
+            "```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo\n```\n",
+            Path::new("/tmp/a.md"),
+        );
+        let page = html(&doc, "d", "Charter", Path::new("/tmp"));
+        assert!(page.contains("<div class=\"diagram\"><svg"), "{page}");
+        assert!(page.contains(">Alpha</text>"), "{page}");
+        assert!(page.contains("<pre><code>kanban"), "{page}");
     }
 
     #[test]

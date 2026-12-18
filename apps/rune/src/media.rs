@@ -1,8 +1,8 @@
-//! Images, Mermaid diagrams and display math, made off the main thread and shown as Rune images.
+//! Images and display math, made off the main thread and shown as Rune images.
 //!
-//! Raster files decode on Rune's image worker. SVG (local, remote, every Mermaid diagram and
-//! every formula) is rasterised here by resvg at twice its size, with the system fonts loaded,
-//! so badges and diagram labels keep their text. Remote files are fetched with ureq.
+//! Raster files decode on Rune's image worker. SVG (local, remote, and every formula) is
+//! rasterised here by resvg at twice its size, with the system fonts loaded, so badges keep their
+//! text. Remote files are fetched with ureq.
 
 use crate::doc::ImageSrc;
 use crate::theme::Palette;
@@ -79,10 +79,6 @@ fn hash(parts: impl Hash) -> u64 {
     h.finish()
 }
 
-pub fn mermaid_key(code: &str, palette: u32) -> String {
-    format!("mermaid:{palette}:{:x}", hash(code))
-}
-
 pub fn math_key(tex: &str, palette: u32, size: f32) -> String {
     format!("math:{palette}:{}:{:x}", size.round() as i32, hash(tex))
 }
@@ -149,25 +145,6 @@ impl Media {
                 });
             }
         }
-    }
-
-    pub fn request_mermaid(&mut self, code: &Arc<str>, palette: &Palette) {
-        let key = mermaid_key(code, palette.id);
-        if !self.start(&key) {
-            return;
-        }
-        let theme = mermaid_theme(palette);
-        let code = code.clone();
-        self.spawn(move || {
-            let options = mermaid_rs_renderer::RenderOptions {
-                theme,
-                layout: mermaid_rs_renderer::LayoutConfig::default(),
-            };
-            match mermaid_rs_renderer::render_with_options(&code, options) {
-                Ok(svg) => raster(key, svg.as_bytes(), None),
-                Err(e) => Done::Failed(key, e.to_string()),
-            }
-        });
     }
 
     pub fn request_math(&mut self, tex: &str, palette: &Palette, size: f32) {
@@ -344,60 +321,4 @@ pub fn math_svg(tex: &str, color: &str, size: f32, display: bool) -> Result<(Str
     let depth = f32::from_bits(tree.depth.to_ieee32_bits()) * size.round();
     let svg = render_svg(&tree, font, &options).map_err(|e| e.to_string())?;
     Ok((svg, depth))
-}
-
-/// Mermaid colours from the Mdow palette: nodes on the well of code blocks, lines in secondary
-/// ink, labels in the text colour, clusters a step lighter.
-pub fn mermaid_theme(p: &Palette) -> mermaid_rs_renderer::Theme {
-    let mut t = mermaid_rs_renderer::Theme::modern();
-    let hex = |c: rune::Color| c.hex()[..7].to_string();
-    let bg = hex(p.paper);
-    let fg = hex(p.text);
-    let surface = hex(p.well);
-    let surface_alt = hex(p.well.mix(p.paper, 0.5));
-    let border = hex(p.strong_line.alpha(1.0).mix(p.paper, 0.75));
-    let line = hex(p.secondary);
-    t.font_family = crate::theme::UI_FAMILY.to_string();
-    t.font_size = 13.5;
-    t.primary_color = surface.clone();
-    t.primary_text_color = fg.clone();
-    t.primary_border_color = border.clone();
-    t.line_color = line.clone();
-    t.secondary_color = surface_alt.clone();
-    t.tertiary_color = bg.clone();
-    t.edge_label_background = bg.clone();
-    t.cluster_background = surface_alt.clone();
-    t.cluster_border = border.clone();
-    t.background = bg.clone();
-    t.sequence_actor_fill = surface.clone();
-    t.sequence_actor_border = border.clone();
-    t.sequence_actor_line = line.clone();
-    t.sequence_note_fill = surface_alt.clone();
-    t.sequence_note_border = border.clone();
-    t.sequence_activation_fill = surface_alt;
-    t.sequence_activation_border = border.clone();
-    t.text_color = fg.clone();
-    let series = [
-        p.accent,
-        p.syntax(crate::highlight::Tok::String).unwrap_or(p.accent),
-        p.syntax(crate::highlight::Tok::Entity).unwrap_or(p.accent),
-        p.syntax(crate::highlight::Tok::Constant).unwrap_or(p.accent),
-        p.syntax(crate::highlight::Tok::Keyword).unwrap_or(p.accent),
-    ];
-    for (i, slot) in t.git_colors.iter_mut().enumerate() {
-        *slot = hex(series[i % series.len()]);
-    }
-    for slot in t.git_branch_label_colors.iter_mut() {
-        *slot = bg.clone();
-    }
-    for (i, slot) in t.pie_colors.iter_mut().enumerate() {
-        *slot =
-            hex(series[i % series.len()].mix(p.paper, if i < series.len() { 0.0 } else { 0.35 }));
-    }
-    t.pie_title_text_color = fg.clone();
-    t.pie_section_text_color = if p.dark { bg.clone() } else { "#ffffff".into() };
-    t.pie_legend_text_color = fg;
-    t.pie_stroke_color = bg;
-    t.pie_outer_stroke_color = border;
-    t
 }
