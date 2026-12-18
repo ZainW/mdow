@@ -170,15 +170,8 @@ fn measure(prefs: &crate::prefs::Prefs, width: f32) -> (f32, f32) {
 
 /// The document in pane `pane_id`, `width` points wide.
 pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette) -> El {
-    let prefs = &s.prefs;
-    let (side, column) = measure(prefs, width);
-    let st = ReadStyle {
-        size: prefs.font_size(),
-        body_family: prefs.body_font.family(),
-        code_family: prefs.code_font.family(),
-        line: prefs.line_spacing.multiple(),
-        column,
-    };
+    let (side, column) = measure(&s.prefs, width);
+    let st = ReadStyle { column, ..s.read_style() };
     // Find highlights for this pane, by row.
     let mut hits: HashMap<usize, Vec<Hit>> = HashMap::new();
     if let Some(f) = s.find.as_ref().filter(|f| f.pane == pane_id) {
