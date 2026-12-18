@@ -1,6 +1,6 @@
 import { cn } from '~/lib/utils'
 
-export type ScreenshotName = 'reading' | 'outline' | 'palette' | 'empty'
+export type ScreenshotName = 'reading' | 'outline' | 'palette'
 
 export const SCREENSHOT_SIZE = { width: 2000, height: 1250 }
 

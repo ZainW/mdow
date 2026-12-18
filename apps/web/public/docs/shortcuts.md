@@ -9,7 +9,7 @@ order: 5
 
 Mdow is built for keyboard-first reading. Press **⌘/** (macOS) or **Ctrl+/** (Linux) for the full list of shortcuts inside the app.
 
-![Mdow's Quick Open listing files in an open folder](/screenshots/palette-light.webp)
+![Mdow's Quick Open listing the document's headings and the open folder's files](/screenshots/palette-light.webp)
 
 ## File
 
