@@ -10,6 +10,7 @@ mod companion;
 mod doc;
 mod export;
 mod files;
+mod folder_search;
 mod highlight;
 mod icons;
 mod media;
@@ -155,6 +156,20 @@ const SCENES: &[Scene] = &[
             p.sidebar_open = true;
             p.sidebar_mode = prefs::SidebarMode::Recents;
         })
+    }),
+    ("search", |s| {
+        if s.tab().folder.is_none()
+            && let Some(dir) =
+                s.tab().pane().path().and_then(|p| p.parent()).map(|p| p.to_path_buf())
+        {
+            s.set_folder(&dir);
+        }
+        s.prefs = prefs::update(|p| {
+            p.sidebar_open = true;
+            p.sidebar_mode = prefs::SidebarMode::Search;
+        });
+        s.folder_search.query.replace_text("the");
+        s.folder_search.query.focused = true;
     }),
     ("no-sidebar", |s| s.prefs = prefs::update(|p| p.sidebar_open = false)),
     ("split", |s| {

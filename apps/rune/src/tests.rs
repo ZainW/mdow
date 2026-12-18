@@ -102,6 +102,42 @@ fn opening_a_folder_lists_it_and_opens_its_readme() {
 }
 
 #[test]
+fn searching_the_folder_opens_a_match_with_find_on_it() {
+    let dir = fixture();
+    let long: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    std::fs::write(dir.join("long.md"), long + "The needle.\n\nAnother needle.\n").unwrap();
+    let mut rt = runtime(Vec::new());
+    // The search starts, and its results land, in `poll`, as in the app.
+    rt.poll = Some(|s, now, tx| s.poll(now, tx));
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    for i in 0..300 {
+        rt.frame(i as f64 / 60.0);
+        if rt.state.folder_search.results.is_some() && !rt.state.folder_search.running {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let results = rt.state.folder_search.results.clone().expect("the search finished");
+    assert_eq!(results.total, 2);
+    let file = &results.files[0];
+    assert_eq!(file.path, crate::files::normalize(&dir.join("long.md")));
+    let path = file.path.clone();
+    rt.update(|s, tx| crate::folder_search::open_hit(s, &path, 1, false, tx));
+    rt.frame(10.0);
+    rt.frame(10.0 + 1.0 / 60.0);
+    assert_eq!(current(&rt), Some(path));
+    let f = rt.state.find.as_ref().expect("find is open");
+    assert_eq!((f.query.text.as_str(), f.matches.len(), f.current), ("needle", 2, Some(1)));
+    let pane = rt.state.tab().pane().id;
+    let row = f.matches[1].row;
+    assert!(rt.find(&crate::reader::row_key(pane, row)).is_some(), "scrolled to the match");
+}
+
+#[test]
 fn select_all_copies_rows_that_were_never_on_screen() {
     let dir = fixture();
     let long: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();

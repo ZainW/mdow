@@ -1,5 +1,6 @@
 //! The sidebar: the Outline (it follows the reading position), the Files of the tab's folder
-//! with a filter, or Recents, with Settings and a light/dark switch at the bottom.
+//! with a filter, Recents, or Search across the folder, with Settings and a light/dark switch at
+//! the bottom.
 
 use crate::app::{App, Cmd, OpenIn};
 use crate::files::{self, TreeNode};
@@ -17,36 +18,37 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         (SidebarMode::Outline, &icons::OUTLINE),
         (SidebarMode::Files, &icons::FOLDER),
         (SidebarMode::Recents, &icons::CLOCK),
+        (SidebarMode::Search, &icons::SEARCH),
     ] {
         let on = m == mode;
-        tabs = tabs.child(
-            row()
-                .key(format!("sidebar-{}", m.name().to_lowercase()))
-                .h(26.0)
-                .grow(1.0)
-                .center()
-                .gap(5.0)
-                .radius(6.0)
-                .role("tab")
-                .label(m.name())
-                .checked(on)
-                .fill(if on { p.selected } else { rune::Color::TRANSPARENT })
-                .hover(p.hover)
-                .child(icon(glyph, 14.0).color(if on { p.text } else { p.secondary }))
-                .child(
-                    text(m.name())
-                        .font(theme::ui(11.5, if on { 600.0 } else { 500.0 }))
-                        .color(if on { p.text } else { p.secondary }),
-                )
-                .on_press(move |s: &mut App| {
-                    s.prefs = prefs::update(|pr| pr.sidebar_mode = m);
-                }),
-        );
+        let mut tab = row()
+            .key(format!("sidebar-{}", m.name().to_lowercase()))
+            .h(26.0)
+            .grow(1.0)
+            .center()
+            .gap(5.0)
+            .radius(6.0)
+            .role("tab")
+            .label(m.name())
+            .checked(on)
+            .fill(if on { p.selected } else { rune::Color::TRANSPARENT })
+            .hover(p.hover)
+            .child(icon(glyph, 14.0).color(if on { p.text } else { p.secondary }));
+        // Four names don't fit a narrow sidebar: the others go by their icons.
+        tab = if on {
+            tab.child(text(m.name()).font(theme::ui(11.5, 600.0)).color(p.text))
+        } else {
+            tab.help(m.name())
+        };
+        tabs = tabs.child(tab.on_press(move |s: &mut App| {
+            s.prefs = prefs::update(|pr| pr.sidebar_mode = m);
+        }));
     }
     let content = match mode {
         SidebarMode::Outline => outline(s, p),
         SidebarMode::Files => files_view(s, p, k),
         SidebarMode::Recents => recents(s, p),
+        SidebarMode::Search => crate::folder_search::view(s, p, k),
     };
     let dark = p.dark;
     let footer = row()

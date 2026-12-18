@@ -37,6 +37,8 @@ pub enum Cmd {
     OpenInEditor,
     CopyPath,
     Find,
+    /// Search the folder's documents, in the sidebar.
+    FindInFolder,
     FindNext,
     FindPrevious,
     UseSelectionForFind,
@@ -222,8 +224,11 @@ pub struct App {
     /// Bumped when an image or diagram lands, so rows that show it rebuild.
     pub media_revision: u64,
     pub files_filter: TextEdit,
+    pub folder_search: crate::folder_search::FolderSearch,
     pub find: Option<FindState>,
     pub find_revision: u64,
+    /// Scroll to find's current match once the document's rows are laid out.
+    pub reveal_find: bool,
     pub quick_open: Option<QuickOpen>,
     pub sheet: Option<Sheet>,
     pub toast: Option<Toast>,
@@ -276,8 +281,10 @@ impl App {
             media: Media::default(),
             media_revision: 0,
             files_filter: TextEdit::new(""),
+            folder_search: Default::default(),
             find: None,
             find_revision: 0,
+            reveal_find: false,
             quick_open: None,
             sheet: None,
             toast: None,
@@ -471,6 +478,24 @@ impl App {
             }
             self.scroll_to_row(pane, row, tx);
         }
+        if self.reveal_find {
+            self.reveal_find = false;
+            self.reveal_match(tx);
+        }
+        let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
+        if self.folder_search.poll(
+            tab.folder.as_deref(),
+            || {
+                let mut paths = Vec::new();
+                if let Some(scan) = &tab.scan {
+                    files::flatten_files(&scan.tree, &mut paths);
+                }
+                paths
+            },
+            self.waker.clone(),
+        ) {
+            changed = true;
+        }
         // The main window's tabs come back at the next launch.
         if self.key == windows::MAIN && !rune::is_headless() {
             let session = self.session();
@@ -572,6 +597,7 @@ impl App {
         for ti in rescans {
             if let Some(folder) = self.tabs[ti].folder.clone() {
                 self.tabs[ti].scan = Some(files::scan_folder(&folder));
+                self.folder_search.rescan();
                 changed = true;
             }
         }
@@ -1153,6 +1179,7 @@ impl App {
             Cmd::Reload => {
                 if let Some(folder) = self.tab().folder.clone() {
                     self.tab_mut().scan = Some(files::scan_folder(&folder));
+                    self.folder_search.rescan();
                 }
                 let version = self.id();
                 let pane = self.tab_mut().pane_mut();
@@ -1198,6 +1225,21 @@ impl App {
                     let n = f.query.text.len();
                     f.query.set_selection(0, n);
                 }
+            }
+            Cmd::FindInFolder => {
+                self.prefs = prefs::update(|p| {
+                    p.sidebar_open = true;
+                    p.sidebar_mode = SidebarMode::Search;
+                });
+                let selected =
+                    tx.text_selection().map(|s| s.text().trim().to_string()).unwrap_or_default();
+                let q = &mut self.folder_search.query;
+                if !selected.is_empty() && !selected.contains('\n') {
+                    q.replace_text(&selected);
+                }
+                q.focused = true;
+                let n = q.text.len();
+                q.set_selection(0, n);
             }
             Cmd::FindNext => {
                 if self.find.is_none() {
