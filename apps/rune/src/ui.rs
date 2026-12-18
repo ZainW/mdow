@@ -254,10 +254,6 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         .child(
             chrome_button("more", &icons::MORE, "More", p, s.tab().pane().doc.is_some(), None)
                 .has_popup(rune::HasPopup::Menu)
-                .on_drawn_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                    s.more_at = [r[0] + r[2] / 2.0, r[1] + r[3]];
-                    tx.live_only();
-                })
                 .on_press_tx(|s: &mut App, tx: &mut Tx| {
                     let split =
                         if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" };

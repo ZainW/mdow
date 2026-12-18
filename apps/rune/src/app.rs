@@ -231,8 +231,6 @@ pub struct App {
     pub watcher: Watcher,
     pub copied_code: Option<(usize, f64)>,
     pub waker: Option<rune::Waker>,
-    /// Where the ⋯ button is, for anchoring the Share menu.
-    pub more_at: [f32; 2],
     /// Where each HTML pane is drawn, and in which appearance.
     pub web_rects: std::collections::HashMap<u64, ([f32; 4], bool)>,
     /// The `say` process reading the document aloud.
@@ -285,7 +283,6 @@ impl App {
             watcher: Watcher::default(),
             copied_code: None,
             waker: None,
-            more_at: [0.0, 0.0],
             web_rects: Default::default(),
             speech: None,
             select_all: None,
@@ -1333,7 +1330,7 @@ impl App {
             Cmd::PageSetup => crate::webview::page_setup(),
             Cmd::Share => {
                 if let Some(p) = self.tab().pane().path() {
-                    crate::webview::share(&self.key, p, self.more_at);
+                    tx.share(rune::Share::new().file(p), "more", |_: &mut App, _, _| {});
                 }
             }
             Cmd::StartSpeaking => {

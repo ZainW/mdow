@@ -419,30 +419,6 @@ mod imp {
         });
     }
 
-    /// Shows the system Share menu for `path` under the point `at` (window points).
-    pub fn share(window: &str, path: &Path, at: [f32; 2]) {
-        if MainThreadMarker::new().is_none() {
-            return;
-        }
-        let Some(host) = HOSTS.with_borrow(|h| h.get(window).cloned()) else { return };
-        unsafe {
-            let url = file_url(path);
-            let items = objc2_foundation::NSArray::from_retained_slice(&[Retained::into_super(
-                Retained::into_super(url),
-            )]);
-            let picker = objc2_app_kit::NSSharingServicePicker::initWithItems(
-                objc2_app_kit::NSSharingServicePicker::alloc(),
-                &items,
-            );
-            let rect = to_ns(&host, [at[0], at[1], 1.0, 1.0]);
-            picker.showRelativeToRect_ofView_preferredEdge(
-                rect,
-                &host,
-                objc2_foundation::NSRectEdge::MinY,
-            );
-        }
-    }
-
     pub fn page_setup() {
         let Some(mtm) = MainThreadMarker::new() else { return };
         let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
@@ -454,7 +430,7 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::{attach, find, found, page_setup, place, print, reload, retain_panes, share, sync};
+pub use imp::{attach, find, found, page_setup, place, print, reload, retain_panes, sync};
 
 #[cfg(not(target_os = "macos"))]
 mod stub {
@@ -469,7 +445,6 @@ mod stub {
         None
     }
     pub fn print(_: &str, _: u64, _: Option<PathBuf>, _: Option<PathBuf>, _: &str) {}
-    pub fn share(_: &str, _: &Path, _: [f32; 2]) {}
     pub fn page_setup() {}
 }
 
