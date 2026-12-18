@@ -319,6 +319,11 @@ struct OpenDetails {
     blocks: Vec<Block>,
 }
 
+/// The document `text` read from `path`: a page for an HTML file, markdown for anything else.
+pub fn parse(text: &str, path: &Path) -> Doc {
+    if crate::files::is_html(path) { parse_html(text, path) } else { parse_markdown(text, path) }
+}
+
 pub fn parse_markdown(text: &str, path: &Path) -> Doc {
     let base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut ctx = Ctx {

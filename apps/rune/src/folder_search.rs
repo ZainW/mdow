@@ -120,11 +120,7 @@ fn texts(path: &Path, cache: &Cache) -> Option<Arc<[String]>> {
     let mut out = Vec::new();
     if !bytes[..bytes.len().min(8192)].contains(&0) {
         let text = String::from_utf8_lossy(&bytes);
-        let doc = if files::is_html(path) {
-            crate::doc::parse_html(&text, path)
-        } else {
-            crate::doc::parse_markdown(&text, path)
-        };
+        let doc = crate::doc::parse(&text, path);
         let (st, p) = (style(), Palette::get(false));
         for b in &doc.blocks {
             blocks::texts(b, &mut out, &st, &p);

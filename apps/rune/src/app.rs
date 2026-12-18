@@ -103,8 +103,7 @@ impl LoadedDoc {
         let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         let html = files::is_html(&path);
         let (doc, error) = match files::read_document(&path) {
-            Ok(text) if html => (doc::parse_html(&text, &path), None),
-            Ok(text) => (doc::parse_markdown(&text, &path), None),
+            Ok(text) => (doc::parse(&text, &path), None),
             Err(e) => (Doc::default(), Some(e)),
         };
         // The Mac shows the page itself in a web view. Elsewhere there's no WebKit to lean on,
