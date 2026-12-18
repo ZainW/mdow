@@ -140,6 +140,13 @@ pub struct Footnote {
     pub blocks: Vec<Block>,
 }
 
+/// A term of a description list and its definitions.
+#[derive(Clone, Debug)]
+pub struct Definition {
+    pub term: Vec<Inline>,
+    pub details: Vec<Vec<Block>>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Block {
     Heading { level: u8, inlines: Vec<Inline>, slug: String },
@@ -154,6 +161,7 @@ pub enum Block {
     Rule,
     Math(String),
     Footnotes(Vec<Footnote>),
+    Definitions(Vec<Definition>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,7 +194,9 @@ impl Block {
                 let i = (*level as usize).clamp(1, 6) - 1;
                 (HEADING_TOP[i] * HEADING_SCALE[i], HEADING_BOTTOM[i] * HEADING_SCALE[i])
             }
-            Block::Paragraph(_) | Block::Images(_) | Block::Quote(_) => (0.0, 1.0),
+            Block::Paragraph(_) | Block::Images(_) | Block::Quote(_) | Block::Definitions(_) => {
+                (0.0, 1.0)
+            }
             Block::Code(chunk) => match chunk.part {
                 Part::Whole => (1.25, 1.25),
                 Part::First => (1.25, 0.0),
@@ -265,6 +275,7 @@ fn options() -> Options<'static> {
     options.extension.alerts = true;
     options.extension.math_dollars = true;
     options.extension.superscript = false;
+    options.extension.description_lists = true;
     options.extension.front_matter_delimiter = Some("---".to_string());
     options
 }
@@ -456,19 +467,26 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
             ctx.footnotes.push(Footnote { label, blocks });
         }
         NodeValue::DescriptionList => {
+            let mut defs: Vec<Definition> = Vec::new();
             for item in node.children() {
                 for part in item.children() {
                     match &part.data().value {
                         NodeValue::DescriptionTerm => {
-                            for p in part.children() {
-                                let inlines = convert_inlines(p);
-                                out.push(Block::Paragraph(vec![Inline::Strong(inlines)]));
+                            let term = part.children().flat_map(convert_inlines).collect();
+                            defs.push(Definition { term, details: Vec::new() });
+                        }
+                        _ => {
+                            let blocks = children_blocks(part, ctx, depth);
+                            match defs.last_mut() {
+                                Some(def) => def.details.push(blocks),
+                                None => defs
+                                    .push(Definition { term: Vec::new(), details: vec![blocks] }),
                             }
                         }
-                        _ => out.push(Block::Quote(children_blocks(part, ctx, depth))),
                     }
                 }
             }
+            out.push(Block::Definitions(defs));
         }
         NodeValue::Document => {
             for child in node.children() {
@@ -929,6 +947,21 @@ mod tests {
         assert!(inlines.contains(&Inline::Code("Ctrl".into())));
         assert!(inlines.contains(&Inline::Strong(vec![Inline::Text("go".into())])));
         assert!(inlines.contains(&Inline::Break));
+    }
+
+    #[test]
+    fn description_lists_keep_terms_and_definitions() {
+        let doc =
+            parse("Term\n: Definition\n\nOther *term*\n: First\n: Second **bold**\n\nafter\n");
+        let Block::Definitions(defs) = &doc.blocks[0] else { panic!("{:?}", doc.blocks) };
+        let terms: Vec<String> = defs.iter().map(|d| inline_text(&d.term)).collect();
+        assert_eq!(terms, ["Term", "Other term"]);
+        assert_eq!(defs[0].details.len(), 1);
+        assert_eq!(defs[1].details.len(), 2);
+        assert!(
+            matches!(&defs[1].details[1][0], Block::Paragraph(i) if inline_text(i) == "Second bold")
+        );
+        assert!(matches!(&doc.blocks[1], Block::Paragraph(_)));
     }
 
     #[test]

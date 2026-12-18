@@ -345,6 +345,21 @@ impl Ctx<'_> {
                     )
             }
             Block::List(list) => self.list(list, width, color, list_depth),
+            Block::Definitions(defs) => {
+                let indent = (st.size * 1.5).round();
+                let mut c = col().w_full().gap(st.block_spacing());
+                for def in defs {
+                    let line = st.size * st.line;
+                    let mut item = col().w_full().gap((st.size * 0.25).round());
+                    item = item.child(self.inlines(&def.term, st.size, 600.0, color, line));
+                    for details in &def.details {
+                        let body = self.blocks(details, width - indent, color, list_depth);
+                        item = item.child(col().w_full().pl(indent).child(body));
+                    }
+                    c = c.child(item);
+                }
+                c
+            }
             Block::Table(table) => self.table(table, width, color),
             Block::Images(images) => self.images(images, width),
             Block::Rule => el().w_full().h(1.0).fill(p.strong_line),
@@ -765,6 +780,14 @@ pub fn texts(b: &Block, out: &mut Vec<String>, st: &ReadStyle, p: &Palette) {
             {
                 for i in 0..columns {
                     out.push(r.get(i).map(|c| flat(c)).unwrap_or_default());
+                }
+            }
+        }
+        Block::Definitions(defs) => {
+            for def in defs {
+                out.push(flat(&def.term));
+                for b in def.details.iter().flatten() {
+                    texts(b, out, st, p);
                 }
             }
         }

@@ -237,6 +237,20 @@ impl Out<'_> {
                     self.html.push_str("</div>");
                 }
                 Block::List(list) => self.list(list),
+                Block::Definitions(defs) => {
+                    self.html.push_str("<dl>");
+                    for def in defs {
+                        self.html.push_str("<dt>");
+                        self.inlines(&def.term);
+                        self.html.push_str("</dt>");
+                        for details in &def.details {
+                            self.html.push_str("<dd>");
+                            self.blocks(details);
+                            self.html.push_str("</dd>");
+                        }
+                    }
+                    self.html.push_str("</dl>");
+                }
                 Block::Table(t) => self.table(t),
                 Block::Images(images) => {
                     self.html.push_str("<p class=\"images\">");
@@ -296,6 +310,7 @@ img {{ max-width: 100% }} .images img {{ margin-right: 6px; vertical-align: bott
 hr {{ border: 0; border-top: 1px solid #d9d3c9; margin: 1.6em 0 }}
 .footnotes {{ font-size: .86em; color: {secondary} }} sup.fn a {{ font-size: .8em }}
 mark {{ background: #ffe79a }}
+dt {{ font-weight: 600 }} dd {{ margin: .2em 0 .6em 1.5em }}
 </style></head><body>{body_html}</body></html>"#,
         title = esc(title),
         body = body_family,

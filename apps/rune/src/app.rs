@@ -1622,6 +1622,11 @@ fn collect_assets(blocks: &[Block], out: &mut Vec<Block>) {
                     collect_assets(&n.blocks, out);
                 }
             }
+            Block::Definitions(defs) => {
+                for details in defs.iter().flat_map(|d| d.details.iter()) {
+                    collect_assets(details, out);
+                }
+            }
             _ => {}
         }
     }
@@ -1666,6 +1671,14 @@ fn collect_formulas(blocks: &[Block], out: &mut Vec<String>) {
                     collect_formulas(&n.blocks, out);
                 }
             }
+            Block::Definitions(defs) => {
+                for def in defs {
+                    inlines(&def.term, out);
+                    for details in &def.details {
+                        collect_formulas(details, out);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1691,6 +1704,9 @@ fn block_refers(b: &Block, label: &str) -> bool {
         Block::Paragraph(i) | Block::Heading { inlines: i, .. } => inlines(i, label),
         Block::Quote(c) | Block::Alert(_, c) => c.iter().any(|b| block_refers(b, label)),
         Block::List(l) => l.items.iter().any(|it| it.blocks.iter().any(|b| block_refers(b, label))),
+        Block::Definitions(defs) => defs.iter().any(|d| {
+            inlines(&d.term, label) || d.details.iter().flatten().any(|b| block_refers(b, label))
+        }),
         Block::Table(t) => std::iter::once(&t.head)
             .chain(t.rows.iter())
             .any(|r| r.iter().any(|c| inlines(c, label))),
