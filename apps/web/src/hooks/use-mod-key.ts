@@ -12,8 +12,8 @@ export function useModKey(): string {
   return mod
 }
 
-/** Format a keyboard shortcut label, e.g. modKey="⌘" → "⌘K" */
+/** A shortcut as Mdow writes it: "⌘K" on the Mac, "Ctrl+K" elsewhere. */
 export function formatShortcut(modKey: string, key: string): string {
   if (!modKey) return key
-  return `${modKey}${key}`
+  return modKey === '⌘' ? `⌘${key}` : `${modKey}+${key}`
 }

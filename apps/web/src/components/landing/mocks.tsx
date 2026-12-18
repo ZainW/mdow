@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { formatShortcut } from '~/hooks/use-mod-key'
 import { cn } from '~/lib/utils'
 import {
   ChevronDownIcon,
@@ -308,18 +309,18 @@ export function TreeMock() {
 export function PaletteMock({ modKey }: { modKey: string }) {
   const items = [
     { label: 'sync.md', hint: 'docs', active: true },
-    { label: 'Toggle split view', hint: 'Action' },
-    { label: 'Toggle sidebar', hint: `${modKey}B` },
-    { label: 'Find in document', hint: `${modKey}F` },
+    { label: 'Split View', hint: formatShortcut(modKey, '\\') },
+    { label: 'Toggle Sidebar', hint: modKey === '⌘' ? '⌃⌘S' : 'Ctrl+B' },
+    { label: 'Settings…', hint: formatShortcut(modKey, ',') },
   ]
   return (
     <Illustration label="The Mdow command palette listing files and actions">
       <Pane className="mx-auto max-w-sm shadow-[0_12px_32px_-12px_hsl(var(--shadow-color)/0.25)]">
         <div className="flex items-center gap-2.5 border-b border-border-subtle px-3.5 py-3">
           <SearchIcon className="size-4 text-muted-foreground" />
-          <span className="text-foreground">sy</span>
+          <span className="text-foreground">s</span>
           <span className="-ml-2 h-4 w-px animate-pulse-dot bg-foreground" />
-          <span className="kbd ml-auto">{modKey}K</span>
+          <span className="kbd ml-auto">{formatShortcut(modKey, 'K')}</span>
         </div>
         <div className="p-1.5">
           {items.map((item) => (
