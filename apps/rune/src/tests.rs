@@ -319,6 +319,23 @@ fn a_document_that_goes_away_shows_why() {
 }
 
 #[test]
+fn opened_details_stay_open_while_the_document_has_as_many() {
+    use crate::app::LoadedDoc;
+    let path = fixture().join("details.md");
+    let two =
+        "<details><summary>A</summary>a</details>\n\n<details><summary>B</summary>b</details>\n";
+    std::fs::write(&path, two).unwrap();
+    let mut doc = LoadedDoc::load(&path, 0);
+    doc.toggled.insert(2);
+    std::fs::write(&path, two.replace("b<", "bee<")).unwrap();
+    let doc = LoadedDoc::load(&path, 1).keeping(Some(doc));
+    assert_eq!(doc.toggled, [2].into(), "an edit inside one keeps it open");
+    std::fs::write(&path, format!("<details><summary>New</summary>n</details>\n\n{two}")).unwrap();
+    let doc = LoadedDoc::load(&path, 2).keeping(Some(doc));
+    assert!(doc.toggled.is_empty(), "with one more, the second is a different one");
+}
+
+#[test]
 fn select_all_copies_rows_that_were_never_on_screen() {
     let dir = fixture();
     let long: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();

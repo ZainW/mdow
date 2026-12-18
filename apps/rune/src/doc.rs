@@ -218,6 +218,8 @@ pub struct Doc {
     pub title: Option<String>,
     /// Heading slug → row, for `#anchor` links.
     pub anchors: HashMap<String, usize>,
+    /// How many `<details>` it has, numbered 1 up.
+    pub details: usize,
 }
 
 const HEADING_SCALE: [f64; 6] = [1.875, 1.5, 1.15, 1.0, 0.95, 0.875];
@@ -402,7 +404,7 @@ pub fn parse_markdown(text: &str, path: &Path) -> Doc {
         blocks.push(Block::Footnotes(std::mem::take(&mut ctx.footnotes)));
     }
     let title = ctx.title.take();
-    finish(blocks, title)
+    Doc { details: ctx.details, ..finish(blocks, title) }
 }
 
 /// HTML documents read through the same pipeline: converted to markdown, then parsed. Scripts and
@@ -1113,7 +1115,7 @@ fn finish(blocks: Vec<Block>, title: Option<String>) -> Doc {
             chunk.rows = range.clone();
         }
     }
-    Doc { blocks: rows, headings, title, anchors }
+    Doc { blocks: rows, headings, title, anchors, details: 0 }
 }
 
 fn split_code(chunk: CodeChunk, rows: &mut Vec<Block>) {

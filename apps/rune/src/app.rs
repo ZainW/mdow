@@ -127,6 +127,17 @@ impl LoadedDoc {
     pub fn title(&self) -> String {
         self.doc.title.clone().unwrap_or_else(|| files::display_name(&self.path))
     }
+
+    /// This document read again in place of `old`, with the `<details>` the reader opened or
+    /// closed there kept while it has as many: they're known only by their place.
+    pub fn keeping(self, old: Option<LoadedDoc>) -> LoadedDoc {
+        match old {
+            Some(old) if old.doc.details == self.doc.details => {
+                LoadedDoc { toggled: old.toggled, ..self }
+            }
+            _ => self,
+        }
+    }
 }
 
 pub struct Pane {
@@ -689,8 +700,7 @@ impl App {
                 // Keeps the reader's place: rows keep their keys, so the virtual list holds the
                 // row at the top of the view while the content under it changes. Open details
                 // stay open.
-                let toggled = p.doc.take().map(|d| d.toggled).unwrap_or_default();
-                p.doc = Some(LoadedDoc { toggled, ..LoadedDoc::load(&path, version) });
+                p.doc = Some(LoadedDoc::load(&path, version).keeping(p.doc.take()));
             }
             self.assets_dirty = true;
             changed = true;
