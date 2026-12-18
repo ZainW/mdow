@@ -19,6 +19,7 @@ fn runtime(paths: Vec<PathBuf>) -> Runtime<App> {
     let env = Env { system_dark: false, scale: 2.0 };
     let mut rt =
         Runtime::new(App::new("test".into(), paths), crate::ui::view, (1100.0, 800.0), env);
+    rt.poll = Some(|s, now, tx| s.poll(now, tx));
     rt.frame(0.0);
     rt
 }
@@ -99,6 +100,52 @@ fn opening_a_folder_lists_it_and_opens_its_readme() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.tab().scan.as_ref().is_some_and(|s| !s.tree.is_empty()));
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
+}
+
+#[test]
+fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.set_folder(&dir));
+    rt.frame(1.0 / 60.0);
+    let id = |p: PathBuf| crate::files::tree_id(&crate::files::normalize(&p));
+    let (readme, guide, intro) =
+        (id(dir.join("README.md")), id(dir.join("guide")), id(dir.join("guide/intro.md")));
+    let selected = |rt: &Runtime<App>, id: &str| rt.state.tab().files.model.is_selected(id);
+    assert!(selected(&rt, &readme));
+
+    rt.click(&guide);
+    assert!(rt.state.tab().files.model.is_expanded(&guide));
+    assert!(selected(&rt, &readme), "opening a folder leaves the document selected");
+    rt.update(|s, tx| s.run(Cmd::Reload, tx));
+    assert!(rt.state.tab().files.model.is_expanded(&guide), "a rescan keeps open folders");
+
+    rt.click(&intro);
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
+    assert!(selected(&rt, &intro));
+
+    // The keyboard moves through the tree, and Return opens.
+    rt.click(&guide);
+    rt.click(&guide);
+    let key = |key| rune::KeyEvent { key, mods: rune::Mods::default() };
+    rt.key(key(rune::Key::Down));
+    rt.key(key(rune::Key::Down));
+    rt.frame(1.0 / 60.0);
+    assert!(selected(&rt, &readme));
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
+    rt.key(key(rune::Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
+
+    let (x, y) = rt.find(&intro).unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.popup_menu().is_some());
+    rt.resolve_popup(Some("tab")).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.tabs.len(), 2);
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
 }
 
 #[test]

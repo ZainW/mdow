@@ -6,6 +6,7 @@ use crate::files::{self, ErrorKind, LinkTarget, Scan};
 use crate::media::Media;
 use crate::prefs::{self, Appearance, Prefs, ReadingWidth, SidebarMode};
 use crate::reader::{self, Match};
+use crate::sidebar::FilesTree;
 use crate::watch::Watcher;
 use crate::windows;
 use rune::{TextEdit, Tx};
@@ -162,7 +163,7 @@ pub struct Tab {
     pub focus: usize,
     pub folder: Option<PathBuf>,
     pub scan: Option<Scan>,
-    pub expanded: HashSet<PathBuf>,
+    pub files: FilesTree,
     /// How much of the width the first pane of a split takes.
     pub split: f32,
 }
@@ -179,6 +180,15 @@ impl Tab {
         match self.pane().doc.as_ref() {
             Some(d) => files::display_name(&d.path),
             None => "New Tab".into(),
+        }
+    }
+
+    /// Scans the folder again, keeping the Files tree's open folders.
+    fn rescan(&mut self) {
+        if let Some(folder) = &self.folder {
+            let scan = files::scan_folder(folder);
+            self.files.rescan(&scan.tree);
+            self.scan = Some(scan);
         }
     }
 }
@@ -501,6 +511,14 @@ impl App {
         if self.companion.poll(tx) {
             changed = true;
         }
+        for tab in &mut self.tabs {
+            let doc = tab.panes[tab.focus.min(tab.panes.len() - 1)].path();
+            if let Some(folder) = &tab.folder
+                && tab.files.sync(folder, &self.files_filter.text, doc)
+            {
+                changed = true;
+            }
+        }
         changed
     }
 
@@ -570,10 +588,8 @@ impl App {
             }
         }
         for ti in rescans {
-            if let Some(folder) = self.tabs[ti].folder.clone() {
-                self.tabs[ti].scan = Some(files::scan_folder(&folder));
-                changed = true;
-            }
+            self.tabs[ti].rescan();
+            changed = true;
         }
         if !reload {
             return changed;
@@ -625,13 +641,14 @@ impl App {
         let pane = self.id();
         let folder = self.tabs.get(self.active).and_then(|t| t.folder.clone());
         let scan = folder.as_ref().map(|f| files::scan_folder(f));
+        let files = scan.as_ref().map(|s| FilesTree::new(&s.tree)).unwrap_or_default();
         self.tabs.push(Tab {
             id,
             panes: vec![Pane::new(pane)],
             focus: 0,
             folder,
             scan,
-            expanded: HashSet::new(),
+            files,
             split: 0.5,
         });
         self.active = self.tabs.len() - 1;
@@ -684,8 +701,8 @@ impl App {
         let first = first_document(&scan.tree, &folder);
         let tab = self.tab_mut();
         tab.folder = Some(folder.clone());
+        tab.files = FilesTree::new(&scan.tree);
         tab.scan = Some(scan);
-        tab.expanded.clear();
         self.prefs = prefs::update(|p| {
             p.note_recent(&folder);
             p.sidebar_open = true;
@@ -1151,9 +1168,7 @@ impl App {
                 tx.quit();
             }
             Cmd::Reload => {
-                if let Some(folder) = self.tab().folder.clone() {
-                    self.tab_mut().scan = Some(files::scan_folder(&folder));
-                }
+                self.tab_mut().rescan();
                 let version = self.id();
                 let pane = self.tab_mut().pane_mut();
                 if let Some(path) = pane.path().map(Path::to_path_buf) {
