@@ -28,6 +28,10 @@ jobs:
   rune:
     runs-on: macos-26
     timeout-minutes: 45
+    env:
+      # Only the ad hoc artifact skips cross-crate LTO. Tags use Cargo.toml as shipped.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     defaults:
       run:
         working-directory: apps/rune
@@ -48,10 +52,16 @@ jobs:
         with:
           workspaces: apps/rune
 
-      - name: Check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets --config 'profile.dev.package."*".opt-level=0' --config profile.dev.debug=0 -- -D warnings
+
+      - name: Test
+        # Reuse the bundle's dependencies, but keep assertions and overflow checks in Mdow.
         run: |
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+          cargo test --locked --release \
+            --config profile.release.package.mdow-rune.opt-level=0 \
+            --config profile.release.package.mdow-rune.debug-assertions=true \
+            --config profile.release.package.mdow-rune.overflow-checks=true
 
       - run: bash scripts/bundle.sh
 
@@ -67,3 +77,4 @@ jobs:
         with:
           name: mdow-rune-mac
           path: apps/rune/dist/Mdow-Rune.zip
+          compression-level: 0
