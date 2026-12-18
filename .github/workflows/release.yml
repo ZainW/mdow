@@ -61,11 +61,9 @@ jobs:
             --profile minimal
           cargo --version
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/rune
-
-      - run: cargo test --locked
+      # The tag's LTO build can't reuse the ad hoc Mac cache, and a cache saved
+      # here would be scoped to this tag. Reuse the test build within the job.
+      - run: cargo test --locked --release --config ci.toml
 
       - name: Import Apple signing certificate
         env:
@@ -138,6 +136,7 @@ jobs:
           name: mdow-rune-mac
           path: apps/rune/dist/release/
           if-no-files-found: error
+          compression-level: 0
 
       - name: Upload Mdow for Mac
         env:
