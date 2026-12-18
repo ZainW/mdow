@@ -422,7 +422,8 @@ fn list_marker(rest: &str) -> Option<(String, usize)> {
         }
         digits + 1
     };
-    let spaces = rest[end..].chars().take_while(|c| c.is_whitespace()).count();
+    let spaces: usize =
+        rest[end..].chars().take_while(|c| c.is_whitespace()).map(char::len_utf8).sum();
     if spaces == 0 {
         return None;
     }
@@ -777,6 +778,14 @@ mod tests {
                 ReplyLine::Item { marker: "•".into(), depth: 0, text: "one wrapped".into() },
                 ReplyLine::Item { marker: "1.".into(), depth: 1, text: "nested".into() },
                 ReplyLine::Item { marker: "2)".into(), depth: 0, text: "two".into() },
+            ]
+        );
+        // A no-break or ideographic space after the marker is more than one byte.
+        assert_eq!(
+            split_lines("-\u{a0}one\n1.\u{3000}two"),
+            vec![
+                ReplyLine::Item { marker: "•".into(), depth: 0, text: "one".into() },
+                ReplyLine::Item { marker: "1.".into(), depth: 0, text: "two".into() },
             ]
         );
     }
