@@ -102,6 +102,18 @@ fn opening_a_folder_lists_it_and_opens_its_readme() {
 }
 
 #[test]
+fn launching_with_a_folder_and_its_readme_opens_it_once() {
+    let dir = fixture();
+    let rt = runtime(vec![dir.clone(), dir.join("README.md")]);
+    assert_eq!(rt.state.tabs.len(), 1);
+    assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
+    let rt =
+        runtime(vec![dir.join("README.md"), dir.join("guide/intro.md"), dir.join("README.md")]);
+    assert_eq!(rt.state.tabs.len(), 2);
+    assert_eq!(rt.state.active, 0, "the document named again is brought forward");
+}
+
+#[test]
 fn select_all_copies_rows_that_were_never_on_screen() {
     let dir = fixture();
     let long: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();

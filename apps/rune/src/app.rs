@@ -307,7 +307,7 @@ impl App {
         };
         app.add_tab();
         for path in paths {
-            app.open_path(&path, OpenIn::Auto);
+            app.open_or_select(&path);
         }
         app
     }
@@ -676,16 +676,24 @@ impl App {
 
     pub fn open_paths(&mut self, paths: &[PathBuf], tx: &mut Tx) {
         for p in paths {
-            // A document already open in this window is brought forward.
-            if let Some(ti) = self.tabs.iter().position(|t| {
-                t.panes.iter().any(|pane| pane.path() == Some(files::normalize(p).as_path()))
-            }) {
-                self.active = ti;
-                continue;
-            }
-            self.open_path(p, OpenIn::Auto);
+            self.open_or_select(p);
         }
         tx.set_title(self.window_title());
+    }
+
+    /// Opens `path`, or brings it forward if this window shows it already (opening a folder
+    /// shows its README, which may be the next path).
+    fn open_or_select(&mut self, path: &Path) {
+        let normal = files::normalize(path);
+        if let Some(ti) = self
+            .tabs
+            .iter()
+            .position(|t| t.panes.iter().any(|pane| pane.path() == Some(normal.as_path())))
+        {
+            self.active = ti;
+            return;
+        }
+        self.open_path(path, OpenIn::Auto);
     }
 
     pub fn set_folder(&mut self, folder: &Path) {
