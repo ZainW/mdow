@@ -126,8 +126,8 @@ pub struct Scan {
     pub truncated: bool,
     /// Every directory visited, for change monitoring.
     pub dirs: Vec<PathBuf>,
-    /// Those directories and the documents listed.
-    listed: std::collections::HashSet<PathBuf>,
+    /// Those directories and the documents listed, each with whether it's a directory.
+    listed: std::collections::HashMap<PathBuf, bool>,
 }
 
 impl Scan {
@@ -136,12 +136,16 @@ impl Scan {
     /// over doesn't rescan its folder each time.
     pub fn changed_by(&self, root: &Path, path: &Path) -> bool {
         let Ok(rel) = path.strip_prefix(root) else { return false };
-        let hidden = rel.components().any(|c| skip(&c.as_os_str().to_string_lossy()));
-        if hidden || !(is_document(path) || path.extension().is_none()) {
+        if rel.components().any(|c| skip(&c.as_os_str().to_string_lossy())) {
             return false;
         }
-        let exists = if is_document(path) { path.is_file() } else { path.is_dir() };
-        exists != self.listed.contains(path)
+        // A folder's name can have a dot in it, so it's told from a document by what it is.
+        let now = if path.is_dir() {
+            Some(true)
+        } else {
+            (is_document(path) && path.is_file()).then_some(false)
+        };
+        now != self.listed.get(path).copied()
     }
 }
 
@@ -184,7 +188,11 @@ pub fn scan_folder(root: &Path) -> Scan {
     let tree = scan_into(root, real, 0, &mut walk);
     let mut listed = Vec::new();
     flatten_files(&tree, &mut listed);
-    let listed = listed.into_iter().chain(walk.dirs.iter().cloned()).collect();
+    let listed = listed
+        .into_iter()
+        .map(|p| (p, false))
+        .chain(walk.dirs.iter().map(|d| (d.clone(), true)))
+        .collect();
     Scan { tree, truncated: walk.truncated, dirs: walk.dirs, listed }
 }
 
@@ -601,12 +609,14 @@ mod tests {
         std::fs::remove_file(root.join("gone.md")).unwrap();
         std::fs::write(root.join("new.md"), "").unwrap();
         std::fs::create_dir(root.join("fresh")).unwrap();
+        std::fs::create_dir(root.join("v1.2")).unwrap();
         std::fs::create_dir(root.join(".git")).unwrap();
         std::fs::write(root.join(".git/index"), "").unwrap();
         std::fs::write(root.join("docs/a.md"), "edited").unwrap();
         let changed = |rel: &str| scan.changed_by(&root, &root.join(rel));
         assert!(!changed("docs/a.md"), "an edit");
         assert!(changed("gone.md") && changed("new.md") && changed("fresh"));
+        assert!(changed("v1.2"), "a folder with a dot in its name");
         assert!(!changed(".git/index") && !changed("notes.txt"));
     }
 
