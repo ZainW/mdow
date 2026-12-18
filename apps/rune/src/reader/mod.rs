@@ -89,6 +89,7 @@ fn build_row(
         hits: hits.get(&i).unwrap_or(&empty),
         texts: Cell::new(0),
         copied: s.copied_code.map(|(id, _)| id),
+        toggled: &doc.toggled,
     };
     let content = ctx.block(block, st.column, p.text, 0);
     row()

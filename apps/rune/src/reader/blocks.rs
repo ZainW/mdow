@@ -82,6 +82,8 @@ pub struct Ctx<'a> {
     pub texts: Cell<usize>,
     /// The code block the pointer is over, for its copy button.
     pub copied: Option<usize>,
+    /// The `<details>` the reader opened or closed.
+    pub toggled: &'a HashSet<usize>,
 }
 
 impl Ctx<'_> {
@@ -345,6 +347,56 @@ impl Ctx<'_> {
                     )
             }
             Block::List(list) => self.list(list, width, color, list_depth),
+            Block::Definitions(defs) => {
+                let indent = (st.size * 1.5).round();
+                let mut c = col().w_full().gap(st.block_spacing());
+                for def in defs {
+                    let line = st.size * st.line;
+                    let mut item = col().w_full().gap((st.size * 0.25).round());
+                    item = item.child(self.inlines(&def.term, st.size, 600.0, color, line));
+                    for details in &def.details {
+                        let body = self.blocks(details, width - indent, color, list_depth);
+                        item = item.child(col().w_full().pl(indent).child(body));
+                    }
+                    c = c.child(item);
+                }
+                c
+            }
+            Block::Details { id, open, summary, blocks } => {
+                let shown = *open != self.toggled.contains(id);
+                let line = (st.size * st.line).round();
+                let indent = (st.size * 1.5).round();
+                let chevron =
+                    if shown { &crate::icons::CHEVRON_DOWN } else { &crate::icons::CHEVRON_RIGHT };
+                let (pane, id) = (self.pane, *id);
+                let head = row()
+                    .w_full()
+                    .items_start()
+                    .cursor(rune::Cursor::Pointer)
+                    .label(if shown { "Collapse" } else { "Expand" })
+                    .on_press(move |s: &mut App| s.toggle_details(pane, id))
+                    .child(
+                        row()
+                            .w(indent)
+                            .h(line)
+                            .center_y()
+                            .child(icon(chevron, (st.size * 0.9).round()).color(p.secondary)),
+                    )
+                    .child(self.inlines(summary, st.size, 400.0, color, line).grow(1.0).min_w(0.0));
+                let mut c = col().w_full().child(head);
+                if shown {
+                    let body = self.blocks(blocks, width - indent, color, list_depth);
+                    c = c.child(col().w_full().pl(indent).pt(st.block_spacing()).child(body));
+                } else {
+                    // Hidden texts still count, so find's numbering matches `texts`.
+                    let mut hidden = Vec::new();
+                    for b in blocks {
+                        texts(b, &mut hidden, st, p);
+                    }
+                    self.texts.set(self.texts.get() + hidden.len());
+                }
+                c
+            }
             Block::Table(table) => self.table(table, width, color),
             Block::Images(images) => self.images(images, width),
             Block::Rule => el().w_full().h(1.0).fill(p.strong_line),
@@ -419,6 +471,7 @@ impl Ctx<'_> {
             hits: self.hits,
             texts: Cell::new(self.texts.get()),
             copied: self.copied,
+            toggled: self.toggled,
         }
     }
 
@@ -543,13 +596,9 @@ impl Ctx<'_> {
     fn list(&self, list: &List, width: f32, color: Color, depth: usize) -> El {
         let p = self.p;
         let st = self.st;
-        let marker_w = if list.ordered {
-            let last = list.start + list.items.len();
-            (st.size * 0.62 * (last.to_string().len() as f32 + 1.0)).max(st.size * 1.4).round()
-                + 4.0
-        } else {
-            (st.size * 1.4).round()
-        };
+        // Bullets and numbers share one gutter, so every list's text starts at the same place;
+        // a number too wide for it hangs out to the left, as a browser's list marker does.
+        let marker_w = (st.size * 1.4).round();
         let gap = if list.tight { (st.size * 0.25).round() } else { st.block_spacing() };
         let mut c = col().w_full().gap(gap);
         let bullets = ["•", "◦", "▪"];
@@ -566,12 +615,11 @@ impl Ctx<'_> {
                     };
                     row().w(marker_w).h((st.size * st.line).round()).center_y().child(b)
                 }
-                None if list.ordered => text(format!("{}.", list.start + i))
-                    .font(TextStyle { features: "'tnum' 1", ..st.body(400.0) })
-                    .color(p.secondary)
-                    .w(marker_w)
-                    .align(Align::End)
-                    .pr(8.0),
+                None if list.ordered => row().w(marker_w).justify_end().pr(6.0).child(
+                    text(format!("{}.", list.start + i))
+                        .font(TextStyle { features: "'tnum' 1", ..st.body(400.0) })
+                        .color(p.secondary),
+                ),
                 None => text(bullets[depth.min(2)])
                     .font(st.body(400.0))
                     .color(p.secondary)
@@ -590,29 +638,33 @@ impl Ctx<'_> {
         let p = self.p;
         let st = self.st;
         let columns = table_columns(table);
-        // Columns share the width by their longest text, as an auto table layout would.
-        let mut weights = vec![1.0f32; columns];
-        for r in std::iter::once(&table.head).chain(table.rows.iter()) {
-            for (i, cell) in r.iter().enumerate().take(columns) {
-                let len = crate::doc::inline_text(cell).chars().count() as f32;
-                weights[i] = weights[i].max(len.clamp(3.0, 60.0));
-            }
-        }
-        // Each column's natural width: its longest cell on one line, plus padding.
+        let line = (st.size * (st.line - 0.12).max(1.1 * 1.2)).round();
+        let font = |weight: f32| TextStyle {
+            family: Family::Named(st.body_family),
+            line_height: line,
+            ..TextStyle::new(st.size, weight)
+        };
         let pad =
             |i: usize| if i == 0 { 2.0 } else { 10.0 } + if i + 1 == columns { 2.0 } else { 10.0 };
-        let mut natural = vec![0.0f32; columns];
-        for (ri, r) in std::iter::once(&table.head).chain(table.rows.iter()).enumerate() {
-            let per_char = st.size * if ri == 0 { 0.56 } else { 0.5 };
+        // Each column's min- and max-content width, as a browser's automatic table layout reads
+        // them. A long unbreakable run (a URL) counts for at most `MIN_CAP` and breaks anywhere.
+        let min_cap = (st.size * 12.0).round();
+        let mut min = vec![0.0f32; columns];
+        let mut max = vec![0.0f32; columns];
+        let head = std::iter::once(&table.head).filter(|h| !h.is_empty()).map(|r| (r, 600.0));
+        for (r, weight) in head.chain(table.rows.iter().map(|r| (r, 400.0))) {
             for (i, cell) in r.iter().enumerate().take(columns) {
-                let len = crate::doc::inline_text(cell).chars().count() as f32;
-                natural[i] = natural[i].max((len * per_char).ceil() + pad(i));
+                let flat = flatten(cell, &self.inline_style(st.size, weight));
+                let (lo, hi) = rune::text::content_widths(&flat.text, &flat.spans, font(weight));
+                min[i] = min[i].max(lo.min(min_cap).ceil());
+                max[i] = max[i].max(hi.ceil());
             }
         }
-        // A table with room sets its columns at their natural widths, as a browser does;
-        // one without shares the width by content.
-        let fits = natural.iter().sum::<f32>() <= width;
-        let line = (st.size * (st.line - 0.12).max(1.1 * 1.2)).round();
+        for i in 0..columns {
+            max[i] = max[i].max(min[i]) + pad(i);
+            min[i] += pad(i);
+        }
+        let widths = column_widths(&min, &max, width);
         let cell = |ctx: &Ctx, inlines: &[Inline], i: usize, header: bool| -> El {
             let weight = if header { 600.0 } else { 400.0 };
             let t = ctx.inlines(inlines, st.size, weight, color, line);
@@ -621,19 +673,15 @@ impl Ctx<'_> {
                 CellAlign::Right => Align::End,
                 _ => Align::Start,
             };
-            let c =
-                if fits { col().w(natural[i].max(40.0)) } else { col().grow(weights[i]).w(0.0) };
-            c.min_w(40.0)
+            col()
+                .w(widths[i])
                 .py(7.0)
                 .pl(if i == 0 { 2.0 } else { 10.0 })
                 .pr(if i + 1 == columns { 2.0 } else { 10.0 })
-                .child(t.w_full().align(align))
+                .child(t.w_full().align(align).wrap_anywhere())
         };
-        let mut c = if fits {
-            col().w(natural.iter().map(|w| w.max(40.0)).sum::<f32>())
-        } else {
-            col().w_full()
-        };
+        let total: f32 = widths.iter().sum();
+        let mut c = col().w(total);
         if !table.head.is_empty() {
             let mut r = row().w_full().border_sides([0.0, 0.0, 1.0, 0.0], p.strong_line);
             for i in 0..columns {
@@ -654,8 +702,8 @@ impl Ctx<'_> {
             }
             c = c.child(r);
         }
-        let min_width = columns as f32 * 90.0;
-        if min_width > width { c.w(min_width).scroll_wrap() } else { c }
+        // A table whose columns can't narrow enough scrolls sideways inside the text column.
+        if total > width + 0.5 { row().w_full().scroll_x().child(c) } else { c }
     }
 
     fn images(&self, images: &[Image], width: f32) -> El {
@@ -672,19 +720,34 @@ impl Ctx<'_> {
                     picture(img, fit(*size, width), width)
                 }
                 (Some(Asset::Failed(_)), _) | (_, ImageSrc::Missing) => {
-                    let alt = if image.alt.trim().is_empty() {
-                        "Image".to_string()
-                    } else {
-                        image.alt.clone()
+                    let name = match &image.src {
+                        ImageSrc::File(path) => crate::doc::file_name(&path.to_string_lossy()),
+                        ImageSrc::Remote(url) => crate::doc::file_name(url),
+                        ImageSrc::Missing => String::new(),
                     };
+                    let label = [image.alt.trim(), name.as_str(), "Image"]
+                        .into_iter()
+                        .find(|l| !l.is_empty())
+                        .unwrap_or_default()
+                        .to_string();
                     row()
                         .gap(6.0)
                         .center_y()
-                        .px(8.0)
-                        .h(24.0)
-                        .radius(5.0)
+                        .max_w(width)
+                        .px(10.0)
+                        .h(30.0)
+                        .radius(6.0)
+                        .fill(p.well)
                         .border(1.0, p.line)
-                        .child(text(alt).font(theme::ui(12.0, 500.0)).color(p.tertiary).truncate())
+                        .label(format!("Missing image: {label}"))
+                        .child(icon(&crate::icons::IMAGE_MISSING, 15.0).color(p.tertiary))
+                        .child(
+                            text(label)
+                                .font(theme::ui(12.0, 500.0))
+                                .color(p.secondary)
+                                .truncate()
+                                .min_w(0.0),
+                        )
                 }
                 _ => el().size(if single { 160.0 } else { 80.0 }, 20.0).radius(4.0).fill(p.well),
             };
@@ -702,17 +765,50 @@ impl Ctx<'_> {
 
 trait ElExt {
     fn justify_end_items(self) -> Self;
-    fn scroll_wrap(self) -> Self;
 }
 
 impl ElExt for El {
     fn justify_end_items(self) -> Self {
         self.justify_end()
     }
-    /// A table wider than the column scrolls sideways inside it.
-    fn scroll_wrap(self) -> Self {
-        row().w_full().scroll_x().child(self)
+}
+
+/// A table's column widths in `width` points, from each column's min- and max-content widths.
+/// When every column fits on one line it gets that; when even the min-content widths don't fit,
+/// it gets those and the table scrolls. Otherwise columns that fit in an even share keep their
+/// line, and the rest share what's left as CSS's automatic table layout does: each gets room in
+/// proportion to how much more than its min-content width it wants.
+fn column_widths(min: &[f32], max: &[f32], width: f32) -> Vec<f32> {
+    let (lo, hi): (f32, f32) = (min.iter().sum(), max.iter().sum());
+    if hi <= width {
+        return max.to_vec();
     }
+    if lo >= width {
+        return min.to_vec();
+    }
+    let even = width / min.len() as f32;
+    let mut keep: Vec<bool> = max.iter().map(|m| *m <= even).collect();
+    let kept = |keep: &[bool]| -> (f32, f32, f32) {
+        let mut sums = (0.0, 0.0, 0.0);
+        for (i, k) in keep.iter().enumerate() {
+            if *k {
+                sums.0 += max[i];
+            } else {
+                sums.1 += min[i];
+                sums.2 += max[i];
+            }
+        }
+        sums
+    };
+    let (mut fixed, mut lo, mut hi) = kept(&keep);
+    if fixed + lo >= width || hi <= lo {
+        keep.fill(false);
+        (fixed, lo, hi) = kept(&keep);
+    }
+    let share = (width - fixed - lo) / (hi - lo);
+    (0..min.len())
+        .map(|i| if keep[i] { max[i] } else { (min[i] + (max[i] - min[i]) * share).floor() })
+        .collect()
 }
 
 /// `size` scaled down to fit `width`, keeping its shape.
@@ -747,8 +843,32 @@ pub fn diagram_style(p: &Palette, size: f32, width: f32) -> DiagramStyle {
     s
 }
 
-/// The texts of a block in the order [`Ctx::block`] draws them, for find.
+/// The texts of a block in the order [`Ctx::block`] draws them, for find. Closed details count
+/// theirs too, so find reaches them.
 pub fn texts(b: &Block, out: &mut Vec<String>, st: &ReadStyle, p: &Palette) {
+    walk_texts(b, out, &mut Vec::new(), st, p);
+}
+
+/// The `<details>` in `b` around its text number `text`, each with whether the document has it
+/// open: the ones to open to show a find match there.
+pub fn details_around(b: &Block, text: usize, st: &ReadStyle, p: &Palette) -> Vec<(usize, bool)> {
+    let mut details = Vec::new();
+    walk_texts(b, &mut Vec::new(), &mut details, st, p);
+    details
+        .into_iter()
+        .filter(|(_, _, r)| r.contains(&text))
+        .map(|(id, open, _)| (id, open))
+        .collect()
+}
+
+/// [`texts`], noting each `<details>`'s id, starting state and the texts inside it.
+fn walk_texts(
+    b: &Block,
+    out: &mut Vec<String>,
+    details: &mut Vec<(usize, bool, Range<usize>)>,
+    st: &ReadStyle,
+    p: &Palette,
+) {
     let flat = |inlines: &[Inline]| {
         flatten(
             inlines,
@@ -763,13 +883,13 @@ pub fn texts(b: &Block, out: &mut Vec<String>, st: &ReadStyle, p: &Palette) {
         Block::Math(tex) => out.push(tex.trim().to_string()),
         Block::Quote(blocks) | Block::Alert(_, blocks) => {
             for b in blocks {
-                texts(b, out, st, p);
+                walk_texts(b, out, details, st, p);
             }
         }
         Block::List(list) => {
             for item in &list.items {
                 for b in &item.blocks {
-                    texts(b, out, st, p);
+                    walk_texts(b, out, details, st, p);
                 }
             }
         }
@@ -782,11 +902,27 @@ pub fn texts(b: &Block, out: &mut Vec<String>, st: &ReadStyle, p: &Palette) {
                 }
             }
         }
+        Block::Definitions(defs) => {
+            for def in defs {
+                out.push(flat(&def.term));
+                for b in def.details.iter().flatten() {
+                    walk_texts(b, out, details, st, p);
+                }
+            }
+        }
+        Block::Details { id, open, summary, blocks } => {
+            out.push(flat(summary));
+            let start = out.len();
+            for b in blocks {
+                walk_texts(b, out, details, st, p);
+            }
+            details.push((*id, *open, start..out.len()));
+        }
         Block::Images(_) | Block::Rule => {}
         Block::Footnotes(notes) => {
             for note in notes {
                 for b in &note.blocks {
-                    texts(b, out, st, p);
+                    walk_texts(b, out, details, st, p);
                 }
             }
         }
@@ -822,4 +958,43 @@ fn back_link(pane: u64, label: &str, size: f32, p: &Palette) -> El {
         .on_link(move |s: &mut App, id: &str, tx: &mut rune::Tx| s.open_link(pane, id, tx))
         .label("Back to reference")
         .pl(6.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_reaches_into_closed_details() {
+        let doc = crate::doc::parse_markdown(
+            "<details>\n<summary>Outer</summary>\n\nfirst\n\n<details open><summary>Inner</summary>needle</details>\n\n</details>\n",
+            Path::new("/a.md"),
+        );
+        let p = Palette::get(false);
+        let st = ReadStyle {
+            size: 16.0,
+            body_family: "Body",
+            code_family: Family::Mono,
+            line: 1.5,
+            column: 600.0,
+        };
+        let mut found = Vec::new();
+        texts(&doc.blocks[0], &mut found, &st, &p);
+        assert_eq!(found, ["Outer", "first", "Inner", "needle"]);
+        assert_eq!(details_around(&doc.blocks[0], 3, &st, &p), [(2, true), (1, false)]);
+        assert_eq!(details_around(&doc.blocks[0], 0, &st, &p), []);
+    }
+
+    #[test]
+    fn table_columns_take_their_content_width() {
+        // Room for everything: each column as wide as its content on one line.
+        assert_eq!(column_widths(&[40.0, 60.0], &[80.0, 100.0], 400.0), [80.0, 100.0]);
+        // Too narrow even for the longest words: the table keeps them and scrolls.
+        assert_eq!(column_widths(&[300.0, 300.0], &[900.0, 400.0], 500.0), [300.0, 300.0]);
+        // In between: the short column keeps its line and the prose column wraps in the rest.
+        assert_eq!(column_widths(&[50.0, 100.0], &[60.0, 1000.0], 500.0), [60.0, 440.0]);
+        // Long columns share by how much more they want.
+        let w = column_widths(&[100.0, 100.0], &[300.0, 700.0], 500.0);
+        assert!(w.iter().sum::<f32>() <= 500.0 && w[1] > w[0] && w[0] > 100.0, "{w:?}");
+    }
 }
