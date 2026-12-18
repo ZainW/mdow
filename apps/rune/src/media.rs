@@ -7,7 +7,7 @@
 use crate::doc::ImageSrc;
 use crate::theme::Palette;
 use resvg::{tiny_skia, usvg};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
@@ -49,6 +49,9 @@ pub struct Media {
     depth_rx: Receiver<(String, f32)>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
+    /// Keys looked up that were never requested, which would never draw.
+    #[cfg(test)]
+    pub missed: std::cell::RefCell<Vec<String>>,
 }
 
 impl Default for Media {
@@ -65,6 +68,8 @@ impl Default for Media {
             depth_rx,
             tx,
             rx,
+            #[cfg(test)]
+            missed: Default::default(),
         }
     }
 }
@@ -99,18 +104,31 @@ impl Media {
     }
 
     pub fn get(&self, key: &str) -> Option<&Asset> {
-        self.assets.get(key)
+        let asset = self.assets.get(key);
+        #[cfg(test)]
+        if asset.is_none() {
+            self.missed.borrow_mut().push(key.to_string());
+        }
+        asset
     }
 
     fn start(&mut self, key: &str) -> bool {
         if self.assets.contains_key(key) {
             return false;
         }
-        if self.assets.len() > CACHE_LIMIT {
-            self.assets.retain(|_, a| matches!(a, Asset::Pending));
-        }
         self.assets.insert(key.to_string(), Asset::Pending);
         true
+    }
+
+    /// Once the cache holds more than `CACHE_LIMIT`, forgets what isn't in `wanted` and has
+    /// finished loading.
+    pub fn retain(&mut self, wanted: &HashSet<String>) {
+        if self.assets.len() <= CACHE_LIMIT {
+            return;
+        }
+        self.assets.retain(|k, a| wanted.contains(k) || matches!(a, Asset::Pending));
+        let assets = &self.assets;
+        self.depths.retain(|k, _| assets.contains_key(k));
     }
 
     fn spawn(&self, work: impl FnOnce() -> Done + Send + 'static) {
@@ -332,6 +350,30 @@ pub fn math_svg(tex: &str, color: &str, size: f32, display: bool) -> Result<(Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_cache_keeps_what_is_still_wanted() {
+        let mut media = Media::default();
+        let src = |i| ImageSrc::File(std::path::PathBuf::from(format!("/nonexistent/{i}.png")));
+        // A pass as the app makes one: request everything open documents show, then retain it.
+        let pass = |media: &mut Media, n| {
+            (0..n).for_each(|i| media.request_image(&src(i)));
+            media.retain(&(0..n).map(|i| image_key(&src(i))).collect());
+        };
+        let n = CACHE_LIMIT + 10;
+        pass(&mut media, n);
+        let began = std::time::Instant::now();
+        while media.assets.values().any(|a| matches!(a, Asset::Pending)) {
+            assert!(began.elapsed().as_secs() < 10);
+            media.poll();
+        }
+        // The document gains a picture: the ones it had stay.
+        pass(&mut media, n + 1);
+        assert!((0..n + 1).all(|i| media.get(&image_key(&src(i))).is_some()));
+        // It loses most of them: the cache lets go of those.
+        pass(&mut media, 5);
+        assert!(media.assets.len() < CACHE_LIMIT, "{}", media.assets.len());
+    }
 
     #[test]
     fn a_server_that_never_answers_times_out() {

@@ -581,36 +581,26 @@ impl App {
     }
 
     fn request_assets(&mut self) {
-        let p = self.palette();
-        let size = self.prefs.font_size() * 1.1;
-        let inline_size = self.prefs.font_size();
-        let mut formulas: Vec<String> = Vec::new();
-        let mut wanted: Vec<Block> = Vec::new();
+        use reader::blocks::Wanted;
+        let (p, st) = (self.palette(), self.read_style());
+        let mut wanted = Vec::new();
         for tab in &self.tabs {
             for pane in &tab.panes {
                 if let Some(d) = &pane.doc {
-                    let blocks = &d.doc.blocks[near(&pane.visible, d.doc.blocks.len())];
-                    collect_assets(blocks, &mut wanted);
-                    collect_formulas(blocks, &mut formulas);
-                }
-            }
-        }
-        formulas.sort();
-        formulas.dedup();
-        for tex in &formulas {
-            self.media.request_inline_math(tex, &p, inline_size);
-        }
-        for b in &wanted {
-            match b {
-                Block::Math(tex) => self.media.request_math(tex, &p, size),
-                Block::Images(images) => {
-                    for image in images {
-                        self.media.request_image(&image.src);
+                    for b in &d.doc.blocks[near(&pane.visible, d.doc.blocks.len())] {
+                        reader::blocks::wanted(b, &st, &mut wanted);
                     }
                 }
-                _ => {}
             }
         }
+        for w in &wanted {
+            match w {
+                Wanted::Image(src) => self.media.request_image(src),
+                Wanted::Math(tex, size) => self.media.request_math(tex, &p, *size),
+                Wanted::InlineMath(tex, size) => self.media.request_inline_math(tex, &p, *size),
+            }
+        }
+        self.media.retain(&wanted.iter().map(|w| w.key(p.id)).collect());
     }
 
     fn update_watches(&mut self) {
@@ -970,6 +960,18 @@ impl App {
     }
 
     // MARK: Find
+
+    /// How documents are set right now (the column width doesn't matter to the sizes of the
+    /// pictures and formulas in them).
+    pub fn read_style(&self) -> reader::blocks::ReadStyle {
+        reader::blocks::ReadStyle {
+            size: self.prefs.font_size(),
+            body_family: self.prefs.body_font.family(),
+            code_family: self.prefs.code_font.family(),
+            line: self.prefs.line_spacing.multiple(),
+            column: 600.0,
+        }
+    }
 
     /// Lays pane `id`'s web view over it, below the find bar while that's open.
     pub fn place_web(&self, id: u64) {
@@ -1735,31 +1737,6 @@ const ASSET_ROWS: usize = 60;
 fn near(visible: &Range<usize>, len: usize) -> Range<usize> {
     let end = (visible.end.max(visible.start) + ASSET_ROWS).min(len);
     visible.start.saturating_sub(ASSET_ROWS).min(end)..end
-}
-
-fn collect_assets(blocks: &[Block], out: &mut Vec<Block>) {
-    for b in blocks {
-        if let Block::Math(_) | Block::Images(_) = b {
-            out.push(b.clone());
-        }
-        b.children().for_each(|c| collect_assets(c, out));
-    }
-}
-
-/// Inline formulas anywhere in `blocks`, for typesetting ahead of drawing.
-fn collect_formulas(blocks: &[Block], out: &mut Vec<String>) {
-    fn inlines(list: &[doc::Inline], out: &mut Vec<String>) {
-        for i in list {
-            if let doc::Inline::Math(tex) = i {
-                out.push(tex.clone());
-            }
-            inlines(i.children(), out);
-        }
-    }
-    for b in blocks {
-        b.inlines().for_each(|i| inlines(i, out));
-        b.children().for_each(|c| collect_formulas(c, out));
-    }
 }
 
 /// Whether `b` holds a reference to footnote `label`.
