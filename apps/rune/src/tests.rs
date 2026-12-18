@@ -84,6 +84,24 @@ fn find_ignores_case_and_accents() {
 }
 
 #[test]
+fn formulas_are_made_as_their_rows_come_near() {
+    let dir = fixture();
+    let filler: String = (0..300).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    std::fs::write(dir.join("math.md"), format!("{filler}```math\nx^2\n```\n")).unwrap();
+    let mut rt = runtime(vec![dir.join("math.md")]);
+    let key = |s: &App| crate::media::math_key("x^2", s.palette().id, s.prefs.font_size() * 1.1);
+    rt.update(|s, tx| {
+        s.poll(0.0, tx);
+    });
+    assert!(rt.state.media.get(&key(&rt.state)).is_none(), "not while it's far off");
+    let pane = rt.state.tab().pane().id;
+    rt.update(|s, _| {
+        s.rows_visible(pane, 270..290);
+    });
+    assert!(rt.state.media.get(&key(&rt.state)).is_some(), "made once it's near");
+}
+
+#[test]
 fn tabs_open_close_and_switch() {
     let dir = fixture();
     let mut rt = runtime(vec![dir.join("README.md")]);
