@@ -587,33 +587,21 @@ impl App {
     }
 
     fn request_assets(&mut self) {
-        let p = self.palette();
-        let size = self.prefs.font_size() * 1.1;
-        let inline_size = self.prefs.font_size();
-        let mut formulas: Vec<String> = Vec::new();
-        let mut wanted: Vec<Block> = Vec::new();
+        use reader::blocks::Wanted;
+        let (p, st) = (self.palette(), self.read_style());
+        let mut wanted = Vec::new();
         for tab in &self.tabs {
             for pane in &tab.panes {
-                if let Some(d) = &pane.doc {
-                    collect_assets(&d.doc.blocks, &mut wanted);
-                    collect_formulas(&d.doc.blocks, &mut formulas);
+                for b in pane.doc.iter().flat_map(|d| &d.doc.blocks) {
+                    reader::blocks::wanted(b, &st, &mut wanted);
                 }
             }
         }
-        formulas.sort();
-        formulas.dedup();
-        for tex in &formulas {
-            self.media.request_inline_math(tex, &p, inline_size);
-        }
-        for b in &wanted {
-            match b {
-                Block::Math(tex) => self.media.request_math(tex, &p, size),
-                Block::Images(images) => {
-                    for image in images {
-                        self.media.request_image(&image.src);
-                    }
-                }
-                _ => {}
+        for w in &wanted {
+            match w {
+                Wanted::Image(src) => self.media.request_image(src),
+                Wanted::Math(tex, size) => self.media.request_math(tex, &p, *size),
+                Wanted::InlineMath(tex, size) => self.media.request_inline_math(tex, &p, *size),
             }
         }
     }
@@ -1751,31 +1739,6 @@ fn first_document(tree: &[files::TreeNode], folder: &Path) -> Option<PathBuf> {
         None
     }
     first(tree)
-}
-
-fn collect_assets(blocks: &[Block], out: &mut Vec<Block>) {
-    for b in blocks {
-        if let Block::Math(_) | Block::Images(_) = b {
-            out.push(b.clone());
-        }
-        b.children().for_each(|c| collect_assets(c, out));
-    }
-}
-
-/// Inline formulas anywhere in `blocks`, for typesetting ahead of drawing.
-fn collect_formulas(blocks: &[Block], out: &mut Vec<String>) {
-    fn inlines(list: &[doc::Inline], out: &mut Vec<String>) {
-        for i in list {
-            if let doc::Inline::Math(tex) = i {
-                out.push(tex.clone());
-            }
-            inlines(i.children(), out);
-        }
-    }
-    for b in blocks {
-        b.inlines().for_each(|i| inlines(i, out));
-        b.children().for_each(|c| collect_formulas(c, out));
-    }
 }
 
 /// Whether `b` holds a reference to footnote `label`.

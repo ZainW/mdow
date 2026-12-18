@@ -1,7 +1,9 @@
 //! The window driven through Rune's headless runtime: open, navigate, find, tabs, split.
 
 use crate::app::{App, Cmd, OpenIn};
+use crate::reader::blocks::Wanted;
 use rune::{Env, Runtime};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 fn fixture() -> PathBuf {
@@ -368,6 +370,60 @@ fn diagrams_draw_and_keep_their_labels_out_of_a_selection() {
     assert!(selected.contains("Before.") && selected.contains("After."), "{selected:?}");
     assert!(!selected.contains("Alpha"), "a drawn diagram's labels aren't text: {selected:?}");
     assert!(selected.contains("todo[Gamma]"), "an unknown type shows its source: {selected:?}");
+}
+
+#[test]
+fn every_picture_and_formula_drawn_is_requested() {
+    let dir = fixture();
+    let doc = concat!(
+        "# Heading $e^x$\n\n#### Small $h_4$\n\n",
+        "> ![quoted](q.png)\n>\n> Quoted $q^2$.\n>\n> $$\nq\n$$\n\n",
+        "> [!NOTE]\n> ![alert](a.png)\n>\n> $n_1$\n\n",
+        "<details open>\n<summary>Open</summary>\n\n$$\n\\int_0^1 x\\,dx\n$$\n\n![in](d.png)\n\n</details>\n\n",
+        "| $c$ | b |\n|---|---|\n| $e^x$ | [**$l$**](https://x.dev) |\n\n",
+        "- ![item](i.png)\n- item $\\sqrt{2}$\n  > ![deep](deep.png)\n\n",
+        "Term $t$\n: ![def](def.png)\n\n: $$\nd\n$$\n\n",
+        "Footnote[^1].\n\n[^1]: Note $f(x)$.\n\n    ![note](n.png)\n\n    $$\n    \\sum_i i\n    $$\n",
+    );
+    std::fs::write(dir.join("media.md"), doc).unwrap();
+    let env = Env { system_dark: false, scale: 1.0 };
+    let app = App::new("test".into(), vec![dir.join("media.md")]);
+    let mut rt = Runtime::new(app, crate::ui::view, (1100.0, 4000.0), env);
+    rt.poll = Some(|s, now, tx| s.poll(now, tx));
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    let missed = rt.state.media.missed.take();
+    assert!(missed.is_empty(), "drawn but never requested: {missed:?}");
+
+    // With nothing loaded, what the reader looks for is exactly what was requested.
+    rt.update(|s, _| {
+        s.media = crate::media::Media::default();
+        s.media_revision += 1;
+    });
+    rt.frame(2.0 / 60.0);
+    let drawn: HashSet<String> = rt.state.media.missed.take().into_iter().collect();
+    let p = rt.state.palette().id;
+    let doc = rt.state.tab().pane().doc.as_ref().unwrap();
+    let mut wanted = Vec::new();
+    for b in &doc.doc.blocks {
+        crate::reader::blocks::wanted(b, &rt.state.read_style(), &mut wanted);
+    }
+    let count = |f: fn(&Wanted) -> bool| wanted.iter().filter(|w| f(w)).count();
+    let counts = (
+        count(|w| matches!(w, Wanted::Image(_))),
+        count(|w| matches!(w, Wanted::Math(..))),
+        count(|w| matches!(w, Wanted::InlineMath(..))),
+    );
+    assert_eq!(counts, (7, 4, 10), "{wanted:?}");
+    let keys: HashSet<String> = wanted
+        .iter()
+        .map(|w| match w {
+            Wanted::Image(src) => crate::media::image_key(src),
+            Wanted::Math(tex, size) => crate::media::math_key(tex, p, *size),
+            Wanted::InlineMath(tex, size) => crate::media::inline_math_key(tex, p, *size),
+        })
+        .collect();
+    assert_eq!(drawn, keys);
 }
 
 /// A runtime showing `doc` from a folder with two pictures, `a.svg` and `b.svg`, both loaded.

@@ -59,6 +59,48 @@ impl ReadStyle {
         };
         (self.size * scale).round()
     }
+    /// The size display math is typeset at.
+    pub fn math_size(&self) -> f32 {
+        self.size * 1.1
+    }
+    /// How footnotes are set: smaller than the body.
+    pub fn footnotes(&self) -> ReadStyle {
+        ReadStyle { size: (self.size * 0.86).round(), ..*self }
+    }
+}
+
+/// Something the reader draws from [`Media`]: a picture, or a formula at the size it's set at.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wanted {
+    Image(ImageSrc),
+    Math(String, f32),
+    InlineMath(String, f32),
+}
+
+/// Everything `b` draws from [`Media`], at the sizes [`Ctx::block`] draws it. What's inside a
+/// closed `<details>` counts too, so it's ready when it opens.
+pub fn wanted(b: &Block, st: &ReadStyle, out: &mut Vec<Wanted>) {
+    fn inline(list: &[Inline], size: f32, out: &mut Vec<Wanted>) {
+        for i in list {
+            if let Inline::Math(tex) = i {
+                out.push(Wanted::InlineMath(tex.clone(), size));
+            }
+            inline(i.children(), size, out);
+        }
+    }
+    match b {
+        Block::Heading { level, inlines, .. } => inline(inlines, st.heading_size(*level), out),
+        Block::Math(tex) => out.push(Wanted::Math(tex.clone(), st.math_size())),
+        Block::Images(images) => out.extend(images.iter().map(|i| Wanted::Image(i.src.clone()))),
+        Block::Footnotes(_) => {
+            let small = st.footnotes();
+            b.children().flatten().for_each(|b| wanted(b, &small, out));
+        }
+        _ => {
+            b.inlines().for_each(|i| inline(i, st.size, out));
+            b.children().flatten().for_each(|b| wanted(b, st, out));
+        }
+    }
 }
 
 /// A find match inside one row: which of its texts, the byte range, and whether it's current.
@@ -301,7 +343,7 @@ impl Ctx<'_> {
                 }
                 None => self.code(code, "mermaid", Part::Whole, usize::MAX, code),
             },
-            Block::Math(tex) => match self.media.get(&media::math_key(tex, p.id, st.size * 1.1)) {
+            Block::Math(tex) => match self.media.get(&media::math_key(tex, p.id, st.math_size())) {
                 Some(Asset::Ready(image, size)) => {
                     self.skip_text();
                     let scaled = fit(*size, width);
@@ -416,9 +458,9 @@ impl Ctx<'_> {
             Block::Footnotes(notes) => {
                 let mut c =
                     col().w_full().gap(6.0).child(el().w_full().h(1.0).fill(p.line).mb(10.0));
-                let small = (st.size * 0.86).round();
+                let st_small = st.footnotes();
+                let small = st_small.size;
                 for note in notes {
-                    let st_small = ReadStyle { size: small, ..*st };
                     let ctx = Ctx { st: &st_small, ..self.reborrow() };
                     let body = ctx.blocks(&note.blocks, width - 28.0, p.secondary, list_depth);
                     self.texts.set(ctx.texts.get());

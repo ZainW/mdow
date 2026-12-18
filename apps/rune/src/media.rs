@@ -49,6 +49,9 @@ pub struct Media {
     depth_rx: Receiver<(String, f32)>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
+    /// Keys looked up that were never requested, which would never draw.
+    #[cfg(test)]
+    pub missed: std::cell::RefCell<Vec<String>>,
 }
 
 impl Default for Media {
@@ -65,6 +68,8 @@ impl Default for Media {
             depth_rx,
             tx,
             rx,
+            #[cfg(test)]
+            missed: Default::default(),
         }
     }
 }
@@ -99,7 +104,12 @@ impl Media {
     }
 
     pub fn get(&self, key: &str) -> Option<&Asset> {
-        self.assets.get(key)
+        let asset = self.assets.get(key);
+        #[cfg(test)]
+        if asset.is_none() {
+            self.missed.borrow_mut().push(key.to_string());
+        }
+        asset
     }
 
     fn start(&mut self, key: &str) -> bool {
