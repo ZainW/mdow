@@ -498,7 +498,8 @@ fn sidebar_handle() -> El {
             if d.phase == rune::Phase::Down {
                 d.data = s.prefs.sidebar_width;
             }
-            let width = (d.data + d.dx).clamp(180.0, 420.0).round();
+            let (min, max) = crate::prefs::SIDEBAR_WIDTHS;
+            let width = (d.data + d.dx).clamp(min, max).round();
             if d.phase == rune::Phase::Up {
                 s.prefs = crate::prefs::update(|p| p.sidebar_width = width);
             } else {

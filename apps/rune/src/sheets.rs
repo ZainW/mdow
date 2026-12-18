@@ -256,11 +256,13 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
                 &icons::CHEVRON_DOWN,
                 "Smaller Text",
                 p,
-                pr.text_size > 11.0,
+                pr.text_size > prefs::TEXT_SIZES.0,
                 None,
             )
             .on_press(|s: &mut App| {
-                s.prefs = prefs::update(|pr| pr.text_size = (pr.text_size - 1.0).max(11.0));
+                s.prefs = prefs::update(|pr| {
+                    pr.text_size = (pr.text_size - 1.0).max(prefs::TEXT_SIZES.0)
+                });
             }),
         )
         .child(
@@ -276,11 +278,13 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
                 &icons::CHEVRON_UP,
                 "Larger Text",
                 p,
-                pr.text_size < 28.0,
+                pr.text_size < prefs::TEXT_SIZES.1,
                 None,
             )
             .on_press(|s: &mut App| {
-                s.prefs = prefs::update(|pr| pr.text_size = (pr.text_size + 1.0).min(28.0));
+                s.prefs = prefs::update(|pr| {
+                    pr.text_size = (pr.text_size + 1.0).min(prefs::TEXT_SIZES.1)
+                });
             }),
         );
     let zoom = row()
