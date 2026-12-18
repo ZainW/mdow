@@ -8,7 +8,7 @@ use crate::prefs::{self, SidebarMode};
 use crate::theme::{self, Palette};
 use crate::ui::chrome_button;
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Tree, TreeItem, TreeModel, TreeStyle};
+use rune_kit::{ScrollBar, Tree, TreeItem, TreeModel, TreeStyle};
 use std::path::{Path, PathBuf};
 
 pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
@@ -45,9 +45,9 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         );
     }
     let content = match mode {
-        SidebarMode::Outline => outline(s, p),
+        SidebarMode::Outline => outline(s, p, k),
         SidebarMode::Files => files_view(s, p, k),
-        SidebarMode::Recents => recents(s, p),
+        SidebarMode::Recents => recents(s, p, k),
     };
     let dark = p.dark;
     let footer = row()
@@ -134,7 +134,7 @@ fn sidebar_row(key: String, label: String, depth: usize, selected: bool, p: &Pal
         )
 }
 
-fn outline(s: &App, p: &Palette) -> El {
+fn outline(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let pane = s.tab().pane();
     let Some(doc) = pane.doc.as_ref() else {
         return empty("Open a document to see its outline.", p);
@@ -200,6 +200,7 @@ fn outline(s: &App, p: &Palette) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(rows)
+        .scroll_bar(k)
 }
 
 /// A tab's Files tree: its open folders, selection and keyboard cursor over the tab's scan.
@@ -371,6 +372,7 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     })
     .style(tree_style(p, k))
     .name("Files")
+    .scroll_bar(true)
     .build(s, k)
     .grow(1.0)
     .min_h(0.0);
@@ -402,7 +404,7 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     c
 }
 
-fn recents(s: &App, p: &Palette) -> El {
+fn recents(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let recents = &s.prefs.recents;
     if recents.is_empty() {
         return empty("Documents and folders you open show up here.", p);
@@ -462,4 +464,5 @@ fn recents(s: &App, p: &Palette) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(c)
+        .scroll_bar(k)
 }
