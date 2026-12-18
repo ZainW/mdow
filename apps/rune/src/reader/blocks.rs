@@ -84,6 +84,12 @@ pub struct Ctx<'a> {
     pub copied: Option<usize>,
     /// The `<details>` the reader opened or closed.
     pub toggled: &'a HashSet<usize>,
+    /// The row being built, and its pictures so far, numbered as [`crate::zoom::pictures`]
+    /// numbers them.
+    pub row: usize,
+    pub pictures: &'a Cell<usize>,
+    /// The picture in this row that's open large.
+    pub zoomed: Option<usize>,
 }
 
 impl Ctx<'_> {
@@ -472,6 +478,9 @@ impl Ctx<'_> {
             texts: Cell::new(self.texts.get()),
             copied: self.copied,
             toggled: self.toggled,
+            row: self.row,
+            pictures: self.pictures,
+            zoomed: self.zoomed,
         }
     }
 
@@ -714,8 +723,13 @@ impl Ctx<'_> {
             r = r.justify_center();
         }
         for image in images {
+            let index = self.pictures.get();
+            self.pictures.set(index + 1);
             let key = media::image_key(&image.src);
             let mut e = match (self.media.get(&key), &image.src) {
+                (Some(Asset::Ready(img, size)), _) if size[0] > 0.0 && image.link.is_none() => {
+                    self.zoomable(img, fit(*size, width), &image.alt, index)
+                }
                 (Some(Asset::Ready(img, size)), _) if size[0] > 0.0 => {
                     picture(img, fit(*size, width), width)
                 }
@@ -760,6 +774,24 @@ impl Ctx<'_> {
             r = r.child(e);
         }
         r
+    }
+
+    /// A picture that opens large when clicked. While it's open its place stays empty: it has
+    /// flown into the preview, and it flies back as the preview closes.
+    fn zoomable(&self, image: &rune::Image, size: [f32; 2], alt: &str, index: usize) -> El {
+        let z = crate::zoom::Zoomed { pane: self.pane, row: self.row, index };
+        let id = z.id();
+        if self.zoomed == Some(index) {
+            return el().key(format!("{id}-open")).size(size[0].max(1.0), size[1].max(1.0));
+        }
+        let label = if alt.trim().is_empty() { "Image" } else { alt };
+        picture(image, size, size[0])
+            .key(id.clone())
+            .matched(id)
+            .role("button")
+            .label(label.to_string())
+            .cursor(rune::Cursor::Pointer)
+            .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| s.open_picture(z, tx))
     }
 }
 

@@ -29,6 +29,7 @@ mod watch;
 mod webview;
 mod welcome;
 mod windows;
+mod zoom;
 
 use app::App;
 use rune::{AppSpec, Chrome, Titlebar};
@@ -181,6 +182,7 @@ const SCENES: &[Scene] = &[
     }),
     ("companion", |s| s.companion.open = true),
     ("companion-demo", |s| s.companion.demo()),
+    ("image-zoom", |s| s.zoomed = zoom::first(s, s.tab().pane().id)),
 ];
 
 /// The Mac's window buttons sit in the header. Linux keeps the frame its desktop draws.

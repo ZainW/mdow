@@ -80,6 +80,7 @@ fn build_row(
     let top = if i == 0 { TOP } else { (gap * st.size * 0.8).round() };
     let bottom = if i + 1 == n { BOTTOM } else { 0.0 };
     let empty = Vec::new();
+    let pictures = Cell::new(0);
     let ctx = Ctx {
         p,
         st,
@@ -90,6 +91,9 @@ fn build_row(
         texts: Cell::new(0),
         copied: s.copied_code.map(|(id, _)| id),
         toggled: &doc.toggled,
+        row: i,
+        pictures: &pictures,
+        zoomed: s.zoomed.filter(|z| z.pane == pane_id && z.row == i).map(|z| z.index),
     };
     let content = ctx.block(block, st.column, p.text, 0);
     row()
@@ -133,6 +137,7 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
         s.media_revision,
         s.find_revision,
         s.copied_code.map(|c| c.0),
+        s.zoomed,
         (st.body_family, st.code_family, st.line.to_bits()),
     );
     let rows = col()

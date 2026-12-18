@@ -219,6 +219,79 @@ fn diagrams_draw_and_keep_their_labels_out_of_a_selection() {
     assert!(selected.contains("todo[Gamma]"), "an unknown type shows its source: {selected:?}");
 }
 
+#[test]
+fn pictures_open_large_step_and_close() {
+    use crate::zoom::Zoomed;
+    use rune::{Key, KeyEvent, Mods};
+    let dir = fixture();
+    let svg = |w, h| {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{h}'><rect width='{w}' height='{h}' fill='teal'/></svg>"
+        )
+    };
+    std::fs::write(dir.join("a.svg"), svg(400, 200)).unwrap();
+    std::fs::write(dir.join("b.svg"), svg(300, 300)).unwrap();
+    let doc = "# Pictures\n\n![A](a.svg)\n\nBetween.\n\n![B](b.svg)\n\n[![Linked](a.svg)](https://example.com)\n";
+    std::fs::write(dir.join("pictures.md"), doc).unwrap();
+    let mut rt = runtime(vec![dir.join("pictures.md")]);
+    let sources = ["a.svg", "b.svg"].map(|n| crate::doc::ImageSrc::File(dir.join(n)));
+    rt.update(|s, _| {
+        s.media.setup(std::sync::Arc::new(|| {}));
+        sources.iter().for_each(|src| s.media.request_image(src));
+    });
+    let began = std::time::Instant::now();
+    while !sources.iter().all(|src| {
+        matches!(
+            rt.state.media.get(&crate::media::image_key(src)),
+            Some(crate::media::Asset::Ready(..))
+        )
+    }) {
+        assert!(began.elapsed().as_secs() < 10, "the pictures load");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rt.update(|s, _| {
+            s.media.poll();
+            s.media_revision += 1;
+        });
+    }
+    rt.frame(1.0 / 60.0);
+    let pane = rt.state.tab().pane().id;
+    let a = Zoomed { pane, row: 1, index: 0 };
+    let b = Zoomed { pane, row: 3, index: 0 };
+    let (x, y) = rt.find(&a.id()).expect("the picture draws");
+    rt.pointer_move(x, y);
+    assert_eq!(rt.cursor(), rune::Cursor::Pointer);
+    let linked = Zoomed { pane, row: 4, index: 0 };
+    assert!(rt.find(&linked.id()).is_none(), "a linked picture follows its link instead");
+
+    rt.click(&a.id());
+    assert_eq!(rt.state.zoomed, Some(a));
+    assert!(
+        rt.find(&format!("image-preview-body/{}", a.id())).is_some(),
+        "it shows in the preview"
+    );
+    assert!(rt.find(&format!("{}-open", a.id())).is_some(), "its place in the page is kept");
+    let key = |rt: &mut Runtime<App>, key: Key| {
+        rt.key(KeyEvent { key, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+    };
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.zoomed, Some(b));
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.zoomed, Some(b), "the linked picture isn't a stop");
+    key(&mut rt, Key::Left);
+    assert_eq!(rt.state.zoomed, Some(a));
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.zoomed, None);
+
+    rt.click(&a.id());
+    assert_eq!(rt.state.zoomed, Some(a));
+    rt.pointer_move(8.0, 400.0);
+    rt.pointer_down(8.0, 400.0);
+    rt.pointer_up(8.0, 400.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.zoomed, None, "a click outside the picture closes it");
+}
+
 /// How long the frame that first draws twenty Mermaid diagrams takes, and one that rebuilds their
 /// rows after. `cargo test --release bench_diagram_rows -- --ignored --nocapture`
 #[test]
