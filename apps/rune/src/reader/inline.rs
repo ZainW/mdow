@@ -31,6 +31,8 @@ struct Fmt {
     mark: bool,
     small: bool,
     link: bool,
+    /// Text set as Unicode's superscript (`Some(true)`) or subscript characters.
+    script: Option<bool>,
 }
 
 pub struct InlineStyle<'a> {
@@ -99,7 +101,10 @@ fn push_text(text: &str, fmt: Fmt, st: &InlineStyle, out: &mut Flat) {
         return;
     }
     let start = out.text.len();
-    out.text.push_str(text);
+    match fmt.script {
+        Some(sup) => out.text.extend(text.chars().map(|c| script(c, sup).unwrap_or(c))),
+        None => out.text.push_str(text),
+    }
     if let Some(s) = styled(fmt, st, start, out.text.len()) {
         out.spans.push(s);
     }
@@ -141,11 +146,10 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
                 // Raised or lowered as Unicode's script characters when it has them all (x², H₂O);
                 // otherwise small, on the line.
                 let sup = matches!(inline, Inline::Sup(_));
-                let scripted: Option<String> =
-                    crate::doc::inline_text(c).chars().map(|ch| script(ch, sup)).collect();
-                match scripted {
-                    Some(text) if !text.is_empty() => push_text(&text, fmt, st, out),
-                    _ => walk(c, st, Fmt { small: true, ..fmt }, out),
+                if fmt.script.is_none() && scriptable(c, sup) && !c.is_empty() {
+                    walk(c, st, Fmt { script: Some(sup), ..fmt }, out);
+                } else {
+                    walk(c, st, Fmt { small: true, ..fmt }, out);
                 }
             }
             Inline::Strike(c) => {
@@ -207,6 +211,20 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
 }
 
 /// `c` as a superscript or subscript character, if Unicode has one.
+/// Whether `inlines` are text, formatted or linked, that Unicode has script characters for.
+fn scriptable(inlines: &[Inline], sup: bool) -> bool {
+    inlines.iter().all(|i| match i {
+        Inline::Text(t) => t.chars().all(|c| script(c, sup).is_some()),
+        Inline::Strong(c)
+        | Inline::Emph(c)
+        | Inline::Underline(c)
+        | Inline::Mark(c)
+        | Inline::Strike(c)
+        | Inline::Link { children: c, .. } => !c.is_empty() && scriptable(c, sup),
+        _ => false,
+    })
+}
+
 fn script(c: char, sup: bool) -> Option<char> {
     let (from, to) = if sup {
         ("0123456789+-=()ni", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ")
@@ -437,6 +455,14 @@ mod tests {
         );
         // No superscript t or h: kept as small text.
         assert_eq!(text(&[Inline::Text("19".into()), Inline::Sup(t("th"))]), "19th");
+
+        // A footnote-style link stays a link.
+        let link = |c| Inline::Link { url: "#note".into(), children: c };
+        let flat = flatten(&[Inline::Text("a".into()), Inline::Sup(vec![link(t("12"))])], &st);
+        assert_eq!(flat.text, "a¹²");
+        assert_eq!(flat.links, [(1..flat.text.len(), "#note".to_string())]);
+        let flat = flatten(&[Inline::Sup(vec![link(t("note"))])], &st);
+        assert_eq!(flat.links, [(0..4, "#note".to_string())]);
     }
 
     #[test]
