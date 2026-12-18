@@ -560,13 +560,10 @@ fn count(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::TempDir;
 
-    fn folder(files: &[(&str, &str)]) -> (PathBuf, Vec<PathBuf>) {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("mdow-search-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn folder(files: &[(&str, &str)]) -> (TempDir, Vec<PathBuf>) {
+        let dir = TempDir::new("search");
         for (name, body) in files {
             std::fs::write(dir.join(name), body).unwrap();
         }
@@ -673,12 +670,12 @@ mod tests {
         let (dir, paths) = folder(&[("a.md", "apple banana"), ("b.md", "banana")]);
         let mut fs = FolderSearch::default();
         fs.query.replace_text("apple");
-        assert!(fs.poll(Some(&dir), || paths.clone(), None));
+        assert!(fs.poll(Some(&*dir), || paths.clone(), None));
         assert!(fs.running);
         fs.query.replace_text("banana");
-        fs.poll(Some(&dir), || paths.clone(), None);
+        fs.poll(Some(&*dir), || paths.clone(), None);
         for _ in 0..200 {
-            if fs.poll(Some(&dir), Vec::new, None) && !fs.running {
+            if fs.poll(Some(&*dir), Vec::new, None) && !fs.running {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -686,7 +683,7 @@ mod tests {
         let r = fs.results.as_ref().expect("the second search finished");
         assert_eq!(r.files.len(), 2, "banana's results, not apple's");
         fs.query.replace_text("");
-        fs.poll(Some(&dir), Vec::new, None);
+        fs.poll(Some(&*dir), Vec::new, None);
         assert_eq!(fs.results, None);
     }
 

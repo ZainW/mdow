@@ -4,11 +4,36 @@ use crate::app::{App, Cmd, OpenIn};
 use rune::{Env, Runtime};
 use std::path::{Path, PathBuf};
 
-fn fixture() -> PathBuf {
-    // One folder per test: tests run in parallel and rewrite their files.
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("mdow-rune-tests-{}-{n}", std::process::id()));
+/// A folder of its own under the system's temporary one, removed with what's in it when dropped.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new(name: &str) -> TempDir {
+        // One folder each: tests run in parallel and rewrite their files.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("mdow-{name}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture() -> TempDir {
+    let dir = TempDir::new("rune-tests");
     std::fs::create_dir_all(dir.join("guide")).unwrap();
     std::fs::write(dir.join("README.md"), "# Readme\n\nSee [the guide](guide/intro.md#setup) and [below](#usage).\n\n## Usage\n\nUse the thing. The thing works.\n").unwrap();
     std::fs::write(dir.join("guide/intro.md"), "# Intro\n\ntext\n\n## Setup\n\nsteps\n").unwrap();
@@ -288,7 +313,7 @@ fn the_sidebar_tabs_and_outline_take_the_keyboard() {
 #[test]
 fn launching_with_a_folder_and_its_readme_opens_it_once() {
     let dir = fixture();
-    let rt = runtime(vec![dir.clone(), dir.join("README.md")]);
+    let rt = runtime(vec![dir.to_path_buf(), dir.join("README.md")]);
     assert_eq!(rt.state.tabs.len(), 1);
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("README.md"))));
     let rt =
@@ -321,7 +346,8 @@ fn a_document_that_goes_away_shows_why() {
 #[test]
 fn opened_details_stay_open_while_the_document_has_as_many() {
     use crate::app::LoadedDoc;
-    let path = fixture().join("details.md");
+    let dir = fixture();
+    let path = dir.join("details.md");
     let two =
         "<details><summary>A</summary>a</details>\n\n<details><summary>B</summary>b</details>\n";
     std::fs::write(&path, two).unwrap();

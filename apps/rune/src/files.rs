@@ -492,6 +492,7 @@ pub fn fuzzy_search<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::TempDir;
 
     #[test]
     fn document_types() {
@@ -526,8 +527,7 @@ mod tests {
 
     #[test]
     fn scans_documents_only() {
-        let root = std::env::temp_dir().join(format!("mdow-scan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = TempDir::new("scan");
         std::fs::create_dir_all(root.join("b/deep")).unwrap();
         std::fs::create_dir_all(root.join("empty")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
@@ -546,14 +546,12 @@ mod tests {
         let rows: Vec<_> =
             (0..tree.visible_len()).map(|i| tree.row(i).unwrap().0.name.clone()).collect();
         assert_eq!(rows, ["b", "deep", "page.html"], "the folders above a match open");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn symlink_loops_are_scanned_once() {
-        let root = std::env::temp_dir().join(format!("mdow-loops-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = TempDir::new("loops");
         std::fs::create_dir_all(root.join("docs")).unwrap();
         std::fs::write(root.join("docs/a.md"), "").unwrap();
         std::fs::write(root.join("top.md"), "").unwrap();
@@ -567,13 +565,11 @@ mod tests {
         flatten_files(&scan.tree, &mut files);
         assert_eq!(files, [root.join("docs/a.md"), root.join("top.md")]);
         assert!(!scan.truncated);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn only_added_or_removed_paths_change_a_scan() {
-        let root = std::env::temp_dir().join(format!("mdow-changes-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = TempDir::new("changes");
         std::fs::create_dir_all(root.join("docs")).unwrap();
         std::fs::write(root.join("docs/a.md"), "").unwrap();
         std::fs::write(root.join("gone.md"), "").unwrap();
@@ -588,15 +584,12 @@ mod tests {
         assert!(!changed("docs/a.md"), "an edit");
         assert!(changed("gone.md") && changed("new.md") && changed("fresh"));
         assert!(!changed(".git/index") && !changed("notes.txt"));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn only_regular_files_of_a_sane_size_are_read() {
-        let dir = std::env::temp_dir().join(format!("mdow-read-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("read");
         // A device never ends; a pipe blocks the reader forever.
         std::os::unix::fs::symlink("/dev/zero", dir.join("zero.md")).unwrap();
         assert_eq!(read_document(&dir.join("zero.md")), Err(ErrorKind::ReadError));
@@ -615,7 +608,6 @@ mod tests {
         assert_eq!(read_document(&dir.join("big.md")), Err(ErrorKind::TooLarge));
         std::fs::write(dir.join("ok.md"), b"# hi \xff").unwrap();
         assert_eq!(read_document(&dir.join("ok.md")).unwrap(), "# hi \u{fffd}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -667,11 +667,11 @@ fn diff(tool: &str, input: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::TempDir;
 
     #[test]
     fn edits_become_diffs_and_tools_get_kinds() {
-        let dir = std::env::temp_dir().join(format!("mdow-claude-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("claude");
         let file = dir.join("note.md");
         std::fs::write(&file, "Teh cat. Teh mat.\n").unwrap();
         let path = file.to_string_lossy().to_string();
@@ -697,13 +697,11 @@ mod tests {
         assert!(session.inside(&json!({"pattern": "*.md"})));
         assert!(!session.inside(&json!({"file_path": "/etc/hosts"})));
         assert!(!session.inside(&json!({"file_path": "../../.zshrc"})));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn an_edit_to_a_crlf_file_shows_its_change() {
-        let dir = std::env::temp_dir().join(format!("mdow-claude-crlf-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("claude-crlf");
         let file = dir.join("note.md");
         std::fs::write(&file, "# Note\r\n\r\nTeh cat.\r\nSat.\r\n").unwrap();
         // Claude Code matches edits against the file with its line endings made "\n".
@@ -715,7 +713,6 @@ mod tests {
             d["newText"].as_str().unwrap(),
         );
         assert_eq!((add, del), (1, 1));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
