@@ -346,8 +346,19 @@ pub fn slugify(text: &str) -> String {
 }
 
 pub fn inline_text(inlines: &[Inline]) -> String {
+    text_of(inlines, true)
+}
+
+/// A heading's name in the outline and its anchor: its text without pictures' alt text, as
+/// GitHub names them, unless a picture is all it has.
+fn heading_text(inlines: &[Inline]) -> String {
+    let text = text_of(inlines, false).trim().to_string();
+    if text.is_empty() { inline_text(inlines).trim().to_string() } else { text }
+}
+
+fn text_of(inlines: &[Inline], alt: bool) -> String {
     let mut out = String::new();
-    fn walk(inlines: &[Inline], out: &mut String) {
+    fn walk(inlines: &[Inline], out: &mut String, alt: bool) {
         for inline in inlines {
             match inline {
                 Inline::Text(t) | Inline::Code(t) | Inline::Math(t) => out.push_str(t),
@@ -358,14 +369,15 @@ pub fn inline_text(inlines: &[Inline]) -> String {
                 | Inline::Mark(c)
                 | Inline::Sup(c)
                 | Inline::Sub(c)
-                | Inline::Link { children: c, .. } => walk(c, out),
-                Inline::Image { alt, .. } => out.push_str(alt),
+                | Inline::Link { children: c, .. } => walk(c, out, alt),
+                Inline::Image { alt: text, .. } if alt => out.push_str(text),
+                Inline::Image { .. } => {}
                 Inline::Break => out.push(' '),
                 Inline::FootnoteRef(r) => out.push_str(r),
             }
         }
     }
-    walk(inlines, &mut out);
+    walk(inlines, &mut out, alt);
     out
 }
 
@@ -907,7 +919,7 @@ fn finish(blocks: Vec<Block>, title: Option<String>) -> Doc {
     for (row, block) in rows.iter_mut().enumerate() {
         match block {
             Block::Heading { level, inlines, slug } => {
-                let text = inline_text(inlines).trim().to_string();
+                let text = heading_text(inlines);
                 let base = slugify(&text);
                 let count = seen.entry(base.clone()).or_insert(0);
                 let unique = if *count == 0 { base.clone() } else { format!("{base}-{count}") };
@@ -1010,6 +1022,14 @@ mod tests {
         let slugs: Vec<_> = doc.headings.iter().map(|h| h.slug.as_str()).collect();
         assert_eq!(slugs, ["intro", "intro-1", "usage"]);
         assert_eq!(doc.anchors["usage"], 3);
+    }
+
+    #[test]
+    fn headings_name_themselves_without_their_pictures() {
+        let doc = parse("# ![logo](logo.png) Mdow\n\n## ![only](a.png)\n");
+        let names: Vec<_> =
+            doc.headings.iter().map(|h| (h.text.as_str(), h.slug.as_str())).collect();
+        assert_eq!(names, [("Mdow", "mdow"), ("only", "only")]);
     }
 
     #[test]
