@@ -118,6 +118,39 @@ fn select_all_copies_rows_that_were_never_on_screen() {
     assert!(text.ends_with("Paragraph 399."), "the whole document, not only mounted rows");
 }
 
+/// Off the Mac every shortcut is spelled out: no ⌘, ⌃, ⌥ or ⇧ in anything the window shows or
+/// reads out, in the chrome, the sheets, Quick Open or the empty tab.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn no_mac_key_symbols_off_the_mac() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    let scenes: [fn(&mut App, &mut rune::Tx); 7] = [
+        |_, _| {},
+        |s, _| s.sheet = Some(crate::app::Sheet::Settings),
+        |s, _| s.sheet = Some(crate::app::Sheet::Shortcuts),
+        |s, tx| s.run(Cmd::QuickOpen, tx),
+        |s, tx| s.run(Cmd::Find, tx),
+        |s, _| s.prefs.sidebar_mode = crate::prefs::SidebarMode::Files,
+        |s, tx| s.run(Cmd::NewTab, tx),
+    ];
+    for (i, scene) in scenes.into_iter().enumerate() {
+        rt.update_if(|s, tx| {
+            s.sheet = None;
+            s.quick_open = None;
+            s.find = None;
+            scene(s, tx);
+            true
+        });
+        rt.frame(1.0 / 60.0);
+        let tree = rt.accessibility_json().to_string();
+        if let Some(at) = tree.find(['⌘', '⌃', '⌥', '⇧']) {
+            let line = tree[..at].rsplit('"').next().unwrap_or_default();
+            panic!("scene {i} shows a Mac key: {line}{}", tree[at..].split('"').next().unwrap());
+        }
+    }
+}
+
 /// How long a frame takes while a reply streams into a long chat in the companion.
 /// `cargo test --release bench_companion_frame -- --ignored --nocapture`
 #[test]

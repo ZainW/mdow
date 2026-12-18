@@ -317,7 +317,12 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
                 setting("Text font", None, body_font, p),
                 setting("Code font", None, code_font, p),
                 setting("Text size", None, size, p),
-                setting("Zoom", Some("⌘+ and ⌘- change it from anywhere."), zoom, p),
+                setting(
+                    "Zoom",
+                    Some(crate::platform::label("⌘+ and ⌘- change it from anywhere.")),
+                    zoom,
+                    p,
+                ),
                 setting("Line spacing", None, spacing, p),
                 setting("Text width", None, width, p),
             ],
