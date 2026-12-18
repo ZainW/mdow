@@ -258,6 +258,8 @@ pub struct App {
     pub find_revision: u64,
     /// Scroll to find's current match once the document's rows are laid out.
     pub reveal_find: bool,
+    /// A folder-search hit in an HTML page, for its pane's web view to select once it exists.
+    pub web_reveal: Option<crate::webview::Reveal>,
     /// The tab last scrolled into the tab strip's view.
     shown_tab: Option<u64>,
     pub quick_open: Option<QuickOpen>,
@@ -317,6 +319,7 @@ impl App {
             find: None,
             find_revision: 0,
             reveal_find: false,
+            web_reveal: None,
             shown_tab: None,
             quick_open: None,
             sheet: None,
@@ -1036,6 +1039,17 @@ impl App {
         }
         let covered = self.quick_open.is_some() || self.sheet.is_some() || self.zoomed.is_some();
         crate::webview::sync(&self.key, &front, covered);
+        // A folder-search hit waits for its page's web view; another document in the pane
+        // cancels it.
+        if let Some(r) = self.web_reveal.take()
+            && self
+                .pane(r.pane)
+                .and_then(|p| p.doc.as_ref())
+                .is_some_and(|d| d.html && d.path == r.path)
+            && !crate::webview::reveal(&self.key, &r, self.waker.clone())
+        {
+            self.web_reveal = Some(r);
+        }
     }
 
     /// The document in front as a page for WebKit to print, or None for an HTML page (WebKit
