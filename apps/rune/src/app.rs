@@ -94,6 +94,8 @@ pub struct LoadedDoc {
     pub modified: Option<SystemTime>,
     /// The `<details>` the reader opened or closed, by id: the rest are as the document has them.
     pub toggled: HashSet<usize>,
+    /// Each row's texts as find searches them, made once the find bar first opens on it.
+    pub find_texts: Arc<std::sync::OnceLock<Vec<Vec<String>>>>,
 }
 
 impl LoadedDoc {
@@ -120,6 +122,7 @@ impl LoadedDoc {
             version,
             modified,
             toggled: HashSet::new(),
+            find_texts: Default::default(),
         }
     }
 
@@ -1328,6 +1331,9 @@ impl App {
                     f.query.focused = true;
                     let n = f.query.text.len();
                     f.query.set_selection(0, n);
+                }
+                if let Some(d) = self.tab().pane().doc.as_ref() {
+                    reader::prepare_find(d, self.read_style(), self.palette());
                 }
             }
             Cmd::FindInFolder => {

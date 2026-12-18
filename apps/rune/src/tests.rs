@@ -63,6 +63,27 @@ fn find_counts_and_steps_through_matches() {
 }
 
 #[test]
+fn find_ignores_case_and_accents() {
+    let dir = fixture();
+    std::fs::write(dir.join("cafe.md"), "# Café\n\nThe CAFE and the café.\n\n- a `Cafe` item\n")
+        .unwrap();
+    let mut rt = runtime(vec![dir.join("cafe.md")]);
+    let ranges = |rt: &mut Runtime<App>, query: &str| {
+        rt.update(|s, tx| {
+            s.run(Cmd::Find, tx);
+            s.find.as_mut().unwrap().query.replace_text(query);
+            s.find_changed(tx);
+        });
+        let f = rt.state.find.as_ref().unwrap();
+        f.matches.iter().map(|m| (m.row, m.text, m.range.clone())).collect::<Vec<_>>()
+    };
+    let caf = vec![(0, 0, 0..3), (1, 0, 4..7), (1, 0, 17..20), (2, 0, 5..8)];
+    assert_eq!(ranges(&mut rt, "CAF"), caf);
+    assert_eq!(ranges(&mut rt, "cafe").len(), 4, "an unaccented query finds both spellings");
+    assert_eq!(ranges(&mut rt, "café").len(), 2, "an accented one only the accented");
+}
+
+#[test]
 fn tabs_open_close_and_switch() {
     let dir = fixture();
     let mut rt = runtime(vec![dir.join("README.md")]);
@@ -574,5 +595,27 @@ fn bench_companion_frame() {
             times[times.len() / 2],
             times[times.len() - 1]
         );
+    }
+}
+
+/// How long find takes in a big document, the first time (flattening its texts) and after.
+/// `MDOW_BENCH=big.md cargo test --release bench_find -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_find() {
+    let path = PathBuf::from(std::env::var("MDOW_BENCH").expect("MDOW_BENCH=path/to/big.md"));
+    let doc = crate::app::LoadedDoc::load(&path, 1);
+    let st = crate::app::App::new("bench".into(), Vec::new()).read_style();
+    let p = crate::theme::Palette::get(false);
+    for query in ["a", "as", "asy", "async", "async", "zzzq", "café"] {
+        let mut times = Vec::new();
+        let mut n = 0;
+        for _ in 0..5 {
+            let began = std::time::Instant::now();
+            n = crate::reader::find(&doc, query, &st, &p).len();
+            times.push(began.elapsed());
+        }
+        times.sort();
+        eprintln!("{query:>6}: {n:>5} matches, first {:?}, best {:?}", times[4], times[0]);
     }
 }
