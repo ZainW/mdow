@@ -93,10 +93,11 @@ impl Wanted {
 pub fn wanted(b: &Block, st: &ReadStyle, out: &mut Vec<Wanted>) {
     fn inline(list: &[Inline], size: f32, out: &mut Vec<Wanted>) {
         for i in list {
-            if let Inline::Math(tex) = i {
-                out.push(Wanted::InlineMath(tex.clone(), size));
+            match i {
+                Inline::Math(tex) => out.push(Wanted::InlineMath(tex.clone(), size)),
+                Inline::Image { src, .. } => out.push(Wanted::Image(src.clone())),
+                _ => inline(i.children(), size, out),
             }
-            inline(i.children(), size, out);
         }
     }
     match b {
@@ -172,19 +173,9 @@ impl Ctx<'_> {
         hits: &[(Range<usize>, bool)],
     ) -> El {
         let has_links = !flat.links.is_empty();
-        // Typeset formulas stand on the baseline in place of their text, which selection, copy
-        // and find still see.
-        let mut images = Vec::new();
-        for (range, tex) in &flat.maths {
-            let key = media::inline_math_key(tex, self.p.id, style.size);
-            if let Some(Asset::Ready(image, [w, h])) = self.media.get(&key) {
-                let depth = self.media.depth(&key);
-                let image = InlineImage::new(image.pixels().clone(), *w, h - depth, depth);
-                images.push((range.clone(), image.label(tex.as_str())));
-            }
-        }
+        let images = self.inline_images(&flat, style);
         let mut e = rich(flat.text, flat.spans).font(style).color(color).wrap();
-        for (range, image) in images {
+        for (range, _, image) in images {
             e = e.inline_image(range, image);
         }
         for (range, url) in flat.links {
@@ -215,6 +206,35 @@ impl Ctx<'_> {
             })
             .collect();
         if highlights.is_empty() { e } else { e.text_highlights(highlights) }
+    }
+
+    /// The typeset formulas and loaded pictures in `flat`, each with its width: they stand on
+    /// the baseline in place of their text, which selection, copy and find still see.
+    pub(super) fn inline_images(
+        &self,
+        flat: &Flat,
+        style: TextStyle,
+    ) -> Vec<(Range<usize>, f32, InlineImage)> {
+        let mut out = Vec::new();
+        for (range, tex) in &flat.maths {
+            let key = media::inline_math_key(tex, self.p.id, style.size);
+            if let Some(Asset::Ready(image, [w, h])) = self.media.get(&key) {
+                let depth = self.media.depth(&key);
+                let image = InlineImage::new(image.pixels().clone(), *w, h - depth, depth);
+                out.push((range.clone(), *w, image.label(tex.as_str())));
+            }
+        }
+        for (range, src) in &flat.images {
+            if let Some(Asset::Ready(image, size)) = self.media.get(&media::image_key(src))
+                && size[0] > 0.0
+            {
+                let [w, h] = inline_size(*size, style.line_height, self.st.column);
+                let alt = flat.text[range.clone()].to_string();
+                let image = InlineImage::new(image.pixels().clone(), w, h, 0.0).label(alt);
+                out.push((range.clone(), w, image));
+            }
+        }
+        out
     }
 
     pub(super) fn inlines(
@@ -600,11 +620,7 @@ impl Ctx<'_> {
                     picture(img, fit(*size, width), width)
                 }
                 (Some(Asset::Failed(_)), _) | (_, ImageSrc::Missing) => {
-                    let name = match &image.src {
-                        ImageSrc::File(path) => crate::doc::file_name(&path.to_string_lossy()),
-                        ImageSrc::Remote(url) => crate::doc::file_name(url),
-                        ImageSrc::Missing => String::new(),
-                    };
+                    let name = image.src.name();
                     let label = [image.alt.trim(), name.as_str(), "Image"]
                         .into_iter()
                         .find(|l| !l.is_empty())
@@ -674,6 +690,14 @@ impl ElExt for El {
 /// `size` scaled down to fit `width`, keeping its shape.
 fn fit(size: [f32; 2], width: f32) -> [f32; 2] {
     if size[0] <= width || size[0] <= 0.0 { size } else { [width, size[1] * width / size[0]] }
+}
+
+/// A picture's size in a line of text: an icon or badge up to twice the line's height is made
+/// no taller than the line, and anything narrower than `width` keeps its own size.
+fn inline_size(size: [f32; 2], line: f32, width: f32) -> [f32; 2] {
+    let [w, h] = size;
+    let size = if h > line && h <= line * 2.0 { [w * line / h, line] } else { size };
+    fit(size, width)
 }
 
 fn picture(image: &rune::Image, size: [f32; 2], width: f32) -> El {
@@ -778,6 +802,14 @@ fn back_link(pane: u64, label: &str, size: f32, p: &Palette) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_in_a_line_keep_to_it() {
+        assert_eq!(inline_size([90.0, 20.0], 24.0, 600.0), [90.0, 20.0], "a badge as it is");
+        assert_eq!(inline_size([40.0, 40.0], 24.0, 600.0), [24.0, 24.0], "an icon to the line");
+        assert_eq!(inline_size([200.0, 100.0], 24.0, 600.0), [200.0, 100.0], "a picture as it is");
+        assert_eq!(inline_size([1200.0, 300.0], 24.0, 600.0), [600.0, 150.0], "to the column");
+    }
 
     #[test]
     fn find_reaches_into_closed_details() {

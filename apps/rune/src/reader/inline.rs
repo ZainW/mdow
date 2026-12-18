@@ -1,7 +1,8 @@
 //! Inline markdown flattened into one string with Rune spans: bold, italic, code, marks, links,
-//! footnote references and inline math, so a paragraph is a single selectable text element.
+//! footnote references, inline math and pictures, so a paragraph is a single selectable text
+//! element.
 
-use crate::doc::Inline;
+use crate::doc::{ImageSrc, Inline};
 use crate::theme::Palette;
 use rune::Span;
 use std::ops::Range;
@@ -18,6 +19,8 @@ pub struct Flat {
     pub uncopied: Vec<Range<usize>>,
     /// Inline formulas: the range their readable text takes, and their TeX.
     pub maths: Vec<(Range<usize>, String)>,
+    /// Pictures in the text: the range their alt text takes, and their source.
+    pub images: Vec<(Range<usize>, ImageSrc)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -151,7 +154,7 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
                 out.links.push((start..out.text.len(), url.clone()));
             }
             Inline::Image { src, alt } => {
-                let label = match (alt.trim(), crate::doc::file_name(src)) {
+                let label = match (alt.trim(), src.name()) {
                     ("", name) if name.is_empty() => "image".to_string(),
                     ("", name) => name,
                     (alt, _) => alt.to_string(),
@@ -160,6 +163,7 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
                 out.text.push_str(&label);
                 let color = if fmt.link { st.p.accent } else { st.p.secondary };
                 out.spans.push(Span::new(start, out.text.len()).color(color).italic());
+                out.images.push((start..out.text.len(), src.clone()));
             }
             Inline::Math(tex) => {
                 let shown = tex_to_unicode(tex);

@@ -18,8 +18,6 @@ fn hex(c: rune::Color) -> String {
 struct Out<'a> {
     p: &'a Palette,
     html: String,
-    /// The document's folder, for relative image sources: the page itself lives elsewhere.
-    base: &'a Path,
 }
 
 /// A `file://` URL for `path`, with the characters URLs reserve escaped.
@@ -65,7 +63,7 @@ impl Out<'_> {
                     self.html.push_str("</a>");
                 }
                 Inline::Image { src, alt } => {
-                    if let Some(url) = image_url(&crate::doc::resolve_image(src, self.base)) {
+                    if let Some(url) = image_url(src) {
                         let _ =
                             write!(self.html, "<img src=\"{}\" alt=\"{}\">", esc(&url), esc(alt));
                     }
@@ -285,10 +283,10 @@ impl Out<'_> {
     }
 }
 
-/// The page for `doc` (from the folder `base`), set in `body_family`.
-pub fn html(doc: &Doc, title: &str, body_family: &str, base: &Path) -> String {
+/// The page for `doc`, set in `body_family`.
+pub fn html(doc: &Doc, title: &str, body_family: &str) -> String {
     let p = Palette::get(false);
-    let mut out = Out { p: &p, html: String::new(), base };
+    let mut out = Out { p: &p, html: String::new() };
     out.blocks(&doc.blocks);
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>{title}</title><style>
@@ -328,7 +326,7 @@ dt {{ font-weight: 600 }} dd {{ margin: .2em 0 .6em 1.5em }}
 /// Writes the page for `doc` to a temporary file and returns its path.
 pub fn write_temp(doc: &Doc, source: &Path, body_family: &str) -> Option<PathBuf> {
     let title = doc.title.clone().unwrap_or_else(|| crate::files::display_name(source));
-    let page = html(doc, &title, body_family, source.parent().unwrap_or(Path::new("/")));
+    let page = html(doc, &title, body_family);
     let dir = std::env::temp_dir().join("mdow-rune-print");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{}.html", std::process::id()));
@@ -346,7 +344,7 @@ mod tests {
             "# Title\n\nSome **bold** and `code` and $x^2$.\n\n```rust\nfn main() {}\n```\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n",
             Path::new("/tmp/a.md"),
         );
-        let page = html(&doc, "Title", "Charter", Path::new("/tmp"));
+        let page = html(&doc, "Title", "Charter");
         assert!(page.contains("<h1 id=\"title\">Title</h1>"));
         assert!(page.contains("<strong>bold</strong>"));
         assert!(page.contains("<pre><code>"));
@@ -360,7 +358,7 @@ mod tests {
             "```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo\n```\n",
             Path::new("/tmp/a.md"),
         );
-        let page = html(&doc, "d", "Charter", Path::new("/tmp"));
+        let page = html(&doc, "d", "Charter");
         assert!(page.contains("<div class=\"diagram\"><svg"), "{page}");
         assert!(page.contains(">Alpha</text>"), "{page}");
         assert!(page.contains("<pre><code>kanban"), "{page}");
@@ -370,7 +368,7 @@ mod tests {
     fn relative_images_resolve_against_the_document() {
         let doc =
             crate::doc::parse_markdown("See ![d](img/a%20b.png) here.\n", Path::new("/docs/x.md"));
-        let page = html(&doc, "x", "Charter", Path::new("/docs"));
+        let page = html(&doc, "x", "Charter");
         assert!(page.contains("src=\"file:///docs/img/a%20b.png\""), "{page}");
     }
 }
