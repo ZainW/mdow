@@ -9,13 +9,13 @@ Mdow is a fast markdown viewer for macOS and Linux. Open files, browse folders, 
 - **Tabbed reading** — open multiple files at once
 - **Folder browsing** — sidebar with full directory tree
 - **Syntax highlighting** — for the languages bat ships grammars for
-- **Mermaid diagrams** — rendered inline
-- **Command palette** — quick navigation with `Cmd+K`
-- **Search** — find text across your documents with `Cmd+F`
+- **Mermaid diagrams and math** — drawn natively, inline
+- **Quick Open** — jump to headings, files and commands with `⌘K` (`Ctrl+K` on Linux)
+- **Find in document** — highlight and step through matches with `⌘F` (`Ctrl+F`)
 - **Dark & light themes** — follows your system preference
 - **File watching** — live updates when files change on disk
 - **Drag & drop** — drop `.md`, `.markdown`, `.mdx`, `.html`, or `.htm` files to view them
-- **AI companion** — ask about open documents through an installed ACP provider
+- **AI companion** — ask about your documents with Claude Code, Codex, Cursor or OpenCode, using the agent you already have installed
 
 ## Install
 
@@ -24,7 +24,7 @@ Download the latest release from the [Releases](https://github.com/ZainW/mdow/re
 | Platform | Format                                                         |
 | -------- | -------------------------------------------------------------- |
 | macOS    | `Mdow-Rune-<version>.zip`                                      |
-| Linux    | `Mdow-<version>-x86_64.AppImage` |
+| Linux    | `Mdow-<version>-x86_64.AppImage`                               |
 
 Mdow is one app on both (`apps/rune`): Rust on [Rune](https://github.com/anomalyco/rune), drawn
 by its own GPU renderer, for Apple Silicon Macs on macOS 15 or newer and for x64 Linux. On

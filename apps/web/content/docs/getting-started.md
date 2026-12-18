@@ -28,20 +28,20 @@ The companion never changes a document without your OK: suggested edits come bac
 - `.md` — standard Markdown
 - `.markdown` — alternative extension
 - `.mdx` — MDX files (rendered as Markdown)
-- `.html` / `.htm` — local HTML previews in a sandboxed viewer
+- `.html` / `.htm` — local HTML pages (shown as the page itself on the Mac, read as a document on Linux)
 
-## Command palette
+## Quick Open
 
-Press `Cmd+K` (or `Ctrl+K`) to search open-folder files and run common actions such as opening a file, opening a folder, toggling the sidebar, switching wide mode, toggling split view, opening settings, or showing keyboard shortcuts.
+Press `Cmd+K` (or `Ctrl+K`) to jump to a heading in the open document, a file in the open folder or a recent one, or to run a command such as opening a folder, toggling the sidebar or split view, opening settings, or showing keyboard shortcuts.
 
 ## Keyboard shortcuts
 
-| Action           | macOS   | Linux    |
-| ---------------- | ------- | -------- |
-| Command palette  | `Cmd+K` | `Ctrl+K` |
-| Find in document | `Cmd+F` | `Ctrl+F` |
-| Toggle sidebar   | `Cmd+B` | `Ctrl+B` |
-| Settings         | `Cmd+,` | `Ctrl+,` |
-| Close tab        | `Cmd+W` | `Ctrl+W` |
+| Action           | macOS | Linux    |
+| ---------------- | ----- | -------- |
+| Quick Open       | `⌘K`  | `Ctrl+K` |
+| Find in document | `⌘F`  | `Ctrl+F` |
+| Show sidebar     | `⌃⌘S` | `Ctrl+B` |
+| Settings         | `⌘,`  | `Ctrl+,` |
+| Close tab        | `⌘W`  | `Ctrl+W` |
 
-Press `Cmd+/` (or `Ctrl+/`) inside the app to see the full shortcuts list, or read the [keyboard shortcuts guide](/docs/shortcuts).
+Press `⌘/` (or `Ctrl+/`) inside the app to see the full shortcuts list, or read the [keyboard shortcuts guide](/docs/shortcuts).
