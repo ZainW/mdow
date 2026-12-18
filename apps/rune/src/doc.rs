@@ -1183,6 +1183,28 @@ mod tests {
     }
 
     #[test]
+    fn details_in_comments_and_attributes_are_not_tags() {
+        let doc = parse(concat!(
+            "<!-- <details> -->\n\nfirst\n\n",
+            "<!--\n<details>\n<summary>Old</summary>\n-->\n\nsecond\n\n",
+            "<p title = \"<details>\">third</p>\n\n",
+            "<details><summary>Plain</summary><b class=it's>one</b></details>\n\n",
+            "<details><summary title='a>b'>Real</summary><!-- </details> -->inside</details>\n\n",
+            "after\n",
+        ));
+        let texts: Vec<String> = doc
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(i) => inline_text(i),
+                Block::Details { summary, .. } => format!("details {}", inline_text(summary)),
+                b => format!("{b:?}"),
+            })
+            .collect();
+        assert_eq!(texts, ["first", "second", "third", "details Plain", "details Real", "after"]);
+    }
+
+    #[test]
     fn frontmatter_title_is_read() {
         let doc = parse("---\ntitle: \"My Doc\"\n---\n\n# Body\n");
         assert_eq!(doc.title.as_deref(), Some("My Doc"));

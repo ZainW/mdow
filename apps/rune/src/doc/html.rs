@@ -154,18 +154,12 @@ impl Disclosures {
         let lower = html.to_ascii_lowercase();
         let mut at = 0;
         loop {
-            // Each `<` is looked at once, so thousands of tags read in one pass.
-            let next = lower[at..].match_indices('<').find_map(|(i, _)| {
-                let tags = ["<details", "</details", "<summary"];
-                tags.into_iter()
-                    .find(|tag| lower[at + i..].starts_with(tag))
-                    .map(|tag| (at + i, tag))
-            });
+            let next = next_disclosure_tag(&lower, at);
             let end = next.map_or(html.len(), |(i, _)| i);
             let content = html_blocks(&html[at..end], ctx);
             self.target(out).extend(content);
             let Some((start, tag)) = next else { break };
-            let Some(tag_end) = lower[start..].find('>').map(|i| start + i + 1) else { break };
+            let Some(tag_end) = tag_end(&lower, start) else { break };
             at = tag_end;
             match tag {
                 "<details" if ctx.nesting >= MAX_NESTING => self.ignored += 1,
@@ -194,6 +188,47 @@ impl Disclosures {
             }
         }
     }
+}
+
+/// The first `<details>`, `</details>` or `<summary>` tag in `lower` from `from`, and which: one
+/// in a comment or an attribute's value doesn't count. Each tag is passed over once, so
+/// thousands read in one pass.
+fn next_disclosure_tag(lower: &str, from: usize) -> Option<(usize, &'static str)> {
+    let mut at = from;
+    loop {
+        let start = at + lower[at..].find('<')?;
+        let rest = &lower[start..];
+        if let Some(tag) =
+            ["<details", "</details", "<summary"].into_iter().find(|t| rest.starts_with(t))
+        {
+            return Some((start, tag));
+        }
+        let is_tag =
+            rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
+        at = if is_tag { tag_end(lower, start)? } else { start + 1 };
+    }
+}
+
+/// Just past the end of the tag or comment at `start`: a `>` in a quoted attribute value
+/// doesn't end a tag.
+fn tag_end(lower: &str, start: usize) -> Option<usize> {
+    if lower[start..].starts_with("<!--") {
+        return lower[start + 4..].find("-->").map(|i| start + 4 + i + 3);
+    }
+    let (mut quote, mut after_equals) = (None, false);
+    for (i, c) in lower[start..].bytes().enumerate() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') if after_equals => quote = Some(c),
+            (None, b'>') => return Some(start + i + 1),
+            _ => {}
+        }
+        if !c.is_ascii_whitespace() {
+            after_equals = quote.is_none() && c == b'=';
+        }
+    }
+    None
 }
 
 /// An HTML fragment's blocks, read as markdown.
