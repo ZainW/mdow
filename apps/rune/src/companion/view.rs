@@ -2,14 +2,15 @@
 
 use super::agents::Agent;
 use super::icons as ci;
-use super::logic::{self, DiffKind, InlineStyle, ReplyBlock, ReplyLine};
+use super::logic::{self, DiffKind};
 use super::picker::{self, PickerFor};
 use super::types::*;
 use crate::app::App;
+use crate::files::LinkTarget;
 use crate::icons;
 use crate::theme::{self, GUTTER, Palette};
 use rune::{
-    Color, Cursor, Drag, El, Family, GrowthSpec, Icon, Key, KeyEvent, Link, LoopSpec, PopupItem,
+    Color, Cursor, Drag, El, Family, GrowthSpec, Icon, Key, KeyEvent, LoopSpec, PopupItem,
     PopupMenu, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, text,
 };
 use std::path::{Path, PathBuf};
@@ -1185,7 +1186,13 @@ fn assistant_message(s: &App, m: &Message, latest: bool, p: &Palette, k: &rune_k
         }
         out = out.child(match &m.parts[i] {
             Part::Text(t) if t.trim().is_empty() => el(),
-            Part::Text(t) => reply_text(t, p),
+            Part::Text(t) => reply_text(
+                format!("companion-reply-{}-{i}", m.id),
+                t,
+                streaming && i + 1 == m.parts.len(),
+                p,
+                k,
+            ),
             Part::Change(change) => change_card(s, change, p),
             Part::Status(t) => note(format!("companion-status-{}-{i}", m.id), &ci::BANG, t, p),
             _ => el(),
@@ -1343,84 +1350,69 @@ fn sources(id: String, citations: &[Citation], expanded: bool, p: &Palette) -> E
 
 // MARK: Reply text
 
-/// Assistant markdown: paragraphs and headings in Charter with inline styling, list items that
-/// hang their wrapped lines, and code blocks in Geist Mono on a card.
-fn reply_text(markdown: &str, p: &Palette) -> El {
-    let body = serif(14.5, 400.0).lh(21.5);
-    let mut out = col().w_full().gap(9.0);
-    for block in logic::split_reply(markdown) {
-        out = out.child(match block {
-            ReplyBlock::Paragraph(paragraph) => {
-                let mut c = col().w_full().gap(5.0);
-                for line in logic::split_lines(&paragraph) {
-                    c = c.child(match line {
-                        ReplyLine::Text(t) => inline_text(&t, body, p).w_full(),
-                        ReplyLine::Item { marker, depth, text: t } => row()
-                            .w_full()
-                            .items_start()
-                            .pl(depth as f32 * 16.0)
-                            .child(text(marker).font(body).color(p.secondary).w(18.0))
-                            .child(inline_text(&t, body, p).grow(1.0).w(0.0)),
-                    });
-                }
-                c
-            }
-            ReplyBlock::Heading { level, text: t } => {
-                let style = if level <= 2 { serif(16.0, 600.0) } else { theme::ui(13.0, 600.0) };
-                inline_text(&t, style, p).w_full().pt(4.0)
-            }
-            ReplyBlock::Code { text: code, .. } => {
-                card(8.0, p.paper, p.line).w_full().clip_rounded(8.0).child(
-                    col().w_full().scroll_x().child(
-                        text(code)
-                            .font(theme::mono(11.5, 400.0).lh(16.0))
-                            .color(p.text)
-                            .selectable(true)
-                            .selection_color(p.selection)
-                            .px(11.0)
-                            .py(9.0),
-                    ),
-                )
-            }
-        });
+/// Assistant markdown through Rune Kit's renderer, in the panel's type: Charter prose and
+/// headings, Geist Mono code on a card, and links in the accent. `streaming` is the reply still
+/// arriving: words fade in and a half-typed table or emphasis waits to become one.
+fn reply_text(key: String, markdown: &str, streaming: bool, p: &Palette, k: &rune_kit::Kit) -> El {
+    let heading = serif(16.0, 600.0).lh(22.0);
+    let small_heading = theme::ui(13.0, 600.0).lh(19.0);
+    let style = rune_kit::MarkdownStyle::from_kit(k)
+        .text(p.text)
+        .muted(p.secondary)
+        .link(p.accent)
+        .body_font(serif(14.5, 400.0).lh(21.5))
+        .heading_font(1, heading)
+        .heading_font(2, heading)
+        .heading_font(3, small_heading)
+        .heading_margin(1, 13.0, 9.0)
+        .heading_margin(2, 13.0, 9.0)
+        .heading_margin(3, 13.0, 9.0)
+        .paragraph_margin(0.0, 9.0)
+        .code_margin(9.0, 9.0)
+        .list(20.0, 5.0)
+        .inline_code_text(p.accent)
+        .code_block(p.paper, p.line)
+        .code_block_font(theme::mono(11.5, 400.0).lh(16.0))
+        .code_block_padding(11.0, 9.0)
+        .code_block_radius(8.0)
+        .selection(p.selection);
+    let mut markdown = rune_kit::Markdown::new(markdown)
+        .style(style)
+        .streaming(streaming)
+        .selectable(true)
+        .scroll_wide(true)
+        .wrap_anywhere(true)
+        .on_link_tx(open_reply_link);
+    if streaming {
+        markdown = markdown.reveal(0.18);
     }
-    out
+    col().key(key).w_full().child(markdown.build(k))
 }
 
-/// A line of inline markdown as rich text: strong, emphasis, code in the accent, links that
-/// open in the browser.
-fn inline_text(source: &str, style: TextStyle, p: &Palette) -> El {
-    let parsed = logic::inline(source);
-    let mut spans: Vec<Span> = Vec::new();
-    for (range, s) in &parsed.styles {
-        let span = Span::new(range.start, range.end);
-        spans.push(match s {
-            InlineStyle::Strong => span.bold(),
-            InlineStyle::Emphasis => span.italic(),
-            // Geist Mono a touch smaller, so it sits level with the serif.
-            InlineStyle::Code => span.mono().size(style.size - 2.0).color(p.accent),
-            InlineStyle::Strike => span.color(p.tertiary),
-        });
-    }
-    for (range, _) in &parsed.links {
-        spans
-            .push(Span::new(range.start, range.end).color(p.accent).underline(p.accent.alpha(0.4)));
-    }
-    spans.sort_by_key(|s| (s.start, s.end));
-    let mut t = rich(parsed.text, spans)
-        .font(style)
-        .color(p.text)
-        .selectable(true)
-        .selection_color(p.selection);
-    if !parsed.links.is_empty() {
-        for (range, url) in parsed.links {
-            t = t.link(Link::new(range, url));
+/// Where a link in a reply goes: web pages to the browser, documents (relative to the chat's
+/// folder) to Mdow. Anything else stays put, since the reply is the agent's to write.
+fn reply_link(href: &str, directory: &str) -> Option<LinkTarget> {
+    match crate::files::resolve_link(href, &Path::new(directory).join("reply")) {
+        LinkTarget::External(url) if url.starts_with("https://") || url.starts_with("http://") => {
+            Some(LinkTarget::External(url))
         }
-        t = t.on_link(|_s: &mut App, url: &str, tx: &mut Tx| {
-            let _ = tx.open_url(url);
-        });
+        document @ LinkTarget::Document(..) => Some(document),
+        _ => None,
     }
-    t
+}
+
+fn open_reply_link(s: &mut App, href: &str, tx: &mut Tx) {
+    let directory = s.companion.directory.clone().unwrap_or_else(logic::home);
+    match reply_link(href, &directory) {
+        Some(LinkTarget::External(url)) => {
+            let _ = tx.open_url(&url);
+        }
+        Some(LinkTarget::Document(path, _)) if path.exists() => s.open_paths(&[path], tx),
+        Some(LinkTarget::Document(path, _)) => {
+            s.show_toast(format!("{} doesn't exist.", crate::files::display_name(&path)))
+        }
+        _ => {}
+    }
 }
 
 // MARK: Reasoning and tools
@@ -2315,5 +2307,19 @@ mod tests {
         assert_eq!(mention_query("mail me@x"), None);
         assert_eq!(mention_query("@notes done"), None);
         assert_eq!(mention_query("plain"), None);
+    }
+
+    #[test]
+    fn reply_links_open_web_pages_and_documents_only() {
+        let web = reply_link("https://opencode.ai/docs", "/docs");
+        assert!(matches!(web, Some(LinkTarget::External(u)) if u == "https://opencode.ai/docs"));
+        let doc = reply_link("guide/intro.md#setup", "/docs");
+        assert!(
+            matches!(doc, Some(LinkTarget::Document(p, _)) if p == Path::new("/docs/guide/intro.md"))
+        );
+        assert!(reply_link("run.sh", "/docs").is_none());
+        assert!(reply_link("file:///etc/passwd", "/docs").is_none());
+        assert!(reply_link("x-apple.systempreferences:com.apple", "/docs").is_none());
+        assert!(reply_link("#top", "/docs").is_none());
     }
 }
