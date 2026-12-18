@@ -120,7 +120,8 @@ fn section_title(label: &str, p: &Palette) -> El {
         .pb(4.0)
 }
 
-fn empty(label: &str, p: &Palette) -> El {
+/// A panel with nothing to list, saying why.
+pub fn empty(label: &str, p: &Palette) -> El {
     col()
         .w_full()
         .grow(1.0)
@@ -339,26 +340,12 @@ fn tree_style(p: &Palette, k: &rune_kit::Kit) -> TreeStyle {
 fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let tab = s.tab();
     let Some(folder) = tab.folder.as_ref() else {
-        return col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(10.0)
-            .child(
-                text("Open a folder to browse its documents.")
-                    .font(theme::ui(12.0, 400.0))
-                    .color(p.tertiary)
-                    .wrap()
-                    .px(18.0)
-                    .pt(14.0),
-            )
-            .child(
-                rune_kit::Button::new("Open Folder…")
-                    .on_press(|s: &mut App| crate::windows::send(&s.key, Cmd::OpenFolderDialog))
-                    .build(k)
-                    .key("files-open-folder")
-                    .mx(18.0),
-            );
+        return empty("Open a folder to browse its documents.", p).gap(10.0).child(
+            rune_kit::Button::new("Open Folder…")
+                .on_press(|s: &mut App| crate::windows::send(&s.key, Cmd::OpenFolderDialog))
+                .build(k)
+                .key("files-open-folder"),
+        );
     };
     let Some(scan) = tab.scan.as_ref() else { return empty("Reading the folder…", p) };
     let filtering = !s.files_filter.text.trim().is_empty();

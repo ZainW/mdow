@@ -6,6 +6,7 @@ use crate::app::{App, Cmd, FindState, OpenIn};
 use crate::files;
 use crate::icons;
 use crate::reader::blocks::{self, ReadStyle};
+use crate::sidebar;
 use crate::theme::{self, Palette};
 use rune::{El, GrowthSpec, ScrollSpec, TextEdit, TextHighlight, Tx, col, el, icon, row, text};
 use rune_kit::ScrollBar;
@@ -342,24 +343,19 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         col().w_full().grow(1.0).min_h(0.0).child(row().px(10.0).pb(6.0).child(field.grow(1.0)));
     if s.tab().folder.is_none() {
         return c.child(
-            col()
-                .w_full()
-                .gap(10.0)
-                .child(note("Open a folder to search its documents.", p).pt(8.0))
-                .child(
-                    rune_kit::Button::new("Open Folder…")
-                        .on_press(|s: &mut App| crate::windows::send(&s.key, Cmd::OpenFolderDialog))
-                        .build(k)
-                        .key("search-open-folder")
-                        .mx(18.0),
-                ),
+            sidebar::empty("Open a folder to search its documents.", p).gap(10.0).child(
+                rune_kit::Button::new("Open Folder…")
+                    .on_press(|s: &mut App| crate::windows::send(&s.key, Cmd::OpenFolderDialog))
+                    .build(k)
+                    .key("search-open-folder"),
+            ),
         );
     }
     let Some(results) = fs.results.as_ref() else {
         return c.child(if fs.running {
             status(None, true, p, k)
         } else {
-            note("Find text across the folder's documents.", p).pt(8.0)
+            sidebar::empty("Find text across the folder's documents.", p)
         });
     };
     let summary = match (results.total, results.files.len()) {
@@ -405,7 +401,13 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             .scroll_bar(k),
     );
     if results.capped {
-        c = c.child(note(&format!("Showing the first {} matches.", count(MAX_MATCHES)), p).py(4.0));
+        c = c.child(
+            text(format!("Showing the first {} matches.", count(MAX_MATCHES)))
+                .font(theme::ui(11.0, 400.0))
+                .color(p.tertiary)
+                .px(18.0)
+                .py(4.0),
+        );
     }
     c
 }
@@ -540,10 +542,6 @@ fn status(summary: Option<String>, running: bool, p: &Palette, k: &rune_kit::Kit
         r = r.child(rune_kit::Spinner::new().size(12.0).color(p.tertiary).build(k));
     }
     r
-}
-
-fn note(label: &str, p: &Palette) -> El {
-    text(label.to_string()).font(theme::ui(12.0, 400.0)).color(p.tertiary).wrap().px(18.0)
 }
 
 /// `n` with thousands separated, as counts read.
