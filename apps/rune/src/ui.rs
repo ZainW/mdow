@@ -393,7 +393,7 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         .shadow(1.0, 3.0, p.shadow.alpha(p.shadow.a * 0.5))
         .child(inner);
     if let Some(f) = &s.find {
-        card = card.child(find_bar(f, s.front_is_html(), p, k));
+        card = card.child(find_bar(f, s.front_is_html(), k));
     }
     col()
         .grow(1.0)
@@ -407,91 +407,33 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         .child(card)
 }
 
-fn find_bar(f: &FindState, html: bool, p: &Palette, k: &rune_kit::Kit) -> El {
-    // WebKit says only whether a page has the text, not how often.
-    let count = if html {
-        match f.web_found {
-            Some(false) if !f.query.text.is_empty() => "No matches".into(),
-            _ => String::new(),
-        }
-    } else {
-        match (f.matches.len(), f.current) {
-            (0, _) if f.query.text.is_empty() => String::new(),
-            (0, _) => "No matches".into(),
-            (n, Some(c)) => format!("{} of {n}", c + 1),
-            (n, None) => format!("{n} matches"),
-        }
-    };
-    let field = rune_kit::TextInput::new(&f.query)
+fn find_bar(f: &FindState, html: bool, k: &rune_kit::Kit) -> El {
+    let mut bar = rune_kit::FindBar::new(&f.query)
         .placeholder("Find")
         .label("Find in document")
-        .leading_icon(&icons::SEARCH)
-        .width(Some(220.0))
+        .width(Some(380.0))
+        .control_size(rune_kit::ControlSize::Large)
+        .previous_shortcut("cmd+shift+g")
+        .next_shortcut("cmd+g")
+        .close_shortcut("escape")
         .on_edit(|s: &mut App| &mut s.find.as_mut().expect("find is open").query)
         .on_change(|s: &mut App, tx: &mut Tx| s.find_changed(tx))
-        .on_key(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| match &ev.key {
-            Key::Enter => {
-                s.find_step(!ev.mods.shift, tx);
-                true
-            }
-            Key::Escape => {
-                s.find = None;
-                true
-            }
-            _ => false,
-        })
-        .build(k)
-        .key("find-field");
-    row().key("find-bar").absolute(0.0, 10.0).w_full().justify_end().pr(14.0).child(
-        row()
-            .gap(6.0)
-            .center_y()
-            .padding(6.0)
-            .radius(10.0)
-            .fill(p.elevated)
-            .border(1.0, p.line)
-            .shadow(8.0, 24.0, p.shadow)
-            .child(field)
-            .child(
-                text(count)
-                    .font(TextStyle_tnum(theme::ui(11.5, 500.0)))
-                    .color(p.tertiary)
-                    .min_w(64.0)
-                    .align(rune::Align::End),
-            )
-            .child(
-                chrome_button(
-                    "find-prev",
-                    &icons::CHEVRON_UP,
-                    label("Previous (⇧⌘G)"),
-                    p,
-                    html || !f.matches.is_empty(),
-                    None,
-                )
-                .on_press_tx(|s: &mut App, tx: &mut Tx| s.find_step(false, tx)),
-            )
-            .child(
-                chrome_button(
-                    "find-next",
-                    &icons::CHEVRON_DOWN,
-                    label("Next (⌘G)"),
-                    p,
-                    html || !f.matches.is_empty(),
-                    None,
-                )
-                .on_press_tx(|s: &mut App, tx: &mut Tx| s.find_step(true, tx)),
-            )
-            .child(
-                chrome_button("find-close", &icons::CLOSE, "Close (Esc)", p, true, None)
-                    .on_press(|s: &mut App| s.find = None),
-            )
-            .transition(rune::Transition::opacity()),
-    )
-}
-
-#[allow(non_snake_case)]
-fn TextStyle_tnum(style: rune::TextStyle) -> rune::TextStyle {
-    rune::TextStyle { features: "'tnum' 1", ..style }
+        .on_step(|s: &mut App, forward, tx: &mut Tx| s.find_step(forward, tx))
+        .on_close(|s: &mut App, _tx: &mut Tx| s.find = None);
+    bar = if html {
+        // WebKit says only whether a page has the text, not how often.
+        let missing = f.web_found == Some(false) && !f.query.text.is_empty();
+        bar.status_text(if missing { "No matches" } else { "" })
+    } else {
+        bar.matches(f.current, f.matches.len())
+    };
+    row()
+        .key("find-bar")
+        .absolute(0.0, 10.0)
+        .w_full()
+        .justify_end()
+        .pr(14.0)
+        .child(bar.build(k).transition(rune::Transition::opacity()))
 }
 
 /// Keys the menus don't cover: Escape closes whatever floats, and ⌘1–9 pick tabs when the
