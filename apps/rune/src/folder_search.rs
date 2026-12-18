@@ -8,6 +8,7 @@ use crate::icons;
 use crate::reader::blocks::{self, ReadStyle};
 use crate::theme::{self, Palette};
 use rune::{El, GrowthSpec, ScrollSpec, TextEdit, TextHighlight, Tx, col, el, icon, row, text};
+use rune_kit::ScrollBar;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -407,7 +408,8 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec { stick_bottom: false })
-            .child(list),
+            .child(list)
+            .scroll_bar(k),
     );
     if results.capped {
         c = c.child(note(&format!("Showing the first {} matches.", count(MAX_MATCHES)), p).py(4.0));
