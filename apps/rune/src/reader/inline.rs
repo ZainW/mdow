@@ -126,7 +126,17 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
             Inline::Emph(c) => walk(c, st, Fmt { italic: true, ..fmt }, out),
             Inline::Underline(c) => walk(c, st, Fmt { underline: true, ..fmt }, out),
             Inline::Mark(c) => walk(c, st, Fmt { mark: true, ..fmt }, out),
-            Inline::Sup(c) | Inline::Sub(c) => walk(c, st, Fmt { small: true, ..fmt }, out),
+            Inline::Sup(c) | Inline::Sub(c) => {
+                // Raised or lowered as Unicode's script characters when it has them all (x², H₂O);
+                // otherwise small, on the line.
+                let sup = matches!(inline, Inline::Sup(_));
+                let scripted: Option<String> =
+                    crate::doc::inline_text(c).chars().map(|ch| script(ch, sup)).collect();
+                match scripted {
+                    Some(text) if !text.is_empty() => push_text(&text, fmt, st, out),
+                    _ => walk(c, st, Fmt { small: true, ..fmt }, out),
+                }
+            }
             Inline::Strike(c) => {
                 let start = out.text.len();
                 walk(c, st, fmt, out);
@@ -148,7 +158,8 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
                 };
                 let start = out.text.len();
                 out.text.push_str(&label);
-                out.spans.push(Span::new(start, out.text.len()).color(st.p.secondary).italic());
+                let color = if fmt.link { st.p.accent } else { st.p.secondary };
+                out.spans.push(Span::new(start, out.text.len()).color(color).italic());
             }
             Inline::Math(tex) => {
                 let shown = tex_to_unicode(tex);
@@ -181,6 +192,16 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
             }
         }
     }
+}
+
+/// `c` as a superscript or subscript character, if Unicode has one.
+fn script(c: char, sup: bool) -> Option<char> {
+    let (from, to) = if sup {
+        ("0123456789+-=()ni", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ")
+    } else {
+        ("0123456789+-=()aeoxij", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼ")
+    };
+    from.chars().position(|f| f == c).and_then(|i| to.chars().nth(i))
 }
 
 /// Inline TeX as readable text: Greek letters, common operators, and super- and subscript
@@ -306,14 +327,6 @@ pub fn tex_to_unicode(tex: &str) -> String {
         ("min", "min"),
         ("det", "det"),
     ];
-    fn script(c: char, sup: bool) -> Option<char> {
-        let (from, to) = if sup {
-            ("0123456789+-=()ni", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ")
-        } else {
-            ("0123456789+-=()aeoxij", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼ")
-        };
-        from.chars().position(|f| f == c).and_then(|i| to.chars().nth(i))
-    }
     let chars: Vec<char> = tex.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -397,6 +410,21 @@ mod tests {
     fn inline_tex_reads_as_text() {
         assert_eq!(tex_to_unicode(r"\alpha^2 + \beta_{10}"), "α² + β₁₀");
         assert_eq!(tex_to_unicode(r"x \leq \infty"), "x ≤ ∞");
+    }
+
+    #[test]
+    fn scripts_use_unicode_when_they_can() {
+        let p = Palette::get(false);
+        let st = InlineStyle { p: &p, size: 16.0, code_family_mono: true, base_weight: 400.0 };
+        let text = |inlines: &[Inline]| flatten(inlines, &st).text;
+        let t = |s: &str| vec![Inline::Text(s.into())];
+        assert_eq!(text(&[Inline::Text("x".into()), Inline::Sup(t("2"))]), "x²");
+        assert_eq!(
+            text(&[Inline::Text("H".into()), Inline::Sub(t("2")), Inline::Text("O".into())]),
+            "H₂O"
+        );
+        // No superscript t or h: kept as small text.
+        assert_eq!(text(&[Inline::Text("19".into()), Inline::Sup(t("th"))]), "19th");
     }
 
     #[test]
