@@ -538,17 +538,23 @@ impl App {
     fn update_watches(&mut self) {
         let mut files = HashSet::new();
         let mut folders = HashSet::new();
+        let mut dirs = HashSet::new();
         for tab in &self.tabs {
             for pane in &tab.panes {
                 if let Some(p) = pane.path() {
                     files.insert(p.to_path_buf());
                 }
             }
-            if let Some(f) = &tab.folder {
-                folders.insert(f.clone());
+            // FSEvents watches a whole tree at once. inotify needs a watch per folder, and a
+            // recursive one would walk all of it, hidden and ignored folders too (all of a home
+            // folder, on the main thread): so only the folders the scan read.
+            if crate::platform::MAC {
+                folders.extend(tab.folder.clone());
+            } else if let Some(scan) = &tab.scan {
+                dirs.extend(scan.dirs.iter().cloned());
             }
         }
-        self.watcher.set(files, folders);
+        self.watcher.set(files, folders, dirs);
     }
 
     fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) -> bool {
@@ -559,17 +565,23 @@ impl App {
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
         let mut rescans = Vec::new();
         for (ti, tab) in self.tabs.iter().enumerate() {
-            if let Some(folder) = tab.folder.as_deref().map(real)
-                && changes.iter().any(|c| {
-                    c.starts_with(&folder) && (files::is_document(c) || c.extension().is_none())
-                })
-            {
+            let (Some(folder), Some(scan)) = (tab.folder.as_deref(), tab.scan.as_ref()) else {
+                continue;
+            };
+            let real_folder = real(folder);
+            // The scan lists paths under the folder as it was opened.
+            if changes.iter().any(|c| {
+                c.strip_prefix(&real_folder)
+                    .is_ok_and(|rel| scan.changed_by(folder, &folder.join(rel)))
+            }) {
                 rescans.push(ti);
             }
         }
         for ti in rescans {
             if let Some(folder) = self.tabs[ti].folder.clone() {
                 self.tabs[ti].scan = Some(files::scan_folder(&folder));
+                // New folders in it need watching.
+                self.watch_dirty = true;
                 changed = true;
             }
         }
@@ -1151,6 +1163,7 @@ impl App {
             Cmd::Reload => {
                 if let Some(folder) = self.tab().folder.clone() {
                     self.tab_mut().scan = Some(files::scan_folder(&folder));
+                    self.watch_dirty = true;
                 }
                 let version = self.id();
                 let pane = self.tab_mut().pane_mut();

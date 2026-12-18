@@ -30,6 +30,7 @@ pub enum ErrorKind {
     PermissionDenied,
     Deleted,
     ReadError,
+    TooLarge,
 }
 
 impl ErrorKind {
@@ -39,6 +40,7 @@ impl ErrorKind {
             ErrorKind::Deleted => "File moved or deleted",
             ErrorKind::PermissionDenied => "Access denied",
             ErrorKind::ReadError => "Couldn't read file",
+            ErrorKind::TooLarge => "File too large",
         }
     }
     pub fn body(self) -> &'static str {
@@ -55,6 +57,7 @@ impl ErrorKind {
             ErrorKind::ReadError => {
                 "Something went wrong trying to read this file. It might be corrupted or locked by another process."
             }
+            ErrorKind::TooLarge => "Mdow reads documents up to 64 MB. Open this one in an editor.",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -62,24 +65,40 @@ impl ErrorKind {
             ErrorKind::NotFound => "action-unavailable-symbolic",
             ErrorKind::Deleted => "user-trash-symbolic",
             ErrorKind::PermissionDenied => "dialog-password-symbolic",
-            ErrorKind::ReadError => "dialog-error-symbolic",
+            ErrorKind::ReadError | ErrorKind::TooLarge => "dialog-error-symbolic",
         }
     }
 }
 
+/// The largest document Mdow reads; past it parsing and drawing would take gigabytes.
+pub const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
+
 pub fn read_document(path: &Path) -> Result<String, ErrorKind> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(match String::from_utf8(bytes) {
-            Ok(text) => text,
-            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-        }),
-        Err(err) => Err(match err.kind() {
-            std::io::ErrorKind::NotFound => ErrorKind::NotFound,
-            std::io::ErrorKind::PermissionDenied => ErrorKind::PermissionDenied,
-            _ if path.is_dir() => ErrorKind::ReadError,
-            _ => ErrorKind::ReadError,
-        }),
+    use std::io::Read;
+    let kind = |err: std::io::Error| match err.kind() {
+        std::io::ErrorKind::NotFound => ErrorKind::NotFound,
+        std::io::ErrorKind::PermissionDenied => ErrorKind::PermissionDenied,
+        _ => ErrorKind::ReadError,
+    };
+    // Only regular files: a pipe never answers and a device never ends.
+    let meta = std::fs::metadata(path).map_err(kind)?;
+    if !meta.is_file() {
+        return Err(ErrorKind::ReadError);
     }
+    if meta.len() > MAX_DOCUMENT_BYTES {
+        return Err(ErrorKind::TooLarge);
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_DOCUMENT_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(kind)?;
+    if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+        return Err(ErrorKind::TooLarge);
+    }
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,15 +120,43 @@ pub struct Scan {
     pub truncated: bool,
     /// Every directory visited, for change monitoring.
     pub dirs: Vec<PathBuf>,
+    /// Those directories and the documents listed.
+    listed: std::collections::HashSet<PathBuf>,
+}
+
+impl Scan {
+    /// Whether a change at `path`, in the scanned folder `root`, adds or removes something the
+    /// scan would list. An edit to a listed document doesn't, so a file being written to over and
+    /// over doesn't rescan its folder each time.
+    pub fn changed_by(&self, root: &Path, path: &Path) -> bool {
+        let Ok(rel) = path.strip_prefix(root) else { return false };
+        let hidden = rel.components().any(|c| skip(&c.as_os_str().to_string_lossy()));
+        if hidden || !(is_document(path) || path.extension().is_none()) {
+            return false;
+        }
+        let exists = if is_document(path) { path.is_file() } else { path.is_dir() };
+        exists != self.listed.contains(path)
+    }
 }
 
 const IGNORED_DIRS: [&str; 8] =
     ["node_modules", "dist", "out", "build", "target", ".next", ".turbo", "coverage"];
 pub const MAX_FILES: usize = 5000;
 const MAX_DEPTH: usize = 8;
+/// Folders with no documents don't count towards `MAX_FILES`, so these are capped too.
+const MAX_DIRS: usize = 20_000;
 
 fn skip(name: &str) -> bool {
     name.starts_with('.') || IGNORED_DIRS.contains(&name)
+}
+
+struct Walk {
+    count: usize,
+    truncated: bool,
+    dirs: Vec<PathBuf>,
+    /// The real path of every folder scanned, so a symlink back into the tree isn't followed.
+    seen: std::collections::HashSet<PathBuf>,
+    root: PathBuf,
 }
 
 /// Names in the order a person reads them: the system's collator, digit runs by value
@@ -120,23 +167,34 @@ pub fn compare_names(a: &str, b: &str) -> Ordering {
 
 /// Documents under `root`, folders first, empty folders dropped, capped at `MAX_FILES`.
 pub fn scan_folder(root: &Path) -> Scan {
-    let mut scan = Scan::default();
-    let mut count = 0;
-    scan.tree = scan_into(root, 0, &mut count, &mut scan.truncated, &mut scan.dirs);
-    scan
+    let mut walk = Walk {
+        count: 0,
+        truncated: false,
+        dirs: Vec::new(),
+        seen: Default::default(),
+        root: std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+    };
+    let tree = scan_into(root, 0, &mut walk);
+    let mut listed = Vec::new();
+    flatten_files(&tree, &mut listed);
+    let listed = listed.into_iter().chain(walk.dirs.iter().cloned()).collect();
+    Scan { tree, truncated: walk.truncated, dirs: walk.dirs, listed }
 }
 
-fn scan_into(
-    dir: &Path,
-    depth: usize,
-    count: &mut usize,
-    truncated: &mut bool,
-    dirs: &mut Vec<PathBuf>,
-) -> Vec<TreeNode> {
-    if *truncated {
+fn scan_into(dir: &Path, depth: usize, walk: &mut Walk) -> Vec<TreeNode> {
+    if walk.truncated {
         return Vec::new();
     }
-    dirs.push(dir.to_path_buf());
+    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    // A folder seen already, or one the root is inside, is a symlink loop.
+    if !walk.seen.insert(real.clone()) || (depth > 0 && walk.root.starts_with(&real)) {
+        return Vec::new();
+    }
+    if walk.dirs.len() >= MAX_DIRS {
+        walk.truncated = true;
+        return Vec::new();
+    }
+    walk.dirs.push(dir.to_path_buf());
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut entries: Vec<(String, PathBuf, bool)> = entries
         .filter_map(Result::ok)
@@ -154,23 +212,23 @@ fn scan_into(
     entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| compare_names(&a.0, &b.0)));
     let mut nodes = Vec::new();
     for (name, path, is_dir) in entries {
-        if *truncated {
+        if walk.truncated {
             break;
         }
         if is_dir {
             if depth >= MAX_DEPTH {
                 continue;
             }
-            let children = scan_into(&path, depth + 1, count, truncated, dirs);
+            let children = scan_into(&path, depth + 1, walk);
             if !children.is_empty() {
                 nodes.push(TreeNode { name, path, children: Some(children) });
             }
         } else if is_document(&path) {
-            if *count >= MAX_FILES {
-                *truncated = true;
+            if walk.count >= MAX_FILES {
+                walk.truncated = true;
                 break;
             }
-            *count += 1;
+            walk.count += 1;
             nodes.push(TreeNode { name, path, children: None });
         }
     }
@@ -454,6 +512,75 @@ mod tests {
         let filtered = filter_tree(&scan.tree, &root, "page");
         assert_eq!(count_files(&filtered), 1);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_loops_are_scanned_once() {
+        let root = std::env::temp_dir().join(format!("mdow-loops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.md"), "").unwrap();
+        std::fs::write(root.join("top.md"), "").unwrap();
+        // Ten links to itself would be 10⁸ folders deep down to MAX_DEPTH.
+        for i in 0..10 {
+            std::os::unix::fs::symlink(".", root.join(format!("self{i}"))).unwrap();
+        }
+        std::os::unix::fs::symlink("..", root.join("docs/up")).unwrap();
+        let scan = scan_folder(&root);
+        let mut files = Vec::new();
+        flatten_files(&scan.tree, &mut files);
+        assert_eq!(files, [root.join("docs/a.md"), root.join("top.md")]);
+        assert!(!scan.truncated);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_added_or_removed_paths_change_a_scan() {
+        let root = std::env::temp_dir().join(format!("mdow-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.md"), "").unwrap();
+        std::fs::write(root.join("gone.md"), "").unwrap();
+        let scan = scan_folder(&root);
+        std::fs::remove_file(root.join("gone.md")).unwrap();
+        std::fs::write(root.join("new.md"), "").unwrap();
+        std::fs::create_dir(root.join("fresh")).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/index"), "").unwrap();
+        std::fs::write(root.join("docs/a.md"), "edited").unwrap();
+        let changed = |rel: &str| scan.changed_by(&root, &root.join(rel));
+        assert!(!changed("docs/a.md"), "an edit");
+        assert!(changed("gone.md") && changed("new.md") && changed("fresh"));
+        assert!(!changed(".git/index") && !changed("notes.txt"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_regular_files_of_a_sane_size_are_read() {
+        let dir = std::env::temp_dir().join(format!("mdow-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A device never ends; a pipe blocks the reader forever.
+        std::os::unix::fs::symlink("/dev/zero", dir.join("zero.md")).unwrap();
+        assert_eq!(read_document(&dir.join("zero.md")), Err(ErrorKind::ReadError));
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(dir.join("pipe.md"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(read_document(&dir.join("pipe.md")), Err(ErrorKind::ReadError));
+        std::fs::create_dir(dir.join("folder.md")).unwrap();
+        assert_eq!(read_document(&dir.join("folder.md")), Err(ErrorKind::ReadError));
+        let big = std::fs::File::create(dir.join("big.md")).unwrap();
+        big.set_len(MAX_DOCUMENT_BYTES + 1).unwrap();
+        assert_eq!(read_document(&dir.join("big.md")), Err(ErrorKind::TooLarge));
+        std::fs::write(dir.join("ok.md"), b"# hi \xff").unwrap();
+        assert_eq!(read_document(&dir.join("ok.md")).unwrap(), "# hi \u{fffd}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

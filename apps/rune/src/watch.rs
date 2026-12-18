@@ -3,15 +3,14 @@
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
 #[derive(Default)]
 pub struct Watcher {
     inner: Option<RecommendedWatcher>,
     rx: Option<Receiver<PathBuf>>,
-    files: HashSet<PathBuf>,
-    folders: HashSet<PathBuf>,
+    watched: HashMap<PathBuf, RecursiveMode>,
 }
 
 impl Watcher {
@@ -33,45 +32,46 @@ impl Watcher {
         }
     }
 
-    /// Watch exactly these files (by their folders) and folders (recursively).
-    pub fn set(&mut self, files: HashSet<PathBuf>, folders: HashSet<PathBuf>) {
+    /// Watch exactly these files (by their folders), folders (recursively) and dirs (on their
+    /// own).
+    pub fn set(
+        &mut self,
+        files: HashSet<PathBuf>,
+        folders: HashSet<PathBuf>,
+        dirs: HashSet<PathBuf>,
+    ) {
         let Some(w) = self.inner.as_mut() else { return };
         // What each path should be watched as. A folder that is also an open file's folder is
         // watched recursively, which covers the file.
-        let wanted = |files: &HashSet<PathBuf>,
-                      folders: &HashSet<PathBuf>|
-         -> HashMap<PathBuf, RecursiveMode> {
-            let mut out: HashMap<PathBuf, RecursiveMode> = files
-                .iter()
-                .filter_map(|f| f.parent().map(|d| (d.to_path_buf(), RecursiveMode::NonRecursive)))
-                .collect();
-            for f in folders {
-                out.insert(f.clone(), RecursiveMode::Recursive);
-            }
-            out
-        };
-        let before = wanted(&self.files, &self.folders);
-        let after = wanted(&files, &folders);
-        for (path, mode) in &before {
+        let mut after: HashMap<PathBuf, RecursiveMode> = files
+            .iter()
+            .filter_map(|f| f.parent().map(Path::to_path_buf))
+            .chain(dirs)
+            .map(|d| (d, RecursiveMode::NonRecursive))
+            .collect();
+        for f in folders {
+            after.insert(f, RecursiveMode::Recursive);
+        }
+        for (path, mode) in &self.watched {
             if after.get(path) != Some(mode) {
                 let _ = w.unwatch(path);
             }
         }
         for (path, mode) in &after {
-            if before.get(path) != Some(mode) {
+            if self.watched.get(path) != Some(mode) {
                 let _ = w.watch(path, *mode);
             }
         }
-        self.files = files;
-        self.folders = folders;
+        self.watched = after;
     }
 
     /// Paths that changed since the last call.
     pub fn changes(&mut self) -> Vec<PathBuf> {
         let Some(rx) = self.rx.as_ref() else { return Vec::new() };
+        let mut seen = HashSet::new();
         let mut out: Vec<PathBuf> = Vec::new();
         while let Ok(p) = rx.try_recv() {
-            if !out.contains(&p) {
+            if seen.insert(p.clone()) {
                 out.push(p);
             }
         }
