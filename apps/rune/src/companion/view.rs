@@ -13,6 +13,7 @@ use rune::{
     Color, Cursor, Drag, El, Family, GrowthSpec, Icon, Key, KeyEvent, LoopSpec, PopupItem,
     PopupMenu, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, text,
 };
+use rune_kit::ScrollBar;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -476,6 +477,7 @@ fn setup_message(
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(c.child(buttons))
+        .scroll_bar(&p.kit())
 }
 
 fn command_line(i: usize, command: &str, p: &Palette) -> El {
@@ -579,6 +581,7 @@ fn messages(s: &App, p: &Palette) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true })
         .child(list)
+        .scroll_bar(&p.kit())
 }
 
 /// The `n`th row after the messages: the failed turn's error first, then the warnings.
