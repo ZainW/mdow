@@ -139,6 +139,45 @@ fn searching_the_folder_opens_a_match_with_find_on_it() {
 }
 
 #[test]
+fn the_keyboard_moves_through_folder_search_results() {
+    let dir = fixture();
+    std::fs::write(dir.join("notes.md"), "One needle.\n\nTwo needles.\n\nThree needles.\n")
+        .unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    for i in 0..300 {
+        rt.frame(i as f64 / 60.0);
+        if rt.state.folder_search.results.is_some() && !rt.state.folder_search.running {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    let key = |key, cmd| rune::KeyEvent { key, mods: rune::Mods { cmd, ..rune::Mods::default() } };
+    for k in [rune::Key::Down, rune::Key::Down, rune::Key::Down, rune::Key::Down, rune::Key::Up] {
+        rt.key(key(k, false));
+        rt.frame(10.0);
+    }
+    assert_eq!(rt.state.folder_search.selected, Some((notes.clone(), 1)), "stops at the last");
+    rt.key(key(rune::Key::Enter, false));
+    rt.frame(10.0);
+    assert_eq!(current(&rt), Some(notes.clone()));
+    assert_eq!(rt.state.find.as_ref().unwrap().current, Some(1));
+
+    rt.update(|s, _| s.folder_search.query.focused = true);
+    rt.frame(10.0 + 1.0 / 60.0);
+    rt.key(key(rune::Key::Up, false));
+    rt.key(key(rune::Key::Enter, true));
+    rt.frame(10.0 + 2.0 / 60.0);
+    assert_eq!(rt.state.tabs.len(), 2, "⌘Return opens a new tab");
+    assert_eq!(rt.state.find.as_ref().unwrap().current, Some(0));
+}
+
+#[test]
 fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
     let dir = fixture();
     let mut rt = runtime(Vec::new());

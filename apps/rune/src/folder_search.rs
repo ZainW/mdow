@@ -188,6 +188,8 @@ pub struct FolderSearch {
     pub running: bool,
     /// Files whose matches are folded away.
     pub collapsed: HashSet<PathBuf>,
+    /// The match the field's Up and Down keys moved to, by file and ordinal.
+    pub selected: Option<(PathBuf, usize)>,
     /// Bumped when the results change, so their rows rebuild.
     pub revision: u64,
 }
@@ -207,6 +209,7 @@ impl FolderSearch {
             && generation == current
         {
             self.results = Some(results);
+            self.selected = None;
             self.running = false;
             self.revision += 1;
             changed = true;
@@ -223,6 +226,7 @@ impl FolderSearch {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         if folder.is_none() || query.is_empty() {
             self.results = None;
+            self.selected = None;
             self.running = false;
             self.revision += 1;
             return true;
@@ -231,6 +235,7 @@ impl FolderSearch {
         // Snapshots run on a clock of their own, which a worker's pause doesn't follow.
         if rune::is_headless() {
             self.results = search(&paths, &query, &self.cache, &|| false);
+            self.selected = None;
             self.revision += 1;
             return true;
         }
@@ -248,6 +253,28 @@ impl FolderSearch {
             }
         });
         true
+    }
+
+    /// Selects the next match shown, or the previous, stopping at the ends; the first when none
+    /// is.
+    pub fn step(&mut self, forward: bool) {
+        let Some(results) = &self.results else { return };
+        let hits: Vec<(&Path, usize)> = results
+            .files
+            .iter()
+            .filter(|f| !self.collapsed.contains(&f.path))
+            .flat_map(|f| f.hits.iter().map(|h| (f.path.as_path(), h.ordinal)))
+            .collect();
+        let at = self
+            .selected
+            .as_ref()
+            .and_then(|(path, n)| hits.iter().position(|(p, o)| p == path && o == n));
+        let next = match at {
+            None => 0,
+            Some(i) if forward => (i + 1).min(hits.len() - 1),
+            Some(i) => i.saturating_sub(1),
+        };
+        self.selected = hits.get(next).map(|(p, o)| (p.to_path_buf(), *o));
     }
 
     /// The folder's documents changed: search again.
@@ -295,11 +322,22 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .label("Search in folder")
         .leading_icon(&icons::SEARCH)
         .on_edit(|s: &mut App| &mut s.folder_search.query)
+        .active_descendant(fs.selected.as_ref().map(|(path, n)| hit_key(path, *n)))
         .on_key(|s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| match &ev.key {
+            rune::Key::Down | rune::Key::Up => {
+                s.folder_search.step(ev.key == rune::Key::Down);
+                true
+            }
+            // The selected match, else the first; in a new tab with ⌘.
             rune::Key::Enter => {
-                let first = s.folder_search.results.as_ref().and_then(|r| r.files.first());
-                let Some(path) = first.map(|f| f.path.clone()) else { return false };
-                open_hit(s, &path, 0, false, tx);
+                let fs = &s.folder_search;
+                let first = fs.results.as_ref().and_then(|r| r.files.first());
+                let Some((path, n)) =
+                    fs.selected.clone().or_else(|| first.map(|f| (f.path.clone(), 0)))
+                else {
+                    return false;
+                };
+                open_hit(s, &path, n, ev.mods.cmd, tx);
                 true
             }
             _ => false,
@@ -342,10 +380,13 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     }
     let folder = s.tab().folder.clone().unwrap_or_default();
     let rows = flatten(results, &fs.collapsed);
+    let selected = fs.selected.as_ref().map(|(path, n)| hit_key(path, *n));
     let list = col()
         .key("search-rows")
         .w_full()
         .px(8.0)
+        .role("tree")
+        .label("Results")
         .growth(GrowthSpec::default())
         .virtual_rows(
             rows.len(),
@@ -356,7 +397,9 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             },
             move |s: &App, i| result_row(s, &rows[i], &folder),
         )
-        .virtual_rows_version((fs.revision, fs.collapsed.len(), p.id));
+        .virtual_rows_version((fs.revision, fs.collapsed.len(), p.id, &fs.selected))
+        .reveal_selected(true)
+        .virtual_selected_row(selected.as_deref());
     c = c.child(
         col()
             .key("search-results")
@@ -383,9 +426,13 @@ impl Line {
     fn key(&self) -> String {
         match self {
             Line::File(path, _) => format!("search-file-{}", path.display()),
-            Line::Hit(path, h) => format!("search-hit-{}-{}", path.display(), h.ordinal),
+            Line::Hit(path, h) => hit_key(path, h.ordinal),
         }
     }
+}
+
+fn hit_key(path: &Path, ordinal: usize) -> String {
+    format!("search-hit-{}-{ordinal}", path.display())
 }
 
 fn flatten(results: &Results, collapsed: &HashSet<PathBuf>) -> Arc<Vec<Line>> {
@@ -454,6 +501,8 @@ fn result_row(s: &App, line: &Line, folder: &Path) -> El {
         }
         Line::Hit(path, hit) => {
             let ordinal = hit.ordinal;
+            let selected =
+                s.folder_search.selected.as_ref().is_some_and(|(p, n)| *p == path && *n == ordinal);
             row()
                 .key(line.key())
                 .w_full()
@@ -464,6 +513,8 @@ fn result_row(s: &App, line: &Line, folder: &Path) -> El {
                 .radius(6.0)
                 .role("treeitem")
                 .label(hit.snippet.clone())
+                .focus_selected(selected)
+                .fill(if selected { p.selected } else { rune::Color::TRANSPARENT })
                 .hover(p.hover)
                 .child(
                     text(hit.snippet.clone())
