@@ -168,6 +168,9 @@ pub struct FolderSearch {
     /// The folder and query searched last.
     asked: Option<(PathBuf, String)>,
     pub results: Option<Results>,
+    /// The folder and query `results` are for. Until they're the field's, their matches don't
+    /// open: a match of the last query would open with find on this one.
+    results_for: Option<(PathBuf, String)>,
     pub running: bool,
     /// Files whose matches are folded away.
     pub collapsed: HashSet<PathBuf>,
@@ -192,6 +195,7 @@ impl FolderSearch {
             && generation == current
         {
             self.results = Some(results);
+            self.results_for = self.asked.clone();
             self.selected = None;
             self.running = false;
             self.revision += 1;
@@ -223,6 +227,7 @@ impl FolderSearch {
         // Snapshots run on a clock of their own, which a worker's pause doesn't follow.
         if rune::is_headless() {
             self.results = search(&paths, &query, &self.cache, &|| false);
+            self.results_for = self.asked.clone();
             self.selected = None;
             self.revision += 1;
             return true;
@@ -265,9 +270,17 @@ impl FolderSearch {
         self.selected = hits.get(next).map(|(p, o)| (p.to_path_buf(), *o));
     }
 
-    /// The folder's documents changed: search again.
+    /// The folder's documents changed: search again, dropping a search of them as they were.
     pub fn rescan(&mut self) {
         self.asked = None;
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The query in the field, when the results shown are its matches in `folder`.
+    fn live_query(&self, folder: Option<&Path>) -> Option<&str> {
+        let (searched, query) = self.results_for.as_ref()?;
+        let query = query.as_str();
+        (Some(searched.as_path()) == folder && query == self.query.text.trim()).then_some(query)
     }
 }
 
@@ -287,9 +300,13 @@ fn publish(
     true
 }
 
-/// Shows match `ordinal` of `path`, with find filled in to step through the others.
+/// Shows match `ordinal` of `path`, with find filled in to step through the others; nothing while
+/// the results shown are for another query or folder.
 pub fn open_hit(s: &mut App, path: &Path, ordinal: usize, new_tab: bool, tx: &mut Tx) {
-    let query = s.folder_search.query.text.trim().to_string();
+    let Some(query) = s.folder_search.live_query(s.tab().folder.as_deref()).map(str::to_string)
+    else {
+        return;
+    };
     s.open_in_front(path, new_tab, tx);
     let pane = s.tab().pane().id;
     s.find = Some(FindState {
