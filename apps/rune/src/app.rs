@@ -205,15 +205,6 @@ impl Tab {
             None => "New Tab".into(),
         }
     }
-
-    /// Scans the folder again, keeping the Files tree's open folders.
-    fn rescan(&mut self) {
-        if let Some(folder) = &self.folder {
-            let scan = files::scan_folder(folder);
-            self.files.rescan(&scan.tree);
-            self.scan = Some(scan);
-        }
-    }
 }
 
 pub struct FindState {
@@ -661,10 +652,7 @@ impl App {
             }
         }
         for ti in rescans {
-            self.tabs[ti].rescan();
-            self.folder_search.rescan();
-            // New folders in it need watching.
-            self.watch_dirty = true;
+            self.rescan_tab(ti);
             changed = true;
         }
         if !reload {
@@ -709,6 +697,20 @@ impl App {
             tx.set_title(self.window_title());
         }
         changed
+    }
+
+    /// Scans tab `ti`'s folder again, keeping the Files tree's open folders, and searches it
+    /// again.
+    fn rescan_tab(&mut self, ti: usize) {
+        let tab = &mut self.tabs[ti];
+        if let Some(folder) = &tab.folder {
+            let scan = files::scan_folder(folder);
+            tab.files.rescan(&scan.tree);
+            tab.scan = Some(scan);
+        }
+        self.folder_search.rescan();
+        // New folders in it need watching.
+        self.watch_dirty = true;
     }
 
     // MARK: Opening
@@ -1281,10 +1283,7 @@ impl App {
                 tx.quit();
             }
             Cmd::Reload => {
-                self.tab_mut().rescan();
-                self.folder_search.rescan();
-                // New folders in it need watching.
-                self.watch_dirty = true;
+                self.rescan_tab(self.active.min(self.tabs.len() - 1));
                 let version = self.id();
                 let pane = self.tab_mut().pane_mut();
                 if let Some(path) = pane.path().map(Path::to_path_buf) {

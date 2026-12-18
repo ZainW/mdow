@@ -248,8 +248,10 @@ fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
     rt.click(&guide);
     assert!(rt.state.tab().files.model.is_expanded(&guide));
     assert!(selected(&rt, &readme), "opening a folder leaves the document selected");
+    std::fs::write(dir.join("guide/new.md"), "# New\n").unwrap();
     rt.update(|s, tx| s.run(Cmd::Reload, tx));
     assert!(rt.state.tab().files.model.is_expanded(&guide), "a rescan keeps open folders");
+    assert!(rt.state.tab().files.model.contains(&id(dir.join("guide/new.md"))));
 
     rt.click(&intro);
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
