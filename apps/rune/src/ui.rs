@@ -95,6 +95,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         layer.push(crate::sheets::view(s, sheet, &p, &k, height, &mut above));
         layer.extend(above);
     }
+    crate::zoom::view(s, cx, &p, &k, &mut layer);
     rune_kit::root(root, layer)
 }
 

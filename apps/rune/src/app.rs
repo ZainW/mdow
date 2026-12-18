@@ -227,6 +227,9 @@ pub struct App {
     pub quick_open: Option<QuickOpen>,
     pub sheet: Option<Sheet>,
     pub toast: Option<Toast>,
+    /// The picture open large, and how far it's zoomed and panned.
+    pub zoomed: Option<crate::zoom::Zoomed>,
+    pub picture_zoom: rune_kit::ImageZoom,
     pub companion: crate::companion::Companion,
     pub watcher: Watcher,
     pub copied_code: Option<(usize, f64)>,
@@ -281,6 +284,8 @@ impl App {
             quick_open: None,
             sheet: None,
             toast: None,
+            zoomed: None,
+            picture_zoom: rune_kit::ImageZoom::new(),
             companion: Default::default(),
             watcher: Watcher::default(),
             copied_code: None,
@@ -498,6 +503,14 @@ impl App {
             tx.select_all_text(reader::rows_key(id));
         }
         if self.companion.poll(tx) {
+            changed = true;
+        }
+        if self.picture_zoom.gliding() && self.picture_zoom.poll(now, tx) {
+            changed = true;
+        }
+        // A picture whose document went away or changed under it closes.
+        if self.zoomed.is_some_and(|z| crate::zoom::image(self, z).is_none()) {
+            self.zoomed = None;
             changed = true;
         }
         changed
