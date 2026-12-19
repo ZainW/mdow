@@ -28,6 +28,11 @@ jobs:
   rune:
     runs-on: macos-26
     timeout-minutes: 45
+    env:
+      # Faster optimized builds for ad hoc artifacts. Tags use Cargo.toml as shipped.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 2
     defaults:
       run:
         working-directory: apps/rune
@@ -48,10 +53,11 @@ jobs:
         with:
           workspaces: apps/rune
 
-      - name: Check
-        run: |
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+      - name: Clippy
+        run: cargo clippy --locked --release --config ci.toml --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --release --config ci.toml
 
       - run: bash scripts/bundle.sh
 
@@ -67,3 +73,4 @@ jobs:
         with:
           name: mdow-rune-mac
           path: apps/rune/dist/Mdow-Rune.zip
+          compression-level: 0

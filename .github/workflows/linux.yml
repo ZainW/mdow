@@ -49,13 +49,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/rune
+          save-if: ${{ github.ref_type != 'tag' }}
 
-      - name: Check
+      - name: Format and lint
         working-directory: apps/rune
         run: |
           cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+          cargo clippy --locked --release --config ci.toml --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: apps/rune
+        run: cargo test --locked --release --config ci.toml
 
       - name: Build AppImage
         run: bash apps/rune/packaging/appimage.sh
@@ -65,4 +69,5 @@ jobs:
           name: appimage
           path: dist/linux/*.AppImage
           if-no-files-found: error
+          compression-level: 0
 
