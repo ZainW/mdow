@@ -1714,12 +1714,12 @@ fn review_bar(s: &App, change: &ChangePart, p: &Palette) -> El {
         buttons = buttons
             .child(
                 pill("companion-review-decline", None, "Decline", Pill::Secondary, p)
-                    .help(crate::platform::label("Decline (⌘⌫)"))
+                    .help(crate::platform::with_keys("Decline", "mod+backspace"))
                     .on_press(decide(permission.clone(), Decision::Reject)),
             )
             .child(
                 pill("companion-review-accept", None, "Accept", Pill::Primary, p)
-                    .help(crate::platform::label("Accept (⌘↩)"))
+                    .help(crate::platform::with_keys("Accept", "mod+enter"))
                     .on_press(decide(permission, Decision::Approve)),
             );
     }

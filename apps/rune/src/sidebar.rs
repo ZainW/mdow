@@ -76,7 +76,7 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             chrome_button(
                 "settings",
                 &icons::GEAR,
-                crate::platform::label("Settings (⌘,)"),
+                &crate::platform::with_keys("Settings", "mod+comma"),
                 p,
                 true,
                 None,

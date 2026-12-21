@@ -1603,6 +1603,6 @@ fn a_launch_opens_the_paths_that_exist() {
     let dir = fixture();
     let readme = dir.join("README.md");
     let args = ["--flag", "README.md", "gone.md", "-NSDocumentRevisionsDebugMode", "guide"];
-    assert_eq!(crate::paths_in(args, &dir), [readme.clone()], "a relative path and no values");
+    assert_eq!(crate::paths_in(args, &dir), std::slice::from_ref(&readme));
     assert_eq!(crate::paths_in([readme.clone()], Path::new("/")), [readme]);
 }

@@ -3,6 +3,7 @@
 
 use crate::app::{App, Sheet};
 use crate::icons;
+use crate::platform::SHOW_IN_FILES;
 use crate::prefs::{self, Appearance, BodyFont, CodeFont, LineSpacing, ReadingWidth};
 use crate::theme::{self, Palette};
 use crate::ui::chrome_button;
@@ -434,62 +435,67 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "File",
         &[
-            ("New Window", "⌘N"),
-            ("New Tab", "⌘T"),
-            ("Open…", "⌘O"),
-            ("Open Folder…", "⇧⌘O"),
-            ("Close Tab", "⌘W"),
-            ("Close Window", "⇧⌘W"),
-            ("Reload", "⌘R"),
-            ("Show in Finder", "⌥⌘R"),
-            ("Open in Editor", "⇧⌘E"),
-            ("Copy Path", "⌥⌘C"),
+            ("New Window", "mod+n"),
+            ("New Tab", "mod+t"),
+            ("Open…", "mod+o"),
+            ("Open Folder…", "mod+shift+o"),
+            ("Close Tab", "mod+w"),
+            ("Close Window", "mod+shift+w"),
+            ("Reload", "mod+r"),
+            (SHOW_IN_FILES, "mod+alt+r"),
+            ("Open in Editor", "mod+shift+e"),
+            ("Copy Path", "mod+alt+c"),
         ],
     ),
     (
         "Find",
         &[
-            ("Find in Document…", "⌘F"),
-            ("Find in Folder…", "⇧⌘F"),
-            ("Find Next", "⌘G"),
-            ("Find Previous", "⇧⌘G"),
-            ("Use Selection for Find", "⌘E"),
-            ("Quick Open…", "⌘K"),
+            ("Find in Document…", "mod+f"),
+            ("Find in Folder…", "mod+shift+f"),
+            ("Find Next", "mod+g"),
+            ("Find Previous", "mod+shift+g"),
+            ("Use Selection for Find", "mod+e"),
+            ("Quick Open…", "mod+k"),
         ],
     ),
     (
         "View",
         &[
-            ("Toggle Sidebar", "⌃⌘S"),
-            ("Show Outline", "⌃⌘1"),
-            ("Show Files", "⌃⌘2"),
-            ("Show Recents", "⌃⌘3"),
-            ("Show Search", "⌃⌘4"),
-            ("Toggle Companion", "⌥⌘0"),
-            ("Toggle Split View", "⌘\\"),
-            ("Actual Size", "⌘0"),
-            ("Zoom In", "⌘+"),
-            ("Zoom Out", "⌘−"),
-            ("Enter Full Screen", "⌃⌘F"),
+            ("Toggle Sidebar", "mod+ctrl+s"),
+            ("Show Outline", "mod+ctrl+1"),
+            ("Show Files", "mod+ctrl+2"),
+            ("Show Recents", "mod+ctrl+3"),
+            ("Show Search", "mod+ctrl+4"),
+            ("Toggle Companion", "mod+alt+0"),
+            ("Toggle Split View", "mod+\\"),
+            ("Actual Size", "mod+0"),
+            ("Zoom In", "mod+plus"),
+            ("Zoom Out", "mod+-"),
+            ("Enter Full Screen", "mod+ctrl+f"),
         ],
     ),
     (
         "Go",
-        &[("Back", "⌘["), ("Forward", "⌘]"), ("Previous Heading", "⌥⌘↑"), ("Next Heading", "⌥⌘↓")],
+        &[
+            ("Back", "mod+["),
+            ("Forward", "mod+]"),
+            ("Previous Heading", "mod+alt+up"),
+            ("Next Heading", "mod+alt+down"),
+        ],
     ),
     (
         "Window",
         &[
-            ("Previous Tab", "⇧⌘[ or ⌃⇧⇥"),
-            ("Next Tab", "⇧⌘] or ⌃⇥"),
-            ("Go to Tab 1–8 or Last Tab", "⌘1–⌘9"),
+            ("Previous Tab", "mod+shift+[ or ctrl+shift+tab"),
+            ("Next Tab", "mod+shift+] or ctrl+tab"),
+            ("Go to Tab 1–8 or Last Tab", "mod+1–mod+9"),
         ],
     ),
-    ("App", &[("Settings…", "⌘,"), ("Keyboard Shortcuts", "⌘/"), ("Quit", "⌘Q")]),
+    ("App", &[("Settings…", "mod+comma"), ("Keyboard Shortcuts", "mod+/"), ("Quit", "mod+q")]),
 ];
 
 /// Shortcuts for things only the Mac build does.
-const MAC_ONLY_KEYS: &[&str] = &["⌃⌘F"];
+const MAC_ONLY_KEYS: &[&str] = &["mod+ctrl+f"];
 
 fn shortcuts(p: &Palette) -> El {
     let mut c = col().w_full().gap(18.0).p_all(20.0);
@@ -498,7 +504,6 @@ fn shortcuts(p: &Palette) -> El {
             .iter()
             .filter(|(_, keys)| crate::platform::MAC || !MAC_ONLY_KEYS.contains(keys))
             .map(|(label, keys)| {
-                let (label, keys) = (crate::platform::label(label), crate::platform::label(keys));
                 row()
                     .w_full()
                     .center_y()
@@ -509,7 +514,7 @@ fn shortcuts(p: &Palette) -> El {
                             .grow(1.0),
                     )
                     .child(
-                        text(keys.to_string())
+                        text(crate::platform::keys(keys))
                             .font(theme::ui(12.0, 500.0))
                             .color(p.secondary)
                             .px(7.0)

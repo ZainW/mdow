@@ -4,6 +4,7 @@
 use crate::app::{App, Cmd, QuickOpen};
 use crate::files;
 use crate::icons;
+use crate::platform::SHOW_IN_FILES;
 use crate::theme::{self, Palette};
 use rune::{El, Icon, Key, KeyEvent, Tx, col, icon, row, text};
 use rune_kit::ScrollBar;
@@ -29,30 +30,30 @@ pub struct Item {
 type Command = (&'static str, &'static str, fn() -> Cmd);
 
 const COMMANDS: &[Command] = &[
-    ("Open…", "⌘O", || Cmd::OpenDialog),
-    ("Open Folder…", "⇧⌘O", || Cmd::OpenFolderDialog),
-    ("New Tab", "⌘T", || Cmd::NewTab),
-    ("New Window", "⌘N", || Cmd::NewWindow),
-    ("Find in Document…", "⌘F", || Cmd::Find),
-    ("Find in Folder…", "⇧⌘F", || Cmd::FindInFolder),
-    ("Toggle Sidebar", "⌃⌘S", || Cmd::ToggleSidebar),
-    ("Show Outline", "⌃⌘1", || Cmd::Sidebar(crate::prefs::SidebarMode::Outline)),
-    ("Show Files", "⌃⌘2", || Cmd::Sidebar(crate::prefs::SidebarMode::Files)),
-    ("Show Recents", "⌃⌘3", || Cmd::Sidebar(crate::prefs::SidebarMode::Recents)),
-    ("Show Search", "⌃⌘4", || Cmd::Sidebar(crate::prefs::SidebarMode::Search)),
-    ("Toggle Companion", "⌥⌘0", || Cmd::ToggleCompanion),
-    ("Toggle Split View", "⌘\\", || Cmd::ToggleSplit),
-    ("Zoom In", "⌘+", || Cmd::ZoomIn),
-    ("Zoom Out", "⌘−", || Cmd::ZoomOut),
-    ("Actual Size", "⌘0", || Cmd::ActualSize),
+    ("Open…", "mod+o", || Cmd::OpenDialog),
+    ("Open Folder…", "mod+shift+o", || Cmd::OpenFolderDialog),
+    ("New Tab", "mod+t", || Cmd::NewTab),
+    ("New Window", "mod+n", || Cmd::NewWindow),
+    ("Find in Document…", "mod+f", || Cmd::Find),
+    ("Find in Folder…", "mod+shift+f", || Cmd::FindInFolder),
+    ("Toggle Sidebar", "mod+ctrl+s", || Cmd::ToggleSidebar),
+    ("Show Outline", "mod+ctrl+1", || Cmd::Sidebar(crate::prefs::SidebarMode::Outline)),
+    ("Show Files", "mod+ctrl+2", || Cmd::Sidebar(crate::prefs::SidebarMode::Files)),
+    ("Show Recents", "mod+ctrl+3", || Cmd::Sidebar(crate::prefs::SidebarMode::Recents)),
+    ("Show Search", "mod+ctrl+4", || Cmd::Sidebar(crate::prefs::SidebarMode::Search)),
+    ("Toggle Companion", "mod+alt+0", || Cmd::ToggleCompanion),
+    ("Toggle Split View", "mod+\\", || Cmd::ToggleSplit),
+    ("Zoom In", "mod+plus", || Cmd::ZoomIn),
+    ("Zoom Out", "mod+-", || Cmd::ZoomOut),
+    ("Actual Size", "mod+0", || Cmd::ActualSize),
     ("Toggle Light and Dark", "", || Cmd::ToggleAppearance),
-    ("Reload", "⌘R", || Cmd::Reload),
-    ("Show in Finder", "⌥⌘R", || Cmd::ShowInFinder),
-    ("Open in Editor", "⇧⌘E", || Cmd::OpenInEditor),
-    ("Copy Path", "⌥⌘C", || Cmd::CopyPath),
+    ("Reload", "mod+r", || Cmd::Reload),
+    (SHOW_IN_FILES, "mod+alt+r", || Cmd::ShowInFinder),
+    ("Open in Editor", "mod+shift+e", || Cmd::OpenInEditor),
+    ("Copy Path", "mod+alt+c", || Cmd::CopyPath),
     ("Clear Recents", "", || Cmd::ClearRecents),
-    ("Settings…", "⌘,", || Cmd::Settings),
-    ("Keyboard Shortcuts", "⌘/", || Cmd::Shortcuts),
+    ("Settings…", "mod+comma", || Cmd::Settings),
+    ("Keyboard Shortcuts", "mod+/", || Cmd::Shortcuts),
 ];
 
 /// What a result is, before it's made into an `Item`: a heading's index, a file, or a command's
@@ -104,7 +105,7 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
         push(score, Pick::File(path), 1000 + i);
     }
     for (i, (title, _, _)) in COMMANDS.iter().enumerate() {
-        push(files::fuzzy_score(q, crate::platform::label(title)), Pick::Command(i), 100_000 + i);
+        push(files::fuzzy_score(q, title), Pick::Command(i), 100_000 + i);
     }
     if q.is_empty() {
         // With nothing typed: the outline first, then files, then commands, as listed.
@@ -138,10 +139,10 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
             Pick::Command(i) => {
                 let (title, hint, cmd) = COMMANDS[i];
                 Item {
-                    title: crate::platform::label(title).to_string(),
+                    title: title.to_string(),
                     detail: String::new(),
                     glyph: &icons::COMMAND,
-                    hint: crate::platform::label(hint).to_string(),
+                    hint: crate::platform::keys(hint),
                     action: Action::Command(cmd()),
                 }
             }

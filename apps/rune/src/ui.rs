@@ -3,7 +3,7 @@
 
 use crate::app::{App, Cmd, DRAWN_DARK, FindState, Toast};
 use crate::icons;
-use crate::platform::{self, label};
+use crate::platform::{self, SHOW_IN_FILES, with_keys};
 use crate::reader;
 use crate::theme::{self, GUTTER, HEADER_HEIGHT, Palette, TRAFFIC_LIGHTS_WIDTH};
 use rune::{
@@ -193,11 +193,10 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
             chrome_button(
                 "sidebar-toggle",
                 &icons::SIDEBAR,
-                label(if s.sidebar_shown() {
-                    "Hide Sidebar (⌃⌘S)"
-                } else {
-                    "Show Sidebar (⌃⌘S)"
-                }),
+                &with_keys(
+                    if s.sidebar_shown() { "Hide Sidebar" } else { "Show Sidebar" },
+                    "mod+ctrl+s",
+                ),
                 p,
                 true,
                 Some(s.sidebar_shown()),
@@ -205,14 +204,21 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
             .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleSidebar, tx)),
         )
         .child(
-            chrome_button("back", &icons::BACK, label("Back (⌘[)"), p, s.can_go(false), None)
-                .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Back, tx)),
+            chrome_button(
+                "back",
+                &icons::BACK,
+                &with_keys("Back", "mod+["),
+                p,
+                s.can_go(false),
+                None,
+            )
+            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Back, tx)),
         )
         .child(
             chrome_button(
                 "forward",
                 &icons::FORWARD,
-                label("Forward (⌘])"),
+                &with_keys("Forward", "mod+]"),
                 p,
                 s.can_go(true),
                 None,
@@ -254,7 +260,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         .close_icon(&icons::CLOSE)
         .fill(p.chrome)
         .trailing_action(
-            chrome_button("new-tab", &icons::PLUS, label("New Tab (⌘T)"), p, true, None)
+            chrome_button("new-tab", &icons::PLUS, &with_keys("New Tab", "mod+t"), p, true, None)
                 .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::NewTab, tx)),
         )
         .on_select(|s: &mut App, id: &str, tx: &mut Tx| {
@@ -285,7 +291,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
             chrome_button(
                 "quick-open",
                 &icons::SEARCH,
-                label("Quick Open (⌘K)"),
+                &with_keys("Quick Open", "mod+k"),
                 p,
                 true,
                 Some(s.quick_open.is_some()),
@@ -296,11 +302,10 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
             chrome_button(
                 "companion",
                 &icons::CHAT,
-                label(if s.companion.open {
-                    "Hide Companion (⌥⌘0)"
-                } else {
-                    "Show Companion (⌥⌘0)"
-                }),
+                &with_keys(
+                    if s.companion.open { "Hide Companion" } else { "Show Companion" },
+                    "mod+alt+0",
+                ),
                 p,
                 true,
                 Some(s.companion.open),
@@ -324,7 +329,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
                         rune::PopupItem::new("editor", "Open in Editor")
                             .symbol("square.and.pencil"),
                     )
-                    .item(rune::PopupItem::new("finder", label("Show in Finder")).symbol("folder"))
+                    .item(rune::PopupItem::new("finder", SHOW_IN_FILES).symbol("folder"))
                     .item(rune::PopupItem::new("copy", "Copy Path").symbol("doc.on.clipboard"));
                 if platform::MAC {
                     menu = menu.item(

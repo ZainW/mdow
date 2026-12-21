@@ -32,7 +32,7 @@ fn action(
         .focusable(true)
         .child(icon(glyph, 16.0).color(p.tertiary))
         .child(text(title.to_string()).font(theme::ui(13.0, 500.0)).color(p.text).grow(1.0))
-        .child(text(keys.to_string()).font(theme::ui(11.5, 500.0)).color(p.tertiary))
+        .child(text(crate::platform::keys(keys)).font(theme::ui(11.5, 500.0)).color(p.tertiary))
         .on_press(move |s: &mut App, tx: &mut Tx| s.run(cmd.clone(), tx))
 }
 
@@ -144,7 +144,7 @@ pub fn view(s: &App, p: &Palette, height: f32) -> El {
                             "welcome-open",
                             &icons::DOC,
                             "Open…",
-                            crate::platform::label("⌘O"),
+                            "mod+o",
                             Cmd::OpenDialog,
                             p,
                         ))
@@ -152,7 +152,7 @@ pub fn view(s: &App, p: &Palette, height: f32) -> El {
                             "welcome-folder",
                             &icons::FOLDER,
                             "Open Folder…",
-                            crate::platform::label("⇧⌘O"),
+                            "mod+shift+o",
                             Cmd::OpenFolderDialog,
                             p,
                         )),

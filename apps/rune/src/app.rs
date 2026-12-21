@@ -1928,7 +1928,7 @@ impl App {
             menu = menu.item(rune::PopupItem::new("open", "Open")).separator();
         }
         menu = menu
-            .item(rune::PopupItem::new("finder", crate::platform::label("Show in Finder")))
+            .item(rune::PopupItem::new("finder", crate::platform::SHOW_IN_FILES))
             .item(rune::PopupItem::new("path", "Copy Path"));
         if recent {
             menu = menu

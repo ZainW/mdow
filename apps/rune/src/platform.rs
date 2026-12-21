@@ -2,7 +2,7 @@
 //! documents list, where settings live, and how shortcuts are written.
 
 use crate::app::App;
-use rune::{OpenWithRequest, Tx};
+use rune::{KeyPlatform, Keybind, OpenWithRequest, Tx};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -175,76 +175,31 @@ fn migrate_mac_settings(home: &Path) -> std::io::Result<()> {
     result
 }
 
-pub fn label(mac: &'static str) -> &'static str {
-    if MAC {
-        return mac;
-    }
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    // Labels are only made on the window's thread, a fixed set of them, each translated once.
-    thread_local! {
-        static SEEN: RefCell<HashMap<&'static str, &'static str>> = RefCell::new(HashMap::new());
-    }
-    SEEN.with_borrow_mut(|seen| {
-        *seen.entry(mac).or_insert_with(|| Box::leak(translate(mac).into_boxed_str()))
-    })
+pub const SHOW_IN_FILES: &str = if MAC { "Show in Finder" } else { "Show in File Manager" };
+
+/// Shortcuts as this system writes them: `mod+k` is ⌘K on the Mac and Ctrl+K elsewhere. Takes
+/// one, several joined with " or ", a range with "–", or none.
+pub fn keys(specs: &str) -> String {
+    keys_on(specs, KeyPlatform::current())
 }
 
-fn translate(mac: &str) -> String {
-    let mut out = String::with_capacity(mac.len() + 8);
-    let mut chars = mac.chars().peekable();
-    while let Some(c) = chars.next() {
-        if !matches!(c, '⌘' | '⌃' | '⌥' | '⇧') {
-            out.push(c);
-            continue;
-        }
-        let (mut cmd, mut ctrl, mut alt, mut shift) = (false, false, false, false);
-        let mut next = Some(c);
-        while let Some(m) = next {
-            match m {
-                '⌘' => cmd = true,
-                '⌃' => ctrl = true,
-                '⌥' => alt = true,
-                '⇧' => shift = true,
-                _ => break,
-            }
-            next = chars.next_if(|n| matches!(n, '⌘' | '⌃' | '⌥' | '⇧'));
-        }
-        let key = chars.next();
+fn keys_on(specs: &str, platform: KeyPlatform) -> String {
+    let one = |spec: &str| {
         // ⌃⌘ has no counterpart where ⌘ is Ctrl: these are the Linux app's keys for them.
-        if cmd && ctrl {
-            match key {
-                Some('S') => out.push_str("Ctrl+B"),
-                Some(k) => {
-                    out.push_str("Ctrl+Alt+");
-                    out.push(k);
-                }
-                None => {}
-            }
-            continue;
-        }
-        if cmd || ctrl {
-            out.push_str("Ctrl+");
-        }
-        if alt {
-            out.push_str("Alt+");
-        }
-        if shift {
-            out.push_str("Shift+");
-        }
-        match key {
-            Some('↑') => out.push_str("Up"),
-            Some('↓') => out.push_str("Down"),
-            Some('↩') => out.push_str("Enter"),
-            Some('⌫') => out.push_str("Backspace"),
-            Some('⇥') => out.push_str("Tab"),
-            Some('+') => out.push_str("Plus"),
-            Some('-' | '−') => out.push_str("Minus"),
-            Some(k) => out.push(k),
-            None => {}
-        }
-    }
-    out.replace("Finder", "File Manager")
+        let spec = match spec.strip_prefix("mod+ctrl+") {
+            Some("s") if platform != KeyPlatform::Mac => "mod+b".into(),
+            Some(key) if platform != KeyPlatform::Mac => format!("mod+alt+{key}"),
+            _ => spec.to_string(),
+        };
+        spec.parse::<Keybind>().map(|k| k.label_on(platform)).unwrap_or_default()
+    };
+    let any = |list: &str| list.split(" or ").map(one).collect::<Vec<_>>().join(" or ");
+    specs.split('–').map(any).collect::<Vec<_>>().join("–")
+}
+
+/// A button's label with its shortcut, as its tooltip reads: "Back (⌘[)".
+pub fn with_keys(label: &str, spec: &str) -> String {
+    format!("{label} ({})", keys(spec))
 }
 
 /// Adds `path` to the system's recent documents (the Dock menu and Recent Items).
@@ -322,22 +277,27 @@ mod tests {
     }
 
     #[test]
-    fn shortcuts_are_spelled_out_off_the_mac() {
-        assert_eq!(translate("⌘O"), "Ctrl+O");
-        assert_eq!(translate("⇧⌘O"), "Ctrl+Shift+O");
-        assert_eq!(translate("⌥⌘↑"), "Ctrl+Alt+Up");
-        assert_eq!(translate("⌃⇥"), "Ctrl+Tab");
-        assert_eq!(translate("⌘1–⌘9"), "Ctrl+1–Ctrl+9");
-        assert_eq!(translate("Back (⌘[)"), "Back (Ctrl+[)");
-        assert_eq!(translate("Show in Finder"), "Show in File Manager");
-        assert_eq!(translate("⌘+ and ⌘-"), "Ctrl+Plus and Ctrl+Minus");
-        assert_eq!(translate("⌘−"), "Ctrl+Minus");
-        assert_eq!(translate(""), "");
+    fn shortcuts_read_as_the_system_writes_them() {
+        use KeyPlatform::{Linux, Mac};
+        for (spec, mac, linux) in [
+            ("mod+o", "⌘O", "Ctrl+O"),
+            ("mod+shift+o", "⇧⌘O", "Ctrl+Shift+O"),
+            ("mod+shift+[ or ctrl+shift+tab", "⇧⌘[ or ⌃⇧⇥", "Ctrl+Shift+[ or Ctrl+Shift+Tab"),
+            ("mod+1–mod+9", "⌘1–⌘9", "Ctrl+1–Ctrl+9"),
+            ("mod+ctrl+s", "⌃⌘S", "Ctrl+B"),
+            ("mod+ctrl+2", "⌃⌘2", "Ctrl+Alt+2"),
+            ("", "", ""),
+        ] {
+            assert_eq!((keys_on(spec, Mac).as_str(), keys_on(spec, Linux).as_str()), (mac, linux));
+        }
     }
 
     #[test]
-    fn chords_with_command_and_control_take_the_linux_keys() {
-        assert_eq!(translate("⌃⌘S"), "Ctrl+B");
-        assert_eq!(translate("⌃⌘2"), "Ctrl+Alt+2");
+    fn every_listed_shortcut_is_one() {
+        for (_, items) in crate::sheets::SHORTCUTS {
+            for (title, spec) in *items {
+                assert!(!keys(spec).is_empty(), "{title}: {spec}");
+            }
+        }
     }
 }
