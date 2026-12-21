@@ -154,8 +154,6 @@ export function LandingThemeShowcase() {
   const ref = useRef<HTMLDivElement>(null)
   const theme = THEMES[index]
 
-  // Cycle through the themes while the window is on screen and the pointer is elsewhere, until
-  // someone reaches for the picker.
   useEffect(() => {
     if (!auto || hovered || !ref.current) return
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return

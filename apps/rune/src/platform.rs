@@ -196,7 +196,6 @@ fn mac_settings_file(home: &Path) -> PathBuf {
     home.join("Library/Application Support/Mdow/settings.json")
 }
 
-/// Carries settings over from the folder the Mac app used while it was named Mdow Rune.
 pub fn migrate_settings() {
     if MAC && let Some(home) = std::env::var_os("HOME") {
         let _ = migrate_mac_settings(Path::new(&home));
@@ -213,17 +212,12 @@ fn migrate_mac_settings(home: &Path) -> std::io::Result<()> {
     }
 
     fs::create_dir_all(current.parent().unwrap())?;
-    // Publish a complete copy without replacing settings another instance may have created.
     let staged = current.with_extension(format!("migration-{}", std::process::id()));
     let result = fs::copy(previous, &staged).and_then(|_| fs::hard_link(&staged, current));
     let _ = fs::remove_file(staged);
     result
 }
 
-/// A label as this system writes it. The app's labels are the Mac's: off the Mac, shortcuts
-/// are spelled out with Ctrl for ⌘ ("⇧⌘O" becomes "Ctrl+Shift+O"), the few that need both ⌘
-/// and ⌃ take the Linux app's keys, and Finder is the file manager ("Files" would read as the
-/// sidebar's tab).
 pub fn label(mac: &'static str) -> &'static str {
     if MAC {
         return mac;

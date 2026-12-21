@@ -96,7 +96,6 @@ function NotFound() {
   )
 }
 
-/** Reads out the new page's title after a client-side navigation. */
 function PageAnnouncer() {
   const pathname = useRouterState({ select: (s) => s.resolvedLocation?.pathname })
   const announced = useRef(pathname)

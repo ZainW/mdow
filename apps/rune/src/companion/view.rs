@@ -73,7 +73,6 @@ fn pill(
     }
     b = b.child(text(label.to_string()).font(theme::ui(12.0, 500.0)).color(fg));
     match kind {
-        // Away from the label's own shade, so it stays readable.
         Pill::Primary if p.on_accent.luminance() > 0.5 => {
             b.fill(p.accent).hover(Color::BLACK.alpha(0.1))
         }
@@ -106,7 +105,6 @@ fn icon_button(
     if enabled { b.hover(p.hover).press(p.selected).focusable(true) } else { b.disabled(true) }
 }
 
-/// A flat card: a fill and a hairline border.
 fn card(radius: f32, fill: Color, border: Color, p: &Palette) -> El {
     col().radius(p.r(radius)).fill(fill).border(1.0, border)
 }
@@ -179,8 +177,6 @@ fn shown_width(s: &App) -> f32 {
     s.companion.width.clamp(super::MIN_WIDTH, super::MAX_WIDTH).min(room).round()
 }
 
-/// The panel's leading edge: drag it or use the arrow keys to resize, double-click for the
-/// default width. Escape puts a drag back.
 fn resize_handle(width: f32, p: &Palette) -> El {
     el().key("companion-resize")
         .absolute(-5.0, 0.0)
@@ -194,7 +190,6 @@ fn resize_handle(width: f32, p: &Palette) -> El {
         .focus_ring(2.0, -2.0, p.accent)
         .range_value(width.into(), super::MIN_WIDTH.into(), super::MAX_WIDTH.into())
         .range_step(8.0)
-        // Left moves the edge left, which widens the panel.
         .on_step(move |s: &mut App, n: i32, _tx: &mut Tx| {
             s.companion.width = (width - n as f32 * 8.0).clamp(super::MIN_WIDTH, super::MAX_WIDTH);
             super::save_width(s.companion.width);
@@ -271,8 +266,6 @@ pub fn panel(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     root
 }
 
-/// Something that failed outside a reply: an edit that couldn't be accepted, a model that
-/// couldn't be switched. A reply's own failure shows in the transcript.
 fn notice(c: &super::Companion, p: &Palette) -> Option<El> {
     let failed =
         c.conversation.messages.last().is_some_and(|m| m.status == Some(MessageStatus::Error));
@@ -305,8 +298,6 @@ pub fn panel_key(s: &mut App, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     }
 }
 
-/// The agent's name in the header, as a menu of agents: "Codex ▾". Another agent starts a
-/// new chat.
 fn header(s: &App, p: &Palette) -> El {
     let c = &s.companion;
     let agent = c.agent;
@@ -640,8 +631,6 @@ fn duration(seconds: f64) -> String {
     if whole < 60 { format!("{whole}s") } else { format!("{}m {}s", whole / 60, whole % 60) }
 }
 
-/// "12s · Esc to stop", counting up from `since` (ms since 1970). The hint shows only while
-/// Escape does that.
 fn elapsed(s: &App, since: u64, p: &Palette) -> El {
     let seconds = (now_ms().saturating_sub(since) / 1000) as f64;
     let label = if seconds < 1.0 {
@@ -657,7 +646,6 @@ fn elapsed(s: &App, since: u64, p: &Palette) -> El {
         .truncate()
 }
 
-/// "Thinking… 12s · Esc to stop", until the first word or step.
 fn working_line(s: &App, label: &str, p: &Palette) -> El {
     let mut r = row()
         .key("companion-working")
@@ -885,7 +873,6 @@ fn live_label(steps: &[(usize, &Part)]) -> String {
     }
 }
 
-/// "Thought for 12s, read 2 documents and searched the folder".
 fn summary(m: &Message, steps: &[(usize, &Part)]) -> String {
     let (mut reads, mut searches, mut fetches, mut others, mut declined) = (Vec::new(), 0, 0, 0, 0);
     let (mut thinking, mut thought) = (0.0, false);
@@ -1059,7 +1046,6 @@ fn step_row(
                 .font(theme::ui(12.0, 400.0).lh(17.0))
                 .color(p.tertiary)
                 .wrap()
-                // It grows as it's read.
                 .wrap_greedy()
                 .selectable(true)
                 .selection_color(p.selection);
@@ -1361,7 +1347,6 @@ fn reply_text(key: String, markdown: &str, streaming: bool, p: &Palette, k: &run
         .paragraph_margin(0.0, 9.0)
         .code_margin(9.0, 9.0)
         .list(20.0, 5.0)
-        // As in the document.
         .inline_code_text(p.text)
         .code_block(p.paper, p.line)
         .code_block_font(theme::mono(11.5, 400.0).lh(16.0))
@@ -1539,7 +1524,6 @@ fn change_card(s: &App, change: &ChangePart, p: &Palette) -> El {
         ))
 }
 
-/// How the edit went. One still waiting says nothing here: its outline and the review bar do.
 fn status_label(change: &ChangePart, p: &Palette) -> Option<El> {
     if change.applying() {
         return Some(
@@ -1707,7 +1691,6 @@ fn review_bar(s: &App, change: &ChangePart, p: &Palette) -> El {
         );
     }
     if let Some(permission) = change.permission_id.clone() {
-        // The buttons go once pressed: the keyboard goes on in the message field.
         let decide = |permission: String, decision: Decision| {
             move |s: &mut App| {
                 s.companion.review(&permission, decision);
@@ -1726,7 +1709,6 @@ fn review_bar(s: &App, change: &ChangePart, p: &Palette) -> El {
                     .on_press(decide(permission, Decision::Approve)),
             );
     }
-    // In a narrow panel the buttons take a line of their own.
     let body = if shown_width(s) < 340.0 {
         col()
             .w_full()
@@ -2062,7 +2044,6 @@ fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
     let send_help = if crate::platform::MAC { "Send (↩)" } else { "Send (Enter)" };
     let active = streaming || !c.composer.text.trim().is_empty();
     let send = row()
-        // One key for both, so pressing Send doesn't remove the button that has the keyboard.
         .key("companion-send")
         .size(28.0, 28.0)
         .ml(4.0)
@@ -2335,7 +2316,6 @@ mod tests {
             assert!(c.streaming && c.pending_change().is_some(), "from the composer: {field}");
         }
 
-        // With nothing to review it stops the turn, wherever the keys are going.
         for field in [true, false] {
             rt.update(|s, _| {
                 s.companion.conversation.reset();
@@ -2431,7 +2411,6 @@ mod tests {
         let mut rt = window();
         rt.update(|s, _| s.companion.setup(std::sync::Arc::new(|| ())));
         rt.click("companion-review-accept");
-        // The agent's side answers from its own thread.
         let began = std::time::Instant::now();
         while rt.state.companion.conversation.error.is_none() && began.elapsed().as_secs() < 5 {
             std::thread::sleep(std::time::Duration::from_millis(5));

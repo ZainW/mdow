@@ -15,10 +15,6 @@ const PLATFORMS = [
   { id: 'linux', label: 'Linux' },
 ] as const
 
-/**
- * The primary download for the visitor's system, falling back to the download page when the
- * release has no build for it. Every variant is rendered and `data-for` shows one.
- */
 export function DownloadCta({
   release,
   className,
@@ -54,7 +50,6 @@ export function DownloadCta({
   )
 }
 
-/** "Also on Linux" on a Mac, and the other way round. Phones already have both named above it. */
 export function OtherPlatformNote() {
   const link =
     'link-underline relative before:absolute before:-inset-x-2 before:-inset-y-3 active:text-foreground'

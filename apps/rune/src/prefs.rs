@@ -66,7 +66,6 @@ impl BodyFont {
             BodyFont::Avenir => "Avenir Next",
         }
     }
-    /// Whether Settings lists it here: some come only with a Mac.
     pub fn offered(self) -> bool {
         crate::platform::MAC
             || matches!(self, BodyFont::Charter | BodyFont::Inter | BodyFont::Georgia)
@@ -106,7 +105,6 @@ impl CodeFont {
             CodeFont::Monaco => "Monaco",
         }
     }
-    /// Whether Settings lists it here, as with `BodyFont`.
     pub fn offered(self) -> bool {
         crate::platform::MAC || matches!(self, CodeFont::GeistMono | CodeFont::SfMono)
     }
@@ -307,7 +305,6 @@ impl Prefs {
         self.zoom = d.zoom;
     }
 
-    /// Whether `reset_reading` has nothing to change.
     pub fn reading_is_default(&self) -> bool {
         let mut reset = self.clone();
         reset.reset_reading();

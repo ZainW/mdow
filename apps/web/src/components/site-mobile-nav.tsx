@@ -17,7 +17,6 @@ export function SiteMobileNav() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const close = useCallback(() => setOpen(false), [])
 
-  // The trap holds the menu button too, so Tab can reach Close.
   useFocusTrap(open, menuRef)
   useNavPanel(open, close, '48rem')
 

@@ -45,8 +45,6 @@ fn load() -> Option<Palette> {
     Some(build(&colors, dir.join("light.mode").exists(), hyprland_rounding()))
 }
 
-/// Reads the theme and follows it from then on. Does nothing off Linux, with `MDOW_OMARCHY=off`,
-/// and in headless runs (which must be repeatable) unless `MDOW_OMARCHY_THEME` names the theme.
 pub fn start() {
     let pinned = std::env::var_os("MDOW_OMARCHY_THEME").is_some();
     if !cfg!(target_os = "linux")
@@ -161,8 +159,6 @@ fn legible(color: Color, surfaces: &[Color], target: f64) -> Color {
     legible_on(color, |_| surfaces.to_vec(), target)
 }
 
-/// [`legible`] for a colour that also tints what it sits on: `surfaces` gives them for each
-/// colour tried.
 fn legible_on(color: Color, surfaces: impl Fn(Color) -> Vec<Color>, target: f64) -> Color {
     let passes = |c: Color| surfaces(c).iter().all(|s| contrast(c, *s) >= target);
     if passes(color) {
@@ -215,24 +211,18 @@ fn build(colors: &str, light_file: bool, rounding: f32) -> Palette {
     let hover = fg.alpha(0.08);
     let hovered = [over(hover, bg), over(hover, chrome)];
     let surfaces = [bg, chrome, hovered[0], hovered[1]];
-    // Text fainter than the body's: `faded` of the way to the page, or as much of that as reads
-    // everywhere. It is never louder than the text it steps back from.
     let quiet = |faded: f32, target: f64| {
         (0..=100)
             .map(|step| fg.mix(bg, faded * (1.0 - step as f32 / 100.0)))
             .find(|c| surfaces.iter().all(|s| contrast(*c, *s) >= target))
             .unwrap_or_else(|| legible(fg, &surfaces, target))
     };
-    // `tertiary` goes to 4.5 and `secondary` halfway from there to the text, so the two stay
-    // apart where the text itself has little to spare.
     let least = surfaces.iter().map(|s| contrast(fg, *s)).fold(f64::INFINITY, f64::min);
     let secondary = (4.5 * least).sqrt().clamp(4.5, 6.0);
     let code = |color: Color| legible(color, &[well, bg], 4.5);
-    // An alert's label is small text on a tint of its own colour (`Ctx::alert`).
     let tint = |c: Color| over(c.alpha(if dark { 0.09 } else { 0.06 }), bg);
     let alert = |color: Color| legible_on(color, |c| vec![tint(c)], 4.5);
     let alerts = [blue, green, magenta, yellow, red].map(alert);
-    // The same for a diff's lines and the pills by it.
     let diff = |color: Color| {
         let on = |c: Color| vec![bg, well, over(c.alpha(0.12), bg), over(c.alpha(0.12), well)];
         legible_on(color, on, 4.5)
@@ -248,7 +238,6 @@ fn build(colors: &str, light_file: bool, rounding: f32) -> Palette {
     } else {
         Color::WHITE
     };
-    // As strong as leaves the text on it readable.
     let find_match = (0..=12)
         .map(|step| yellow.alpha(0.4 - step as f32 * 0.02))
         .find(|c| contrast(fg, over(*c, bg)) >= 4.5 && contrast(fg, over(*c, well)) >= 4.5)
@@ -332,7 +321,6 @@ mod tests {
 
     #[test]
     fn text_stays_readable_on_every_surface() {
-        // A pale light theme, a mid-contrast dark one, and two with no hues at all.
         let tokyo = "mode = \"dark\"\naccent = \"#7aa2f7\"\nmuted = \"#414868\"\n\
             background = \"#1a1b26\"\ndark_background = \"#13141c\"\nforeground = \"#a9b1d6\"\n\
             dark_foreground = \"#565f89\"\nred = \"#f7768e\"\nyellow = \"#e0af68\"\n\
@@ -367,7 +355,6 @@ mod tests {
             for color in [p.added, p.removed] {
                 check("a diff's mark", color, over(color.alpha(0.12), p.well));
             }
-            // The theme's own colours can be too faint for code on paper; they are nudged.
             for token in p.syntax {
                 check("code", token, p.well);
                 check("code", token, p.paper);

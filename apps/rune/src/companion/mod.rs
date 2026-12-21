@@ -52,14 +52,11 @@ pub fn stop_server() {
     acp::stop_all();
 }
 
-/// Why a message can't go while a reply is still arriving.
 const WAIT_FOR_REPLY: &str = "Wait for this reply to finish, or stop it.";
 
-/// What a screen reader was last told about the chat.
 #[derive(Default)]
 struct Told {
     streaming: bool,
-    /// The edit waiting for review, by its permission.
     review: Option<String>,
     error: Option<String>,
 }
@@ -85,7 +82,6 @@ pub struct Companion {
     /// The `@` query being typed, and the highlighted result.
     mention: Option<String>,
     mention_index: usize,
-    /// The `@` whose list Escape closed, by its place in the message.
     mention_closed: Option<usize>,
     /// The message whose Copy button just copied, and when.
     copied: Option<(String, Instant)>,
@@ -98,7 +94,6 @@ pub struct Companion {
     picker_index: usize,
     /// The panel's width as the user dragged it (clamped when drawn).
     width: f32,
-    /// `width` as the drag under way found it, to go back to if it's cancelled.
     width_before: Option<f32>,
     told: Told,
     /// The model and effort this window's chat runs on, over the agent's shared list.
@@ -217,8 +212,6 @@ impl Companion {
         changed
     }
 
-    /// Announces what a screen reader would otherwise miss: an error, an edit that needs a
-    /// decision, a reply that finished. Each once, as it happens.
     fn tell(&mut self, tx: &mut Tx) {
         let c = &self.conversation;
         let change = c.pending_change();
@@ -262,7 +255,6 @@ impl Companion {
         }
     }
 
-    /// Hides the panel; a reply still arriving goes on.
     pub fn hide(&mut self) {
         self.open = false;
         if self.picker == Some(picker::PickerFor::Composer) {
@@ -270,8 +262,6 @@ impl Companion {
         }
     }
 
-    /// Escape in the composer, or anywhere nothing else takes it: stops the reply arriving.
-    /// Not while an edit waits for review, which stopping would decline. Whether it acted.
     pub fn escape(&mut self) -> bool {
         let stops = self.escape_stops();
         if stops {
@@ -290,7 +280,6 @@ impl Companion {
         if self.conversation.streaming {
             self.stop();
         }
-        // Closed first, so a new chat has no agent to connect to.
         self.open = false;
         self.new_chat();
         self.picker = None;
@@ -373,8 +362,6 @@ impl Companion {
         self.follow_default(true);
     }
 
-    /// Takes the agent saved in Settings, where that drops no chat: an empty one, a new one, or
-    /// (`settings`) the Settings window, which only shows the choice.
     pub fn follow_default(&mut self, settings: bool) {
         let agent = saved_agent();
         if !self.demo && agent != self.agent && (settings || self.conversation.messages.is_empty())
@@ -463,10 +450,6 @@ impl Companion {
         self.fill_demo();
     }
 
-    /// A transcript with every kind of part, for screenshots (`MDOW_COMPANION_DEMO=1` with the
-    /// `companion` scene). `MDOW_COMPANION_AGENT` picks the agent, `MDOW_COMPANION_STATE` shows
-    /// the greeting (`empty`), a turn still working (`working`) or a setup screen (`missing`,
-    /// `outdated`, `failed`).
     fn fill_demo(&mut self) {
         if let Some(agent) =
             std::env::var("MDOW_COMPANION_AGENT").ok().and_then(|a| Agent::from_raw(&a))

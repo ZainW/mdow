@@ -71,7 +71,6 @@ impl Agent {
         }
     }
 
-    /// Its item in the agent menus: "Codex (your ChatGPT plan)".
     pub fn menu_label(self) -> String {
         format!("{} ({})", self.name(), self.blurb())
     }

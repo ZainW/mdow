@@ -55,11 +55,8 @@ pub struct Palette {
     pub strong_line: Color,
     pub hover: Color,
     pub selected: Color,
-    /// The accent as a fill, an icon or a line. As text it's `accent_text`.
     pub accent: Color,
-    /// The accent as text, dark enough to read on every surface.
     pub accent_text: Color,
-    /// Text and icons on an accent fill.
     pub on_accent: Color,
     pub accent_soft: Color,
     pub selection: Color,
@@ -68,9 +65,7 @@ pub struct Palette {
     pub mark: Color,
     pub find_match: Color,
     pub find_current: Color,
-    /// Text on `find_current`; the other matches take `text`.
     pub on_find_current: Color,
-    /// Additions and removals in diffs, and the states that go with them.
     pub added: Color,
     pub removed: Color,
     pub shadow: Color,
@@ -169,18 +164,14 @@ impl Palette {
         }
     }
 
-    /// A radius drawn for Mdow's own rounding, scaled to the theme's: 0 where it's square.
     pub fn r(&self, pt: f32) -> f32 {
         pt * (self.radius / CARD_RADIUS).min(1.0)
     }
 
-    /// Whether the theme draws no shadows, as Omarchy's do.
     fn flat(&self) -> bool {
         self.shadow.a == 0.0
     }
 
-    /// The outline of a floating panel, which on a flat theme is all that sets it apart from
-    /// the page.
     pub fn float_line(&self) -> Color {
         if self.flat() { self.strong_line } else { self.line }
     }
@@ -237,7 +228,6 @@ impl Palette {
             kit.c.text_faint = p.tertiary;
             kit.c.icon_muted = p.secondary;
             kit.c.icon_faint = p.tertiary;
-            // The theme's own page is the one colour sure to stand out from its accent.
             let knob = if p.id < 2 { Color::WHITE } else { p.paper };
             kit.c.knob = knob;
             kit.c.knob_on = knob;
@@ -260,7 +250,6 @@ impl Palette {
                 xl: p.r(10.0),
             };
             if p.flat() {
-                // Only the outline: a layer with no blur.
                 kit.elevation.floating.retain(|s| s.blur == 0.0);
             }
             kits.push((p.id, kit.clone()));

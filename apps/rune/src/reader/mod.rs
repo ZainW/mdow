@@ -172,14 +172,11 @@ fn build_row(
         .child(col().w(st.column).min_w(0.0).child(content))
 }
 
-/// The room each side of the text column and the column's width in a pane `width` points wide:
-/// a narrow pane gives up its margins, down to 20 points and 16 in a sliver, before its text.
 fn measure(prefs: &crate::prefs::Prefs, width: f32) -> (f32, f32) {
     let side = if width < 200.0 { 16.0 } else { ((width - 400.0) / 2.0).clamp(20.0, SIDE) };
     (side, prefs.column_width((width - 2.0 * side).max(120.0)).floor())
 }
 
-/// What a screen reader calls the document: its own title, else its first heading or its file.
 fn title(doc: &LoadedDoc) -> String {
     let own = doc.doc.title.clone().or_else(|| doc.doc.headings.first().map(|h| h.text.clone()));
     own.unwrap_or_else(|| crate::files::display_name(&doc.path))
@@ -234,7 +231,6 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_anchor()
-        // Following a link puts the focus here: its own element goes with the page it was on.
         .role("document")
         .label(title(doc))
         .focusable(true)
@@ -295,7 +291,6 @@ mod tests {
     use crate::app::App;
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
-    /// A window reading `text`, with a picture `a.svg` beside it, once that has loaded.
     fn reading(text: &str) -> (crate::tests::TempDir, Runtime<App>, u64) {
         let dir = crate::tests::TempDir::new("reader");
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>";
@@ -333,7 +328,6 @@ mod tests {
         rt.frame(1.0 / 60.0);
     }
 
-    /// The Copy button of the code block that is row `row`.
     fn copy_key(rt: &Runtime<App>, pane: u64, row: usize) -> String {
         match &rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks[row] {
             crate::doc::Block::Code(chunk) => format!("copy-{pane}-{}", chunk.source.id),
@@ -383,7 +377,6 @@ mod tests {
         let height = |row| rt.presented(&super::row_key(pane, row)).expect("the block draws").0[3];
         let copy = |row| rt.presented(&copy_key(&rt, pane, row)).expect("its Copy draws").0;
         assert_eq!([copy(0)[2], copy(0)[3]], [70.0, 24.0]);
-        // The first row has the page's top margin, the second its gap and the bottom margin.
         let gap = (1.25 * 16.0 * super::blocks::BLOCK_GAP).round();
         assert_eq!(height(0) - super::TOP, height(1) - super::BOTTOM - gap + 32.0 - 12.0);
     }

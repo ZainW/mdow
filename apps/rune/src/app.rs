@@ -75,8 +75,6 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    /// Whether it still runs while Quick Open, a sheet or an opened picture covers the window.
-    /// The rest act on the document behind it, out of the reader's sight.
     fn reaches_past_a_layer(&self) -> bool {
         matches!(
             self,
@@ -92,8 +90,6 @@ impl Cmd {
         )
     }
 
-    /// Whether holding its shortcut runs it again and again: moving does, a toggle or a close
-    /// happens once a press.
     pub fn repeats(&self) -> bool {
         matches!(
             self,
@@ -273,31 +269,23 @@ pub enum Sheet {
 
 pub struct Toast {
     pub text: String,
-    /// Seconds it has left to show, from when `until` was last unset.
     left: f64,
-    /// When it goes; unset until `poll` starts it, and while the window is behind another.
     until: Option<f64>,
     announced: bool,
 }
 
-/// How long a toast shows, and one that says something went wrong.
 const TOAST: f64 = 4.0;
 const TOAST_PROBLEM: f64 = 6.0;
 
-/// A changed document, waiting for its save to finish before it's read again.
 struct Reload {
     path: PathBuf,
     due: f64,
-    /// When the first of a run of changes came: a file written without pause still reloads.
     since: f64,
-    /// It was missing or empty at `due`, and gets one more look before it's shown that way.
     doubted: bool,
 }
 
-/// The wait after a document's last change, and the longest a run of changes puts it off.
 const RELOAD_WAIT: f64 = 0.1;
 const RELOAD_WAIT_MAX: f64 = 1.0;
-/// The wait before believing that a document with text in it is now empty or gone.
 const RELOAD_DOUBT: f64 = 0.3;
 
 pub struct App {
@@ -314,12 +302,8 @@ pub struct App {
     pub files_filter: TextEdit,
     pub folder_search: crate::folder_search::FolderSearch,
     pub find: Option<FindState>,
-    /// The row find searches from: where the reader was as it opened, or the match last stepped
-    /// to. Typing scrolls to matches, so the view's own place drifts.
     find_origin: usize,
-    /// Find opened with the last search, and its current match hasn't been scrolled to.
     find_unvisited: bool,
-    /// What find last searched for, and the match it was on, by pane and document version.
     last_find: String,
     last_match: Option<(u64, u64, usize)>,
     /// Scroll to find's current match once the document's rows are laid out.
@@ -349,7 +333,6 @@ pub struct App {
     select_all_rows: Range<usize>,
     pub clock: f64,
     pub focused: bool,
-    /// The window's width when it was last drawn, for what has to give way in a narrow one.
     pub window_width: std::cell::Cell<f32>,
     next_id: u64,
     reloads: Vec<Reload>,
@@ -372,7 +355,6 @@ thread_local! {
     pub static DRAWN_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The narrowest the document's card gets before the sidebar gives way to the companion.
 const SQUEEZED_CARD: f32 = 280.0;
 
 impl App {
@@ -468,28 +450,21 @@ impl App {
         crate::theme::current(self.prefs.appearance, self.dark())
     }
 
-    /// Whether the sidebar is drawn. In a window too narrow for both it gives way to the
-    /// companion, so the document stays readable; the setting is left alone, and the sidebar
-    /// comes back with the room.
     pub fn sidebar_shown(&self) -> bool {
         let needed = self.prefs.sidebar_width + crate::companion::MIN_WIDTH + SQUEEZED_CARD;
         self.prefs.sidebar_open && !(self.companion.open && self.window_width.get() < needed)
     }
 
-    /// The widest the sidebar may be: its own limit, or what leaves the document its room
-    /// beside the companion at its narrowest (the companion gives way first).
     pub fn sidebar_max_width(&self) -> f32 {
         let (min, max) = prefs::SIDEBAR_WIDTHS;
         let companion = if self.companion.open { crate::companion::MIN_WIDTH } else { 0.0 };
         (self.window_width.get() - companion - crate::companion::MIN_CARD).clamp(min, max)
     }
 
-    /// The width the sidebar draws at: the setting's, or less in a narrow window.
     pub fn sidebar_width(&self) -> f32 {
         self.prefs.sidebar_width.min(self.sidebar_max_width())
     }
 
-    /// Closes the companion if the sidebar, just asked for, is hidden to make room for it.
     fn make_room_for_sidebar(&mut self) -> bool {
         let hidden = self.prefs.sidebar_open && !self.sidebar_shown();
         if hidden {
@@ -640,8 +615,6 @@ impl App {
         changed
     }
 
-    /// Says a new toast to screen readers and takes it away when its time is up. The time only
-    /// runs while the window has focus, so it isn't missed behind another one.
     fn poll_toast(&mut self, tx: &mut Tx) -> bool {
         let (now, focused) = (self.clock, self.focused);
         let Some(t) = self.toast.as_mut() else { return false };
@@ -705,7 +678,6 @@ impl App {
             self.shown_tab = Some(id);
             tx.scroll_into_view_in("tabs-scroll", format!("t-{id}"));
         }
-        // Find closes as the pane it searches does, or another tab comes in front.
         if self.find.as_ref().is_some_and(|f| self.tab().panes.iter().all(|p| p.id != f.pane)) {
             self.close_find();
             changed = true;
@@ -849,9 +821,6 @@ impl App {
         changed
     }
 
-    /// Reads the documents whose changes have settled again. One that had text and is now empty
-    /// or missing is likely mid-save, so it stays as it was until a second look agrees: showing
-    /// it empty would lose the reader's place.
     fn reload_changed(&mut self, tx: &mut Tx) -> bool {
         let now = self.clock;
         let mut changed = false;
@@ -894,9 +863,6 @@ impl App {
             for id in stale {
                 let version = self.id();
                 if let Some(p) = self.pane_mut(id) {
-                    // Keeps the reader's place: rows keep their keys, so the virtual list holds
-                    // the row at the top of the view while the content under it changes. Open
-                    // details stay open.
                     p.doc = Some(LoadedDoc::load(&r.path, version).keeping(p.doc.take()));
                 }
             }
@@ -1094,7 +1060,6 @@ impl App {
                 self.open_document(pane, &target, anchor, tx.mods().cmd, tx);
                 let view = reader::scroll_key(self.tab().pane().id);
                 tx.scroll_to_instant(view.clone(), 0.0, 0.0);
-                // The link went with its document.
                 tx.focus(view, false);
             }
             LinkTarget::File(target) => {
@@ -1139,7 +1104,6 @@ impl App {
         self.toast = Some(Toast { text, left: TOAST, until: None, announced: false });
     }
 
-    /// The toast for a link to a file that isn't there, up for longer.
     pub fn show_missing(&mut self, path: &Path) {
         self.show_toast(format!("Couldn’t find {}.", files::display_name(path)));
         if let Some(t) = self.toast.as_mut() {
@@ -1292,7 +1256,6 @@ impl App {
         true
     }
 
-    /// Closes find, keeping what it searched for: it opens with it again, and Find Next goes on.
     pub fn close_find(&mut self) {
         let Some(f) = self.find.take() else { return };
         let version = self.pane(f.pane).and_then(|p| p.doc.as_ref()).map(|d| d.version);
@@ -1303,8 +1266,6 @@ impl App {
         self.last_find = f.query.text.clone();
     }
 
-    /// Opens find with the last search in it, on the match it left, else the first from the
-    /// reader's place. Nothing scrolls until a step or an edit asks for a match.
     fn open_find(&mut self) {
         let pane = self.tab().pane();
         let (id, version) = (pane.id, pane.doc.as_ref().map(|d| d.version));
@@ -1327,7 +1288,6 @@ impl App {
         }
     }
 
-    /// The first match at or below where find started, else the document's first.
     fn first_match_from_origin(&self) -> Option<usize> {
         let f = self.find.as_ref().filter(|f| !f.matches.is_empty())?;
         Some(f.matches.iter().position(|m| m.row >= self.find_origin).unwrap_or(0))
@@ -1336,7 +1296,6 @@ impl App {
     pub fn refresh_find(&mut self) {
         let Some(f) = self.find.as_ref() else { return };
         let query = f.query.text.clone();
-        // The pane it opened in: picking the other half of a split doesn't move it there.
         let Some(pane) = self.pane(f.pane) else { return };
         let matches = pane.doc.as_ref().map(|d| reader::find(d, &query)).unwrap_or_default();
         let Some(find) = self.find.as_mut() else { return };
@@ -1353,7 +1312,6 @@ impl App {
         self.tab().pane().doc.as_ref().is_some_and(|d| d.html && d.error.is_none())
     }
 
-    /// Find is searching an HTML page, which WebKit does.
     pub fn finds_in_html(&self) -> bool {
         self.find
             .as_ref()
@@ -1373,7 +1331,6 @@ impl App {
         crate::webview::find(&self.key, pane, &query, backwards, self.waker.clone());
     }
 
-    /// After typing: the first match at or below where find started.
     pub fn find_changed(&mut self, tx: &mut Tx) {
         if self.finds_in_html() {
             self.find_in_page(false);
@@ -1494,7 +1451,6 @@ impl App {
         if forward { !p.forward.is_empty() } else { !p.back.is_empty() }
     }
 
-    /// Moves the document in front by `by` points, as ↑ and ↓ do. Whether there's one to move.
     pub fn scroll_document(&mut self, by: f32, tx: &mut Tx) -> bool {
         let pane = self.tab().pane();
         if pane.doc.as_ref().is_none_or(|d| d.html || d.error.is_some()) {
@@ -1518,12 +1474,10 @@ impl App {
 
     // MARK: Commands
 
-    /// Whether Quick Open, a sheet or an opened picture covers the window.
     pub fn covered(&self) -> bool {
         self.quick_open.is_some() || self.sheet.is_some() || self.zoomed.is_some()
     }
 
-    /// Puts the keyboard in the sidebar's search field, with its text selected.
     fn focus_folder_search(&mut self) {
         let q = &mut self.folder_search.query;
         q.focused = true;
@@ -1551,7 +1505,6 @@ impl App {
         if self.covered() && !cmd.reaches_past_a_layer() {
             return;
         }
-        // A button's change moves into place; a shortcut's is there on the next frame.
         let from_keys = tx.press_point().is_none();
         match cmd {
             Cmd::Open(paths) => self.open_paths(&paths, tx),
@@ -1697,7 +1650,6 @@ impl App {
                     self.prefs = prefs::update(|p| p.sidebar_open = !p.sidebar_open);
                     self.make_room_for_sidebar();
                 }
-                // Hidden, the field would take the keyboard again as it came back.
                 self.folder_search.query.focused &= self.prefs.sidebar_open;
                 if from_keys {
                     tx.instant();
@@ -1730,7 +1682,6 @@ impl App {
                 if from_keys {
                     tx.instant();
                 } else if !self.companion.open {
-                    // The card fills the panel's room as fast as the panel fades from it.
                     tx.motion(rune::Spring::new(0.24, 0.0));
                 }
             }
@@ -1772,7 +1723,6 @@ impl App {
                     p.appearance = if dark { Appearance::Light } else { Appearance::Dark }
                 });
                 crate::platform::set_appearance(self.prefs.appearance);
-                // Text and paper would meet at the same grey on the way.
                 tx.color_motion(rune::Spring::NONE);
             }
             Cmd::FullScreen => rune_mac::toggle_full_screen(),
@@ -1787,7 +1737,6 @@ impl App {
                     let mut query = TextEdit::new("");
                     query.focused = true;
                     self.quick_open = Some(QuickOpen { query, selected: 0 });
-                    // An opened picture would cover it.
                     self.zoomed = None;
                 }
             }

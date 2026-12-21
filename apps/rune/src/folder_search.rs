@@ -388,7 +388,6 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                 open_hit(s, &path, n, ev.mods.cmd, tx);
                 true
             }
-            // Empties the field; a second Escape leaves it.
             rune::Key::Escape if !s.folder_search.query.text.is_empty() => {
                 s.folder_search.query.replace_text("");
                 true
@@ -460,7 +459,6 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     c
 }
 
-/// "1 document" or "N documents".
 fn documents(n: usize) -> String {
     if n == 1 { "1 document".into() } else { format!("{} documents", count(n)) }
 }
@@ -630,7 +628,6 @@ fn result_row(s: &App, line: &Line, folder: &Path) -> El {
                     let clicked = tx.press_point().is_some();
                     open_hit(s, &path, ordinal, tx.mods().cmd, tx);
                     if clicked {
-                        // The reader gets the keys, as when a click opens a file.
                         tx.blur();
                     }
                 })
@@ -653,7 +650,6 @@ fn status(summary: Option<String>, running: bool, p: &Palette, k: &rune_kit::Kit
     r
 }
 
-/// A UI style whose digits are all one width, for counts that change or line up.
 fn digits(size: f32, weight: f32) -> rune::TextStyle {
     rune::TextStyle { features: "'tnum' 1", ..theme::ui(size, weight) }
 }

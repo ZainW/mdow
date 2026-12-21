@@ -12,9 +12,7 @@ use rune::{
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabReorder, TabStrip};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
-    // Return presses the focused button, as Space does.
     cx.press_on_return();
-    // Tab from outside the document starts at what's in view.
     cx.tab_into_view();
     // AppKit applies the setting to the app, and Rune reports it back; elsewhere it is ours.
     let dark = if rune::is_headless() || !platform::MAC {
@@ -104,7 +102,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     rune_kit::root(root, layer)
 }
 
-/// A line of news at the foot of the window. `App::poll` says it to screen readers.
 fn toast(t: &Toast, p: &Palette) -> El {
     row()
         .key("toast")
@@ -325,7 +322,6 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
                     .separator()
                     .item(rune::PopupItem::new("split", split).symbol("rectangle.split.2x1"))
                     .item(rune::PopupItem::new("reload", "Reload").symbol("arrow.clockwise"));
-                // Printing and PDFs go through WebKit, which only the Mac has.
                 if platform::MAC {
                     menu = menu
                         .separator()
@@ -400,7 +396,6 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         };
         let mut c = col()
             .key(format!("pane-{id}"))
-            // Switching tabs shows the other document, not both at once.
             .transition(Transition::none())
             .w_full()
             .min_w(0.0)
@@ -416,7 +411,6 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
             .role("group")
             .child(content);
         if split && i == tab.focus {
-            // Under the card's outline, and clear of its rounded corners.
             c = c.child(
                 el().pin(Some(p.radius), Some(1.0), Some(p.radius), None)
                     .h(2.0)
@@ -472,7 +466,6 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         .child(card)
 }
 
-/// Find, floating at the top of the pane it searches, `width` points wide.
 fn find_bar(f: &FindState, html: bool, width: f32, k: &rune_kit::Kit) -> El {
     let mut bar = rune_kit::FindBar::new(&f.query)
         .placeholder("Find")
@@ -503,13 +496,11 @@ fn find_bar(f: &FindState, html: bool, width: f32, k: &rune_kit::Kit) -> El {
         .child(bar.build(k).transition(Transition::none()))
 }
 
-/// Closes find and gives the keys back to the document; focus would land on its first link.
 fn leave_find(s: &mut App, tx: &mut Tx) {
     s.close_find();
     tx.blur();
 }
 
-/// How far ↑ and ↓ move the document.
 const LINE: f32 = 40.0;
 
 /// Keys the menus don't cover: Escape closes whatever floats, and ⌘1–9 pick tabs when the
@@ -543,7 +534,6 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// The sidebar's trailing edge: drag or arrow it to resize, double-click to reset it.
 fn sidebar_handle(s: &App, p: &Palette) -> El {
     const STEP: f32 = 8.0;
     let (min, _) = crate::prefs::SIDEBAR_WIDTHS;
@@ -565,7 +555,6 @@ fn sidebar_handle(s: &App, p: &Palette) -> El {
         })
         .on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
             if d.phase == rune::Phase::Down {
-                // A press alone leaves the preference as it is, though it may draw narrower.
                 d.data = s.sidebar_width();
                 return;
             }

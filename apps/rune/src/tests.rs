@@ -941,7 +941,6 @@ fn the_sidebar_gives_way_to_the_companion_in_a_narrow_window() {
     rt.frame(0.0);
     let widths = |rt: &Runtime<App>| {
         let all = rt.elements();
-        // The companion's button has its panel's key, and comes first.
         ["sidebar", "card", "companion"].map(|key| {
             all.iter().rfind(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.rect[2])
         })
@@ -956,14 +955,12 @@ fn the_sidebar_gives_way_to_the_companion_in_a_narrow_window() {
     assert!(card.unwrap() > 300.0, "the document keeps its room: {card:?}");
     assert!(rt.state.prefs.sidebar_open, "the setting is left alone");
 
-    // Asking for the sidebar shows it, in the companion's place.
     rt.update(|s, tx| s.run(Cmd::ToggleSidebar, tx));
     rt.frame(3.0);
     rt.frame(4.0);
     assert!(rt.state.prefs.sidebar_open && !rt.state.companion.open);
     assert_eq!(widths(&rt)[0], Some(240.0));
 
-    // A wide sidebar draws narrower rather than push the document out.
     rt.update(|s, _| s.prefs.sidebar_width = 420.0);
     rt.frame(5.0);
     assert_eq!(widths(&rt)[0], Some(280.0));
@@ -981,7 +978,6 @@ fn return_presses_the_focused_button() {
     assert!(rt.state.quick_open.is_some());
 }
 
-/// [`runtime`] with the window's keys and a document too long for it, `lines` paragraphs.
 fn long_runtime(dir: &TempDir, lines: usize) -> (PathBuf, Runtime<App>) {
     let path = crate::files::normalize(&dir.join("long.md"));
     std::fs::write(&path, paragraphs(lines)).unwrap();
@@ -999,7 +995,6 @@ fn press(rt: &mut Runtime<App>, key: rune::Key, cmd: bool) {
     rt.frame(1.0 / 60.0);
 }
 
-/// How far down its document the pane in front is scrolled.
 fn scrolled(rt: &Runtime<App>) -> f32 {
     let pane = rt.state.tab().pane().id;
     let top = |key: String| {
@@ -1068,7 +1063,6 @@ fn find_searches_from_where_it_opened_and_remembers_its_search() {
     assert_eq!(rt.state.find.as_ref().unwrap().query.text, "ca");
     assert_eq!(at(&rt), Some(2), "Find Next goes on from the match it left");
 
-    // In another document it starts at the first match.
     rt.update(|s, tx| {
         s.open_in_front(&dir.join("find.md"), true, tx);
         s.close_find();
@@ -1202,7 +1196,6 @@ fn a_save_in_two_steps_keeps_the_document_and_its_place() {
             s.handle_changes(std::slice::from_ref(&path), tx);
         });
     };
-    // Emptied, then written 120 ms later; and moved away, then written.
     let empty: fn(&Path) = |p| std::fs::write(p, "").unwrap();
     let remove: fn(&Path) = |p| std::fs::remove_file(p).unwrap();
     for (n, step) in [(301, empty), (302, remove)] {
@@ -1221,7 +1214,6 @@ fn a_save_in_two_steps_keeps_the_document_and_its_place() {
         assert_eq!(blocks(&rt), (n, None));
         assert_eq!(scrolled(&rt), 900.0);
     }
-    // One that stays empty, or gone, is shown that way.
     empty(&path);
     change(&mut rt);
     rt.frame(0.12);

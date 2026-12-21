@@ -1,10 +1,5 @@
 import { useEffect } from 'react'
 
-/**
- * While a small-screen menu or drawer is open: lock page scroll, and close it on
- * Escape or once the window is wide enough (`hiddenFrom`) that its button is gone.
- * `close` must be stable.
- */
 export function useNavPanel(open: boolean, close: () => void, hiddenFrom: string) {
   useEffect(() => {
     if (!open) return

@@ -5,7 +5,6 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-/// A turn that failed without saying why.
 pub const UNFINISHED: &str = "OpenCode couldn’t finish this reply. Try again.";
 
 /// One server event: `{ id, type, data }`.

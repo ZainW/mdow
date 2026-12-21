@@ -16,11 +16,9 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
-/// The strip above a code block's first line that holds its language and Copy.
 const CODE_STRIP: f32 = 32.0;
 const COPY_HEIGHT: f32 = 24.0;
 
-/// The body sizes a unit of [`crate::doc::gaps`] is, at the top level and inside other blocks.
 pub const BLOCK_GAP: f32 = 0.8;
 
 /// How a document is set: sizes in points, at the current zoom.
@@ -66,7 +64,6 @@ impl ReadStyle {
         };
         (self.size * scale).round()
     }
-    /// [`Self::heading_size`], less where the column is too narrow for a long word that large.
     fn fitted_heading_size(&self, level: u8) -> f32 {
         self.heading_size(level).min((self.column / 7.0).round()).max(self.size)
     }
@@ -562,8 +559,6 @@ impl Ctx<'_> {
             .scroll_x()
             .child(body);
         if top && id != usize::MAX {
-            // The language and Copy keep out of what scrolls sideways. A language has a strip of
-            // its own above the code; without one, Copy shows over the first line.
             let label = crate::highlight::display_name(lang);
             let inset = if label.is_some() { (CODE_STRIP - COPY_HEIGHT) / 2.0 } else { 6.0 };
             if let Some(label) = label {
@@ -598,8 +593,6 @@ impl Ctx<'_> {
         block
     }
 
-    /// Copies the code block `id`, `source`. It shows while the pointer or the focus is in the
-    /// block, and for a moment after copying.
     fn copy_button(&self, id: usize, source: &str) -> El {
         let p = self.p;
         let copied = self.copied == Some(id);
@@ -770,7 +763,6 @@ impl Ctx<'_> {
         }
         picture(image, size, size[0], self.p)
             .child(crate::zoom::edge(self.p.r(2.0), self.p))
-            // Closing the preview, on its scrim's clock.
             .matched_motion(rune::Spring::new(0.24, 0.0))
             .key(id.clone())
             .matched(id)

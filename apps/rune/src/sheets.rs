@@ -10,7 +10,6 @@ use rune::{El, Tx, col, el, row, text};
 use rune_kit::ScrollBar;
 use std::time::Duration;
 
-/// How long a stepper is held before it repeats, and how often after.
 const REPEAT_DELAY: Duration = Duration::from_millis(400);
 const REPEAT_EVERY: Duration = Duration::from_millis(60);
 
@@ -147,7 +146,6 @@ fn setting(label: &str, detail: Option<&str>, control: El, p: &Palette) -> El {
     row().w_full().gap(16.0).center_y().child(left).child(control)
 }
 
-/// A setting that's on or off. The whole row flips it, as its label would on a web page.
 fn switch(
     key: &'static str,
     label: &str,
@@ -172,7 +170,6 @@ fn text_size(pr: &prefs::Prefs) -> String {
     format!("{} pt", pr.text_size.round() as i32)
 }
 
-/// A value between a minus and a plus. `step` moves it, up or down; `value` words it.
 fn stepper(
     less: (&'static str, &'static str, bool),
     more: (&'static str, &'static str, bool),
@@ -188,7 +185,6 @@ fn stepper(
     let button = |(key, label, enabled): (&'static str, &'static str, bool), up: bool| {
         let glyph = if up { &icons::PLUS } else { &icons::MINUS };
         chrome_button(key, glyph, label, p, enabled, None)
-            // Held, it steps again and again, as a stepper does.
             .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
                 let wait = match d.phase {
                     rune::Phase::Down => REPEAT_DELAY,
@@ -198,7 +194,6 @@ fn stepper(
                 run(s, up, tx);
                 tx.drag_repeat_after(wait);
             })
-            // The pointer's step came with the press.
             .on_press_tx(move |s: &mut App, tx: &mut Tx| {
                 if tx.press_point().is_none() {
                     run(s, up, tx);
@@ -219,8 +214,6 @@ fn stepper(
         .child(button(more, true))
 }
 
-/// A native pop-up menu button for the setting `name`, listing `options`. `shown` is the name of
-/// the current one, which may be from another system and not in the list.
 fn picker(
     key: &'static str,
     name: &str,
@@ -276,7 +269,6 @@ fn segmented<T: Copy + PartialEq + 'static>(
                 let theme = s.prefs.appearance;
                 s.prefs = prefs::update(|pr| set(pr, v));
                 if s.prefs.appearance != theme {
-                    // Text and paper would fade through the same grey.
                     tx.color_motion(rune::Spring::NONE);
                 }
             }

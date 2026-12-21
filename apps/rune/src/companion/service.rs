@@ -423,8 +423,6 @@ pub enum Msg {
     Update(Update),
     /// Shown under the conversation.
     Error(String),
-    /// Sending a review failed: show its buttons again, if the edit still waits
-    /// (`permission_id`).
     ReviewFailed {
         tool_call_id: String,
         permission_id: Option<String>,
@@ -872,7 +870,6 @@ impl Actor {
         self.pending.clear();
     }
 
-    /// Answers a waiting edit, which goes on waiting if the answer doesn't get through.
     fn reply_permission(&mut self, permission_id: &str, decision: Decision) -> Result<(), String> {
         let stale = || "This edit is no longer waiting for you.".to_string();
         let (Some(active), Some(client)) = (&self.active, current_client()) else {

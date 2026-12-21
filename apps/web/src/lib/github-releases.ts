@@ -24,7 +24,6 @@ interface GhRelease {
 }
 
 const REPO = 'ZainW/mdow'
-/** The Mac archive, including the `Mdow-Rune-<version>.zip` name used before 2.0. */
 const MAC_ZIP = /^mdow-(?:rune-)?\d+\.\d+\.\d+(-[0-9a-z.]+)?\.zip$/
 const LINUX_APPIMAGE = /^mdow-\d+\.\d+\.\d+(-[0-9a-z.]+)?-x86_64\.appimage$/
 

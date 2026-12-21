@@ -236,11 +236,8 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_heigh
             .checked(on)
             .fill(if on { p.accent_soft } else { rune::Color::TRANSPARENT })
             .press(p.selected)
-            // The highlight is where the arrow keys are, not trailing behind them.
             .motion(rune::Spring::NONE)
             .on_pointer_move_local(move |s: &mut App, _, tx: &mut Tx| match s.quick_open.as_mut() {
-                // One highlight, for the pointer and the keys. Only a pointer that moves takes
-                // it: rows scrolled under a still one leave it with the keys.
                 Some(q) if q.selected != i => q.selected = i,
                 _ => tx.live_only(),
             })
@@ -297,8 +294,6 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_heigh
                     col()
                         .key("quick-open-list")
                         .w_full()
-                        // Ten rows and part of the next, which says there's more; fewer when the
-                        // window is too short to show them below the field.
                         .h((list.len().max(1) as f32 * 36.0 + 12.0)
                             .min(390.0)
                             .min(window_height - 160.0))
@@ -344,7 +339,6 @@ mod tests {
         rt.pointer_move(x, y);
         rt.frame(1.0 / 60.0);
         assert_eq!(selected(&rt), 3);
-        // Far enough down that the list scrolls under the pointer, which hasn't moved.
         for _ in 0..12 {
             key(&mut rt, Key::Down);
         }

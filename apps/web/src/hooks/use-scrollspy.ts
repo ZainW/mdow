@@ -1,12 +1,7 @@
 import { useEffect, useState } from 'react'
 
-/** Just below the sticky header, where an anchor link puts its heading. */
 const READING_LINE = 100
 
-/**
- * Returns the id of the section being read: the last heading above the reading
- * line, or the last heading of all once the page can't scroll further.
- */
 export function useScrollspy(ids: string[]): string | null {
   const [active, setActive] = useState<string | null>(null)
 

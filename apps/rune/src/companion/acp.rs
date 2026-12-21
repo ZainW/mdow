@@ -852,7 +852,6 @@ impl Translator {
         out
     }
 
-    /// A document the agent read, for "N documents read".
     fn cite(&mut self, call: &Call) -> Vec<Update> {
         let Some(path) =
             call.input.as_deref().and_then(|i| serde_json::from_str::<Value>(i).ok()).and_then(

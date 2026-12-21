@@ -100,7 +100,6 @@ impl App {
         self.picture_zoom.reset();
         self.zoomed = Some(z);
         self.zoom_next = None;
-        // Whether the picture was opened from the keyboard: closing it brings the ring back there.
         tx.focus(image_zoom::KEY, tx.focus_visible());
     }
 
@@ -156,14 +155,11 @@ impl App {
     }
 }
 
-/// What a picture is called where it can't be seen.
 pub fn label(alt: &str) -> &str {
     let alt = alt.trim();
     if alt.is_empty() { "Image" } else { alt }
 }
 
-/// The line just inside a picture that keeps a pale one off the paper: black or white, whatever
-/// the theme, so it never tints the picture.
 pub fn edge(radius: f32, p: &Palette) -> El {
     theme::ring(radius, if p.dark { Color::WHITE.alpha(0.1) } else { Color::BLACK.alpha(0.1) })
 }
@@ -176,7 +172,6 @@ pub fn view(s: &App, cx: &mut Cx<App>, p: &Palette, k: &Kit, layer: &mut Vec<El>
     let label = label(&shown.alt).to_string();
     let window = cx.layout_size("window").unwrap_or([1100.0, 800.0]);
     let id = z.id();
-    // Opening on the scrim's clock, so the picture lands as the page is covered.
     let shown = el()
         .key(id.clone())
         .matched(id)

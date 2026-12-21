@@ -198,11 +198,9 @@
   html {
     -webkit-text-size-adjust: 100%;
     text-rendering: optimizeLegibility;
-    /* Anchors and focused elements land clear of the sticky header. */
     scroll-padding-top: calc(5rem + env(safe-area-inset-top, 0px));
   }
 
-  /* Below lg the docs add a second sticky bar under the header. */
   @media (max-width: 63.999rem) {
     html:has([data-docs-bar]) {
       scroll-padding-top: calc(8.5rem + env(safe-area-inset-top, 0px));
@@ -262,8 +260,6 @@
       'onum' 0;
   }
 
-  /* The title scale, used with .font-display: the home headline, a page title,
-     the larger page title on Download, and a landing section heading. */
   .title-home {
     font-size: 2.75rem;
     line-height: 1.05;
@@ -609,8 +605,6 @@
     animation: none;
   }
 
-  /* ── Downloads: every platform's variant is in the page and `data-platform`, set on <html>
-     before first paint, picks one. An unrecognised system gets the Mac's. ── */
   html:is([data-platform='linux'], [data-platform='mobile']) [data-for='mac'],
   html:not([data-platform='linux']) [data-for='linux'],
   html:not([data-platform='mobile']) [data-for='mobile'],

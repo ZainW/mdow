@@ -19,15 +19,12 @@ pub struct Flat {
     pub uncopied: Vec<Range<usize>>,
     /// Inline formulas: the range their readable text takes, and their TeX.
     pub maths: Vec<(Range<usize>, String)>,
-    /// The size formulas are typeset at where it isn't the text's: a drawing scales to fit.
     pub math_size: Option<f32>,
-    /// Text off the baseline, a superscript or subscript, and by how many points.
     pub raised: Vec<(Range<usize>, f32)>,
     /// Pictures in the text: the range their alt text takes, and their source.
     pub images: Vec<(Range<usize>, ImageSrc)>,
 }
 
-/// How far small scripts stand off the baseline, in text sizes.
 const SUP_RAISE: f32 = 0.33;
 const SUB_DROP: f32 = -0.15;
 
@@ -82,7 +79,6 @@ pub fn flatten(inlines: &[Inline], st: &InlineStyle) -> Flat {
     out
 }
 
-/// A link at rest: the accent, and an underline that hovering makes solid.
 fn link_ink(s: Span, p: &Palette) -> Span {
     s.color(p.accent_text).underline(p.accent_text.alpha(0.4))
 }
@@ -160,8 +156,6 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
             Inline::Underline(c) => walk(c, st, Fmt { underline: true, ..fmt }, out),
             Inline::Mark(c) => walk(c, st, Fmt { mark: true, ..fmt }, out),
             Inline::Sup(c) | Inline::Sub(c) => {
-                // Raised or lowered as Unicode's script characters when it has them all (x², H₂O);
-                // otherwise small, off the baseline.
                 let sup = matches!(inline, Inline::Sup(_));
                 if fmt.script.is_none() && scriptable(c, sup) && !c.is_empty() {
                     walk(c, st, Fmt { script: Some(sup), ..fmt }, out);

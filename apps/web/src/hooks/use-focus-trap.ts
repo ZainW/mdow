@@ -17,7 +17,6 @@ export function useFocusTrap(active: boolean, containerRef: RefObject<HTMLElemen
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== 'Tab' || !container) return
 
-      // Queried on every Tab: the contents can change while the trap is active.
       const focusables = container.querySelectorAll<HTMLElement>(FOCUSABLE)
       if (focusables.length === 0) return
       const first = focusables[0]

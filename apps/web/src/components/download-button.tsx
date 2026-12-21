@@ -10,7 +10,6 @@ interface DownloadButtonProps {
   className?: string
   variant?: 'primary' | 'secondary'
   size?: 'sm' | 'md' | 'lg'
-  /** Show the button only to visitors on this system. */
   'data-for'?: PlatformId
 }
 

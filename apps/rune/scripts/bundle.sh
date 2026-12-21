@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Builds `dist/Mdow.app`: the release binary, Info.plist (document types, version) and the
-# app icon. Signed ad hoc unless SIGN_IDENTITY is set.
 #   scripts/bundle.sh
 #   CONFIGURATION=debug scripts/bundle.sh
 set -euo pipefail

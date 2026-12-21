@@ -13,7 +13,6 @@ use rune_kit::headless::{TabItem, Tabs};
 use rune_kit::{ScrollBar, Tree, TreeItem, TreeModel, TreeStyle};
 use std::path::{Path, PathBuf};
 
-/// The Files tree's key, which `files::tree_model` gives it.
 const FILES_TREE: &str = "files";
 
 pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
@@ -25,7 +24,6 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .on_select_tx(|s: &mut App, i, _id: &str, tx: &mut Tx| {
             if let Some(m) = SidebarMode::ALL.get(i).copied() {
                 s.prefs = prefs::update(|pr| pr.sidebar_mode = m);
-                // Arrow keys pick tabs too, and stay on them; a click on Search is about to type.
                 if m == SidebarMode::Search && tx.press_point().is_some() {
                     let q = &mut s.folder_search.query;
                     q.focused = true;
@@ -42,7 +40,6 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             SidebarMode::Recents => &icons::CLOCK,
             SidebarMode::Search => &icons::SEARCH,
         };
-        // Icons alone: four names don't fit, and a name on one would move the others.
         let tab = row()
             .key(format!("sidebar-{}", m.name().to_lowercase()))
             .w(0.0)
@@ -113,7 +110,6 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                 .min_h(0.0)
                 .role("tabpanel")
                 .label(mode.name())
-                // Two lists fading through each other can't be read.
                 .child(content.instant_entrances().transition(rune::Transition::none())),
         )
         .child(footer)
@@ -309,7 +305,6 @@ impl FilesTree {
         changed
     }
 
-    /// The first document the tree lists, passing over the folders it's in.
     fn first_document(&self) -> Option<&FileEntry> {
         (0..self.model.visible_len())
             .filter_map(|i| self.model.get(self.model.visible_id(i)?))
@@ -338,13 +333,10 @@ fn clicked(s: &mut App, id: &str, tx: &mut Tx) {
     tx.blur();
 }
 
-/// The filter's keys: Return opens the first document it lists, Down moves into the tree, and
-/// Escape empties it before a second Escape leaves.
 fn filter_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let filtering = !s.files_filter.text.trim().is_empty();
     match &ev.key {
         rune::Key::Enter if filtering => {
-            // A quick Return can come before `poll` has filtered the tree by the last letter.
             let query = s.files_filter.text.clone();
             let tab = s.tab_mut();
             let doc = tab.pane().path().map(Path::to_path_buf);
@@ -719,7 +711,6 @@ mod tests {
         press(&mut rt, Key::Enter);
         assert_eq!(open(&rt), "README.md", "an empty filter opens nothing");
 
-        // Return right behind the last letter, before a frame has filtered the tree.
         rt.update(|s, _| s.files_filter.replace_text("intro"));
         rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
         rt.frame(1.0 / 60.0);

@@ -231,7 +231,6 @@ pub fn open_panel(kind: app::Sheet) {
     };
     let mut spec = spec(init_panel);
     spec.size = size;
-    // Settings' widest row is the four text widths beside their label.
     let min_width = if kind == app::Sheet::Settings { 500.0 } else { 420.0 };
     spec.min_size = Some((min_width, 360.0));
     // Closing hides it; it comes back as it was.

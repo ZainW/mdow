@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 
-/** True when the page is scrolled past the threshold. */
 export function useScrollPast(thresholdPx: number): boolean {
   const [past, setPast] = useState(false)
 
