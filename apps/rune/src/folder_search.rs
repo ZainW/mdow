@@ -352,9 +352,9 @@ pub fn open_hit(s: &mut App, path: &Path, ordinal: usize, new_tab: bool, tx: &mu
 
 pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let fs = &s.folder_search;
-    let field = rune_kit::TextInput::new(&fs.query)
-        .placeholder("Search")
-        .label("Search in folder")
+    let mut field = rune_kit::TextInput::new(&fs.query)
+        .placeholder("Search this folder")
+        .label("Search this folder")
         .leading_icon(&icons::SEARCH)
         .on_edit(|s: &mut App| &mut s.folder_search.query)
         .active_descendant(fs.selected.as_ref().map(|(path, n)| hit_key(path, *n)))
@@ -375,12 +375,28 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                 open_hit(s, &path, n, ev.mods.cmd, tx);
                 true
             }
+            // Empties the field; a second Escape leaves it.
+            rune::Key::Escape if !s.folder_search.query.text.is_empty() => {
+                s.folder_search.query.replace_text("");
+                true
+            }
             _ => false,
-        })
-        .build(k)
-        .key("search-field");
-    let mut c =
-        col().w_full().grow(1.0).min_h(0.0).child(row().px(10.0).pb(6.0).child(field.grow(1.0)));
+        });
+    if !fs.query.text.is_empty() {
+        field = field.clear_button().clear_button_label("Clear Search").on_action(
+            |s: &mut App, _tx: &mut Tx| {
+                s.folder_search.query.replace_text("");
+                s.folder_search.query.focused = true;
+            },
+        );
+    }
+    let field = field.build(k).key("search-field");
+    let mut c = col()
+        .key("search-panel")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(row().px(8.0).pb(6.0).child(field.grow(1.0)));
     if s.tab().folder.is_none() {
         return c.child(
             sidebar::empty("Open a folder to search its documents.", p).gap(10.0).child(
@@ -395,14 +411,14 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         return c.child(if fs.running {
             status(None, true, p, k)
         } else {
-            sidebar::empty("Find text across the folder's documents.", p)
+            sidebar::empty("Search the text of every document in this folder.", p)
         });
     };
     let summary = match (results.total, results.files.len()) {
         (0, _) => "No matches".to_string(),
         (1, _) => "1 match".to_string(),
-        (n, 1) => format!("{} matches in 1 file", count(n)),
-        (n, f) => format!("{} matches in {} files", count(n), count(f)),
+        (n, 1) => format!("{} matches in 1 document", count(n)),
+        (n, f) => format!("{} matches in {} documents", count(n), count(f)),
     };
     c = c.child(status(Some(summary), fs.running, p, k));
     if results.total > 0 {
@@ -412,24 +428,32 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let truncated = s.tab().scan.as_ref().is_some_and(|scan| scan.truncated);
     let notes = [
         results.capped.then(|| format!("Showing the first {} matches.", count(MAX_MATCHES))),
-        (results.too_large > 0)
-            .then(|| format!("{} too large to search.", documents(results.too_large))),
-        (results.unread > 0).then(|| format!("{} couldn't be read.", documents(results.unread))),
+        (results.too_large > 0).then(|| too_large(results.too_large)),
+        (results.unread > 0).then(|| format!("{} couldn’t be read.", documents(results.unread))),
         truncated.then(|| {
             format!("Only the first {} documents were searched.", count(results.searched))
         }),
     ];
     for note in notes.into_iter().flatten() {
         c = c.child(
-            text(note).font(theme::ui(11.0, 400.0)).color(p.tertiary).px(18.0).py(4.0).wrap(),
+            text(note)
+                .font(theme::ui(11.0, 400.0).lh(16.0))
+                .color(p.tertiary)
+                .px(18.0)
+                .py(4.0)
+                .wrap(),
         );
     }
     c
 }
 
-/// "1 document was" or "N documents were".
+/// "1 document" or "N documents".
 fn documents(n: usize) -> String {
-    if n == 1 { "1 document was".into() } else { format!("{} documents were", count(n)) }
+    if n == 1 { "1 document".into() } else { format!("{} documents", count(n)) }
+}
+
+fn too_large(n: usize) -> String {
+    format!("{} {} too large to search.", documents(n), if n == 1 { "was" } else { "were" })
 }
 
 /// The matches, by file, in a scrolling list.
@@ -444,6 +468,7 @@ fn list(s: &App, results: &Results, p: &Palette, k: &rune_kit::Kit) -> El {
         .px(8.0)
         .role("tree")
         .label("Results")
+        .focus_group()
         .growth(GrowthSpec::default())
         .virtual_rows(
             rows.len(),
@@ -514,13 +539,17 @@ fn result_row(s: &App, line: &Line, folder: &Path) -> El {
                 .h(26.0)
                 .center_y()
                 .gap(6.0)
-                .pl(6.0)
+                .pl(8.0)
                 .pr(8.0)
-                .radius(6.0)
+                .radius(p.r(6.0))
                 .role("treeitem")
                 .label(files::display_name(&path))
+                .level(1)
                 .expanded(open)
+                .focusable(true)
+                .focus_ring(2.0, -2.0, p.accent)
                 .hover(p.hover)
+                .press(p.selected)
                 .help(path.display().to_string())
                 .child(
                     icon(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12.0)
@@ -539,11 +568,11 @@ fn result_row(s: &App, line: &Line, folder: &Path) -> El {
                     text(dir)
                         .font(theme::ui(11.0, 400.0))
                         .color(p.tertiary)
-                        .truncate()
+                        .truncate_middle()
                         .min_w(0.0)
                         .grow(1.0),
                 )
-                .child(text(count(n)).font(theme::ui(11.0, 500.0)).color(p.tertiary))
+                .child(text(count(n)).font(digits(11.0, 500.0)).color(p.tertiary))
                 .on_press(move |s: &mut App| {
                     let c = &mut s.folder_search.collapsed;
                     if !c.remove(&path) {
@@ -560,25 +589,37 @@ fn result_row(s: &App, line: &Line, folder: &Path) -> El {
                 .w_full()
                 .h(24.0)
                 .center_y()
-                .pl(30.0)
+                .pl(26.0)
                 .pr(8.0)
-                .radius(6.0)
+                .radius(p.r(6.0))
                 .role("treeitem")
                 .label(hit.snippet.clone())
+                .level(2)
+                .focusable(true)
                 .focus_selected(selected)
+                .focus_ring(2.0, -2.0, p.accent)
                 .fill(if selected { p.selected } else { rune::Color::TRANSPARENT })
                 .hover(p.hover)
+                .press(p.selected)
                 .child(
                     text(hit.snippet.clone())
                         .font(theme::ui(12.0, 400.0))
                         .color(p.secondary)
-                        .text_highlights(vec![TextHighlight::new(hit.range.clone(), p.find_match)])
+                        .text_highlights(vec![
+                            TextHighlight::new(hit.range.clone(), p.find_match).color(p.text),
+                        ])
                         .truncate()
+                        .help_when_truncated(hit.snippet.clone())
                         .min_w(0.0)
                         .grow(1.0),
                 )
                 .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                    open_hit(s, &path, ordinal, tx.mods().cmd, tx)
+                    let clicked = tx.press_point().is_some();
+                    open_hit(s, &path, ordinal, tx.mods().cmd, tx);
+                    if clicked {
+                        // The reader gets the keys, as when a click opens a file.
+                        tx.blur();
+                    }
                 })
         }
     }
@@ -588,7 +629,7 @@ fn result_row(s: &App, line: &Line, folder: &Path) -> El {
 fn status(summary: Option<String>, running: bool, p: &Palette, k: &rune_kit::Kit) -> El {
     let mut r = row().key("search-status").w_full().h(22.0).gap(6.0).center_y().px(18.0);
     if let Some(t) = summary {
-        r = r.child(text(t).font(theme::ui(11.0, 500.0)).color(p.tertiary));
+        r = r.child(text(t).font(digits(11.0, 500.0)).color(p.tertiary));
     } else {
         r = r.child(text("Searching…").font(theme::ui(11.0, 500.0)).color(p.tertiary));
     }
@@ -599,8 +640,13 @@ fn status(summary: Option<String>, running: bool, p: &Palette, k: &rune_kit::Kit
     r
 }
 
+/// A UI style whose digits are all one width, for counts that change or line up.
+fn digits(size: f32, weight: f32) -> rune::TextStyle {
+    rune::TextStyle { features: "'tnum' 1", ..theme::ui(size, weight) }
+}
+
 /// `n` with thousands separated, as counts read.
-fn count(n: usize) -> String {
+pub fn count(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -759,6 +805,13 @@ mod tests {
         assert!(publish(&done, &current, 2, newer.clone()));
         assert!(!publish(&done, &current, 1, Results::default()));
         assert_eq!(done.lock().unwrap().take(), Some((2, newer)));
+    }
+
+    #[test]
+    fn what_wasnt_searched_reads_as_a_sentence() {
+        assert_eq!(too_large(1), "1 document was too large to search.");
+        assert_eq!(too_large(1200), "1,200 documents were too large to search.");
+        assert_eq!(documents(1) + " couldn’t be read.", "1 document couldn’t be read.");
     }
 
     #[test]

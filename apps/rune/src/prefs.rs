@@ -66,6 +66,11 @@ impl BodyFont {
             BodyFont::Avenir => "Avenir Next",
         }
     }
+    /// Whether Settings lists it here: some come only with a Mac.
+    pub fn offered(self) -> bool {
+        crate::platform::MAC
+            || matches!(self, BodyFont::Charter | BodyFont::Inter | BodyFont::Georgia)
+    }
     /// The CSS family list Rune loads: bundled faces first, installed ones on first use.
     pub fn family(self) -> &'static str {
         match self {
@@ -95,10 +100,15 @@ impl CodeFont {
     pub fn name(self) -> &'static str {
         match self {
             CodeFont::GeistMono => "Geist Mono",
-            CodeFont::SfMono => "SF Mono",
+            CodeFont::SfMono if crate::platform::MAC => "SF Mono",
+            CodeFont::SfMono => "System Mono",
             CodeFont::Menlo => "Menlo",
             CodeFont::Monaco => "Monaco",
         }
+    }
+    /// Whether Settings lists it here, as with `BodyFont`.
+    pub fn offered(self) -> bool {
+        crate::platform::MAC || matches!(self, CodeFont::GeistMono | CodeFont::SfMono)
     }
     pub fn family(self) -> rune::Family {
         match self {
@@ -158,7 +168,7 @@ impl ReadingWidth {
             ReadingWidth::Narrow => "Narrow",
             ReadingWidth::Standard => "Standard",
             ReadingWidth::Wide => "Wide",
-            ReadingWidth::Full => "Full Width",
+            ReadingWidth::Full => "Full",
         }
     }
     /// The text column's maximum width in points at the default text size.
@@ -295,6 +305,13 @@ impl Prefs {
         self.reading_width = d.reading_width;
         self.text_size = d.text_size;
         self.zoom = d.zoom;
+    }
+
+    /// Whether `reset_reading` has nothing to change.
+    pub fn reading_is_default(&self) -> bool {
+        let mut reset = self.clone();
+        reset.reset_reading();
+        reset == *self
     }
 
     /// These settings within what Settings and the window can set: the file may have been
