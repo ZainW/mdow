@@ -250,12 +250,9 @@ pub struct App {
     pub prefs: Prefs,
     prefs_revision: u64,
     pub media: Media,
-    /// Bumped when an image or formula lands, so rows that show it rebuild.
-    pub media_revision: u64,
     pub files_filter: TextEdit,
     pub folder_search: crate::folder_search::FolderSearch,
     pub find: Option<FindState>,
-    pub find_revision: u64,
     /// Scroll to find's current match once the document's rows are laid out.
     pub reveal_find: bool,
     /// A folder-search hit in an HTML page, for its pane's web view to select once it exists.
@@ -315,11 +312,9 @@ impl App {
             prefs_revision: prefs::revision(),
             prefs,
             media: Media::default(),
-            media_revision: 0,
             files_filter: TextEdit::new(""),
             folder_search: Default::default(),
             find: None,
-            find_revision: 0,
             reveal_find: false,
             web_reveal: None,
             shown_tab: None,
@@ -458,7 +453,6 @@ impl App {
             self.assets_dirty = true;
         }
         if self.media.poll() {
-            self.media_revision += 1;
             changed = true;
         }
         // A theme change (the setting, the system's, or `omarchy theme set`) redraws the window
@@ -1106,7 +1100,6 @@ impl App {
             Some(find.current.unwrap_or(0).min(matches.len() - 1))
         };
         find.matches = matches;
-        self.find_revision += 1;
     }
 
     /// The pane in front shows an HTML page.
@@ -1160,7 +1153,6 @@ impl App {
             Some(c) if forward => (c + 1) % n,
             Some(c) => (c + n - 1) % n,
         });
-        self.find_revision += 1;
         self.reveal_match(tx);
     }
 
