@@ -33,7 +33,7 @@ pub use view::panel_key as window_key;
 
 pub use agents::Agent;
 use conversation::Conversation;
-use rune::{TextEdit, Tx};
+use rune::{LiveRegion, TextEdit, Tx};
 use service::{Cmd, Handle, Msg};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -50,6 +50,18 @@ pub fn stop_server() {
     service::stop_now();
     process::stop_server_process();
     acp::stop_all();
+}
+
+/// Why a message can't go while a reply is still arriving.
+const WAIT_FOR_REPLY: &str = "Wait for this reply to finish, or stop it.";
+
+/// What a screen reader was last told about the chat.
+#[derive(Default)]
+struct Told {
+    streaming: bool,
+    /// The edit waiting for review, by its permission.
+    review: Option<String>,
+    error: Option<String>,
 }
 
 pub struct Companion {
@@ -73,6 +85,8 @@ pub struct Companion {
     /// The `@` query being typed, and the highlighted result.
     mention: Option<String>,
     mention_index: usize,
+    /// The `@` whose list Escape closed, by its place in the message.
+    mention_closed: Option<usize>,
     /// The message whose Copy button just copied, and when.
     copied: Option<(String, Instant)>,
     /// Headless screenshots with `MDOW_COMPANION_DEMO` show a sample transcript.
@@ -84,6 +98,9 @@ pub struct Companion {
     picker_index: usize,
     /// The panel's width as the user dragged it (clamped when drawn).
     width: f32,
+    /// `width` as the drag under way found it, to go back to if it's cancelled.
+    width_before: Option<f32>,
+    told: Told,
     /// The model and effort this window's chat runs on, over the agent's shared list.
     session_model: Option<service::SessionModel>,
 }
@@ -92,7 +109,7 @@ impl Default for Companion {
     fn default() -> Self {
         Companion {
             open: false,
-            agent: Agent::from_raw(&crate::prefs::get().companion_agent).unwrap_or_default(),
+            agent: saved_agent(),
             conversation: Conversation::default(),
             composer: TextEdit::new(""),
             status: None,
@@ -105,6 +122,7 @@ impl Default for Companion {
             diff_open: HashMap::new(),
             mention: None,
             mention_index: 0,
+            mention_closed: None,
             copied: None,
             demo: rune::is_headless() && std::env::var_os("MDOW_COMPANION_DEMO").is_some(),
             demo_filled: false,
@@ -112,6 +130,8 @@ impl Default for Companion {
             picker_query: TextEdit::new(""),
             picker_index: 0,
             width: saved_width(),
+            width_before: None,
+            told: Told::default(),
             session_model: None,
         }
     }
@@ -141,9 +161,14 @@ impl Companion {
                 match msg {
                     Msg::Update(u) => self.conversation.apply(u),
                     Msg::Error(e) => self.conversation.error = Some(e),
-                    Msg::Restore { tool_call_id, permission_id } => self
-                        .conversation
-                        .mark_reviewed(&tool_call_id, ChangeStatus::Pending, Some(permission_id)),
+                    Msg::ReviewFailed { tool_call_id, permission_id } => {
+                        let status = if permission_id.is_some() {
+                            ChangeStatus::Pending
+                        } else {
+                            ChangeStatus::Failed
+                        };
+                        self.conversation.mark_reviewed(&tool_call_id, status, permission_id);
+                    }
                     Msg::Session(shown) => {
                         shown.apply(self.agent, &mut self.models);
                         self.session_model = Some(shown);
@@ -188,7 +213,39 @@ impl Companion {
                 tx.wake_after(left);
             }
         }
+        self.tell(tx);
         changed
+    }
+
+    /// Announces what a screen reader would otherwise miss: an error, an edit that needs a
+    /// decision, a reply that finished. Each once, as it happens.
+    fn tell(&mut self, tx: &mut Tx) {
+        let c = &self.conversation;
+        let change = c.pending_change();
+        let review = change.and_then(|c| c.permission_id.as_ref());
+        if let Some(error) = c.error.as_ref().filter(|e| self.told.error.as_ref() != Some(e)) {
+            tx.announce(error.clone(), LiveRegion::Assertive);
+        } else if review.is_some() && review != self.told.review.as_ref() {
+            let name = match change.map(|c| c.files.as_slice()) {
+                Some([file]) => file.display_path.clone(),
+                Some(files) if !files.is_empty() => format!("{} documents", files.len()),
+                _ => "a document".into(),
+            };
+            let text = format!("Suggested edit to {name}, waiting for review");
+            tx.announce(text, LiveRegion::Assertive);
+        } else if self.told.streaming
+            && !c.streaming
+            && c.messages.last().is_some_and(|m| m.status == Some(MessageStatus::Complete))
+        {
+            tx.announce("Reply finished", LiveRegion::Polite);
+        }
+        self.told.streaming = c.streaming;
+        if self.told.review.as_ref() != review {
+            self.told.review = review.cloned();
+        }
+        if self.told.error != c.error {
+            self.told.error = c.error.clone();
+        }
     }
 
     /// Shows or hides the panel. `doc` and `folder` are what the window shows; OpenCode works
@@ -216,13 +273,15 @@ impl Companion {
     /// Escape in the composer, or anywhere nothing else takes it: stops the reply arriving.
     /// Not while an edit waits for review, which stopping would decline. Whether it acted.
     pub fn escape(&mut self) -> bool {
-        let stops = self.open
-            && self.conversation.streaming
-            && self.conversation.pending_change().is_none();
+        let stops = self.escape_stops();
         if stops {
             self.stop();
         }
         stops
+    }
+
+    fn escape_stops(&self) -> bool {
+        self.open && self.conversation.streaming && self.conversation.pending_change().is_none()
     }
 
     /// Stops whatever runs for this window (it is closing or starting over).
@@ -231,8 +290,9 @@ impl Companion {
         if self.conversation.streaming {
             self.stop();
         }
-        self.new_chat();
+        // Closed first, so a new chat has no agent to connect to.
         self.open = false;
+        self.new_chat();
         self.picker = None;
     }
 
@@ -310,12 +370,24 @@ impl Companion {
         self.expanded.clear();
         self.diff_open.clear();
         self.send_cmd(Cmd::NewChat);
+        self.follow_default(true);
+    }
+
+    /// Takes the agent saved in Settings, where that drops no chat: an empty one, a new one, or
+    /// (`settings`) the Settings window, which only shows the choice.
+    pub fn follow_default(&mut self, settings: bool) {
+        let agent = saved_agent();
+        if !self.demo && agent != self.agent && (settings || self.conversation.messages.is_empty())
+        {
+            self.adopt(agent);
+        }
     }
 
     /// Accepts (`once`) or declines a suggested edit.
     fn review(&mut self, permission_id: &str, decision: Decision) {
         let Some(change) = self.conversation.change(permission_id) else { return };
         let tool_call_id = change.tool_call_id.clone();
+        self.conversation.error = None;
         // Hide the buttons right away; OpenCode confirms with applied or rejected events.
         let status = if decision == Decision::Reject {
             ChangeStatus::Rejected
@@ -355,10 +427,16 @@ impl Companion {
         if self.conversation.streaming {
             self.stop();
         }
+        crate::prefs::update(|p| p.companion_agent = agent.raw().to_string());
         self.new_chat();
+        if self.agent != agent {
+            self.adopt(agent);
+        }
+    }
+
+    fn adopt(&mut self, agent: Agent) {
         self.agent = agent;
         self.session_model = None;
-        crate::prefs::update(|p| p.companion_agent = agent.raw().to_string());
         if self.demo {
             return;
         }
@@ -387,7 +465,8 @@ impl Companion {
 
     /// A transcript with every kind of part, for screenshots (`MDOW_COMPANION_DEMO=1` with the
     /// `companion` scene). `MDOW_COMPANION_AGENT` picks the agent, `MDOW_COMPANION_STATE` shows
-    /// the greeting (`empty`) or a turn still working (`working`).
+    /// the greeting (`empty`), a turn still working (`working`) or a setup screen (`missing`,
+    /// `outdated`, `failed`).
     fn fill_demo(&mut self) {
         if let Some(agent) =
             std::env::var("MDOW_COMPANION_AGENT").ok().and_then(|a| Agent::from_raw(&a))
@@ -402,6 +481,17 @@ impl Companion {
             });
             self.picker_query = TextEdit::new("");
             self.picker_query.focused = true;
+        }
+        let missing = match std::env::var("MDOW_COMPANION_STATE").as_deref() {
+            Ok("missing") => Some(Availability::Missing),
+            Ok("outdated") => Some(Availability::Outdated),
+            Ok("failed") => Some(Availability::Failed),
+            _ => None,
+        };
+        if let Some(availability) = missing {
+            let version = (availability == Availability::Outdated).then(|| "1.18.34".to_string());
+            self.status = Some(RuntimeStatus::new(availability, version, None));
+            return;
         }
         let version = (!self.agent.is_acp()).then(|| "2.2.6".to_string());
         self.status = Some(RuntimeStatus::new(Availability::Available, version, None));
@@ -461,7 +551,7 @@ impl Companion {
         }
         c.begin_request();
         c.apply(Update::Thinking(
-            "The user wants a summary and a fix. I'll read the README first, then look for the typo."
+            "The user wants a summary and a fix. I’ll read the README first, then look for the typo."
                 .into(),
         ));
         if let Some(m) = c.messages.last_mut() {
@@ -556,6 +646,10 @@ pub const MIN_WIDTH: f32 = 300.0;
 pub const MAX_WIDTH: f32 = 560.0;
 pub const DEFAULT_WIDTH: f32 = 380.0;
 
+fn saved_agent() -> Agent {
+    Agent::from_raw(&crate::prefs::get().companion_agent).unwrap_or_default()
+}
+
 /// The width every window's panel starts at: the last one the user dragged to this session.
 fn saved_width() -> f32 {
     crate::prefs::get().companion_width.clamp(MIN_WIDTH, MAX_WIDTH)
@@ -563,4 +657,26 @@ fn saved_width() -> f32 {
 
 fn save_width(width: f32) {
     crate::prefs::update(|p| p.companion_width = width.clamp(MIN_WIDTH, MAX_WIDTH));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_saved_agent_reaches_empty_chats_but_never_drops_one() {
+        let saved = saved_agent();
+        let other = Agent::ALL.into_iter().find(|a| *a != saved).unwrap();
+        let mut c = Companion { agent: other, ..Companion::default() };
+        c.conversation.append_user_message("Hello");
+        c.follow_default(false);
+        assert_eq!(c.agent, other, "a chat keeps its agent");
+        assert_eq!(c.conversation.messages.len(), 1);
+        c.new_chat();
+        assert_eq!(c.agent, saved, "a new chat takes the saved one");
+
+        c.agent = other;
+        c.follow_default(false);
+        assert_eq!(c.agent, saved, "so does an empty one");
+    }
 }

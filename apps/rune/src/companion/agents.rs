@@ -64,11 +64,16 @@ impl Agent {
     /// The line beside its name in the agent menu.
     pub fn blurb(self) -> &'static str {
         match self {
-            Agent::OpenCode => "the providers you use in OpenCode",
-            Agent::Claude => "Claude Code, with your Claude plan",
-            Agent::Codex => "OpenAI’s Codex, with your ChatGPT plan",
-            Agent::Cursor => "Cursor’s agent, read-only",
+            Agent::OpenCode => "your own providers",
+            Agent::Claude => "your Claude plan",
+            Agent::Codex => "your ChatGPT plan",
+            Agent::Cursor => "your Cursor plan, read-only",
         }
+    }
+
+    /// Its item in the agent menus: "Codex (your ChatGPT plan)".
+    pub fn menu_label(self) -> String {
+        format!("{} ({})", self.name(), self.blurb())
     }
 
     /// The process, for errors: "Codex stopped."
@@ -100,9 +105,9 @@ impl Agent {
     /// What it can do, after its name, for the greeting: "Codex reads…".
     pub fn reach(self) -> &'static str {
         if self.edits() {
-            "reads the documents in this folder and can suggest edits. Every change comes back as a diff for you to approve."
+            "reads the documents in this folder and can suggest edits. Nothing changes until you accept."
         } else {
-            "reads the documents in this folder. It’s read-only here: it can’t edit them or run commands."
+            "reads the documents in this folder. It can’t edit them or run commands."
         }
     }
 
@@ -136,7 +141,8 @@ impl Agent {
                 &["curl -fsSL https://opencode.ai/install | bash", "opencode auth login"]
             }
             Agent::Claude => &["curl -fsSL https://claude.ai/install.sh | bash", "claude"],
-            Agent::Codex => &["brew install --cask codex", "codex login"],
+            Agent::Codex if crate::platform::MAC => &["brew install --cask codex", "codex login"],
+            Agent::Codex => &["npm install -g @openai/codex", "codex login"],
             Agent::Cursor => &["curl https://cursor.com/install -fsS | bash", "cursor-agent login"],
         }
     }
@@ -219,5 +225,12 @@ mod tests {
         }
         assert!(allows("read") && allows("search") && !allows("execute") && !allows("edit"));
         assert!(!Agent::Cursor.edits() && Agent::Codex.edits());
+    }
+
+    #[test]
+    fn setup_commands_suit_the_system() {
+        let brew =
+            Agent::ALL.iter().flat_map(|a| a.setup_commands()).any(|c| c.starts_with("brew"));
+        assert_eq!(brew, crate::platform::MAC);
     }
 }

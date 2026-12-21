@@ -117,7 +117,7 @@ impl HttpError {
         let text = String::from_utf8_lossy(body);
         let text = text.trim();
         if text.is_empty() {
-            HttpError::new(status, format!("OpenCode request failed ({status})"))
+            HttpError::new(status, format!("OpenCode returned an error ({status})."))
         } else {
             HttpError::new(status, text.chars().take(200).collect::<String>())
         }
@@ -367,7 +367,7 @@ impl Client {
         json.pointer("/data/id")
             .and_then(Value::as_str)
             .map(Into::into)
-            .ok_or_else(|| HttpError::new(200, "OpenCode did not create a session."))
+            .ok_or_else(|| HttpError::new(200, "OpenCode didn’t start a chat."))
     }
 
     pub fn set_instructions(
@@ -470,7 +470,10 @@ pub fn stream_events(
             .call();
         match response {
             Ok(response) if response.status().as_u16() == 401 => {
-                return Err(HttpError::new(401, "OpenCode refused the companion's password."));
+                return Err(HttpError::new(
+                    401,
+                    "OpenCode refused Mdow’s connection. Check again to restart it.",
+                ));
             }
             Ok(response) if response.status().as_u16() == 200 => {
                 attempt = 0;
@@ -569,7 +572,7 @@ mod tests {
         let c = client(&fake, "http://x", "p");
         assert_eq!(c.prompt("ses_1", "hi"), Err(HttpError::new(400, "Unknown model")));
         assert_eq!(fake.last().2.body, Some(json!({ "text": "hi" })));
-        assert_eq!(HttpError::from_body(500, b"").message, "OpenCode request failed (500)");
+        assert_eq!(HttpError::from_body(500, b"").message, "OpenCode returned an error (500).");
     }
 
     #[test]

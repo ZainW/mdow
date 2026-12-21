@@ -10,8 +10,9 @@ use crate::files::LinkTarget;
 use crate::icons;
 use crate::theme::{self, GUTTER, Palette};
 use rune::{
-    Color, Cursor, Drag, El, Family, GrowthSpec, Icon, Key, KeyEvent, LoopSpec, PopupItem,
-    PopupMenu, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, text,
+    Color, Cursor, Drag, El, Family, GrowthSpec, HasPopup, Icon, Key, KeyEvent, LiveRegion,
+    LoopSpec, Orientation, PopupItem, PopupMenu, ScrollSpec, Span, Spring, TextStyle, Tx, col, el,
+    icon, rich, row, text,
 };
 use rune_kit::ScrollBar;
 use std::path::{Path, PathBuf};
@@ -27,28 +28,6 @@ const LEADING: f32 = 4.0;
 const TRAILING: f32 = GUTTER;
 
 // MARK: Style
-
-/// Colours the companion adds to the window's palette.
-struct Tone {
-    /// Text and icons on an accent fill: white on the light theme's clay, ink on the dark one's.
-    on_accent: Color,
-    /// Additions in diffs and the "Applied" state.
-    added: Color,
-    /// Removals in diffs, errors and the "Failed" state.
-    removed: Color,
-}
-
-fn hex(v: u32) -> Color {
-    rune::color::hex(&format!("#{v:06x}")).unwrap_or(Color::BLACK)
-}
-
-fn tone(p: &Palette) -> Tone {
-    if p.dark {
-        Tone { on_accent: hex(0x1B1B1B), added: hex(0x74C48F), removed: hex(0xEC7A70) }
-    } else {
-        Tone { on_accent: Color::WHITE, added: hex(0x2F7D4F), removed: hex(0xB4413A) }
-    }
-}
 
 /// Charter, for the assistant's prose and the empty state's greeting.
 fn serif(size: f32, weight: f32) -> TextStyle {
@@ -73,9 +52,8 @@ fn pill(
     kind: Pill,
     p: &Palette,
 ) -> El {
-    let t = tone(p);
     let fg = match kind {
-        Pill::Primary => t.on_accent,
+        Pill::Primary => p.on_accent,
         Pill::Secondary => p.text,
         Pill::Quiet => p.secondary,
     };
@@ -85,18 +63,23 @@ fn pill(
         .px(10.0)
         .gap(4.0)
         .center_y()
-        .radius(12.0)
+        .radius(p.r(12.0))
         .role("button")
         .label(label.to_string())
-        .focusable(true);
+        .focusable(true)
+        .press_scale(0.97);
     if let Some(g) = glyph {
         b = b.child(icon(g, 11.0).color(fg));
     }
     b = b.child(text(label.to_string()).font(theme::ui(12.0, 500.0)).color(fg));
     match kind {
+        // Away from the label's own shade, so it stays readable.
+        Pill::Primary if p.on_accent.luminance() > 0.5 => {
+            b.fill(p.accent).hover(Color::BLACK.alpha(0.1))
+        }
         Pill::Primary => b.fill(p.accent).hover(Color::WHITE.alpha(0.12)),
-        Pill::Secondary => b.border(1.0, p.strong_line).hover(p.hover),
-        Pill::Quiet => b.hover(p.hover),
+        Pill::Secondary => b.border(1.0, p.strong_line).hover(p.hover).press(p.selected),
+        Pill::Quiet => b.hover(p.hover).press(p.selected),
     }
 }
 
@@ -115,22 +98,22 @@ fn icon_button(
         .key(key.into())
         .size(side, side)
         .center()
-        .radius(7.0)
+        .radius(p.r(7.0))
         .role("button")
         .label(label.to_string())
         .help(label.to_string())
         .child(icon(glyph, size).color(color));
-    if enabled { b.hover(p.hover).focusable(true) } else { b.disabled(true) }
+    if enabled { b.hover(p.hover).press(p.selected).focusable(true) } else { b.disabled(true) }
 }
 
-/// A flat card: paper fill and a hairline border.
-fn card(radius: f32, fill: Color, border: Color) -> El {
-    col().radius(radius).fill(fill).border(1.0, border)
+/// A flat card: a fill and a hairline border.
+fn card(radius: f32, fill: Color, border: Color, p: &Palette) -> El {
+    col().radius(p.r(radius)).fill(fill).border(1.0, border)
 }
 
 /// Three dots that fade in turn (still under Reduce Motion).
 fn activity_dots(p: &Palette) -> El {
-    let mut r = row().gap(3.0).center_y().inert();
+    let mut r = row().gap(3.0).center_y().inert().a11y_hidden();
     for i in 0..3 {
         r = r.child(el().size(4.0, 4.0).radius(2.0).fill(p.accent).looping(LoopSpec::opacity(
             0.72,
@@ -142,8 +125,8 @@ fn activity_dots(p: &Palette) -> El {
     r
 }
 
-fn hairline(p: &Palette) -> El {
-    el().w_full().h(1.0).fill(p.line)
+pub(super) fn hairline(p: &Palette) -> El {
+    el().w_full().h(1.0).border_sides([0.0, 0.0, 0.5, 0.0], p.line)
 }
 
 /// A compact row that expands to show more: a label, a chevron, and the content below it. Used
@@ -166,11 +149,12 @@ fn disclosure(
         .ml(-6.0)
         .gap(6.0)
         .center_y()
-        .radius(6.0)
+        .radius(p.r(6.0))
         .hover(p.hover)
+        .press(p.selected)
         .role("button")
         .focusable(true)
-        .checked(expanded)
+        .expanded(expanded)
         .on_press(move |s: &mut App| s.companion.toggle_expanded(&toggle))
         .child(label)
         .child(icon(&icons::CHEVRON_RIGHT, 10.0).color(p.tertiary).rotate(if expanded {
@@ -195,8 +179,9 @@ fn shown_width(s: &App) -> f32 {
     s.companion.width.clamp(super::MIN_WIDTH, super::MAX_WIDTH).min(room).round()
 }
 
-/// The panel's leading edge: drag to resize, double-click for the default width.
-fn resize_handle(width: f32) -> El {
+/// The panel's leading edge: drag it or use the arrow keys to resize, double-click for the
+/// default width. Escape puts a drag back.
+fn resize_handle(width: f32, p: &Palette) -> El {
     el().key("companion-resize")
         .absolute(-5.0, 0.0)
         .w(10.0)
@@ -204,14 +189,32 @@ fn resize_handle(width: f32) -> El {
         .cursor(Cursor::ResizeColumn)
         .role("separator")
         .label("Companion width")
+        .orientation(Orientation::Vertical)
+        .focusable(true)
+        .focus_ring(2.0, -2.0, p.accent)
+        .range_value(width.into(), super::MIN_WIDTH.into(), super::MAX_WIDTH.into())
+        .range_step(8.0)
+        // Left moves the edge left, which widens the panel.
+        .on_step(move |s: &mut App, n: i32, _tx: &mut Tx| {
+            s.companion.width = (width - n as f32 * 8.0).clamp(super::MIN_WIDTH, super::MAX_WIDTH);
+            super::save_width(s.companion.width);
+        })
         .on_drag(move |s: &mut App, d: &mut Drag, _tx: &mut Tx| {
             if d.phase == rune::Phase::Down {
                 d.data = width;
+                s.companion.width_before = Some(s.companion.width);
+                return;
             }
-            let dragged = (d.data - d.dx).clamp(super::MIN_WIDTH, super::MAX_WIDTH);
-            s.companion.width = dragged;
+            let c = &mut s.companion;
+            if d.dx != 0.0 {
+                c.width = (d.data - d.dx).clamp(super::MIN_WIDTH, super::MAX_WIDTH);
+            }
             if d.phase == rune::Phase::Up {
-                super::save_width(dragged);
+                let before = c.width_before.take();
+                match before {
+                    Some(before) if d.cancelled() => c.width = before,
+                    _ => super::save_width(c.width),
+                }
             }
         })
         .on_double_press(|s: &mut App| {
@@ -239,15 +242,10 @@ pub fn panel(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     if !ready {
         root = root.child(setup(c.agent, c.status.as_ref(), p));
     } else if no_models && c.conversation.messages.is_empty() && !c.agent.is_acp() {
-        let message = c
-            .models
-            .unavailable_reason
-            .clone()
-            .unwrap_or_else(|| "OpenCode has no models available yet.".into());
         root = root.child(setup_message(
             c.agent,
-            "Connect a Model Provider",
-            &message,
+            "Connect a model provider",
+            "OpenCode has no models yet. Sign in to a provider, then check again:",
             None,
             &["opencode auth login"],
             p,
@@ -256,18 +254,31 @@ pub fn panel(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         root = root.child(empty_state(s, p, k));
     } else {
         root = root.child(messages(s, p));
+        if let Some(notice) = notice(c, p) {
+            root = root.child(notice.pt(6.0));
+        }
         if let Some(change) = c.conversation.pending_change() {
             root = root.child(review_bar(s, change, p));
         }
         root = root.child(composer(s, p, k, false));
     }
-    root = root.child(resize_handle(width));
+    root = root.child(resize_handle(width, p));
     // The model picker draws in the panel's own tree: it comes after the card in the window,
     // so it sits above it, and nothing here clips it.
     if let Some(popover) = picker::popover(s, PickerFor::Composer, p, k) {
         root = root.child(popover);
     }
     root
+}
+
+/// Something that failed outside a reply: an edit that couldn't be accepted, a model that
+/// couldn't be switched. A reply's own failure shows in the transcript.
+fn notice(c: &super::Companion, p: &Palette) -> Option<El> {
+    let failed =
+        c.conversation.messages.last().is_some_and(|m| m.status == Some(MessageStatus::Error));
+    let error = c.conversation.error.as_deref().filter(|_| !failed)?;
+    let note = note("companion-notice".into(), &ci::WARNING, error, p);
+    Some(row().w_full().pl(LEADING).pr(TRAILING).child(note))
 }
 
 /// ⌘↩ accepts the pending edit and ⌘⌫ declines it (unless the composer has the keys); ⌘.
@@ -294,7 +305,7 @@ pub fn panel_key(s: &mut App, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     }
 }
 
-/// The agent's name in the header, as a menu of agents: "Ask Codex ▾". Another agent starts a
+/// The agent's name in the header, as a menu of agents: "Codex ▾". Another agent starts a
 /// new chat.
 fn header(s: &App, p: &Palette) -> El {
     let c = &s.companion;
@@ -306,9 +317,9 @@ fn header(s: &App, p: &Palette) -> El {
         .filter(|s| s.availability == Availability::Available)
         .and_then(|s| s.version.clone());
     let help = match (version, started) {
-        (Some(v), _) => format!("{} {v}. Choose the agent.", agent.name()),
-        (None, true) => "Choose the agent. Another agent starts a new chat.".to_string(),
-        (None, false) => "Choose the agent".to_string(),
+        (Some(v), _) => format!("Change Agent ({} {v})", agent.name()),
+        (None, true) => "Change Agent (starts a new chat)".to_string(),
+        (None, false) => "Change Agent".to_string(),
     };
     let chip = row()
         .key("companion-agent")
@@ -317,14 +328,15 @@ fn header(s: &App, p: &Palette) -> El {
         .px(6.0)
         .gap(6.0)
         .center_y()
-        .radius(7.0)
+        .radius(p.r(7.0))
         .hover(p.hover)
+        .press(p.selected)
         .role("button")
-        .label(format!("Ask {}", agent.name()))
+        .has_popup(HasPopup::Menu)
+        .label(format!("Agent: {}", agent.name()))
         .help(help)
         .focusable(true)
-        .child(icon(&icons::SPARKLE, 13.0).color(p.accent))
-        .child(text(format!("Ask {}", agent.name())).font(theme::ui(13.0, 600.0)).color(p.text))
+        .child(text(agent.name()).font(theme::ui(13.0, 600.0)).color(p.text))
         .child(icon(&icons::CHEVRON_DOWN, 9.0).color(p.tertiary))
         .on_press_tx(|s: &mut App, tx: &mut Tx| open_agent_menu(s, tx));
     row()
@@ -333,7 +345,7 @@ fn header(s: &App, p: &Palette) -> El {
         .h(40.0)
         .gap(8.0)
         .center_y()
-        .pl(LEADING + 2.0)
+        .pl(LEADING)
         .pr(TRAILING)
         .child(chip)
         .child(el().grow(1.0))
@@ -347,10 +359,7 @@ fn open_agent_menu(s: &mut App, tx: &mut Tx) {
     let current = s.companion.agent;
     let mut menu = PopupMenu::new();
     for agent in Agent::ALL {
-        menu = menu.item(
-            PopupItem::new(agent.raw(), format!("{} — {}", agent.name(), agent.blurb()))
-                .checked(agent == current),
-        );
+        menu = menu.item(PopupItem::new(agent.raw(), agent.menu_label()).checked(agent == current));
     }
     tx.popup_menu(menu, "companion-agent", |s: &mut App, picked: Option<&str>, _tx: &mut Tx| {
         if let Some(agent) = picked.and_then(Agent::from_raw) {
@@ -371,7 +380,7 @@ fn setup(agent: Agent, status: Option<&RuntimeStatus>, p: &Palette) -> El {
             .min_h(0.0)
             .center()
             .gap(8.0)
-            .child(spark(p, true, 14.0))
+            .child(activity_dots(p))
             .child(
                 text(format!("Starting {}…", agent.name()))
                     .font(theme::ui(12.5, 500.0))
@@ -382,10 +391,10 @@ fn setup(agent: Agent, status: Option<&RuntimeStatus>, p: &Palette) -> El {
     match status.availability {
         Availability::Missing => {
             let message = match agent {
-                Agent::OpenCode => "OpenCode runs the companion on the models and subscriptions you already use there. Install OpenCode 2, then sign in to a provider:".to_string(),
-                Agent::Claude => "Claude runs through Claude Code, with your Claude plan. Install Claude Code, then sign in with /login:".to_string(),
-                Agent::Codex => "Codex runs through its own app server, with your ChatGPT plan. Install Codex, then sign in:".to_string(),
-                Agent::Cursor => "Cursor’s agent runs read-only, with your Cursor plan. Install it, then sign in:".to_string(),
+                Agent::OpenCode => "Install OpenCode 2, then sign in to a provider:".to_string(),
+                Agent::Claude => "Claude uses your Claude plan through Claude Code. Install it, then sign in with /login:".to_string(),
+                Agent::Codex => "Codex uses your ChatGPT plan. Install it, then sign in:".to_string(),
+                Agent::Cursor => "Cursor uses your Cursor plan and can’t edit documents here. Install it, then sign in:".to_string(),
             };
             let detail = status.detail.clone().filter(|_| agent.is_acp());
             setup_message(
@@ -410,8 +419,11 @@ fn setup(agent: Agent, status: Option<&RuntimeStatus>, p: &Palette) -> El {
         ),
         Availability::Failed | Availability::Available => setup_message(
             agent,
-            &format!("{name} Didn’t Start"),
-            status.detail.as_deref().unwrap_or("Something went wrong while starting it."),
+            &format!("{name} didn’t start"),
+            status
+                .detail
+                .as_deref()
+                .unwrap_or("It stopped before it was ready. Check again, or use another agent."),
             None,
             &[],
             p,
@@ -430,8 +442,8 @@ fn setup_message(
     let mut c = col()
         .w_full()
         .gap(10.0)
-        .pl(LEADING + 2.0)
-        .pr(TRAILING + 2.0)
+        .pl(LEADING)
+        .pr(TRAILING)
         .py(16.0)
         .child(text(title.to_string()).font(serif(19.0, 400.0)).color(p.text).wrap().pb(2.0))
         .child(
@@ -451,6 +463,8 @@ fn setup_message(
     }
     let docs = agent.docs_url();
     let buttons = row()
+        .w_full()
+        .flex_wrap()
         .gap(6.0)
         .pt(4.0)
         .child(
@@ -479,7 +493,7 @@ fn setup_message(
 
 fn command_line(i: usize, command: &str, p: &Palette) -> El {
     let copy = command.to_string();
-    card(8.0, p.paper, p.line).key(format!("companion-command-{i}")).w_full().child(
+    card(8.0, p.paper, p.line, p).key(format!("companion-command-{i}")).w_full().child(
         row()
             .w_full()
             .gap(6.0)
@@ -503,12 +517,15 @@ fn command_line(i: usize, command: &str, p: &Palette) -> El {
                     format!("companion-copy-command-{i}"),
                     &icons::COPY,
                     "Copy",
-                    22.0,
+                    24.0,
                     13.0,
                     p,
                     true,
                 )
-                .on_press_tx(move |_s: &mut App, tx: &mut Tx| tx.copy(copy.clone())),
+                .on_press_tx(move |_s: &mut App, tx: &mut Tx| {
+                    tx.copy(copy.clone());
+                    tx.announce("Copied", LiveRegion::Polite);
+                }),
             ),
     )
 }
@@ -536,8 +553,8 @@ fn messages(s: &App, p: &Palette) -> El {
     let list = col()
         .key("companion-list")
         .w_full()
-        .pl(LEADING + 2.0)
-        .pr(TRAILING + 2.0)
+        .pl(LEADING)
+        .pr(TRAILING)
         .pt(10.0)
         .growth(GrowthSpec::default())
         .virtual_rows(
@@ -618,105 +635,80 @@ fn note(key: String, glyph: &'static Icon, label: &str, p: &Palette) -> El {
         )
 }
 
-/// The working mark: Mdow's sparkle, pulsing while the agent works (still under Reduce Motion).
-fn spark(p: &Palette, animating: bool, size: f32) -> El {
-    let mark = icon(&icons::SPARKLE, size).color(p.accent);
-    let mark = if animating { mark.looping(LoopSpec::opacity(1.1, 0.0, 0.3, 1.0)) } else { mark };
-    el().size(size + 2.0, size + 2.0).center().a11y_hidden().child(mark)
-}
-
 fn duration(seconds: f64) -> String {
     let whole = seconds.round() as i64;
     if whole < 60 { format!("{whole}s") } else { format!("{}m {}s", whole / 60, whole % 60) }
 }
 
-/// "12s · esc to stop", counting up from `since` (ms since 1970).
-fn elapsed(since: u64, p: &Palette) -> El {
+/// "12s · Esc to stop", counting up from `since` (ms since 1970). The hint shows only while
+/// Escape does that.
+fn elapsed(s: &App, since: u64, p: &Palette) -> El {
     let seconds = (now_ms().saturating_sub(since) / 1000) as f64;
-    let label =
-        if seconds < 1.0 { String::new() } else { format!("{} · esc to stop", duration(seconds)) };
+    let label = if seconds < 1.0 {
+        String::new()
+    } else if s.companion.escape_stops() {
+        format!("{} · Esc to stop", duration(seconds))
+    } else {
+        duration(seconds)
+    };
     text(label)
         .font(rune::TextStyle { features: "'tnum' 1", ..theme::ui(11.5, 400.0) })
         .color(p.tertiary)
         .truncate()
 }
 
-/// One of Claude Code's verbs, the same for the whole of a turn.
-fn verb(turn: Option<u64>) -> &'static str {
-    const VERBS: [&str; 8] = [
-        "Thinking",
-        "Pondering",
-        "Considering",
-        "Mulling",
-        "Reading",
-        "Cogitating",
-        "Deliberating",
-        "Puzzling",
-    ];
-    turn.map_or(VERBS[0], |t| VERBS[((t / 1000) % VERBS.len() as u64) as usize])
-}
-
-/// "✻ Pondering… 12s · esc to stop", until the first word or step.
-fn working_line(label: &str, since: Option<u64>, p: &Palette) -> El {
+/// "Thinking… 12s · Esc to stop", until the first word or step.
+fn working_line(s: &App, label: &str, p: &Palette) -> El {
     let mut r = row()
         .key("companion-working")
         .role("status")
         .label(format!("{label}…"))
-        .gap(7.0)
+        .gap(8.0)
         .center_y()
-        .child(spark(p, true, 13.0))
+        .child(activity_dots(p))
         .child(text(format!("{label}…")).font(theme::ui(12.5, 500.0)).color(p.secondary));
-    if let Some(since) = since {
-        r = r.child(elapsed(since, p));
+    if let Some(since) = s.companion.conversation.turn_started {
+        r = r.child(elapsed(s, since, p));
     }
     r
 }
 
 struct Suggestion {
-    glyph: &'static Icon,
     label: &'static str,
     prompt: String,
 }
 
 fn suggestions(document: Option<&str>) -> Vec<Suggestion> {
+    let suggest = |label, prompt| Suggestion { label, prompt };
     match document {
         Some(name) => vec![
-            Suggestion {
-                glyph: &ci::LIST,
-                label: "Summarize",
-                prompt: format!("Summarize {name} in a few bullet points."),
-            },
-            Suggestion {
-                glyph: &ci::BULB,
-                label: "Key ideas",
-                prompt: format!("Explain the key ideas in {name} as if I'm new to the topic."),
-            },
-            Suggestion {
-                glyph: &ci::TEXT_CHECK,
-                label: "Fix spelling",
-                prompt: format!(
-                    "Fix spelling and grammar mistakes in {name}. Don't change the meaning or style."
+            suggest("Summarize", format!("Summarize {name} in a few bullet points.")),
+            suggest(
+                "Explain key ideas",
+                format!("Explain the key ideas in {name} as if I’m new to the topic."),
+            ),
+            suggest(
+                "Fix spelling and grammar",
+                format!(
+                    "Fix spelling and grammar mistakes in {name}. Don’t change the meaning or style."
                 ),
-            },
-            Suggestion {
-                glyph: &ci::SCISSORS,
-                label: "Tighten it",
-                prompt: format!(
+            ),
+            suggest(
+                "Tighten the writing",
+                format!(
                     "Tighten the writing in {name}: cut repetition and filler, keep every point."
                 ),
-            },
+            ),
         ],
         None => vec![
-            Suggestion {
-                glyph: &icons::FOLDER,
-                label: "Tour the folder",
-                prompt: "Give me a quick tour of the documents in this folder.".into(),
-            },
-            Suggestion {
-                glyph: &ci::QUESTION,
-                label: "Open questions",
-                prompt: "Find open questions and TODOs across these documents.".into(),
-            },
+            suggest(
+                "Tour this folder",
+                "Give me a quick tour of the documents in this folder.".into(),
+            ),
+            suggest(
+                "Find open questions",
+                "Find open questions and TODOs across these documents.".into(),
+            ),
         ],
     }
 }
@@ -746,14 +738,13 @@ fn empty_state(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             row()
                 .key(format!("companion-suggestion-{i}"))
                 .h(30.0)
-                .px(11.0)
-                .gap(6.0)
+                .px(12.0)
                 .center_y()
-                .radius(15.0)
+                .radius(p.r(15.0))
                 .fill(p.paper)
                 .border(1.0, p.strong_line)
                 .hover(p.hover)
-                .hover_group()
+                .press(p.selected)
                 .press_scale(0.97)
                 .role("button")
                 .label(sug.label)
@@ -765,7 +756,6 @@ fn empty_state(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                         s.companion.send(&prompt, doc.as_deref(), folder.as_deref());
                     }
                 })
-                .child(icon(sug.glyph, 12.0).color(p.tertiary).group_color(p.accent))
                 .child(text(sug.label).font(theme::ui(12.0, 400.0)).color(p.secondary)),
         );
     }
@@ -777,17 +767,15 @@ fn empty_state(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .gap(8.0)
         .items_center()
         .child(
-            row().gap(8.0).center_y().max_w(super::MAX_WIDTH).child(spark(p, false, 21.0)).child(
-                text(
-                    scope
-                        .map(|s| format!("Ask about {s}"))
-                        .unwrap_or_else(|| "Ask about your documents".into()),
-                )
-                .font(serif(22.0, 400.0))
-                .color(p.text)
-                .truncate_middle()
-                .shrink(),
-            ),
+            text(
+                scope
+                    .map(|s| format!("Ask about {s}"))
+                    .unwrap_or_else(|| "Ask about your documents".into()),
+            )
+            .font(serif(22.0, 400.0))
+            .color(p.text)
+            .truncate_middle()
+            .max_w(shown_width(s) - 40.0),
         )
         .child(
             text(format!("{} {}", agent.name(), agent.reach()))
@@ -796,6 +784,9 @@ fn empty_state(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                 .wrap()
                 .align(rune::Align::Center),
         );
+    if let Some(notice) = notice(&s.companion, p) {
+        chips = col().w_full().child(notice.pt(8.0)).child(chips);
+    }
     col()
         .key("companion-empty")
         .w_full()
@@ -810,10 +801,8 @@ fn empty_state(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
 
 /// The question as a card across the transcript, with what it carried on a strip above it.
 fn user_message(m: &Message, p: &Palette) -> El {
-    let mut c = card(10.0, p.well.alpha(0.55), p.line)
-        .key(format!("companion-m-{}", m.id))
-        .w_full()
-        .clip_rounded(10.0);
+    let mut c =
+        card(10.0, p.well.alpha(0.55), p.line, p).key(format!("companion-m-{}", m.id)).w_full();
     if let Some(context) = &m.context {
         c = c
             .child(
@@ -823,7 +812,7 @@ fn user_message(m: &Message, p: &Palette) -> El {
                     .px(12.0)
                     .gap(6.0)
                     .center_y()
-                    .help(format!("Sent with the question: {context}"))
+                    .help(format!("Sent with this message: {context}"))
                     .child(icon(&icons::DOC, 11.0).color(p.accent))
                     .child(
                         text(context.clone())
@@ -896,7 +885,7 @@ fn live_label(steps: &[(usize, &Part)]) -> String {
     }
 }
 
-/// "Thought for 12s, read 2 files and searched the folder".
+/// "Thought for 12s, read 2 documents and searched the folder".
 fn summary(m: &Message, steps: &[(usize, &Part)]) -> String {
     let (mut reads, mut searches, mut fetches, mut others, mut declined) = (Vec::new(), 0, 0, 0, 0);
     let (mut thinking, mut thought) = (0.0, false);
@@ -930,7 +919,7 @@ fn summary(m: &Message, steps: &[(usize, &Part)]) -> String {
     match reads.as_slice() {
         [one] if !one.is_empty() => parts.push(format!("read {one}")),
         [] => {}
-        many => parts.push(format!("read {} files", many.len())),
+        many => parts.push(format!("read {} documents", many.len())),
     }
     if searches > 0 {
         parts.push(plural(searches, "searched the folder", "searched # times"));
@@ -972,7 +961,7 @@ fn activity(
     let mut head = row()
         .key(format!("companion-{id}"))
         .self_start()
-        .max_w(ROW_MAX + 40.0)
+        .max_w(shown_width(s) - LEADING - TRAILING)
         .min_w(0.0)
         .h(24.0)
         .gap(6.0)
@@ -981,11 +970,11 @@ fn activity(
         .label(label.clone())
         .help(if open { "Hide the steps" } else { "Show the steps" })
         .focusable(true)
-        .checked(open)
+        .expanded(open)
         .hover_group()
         .on_press(move |s: &mut App| s.companion.toggle_expanded(&toggle));
     if live {
-        head = head.child(spark(p, true, 12.0));
+        head = head.child(activity_dots(p));
     }
     head = head.child(
         text(label)
@@ -997,7 +986,7 @@ fn activity(
             .min_w(0.0),
     );
     if live && let Some(since) = c.conversation.turn_started {
-        head = head.child(elapsed(since, p));
+        head = head.child(elapsed(s, since, p));
     }
     head = head.child(
         icon(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 9.0)
@@ -1026,7 +1015,6 @@ fn step_row(
     p: &Palette,
     k: &rune_kit::Kit,
 ) -> El {
-    let t = tone(p);
     let c = &s.companion;
     let failed = matches!(step, Part::Tool(tool) if tool.state == ToolState::Error || tool_kind(tool) == "declined");
     let glyph: &'static Icon = match step {
@@ -1044,7 +1032,7 @@ fn step_row(
     };
     let mut gutter = col().w(16.0).self_stretch().items_center().child(
         el().h(18.0).center().child(icon(glyph, 11.0).color(if failed {
-            t.removed
+            p.removed
         } else {
             p.tertiary
         })),
@@ -1086,11 +1074,20 @@ fn step_row(
                 .child(if whole { t } else { t.max_lines(4) });
             if long && !whole {
                 col_ = col_.child(
-                    text("Show all")
+                    row()
                         .key(format!("companion-show-{key}"))
+                        .self_start()
+                        .h(24.0)
+                        .px(4.0)
+                        .ml(-4.0)
+                        .center_y()
+                        .radius(p.r(4.0))
+                        .hover(p.hover)
+                        .press(p.selected)
                         .role("button")
-                        .font(theme::ui(11.5, 500.0))
-                        .color(p.accent)
+                        .label("Show All")
+                        .focusable(true)
+                        .child(text("Show All").font(theme::ui(11.5, 500.0)).color(p.accent_text))
                         .on_press(move |s: &mut App| {
                             s.companion.expanded.insert(key.clone());
                         }),
@@ -1119,7 +1116,7 @@ fn step_row(
                 .center_y()
                 .help(tool.name.clone())
                 .child(
-                    rich(line, spans)
+                    rich(line.clone(), spans)
                         .font(theme::ui(12.0, 400.0))
                         .max_lines(2)
                         .truncate()
@@ -1133,7 +1130,9 @@ fn step_row(
             if has_detail {
                 r = r
                     .role("button")
+                    .label(line)
                     .focusable(true)
+                    .expanded(open)
                     .hover_group()
                     .on_press(move |s: &mut App| s.companion.toggle_expanded(&toggle))
                     .child(
@@ -1204,12 +1203,11 @@ fn assistant_message(s: &App, m: &Message, latest: bool, p: &Palette, k: &rune_k
     if streaming {
         match m.parts.last() {
             None => {
-                let started = c.conversation.turn_started;
-                out = out.child(working_line(verb(started), started, p));
+                out = out.child(working_line(s, "Thinking", p));
             }
-            Some(Part::Text(_)) => out = out.child(spark(p, true, 14.0).mt(-4.0)),
+            Some(Part::Text(_)) => out = out.child(activity_dots(p).h(14.0).mt(-4.0)),
             Some(Part::Change(change)) if !change.awaiting_review() => {
-                out = out.child(working_line("Working", c.conversation.turn_started, p))
+                out = out.child(working_line(s, "Continuing", p))
             }
             _ => {}
         }
@@ -1229,19 +1227,21 @@ fn assistant_message(s: &App, m: &Message, latest: bool, p: &Palette, k: &rune_k
         let button = row()
             .key(format!("companion-copy-{}", m.id))
             .self_start()
-            .h(22.0)
-            .ml(-5.0)
+            .h(24.0)
+            .ml(-6.0)
             .mt(-6.0)
-            .px(5.0)
+            .px(6.0)
             .gap(4.0)
             .center_y()
-            .radius(6.0)
+            .radius(p.r(6.0))
             .hover(p.hover)
+            .press(p.selected)
             .role("button")
             .label(if copied { "Copied" } else { "Copy Response" })
             .focusable(true)
             .on_press_tx(move |s: &mut App, tx: &mut Tx| {
                 tx.copy(content.clone());
+                tx.announce("Copied", LiveRegion::Polite);
                 s.companion.copied = Some((id.clone(), Instant::now()));
                 tx.wake_after(Duration::from_millis(1500));
             })
@@ -1257,47 +1257,35 @@ fn assistant_message(s: &App, m: &Message, latest: bool, p: &Palette, k: &rune_k
 }
 
 fn turn_error(message: Option<&str>, retry: String, p: &Palette) -> El {
-    let t = tone(p);
-    card(10.0, t.removed.alpha(0.07), t.removed.alpha(0.22))
+    card(10.0, p.removed.alpha(0.07), p.removed.alpha(0.22), p)
         .key("companion-error")
         .w_full()
-        .padding(11.0)
-        .gap(9.0)
+        .padding(12.0)
+        .gap(10.0)
         .child(
             row()
                 .w_full()
                 .gap(8.0)
                 .items_start()
-                .child(icon(&ci::WARNING, 12.0).color(t.removed).mt(3.0))
+                .child(icon(&ci::WARNING, 12.0).color(p.removed).mt(3.0))
                 .child(
-                    text(message.unwrap_or("Something went wrong.").to_string())
-                        .font(theme::ui(12.5, 400.0).lh(18.0))
-                        .color(p.text)
-                        .wrap()
-                        .selectable(true)
-                        .grow(1.0)
-                        .w(0.0),
+                    text(
+                        message
+                            .unwrap_or("The agent stopped without saying why. Try again.")
+                            .to_string(),
+                    )
+                    .font(theme::ui(12.5, 400.0).lh(18.0))
+                    .color(p.text)
+                    .wrap()
+                    .selectable(true)
+                    .grow(1.0)
+                    .w(0.0),
                 ),
         )
         .child(
-            row()
-                .key("companion-retry")
+            pill("companion-retry", None, "Try Again", Pill::Secondary, p)
                 .self_start()
                 .ml(20.0)
-                .h(26.0)
-                .px(10.0)
-                .gap(5.0)
-                .center_y()
-                .radius(7.0)
-                .fill(p.elevated)
-                .border(1.0, p.line)
-                .hover(p.hover)
-                .press_scale(0.97)
-                .role("button")
-                .label("Try again")
-                .focusable(true)
-                .child(icon(&ci::REFRESH, 11.0).color(p.text))
-                .child(text("Try again").font(theme::ui(12.0, 500.0)).color(p.text))
                 .on_press(move |s: &mut App| {
                     let (doc, folder) = super::context(s);
                     s.companion.send(&retry, doc.as_deref(), folder.as_deref());
@@ -1307,9 +1295,9 @@ fn turn_error(message: Option<&str>, retry: String, p: &Palette) -> El {
 
 fn sources(id: String, citations: &[Citation], expanded: bool, p: &Palette) -> El {
     let label = text(if citations.len() == 1 {
-        "Used 1 source".to_string()
+        "1 document read".to_string()
     } else {
-        format!("Used {} sources", citations.len())
+        format!("{} documents read", citations.len())
     })
     .font(theme::ui(11.5, 400.0))
     .color(p.tertiary);
@@ -1324,6 +1312,7 @@ fn sources(id: String, citations: &[Citation], expanded: bool, p: &Palette) -> E
                 c = c.child(
                     row()
                         .key(format!("companion-source-{i}-{}", citation.source_id))
+                        .h(24.0)
                         .gap(6.0)
                         .center_y()
                         .hover_group()
@@ -1339,7 +1328,7 @@ fn sources(id: String, citations: &[Citation], expanded: bool, p: &Palette) -> E
                             text(citation.label.clone())
                                 .font(theme::mono(11.0, 400.0))
                                 .color(p.secondary)
-                                .group_color(p.accent)
+                                .group_color(p.accent_text)
                                 .truncate_middle(),
                         ),
                 );
@@ -1357,11 +1346,11 @@ fn sources(id: String, citations: &[Citation], expanded: bool, p: &Palette) -> E
 /// arriving: words fade in and a half-typed table or emphasis waits to become one.
 fn reply_text(key: String, markdown: &str, streaming: bool, p: &Palette, k: &rune_kit::Kit) -> El {
     let heading = serif(16.0, 600.0).lh(22.0);
-    let small_heading = theme::ui(13.0, 600.0).lh(19.0);
+    let small_heading = serif(14.5, 600.0).lh(21.5);
     let style = rune_kit::MarkdownStyle::from_kit(k)
         .text(p.text)
         .muted(p.secondary)
-        .link(p.accent)
+        .link(p.accent_text)
         .body_font(serif(14.5, 400.0).lh(21.5))
         .heading_font(1, heading)
         .heading_font(2, heading)
@@ -1372,11 +1361,12 @@ fn reply_text(key: String, markdown: &str, streaming: bool, p: &Palette, k: &run
         .paragraph_margin(0.0, 9.0)
         .code_margin(9.0, 9.0)
         .list(20.0, 5.0)
-        .inline_code_text(p.accent)
+        // As in the document.
+        .inline_code_text(p.text)
         .code_block(p.paper, p.line)
         .code_block_font(theme::mono(11.5, 400.0).lh(16.0))
         .code_block_padding(11.0, 9.0)
-        .code_block_radius(8.0)
+        .code_block_radius(p.r(8.0))
         .selection(p.selection);
     let mut markdown = rune_kit::Markdown::new(markdown)
         .style(style)
@@ -1419,7 +1409,7 @@ fn open_reply_link(s: &mut App, href: &str, tx: &mut Tx) {
             }
         }
         Some(LinkTarget::Document(path, _)) => {
-            s.show_toast(format!("{} doesn't exist.", crate::files::display_name(&path)))
+            s.show_toast(format!("Couldn’t find {}.", crate::files::display_name(&path)))
         }
         _ => {}
     }
@@ -1428,25 +1418,23 @@ fn open_reply_link(s: &mut App, href: &str, tx: &mut Tx) {
 // MARK: Reasoning and tools
 
 fn detail_box(title: &str, body: &str, error: bool, p: &Palette) -> El {
-    let t = tone(p);
-    card(8.0, p.well, p.line)
+    card(8.0, p.well, p.line, p)
         .w_full()
-        .clip_rounded(8.0)
         .child(
             text(title.to_lowercase())
                 .font(theme::mono(10.0, 500.0))
                 .color(p.tertiary)
-                .px(9.0)
+                .px(10.0)
                 .pt(6.0),
         )
         .child(
             col().w_full().max_h(160.0).scroll_xy().child(
                 text(body.to_string())
                     .font(theme::mono(11.0, 400.0).lh(15.0))
-                    .color(if error { t.removed } else { p.text })
+                    .color(if error { p.removed } else { p.text })
                     .selectable(true)
                     .selection_color(p.selection)
-                    .px(9.0)
+                    .px(10.0)
                     .pt(3.0)
                     .pb(7.0),
             ),
@@ -1456,12 +1444,11 @@ fn detail_box(title: &str, body: &str, error: bool, p: &Palette) -> El {
 // MARK: Change cards
 
 fn change_card(s: &App, change: &ChangePart, p: &Palette) -> El {
-    let t = tone(p);
     let settled = matches!(change.status, ChangeStatus::Rejected | ChangeStatus::Failed);
     let additions: i64 = change.files.iter().map(|f| f.additions).sum();
     let deletions: i64 = change.files.iter().map(|f| f.deletions).sum();
     let title = match change.files.len() {
-        0 => "Proposed change".to_string(),
+        0 => "Suggested edit".to_string(),
         1 => change.files[0].display_path.clone(),
         n => format!("{n} documents"),
     };
@@ -1472,13 +1459,13 @@ fn change_card(s: &App, change: &ChangePart, p: &Palette) -> El {
         .w_full()
         .h(34.0)
         .px(10.0)
-        .gap(7.0)
+        .gap(8.0)
         .center_y()
         .child(icon(if added { &ci::DOC_PLUS } else { &ci::PENCIL }, 13.0).color(p.tertiary))
         .child(
             text(title.clone())
                 .font(theme::mono(11.5, 500.0))
-                .color(p.text)
+                .color(if settled { p.secondary } else { p.text })
                 .truncate_middle()
                 .help(title.clone())
                 .grow(1.0)
@@ -1487,26 +1474,18 @@ fn change_card(s: &App, change: &ChangePart, p: &Palette) -> El {
     if additions > 0 || deletions > 0 {
         head = head.child(
             row()
-                .gap(5.0)
-                .child(text(format!("+{additions}")).font(theme::mono(11.0, 400.0)).color(t.added))
+                .gap(6.0)
+                .child(text(format!("+{additions}")).font(theme::mono(11.0, 400.0)).color(p.added))
                 .child(
-                    text(format!("−{deletions}")).font(theme::mono(11.0, 400.0)).color(t.removed),
+                    text(format!("−{deletions}")).font(theme::mono(11.0, 400.0)).color(p.removed),
                 ),
         );
     }
-    head = head.child(status_pill(change, p, &t));
+    if let Some(status) = status_label(change, p) {
+        head = head.child(status);
+    }
 
-    let mut c = col()
-        .key(format!("companion-change-{}", change.tool_call_id))
-        .w_full()
-        .radius(10.0)
-        .fill(p.paper)
-        .border(1.0, if change.awaiting_review() { p.accent.alpha(0.55) } else { p.line })
-        .clip_rounded(10.0)
-        .opacity(if settled { 0.7 } else { 1.0 })
-        .role("group")
-        .label(format!("Change to {title}"))
-        .child(head);
+    let mut c = col().w_full().clip_rounded(p.r(10.0)).child(head);
     for file in &change.files {
         c = c.child(hairline(p));
         if change.files.len() > 1 {
@@ -1520,106 +1499,85 @@ fn change_card(s: &App, change: &ChangePart, p: &Palette) -> El {
             );
         }
         let key = format!("{}:{}", change.tool_call_id, file.path);
-        c = c.child(diff(s, &key, file, settled, p, &t));
+        c = c.child(diff(s, &key, file, settled, p));
     }
     if let Some(error) = change.error.as_ref().filter(|_| change.status == ChangeStatus::Failed) {
         c = c.child(hairline(p)).child(
-            text(error.clone()).font(theme::ui(11.5, 400.0)).color(t.removed).wrap().padding(10.0),
+            text(error.clone())
+                .font(theme::ui(11.5, 400.0).lh(16.0))
+                .color(p.removed)
+                .wrap()
+                .padding(10.0),
         );
     }
-    if change.awaiting_review()
-        || (change.status == ChangeStatus::Applied && !change.files.is_empty())
+    if (change.awaiting_review() || change.status == ChangeStatus::Applied)
+        && let [file] = change.files.as_slice()
+        && file.status != FileStatus::Deleted
     {
-        let mut actions = row().w_full().gap(6.0).center_y().px(8.0).py(7.0);
-        if change.files.len() == 1 && change.files[0].status != FileStatus::Deleted {
-            let path = PathBuf::from(&change.files[0].path);
-            actions = actions.child(
-                pill(
-                    format!("companion-open-{}", change.tool_call_id),
-                    None,
-                    "Open Document",
-                    Pill::Quiet,
-                    p,
-                )
-                .ml(-4.0)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                    s.open_paths(std::slice::from_ref(&path), tx)
-                }),
-            );
-        }
-        actions = actions.child(el().grow(1.0));
-        if let Some(permission) = change.permission_id.clone().filter(|_| change.awaiting_review())
-        {
-            let decline = permission.clone();
-            actions = actions
-                .child(
-                    pill(
-                        format!("companion-decline-{}", change.tool_call_id),
-                        None,
-                        "Decline",
-                        Pill::Secondary,
-                        p,
-                    )
-                    .on_press(move |s: &mut App| s.companion.review(&decline, Decision::Reject)),
-                )
-                .child(
-                    pill(
-                        format!("companion-accept-{}", change.tool_call_id),
-                        Some(&icons::CHECK),
-                        "Accept",
-                        Pill::Primary,
-                        p,
-                    )
-                    .on_press(move |s: &mut App| {
-                        s.companion.review(&permission, Decision::Approve)
-                    }),
-                );
-        }
-        c = c.child(hairline(p)).child(actions);
+        let path = PathBuf::from(&file.path);
+        let open = pill(
+            format!("companion-open-{}", change.tool_call_id),
+            None,
+            "Open Document",
+            Pill::Quiet,
+            p,
+        )
+        .ml(-4.0)
+        .on_press_tx(move |s: &mut App, tx: &mut Tx| s.open_paths(std::slice::from_ref(&path), tx));
+        c = c.child(hairline(p)).child(row().w_full().px(8.0).py(7.0).child(open));
     }
-    c
+    let waiting = if change.awaiting_review() { ", waiting for review" } else { "" };
+    col()
+        .key(format!("companion-change-{}", change.tool_call_id))
+        .w_full()
+        .radius(p.r(10.0))
+        .fill(p.paper)
+        .role("group")
+        .label(format!("Edit to {title}{waiting}"))
+        .child(c)
+        .child(theme::ring(
+            p.r(10.0),
+            if change.awaiting_review() { p.accent.alpha(0.55) } else { p.line },
+        ))
 }
 
-fn status_pill(change: &ChangePart, p: &Palette, t: &Tone) -> El {
+/// How the edit went. One still waiting says nothing here: its outline and the review bar do.
+fn status_label(change: &ChangePart, p: &Palette) -> Option<El> {
     if change.applying() {
-        return row()
-            .gap(5.0)
-            .center_y()
-            .child(activity_dots(p))
-            .child(text("Applying").font(theme::ui(11.0, 500.0)).color(p.secondary));
+        return Some(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(activity_dots(p))
+                .child(text("Applying").font(theme::ui(11.0, 500.0)).color(p.secondary)),
+        );
     }
-    let (label, glyph, color): (&str, Option<&'static Icon>, Color) = match change.status {
-        ChangeStatus::Pending => ("Review", None, p.accent),
-        ChangeStatus::Applied => ("Applied", Some(&icons::CHECK), t.added),
-        ChangeStatus::Rejected => ("Declined", Some(&ci::UNDO), p.secondary),
-        ChangeStatus::Failed => ("Failed", Some(&ci::XMARK), t.removed),
+    let (label, glyph, color): (&str, &'static Icon, Color) = match change.status {
+        ChangeStatus::Pending => return None,
+        ChangeStatus::Applied => ("Applied", &icons::CHECK, p.added),
+        ChangeStatus::Rejected => ("Declined", &ci::UNDO, p.secondary),
+        ChangeStatus::Failed => ("Failed", &ci::XMARK, p.removed),
     };
-    let mut r = row().h(20.0).px(7.0).gap(4.0).center_y().radius(10.0).fill(color.alpha(0.12));
-    r = match glyph {
-        Some(g) => r.child(icon(g, 10.0).color(color)),
-        None => r.child(el().size(5.0, 5.0).radius(2.5).fill(color)),
-    };
-    r.child(text(label).font(theme::ui(11.0, 500.0)).color(color))
+    Some(
+        row()
+            .gap(4.0)
+            .center_y()
+            .child(icon(glyph, 10.0).color(color))
+            .child(text(label).font(theme::ui(11.0, 500.0)).color(color)),
+    )
 }
 
 /// Lines a long diff shows before "Show All".
 const PREVIEW_LINES: usize = 14;
 
 /// A unified diff, long ones cut to a preview so the conversation stays readable.
-fn diff(
-    s: &App,
-    key: &str,
-    file: &FileChange,
-    collapsed_by_default: bool,
-    p: &Palette,
-    t: &Tone,
-) -> El {
+fn diff(s: &App, key: &str, file: &FileChange, collapsed_by_default: bool, p: &Palette) -> El {
     let hunks = logic::parse_diff(&file.patch);
     if hunks.is_empty() {
         let note = if file.status == FileStatus::Deleted {
             "Deletes this document."
         } else {
-            "No preview available."
+            "No preview for this edit."
         };
         return col()
             .w_full()
@@ -1640,26 +1598,29 @@ fn diff(
             c = c.child(text("⋯").font(font).color(p.tertiary).pl(34.0).py(1.0));
         }
         for line in hunk.lines.iter().take(remaining) {
-            let (marker, mark_color, fill) = match line.kind {
-                DiffKind::Add => ("+", t.added, Some(t.added.alpha(0.11))),
-                DiffKind::Remove => ("−", t.removed, Some(t.removed.alpha(0.10))),
+            let (marker, mark_color, fill, spoken) = match line.kind {
+                DiffKind::Add => ("+", p.added, Some(p.added.alpha(0.11)), "Added: "),
+                DiffKind::Remove => ("−", p.removed, Some(p.removed.alpha(0.10)), "Removed: "),
                 // An empty text has no line height.
-                DiffKind::Context => (" ", p.tertiary, None),
+                DiffKind::Context => (" ", p.tertiary, None, ""),
             };
             let number = if line.kind == DiffKind::Remove { line.old_line } else { line.new_line };
             let mut r = row()
                 .w_full()
                 .items_start()
                 .py(1.5)
+                .role("group")
+                .label(format!("{spoken}{}", line.text))
                 .child(
                     text(number.map(|n| n.to_string()).unwrap_or_default())
                         .font(font)
                         .color(p.tertiary)
                         .w(28.0)
                         .align(rune::Align::End)
-                        .mr(6.0),
+                        .mr(6.0)
+                        .a11y_hidden(),
                 )
-                .child(text(marker).font(font).color(mark_color).w(12.0))
+                .child(text(marker).font(font).color(mark_color).w(12.0).a11y_hidden())
                 .child(
                     text(if line.text.is_empty() { " ".to_string() } else { line.text.clone() })
                         .font(font)
@@ -1690,6 +1651,7 @@ fn diff(
                 .hover_group()
                 .role("button")
                 .focusable(true)
+                .expanded(show_all)
                 .on_press(move |s: &mut App| {
                     s.companion.diff_open.insert(key.clone(), !show_all);
                 })
@@ -1727,64 +1689,61 @@ fn review_bar(s: &App, change: &ChangePart, p: &Palette) -> El {
     let (doc, _) = super::context(s);
     let elsewhere = first
         .filter(|f| doc.as_deref() != Some(Path::new(&f.path)) && f.status != FileStatus::Deleted);
-    let mut r = card(12.0, p.paper, p.accent.alpha(0.35)).key("companion-review").w_full().child(
-        row()
+    let title = col()
+        .gap(1.0)
+        .grow(1.0)
+        .w(0.0)
+        .min_w(0.0)
+        .help(label.clone())
+        .child(text("Suggested edit").font(theme::ui(12.5, 500.0)).color(p.text).truncate())
+        .child(text(label).font(theme::mono(11.0, 400.0)).color(p.tertiary).truncate_middle());
+    let mut buttons = row().gap(6.0).center_y();
+    if let Some(f) = elsewhere {
+        let path = PathBuf::from(&f.path);
+        buttons = buttons.child(
+            pill("companion-review-open", None, "Open", Pill::Quiet, p)
+                .help(format!("Open {}", f.display_path))
+                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                    s.open_paths(std::slice::from_ref(&path), tx)
+                }),
+        );
+    }
+    if let Some(permission) = change.permission_id.clone() {
+        // The buttons go once pressed: the keyboard goes on in the message field.
+        let decide = |permission: String, decision: Decision| {
+            move |s: &mut App| {
+                s.companion.review(&permission, decision);
+                s.companion.composer.focused = true;
+            }
+        };
+        buttons = buttons
+            .child(
+                pill("companion-review-decline", None, "Decline", Pill::Secondary, p)
+                    .help(crate::platform::label("Decline (⌘⌫)"))
+                    .on_press(decide(permission.clone(), Decision::Reject)),
+            )
+            .child(
+                pill("companion-review-accept", None, "Accept", Pill::Primary, p)
+                    .help(crate::platform::label("Accept (⌘↩)"))
+                    .on_press(decide(permission, Decision::Approve)),
+            );
+    }
+    // In a narrow panel the buttons take a line of their own.
+    let body = if shown_width(s) < 340.0 {
+        col()
             .w_full()
             .gap(8.0)
-            .center_y()
-            .pl(10.0)
-            .pr(8.0)
-            .py(8.0)
-            .child(el().size(6.0, 6.0).radius(3.0).fill(p.accent).ml(2.0))
-            .child(
-                col()
-                    .gap(1.0)
-                    .grow(1.0)
-                    .w(0.0)
-                    .help(label.clone())
-                    .child(text("Suggested edit").font(theme::ui(12.5, 500.0)).color(p.text))
-                    .child(
-                        text(label)
-                            .font(theme::mono(11.0, 400.0))
-                            .color(p.tertiary)
-                            .truncate_middle(),
-                    ),
-            )
-            .child({
-                let mut buttons = row().gap(6.0).center_y();
-                if let Some(f) = elsewhere {
-                    let path = PathBuf::from(&f.path);
-                    buttons = buttons.child(
-                        pill("companion-review-show", None, "Show", Pill::Quiet, p)
-                            .help(format!("Open {}", f.display_path))
-                            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                                s.open_paths(std::slice::from_ref(&path), tx)
-                            }),
-                    );
-                }
-                if let Some(permission) = change.permission_id.clone() {
-                    let decline = permission.clone();
-                    buttons = buttons
-                        .child(
-                            pill("companion-review-decline", None, "Decline", Pill::Secondary, p)
-                                .help(crate::platform::label("Decline (⌘⌫)"))
-                                .on_press(move |s: &mut App| {
-                                    s.companion.review(&decline, Decision::Reject)
-                                }),
-                        )
-                        .child(
-                            pill("companion-review-accept", None, "Accept", Pill::Primary, p)
-                                .help(crate::platform::label("Accept (⌘↩)"))
-                                .on_press(move |s: &mut App| {
-                                    s.companion.review(&permission, Decision::Approve)
-                                }),
-                        );
-                }
-                buttons
-            }),
-    );
-    r = r.transition(rune::Transition::opacity());
-    row().w_full().pl(LEADING).pr(TRAILING).pt(6.0).child(r)
+            .child(row().w_full().child(title))
+            .child(row().w_full().justify_end().child(buttons))
+    } else {
+        row().w_full().gap(8.0).center_y().child(title).child(buttons)
+    };
+    let bar = card(12.0, p.paper, p.accent.alpha(0.35), p)
+        .key("companion-review")
+        .w_full()
+        .child(body.pl(12.0).pr(8.0).py(8.0))
+        .transition(rune::Transition::opacity());
+    row().w_full().pl(LEADING).pr(TRAILING).pt(6.0).child(bar)
 }
 
 // MARK: Composer
@@ -1835,7 +1794,11 @@ fn mention_query(text: &str) -> Option<String> {
 
 impl super::Companion {
     fn update_mention(&mut self) {
-        let query = mention_query(&self.composer.text);
+        let at = self.composer.text.rfind('@');
+        if self.mention_closed != at {
+            self.mention_closed = None;
+        }
+        let query = mention_query(&self.composer.text).filter(|_| self.mention_closed.is_none());
         if query != self.mention {
             self.mention_index = 0;
         }
@@ -1851,6 +1814,7 @@ impl super::Companion {
         self.composer.replace_text(text);
         self.mention = Some(String::new());
         self.mention_index = 0;
+        self.mention_closed = None;
         self.composer.focused = true;
     }
 
@@ -1868,13 +1832,24 @@ impl super::Companion {
 
 fn submit(s: &mut App) {
     let text = s.companion.composer.text.clone();
-    if text.trim().is_empty() || s.companion.conversation.streaming {
+    if text.trim().is_empty() {
+        return;
+    }
+    let conversation = &s.companion.conversation;
+    if conversation.streaming {
+        let why = if conversation.pending_change().is_some() {
+            "Accept or decline the edit first."
+        } else {
+            super::WAIT_FOR_REPLY
+        };
+        s.show_toast(why.into());
         return;
     }
     let (doc, folder) = super::context(s);
     s.companion.send(&text, doc.as_deref(), folder.as_deref());
     s.companion.composer.clear();
     s.companion.mention = None;
+    s.companion.mention_closed = None;
 }
 
 fn composer_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1896,12 +1871,15 @@ fn composer_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 c.pick_mention(&pick);
                 return true;
             }
-            Key::Escape => {
-                c.mention = None;
-                return true;
-            }
             _ => {}
         }
+    }
+    let c = &mut s.companion;
+    let listed = !results.is_empty() || c.mention.as_ref().is_some_and(|q| !q.is_empty());
+    if ev.key == Key::Escape && listed {
+        c.mention = None;
+        c.mention_closed = c.composer.text.rfind('@');
+        return true;
     }
     if ev.mods.cmd && matches!(ev.key, Key::Enter | Key::Command('.')) {
         return panel_key(s, ev, tx);
@@ -1919,18 +1897,25 @@ fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
     outer = if centered { outer } else { outer.pb(GUTTER).pt(8.0) };
 
     let results = mention_results(s);
-    if c.mention.is_some() && !results.is_empty() {
+    let unmatched = results.is_empty() && c.mention.as_ref().is_some_and(|q| !q.is_empty());
+    if unmatched || (c.mention.is_some() && !results.is_empty()) {
         let mut list = col()
             .key("companion-mentions")
             .w_full()
             .gap(1.0)
             .padding(4.0)
-            .radius(10.0)
+            .radius(p.r(10.0))
             .fill(p.elevated)
-            .border(1.0, p.line)
+            .border(1.0, p.float_line())
             .shadow(3.0, 20.0, p.shadow)
             .role("listbox")
+            .label("Documents")
             .mb(6.0);
+        if unmatched {
+            list = list.child(row().h(26.0).px(8.0).center_y().child(
+                text("No matching documents").font(theme::ui(12.5, 400.0)).color(p.secondary),
+            ));
+        }
         for (i, path) in results.iter().enumerate() {
             let parent = path.parent().map(Path::to_path_buf);
             let folder_label = match (parent.as_deref(), folder.as_deref()) {
@@ -1944,20 +1929,31 @@ fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
                 .w_full()
                 .h(26.0)
                 .px(8.0)
-                .gap(7.0)
+                .gap(8.0)
                 .center_y()
-                .radius(6.0)
+                .radius(p.r(6.0))
                 .hover(p.hover)
+                .press(p.selected)
+                .motion(Spring::NONE)
                 .role("option")
+                .label(file_name(path))
+                .checked(i == c.mention_index)
                 .on_press(move |s: &mut App| s.companion.pick_mention(&pick))
                 .child(icon(&icons::DOC, 12.0).color(p.tertiary))
-                .child(text(file_name(path)).font(theme::ui(12.5, 400.0)).color(p.text).truncate())
+                .child(
+                    text(file_name(path))
+                        .font(theme::ui(12.5, 400.0))
+                        .color(p.text)
+                        .truncate()
+                        .help_when_truncated(file_name(path)),
+                )
                 .child(el().grow(1.0))
                 .child(
-                    text(folder_label)
+                    text(folder_label.clone())
                         .font(theme::mono(10.5, 400.0))
                         .color(p.tertiary)
-                        .truncate_head(),
+                        .truncate_head()
+                        .help_when_truncated(folder_label),
                 );
             if i == c.mention_index {
                 r = r.fill(p.selected);
@@ -1969,10 +1965,11 @@ fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
 
     let mut card_col = col()
         .w_full()
-        .radius(16.0)
+        .radius(p.r(16.0))
         .fill(p.paper)
         .border(1.0, if c.composer.focused { p.accent.alpha(0.45) } else { p.strong_line })
-        .shadow(2.0, 8.0, Color::BLACK.alpha(0.05))
+        .shadow(2.0, 8.0, p.shadow.alpha(p.shadow.a * 0.5))
+        .role("group")
         // A press anywhere on the card puts the caret in the message field.
         .on_press(|s: &mut App| s.companion.composer.focused = true);
 
@@ -1996,13 +1993,16 @@ fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
     }
 
     let has_question = c.conversation.messages.iter().any(|m| m.role == Role::User);
-    let placeholder = match (&doc, has_question) {
-        (_, true) => "Reply…".to_string(),
-        (Some(d), false) if c.agent.edits() => {
-            format!("Ask about {}, or ask for an edit…", file_name(d))
-        }
-        (Some(d), false) => format!("Ask about {}…", file_name(d)),
-        (None, false) => "Ask about your documents…".to_string(),
+    let placeholder = if c.conversation.pending_change().is_some() {
+        "Accept or decline the edit to continue…"
+    } else if streaming {
+        "Write your next message…"
+    } else if has_question {
+        "Reply…"
+    } else if c.agent.edits() {
+        "Ask a question or request an edit…"
+    } else {
+        "Ask a question…"
     };
     let field = rune::text_input(&c.composer, theme::ui(13.5, 400.0).lh(19.0))
         .key("companion-input")
@@ -2014,7 +2014,12 @@ fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
         .on_edit(|s: &mut App| &mut s.companion.composer)
         .on_submit(|s: &mut App, _tx: &mut Tx| submit(s))
         .on_input_change(|s: &mut App, _tx: &mut Tx| s.companion.update_mention())
-        .on_input_key(composer_key);
+        .on_input_key(composer_key)
+        .active_descendant(if results.is_empty() {
+            String::new()
+        } else {
+            format!("companion-mention-{}", c.mention_index.min(results.len() - 1))
+        });
     card_col = card_col.child(
         el().key("companion-field")
             .w_full()
@@ -2027,23 +2032,16 @@ fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
 
     let has_documents = s.tab().scan.as_ref().is_some_and(|sc| !sc.tree.is_empty());
     let mut bar = row().w_full().px(8.0).pb(8.0).gap(2.0).center_y().child(
-        icon_button(
-            "companion-mention",
-            &ci::AT,
-            "Mention a Document",
-            28.0,
-            14.0,
-            p,
-            has_documents,
-        )
-        .on_press(|s: &mut App| s.companion.start_mention()),
+        icon_button("companion-mention", &ci::AT, "Add a Document", 28.0, 14.0, p, has_documents)
+            .help(if has_documents {
+                "Add a Document"
+            } else {
+                "Open a folder to add its documents"
+            })
+            .on_press(|s: &mut App| s.companion.start_mention()),
     );
     if let Some(d) = &doc {
-        let reach = if c.agent.edits() {
-            "and can suggest edits to it, for you to approve"
-        } else {
-            "but can’t edit it"
-        };
+        let reach = if c.agent.edits() { "and suggest edits" } else { "but can’t edit it" };
         bar = bar.child(
             composer_chip(
                 "companion-chip-doc",
@@ -2054,36 +2052,34 @@ fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
                 false,
                 p,
             )
-            .help(format!(
-                "{} sees that you are viewing {}, {reach}.",
-                c.agent.name(),
-                d.display()
-            )),
+            .help(format!("{} can read {} {reach}.", c.agent.name(), d.display())),
         );
     }
     bar = bar.child(el().grow(1.0).min_w(6.0)).child(model_picker(c, p));
     let stop_help = if c.conversation.pending_change().is_some() {
         "Stop and decline the edit"
     } else {
-        "Stop (esc)"
+        "Stop (Esc)"
     };
+    let send_help = if crate::platform::MAC { "Send (↩)" } else { "Send (Enter)" };
     let active = streaming || !c.composer.text.trim().is_empty();
     let send = row()
-        .key(if streaming { "companion-stop" } else { "companion-send" })
+        // One key for both, so pressing Send doesn't remove the button that has the keyboard.
+        .key("companion-send")
         .size(28.0, 28.0)
         .ml(4.0)
         .center()
-        .radius(8.0)
+        .radius(p.r(8.0))
         .fill(p.accent.alpha(if active { 1.0 } else { 0.35 }))
         .role("button")
         .label(if streaming { "Stop" } else { "Send" })
-        .help(if streaming { stop_help } else { "Send (↩)" })
+        .help(if streaming { stop_help } else { send_help })
         .child(
             icon(
                 if streaming { &icons::STOP } else { &ci::ARROW_UP },
                 if streaming { 11.0 } else { 14.0 },
             )
-            .color(tone(p).on_accent),
+            .color(p.on_accent),
         );
     let send = if !active {
         send.disabled(true)
@@ -2114,7 +2110,7 @@ fn composer_chip(
         .center_y()
         .shrink()
         .min_w(0.0)
-        .radius(8.0)
+        .radius(p.r(8.0))
         .label(title.clone());
     if let Some(g) = glyph {
         r = r.child(icon(g, 12.0).color(tint));
@@ -2128,6 +2124,7 @@ fn composer_chip(
         r = r
             .child(icon(&icons::CHEVRON_DOWN, 8.0).color(p.tertiary))
             .hover(p.hover)
+            .press(p.selected)
             .press_scale(0.97);
     }
     r
@@ -2148,13 +2145,13 @@ fn chip(
 ) -> El {
     let mut c = row()
         .key(key.clone())
-        .h(20.0)
+        .h(24.0)
         .max_w(180.0)
-        .pl(7.0)
-        .pr(if remove.is_some() { 3.0 } else { 8.0 })
+        .pl(8.0)
+        .pr(if remove.is_some() { 0.0 } else { 8.0 })
         .gap(4.0)
         .center_y()
-        .radius(10.0)
+        .radius(p.r(12.0))
         .fill(p.hover)
         .border(1.0, p.line)
         .child(icon(glyph, 11.0).color(p.tertiary))
@@ -2168,10 +2165,11 @@ fn chip(
         c = c.child(
             row()
                 .key(format!("{key}-remove"))
-                .size(14.0, 14.0)
+                .size(24.0, 24.0)
                 .center()
-                .radius(7.0)
+                .radius(p.r(12.0))
                 .hover(p.hover)
+                .press(p.selected)
                 .role("button")
                 .label(format!("Remove {title}"))
                 .focusable(true)
@@ -2208,7 +2206,7 @@ fn model_picker(c: &super::Companion, p: &Palette) -> El {
         state.unavailable_reason.clone().unwrap_or_default()
     } else {
         match state.current_option() {
-            Some(o) if c.agent.is_acp() => format!("{} — choose the model and effort", o.name),
+            Some(o) if c.agent.is_acp() => format!("{}. Change model or effort.", o.name),
             Some(o) => format!("{} · {}", o.name, o.provider_name),
             None => "Choose a model".into(),
         }
@@ -2225,9 +2223,11 @@ fn model_picker(c: &super::Companion, p: &Palette) -> El {
     if c.agent.is_acp() {
         return b
             .focusable(true)
+            .has_popup(HasPopup::Menu)
             .on_press_tx(|s: &mut App, tx: &mut Tx| open_acp_model_menu(s, tx));
     }
     b.focusable(true)
+        .has_popup(HasPopup::Dialog)
         .expanded(c.picker == Some(PickerFor::Composer))
         .on_press_tx(|s: &mut App, tx: &mut Tx| picker::open(s, PickerFor::Composer, tx))
 }
@@ -2258,7 +2258,7 @@ fn open_acp_model_menu(s: &mut App, tx: &mut Tx) {
         menu = menu
             .item(PopupItem::new("effort", format!("{name} sets its own effort.")).enabled(false));
     } else {
-        menu = menu.item(PopupItem::new("effort", "Effort: faster ↔ more thorough").enabled(false));
+        menu = menu.item(PopupItem::new("effort", "Effort").enabled(false));
         for o in &state.efforts {
             menu = menu.item(
                 PopupItem::new(format!("e:{}", o.value), o.name.clone())
@@ -2386,5 +2386,121 @@ mod tests {
         assert!(reply_link("file:///etc/passwd", "/docs").is_none());
         assert!(reply_link("x-apple.systempreferences:com.apple", "/docs").is_none());
         assert!(reply_link("#top", "/docs").is_none());
+    }
+
+    fn window() -> rune::Runtime<App> {
+        let env = rune::Env { system_dark: false, scale: 2.0 };
+        let app = App::new("test".into(), Vec::new());
+        let mut rt = rune::Runtime::new(app, crate::ui::view, (1100.0, 800.0), env);
+        rt.on_key = Some(crate::ui::on_key);
+        rt.update(|s, _| s.companion.demo());
+        rt.frame(0.0);
+        rt
+    }
+
+    fn press(rt: &mut rune::Runtime<App>, key: Key) {
+        rt.key(KeyEvent { key, mods: rune::Mods::default() });
+        rt.frame(1.0);
+    }
+
+    #[test]
+    fn deciding_an_edit_leaves_the_keyboard_in_the_message_field() {
+        for button in ["companion-review-accept", "companion-review-decline"] {
+            let mut rt = window();
+            rt.update(|s, _| s.companion.composer.focused = false);
+            rt.click(button);
+            rt.frame(1.0);
+            assert!(rt.find(button).is_none(), "{button} goes once pressed");
+            assert!(rt.state.companion.composer.focused, "after {button}");
+        }
+    }
+
+    #[test]
+    fn a_failed_accept_says_why_and_offers_it_again() {
+        let mut rt = window();
+        assert!(rt.find("companion-notice").is_none());
+        rt.update(|s, _| s.companion.conversation.error = Some("Couldn’t save.".into()));
+        rt.frame(1.0);
+        assert!(rt.find("companion-notice").is_some());
+        assert!(rt.find("companion-review-accept").is_some());
+        rt.click("companion-review-accept");
+        rt.frame(1.0);
+        assert!(rt.find("companion-notice").is_none(), "trying again clears it");
+    }
+
+    #[test]
+    fn accepting_an_edit_that_no_longer_waits_fails_it() {
+        let mut rt = window();
+        rt.update(|s, _| s.companion.setup(std::sync::Arc::new(|| ())));
+        rt.click("companion-review-accept");
+        // The agent's side answers from its own thread.
+        let began = std::time::Instant::now();
+        while rt.state.companion.conversation.error.is_none() && began.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.update(|s, tx| _ = s.companion.poll(tx));
+        }
+        rt.frame(1.0);
+        assert!(rt.find("companion-notice").is_some());
+        assert!(rt.find("companion-review").is_none(), "it isn’t offered again");
+        let c = &rt.state.companion.conversation;
+        let failed = c
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .any(|p| matches!(p, Part::Change(c) if c.status == ChangeStatus::Failed));
+        assert!(failed);
+    }
+
+    #[test]
+    fn enter_while_an_edit_waits_keeps_the_message() {
+        let mut rt = window();
+        rt.update(|s, _| {
+            s.companion.composer = rune::TextEdit::new("And the title?");
+            submit(s);
+        });
+        let c = &rt.state.companion;
+        assert_eq!(c.composer.text, "And the title?");
+        assert!(c.conversation.pending_change().is_some());
+        assert!(rt.state.toast.is_some());
+    }
+
+    #[test]
+    fn escape_keeps_a_mention_closed_until_the_next_one() {
+        let mut rt = window();
+        let type_in = |rt: &mut rune::Runtime<App>, text: &str| {
+            rt.update(|s, _| {
+                s.companion.composer.text = text.into();
+                s.companion.composer.focused = true;
+                s.companion.update_mention();
+            });
+            rt.frame(1.0);
+        };
+        type_in(&mut rt, "see @zz");
+        assert_eq!(rt.state.companion.mention.as_deref(), Some("zz"));
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.companion.mention, None);
+        type_in(&mut rt, "see @zzq");
+        assert_eq!(rt.state.companion.mention, None, "typing on doesn’t reopen it");
+        type_in(&mut rt, "see @zzq and @n");
+        assert_eq!(rt.state.companion.mention.as_deref(), Some("n"));
+    }
+
+    #[test]
+    fn arrow_keys_resize_the_panel_within_its_limits() {
+        let mut rt = window();
+        rt.update(|s, tx| {
+            s.companion.width = 380.0;
+            tx.focus("companion-resize", true);
+        });
+        rt.frame(1.0);
+        press(&mut rt, Key::Left);
+        assert_eq!(rt.state.companion.width, 388.0);
+        press(&mut rt, Key::Right);
+        press(&mut rt, Key::Right);
+        assert_eq!(rt.state.companion.width, 372.0);
+        rt.update(|s, _| s.companion.width = crate::companion::MIN_WIDTH);
+        rt.frame(1.0);
+        press(&mut rt, Key::Right);
+        assert_eq!(rt.state.companion.width, crate::companion::MIN_WIDTH);
     }
 }

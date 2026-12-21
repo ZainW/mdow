@@ -57,6 +57,7 @@ impl Conversation {
         self.streaming = false;
         self.turn_started = None;
         self.warnings.clear();
+        self.tags.clear();
         self.error = None;
     }
 
@@ -471,6 +472,15 @@ mod tests {
         c.add_tag(ContextTag::new("/a.md"));
         assert_eq!(c.tags.len(), 1);
         c.remove_tag("tag:/a.md");
+        assert!(c.tags.is_empty());
+    }
+
+    #[test]
+    fn a_new_chat_drops_the_attached_documents() {
+        let mut c = Conversation::default();
+        c.add_tag(ContextTag::new("/docs/a.md"));
+        assert_eq!(c.tags.len(), 1);
+        c.reset();
         assert!(c.tags.is_empty());
     }
 }
