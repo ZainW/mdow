@@ -16,7 +16,10 @@ use rune::{
     PopupMenu, ScrollSpec, Span, Spring, TextStyle, Tx, col, el, icon, rich, row, text,
 };
 use rune_kit::headless::{self, Disclosure, DragDirection, LineKind};
-use rune_kit::{Button, ButtonVariant, Callout, ControlSize, CopyButton, Kit, ScrollBar};
+use rune_kit::{
+    Button, ButtonVariant, Callout, ControlSize, CopyButton, IconButton, IconButtonVariant, Kit,
+    ScrollBar,
+};
 use std::path::{Path, PathBuf};
 
 /// Room the document card keeps when the panel is dragged wide.
@@ -248,24 +251,21 @@ fn header(s: &App, p: &Palette, k: &Kit) -> El {
         (None, true) => "Change Agent (starts a new chat)".to_string(),
         (None, false) => "Change Agent".to_string(),
     };
-    let chip = row()
-        .key("companion-agent")
-        .h(28.0)
-        .ml(-6.0)
-        .px(6.0)
-        .gap(6.0)
-        .center_y()
-        .radius(p.r(7.0))
-        .hover(p.hover)
-        .press(p.selected)
-        .role("button")
-        .has_popup(HasPopup::Menu)
-        .label(format!("Agent: {}", agent.name()))
+    let (name, ink) = (agent.name(), p.text);
+    let chip = Button::new(name)
+        .variant(ButtonVariant::Ghost)
+        .label_with(move |_, _| text(name).font(theme::ui(13.0, 600.0)).color(ink))
+        .trailing(icon(&icons::CHEVRON_DOWN, 9.0).color(p.tertiary))
         .help(help)
-        .focusable(true)
-        .child(text(agent.name()).font(theme::ui(13.0, 600.0)).color(p.text))
-        .child(icon(&icons::CHEVRON_DOWN, 9.0).color(p.tertiary))
-        .on_press(|s: &mut App, tx: &mut Tx| open_agent_menu(s, tx));
+        .on_press(|s: &mut App, tx: &mut Tx| open_agent_menu(s, tx))
+        .build(k)
+        .key("companion-agent")
+        .has_popup(HasPopup::Menu)
+        .label(format!("Agent: {name}"))
+        .h(28.0)
+        .px(6.0)
+        .ml(-6.0)
+        .radius(p.r(7.0));
     row()
         .key("companion-header")
         .w_full()
@@ -659,6 +659,7 @@ fn empty_state(s: &App, p: &Palette, k: &Kit) -> El {
     let scope = doc_name.clone().or_else(|| folder.as_deref().map(file_name));
     let agent = s.companion.agent;
     let can_send = !s.companion.conversation.streaming;
+    let (paper, line, ink) = (p.paper, p.strong_line, p.secondary);
     let mut chips = row()
         .key("companion-chips")
         .w_full()
@@ -670,28 +671,21 @@ fn empty_state(s: &App, p: &Palette, k: &Kit) -> El {
     for (i, sug) in suggestions(doc_name.as_deref()).into_iter().enumerate() {
         let prompt = sug.prompt.clone();
         chips = chips.child(
-            row()
-                .key(format!("companion-suggestion-{i}"))
-                .h(30.0)
-                .px(12.0)
-                .center_y()
-                .radius(p.r(15.0))
-                .fill(p.paper)
-                .border(1.0, p.strong_line)
-                .hover(p.hover)
-                .press(p.selected)
-                .press_scale(0.97)
-                .role("button")
-                .label(sug.label)
+            pill(sug.label, Pill::Secondary, p)
+                .skin_with(move |s| s.fill(paper).ring(Some((1.0, line))))
+                .label_with(move |_, _| text(sug.label).font(theme::ui(12.0, 400.0)).color(ink))
                 .help(sug.prompt.clone())
-                .focusable(true)
                 .on_press(move |s: &mut App| {
                     if can_send {
                         let (doc, folder) = super::context(s);
                         s.companion.send(&prompt, doc.as_deref(), folder.as_deref());
                     }
                 })
-                .child(text(sug.label).font(theme::ui(12.0, 400.0)).color(p.secondary)),
+                .build(k)
+                .key(format!("companion-suggestion-{i}"))
+                .h(30.0)
+                .px(12.0)
+                .radius(p.r(15.0)),
         );
     }
     let greeting = col()
@@ -1892,6 +1886,7 @@ fn composer(s: &App, p: &Palette, k: &Kit, centered: bool) -> El {
                     false,
                     Some(id),
                     p,
+                    k,
                 )
                 .help(tag.path.clone()),
             );
@@ -1974,31 +1969,23 @@ fn composer(s: &App, p: &Palette, k: &Kit, centered: bool) -> El {
     };
     let send_help = if crate::platform::MAC { "Send (↩)" } else { "Send (Enter)" };
     let active = streaming || !c.composer.text.trim().is_empty();
-    let send = row()
-        .key("companion-send")
-        .size(28.0, 28.0)
-        .ml(4.0)
-        .center()
-        .radius(p.r(8.0))
-        .fill(p.accent.alpha(if active { 1.0 } else { 0.35 }))
-        .role("button")
-        .label(if streaming { "Stop" } else { "Send" })
-        .help(if streaming { stop_help } else { send_help })
-        .child(
-            icon(
-                if streaming { &icons::STOP } else { &ci::ARROW_UP },
-                if streaming { 11.0 } else { 14.0 },
-            )
-            .color(p.on_accent),
+    let glyph = if streaming { &icons::STOP } else { &ci::ARROW_UP };
+    let mut send = IconButton::from_el_with(move |color| {
+        icon(glyph, if streaming { 11.0 } else { 14.0 }).color(color)
+    })
+    .variant(IconButtonVariant::Submit)
+    .control_size(ControlSize::Regular)
+    .label(if streaming { "Stop" } else { "Send" })
+    .help(if streaming { stop_help } else { send_help })
+    .disabled(!active);
+    if active {
+        send = send.on_press(
+            move |s: &mut App| {
+                if streaming { s.companion.stop() } else { submit(s) }
+            },
         );
-    let send = if !active {
-        send.disabled(true)
-    } else if streaming {
-        send.focusable(true).press_scale(0.97).on_press(|s: &mut App| s.companion.stop())
-    } else {
-        send.focusable(true).press_scale(0.97).on_press(|s: &mut App| submit(s))
-    };
-    let _ = k;
+    }
+    let send = send.build(k).key("companion-send").ml(4.0);
     outer.child(card_col.child(bar.child(send)))
 }
 
@@ -2052,6 +2039,7 @@ fn chip(
     secondary: bool,
     remove: Option<String>,
     p: &Palette,
+    k: &Kit,
 ) -> El {
     let mut c = row()
         .key(key.clone())
@@ -2073,18 +2061,14 @@ fn chip(
         );
     if let Some(id) = remove {
         c = c.child(
-            row()
-                .key(format!("{key}-remove"))
-                .size(24.0, 24.0)
-                .center()
-                .radius(p.r(12.0))
-                .hover(p.hover)
-                .press(p.selected)
-                .role("button")
+            IconButton::from_el_with(|color| icon(&ci::XMARK, 8.0).color(color))
+                .variant(IconButtonVariant::Ghost)
+                .side(24.0)
                 .label(format!("Remove {title}"))
-                .focusable(true)
                 .on_press(move |s: &mut App| s.companion.conversation.remove_tag(&id))
-                .child(icon(&ci::XMARK, 8.0).color(p.tertiary)),
+                .build(k)
+                .key(format!("{key}-remove"))
+                .radius(p.r(12.0)),
         );
     }
     c
