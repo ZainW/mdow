@@ -89,6 +89,10 @@ fn init_main() -> App {
             .collect();
     }
     let app = App::new(windows::MAIN.to_string(), paths);
+    #[cfg(target_os = "linux")]
+    if !rune::is_headless() {
+        warm_layout();
+    }
     LazyLock::force(&THEME);
     app
 }
@@ -243,6 +247,32 @@ pub fn open_new_window(paths: Vec<PathBuf>) {
         .titlebar(Titlebar::new(theme::HEADER_HEIGHT));
     let handle = rune::open_window(spec);
     DOCUMENTS.with_borrow_mut(|d| d.insert(key, handle));
+}
+
+/// Register Rune's thread-local layout and text destructors before Vulkan's
+/// dlopen can block the first Wayland resize on the loader lock.
+#[cfg(target_os = "linux")]
+fn warm_layout() {
+    use rune::text::{FontConfig, TextSystem};
+    use rune::{Env, Runtime, row};
+
+    drop(row().child(row().child(row())));
+    rune::text::outline::trim_thread_scratch(false);
+    let text = TextSystem::with_config(FontConfig::new().system_fonts(false).bundled_fonts(false));
+    let mut rt = Runtime::with_text_hosted(
+        true,
+        |extra, _| {
+            rune::text::content_widths("", &[], theme::ui(12.0, 400.0));
+            let root = row().child(row().absolute(0.0, 0.0));
+            if *extra { root.child(row()) } else { root }
+        },
+        (1.0, 1.0),
+        Env::new(false, 1.0),
+        text,
+    );
+    rt.frame(0.0);
+    rt.update(|extra, _| *extra = false);
+    rt.frame(0.0);
 }
 
 fn main() {
