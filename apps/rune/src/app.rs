@@ -1497,16 +1497,21 @@ impl App {
         q.set_selection(0, n);
     }
 
-    /// A field left focused after it's gone from the sidebar would keep taking the keys.
-    fn unfocus_undrawn_sidebar_fields(&mut self) {
+    /// A field left focused after it's gone from the sidebar would keep taking the keys, so
+    /// they go to the document instead.
+    fn unfocus_undrawn_sidebar_fields(&mut self, tx: &mut Tx) {
         let mode = self.sidebar_shown().then_some(self.prefs.sidebar_mode);
+        let had = self.files_filter.focused || self.folder_search.query.focused;
         self.files_filter.focused &= mode == Some(SidebarMode::Files) && self.tab().scan.is_some();
         self.folder_search.query.focused &= mode == Some(SidebarMode::Search);
+        if had && !self.files_filter.focused && !self.folder_search.query.focused {
+            tx.focus(reader::scroll_key(self.tab().pane().id), false);
+        }
     }
 
     pub fn run(&mut self, cmd: Cmd, tx: &mut Tx) {
         self.run_command(cmd, tx);
-        self.unfocus_undrawn_sidebar_fields();
+        self.unfocus_undrawn_sidebar_fields(tx);
     }
 
     fn run_command(&mut self, cmd: Cmd, tx: &mut Tx) {

@@ -1410,6 +1410,12 @@ fn a_files_filter_that_isnt_drawn_leaves_the_keyboard_alone() {
         rt.update(|s, tx| s.run(hide.clone(), tx));
         rt.frame(1.0 / 60.0);
         assert!(!rt.state.files_filter.focused, "after {hide:?}");
+        if hide != Cmd::FindInFolder {
+            let document = crate::reader::scroll_key(rt.state.tab().pane().id);
+            let mut focused = None;
+            rt.update(|_, tx| focused = tx.focused().map(str::to_owned));
+            assert_eq!(focused, Some(document), "the document has the keys after {hide:?}");
+        }
     }
 }
 
