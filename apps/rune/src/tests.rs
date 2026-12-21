@@ -1790,3 +1790,63 @@ fn a_launch_opens_the_paths_that_exist() {
     assert_eq!(crate::paths_in(args, &dir), std::slice::from_ref(&readme));
     assert_eq!(crate::paths_in([readme.clone()], Path::new("/")), [readme]);
 }
+
+#[test]
+fn settings_steppers_step_once_a_press_and_repeat_while_held() {
+    let mut rt = runtime(vec![]);
+    rt.state.prefs = crate::prefs::update(|p| p.text_size = 16.0);
+    rt.update(|s, _| s.sheet = Some(crate::app::Sheet::Settings));
+    let run = |rt: &mut Runtime<App>, seconds: f32| {
+        for _ in 0..(seconds * 100.0).round() as usize {
+            rt.frame(0.01);
+        }
+    };
+    let key = |key| rune::KeyEvent { key, mods: rune::Mods::default() };
+    let size = |rt: &Runtime<App>| rt.state.prefs.text_size;
+    run(&mut rt, 1.0);
+
+    let [x, y, w, h] = rt.presented("text-larger").unwrap().0;
+    let at = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_down(at.0, at.1);
+    run(&mut rt, 0.1);
+    assert_eq!(size(&rt), 17.0, "on the way down");
+    rt.pointer_up(at.0, at.1);
+    run(&mut rt, 1.0);
+    assert_eq!(size(&rt), 17.0, "once a click");
+
+    rt.pointer_down(at.0, at.1);
+    run(&mut rt, 0.35);
+    assert_eq!(size(&rt), 18.0, "it waits before repeating");
+    run(&mut rt, 0.35);
+    let held = size(&rt);
+    assert!((21.0..=24.0).contains(&held), "about every 60 ms after that: {held}");
+    rt.pointer_up(at.0, at.1);
+    run(&mut rt, 1.0);
+    assert_eq!(size(&rt), held, "letting go stops it");
+
+    for (k, name) in [(rune::Key::Text(" ".into()), "Space"), (rune::Key::Enter, "Return")] {
+        let before = size(&rt);
+        rt.update(|_, tx| tx.focus("text-smaller", true));
+        run(&mut rt, 0.05);
+        rt.key(key(k));
+        run(&mut rt, 1.0);
+        assert_eq!(size(&rt), before - 1.0, "{name} steps once");
+    }
+
+    let largest = crate::prefs::TEXT_SIZES.1;
+    rt.state.prefs = crate::prefs::update(|p| p.text_size = largest - 1.0);
+    run(&mut rt, 0.1);
+    rt.pointer_down(at.0, at.1);
+    run(&mut rt, 1.0);
+    rt.pointer_up(at.0, at.1);
+    assert_eq!(size(&rt), largest, "a held press stops at the end");
+    run(&mut rt, 0.1);
+    assert!(!rt.take_announcements().is_empty(), "each step is read out");
+    rt.pointer_down(at.0, at.1);
+    run(&mut rt, 1.0);
+    rt.pointer_up(at.0, at.1);
+    rt.update(|_, tx| tx.focus("text-larger", true));
+    rt.key(key(rune::Key::Enter));
+    run(&mut rt, 0.1);
+    assert_eq!(rt.take_announcements(), [], "a button at its end does nothing");
+}
