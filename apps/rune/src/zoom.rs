@@ -6,7 +6,6 @@
 use crate::app::App;
 use crate::doc::{Block, Image};
 use crate::media::{self, Asset};
-use crate::reader;
 use crate::theme::Palette;
 use rune::{Color, Cx, El, Key, KeyEvent, Spring, Transition, Tx, el};
 use rune_kit::{Kit, Preview, image_zoom};
@@ -124,7 +123,9 @@ impl App {
             next.map(|(next, image)| (next, image.src.clone(), ready(self, image).is_some()))
         };
         let Some((next, src, ready)) = next else { return true };
-        tx.scroll_into_view(reader::row_key(next.pane, next.row));
+        if let Some(key) = self.row_key(next.pane, next.row) {
+            tx.scroll_into_view(key);
+        }
         if ready {
             self.show_next(next, tx);
         } else {

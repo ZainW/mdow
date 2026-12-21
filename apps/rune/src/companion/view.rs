@@ -1302,7 +1302,7 @@ fn open_reply_link(s: &mut App, href: &str, tx: &mut Tx) {
             let path = crate::files::normalize(&path);
             let shown = s.tab().panes.iter().find(|p| p.path() == Some(path.as_path()));
             if let (Some(pane), Some(anchor)) = (shown.map(|p| p.id), anchor) {
-                s.navigate(pane, &path, Some(anchor), false);
+                s.scroll_to_anchor(pane, &anchor, tx);
             }
         }
         Some(LinkTarget::Document(path, _)) => s.show_missing(&path),

@@ -11,7 +11,7 @@ impl Ctx<'_> {
         let p = self.p;
         let st = self.st;
         let columns = columns(table);
-        let line = (st.size * (st.line - 0.12).max(1.1 * 1.2)).round();
+        let line = st.table_line();
         let font = |weight: f32| TextStyle {
             family: Family::Named(st.body_family),
             line_height: line,

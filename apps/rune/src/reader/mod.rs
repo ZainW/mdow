@@ -4,6 +4,7 @@
 
 pub mod blocks;
 pub mod diagram;
+mod estimate;
 pub mod inline;
 mod table;
 
@@ -13,9 +14,12 @@ use crate::theme::{self, Palette};
 use blocks::{Ctx, Hit, ReadStyle};
 use rune::{El, GrowthSpec, ScrollSpec, col, row, text};
 use rune_kit::ScrollBar;
+use rune_kit::headless::{FileDiff, Side};
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Room between the card's edge and the text column.
 pub const SIDE: f32 = 48.0;
@@ -30,8 +34,13 @@ pub fn rows_key(pane: u64) -> String {
     format!("rows-{pane}")
 }
 
-pub fn row_key(pane: u64, row: usize) -> String {
+pub fn row_key(pane: u64, row: u32) -> String {
     format!("p{pane}r{row}")
+}
+
+/// The name of the row keyed `key`.
+pub fn row_name(key: &str) -> Option<u32> {
+    key.rsplit('r').next()?.parse().ok()
 }
 
 /// A find match: the row, which text in it, and the byte range.
@@ -57,6 +66,40 @@ fn find_texts(doc: &Doc) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The names of `new`'s rows, read again in place of `old`: a row Rune's diff matches or pairs
+/// with one there has its name.
+pub fn kept_rows(old: &LoadedDoc, new: &LoadedDoc) -> Arc<[u32]> {
+    // A line for each row: how it starts, which pairs an edited row with what it was, and a hash
+    // of it all, as the diff takes far longer over long lines.
+    let lines = |doc: &LoadedDoc| {
+        let mut out = String::new();
+        for texts in doc.find_texts.get_or_init(|| find_texts(&doc.doc)) {
+            let start = texts.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control());
+            out.extend(start.take(40));
+            let mut hash = DefaultHasher::new();
+            texts.hash(&mut hash);
+            out.push_str(&format!(" {:x}\n", hash.finish()));
+        }
+        out
+    };
+    let diff = FileDiff::from_texts_with_context("", &lines(old), &lines(new), 0);
+    let name = |line: u32| old.rows[line as usize - 1];
+    let mut fresh = old.rows.iter().max().map_or(0, |last| last + 1)..;
+    let mut rows = Vec::with_capacity(new.rows.len());
+    let mut from = 0;
+    for hunk in &diff.hunks {
+        let to = hunk.first(Side::Old) as usize - 1;
+        rows.extend_from_slice(&old.rows[from..to]);
+        for line in hunk.lines.iter().filter(|line| line.new.is_some()) {
+            let was = line.old.or_else(|| hunk.lines[line.pair?].old);
+            rows.extend(was.map(name).or_else(|| fresh.next()));
+        }
+        from = hunk.end_u64(Side::Old) as usize - 1;
+    }
+    rows.extend_from_slice(&old.rows[from..]);
+    rows.into()
+}
+
 /// Flattens `doc`'s texts for find on another thread, as the find bar opens, so the first
 /// keystroke in a long document doesn't wait for them.
 pub fn prepare_find(doc: &LoadedDoc) {
@@ -68,6 +111,10 @@ pub fn prepare_find(doc: &LoadedDoc) {
         cell.get_or_init(|| find_texts(&doc));
     });
 }
+
+/// The most rows whose heights are guessed one by one. In a longer document wrong guesses even
+/// out, and guessing would slow its opening by milliseconds.
+const ESTIMATED_ROWS: usize = 4_000;
 
 /// The most matches find collects.
 const FIND_LIMIT: usize = 10_000;
@@ -129,6 +176,13 @@ pub fn find(doc: &LoadedDoc, query: &str) -> Vec<Match> {
     out
 }
 
+/// The space above and below row `i`.
+fn around(doc: &LoadedDoc, i: usize, st: &ReadStyle) -> (f32, f32) {
+    let gap = doc.gaps.get(i).copied().unwrap_or(0.0) as f32;
+    let top = if i == 0 { TOP } else { (gap * st.size * blocks::BLOCK_GAP).round() };
+    (top, if i + 1 == doc.doc.blocks.len() { BOTTOM } else { 0.0 })
+}
+
 /// Builds one row of the pane `pane`'s document.
 fn build_row(
     s: &App,
@@ -142,10 +196,7 @@ fn build_row(
     let Some(pane) = s.pane(pane_id) else { return col() };
     let Some(doc) = pane.doc.as_ref() else { return col() };
     let Some(block) = doc.doc.blocks.get(i) else { return col() };
-    let n = doc.doc.blocks.len();
-    let gap = doc.gaps.get(i).copied().unwrap_or(0.0) as f32;
-    let top = if i == 0 { TOP } else { (gap * st.size * blocks::BLOCK_GAP).round() };
-    let bottom = if i + 1 == n { BOTTOM } else { 0.0 };
+    let (top, bottom) = around(doc, i, st);
     let empty = Vec::new();
     let pictures = Cell::new(0);
     let ctx = Ctx {
@@ -200,7 +251,8 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
     let palette = *p;
     let count = doc.doc.blocks.len();
     let copied = doc.doc.clone();
-    let rows = col()
+    let names = doc.rows.clone();
+    let mut rows = col()
         .key(rows_key(pane_id))
         .w_full()
         .growth(GrowthSpec::default())
@@ -209,10 +261,10 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
         .virtual_rows(
             count,
             st.size * 3.0,
-            move |_s: &App, i| row_key(pane_id, i).into(),
+            move |_s: &App, i| row_key(pane_id, names[i]).into(),
             move |s: &App, i| build_row(s, pane_id, i, side, &st, &palette, &hits),
         )
-        .virtual_rows_version(pane_id)
+        .virtual_rows_version((pane_id, doc.version))
         // All of a long document is more rows than Rune builds for a copy.
         .virtual_document_copy(doc.version, move |range| {
             let (start, end) = (range.start(), range.end());
@@ -225,6 +277,18 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
             (end.byte_offset() == last.last()?.len()).then(|| plain_text(&copied))
         })
         .on_visible_rows(move |s: &mut App, range| s.rows_visible(pane_id, range));
+    if count <= ESTIMATED_ROWS {
+        rows = rows
+            .virtual_row_estimates(move |s: &App, i| {
+                let doc = s.pane(pane_id)?.doc.as_ref()?;
+                let (top, bottom) = around(doc, i, &st);
+                Some(top + estimate::height(doc.doc.blocks.get(i)?, st.column, &st)? + bottom)
+            })
+            .virtual_row_estimates_version((
+                doc.version,
+                [st.size, st.line, st.column].map(f32::to_bits),
+            ));
+    }
     col()
         .key(scroll_key(pane_id))
         .w_full()
@@ -389,7 +453,8 @@ mod tests {
     #[test]
     fn a_language_gets_a_strip_of_its_own() {
         let (_dir, rt, pane) = reading("```rust\na\n```\n\n```\na\n```\n");
-        let height = |row| rt.presented(&super::row_key(pane, row)).expect("the block draws").0[3];
+        let height =
+            |row| rt.presented(&super::row_key(pane, row as u32)).expect("the block draws").0[3];
         let copy = |row| rt.presented(&copy_key(&rt, pane, row)).expect("its Copy draws").0;
         assert_eq!([copy(0)[2], copy(0)[3]], [70.0, 24.0]);
         let gap = (1.25 * 16.0 * super::blocks::BLOCK_GAP).round();
@@ -418,5 +483,33 @@ mod tests {
         assert_eq!(super::measure(&prefs, 1000.0).0, super::SIDE, "wide panes keep their margins");
         assert_eq!(super::measure(&prefs, 384.0), (20.0, 344.0), "a narrow one gives them up");
         assert_eq!(super::measure(&prefs, 1000.0).1, 720.0);
+    }
+
+    #[test]
+    fn a_rows_height_is_guessed_close_to_how_it_draws() {
+        let long = "The tide came in over the flats and the boats swung round. ".repeat(9);
+        let text = format!(
+            "# A title\n\n{long}\n\n## A heading\n\nShort.\n\n```rust\nfn a() {{\n}}\n```\n\n\
+             ```\nplain\n```\n\n- One\n- Two\n- {long}\n\n> {long}\n\n> [!NOTE]\n> {long}\n\n\
+             1. One\n\n   {long}\n\n2. Two\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n---\n\nEnd.\n"
+        );
+        let (_dir, mut rt, pane) = reading(&text);
+        let column = {
+            let doc = rt.state.tab().pane().doc.as_ref().unwrap();
+            assert_eq!(doc.doc.blocks.len(), 13);
+            rt.elements().iter().find(|e| e.role == "heading").unwrap().rect[2]
+        };
+        let st = super::ReadStyle { column, ..rt.state.read_style() };
+        for i in 0..13 {
+            rt.update(|s, tx| s.scroll_to_row(pane, i, tx));
+            rt.frame(1.0 / 60.0);
+            let key = rt.state.row_key(pane, i).unwrap();
+            let drawn = rt.presented(&key).expect("the row draws").0[3];
+            let doc = rt.state.tab().pane().doc.as_ref().unwrap();
+            let (top, bottom) = super::around(doc, i, &st);
+            let guess = super::estimate::height(&doc.doc.blocks[i], column, &st).unwrap();
+            let off = top + guess + bottom - drawn;
+            assert!(off < 4.0 && off > -0.2 * drawn - 4.0, "row {i}: {off} of {drawn}");
+        }
     }
 }
