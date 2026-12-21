@@ -263,6 +263,8 @@ fn build(colors: &str, light_file: bool, rounding: f32) -> Palette {
         paper: bg,
         elevated: bg,
         well,
+        // `well` can be a hair from the page, which leaves the selected segment unmarked.
+        track: over(fg.alpha(0.14), bg),
         text: fg,
         secondary: quiet(0.3, secondary),
         tertiary: quiet(0.45, 4.5),
@@ -374,6 +376,36 @@ mod tests {
             }
             let step = contrast(p.secondary, p.paper) - contrast(p.tertiary, p.paper);
             assert!(step > 0.4, "secondary stays above tertiary: {step:.2} in {theme}");
+        }
+    }
+
+    /// The themes Omarchy installs, by name; none off Omarchy.
+    fn installed() -> Vec<(String, Palette)> {
+        let dirs = std::fs::read_dir("/usr/share/omarchy/themes").into_iter().flatten().flatten();
+        dirs.filter_map(|dir| {
+            let colors = std::fs::read_to_string(dir.path().join("colors.toml")).ok()?;
+            let light = dir.path().join("light.mode").exists();
+            let name = dir.file_name().to_string_lossy().into_owned();
+            Some((name, build(&colors, light, 0.0)))
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_segmented_control_shows_its_selection_on_every_theme() {
+        let black = "background = \"#000000\"\ndark_background = \"#090909\"\n\
+            foreground = \"#ffffff\"\n";
+        let mut themes = installed();
+        themes.extend([FLEXOKI, black].map(|t| (t.to_string(), build(t, false, 0.0))));
+        for (name, p) in themes {
+            // The kit draws the selected segment in `bg_base` on a track of `layer_01`.
+            let c = p.kit().c;
+            let step = contrast(c.bg_base, c.layer_01);
+            assert!(step >= 1.2, "the selected segment is {step:.2} from its track in {name}");
+            for (ink, fill) in [(c.text_base, c.bg_base), (c.text_muted, c.layer_01)] {
+                let ratio = contrast(ink, fill);
+                assert!(ratio >= 4.5, "a segment's label is {ratio:.2} in {name}");
+            }
         }
     }
 

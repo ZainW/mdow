@@ -43,7 +43,7 @@ const COMMANDS: &[Command] = &[
     ("Toggle Companion", "⌥⌘0", || Cmd::ToggleCompanion),
     ("Toggle Split View", "⌘\\", || Cmd::ToggleSplit),
     ("Zoom In", "⌘+", || Cmd::ZoomIn),
-    ("Zoom Out", "⌘-", || Cmd::ZoomOut),
+    ("Zoom Out", "⌘−", || Cmd::ZoomOut),
     ("Actual Size", "⌘0", || Cmd::ActualSize),
     ("Toggle Light and Dark", "", || Cmd::ToggleAppearance),
     ("Reload", "⌘R", || Cmd::Reload),

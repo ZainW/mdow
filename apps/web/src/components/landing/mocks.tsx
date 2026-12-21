@@ -1,14 +1,7 @@
 import type { ReactNode } from 'react'
 import { formatShortcut } from '~/hooks/use-mod-key'
 import { cn } from '~/lib/utils'
-import {
-  ChevronDownIcon,
-  ChevronRightIcon,
-  FileIcon,
-  FolderIcon,
-  SearchIcon,
-  SparkIcon,
-} from '../icons'
+import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon, SearchIcon } from '../icons'
 
 /**
  * Small HTML illustrations of Mdow's UI for the feature grid. They are drawn
@@ -49,8 +42,7 @@ export function CompanionMock() {
     <Illustration label="The Mdow companion answering a question about sync.md, with a suggested edit to accept or decline">
       <Pane className="mx-auto max-w-md">
         <div className="flex items-center gap-2 border-b border-border-subtle px-4 py-2.5 font-medium">
-          <SparkIcon className="size-3.5 text-accent" />
-          Ask Claude
+          Claude
           <ChevronDownIcon className="-ml-0.5 size-3 text-faint" />
         </div>
         <div className="space-y-3 p-4">
@@ -81,7 +73,7 @@ export function CompanionMock() {
               + the later clock wins; the other is kept
             </div>
           </div>
-          <div className="text-xs text-muted-foreground">Used 2 sources ›</div>
+          <div className="text-xs text-muted-foreground">2 documents read ›</div>
         </div>
       </Pane>
     </Illustration>

@@ -29,9 +29,7 @@ export function LandingFeatures() {
     <section id="features" className="pb-10 pt-20 md:pb-14 md:pt-28">
       <div className="mx-auto max-w-6xl px-5 sm:px-6">
         <div className="max-w-2xl">
-          <h2 className="font-display text-4xl leading-[1.15] sm:text-5xl sm:leading-[1.08]">
-            Everything a reader needs.
-          </h2>
+          <h2 className="font-display title-section">Everything a reader needs.</h2>
         </div>
 
         <div className="mt-14 grid gap-4 md:grid-cols-2 lg:grid-cols-6">

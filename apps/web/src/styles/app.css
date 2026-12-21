@@ -51,6 +51,17 @@
   font-display: block;
 }
 
+/* The Mac's key symbols, which Geist Mono lacks. Only those: letters go on to the
+   system's monospace when Geist Mono doesn't load. */
+@font-face {
+  font-family: 'Inter Key Symbols';
+  src: url('../assets/fonts/InterVariable.woff2') format('woff2');
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+21E5, U+21E7, U+2303, U+2318, U+2325;
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -59,8 +70,8 @@
     'Helvetica Neue', Arial, 'Noto Sans', sans-serif;
   --font-serif: 'Newsreader', 'Iowan Old Style', 'Charter', Georgia, 'Times New Roman', serif;
   --font-mono:
-    'Geist Mono', 'Inter', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono',
-    'Courier New', monospace;
+    'Geist Mono', 'Inter Key Symbols', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    'Liberation Mono', 'Courier New', monospace;
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
@@ -570,12 +581,6 @@
     animation-delay: 80ms;
   }
 
-  @keyframes overlay-in {
-    from {
-      opacity: 0;
-    }
-  }
-
   @keyframes pulse-dot {
     0%,
     100% {
@@ -730,9 +735,6 @@
     }
     .group:hover svg {
       translate: none;
-    }
-    .motion-bar {
-      transition-property: opacity;
     }
   }
 }

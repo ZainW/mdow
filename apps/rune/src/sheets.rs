@@ -423,7 +423,7 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
                         setting("Text size", None, size, p),
                         setting(
                             "Zoom",
-                            Some("Multiplies the text size. Zoom In and Zoom Out change this."),
+                            Some("Scales the page. Zoom In and Zoom Out change it."),
                             zoom,
                             p,
                         ),
@@ -477,7 +477,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Toggle Split View", "⌘\\"),
             ("Actual Size", "⌘0"),
             ("Zoom In", "⌘+"),
-            ("Zoom Out", "⌘-"),
+            ("Zoom Out", "⌘−"),
             ("Enter Full Screen", "⌃⌘F"),
         ],
     ),

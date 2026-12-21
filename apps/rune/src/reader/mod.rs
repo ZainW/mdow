@@ -255,16 +255,30 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
         .scroll_bar(&p.kit())
 }
 
-/// A file that couldn't be read.
-pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, p: &Palette) -> El {
+/// A file that couldn't be read, in pane `pane`.
+pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, pane: u64, p: &Palette) -> El {
     let full = crate::files::display_dir(path) + "/" + &crate::files::display_name(path);
     col()
+        // The focus comes here from the link that led to it, as it does to a document.
+        .key(scroll_key(pane))
+        .role("document")
+        .label(kind.title())
+        .focusable(true)
+        .no_focus_ring()
+        .tab_index(-1)
         .w_full()
         .grow(1.0)
         .center()
         .gap(8.0)
         .px(40.0)
-        .child(text(kind.title()).font(theme::ui(17.0, 600.0)).color(p.text))
+        .child(
+            text(kind.title())
+                .font(rune::TextStyle {
+                    family: rune::Family::Named("Charter"),
+                    ..rune::TextStyle::new(19.0, 600.0)
+                })
+                .color(p.text),
+        )
         .child(
             text(kind.body())
                 .font(theme::ui(13.0, 400.0).lh(19.0))

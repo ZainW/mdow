@@ -11,7 +11,7 @@ function appChords(): string[] {
   const table = source.slice(source.indexOf('pub const SHORTCUTS'))
   const list = table.slice(0, table.indexOf('];'))
   return [...list.matchAll(/\("[^"]+", "([^"]+)"\)/g)].flatMap((m) =>
-    m[1].replaceAll('\\\\', '\\').split('–'),
+    m[1].replaceAll('\\\\', '\\').split(/–| or /),
   )
 }
 
