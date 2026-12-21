@@ -93,47 +93,6 @@ pub fn open_with_default_app(path: &Path, tx: &mut Tx) {
     let _ = tx.open_path(path);
 }
 
-/// Keeps Vulkan from loading NVIDIA's driver on a machine with no NVIDIA GPU. Call first in
-/// `main`, before anything starts a thread.
-///
-/// The Vulkan loader opens every installed driver to ask what it can drive. NVIDIA's takes
-/// about half a second to answer "nothing" where its packages are installed without one of its
-/// GPUs (an eGPU that isn't plugged in, a card that was swapped out), and that half second is
-/// spent before the window's first frame. A driver for hardware that isn't there can't be the
-/// one a window draws with, so leaving it out changes nothing but the wait.
-pub fn skip_absent_gpu_drivers() {
-    const NVIDIA: &str = "0x10de";
-    if !cfg!(target_os = "linux") {
-        return;
-    }
-    // Someone who chose their drivers knows better.
-    let chosen = ["VK_LOADER_DRIVERS_DISABLE", "VK_LOADER_DRIVERS_SELECT", "VK_ICD_FILENAMES"]
-        .iter()
-        .chain(&["VK_DRIVER_FILES"])
-        .any(|var| std::env::var_os(var).is_some());
-    if chosen {
-        return;
-    }
-    let Ok(devices) = std::fs::read_dir("/sys/bus/pci/devices") else { return };
-    let mut gpus = 0;
-    for device in devices.flatten() {
-        let read = |name: &str| std::fs::read_to_string(device.path().join(name));
-        // Class 0x03: display controllers.
-        if !read("class").is_ok_and(|class| class.trim().starts_with("0x03")) {
-            continue;
-        }
-        gpus += 1;
-        if read("vendor").is_ok_and(|vendor| vendor.trim() == NVIDIA) {
-            return;
-        }
-    }
-    // With no GPU listed at all (a container, an ARM board), this is the wrong place to look.
-    if gpus > 0 {
-        // SAFETY: called before any thread exists, so nothing reads the environment meanwhile.
-        unsafe { std::env::set_var("VK_LOADER_DRIVERS_DISABLE", "*nvidia*") };
-    }
-}
-
 /// Where settings are kept: Application Support on macOS, the XDG config folder elsewhere.
 pub fn settings_file() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();

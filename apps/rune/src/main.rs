@@ -249,7 +249,6 @@ fn main() {
     let start = perf::enabled().then(std::time::Instant::now);
     // Paragraphs don't end on a lone word. Set before any text is laid out.
     rune::text::set_pretty_wrap(true);
-    platform::skip_absent_gpu_drivers();
     rune::set_app_id(APP_ID);
     // A development build runs beside the installed app.
     if !cfg!(debug_assertions) && !rune::is_headless() && !rune::single_instance(APP_ID) {
