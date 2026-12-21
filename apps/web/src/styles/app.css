@@ -293,6 +293,21 @@
       0 1px 2px 0 oklch(0 0 0 / 0.3);
   }
 
+  .surface-card-link {
+    transition: box-shadow 150ms ease-out;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .surface-card-link:hover {
+      box-shadow:
+        0 0 0 1px var(--border-strong),
+        0 1px 3px 0 hsl(var(--shadow-color) / 0.07),
+        0 6px 16px -4px hsl(var(--shadow-color) / 0.1);
+    }
+    .dark .surface-card-link:hover {
+      box-shadow: 0 0 0 1px oklch(1 0 0 / 0.16);
+    }
+  }
+
   /* App window frame for screenshots. */
   .window-frame {
     border-radius: 0.875rem;
@@ -313,11 +328,6 @@
   /* Subtle ruled-paper texture used behind the hero. */
   .bg-paper {
     background-image:
-      radial-gradient(
-        ellipse 60% 50% at 50% 0%,
-        color-mix(in oklch, var(--accent) 7%, transparent),
-        transparent 70%
-      ),
       linear-gradient(to bottom, transparent, var(--background) 92%),
       repeating-linear-gradient(
         to bottom,
@@ -460,14 +470,17 @@
     }
   }
 
+  @keyframes intro-fade {
+    from {
+      opacity: 0;
+    }
+  }
+
   .intro-animate {
     animation: intro-fade-up 600ms var(--ease-out) both;
   }
   .intro-animate-delay-1 {
     animation-delay: 80ms;
-  }
-  .intro-animate-delay-2 {
-    animation-delay: 160ms;
   }
 
   @keyframes overlay-in {
@@ -520,25 +533,11 @@
   }
 
   /* ── Landing: hero ── */
-  .hero-glow {
-    background:
-      radial-gradient(
-        ellipse 50% 45% at 50% 40%,
-        color-mix(in oklch, var(--accent) 22%, transparent),
-        transparent 70%
-      ),
-      radial-gradient(
-        ellipse 35% 30% at 20% 70%,
-        color-mix(in oklch, var(--link) 12%, transparent),
-        transparent 70%
-      );
-    filter: blur(24px);
-  }
   .hero-tilt {
     perspective: 1800px;
   }
   .hero-tilt > * {
-    animation: hero-settle 1200ms var(--ease-out) 150ms both;
+    animation: hero-settle 800ms var(--ease-out) 80ms both;
     transform-origin: 50% 0%;
   }
   @keyframes hero-settle {
@@ -549,30 +548,27 @@
       transform: none;
     }
   }
+  html[data-intro-seen] :is(.intro-animate, .hero-tilt > *) {
+    animation: none;
+  }
+
+  /* ── Downloads: every platform's variant is in the page and `data-platform`, set on <html>
+     before first paint, picks one. An unrecognised system gets the Mac's. ── */
+  html:is([data-platform='linux'], [data-platform='mobile']) [data-for='mac'],
+  html:not([data-platform='linux']) [data-for='linux'],
+  html:not([data-platform='mobile']) [data-for='mobile'],
+  html:not([data-platform='mac']) [data-your-system='mac'],
+  html:not([data-platform='linux']) [data-your-system='linux'] {
+    display: none;
+  }
 
   /* ── Landing: the dark "under the hood" band, dark in both site themes ── */
   .engine-band {
     --engine-bg: oklch(0.19 0.006 60);
     --engine-line: oklch(0.3 0.008 60);
-    --engine-muted: oklch(0.72 0.01 70);
-    --engine-accent: oklch(0.76 0.13 50);
+    --engine-muted: oklch(0.8 0.01 70);
     background: var(--engine-bg);
     color: oklch(0.95 0.006 75);
-  }
-  .engine-grid {
-    background-image:
-      radial-gradient(
-        ellipse 60% 70% at 85% 0%,
-        color-mix(in oklch, var(--engine-accent) 16%, transparent),
-        transparent 70%
-      ),
-      linear-gradient(to right, oklch(1 0 0 / 0.04) 1px, transparent 1px),
-      linear-gradient(to bottom, oklch(1 0 0 / 0.04) 1px, transparent 1px);
-    background-size:
-      100% 100%,
-      48px 48px,
-      48px 48px;
-    mask-image: linear-gradient(to bottom, black 30%, transparent);
   }
 
   /* ── Landing: the theme showcase, coloured by --t-* on .themed ── */
@@ -580,8 +576,8 @@
   .themed *,
   .theme-halo {
     transition-property: background-color, border-color, color, fill, stroke, opacity;
-    transition-duration: 450ms;
-    transition-timing-function: var(--ease-in-out);
+    transition-duration: 150ms;
+    transition-timing-function: ease;
   }
   .themed {
     background: var(--t-bg);
@@ -646,7 +642,7 @@
     opacity: 0.8;
   }
   .theme-command {
-    animation: theme-command-in 400ms var(--ease-out) both;
+    animation: theme-command-in 150ms var(--ease-out) both;
   }
   @keyframes theme-command-in {
     from {
@@ -665,7 +661,10 @@
     .theme-halo {
       transition-duration: 0ms;
     }
-    .intro-animate,
+    .intro-animate {
+      animation-name: intro-fade;
+      animation-duration: 150ms;
+    }
     .animate-pop-in,
     .animate-slide-in-left,
     .animate-drop-in {
@@ -677,9 +676,6 @@
     }
     .btn:active {
       transform: none;
-    }
-    .motion-bar {
-      transition-property: opacity;
     }
   }
 }

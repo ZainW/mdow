@@ -1,16 +1,39 @@
-import { describe, expect, it } from 'vitest'
-import { detectPlatform } from './download-links'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PLATFORM_SCRIPT } from './download-links'
 
-describe('detectPlatform', () => {
+function platformFor(userAgent: string, maxTouchPoints = 0): string | undefined {
+  vi.stubGlobal('navigator', { userAgent, maxTouchPoints })
+  new Function(PLATFORM_SCRIPT)()
+  return document.documentElement.dataset.platform
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  delete document.documentElement.dataset.platform
+})
+
+describe('PLATFORM_SCRIPT', () => {
   it('detects macOS', () => {
-    expect(detectPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X)')).toBe('mac')
+    expect(platformFor('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')).toBe('mac')
   })
 
   it('detects Linux', () => {
-    expect(detectPlatform('Mozilla/5.0 (X11; Linux x86_64)')).toBe('linux')
+    expect(platformFor('Mozilla/5.0 (X11; Linux x86_64)')).toBe('linux')
   })
 
-  it('defaults to macOS', () => {
-    expect(detectPlatform('Mozilla/5.0 (Windows NT 10.0)')).toBe('mac')
+  it('keeps a Linux laptop with a touchscreen on Linux', () => {
+    expect(platformFor('Mozilla/5.0 (X11; Linux x86_64)', 10)).toBe('linux')
+  })
+
+  it.each([
+    ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 5],
+    ['Android', 'Mozilla/5.0 (Linux; Android 15; Pixel 9)', 5],
+    ['iPad with a Mac user agent', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5],
+  ])('treats %s as mobile', (_, userAgent, touchPoints) => {
+    expect(platformFor(userAgent, touchPoints)).toBe('mobile')
+  })
+
+  it('leaves other systems unset', () => {
+    expect(platformFor('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')).toBeUndefined()
   })
 })

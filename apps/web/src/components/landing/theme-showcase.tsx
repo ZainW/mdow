@@ -150,65 +150,75 @@ function vars(t: Theme): CSSProperties {
 export function LandingThemeShowcase() {
   const [index, setIndex] = useState(2)
   const [auto, setAuto] = useState(true)
+  const [hovered, setHovered] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const theme = THEMES[index]
 
-  // Cycle through the themes while the section is on screen, until someone picks one.
+  // Cycle through the themes while the window is on screen and the pointer is elsewhere, until
+  // someone reaches for the picker.
   useEffect(() => {
-    if (!auto || !ref.current) return
+    if (!auto || hovered || !ref.current) return
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
     let timer: number | undefined
-    const observer = new IntersectionObserver(([entry]) => {
-      window.clearInterval(timer)
-      if (entry.isIntersecting) {
-        timer = window.setInterval(() => setIndex((i) => (i + 1) % THEMES.length), CYCLE_MS)
-      }
-    })
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        window.clearInterval(timer)
+        if (entry.isIntersecting) {
+          timer = window.setInterval(() => setIndex((i) => (i + 1) % THEMES.length), CYCLE_MS)
+        }
+      },
+      { threshold: 0.5 },
+    )
     observer.observe(ref.current)
     return () => {
       observer.disconnect()
       window.clearInterval(timer)
     }
-  }, [auto])
+  }, [auto, hovered])
 
   const command = theme.omarchy
     ? `omarchy theme set ${theme.omarchy}`
     : `# Settings › Appearance › ${theme.id === 'paper' ? 'Light' : 'Dark'}`
 
   return (
-    <section id="themes" className="scroll-mt-20 overflow-x-clip py-20 md:py-28">
+    <section id="themes" className="overflow-x-clip py-20 md:py-28">
       <div className="mx-auto max-w-6xl px-5 sm:px-6">
-        <div className="grid gap-12 lg:grid-cols-[minmax(0,4fr)_minmax(0,7fr)] lg:items-center lg:gap-16">
+        <div
+          className="grid grid-cols-1 gap-12 lg:grid-cols-[minmax(0,4fr)_minmax(0,7fr)] lg:items-center lg:gap-16"
+          onPointerEnter={(e) => e.pointerType === 'mouse' && setHovered(true)}
+          onPointerLeave={() => setHovered(false)}
+        >
           <div>
             <p className="eyebrow">Made for Omarchy</p>
-            <h2 className="font-display mt-3 text-balance text-4xl leading-[1.08] sm:text-5xl">
+            <h2 className="font-display mt-3 text-balance text-4xl leading-[1.15] sm:text-5xl sm:leading-[1.08]">
               It wears your theme.
             </h2>
             <p className="mt-5 text-lg leading-relaxed text-muted-foreground">
               On Omarchy, Mdow takes its colours from the theme you’re running and its corners from
               Hyprland. Run{' '}
-              <code className="font-mono text-[0.88em] text-foreground">omarchy theme set</code> and
+              <code className="font-mono text-[0.85em] text-foreground">omarchy theme set</code> and
               every open window changes colour on the spot, diagrams and formulas included.
               Elsewhere it has its own warm paper and soft ink.
             </p>
 
             <div
-              role="radiogroup"
+              role="group"
               aria-label="Preview a theme"
-              className="mt-8 flex flex-wrap gap-2"
+              className="mt-8 flex flex-wrap gap-x-2 gap-y-2.5"
+              onFocus={() => setAuto(false)}
+              onPointerEnter={() => setAuto(false)}
             >
               {THEMES.map((t, i) => (
                 <button
                   key={t.id}
                   type="button"
-                  role="radio"
-                  aria-checked={i === index}
+                  aria-pressed={i === index}
                   onClick={() => {
                     setAuto(false)
                     setIndex(i)
                   }}
                   className={cn(
-                    'theme-chip flex items-center gap-2 rounded-full border py-1.5 pl-1.5 pr-3 text-[13px] transition-[border-color,background-color,color] duration-150 ease',
+                    'flex items-center gap-2 rounded-full border py-2 pl-2 pr-3.5 text-[13px] transition-[scale,border-color,background-color,color] duration-150 active:scale-[0.97] active:bg-muted motion-reduce:active:scale-100 pointer-coarse:min-h-11',
                     i === index
                       ? 'border-foreground/30 bg-card text-foreground'
                       : 'border-border-subtle text-muted-foreground hover:border-border hover:text-foreground',
@@ -216,7 +226,7 @@ export function LandingThemeShowcase() {
                 >
                   <span
                     aria-hidden
-                    className="flex size-5 items-center justify-center rounded-full ring-1 ring-inset ring-black/10"
+                    className="flex size-5 items-center justify-center rounded-full ring-1 ring-inset ring-black/10 dark:ring-white/20"
                     style={{ background: t.bg }}
                   >
                     <span className="size-2 rounded-full" style={{ background: t.accent }} />
@@ -234,7 +244,7 @@ export function LandingThemeShowcase() {
               style={vars(theme)}
             />
             <ThemedWindow theme={theme} />
-            <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-border-subtle bg-card px-4 py-3 font-mono text-[12.5px]">
+            <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-border-subtle bg-card px-4 py-3 font-mono text-[13px]">
               <span className="text-accent" aria-hidden>
                 ❯
               </span>

@@ -5,6 +5,8 @@ import appCss from '~/styles/app.css?url'
 import interFont from '~/assets/fonts/InterVariable.woff2?url'
 import newsreaderFont from '~/assets/fonts/Newsreader-Variable.woff2?url'
 import { btnPrimary, btnSecondary } from '~/lib/button-styles'
+import { PLATFORM_SCRIPT } from '~/lib/download-links'
+import { INTRO_SCRIPT } from '~/lib/intro'
 import { seo } from '~/lib/seo'
 import { SiteHeader } from '~/components/site-header'
 import { SiteFooter } from '~/components/site-footer'
@@ -45,7 +47,11 @@ export const Route = createRootRoute({
         href: '/changelog/rss.xml',
       },
     ],
-    scripts: [{ children: THEME_SCRIPT }],
+    scripts: [
+      { children: THEME_SCRIPT },
+      { children: PLATFORM_SCRIPT },
+      { children: INTRO_SCRIPT },
+    ],
   }),
   component: RootComponent,
   notFoundComponent: NotFound,
