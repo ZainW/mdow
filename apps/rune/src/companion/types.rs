@@ -62,7 +62,7 @@ impl ModelState {
             options: Vec::new(),
             current: None,
             stale: true,
-            unavailable_reason: Some("Starting…".into()),
+            unavailable_reason: Some("Loading models…".into()),
             efforts: Vec::new(),
             effort: None,
         }

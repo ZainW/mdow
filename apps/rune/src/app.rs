@@ -477,6 +477,7 @@ impl App {
             self.prefs_revision = prefs::revision();
             let recents_before = std::mem::take(&mut self.menu_recents);
             self.prefs = prefs::get();
+            self.companion.follow_default(self.panel.is_some());
             if self.key == windows::MAIN
                 && let Some(newest) = self.prefs.recents.first()
                 && recents_before.first() != Some(newest)

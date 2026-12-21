@@ -69,36 +69,6 @@ icon!(
     "mdow-co-xmark",
     r#"<path d="M5.5 5.5l9 9M14.5 5.5l-9 9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#
 );
-// list.bullet
-icon!(
-    LIST,
-    "mdow-co-list",
-    r#"<circle cx="4.5" cy="5.5" r="1.1" fill="currentColor"/><circle cx="4.5" cy="10" r="1.1" fill="currentColor"/><circle cx="4.5" cy="14.5" r="1.1" fill="currentColor"/><path d="M8 5.5h8.5M8 10h8.5M8 14.5h8.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#
-);
-// lightbulb
-icon!(
-    BULB,
-    "mdow-co-bulb",
-    r#"<path d="M7.5 13.5c0-1.6-2.5-2.8-2.5-6a5 5 0 0110 0c0 3.2-2.5 4.4-2.5 6z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M7.8 16h4.4M8.8 18h2.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#
-);
-// text.badge.checkmark
-icon!(
-    TEXT_CHECK,
-    "mdow-co-text-check",
-    r#"<path d="M3.5 5h11M3.5 9h8M3.5 13h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M11 14.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#
-);
-// scissors
-icon!(
-    SCISSORS,
-    "mdow-co-scissors",
-    r#"<circle cx="5.5" cy="14.5" r="2.3" stroke="currentColor" stroke-width="1.3"/><circle cx="14.5" cy="14.5" r="2.3" stroke="currentColor" stroke-width="1.3"/><path d="M7 12.8L14.5 3M13 12.8L5.5 3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#
-);
-// questionmark.text.page
-icon!(
-    QUESTION,
-    "mdow-co-question",
-    r#"<path d="M5.5 2.5h9A1.5 1.5 0 0116 4v12a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 014 16V4a1.5 1.5 0 011.5-1.5z" stroke="currentColor" stroke-width="1.3"/><path d="M8.2 7.6a1.9 1.9 0 113 1.5c-.7.5-1.2.9-1.2 1.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="10" cy="13.6" r=".9" fill="currentColor"/>"#
-);
 // terminal: a command the agent ran (or was declined)
 icon!(
     TERMINAL,
@@ -110,12 +80,6 @@ icon!(
     GLOBE,
     "mdow-co-globe",
     r#"<circle cx="10" cy="10" r="6.5" stroke="currentColor" stroke-width="1.3"/><path d="M3.5 10h13M10 3.5c-2 2-2.8 4.2-2.8 6.5s.8 4.5 2.8 6.5c2-2 2.8-4.2 2.8-6.5S12 5.5 10 3.5z" stroke="currentColor" stroke-width="1.2"/>"#
-);
-// arrow.clockwise: try again
-icon!(
-    REFRESH,
-    "mdow-co-refresh",
-    r#"<path d="M15.5 10a5.5 5.5 0 11-1.6-3.9M15.5 4v3.5H12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#
 );
 // arrow.up: send
 icon!(
