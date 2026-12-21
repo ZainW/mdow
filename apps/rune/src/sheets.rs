@@ -194,7 +194,7 @@ fn stepper(
                 run(s, up, tx);
                 tx.drag_repeat_after(wait);
             })
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 if tx.press_point().is_none() {
                     run(s, up, tx);
                 }
@@ -241,7 +241,7 @@ fn picker(
         .focusable(true)
         .child(text(shown).font(theme::ui(12.5, 500.0)).color(p.text))
         .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(p.tertiary))
-        .on_press_tx(move |_s: &mut App, tx: &mut Tx| {
+        .on_press(move |_s: &mut App, tx: &mut Tx| {
             let menu = rune::PopupMenu::picker(options.clone(), &current);
             tx.popup_menu(menu, key, move |s: &mut App, picked: Option<&str>, _tx: &mut Tx| {
                 if let Some(id) = picked {

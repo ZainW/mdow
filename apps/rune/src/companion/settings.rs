@@ -75,7 +75,7 @@ fn group(s: &App, p: &Palette) -> El {
             .child(text(model_name).font(theme::ui(12.5, 500.0)).color(p.text).truncate())
             .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(p.tertiary))
             .expanded(c.picker == Some(PickerFor::Settings))
-            .on_press_tx(|s: &mut App, tx: &mut Tx| picker::open(s, PickerFor::Settings, tx))
+            .on_press(|s: &mut App, tx: &mut Tx| picker::open(s, PickerFor::Settings, tx))
     };
 
     let agent_menu = row()
@@ -95,7 +95,7 @@ fn group(s: &App, p: &Palette) -> El {
         .focusable(true)
         .child(text(agent.name()).font(theme::ui(12.5, 500.0)).color(p.text))
         .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(p.tertiary))
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             let current = s.companion.agent;
             let mut menu = rune::PopupMenu::new();
             for a in Agent::ALL {

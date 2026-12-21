@@ -263,7 +263,7 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_heigh
         if !item.hint.is_empty() {
             r = r.child(text(item.hint.clone()).font(theme::ui(11.5, 500.0)).color(p.tertiary));
         }
-        rows = rows.child(r.on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        rows = rows.child(r.on_press(move |s: &mut App, tx: &mut Tx| {
             if let Some(q) = s.quick_open.as_mut() {
                 q.selected = i;
             }

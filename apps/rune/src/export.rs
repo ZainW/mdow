@@ -361,7 +361,7 @@ mod tests {
         let page = html(&doc, "d", "Charter");
         assert!(page.contains("<div class=\"diagram\"><svg"), "{page}");
         assert!(page.contains(">Alpha</text>"), "{page}");
-        assert!(page.contains("<pre><code>kanban"), "{page}");
+        assert!(page.contains(">kanban</span>"), "{page}");
     }
 
     #[test]

@@ -620,7 +620,7 @@ impl Ctx<'_> {
                     .font(theme::ui(11.0, 500.0))
                     .color(p.secondary),
             )
-            .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
+            .on_press(move |s: &mut App, tx: &mut rune::Tx| {
                 tx.copy(source.clone());
                 tx.announce("Copied", rune::LiveRegion::Polite);
                 s.copied_code = Some((id, s.clock));
@@ -744,9 +744,7 @@ impl Ctx<'_> {
                     .focusable(true)
                     .cursor(rune::Cursor::Pointer)
                     .help(link.clone())
-                    .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
-                        s.open_link(pane, &link, tx)
-                    });
+                    .on_press(move |s: &mut App, tx: &mut rune::Tx| s.open_link(pane, &link, tx));
             }
             r = r.child(e);
         }
@@ -770,7 +768,7 @@ impl Ctx<'_> {
             .focusable(true)
             .label(crate::zoom::label(alt).to_string())
             .cursor(rune::Cursor::Pointer)
-            .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| s.open_picture(z, tx))
+            .on_press(move |s: &mut App, tx: &mut rune::Tx| s.open_picture(z, tx))
     }
 }
 

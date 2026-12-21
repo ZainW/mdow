@@ -187,11 +187,11 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
                 true,
                 Some(s.sidebar_shown()),
             )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleSidebar, tx)),
+            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleSidebar, tx)),
         )
         .child(
             chrome_button("back", &icons::BACK, label("Back (⌘[)"), p, s.can_go(false), None)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::Back, tx)),
+                .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Back, tx)),
         )
         .child(
             chrome_button(
@@ -202,7 +202,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
                 s.can_go(true),
                 None,
             )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::Forward, tx)),
+            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Forward, tx)),
         );
 
     // A tab whose document has a companion edit waiting for review gets a dot.
@@ -240,7 +240,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         .fill(p.chrome)
         .trailing_action(
             chrome_button("new-tab", &icons::PLUS, label("New Tab (⌘T)"), p, true, None)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::NewTab, tx)),
+                .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::NewTab, tx)),
         )
         .on_select(|s: &mut App, id: &str, tx: &mut Tx| {
             if let Some(i) = s.tabs.iter().position(|t| t.id.to_string() == id) {
@@ -275,7 +275,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
                 true,
                 Some(s.quick_open.is_some()),
             )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::QuickOpen, tx)),
+            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::QuickOpen, tx)),
         )
         .child(
             chrome_button(
@@ -290,7 +290,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
                 true,
                 Some(s.companion.open),
             )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleCompanion, tx)),
+            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleCompanion, tx)),
         )
         .child(
             chrome_button(
@@ -302,7 +302,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
                 None,
             )
             .has_popup(rune::HasPopup::Menu)
-            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 let split = if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" };
                 let mut menu = rune::PopupMenu::new()
                     .item(

@@ -341,7 +341,7 @@ fn header(s: &App, p: &Palette) -> El {
         .focusable(true)
         .child(text(agent.name()).font(theme::ui(13.0, 600.0)).color(p.text))
         .child(icon(&icons::CHEVRON_DOWN, 9.0).color(p.tertiary))
-        .on_press_tx(|s: &mut App, tx: &mut Tx| open_agent_menu(s, tx));
+        .on_press(|s: &mut App, tx: &mut Tx| open_agent_menu(s, tx));
     row()
         .key("companion-header")
         .w_full()
@@ -476,13 +476,13 @@ fn setup_message(
         )
         .child(
             pill("companion-docs", None, &format!("{} Docs", agent.name()), Pill::Quiet, p)
-                .on_press_tx(move |_s: &mut App, tx: &mut Tx| {
+                .on_press(move |_s: &mut App, tx: &mut Tx| {
                     let _ = tx.open_url(docs);
                 }),
         )
         .child(
             pill("companion-other-agent", None, "Use Another Agent", Pill::Quiet, p)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| open_agent_menu(s, tx)),
+                .on_press(|s: &mut App, tx: &mut Tx| open_agent_menu(s, tx)),
         );
     col()
         .key("companion-setup")
@@ -525,7 +525,7 @@ fn command_line(i: usize, command: &str, p: &Palette) -> El {
                     p,
                     true,
                 )
-                .on_press_tx(move |_s: &mut App, tx: &mut Tx| {
+                .on_press(move |_s: &mut App, tx: &mut Tx| {
                     tx.copy(copy.clone());
                     tx.announce("Copied", LiveRegion::Polite);
                 }),
@@ -1237,7 +1237,7 @@ fn assistant_message(s: &App, m: &Message, latest: bool, p: &Palette, k: &rune_k
             .role("button")
             .label(if copied { "Copied" } else { "Copy Response" })
             .focusable(true)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.copy(content.clone());
                 tx.announce("Copied", LiveRegion::Polite);
                 s.companion.copied = Some((id.clone(), Instant::now()));
@@ -1318,7 +1318,7 @@ fn sources(id: String, citations: &[Citation], expanded: bool, p: &Palette) -> E
                         .label(citation.label.clone())
                         .help(citation.path.clone())
                         .focusable(true)
-                        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                        .on_press(move |s: &mut App, tx: &mut Tx| {
                             s.open_paths(std::slice::from_ref(&path), tx)
                         })
                         .child(icon(&icons::DOC, 12.0).color(p.tertiary))
@@ -1520,7 +1520,7 @@ fn change_card(s: &App, change: &ChangePart, p: &Palette) -> El {
             p,
         )
         .ml(-4.0)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| s.open_paths(std::slice::from_ref(&path), tx));
+        .on_press(move |s: &mut App, tx: &mut Tx| s.open_paths(std::slice::from_ref(&path), tx));
         c = c.child(hairline(p)).child(row().w_full().px(8.0).py(7.0).child(open));
     }
     let waiting = if change.awaiting_review() { ", waiting for review" } else { "" };
@@ -1699,7 +1699,7 @@ fn review_bar(s: &App, change: &ChangePart, p: &Palette) -> El {
         buttons = buttons.child(
             pill("companion-review-open", None, "Open", Pill::Quiet, p)
                 .help(format!("Open {}", f.display_path))
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     s.open_paths(std::slice::from_ref(&path), tx)
                 }),
         );
@@ -2217,12 +2217,12 @@ fn model_picker(c: &super::Companion, p: &Palette) -> El {
         return b
             .focusable(true)
             .has_popup(HasPopup::Menu)
-            .on_press_tx(|s: &mut App, tx: &mut Tx| open_acp_model_menu(s, tx));
+            .on_press(|s: &mut App, tx: &mut Tx| open_acp_model_menu(s, tx));
     }
     b.focusable(true)
         .has_popup(HasPopup::Dialog)
         .expanded(c.picker == Some(PickerFor::Composer))
-        .on_press_tx(|s: &mut App, tx: &mut Tx| picker::open(s, PickerFor::Composer, tx))
+        .on_press(|s: &mut App, tx: &mut Tx| picker::open(s, PickerFor::Composer, tx))
 }
 
 /// An ACP agent's models, grouped by maker when there are many, then the effort levels.

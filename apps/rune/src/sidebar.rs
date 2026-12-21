@@ -81,7 +81,7 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                 true,
                 None,
             )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::Settings, tx)),
+            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Settings, tx)),
         )
         .child(el().grow(1.0))
         .child(
@@ -93,7 +93,7 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                 true,
                 None,
             )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleAppearance, tx)),
+            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleAppearance, tx)),
         );
     col()
         .key("sidebar")
@@ -208,7 +208,7 @@ fn outline(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                     h.slug
                 );
                 sidebar_row(format!("outline-{i}"), h.text.clone(), depth, current == Some(i), &p)
-                    .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
                         s.scroll_to_row(pane_id, row_index, tx)
                     })
                     .on_secondary_press(move |_s: &mut App, press, tx: &mut Tx| {
@@ -535,7 +535,7 @@ fn recents(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                         s.file_menu(path.clone(), true, press, tx)
                     }
                 })
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     s.open_paths(std::slice::from_ref(&path), tx)
                 }),
         );

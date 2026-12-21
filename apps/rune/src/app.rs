@@ -1402,9 +1402,8 @@ impl App {
         for id in closed {
             self.toggle_details(pane, id);
         }
-        let key = reader::row_key(pane, m.row);
-        tx.scroll_into_view(key);
-        tx.scroll_center("find-current");
+        let row = reader::row_key(pane, m.row);
+        tx.scroll_center_highlight_in(reader::scroll_key(pane), row, "find-current");
     }
 
     // MARK: Headings

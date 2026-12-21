@@ -33,7 +33,7 @@ fn action(
         .child(icon(glyph, 16.0).color(p.tertiary))
         .child(text(title.to_string()).font(theme::ui(13.0, 500.0)).color(p.text).grow(1.0))
         .child(text(keys.to_string()).font(theme::ui(11.5, 500.0)).color(p.tertiary))
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| s.run(cmd.clone(), tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| s.run(cmd.clone(), tx))
 }
 
 /// The page, at least `height` tall so it sits in the middle, and scrolling in a small window.
@@ -95,7 +95,7 @@ pub fn view(s: &App, p: &Palette, height: f32) -> El {
                             .color(p.tertiary)
                             .truncate_middle(),
                     )
-                    .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
                         s.open_paths(std::slice::from_ref(&path), tx)
                     })
                     .transition(rune::Transition::opacity()),

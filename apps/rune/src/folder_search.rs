@@ -624,7 +624,7 @@ fn result_row(s: &App, line: &Line, folder: &Path) -> El {
                         .min_w(0.0)
                         .grow(1.0),
                 )
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     let clicked = tx.press_point().is_some();
                     open_hit(s, &path, ordinal, tx.mods().cmd, tx);
                     if clicked {
