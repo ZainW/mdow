@@ -22,7 +22,7 @@ pub const MAX_MATCHES: usize = 2000;
 /// Larger documents aren't searched, and the results say how many: parsing one stalls every
 /// search for seconds. Find in the document still reaches it.
 const MAX_BYTES: u64 = 4 << 20;
-const PAUSE: Duration = Duration::from_millis(150);
+const PAUSE: Duration = Duration::from_millis(100);
 /// Characters of the text kept before a match in its snippet.
 const LEAD: usize = 24;
 /// And after it: the sidebar truncates what doesn't fit.
