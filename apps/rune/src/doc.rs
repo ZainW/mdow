@@ -381,13 +381,13 @@ fn text_of(inlines: &[Inline], alt: bool) -> String {
     out
 }
 
-fn options() -> Options<'static> {
+fn options(text: &str) -> Options<'static> {
     let mut options = Options::default();
     options.extension.strikethrough = true;
     options.extension.table = true;
     options.extension.autolink = true;
     options.extension.tasklist = true;
-    options.extension.footnotes = true;
+    options.extension.footnotes = text.contains("[^");
     options.extension.alerts = true;
     options.extension.math_dollars = true;
     options.extension.superscript = false;
@@ -446,7 +446,7 @@ pub fn parse_html(html: &str, path: &Path) -> Doc {
 
 fn parse_blocks(text: &str, ctx: &mut Ctx) -> Vec<Block> {
     let arena = Arena::new();
-    let root = comrak::parse_document(&arena, text, &options());
+    let root = comrak::parse_document(&arena, text, &options(text));
     children_blocks(root, ctx, 0)
 }
 
