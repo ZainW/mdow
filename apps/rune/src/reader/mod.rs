@@ -135,6 +135,7 @@ pub fn prepare_find(doc: &LoadedDoc) {
     });
 }
 
+const TOUCHING: f32 = 2.0;
 /// Per-row estimates make Rune visit every key on the first frame.
 const ESTIMATED_ROWS: usize = 4_000;
 
@@ -320,7 +321,10 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
             blocks::texts(copied.blocks.last()?, &mut last);
             (end.byte_offset() == last.last()?.len()).then(|| plain_text(&copied))
         })
-        .on_visible_rows(move |s: &mut App, range| s.rows_visible(pane_id, range));
+        // A row that only touches the top edge isn't the one being read: after a jump to a
+        // heading, the row above it ends exactly there.
+        .visible_rows_inset(TOUCHING, 0.0)
+        .on_visible_rows_detail(move |s: &mut App, rows| s.rows_visible(pane_id, rows.overlapping));
     if count <= ESTIMATED_ROWS {
         rows = rows
             .virtual_row_estimates(move |s: &App, i| {

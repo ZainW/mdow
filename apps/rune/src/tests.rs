@@ -1020,6 +1020,47 @@ fn return_presses_the_focused_button() {
     assert!(rt.state.quick_open.is_some());
 }
 
+/// A diagram's height is a fraction of a point with the app's fonts, so it ends a hair below
+/// the top of the window after a jump to the heading under it.
+#[test]
+fn a_heading_jumped_to_is_the_one_the_outline_marks() {
+    let dir = fixture();
+    let path = dir.join("sections.md");
+    let section = |i: usize| {
+        format!(
+            "## Section {i}\n\n```mermaid\nflowchart LR\n  A[Edit] --> B[(Log)]\n  B --> C[Peer {i}]\n```\n\n"
+        )
+    };
+    let text: String = (0..8).map(section).chain([paragraphs(60)]).collect();
+    std::fs::write(&path, text).unwrap();
+    let env = Env { system_dark: false, scale: 2.0 };
+    let spec = rune::AppSpec {
+        fonts: crate::theme::FONTS,
+        families: (crate::theme::UI_FAMILY, crate::theme::MONO_FAMILY),
+        ..rune::AppSpec::new(
+            "test",
+            (1100.0, 800.0),
+            || App::new("test".into(), Vec::new()),
+            crate::ui::view,
+        )
+    };
+    let mut rt = rune::App::new(spec).headless_runtime((1100.0, 800.0), env);
+    rt.state = App::new("test".into(), vec![path]);
+    rt.frame(0.0);
+    let mut marked = Vec::new();
+    for heading in [3, 1, 6, 2, 7, 5, 4] {
+        let (pane, row) = {
+            let p = rt.state.tab().pane();
+            (p.id, p.doc.as_ref().unwrap().doc.headings[heading].row)
+        };
+        rt.update(|s, tx| s.scroll_to_row(pane, row, tx));
+        rt.frame(1.0);
+        rt.frame(2.0);
+        marked.push(rt.state.tab().pane().current_heading().unwrap());
+    }
+    assert_eq!(marked, [3, 1, 6, 2, 7, 5, 4]);
+}
+
 fn long_runtime(dir: &TempDir, lines: usize) -> (PathBuf, Runtime<App>) {
     let path = crate::files::normalize(&dir.join("long.md"));
     std::fs::write(&path, paragraphs(lines)).unwrap();
