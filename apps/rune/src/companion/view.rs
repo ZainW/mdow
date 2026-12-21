@@ -1668,15 +1668,16 @@ fn mention_results(s: &App) -> Vec<PathBuf> {
     if query.is_empty() {
         return candidates.into_iter().take(8).collect();
     }
-    let mut scored: Vec<(f64, PathBuf)> = candidates
+    let query = query.to_lowercase();
+    let score = |text: &str| rune_kit::headless::score_combobox_match(&query, text);
+    let mut scored: Vec<_> = candidates
         .into_iter()
         .filter_map(|p| {
-            let score = crate::files::fuzzy_score(query, &file_name(&p))
-                .max(crate::files::fuzzy_score(query, &relative(&p, folder.as_deref())));
-            (score > 0.0).then_some((score, p))
+            let best = score(&file_name(&p)).max(score(&relative(&p, folder.as_deref())))?;
+            Some((best, p))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     scored.into_iter().take(8).map(|(_, p)| p).collect()
 }
 

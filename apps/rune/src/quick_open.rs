@@ -8,6 +8,7 @@ use crate::platform::SHOW_IN_FILES;
 use crate::theme::{self, Palette};
 use rune::{El, Icon, Key, KeyEvent, Tx, col, el, icon, row, text};
 use rune_kit::ScrollBar;
+use rune_kit::headless::score_combobox_match;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -77,17 +78,18 @@ fn tree_files<'a>(nodes: &'a [files::TreeNode], out: &mut Vec<&'a Path>) {
 /// The ranked results for the current query. Everything is scored first and only the results
 /// shown become items: a folder can hold thousands of files, scored on every keystroke.
 pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
-    let q = query.trim();
+    let q = query.trim().to_lowercase();
+    let score = |text: &str, weight: f64| {
+        score_combobox_match(&q, text).map(|score| f64::from(score) * weight)
+    };
     let mut scored: Vec<(f64, usize, Pick)> = Vec::new();
-    let mut push = |score: f64, pick: Pick<'a>, order: usize| {
-        if q.is_empty() || score > 0.0 {
-            scored.push((score, order, pick));
-        }
+    let mut push = |score: Option<f64>, pick: Pick<'a>, order: usize| {
+        scored.extend(score.map(|score| (score, order, pick)));
     };
     let pane = s.tab().pane();
     let headings = pane.doc.as_ref().map(|d| &d.doc.headings[..]).unwrap_or_default();
     for (i, h) in headings.iter().enumerate() {
-        push(files::fuzzy_score(q, &h.text) * 1.2, Pick::Heading(i), i);
+        push(score(&h.text, 1.2), Pick::Heading(i), i);
     }
     let mut seen = std::collections::HashSet::new();
     let mut paths: Vec<&Path> = Vec::new();
@@ -101,11 +103,11 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
         }
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         let full = path.to_string_lossy();
-        let score = (files::fuzzy_score(q, &name) * 1.5).max(files::fuzzy_score(q, &full));
-        push(score, Pick::File(path), 1000 + i);
+        let best = [score(&name, 1.5), score(&full, 1.0)].into_iter().flatten().reduce(f64::max);
+        push(best, Pick::File(path), 1000 + i);
     }
     for (i, (title, _, _)) in COMMANDS.iter().enumerate() {
-        push(files::fuzzy_score(q, title), Pick::Command(i), 100_000 + i);
+        push(score(title, 1.0), Pick::Command(i), 100_000 + i);
     }
     if q.is_empty() {
         // With nothing typed: the outline first, then files, then commands, as listed.
@@ -327,6 +329,20 @@ pub fn view(
 mod tests {
     use super::*;
     use rune::{Env, Mods, Runtime};
+
+    #[test]
+    fn a_name_beats_a_folder_and_a_run_beats_scattered_letters() {
+        let dir = crate::tests::TempDir::new("rank");
+        std::fs::create_dir_all(dir.join("readme")).unwrap();
+        for name in ["readme/notes.md", "r-e-a-d-m-e.md", "README.md", "other.md"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let mut app = App::new("test".into(), Vec::new());
+        app.set_folder(&dir);
+        let titles: Vec<_> = items(&app, "Readme").into_iter().map(|i| i.title).collect();
+        assert_eq!(titles[0], "README.md");
+        assert!(titles.contains(&"notes.md".into()) && !titles.contains(&"other.md".into()));
+    }
 
     #[test]
     fn the_pointer_and_the_keys_move_one_highlight() {

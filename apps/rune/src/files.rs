@@ -437,69 +437,6 @@ pub fn breadcrumb_segments(file: &Path, root: Option<&Path>) -> Vec<(String, Pat
     dirs[start..].iter().map(|d| (display_name(d), d.clone())).collect()
 }
 
-/// The palette's file search: subsequence score with bonuses for runs, word starts and a
-/// matching first character.
-pub fn fuzzy_score(query: &str, target: &str) -> f64 {
-    let q: Vec<char> = query.to_lowercase().chars().collect();
-    // Quick Open scores every file in the folder on each keystroke: ASCII names are lowercased
-    // as they're read rather than copied.
-    if target.is_ascii() {
-        subsequence_score(&q, target.bytes().map(|b| b.to_ascii_lowercase() as char))
-    } else {
-        subsequence_score(&q, target.to_lowercase().chars())
-    }
-}
-
-fn subsequence_score(q: &[char], target: impl Iterator<Item = char>) -> f64 {
-    let mut score = 0.0;
-    let mut qi = 0;
-    let mut consecutive = 0.0;
-    let mut prev = None;
-    for (i, c) in target.enumerate() {
-        if qi >= q.len() {
-            break;
-        }
-        if c == q[qi] {
-            score += 1.0;
-            if consecutive > 0.0 {
-                score += consecutive * 2.0;
-            }
-            consecutive += 1.0;
-            if i == 0 || matches!(prev, Some('/' | '-' | '_' | '.')) {
-                score += 5.0;
-            }
-            if qi == 0 && i == 0 {
-                score += 3.0;
-            }
-            qi += 1;
-        } else {
-            consecutive = 0.0;
-        }
-        prev = Some(c);
-    }
-    if qi < q.len() { 0.0 } else { score }
-}
-
-/// Rank `(path, name)` items for a query; an empty query keeps the original order.
-pub fn fuzzy_search<'a>(
-    query: &str,
-    items: &'a [(String, String)],
-    max: usize,
-) -> Vec<&'a (String, String)> {
-    if query.trim().is_empty() {
-        return items.iter().take(max).collect();
-    }
-    let mut scored: Vec<(f64, &(String, String))> = items
-        .iter()
-        .filter_map(|item| {
-            let score = (fuzzy_score(query, &item.1) * 1.5).max(fuzzy_score(query, &item.0));
-            (score > 0.0).then_some((score, item))
-        })
-        .collect();
-    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
-    scored.into_iter().take(max).map(|(_, item)| item).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,52 +575,5 @@ mod tests {
         assert_eq!(names(None), ["notes", "proj", "docs"]);
         assert_eq!(names(Some(Path::new("/home/me/notes/proj"))), ["proj", "docs"]);
         assert_eq!(names(Some(Path::new("/home/me"))), ["me", "notes", "proj", "docs"]);
-    }
-
-    #[test]
-    fn fuzzy_prefers_names_and_runs() {
-        let items = vec![
-            ("/x/readme.md".to_string(), "readme.md".to_string()),
-            ("/x/road/map.md".to_string(), "map.md".to_string()),
-            ("/x/other.md".to_string(), "other.md".to_string()),
-        ];
-        let hits = fuzzy_search("rdm", &items, 10);
-        assert_eq!(hits[0].1, "readme.md");
-        assert!(hits.iter().all(|h| h.1 != "other.md"));
-        assert_eq!(fuzzy_search("", &items, 2).len(), 2);
-    }
-
-    #[test]
-    fn fuzzy_scores_as_it_did_over_char_vectors() {
-        fn reference(query: &str, target: &str) -> f64 {
-            let q: Vec<char> = query.to_lowercase().chars().collect();
-            let t: Vec<char> = target.to_lowercase().chars().collect();
-            let (mut score, mut qi, mut consecutive) = (0.0, 0, 0.0);
-            for i in 0..t.len() {
-                if qi >= q.len() {
-                    break;
-                }
-                if t[i] == q[qi] {
-                    score += 1.0 + if consecutive > 0.0 { consecutive * 2.0 } else { 0.0 };
-                    consecutive += 1.0;
-                    if i == 0 || matches!(t[i - 1], '/' | '-' | '_' | '.') {
-                        score += 5.0;
-                    }
-                    if qi == 0 && i == 0 {
-                        score += 3.0;
-                    }
-                    qi += 1;
-                } else {
-                    consecutive = 0.0;
-                }
-            }
-            if qi < q.len() { 0.0 } else { score }
-        }
-        let targets = ["README.md", "/x/docs/Getting-Started.md", "/x/Été/Ünïcode_ΣΑΣ.md", "a.b"];
-        for q in ["", "rdm", "READ", "gs", "/x", "été", "ÜNI", "σας", "zz", "a.b"] {
-            for t in targets {
-                assert_eq!(fuzzy_score(q, t), reference(q, t), "{q:?} in {t:?}");
-            }
-        }
     }
 }
