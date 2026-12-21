@@ -327,7 +327,7 @@ dt {{ font-weight: 600 }} dd {{ margin: .2em 0 .6em 1.5em }}
 pub fn write_temp(doc: &Doc, source: &Path, body_family: &str) -> Option<PathBuf> {
     let title = doc.title.clone().unwrap_or_else(|| crate::files::display_name(source));
     let page = html(doc, &title, body_family);
-    let dir = std::env::temp_dir().join("mdow-rune-print");
+    let dir = std::env::temp_dir().join("mdow-print");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{}.html", std::process::id()));
     std::fs::write(&path, page).ok()?;

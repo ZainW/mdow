@@ -9,8 +9,8 @@ theme). It is the app the site offers.
 Away from Omarchy the look is Mdow's own: warm paper in light mode, neutral ink in dark, one clay
 accent, Charter for text, Inter for the interface and Geist Mono for code.
 
-- **macOS**: **Mdow Rune.app** (`com.zain.mdow.Rune`), with settings in
-  `~/Library/Application Support/Mdow Rune/settings.json`.
+- **macOS**: `Mdow.app` (`com.zain.mdow`), with settings in
+  `~/Library/Application Support/Mdow/settings.json`.
 - **Linux**: the `mdow` binary, with a desktop entry (`com.zain.mdow`) and settings in
   `~/.config/mdow/settings.json`. CI packages it as an AppImage
   (`packaging/`).
@@ -27,7 +27,7 @@ pnpm run install:rune               # macOS: a release bundle in ~/Applications 
 ```
 
 Or in this folder: `cargo run -- README.md`, `cargo test`, and on the Mac `scripts/bundle.sh`,
-which writes `dist/Mdow Rune.app`, signed ad hoc unless `SIGN_IDENTITY` is set;
+which writes `dist/Mdow.app`, signed ad hoc unless `SIGN_IDENTITY` is set;
 `packaging/appimage.sh` builds the AppImage. Rust 1.100.1 is pinned in `rust-toolchain.toml`, as
 Rune requires. Rune is pre-release, so `Cargo.toml` pins a rev of its `dev` branch.
 

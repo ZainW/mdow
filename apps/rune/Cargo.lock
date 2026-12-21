@@ -1824,7 +1824,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mdow-rune"
+name = "mdow"
 version = "1.18.0"
 dependencies = [
  "block2 0.6.2",

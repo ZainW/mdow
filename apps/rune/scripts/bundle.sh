@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds `dist/Mdow Rune.app`: the release binary, Info.plist (document types, version) and the
+# Builds `dist/Mdow.app`: the release binary, Info.plist (document types, version) and the
 # app icon. Signed ad hoc unless SIGN_IDENTITY is set.
 #   scripts/bundle.sh
 #   CONFIGURATION=debug scripts/bundle.sh
@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 CONFIGURATION="${CONFIGURATION:-release}"
 VERSION="${VERSION:-$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' ../../package.json | head -1)}"
 BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
-APP="dist/Mdow Rune.app"
+APP="dist/Mdow.app"
 
 if [[ "$CONFIGURATION" == "release" ]]; then
   cargo build --release

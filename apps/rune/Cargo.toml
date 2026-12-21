@@ -1,8 +1,8 @@
 [package]
-name = "mdow-rune"
+name = "mdow"
 version = "1.18.0"
 edition = "2024"
-description = "Mdow on Rune, for Linux and the Mac: a quiet markdown reader drawn by Rune's own GPU renderer"
+description = "Mdow, for Linux and the Mac: a quiet markdown reader drawn by Rune's own GPU renderer"
 license = "MIT"
 publish = false
 

@@ -11,16 +11,16 @@ Download the latest release from the [download page](/download) or [GitHub Relea
 
 ## macOS
 
-Mdow needs an Apple Silicon Mac running macOS 15 or newer. Download `Mdow-Rune-<version>.zip`
-from the [download page](/download), unzip it, and move `Mdow Rune.app` to Applications. It's
+Mdow needs an Apple Silicon Mac running macOS 15 or newer. Download `Mdow-<version>.zip`
+from the [download page](/download), unzip it, and move `Mdow.app` to Applications. It's
 signed and notarized.
 
 It is the same app as Mdow for Linux, drawn by its own GPU renderer, with the Mac's menu bar,
 Finder and web views where they belong.
 
-The earlier Mdow for Mac (`Mdow.app`, built in Swift) is retired and no longer gets updates;
-you can delete it once you've moved to this one, which keeps its own settings. The Electron
-version and Mdow Native's beta are retired too.
+If you're upgrading from 1.17 or 1.18, Mdow copies your settings on first launch if the new
+settings file doesn't exist. If you're replacing the retired Swift version, choose Replace
+when Finder asks. The Electron version and Mdow Native beta are also retired.
 
 ## Linux
 

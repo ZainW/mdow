@@ -299,7 +299,7 @@ fn drain(
 fn pid_file() -> PathBuf {
     let home = PathBuf::from(logic::home());
     let dir = if crate::platform::MAC {
-        home.join("Library/Caches/com.zain.mdow.Rune")
+        home.join("Library/Caches/com.zain.mdow")
     } else {
         std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)

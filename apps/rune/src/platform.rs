@@ -181,13 +181,43 @@ pub fn skip_absent_gpu_drivers() {
 pub fn settings_file() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     if MAC {
-        return home.join("Library/Application Support/Mdow Rune/settings.json");
+        return mac_settings_file(&home);
     }
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .unwrap_or_else(|| home.join(".config"))
         .join("mdow/settings.json")
+}
+
+const LEGACY_MAC_SETTINGS: &str = "Library/Application Support/Mdow Rune/settings.json";
+
+fn mac_settings_file(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/Mdow/settings.json")
+}
+
+/// Carries settings over from the folder the Mac app used while it was named Mdow Rune.
+pub fn migrate_settings() {
+    if MAC && let Some(home) = std::env::var_os("HOME") {
+        let _ = migrate_mac_settings(Path::new(&home));
+    }
+}
+
+fn migrate_mac_settings(home: &Path) -> std::io::Result<()> {
+    use std::fs;
+
+    let previous = home.join(LEGACY_MAC_SETTINGS);
+    let current = mac_settings_file(home);
+    if current.exists() || !previous.is_file() {
+        return Ok(());
+    }
+
+    fs::create_dir_all(current.parent().unwrap())?;
+    // Publish a complete copy without replacing settings another instance may have created.
+    let staged = current.with_extension(format!("migration-{}", std::process::id()));
+    let result = fs::copy(previous, &staged).and_then(|_| fs::hard_link(&staged, current));
+    let _ = fs::remove_file(staged);
+    result
 }
 
 /// A label as this system writes it. The app's labels are the Mac's: off the Mac, shortcuts
@@ -613,6 +643,28 @@ pub fn keeps_windows() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrates_mac_settings_only_if_the_new_file_is_missing() {
+        use std::fs;
+
+        let home = crate::tests::TempDir::new("mac-settings");
+        let previous = home.join(LEGACY_MAC_SETTINGS);
+        let current = home.join("Library/Application Support/Mdow/settings.json");
+
+        migrate_mac_settings(&home).unwrap();
+        assert!(!home.join("Library").exists());
+
+        fs::create_dir_all(previous.parent().unwrap()).unwrap();
+        fs::write(&previous, br#"{"textSize":20}"#).unwrap();
+        migrate_mac_settings(&home).unwrap();
+        assert_eq!(fs::read(&current).unwrap(), br#"{"textSize":20}"#);
+        assert_eq!(fs::read(&previous).unwrap(), br#"{"textSize":20}"#);
+
+        fs::write(&current, br#"{"textSize":22}"#).unwrap();
+        migrate_mac_settings(&home).unwrap();
+        assert_eq!(fs::read(&current).unwrap(), br#"{"textSize":22}"#);
+    }
 
     #[test]
     fn shortcuts_are_spelled_out_off_the_mac() {

@@ -2,14 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { parseRelease } from './github-releases'
 
 const sample = {
-  tag_name: 'v1.2.3',
-  name: 'v1.2.3',
+  tag_name: 'v1.18.0',
+  name: 'v1.18.0',
   published_at: '2026-04-26T10:00:00Z',
-  html_url: 'https://github.com/ZainW/mdow/releases/tag/v1.2.3',
+  html_url: 'https://github.com/ZainW/mdow/releases/tag/v1.18.0',
   assets: [
     {
-      name: 'Mdow-Rune-1.2.3.zip',
-      browser_download_url: 'https://example.test/Mdow-Rune-1.2.3.zip',
+      name: 'Mdow-Rune-1.18.0.zip',
+      browser_download_url: 'https://example.test/Mdow-Rune-1.18.0.zip',
     },
   ],
 }
@@ -23,20 +23,20 @@ function releaseWithAssets(assets: (typeof sample.assets)[number][]) {
 }
 
 describe('parseRelease', () => {
-  it('extracts version, html_url, and the Mac app', () => {
+  it('extracts release metadata and the legacy Mac archive', () => {
     const result = parseRelease(sample)!
-    expect(result.version).toBe('1.2.3')
-    expect(result.htmlUrl).toBe('https://github.com/ZainW/mdow/releases/tag/v1.2.3')
+    expect(result.version).toBe('1.18.0')
+    expect(result.htmlUrl).toBe('https://github.com/ZainW/mdow/releases/tag/v1.18.0')
     expect(result.publishedAt).toBe('2026-04-26T10:00:00Z')
-    expect(result.assets.mac).toBe('https://example.test/Mdow-Rune-1.2.3.zip')
+    expect(result.assets.mac).toBe('https://example.test/Mdow-Rune-1.18.0.zip')
   })
 
-  it('ignores the retired Swift app', () => {
+  it('ignores the unversioned Mac alias, update feed, and archive checksum', () => {
     const parsed = parseRelease(
       releaseWithAssets([
         asset('Mdow.zip', 'alias'),
-        asset('Mdow-2.0.0.zip', 'swift'),
         asset('mdow-appcast.xml', 'feed'),
+        asset('Mdow-2.0.0.zip.sha256', 'checksum'),
       ]),
     )!
     expect(parsed.assets.mac).toBeNull()
@@ -53,15 +53,17 @@ describe('parseRelease', () => {
     expect(parsed.assets.mac).toBeNull()
   })
 
-  it('finds the Linux AppImage', () => {
-    const parsed = parseRelease(
-      releaseWithAssets([
-        asset('Mdow-Rune-2.0.0.zip', 'rune'),
+  it('finds the current Mac archive and the Linux AppImage', () => {
+    const parsed = parseRelease({
+      ...sample,
+      tag_name: 'v2.0.0',
+      assets: [
+        asset('Mdow-2.0.0.ZIP', 'mac'),
         asset('Mdow-2.0.0-x86_64.AppImage', 'appimage'),
         asset('Mdow-2.0.0-linux-SHA256SUMS', 'sums'),
-      ]),
-    )!
-    expect(parsed.assets).toEqual({ mac: 'rune', appImage: 'appimage' })
+      ],
+    })!
+    expect(parsed.assets).toEqual({ mac: 'mac', appImage: 'appimage' })
   })
 
   it('leaves Linux empty for a release without it', () => {

@@ -22,10 +22,10 @@ Mdow is a fast markdown viewer for macOS and Linux. Open files, browse folders, 
 
 Download the latest release from the [Releases](https://github.com/ZainW/mdow/releases) page.
 
-| Platform | Format                                                         |
-| -------- | -------------------------------------------------------------- |
-| macOS    | `Mdow-Rune-<version>.zip`                                      |
-| Linux    | `Mdow-<version>-x86_64.AppImage`                               |
+| Platform | Format                           |
+| -------- | -------------------------------- |
+| macOS    | `Mdow-<version>.zip`             |
+| Linux    | `Mdow-<version>-x86_64.AppImage` |
 
 Mdow is one app on both (`apps/rune`): Rust on [Rune](https://github.com/anomalyco/rune), drawn
 by its own GPU renderer, for Apple Silicon Macs on macOS 15 or newer and for x64 Linux. On

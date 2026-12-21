@@ -462,7 +462,7 @@ impl Companion {
             label: "README.md".into(),
         }));
         c.apply(Update::Delta(
-            "**Mdow** is a calm reader for Markdown and HTML.\n\n- Native apps for *Mac* and *Linux*\n- Renders `mermaid` diagrams and math\n\n| System | Package |\n| --- | --- |\n| Linux | AppImage |\n| macOS | `Mdow Rune.app` |\n\nThe [install guide](docs/install.md) has the details, and [OpenCode's docs](https://opencode.ai/docs) cover the companion.\n\n```sh\npnpm run dev\n```\n\nI fixed the typo below.".into(),
+            "**Mdow** is a calm reader for Markdown and HTML.\n\n- Native apps for *Mac* and *Linux*\n- Renders `mermaid` diagrams and math\n\n| System | Package |\n| --- | --- |\n| Linux | AppImage |\n| macOS | `Mdow.app` |\n\nThe [install guide](docs/install.md) has the details, and [OpenCode's docs](https://opencode.ai/docs) cover the companion.\n\n```sh\npnpm run dev\n```\n\nI fixed the typo below.".into(),
         ));
         let patch = "--- README.md\n+++ README.md\n@@ -1,4 +1,4 @@\n # Mdow\n \n-A quiet reader for Markdwon.\n+A quiet reader for Markdown.\n Open a folder to browse it.\n";
         c.apply(Update::Change {

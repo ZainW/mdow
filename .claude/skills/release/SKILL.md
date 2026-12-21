@@ -57,7 +57,7 @@ Do not force-push. Do not skip hooks.
 
 ## 5. GitHub Release notes
 
-Pushing the tag starts `.github/workflows/release.yml`. It creates a draft named after the tag, uploads the Mac app (the Rune app, `Mdow-Rune-X.Y.Z.zip`, signed and notarized), Mdow for Linux (the same Rune app as `Mdow-X.Y.Z-x86_64.AppImage`, built by `linux.yml`, with `Mdow-X.Y.Z-linux-SHA256SUMS`), then publishes with `--latest` once all of them are attached.
+Pushing the tag starts `.github/workflows/release.yml`. It creates a draft named after the tag and uploads the signed and notarized `Mdow-X.Y.Z.zip` for Mac, the `Mdow-X.Y.Z-x86_64.AppImage` built by `linux.yml`, and `Mdow-X.Y.Z-linux-SHA256SUMS`. Once all assets are attached, the workflow publishes the release with `--latest`.
 
 As soon as the draft exists, set notes from the changelog bullets (no `Latest release.` line):
 
@@ -89,7 +89,7 @@ Poll `gh run list --workflow=release.yml --branch vX.Y.Z` until the run succeeds
 gh release view vX.Y.Z
 ```
 
-The release must be published (not draft), marked latest, and include `Mdow-Rune-X.Y.Z.zip` and `Mdow-X.Y.Z-x86_64.AppImage`.
+The release must be published (not draft), marked latest, and include `Mdow-X.Y.Z.zip` and `Mdow-X.Y.Z-x86_64.AppImage`.
 
 There is no Homebrew tap updater in this repo. Skip it.
 

@@ -347,6 +347,7 @@ fn load() -> Prefs {
     if rune::is_headless() || cfg!(test) {
         return Prefs::default();
     }
+    crate::platform::migrate_settings();
     std::fs::read(file())
         .ok()
         .and_then(|b| serde_json::from_slice::<Prefs>(&b).ok())

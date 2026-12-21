@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
   DEST="${DEST:-$HOME/Applications}"
-  APP="Mdow Rune.app"
+  APP="Mdow.app"
   if [[ "${1:-}" == "--uninstall" ]]; then
     rm -rf "${DEST:?}/$APP"
     echo "Removed $DEST/$APP"

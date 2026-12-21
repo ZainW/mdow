@@ -101,10 +101,10 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           bash scripts/bundle.sh
-          codesign --verify --deep --strict --verbose=2 "dist/Mdow Rune.app"
-          codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "dist/Mdow Rune.app"
+          codesign --verify --deep --strict --verbose=2 "dist/Mdow.app"
+          codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "dist/Mdow.app"
           # It starts and draws without a window before anything is published.
-          "dist/Mdow Rune.app/Contents/MacOS/mdow" --snap "$RUNNER_TEMP/readme.png" --size 1200x800 README.md
+          "dist/Mdow.app/Contents/MacOS/mdow" --snap "$RUNNER_TEMP/readme.png" --size 1200x800 README.md
           test -s "$RUNNER_TEMP/readme.png"
 
       - name: Notarize and staple
@@ -114,26 +114,26 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          ditto -c -k --keepParent "dist/Mdow Rune.app" "$RUNNER_TEMP/notarize.zip"
+          ditto -c -k --keepParent "dist/Mdow.app" "$RUNNER_TEMP/notarize.zip"
           xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
             --apple-id "$APPLE_ID" \
             --password "$APPLE_APP_SPECIFIC_PASSWORD" \
             --team-id "$APPLE_TEAM_ID" \
             --wait
-          xcrun stapler staple "dist/Mdow Rune.app"
-          xcrun stapler validate "dist/Mdow Rune.app"
-          spctl --assess --type execute --verbose=2 "dist/Mdow Rune.app"
+          xcrun stapler staple "dist/Mdow.app"
+          xcrun stapler validate "dist/Mdow.app"
+          spctl --assess --type execute --verbose=2 "dist/Mdow.app"
 
       - name: Zip
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist/release
-          ditto -c -k --keepParent "dist/Mdow Rune.app" "dist/release/Mdow-Rune-$VERSION.zip"
+          ditto -c -k --keepParent "dist/Mdow.app" "dist/release/Mdow-$VERSION.zip"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: mdow-rune-mac
+          name: mdow-mac
           path: apps/rune/dist/release/
           if-no-files-found: error
           compression-level: 0
@@ -141,7 +141,7 @@ jobs:
       - name: Upload Mdow for Mac
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: gh release upload "$GITHUB_REF_NAME" "dist/release/Mdow-Rune-$VERSION.zip" --clobber
+        run: gh release upload "$GITHUB_REF_NAME" "dist/release/Mdow-$VERSION.zip" --clobber
 
       - name: Clean up keychain
         if: always()
@@ -205,6 +205,6 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           # Keep the release in draft until the Mac app and the AppImage are both on it.
-          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -E '^Mdow-Rune-.*\.zip$'
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fx "Mdow-${TAG#v}.zip"
           gh release view "$TAG" --json assets --jq '.assets[].name' | grep -E '^Mdow-.*-x86_64\.AppImage$'
           gh release edit "$TAG" --draft=false --latest

@@ -7,7 +7,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 This is a pnpm monorepo managed by Turborepo.
 
 - `apps/web/` — marketing site and docs (TanStack Start, Cloudflare)
-- `apps/rune/` — Mdow, on Linux and macOS: Rust on Rune (GPU-rendered), one codebase for both, which takes its colours from the Omarchy theme on Omarchy; ships as an AppImage on Linux and as `Mdow Rune.app` on the Mac (not a pnpm workspace; built with Cargo)
+- `apps/rune/` — Mdow runs on Linux and macOS. It is built with Cargo and uses Rune's GPU renderer. It ships as an AppImage on Linux and as `Mdow.app` on the Mac. On Omarchy it uses the current theme's colours.
 - `packages/` — shared libraries (none yet)
 
 The release version lives in the root `package.json`.
@@ -40,7 +40,7 @@ Always use `pnpm run` scripts — never invoke oxlint, oxfmt, or tsgo directly.
 ## Architecture
 
 - Website docs and changelog render with md4x
-- **Rune** (`apps/rune/`): the app on both systems. `doc.rs` parses markdown (comrak) or HTML into top-level blocks, `files.rs` scans folders and `highlight.rs` colours code (Rune's lexers, `rune_kit::syntax`); `reader/` turns blocks into Rune elements, one virtual row per top-level block; `media.rs` rasterises images and display math (latex-rust) with resvg off the main thread, while Mermaid is drawn as shapes by Rune's `rune-mermaid`; `zoom.rs` opens a clicked picture large in Rune Kit's `Preview`, flying it there and back as a shared element (`El::matched`). `platform.rs` holds what differs by system: Finder or the desktop's file manager, the editor, where settings live, how shortcuts are written (⌘ on the Mac, Ctrl elsewhere) and the AppKit submenus; `omarchy.rs` reads the Omarchy theme into the palette and follows `omarchy theme set`; `webview.rs` is WebKit for HTML files and printing, on the Mac only. On the Mac, menu items queue `Cmd`s for the window in front (`windows.rs`); elsewhere `menu::fallback_key` handles the same chords. Check UI headlessly with `cargo run -- --snap out.png --scene <name> FILE` (scenes in `main.rs`), on either system.
+- **Mdow** (`apps/rune/`): the app on both systems. `doc.rs` parses markdown (comrak) or HTML into top-level blocks, `files.rs` scans folders and `highlight.rs` colours code (Rune's lexers, `rune_kit::syntax`); `reader/` turns blocks into Rune elements, one virtual row per top-level block; `media.rs` rasterises images and display math (latex-rust) with resvg off the main thread, while Mermaid is drawn as shapes by Rune's `rune-mermaid`; `zoom.rs` opens a clicked picture large in Rune Kit's `Preview`, flying it there and back as a shared element (`El::matched`). `platform.rs` holds what differs by system: Finder or the desktop's file manager, the editor, where settings live, how shortcuts are written (⌘ on the Mac, Ctrl elsewhere) and the AppKit submenus; `omarchy.rs` reads the Omarchy theme into the palette and follows `omarchy theme set`; `webview.rs` is WebKit for HTML files and printing, on the Mac only. On the Mac, menu items queue `Cmd`s for the window in front (`windows.rs`); elsewhere `menu::fallback_key` handles the same chords. Check UI headlessly with `cargo run -- --snap out.png --scene <name> FILE` (scenes in `main.rs`), on either system.
 
 ## Key Patterns
 
