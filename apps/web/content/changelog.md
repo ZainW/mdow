@@ -5,9 +5,29 @@ description: What's new in Mdow
 
 # Changelog
 
-## v1.18.0
+## v2.0.0
 
 Latest release.
+
+- Fully native on Mac and Linux: one app on both, written in Rust and drawn by Rune's GPU renderer, with no Electron and no web view behind your markdown
+- The Mac app is now named `Mdow.app` and replaces `Mdow Rune.app`. Your settings carry over the first time it starts, and you can delete the old app
+- Search every document in the open folder from the sidebar with ⇧⌘F (Ctrl+Shift+F), and move through the results with the arrow keys
+- Click a picture to open it large, zoom and pan it, and step through the others in the document
+- Mermaid diagrams are drawn by a new native renderer, and collapsible `<details>` sections and definition lists now display properly
+- Code is coloured much faster, with new lexers for about 80 languages, and each block shows its language above the code with a Copy button that stays put
+- Faster where it was slow: large tables open nearly twice as fast, long documents open over 10% sooner, pictures and formulas appear about three times sooner, zooming a very long document takes half the time, and folder search answers twice as fast once it has read the folder
+- The reader keeps the exact line you were on when you switch tabs, go back, split the pane, show or hide the sidebar, or reload a file that changed above you
+- The scroll bar holds still in long documents instead of jumping as pages load, and a document you open in the same tab no longer flashes the one before it
+- On Linux, opening a file while Mdow is running hands it to the window you already have, docks and launchers show Mdow's own icon for it, and the pop-up menus are drawn in the app's style
+- Quick Open ranks what you typed better, so a heading that contains the word comes before a command that merely has its letters
+- Everything works from the keyboard: Return presses the focused button, Tab reaches pictures, Copy buttons and collapsible sections, and one clear focus ring shows where you are
+- In a small window the sidebar gives way before the document does, and Find fits the pane it searches
+- The companion has one place to accept or decline an edit, follows your Omarchy theme, and Escape no longer declines an edit you haven't read
+- On Omarchy, panels, buttons and menus follow your theme's corners, and every colour is checked for contrast against the theme's own background
+- Quick Open, Settings, the sidebar and the welcome screen are tidied throughout, and messages now say what happened and what to do next
+- Linux builds come as an AppImage only; the Flatpak is no longer made
+
+## v1.18.0
 
 - Mdow for Linux is now a full release, not a preview: every version ships an AppImage and a Flatpak beside the Mac app, on the download page and GitHub Releases
 - The download page offers Linux visitors the AppImage directly
