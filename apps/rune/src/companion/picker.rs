@@ -173,29 +173,16 @@ pub fn popover(s: &App, target: PickerFor, p: &Palette, k: &rune_kit::Kit) -> Op
     let list = choices(&c.models, &c.picker_query.text, with_default(target));
     let highlighted = c.picker_index.min(list.len().saturating_sub(1));
 
-    let field = rune::text_input(&c.picker_query, theme::ui(12.5, 400.0))
-        .key("companion-pick-search")
-        .single_line()
-        .w_full()
-        .color(p.text)
-        .placeholder("Search models", p.tertiary)
-        .caret(p.text, p.selection)
+    let search = rune_kit::TextInput::new(&c.picker_query)
+        .placeholder("Search models")
         .label("Search models")
+        .leading_icon(&icons::SEARCH)
+        .active_descendant((!list.is_empty()).then(|| row_key(highlighted)))
         .on_edit(|s: &mut App| &mut s.companion.picker_query)
-        .on_input_change(|s: &mut App, _tx: &mut Tx| s.companion.picker_index = 0)
-        .on_input_key(key)
-        .active_descendant(if list.is_empty() { String::new() } else { row_key(highlighted) });
-    let search = row()
-        .w_full()
-        .h(28.0)
-        .px(9.0)
-        .gap(7.0)
-        .center_y()
-        .radius(p.r(4.0))
-        .fill(p.hover)
-        .child(icon(&icons::SEARCH, 12.0).color(p.tertiary))
-        .child(col().grow(1.0).w(0.0).child(field));
-
+        .on_change(|s: &mut App, _tx: &mut Tx| s.companion.picker_index = 0)
+        .on_key(key)
+        .build(k)
+        .key("companion-pick-search");
     let body = if list.is_empty() {
         col()
             .w_full()
