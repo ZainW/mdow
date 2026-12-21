@@ -226,7 +226,9 @@ pub fn open_panel(kind: app::Sheet) {
     };
     let mut spec = spec(init_panel);
     spec.size = size;
-    spec.min_size = Some((420.0, 360.0));
+    // Settings' widest row is the four text widths beside their label.
+    let min_width = if kind == app::Sheet::Settings { 500.0 } else { 420.0 };
+    spec.min_size = Some((min_width, 360.0));
     // Closing hides it; it comes back as it was.
     let app = rune::App::new(spec).keep_running();
     let spec = rune::WindowSpec::from_app(key, app)

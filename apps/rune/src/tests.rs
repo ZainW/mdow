@@ -987,6 +987,356 @@ fn return_presses_the_focused_button() {
     assert!(rt.state.quick_open.is_some());
 }
 
+/// [`runtime`] with the window's keys and a document too long for it, `lines` paragraphs.
+fn long_runtime(dir: &TempDir, lines: usize) -> (PathBuf, Runtime<App>) {
+    let path = crate::files::normalize(&dir.join("long.md"));
+    std::fs::write(&path, paragraphs(lines)).unwrap();
+    let mut rt = runtime(vec![path.clone()]);
+    rt.on_key = Some(crate::ui::on_key);
+    (path, rt)
+}
+
+fn paragraphs(n: usize) -> String {
+    (0..n).map(|i| format!("Paragraph {i}.\n\n")).collect()
+}
+
+fn press(rt: &mut Runtime<App>, key: rune::Key, cmd: bool) {
+    rt.key(rune::KeyEvent { key, mods: rune::Mods { cmd, ..rune::Mods::default() } });
+    rt.frame(1.0 / 60.0);
+}
+
+/// How far down its document the pane in front is scrolled.
+fn scrolled(rt: &Runtime<App>) -> f32 {
+    let pane = rt.state.tab().pane().id;
+    let top = |key: String| {
+        let all = rt.elements();
+        all.iter().find(|e| !e.exiting && e.key.as_ref() == Some(&key)).map(|e| e.rect[1])
+    };
+    top(crate::reader::scroll_key(pane)).unwrap() - top(crate::reader::rows_key(pane)).unwrap()
+}
+
+fn scroll_to(rt: &mut Runtime<App>, y: f32) {
+    let key = crate::reader::scroll_key(rt.state.tab().pane().id);
+    rt.update(|_, tx| tx.scroll_to_y(key, y));
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn escape_closes_find_and_leaves_no_link_to_press() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.on_key = Some(crate::ui::on_key);
+    let readme = current(&rt);
+    for close_from_field in [true, false] {
+        press(&mut rt, rune::Key::Command('f'), true);
+        if !close_from_field {
+            rt.update(|_, tx| tx.blur());
+            rt.frame(1.0 / 60.0);
+        }
+        press(&mut rt, rune::Key::Escape, false);
+        assert!(rt.state.find.is_none());
+        press(&mut rt, rune::Key::Enter, false);
+        assert_eq!(current(&rt), readme, "Return opens nothing");
+    }
+}
+
+#[test]
+fn find_searches_from_where_it_opened_and_remembers_its_search() {
+    let dir = fixture();
+    let filler = paragraphs(60);
+    std::fs::write(dir.join("find.md"), format!("cat\n\n{filler}cat\n\n{filler}cable\n\ncat\n"))
+        .unwrap();
+    let mut rt = runtime(vec![dir.join("find.md")]);
+    let search = |rt: &mut Runtime<App>, text: &str| {
+        rt.update(|s, tx| {
+            s.find.as_mut().unwrap().query.replace_text(text);
+            s.find_changed(tx);
+        });
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    let at = |rt: &Runtime<App>| rt.state.find.as_ref().and_then(|f| f.current);
+    rt.update(|s, tx| s.run(Cmd::Find, tx));
+    search(&mut rt, "ca");
+    assert_eq!(at(&rt), Some(0));
+    search(&mut rt, "cab");
+    assert!(scrolled(&rt) > 1000.0);
+    search(&mut rt, "ca");
+    assert_eq!(at(&rt), Some(0), "a longer word's match doesn't move the start");
+
+    rt.update(|s, tx| s.find_step(true, tx));
+    assert_eq!(at(&rt), Some(1));
+    rt.update(|s, _| s.close_find());
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.run(Cmd::FindNext, tx));
+    assert_eq!(rt.state.find.as_ref().unwrap().query.text, "ca");
+    assert_eq!(at(&rt), Some(2), "Find Next goes on from the match it left");
+
+    // In another document it starts at the first match.
+    rt.update(|s, tx| {
+        s.open_in_front(&dir.join("find.md"), true, tx);
+        s.close_find();
+        s.run(Cmd::FindNext, tx);
+    });
+    assert_eq!(at(&rt), Some(0));
+}
+
+#[test]
+fn find_stays_on_the_pane_it_opened_in() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|s, tx| {
+        s.run(Cmd::ToggleSplit, tx);
+        s.tab_mut().focus = 0;
+        s.run(Cmd::Find, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let first = rt.state.tab().panes[0].id;
+    rt.update(|s, tx| {
+        s.tab_mut().focus = 1;
+        s.find.as_mut().unwrap().query.replace_text("thing");
+        s.find_changed(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.find.as_ref().unwrap().pane, first);
+    let all = rt.elements();
+    let rect = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+    let (bar, pane) = (rect("find-bar"), rect(&format!("pane-{first}")));
+    assert!(bar[0] >= pane[0] && bar[0] + bar[2] <= pane[0] + pane[2] + 0.5, "{bar:?} {pane:?}");
+    drop(all);
+    rt.update(|s, tx| s.run(Cmd::NewTab, tx));
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.find.is_none(), "it doesn't follow to an empty tab");
+}
+
+#[test]
+fn a_layer_over_the_window_takes_the_shortcuts() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md"), dir.join("guide/intro.md")]);
+    rt.on_key = Some(crate::ui::on_key);
+    let sidebar = rt.state.prefs.sidebar_open;
+    let zoom = rt.state.prefs.zoom;
+    rt.update(|s, tx| {
+        s.run(Cmd::QuickOpen, tx);
+        s.sheet = Some(crate::app::Sheet::Settings);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        s.run(Cmd::ToggleSidebar, tx);
+        s.run(Cmd::ZoomIn, tx);
+        s.run(Cmd::ToggleSplit, tx);
+    });
+    assert_eq!((rt.state.prefs.sidebar_open, rt.state.prefs.zoom), (sidebar, zoom));
+    assert_eq!(rt.state.tab().panes.len(), 1);
+    rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+    assert!(rt.state.sheet.is_none() && rt.state.quick_open.is_some());
+    rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+    assert!(rt.state.quick_open.is_none());
+    assert_eq!(rt.state.tabs.len(), 2, "the tabs behind stay open");
+    let picture = crate::zoom::Zoomed { pane: rt.state.tab().pane().id, row: 0, index: 0 };
+    rt.update(|s, tx| {
+        s.zoomed = Some(picture);
+        s.run(Cmd::QuickOpen, tx);
+    });
+    assert!(rt.state.zoomed.is_none() && rt.state.quick_open.is_some());
+    rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+    rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+    assert_eq!(rt.state.tabs.len(), 1);
+}
+
+#[test]
+fn holding_a_shortcut_repeats_only_what_moves() {
+    let dir = fixture();
+    let paths = ["README.md", "guide/intro.md"].map(|p| dir.join(p));
+    let mut rt = runtime(paths.to_vec());
+    rt.on_key = Some(crate::ui::on_key);
+    let hold = |rt: &mut Runtime<App>, key: rune::Key, mods: rune::Mods| {
+        let ev = rune::KeyEvent { key, mods };
+        rt.key(ev.clone());
+        rt.frame(1.0 / 60.0);
+        for _ in 0..2 {
+            rt.repeat_key(ev.clone());
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    let cmd = rune::Mods { cmd: true, ..rune::Mods::default() };
+    hold(&mut rt, rune::Key::Command('t'), cmd);
+    assert_eq!(rt.state.tabs.len(), 3, "one new tab");
+    hold(&mut rt, rune::Key::Command('w'), cmd);
+    assert_eq!(rt.state.tabs.len(), 2, "one closed");
+    let from = rt.state.active;
+    hold(&mut rt, rune::Key::Tab, rune::Mods { ctrl: true, ..rune::Mods::default() });
+    assert_eq!(rt.state.active, (from + 3) % 2, "three tabs along");
+}
+
+#[test]
+fn the_reader_keeps_its_place_as_the_sidebar_comes_and_goes() {
+    let dir = fixture();
+    let (_, mut rt) = long_runtime(&dir, 300);
+    rt.update(|s, _| s.prefs = crate::prefs::update(|p| p.sidebar_open = true));
+    rt.frame(1.0 / 60.0);
+    scroll_to(&mut rt, 1440.0);
+    assert_eq!(scrolled(&rt), 1440.0);
+    for open in [false, true] {
+        rt.update(|s, tx| s.run(Cmd::ToggleSidebar, tx));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.prefs.sidebar_open, open);
+        assert_eq!(scrolled(&rt), 1440.0, "sidebar open: {open}");
+        let docs = rt.elements().iter().filter(|e| e.key.as_deref() == Some("card")).count();
+        assert_eq!(docs, 1, "the document isn't drawn twice on the way");
+    }
+    rt.click("sidebar-toggle");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(scrolled(&rt), 1440.0, "from the button too");
+}
+
+#[test]
+fn a_save_in_two_steps_keeps_the_document_and_its_place() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 300);
+    scroll_to(&mut rt, 900.0);
+    let blocks = |rt: &Runtime<App>| {
+        rt.state.tab().pane().doc.as_ref().map(|d| (d.doc.blocks.len(), d.error)).unwrap()
+    };
+    let change = |rt: &mut Runtime<App>| {
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(&path), tx);
+        });
+    };
+    // Emptied, then written 120 ms later; and moved away, then written.
+    let empty: fn(&Path) = |p| std::fs::write(p, "").unwrap();
+    let remove: fn(&Path) = |p| std::fs::remove_file(p).unwrap();
+    for (n, step) in [(301, empty), (302, remove)] {
+        step(&path);
+        change(&mut rt);
+        rt.frame(0.12);
+        rt.frame(0.02);
+        assert_eq!(blocks(&rt).1, None);
+        assert!(blocks(&rt).0 >= 300, "the half-saved document isn't shown");
+        std::fs::write(&path, paragraphs(n)).unwrap();
+        change(&mut rt);
+        rt.frame(0.05);
+        assert_ne!(blocks(&rt).0, n, "it waits for the save to settle");
+        rt.frame(0.06);
+        rt.frame(0.02);
+        assert_eq!(blocks(&rt), (n, None));
+        assert_eq!(scrolled(&rt), 900.0);
+    }
+    // One that stays empty, or gone, is shown that way.
+    empty(&path);
+    change(&mut rt);
+    rt.frame(0.12);
+    rt.frame(0.32);
+    assert_eq!(blocks(&rt), (0, None));
+    remove(&path);
+    change(&mut rt);
+    rt.frame(0.12);
+    rt.frame(0.32);
+    assert_eq!(blocks(&rt).1, Some(crate::files::ErrorKind::NotFound));
+}
+
+#[test]
+fn a_toast_goes_on_its_own_but_waits_for_the_window() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|s, tx| {
+        s.focused = true;
+        s.run(Cmd::CopyPath, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(3.0);
+    assert!(rt.state.toast.is_some());
+    rt.update(|s, _| s.focused = false);
+    rt.frame(0.01);
+    rt.frame(10.0);
+    assert!(rt.state.toast.is_some(), "not behind another window");
+    rt.update(|s, _| s.focused = true);
+    rt.frame(0.01);
+    rt.frame(0.5);
+    assert!(rt.state.toast.is_some(), "it goes on from what was left");
+    rt.frame(0.6);
+    assert!(rt.state.toast.is_none());
+
+    let pane = rt.state.tab().pane().id;
+    rt.update(|s, tx| s.open_link(pane, "gone.md", tx));
+    assert_eq!(rt.state.toast.as_ref().unwrap().text, "Couldn’t find gone.md.");
+    rt.frame(0.01);
+    rt.frame(5.0);
+    assert!(rt.state.toast.is_some(), "a problem stays longer");
+    rt.frame(1.1);
+    assert!(rt.state.toast.is_none());
+}
+
+#[test]
+fn up_and_down_scroll_the_document_when_nothing_else_takes_them() {
+    let dir = fixture();
+    let (_, mut rt) = long_runtime(&dir, 300);
+    press(&mut rt, rune::Key::Down, false);
+    press(&mut rt, rune::Key::Down, false);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(scrolled(&rt), 80.0);
+    press(&mut rt, rune::Key::Up, false);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(scrolled(&rt), 40.0);
+
+    rt.update(|s, tx| s.run(Cmd::Find, tx));
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, rune::Key::Down, false);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(scrolled(&rt), 40.0, "a field keeps its arrows");
+}
+
+#[test]
+fn the_sidebar_edge_takes_the_keyboard_and_escape_undoes_a_drag() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.on_key = Some(crate::ui::on_key);
+    rt.update(|s, _| {
+        s.prefs = crate::prefs::update(|p| {
+            p.sidebar_open = true;
+            p.sidebar_width = 240.0;
+        })
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.focus("sidebar-resize", true));
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, rune::Key::Right, false);
+    assert_eq!(crate::prefs::get().sidebar_width, 248.0);
+    press(&mut rt, rune::Key::Left, false);
+    assert_eq!(crate::prefs::get().sidebar_width, 240.0);
+
+    let (x, y) = rt.find("sidebar-resize").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 60.0, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.prefs.sidebar_width, 300.0);
+    press(&mut rt, rune::Key::Escape, false);
+    assert_eq!(rt.state.prefs.sidebar_width, 240.0);
+    assert_eq!(crate::prefs::get().sidebar_width, 240.0);
+}
+
+#[test]
+fn showing_search_puts_the_keyboard_in_its_field() {
+    use crate::prefs::SidebarMode;
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::Sidebar(SidebarMode::Search), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.folder_search.query.focused);
+    rt.update(|s, tx| s.run(Cmd::Sidebar(SidebarMode::Files), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.folder_search.query.focused);
+}
+
 /// How long a frame takes while a reply streams into a long chat in the companion.
 /// `cargo test --release bench_companion_frame -- --ignored --nocapture`
 #[test]

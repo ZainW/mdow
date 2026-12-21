@@ -1,12 +1,15 @@
 //! The window: a header with the window buttons, tabs and actions; the sidebar; and the document
 //! on a rounded card of paper, with find floating over it.
 
-use crate::app::{App, Cmd, DRAWN_DARK, FindState, Sheet};
+use crate::app::{App, Cmd, DRAWN_DARK, FindState, Sheet, Toast};
 use crate::icons;
 use crate::platform::{self, label};
 use crate::reader;
 use crate::theme::{self, GUTTER, HEADER_HEIGHT, Palette, TRAFFIC_LIGHTS_WIDTH};
-use rune::{Color, Cx, El, Icon, Key, KeyEvent, Tx, col, el, icon, row, text};
+use rune::{
+    Color, Cx, El, Icon, Key, KeyEvent, Spring, SpringPair, Transition, Tx, col, el, icon, row,
+    text,
+};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabReorder, TabStrip};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -29,6 +32,25 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     DRAWN_DARK.with(|d| d.set(p.dark));
     cx.focus_ring(2.0, 1.0, p.accent);
     let k = p.kit();
+    // The Mac draws its own tooltips. Elsewhere they float like the rest, and once one shows,
+    // its neighbours follow at once.
+    if !platform::MAC {
+        cx.help_look(
+            rune::HelpLook::system(p.dark)
+                .fill(p.elevated)
+                .ink(p.text)
+                .ring(1.0, p.float_line())
+                .radius(p.r(5.0))
+                .shadows([rune::Shadow {
+                    y: 2.0,
+                    blur: 8.0,
+                    color: p.shadow,
+                    ..Default::default()
+                }])
+                .delay(0.5)
+                .skip_delay(0.3),
+        );
+    }
     s.window_width.set(cx.layout_size("window").map_or(f32::INFINITY, |z| z[0]));
     let mut layer: Vec<El> = Vec::new();
     if let Some(kind) = s.panel {
@@ -45,7 +67,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let header = header(s, cx, &p, &k, &mut layer);
     let mut body = row().key("body").w_full().grow(1.0).min_h(0.0);
     if s.sidebar_shown() {
-        body = body.child(crate::sidebar::view(s, &p, &k)).child(sidebar_handle());
+        body = body.child(crate::sidebar::view(s, &p, &k)).child(sidebar_handle(s, &p));
     }
     body = body.child(card(s, cx, &p, &k));
     if s.companion.open {
@@ -68,35 +90,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         });
 
     if let Some(t) = &s.toast {
-        root = root.child(
-            row()
-                .key("toast")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .justify_center()
-                .items_end()
-                .pb(28.0)
-                .inert()
-                .child(
-                    // A polite status, so screen readers say it too.
-                    rune_kit::headless::Toast::new("toast-text")
-                        .label(t.text.clone())
-                        .content(
-                            text(t.text.clone())
-                                .font(theme::ui(12.5, 500.0))
-                                .color(p.text)
-                                .px(14.0)
-                                .py(8.0)
-                                .radius(8.0)
-                                .fill(p.elevated)
-                                .border(1.0, p.line)
-                                .shadow(6.0, 20.0, p.shadow),
-                        )
-                        .build()
-                        .transition(rune::Transition::opacity()),
-                ),
-        );
+        root = root.child(toast(t, &p));
     }
     let height = cx.layout_size("window").map_or(800.0, |z| z[1]);
     if let Some(q) = &s.quick_open {
@@ -109,6 +103,37 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     crate::zoom::view(s, cx, &p, &k, &mut layer);
     rune_kit::root(root, layer)
+}
+
+/// A line of news at the foot of the window. `App::poll` says it to screen readers.
+fn toast(t: &Toast, p: &Palette) -> El {
+    row()
+        .key("toast")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .justify_center()
+        .items_end()
+        .pb(28.0)
+        .inert()
+        .a11y_hidden()
+        .transition(
+            Transition::offset(0.0, 8.0)
+                .combined(Transition::opacity())
+                .springs(SpringPair::new(Spring::new(0.25, 0.0), Spring::new(0.18, 0.0))),
+        )
+        .child(
+            text(t.text.clone())
+                .key("toast-text")
+                .font(theme::ui(12.5, 500.0))
+                .color(p.text)
+                .px(14.0)
+                .py(8.0)
+                .radius(p.r(8.0))
+                .fill(p.elevated)
+                .border(1.0, p.float_line())
+                .shadow(6.0, 20.0, p.shadow),
+        )
 }
 
 /// A flat icon button in the header or sidebar.
@@ -131,7 +156,7 @@ pub fn chrome_button(
         .key(key.to_string())
         .size(28.0, 28.0)
         .center()
-        .radius(6.0)
+        .radius(p.r(6.0))
         .role("button")
         .label(label.to_string())
         .help(label.to_string())
@@ -140,7 +165,7 @@ pub fn chrome_button(
         b = b.fill(p.selected);
     }
     if enabled {
-        b = b.hover(p.hover).focusable(true);
+        b = b.hover(p.hover).press(p.selected).focusable(true);
     } else {
         b = b.disabled(true);
     }
@@ -159,7 +184,11 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
             chrome_button(
                 "sidebar-toggle",
                 &icons::SIDEBAR,
-                label("Show Sidebar (⌃⌘S)"),
+                label(if s.sidebar_shown() {
+                    "Hide Sidebar (⌃⌘S)"
+                } else {
+                    "Show Sidebar (⌃⌘S)"
+                }),
                 p,
                 true,
                 Some(s.sidebar_shown()),
@@ -242,7 +271,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
     let trailing = row()
         .gap(2.0)
         .center_y()
-        .pr(10.0)
+        .pr(GUTTER)
         .child(
             chrome_button(
                 "quick-open",
@@ -258,7 +287,11 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
             chrome_button(
                 "companion",
                 &icons::SPARKLE,
-                label("Companion (⌥⌘0)"),
+                label(if s.companion.open {
+                    "Hide Companion (⌥⌘0)"
+                } else {
+                    "Show Companion (⌥⌘0)"
+                }),
                 p,
                 true,
                 Some(s.companion.open),
@@ -266,59 +299,55 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
             .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleCompanion, tx)),
         )
         .child(
-            chrome_button("more", &icons::MORE, "More", p, s.tab().pane().doc.is_some(), None)
-                .has_popup(rune::HasPopup::Menu)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| {
-                    let split =
-                        if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" };
-                    let mut menu = rune::PopupMenu::new()
-                        .item(
-                            rune::PopupItem::new("editor", "Open in Editor")
-                                .symbol("square.and.pencil"),
-                        )
-                        .item(
-                            rune::PopupItem::new("finder", label("Show in Finder"))
-                                .symbol("folder"),
-                        )
-                        .item(rune::PopupItem::new("copy", "Copy Path").symbol("doc.on.clipboard"));
-                    if platform::MAC {
-                        menu = menu.item(
-                            rune::PopupItem::new("share", "Share…").symbol("square.and.arrow.up"),
-                        );
-                    }
+            chrome_button(
+                "more",
+                &icons::MORE,
+                "More Actions",
+                p,
+                s.tab().pane().doc.is_some(),
+                None,
+            )
+            .has_popup(rune::HasPopup::Menu)
+            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                let split = if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" };
+                let mut menu = rune::PopupMenu::new()
+                    .item(
+                        rune::PopupItem::new("editor", "Open in Editor")
+                            .symbol("square.and.pencil"),
+                    )
+                    .item(rune::PopupItem::new("finder", label("Show in Finder")).symbol("folder"))
+                    .item(rune::PopupItem::new("copy", "Copy Path").symbol("doc.on.clipboard"));
+                if platform::MAC {
+                    menu = menu.item(
+                        rune::PopupItem::new("share", "Share…").symbol("square.and.arrow.up"),
+                    );
+                }
+                menu = menu
+                    .separator()
+                    .item(rune::PopupItem::new("split", split).symbol("rectangle.split.2x1"))
+                    .item(rune::PopupItem::new("reload", "Reload").symbol("arrow.clockwise"));
+                // Printing and PDFs go through WebKit, which only the Mac has.
+                if platform::MAC {
                     menu = menu
                         .separator()
-                        .item(rune::PopupItem::new("split", split).symbol("rectangle.split.2x1"))
-                        .item(rune::PopupItem::new("reload", "Reload").symbol("arrow.clockwise"));
-                    // Printing and PDFs go through WebKit, which only the Mac has.
-                    if platform::MAC {
-                        menu = menu
-                            .separator()
-                            .item(
-                                rune::PopupItem::new("pdf", "Export as PDF…")
-                                    .symbol("doc.richtext"),
-                            )
-                            .item(rune::PopupItem::new("print", "Print…").symbol("printer"));
-                    }
-                    tx.popup_menu(
-                        menu,
-                        "more",
-                        |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
-                            let cmd = match picked {
-                                Some("finder") => Cmd::ShowInFinder,
-                                Some("editor") => Cmd::OpenInEditor,
-                                Some("copy") => Cmd::CopyPath,
-                                Some("reload") => Cmd::Reload,
-                                Some("split") => Cmd::ToggleSplit,
-                                Some("share") => Cmd::Share,
-                                Some("pdf") => Cmd::ExportPdf,
-                                Some("print") => Cmd::Print,
-                                _ => return,
-                            };
-                            s.run(cmd, tx);
-                        },
-                    );
-                }),
+                        .item(rune::PopupItem::new("pdf", "Export as PDF…").symbol("doc.richtext"))
+                        .item(rune::PopupItem::new("print", "Print…").symbol("printer"));
+                }
+                tx.popup_menu(menu, "more", |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
+                    let cmd = match picked {
+                        Some("finder") => Cmd::ShowInFinder,
+                        Some("editor") => Cmd::OpenInEditor,
+                        Some("copy") => Cmd::CopyPath,
+                        Some("reload") => Cmd::Reload,
+                        Some("split") => Cmd::ToggleSplit,
+                        Some("share") => Cmd::Share,
+                        Some("pdf") => Cmd::ExportPdf,
+                        Some("print") => Cmd::Print,
+                        _ => return,
+                    };
+                    s.run(cmd, tx);
+                });
+            }),
         );
 
     row()
@@ -372,6 +401,8 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         };
         let mut c = col()
             .key(format!("pane-{id}"))
+            // Switching tabs shows the other document, not both at once.
+            .transition(Transition::none())
             .w_full()
             .min_w(0.0)
             .h_full()
@@ -386,7 +417,16 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
             .role("group")
             .child(content);
         if split && i == tab.focus {
-            c = c.child(el().absolute(0.0, 0.0).w_full().h(2.0).fill(p.accent.alpha(0.5)).inert());
+            // Under the card's outline, and clear of its rounded corners.
+            c = c.child(
+                el().pin(Some(p.radius), Some(1.0), Some(p.radius), None)
+                    .h(2.0)
+                    .fill(p.accent)
+                    .inert(),
+            );
+        }
+        if let Some(f) = s.find.as_ref().filter(|f| f.pane == id) {
+            c = c.child(find_bar(f, s.finds_in_html(), pane_width, k));
         }
         panes.push(c);
     }
@@ -407,21 +447,21 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
             .build(k),
         None => first,
     };
-    let mut card = col()
+    // The clip is on a box inside: on the card itself it would cut the card's shadow off.
+    let card = col()
         .key("card")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .radius(p.radius)
-        .clip_rounded(p.radius)
         .fill(p.paper)
-        .border(1.0, p.line)
         .shadow(1.0, 3.0, p.shadow.alpha(p.shadow.a * 0.5))
-        .child(inner);
-    if let Some(f) = &s.find {
-        card = card.child(find_bar(f, s.front_is_html(), k));
-    }
+        .child(col().w_full().grow(1.0).min_h(0.0).clip_rounded(p.radius).child(inner))
+        .child(theme::ring(p.radius, p.line));
     col()
+        // Keyed, so the document stays the same element, at the same place, when the sidebar
+        // before it comes and goes.
+        .key("card-column")
         .grow(1.0)
         .w(0.0)
         .min_w(0.0)
@@ -433,19 +473,20 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         .child(card)
 }
 
-fn find_bar(f: &FindState, html: bool, k: &rune_kit::Kit) -> El {
+/// Find, floating at the top of the pane it searches, `width` points wide.
+fn find_bar(f: &FindState, html: bool, width: f32, k: &rune_kit::Kit) -> El {
     let mut bar = rune_kit::FindBar::new(&f.query)
         .placeholder("Find")
         .label("Find in document")
-        .width(Some(380.0))
+        .width(Some((width - 28.0).clamp(160.0, 380.0)))
         .control_size(rune_kit::ControlSize::Large)
-        .previous_shortcut("cmd+shift+g")
-        .next_shortcut("cmd+g")
+        .previous_shortcut("mod+shift+g")
+        .next_shortcut("mod+g")
         .close_shortcut("escape")
         .on_edit(|s: &mut App| &mut s.find.as_mut().expect("find is open").query)
         .on_change(|s: &mut App, tx: &mut Tx| s.find_changed(tx))
         .on_step(|s: &mut App, forward, tx: &mut Tx| s.find_step(forward, tx))
-        .on_close(|s: &mut App, _tx: &mut Tx| s.find = None);
+        .on_close(|s: &mut App, tx: &mut Tx| leave_find(s, tx));
     bar = if html {
         // WebKit says only whether a page has the text, not how often.
         let missing = f.web_found == Some(false) && !f.query.text.is_empty();
@@ -459,8 +500,18 @@ fn find_bar(f: &FindState, html: bool, k: &rune_kit::Kit) -> El {
         .w_full()
         .justify_end()
         .pr(14.0)
-        .child(bar.build(k).transition(rune::Transition::opacity()))
+        .transition(Transition::none())
+        .child(bar.build(k).transition(Transition::none()))
 }
+
+/// Closes find and gives the keys back to the document; focus would land on its first link.
+fn leave_find(s: &mut App, tx: &mut Tx) {
+    s.close_find();
+    tx.blur();
+}
+
+/// How far ↑ and ↓ move the document.
+const LINE: f32 = 40.0;
 
 /// Keys the menus don't cover: Escape closes whatever floats, and ⌘1–9 pick tabs when the
 /// native menu isn't there (headless runs).
@@ -468,23 +519,26 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let mods = crate::menu::chord_mods(ev);
     let plain = !mods.shift && !mods.alt && !mods.ctrl;
     match &ev.key {
-        Key::Command('a') if plain && s.quick_open.is_none() && s.sheet.is_none() => {
-            s.select_all(tx)
-        }
-        Key::Command('c') if plain && s.select_all.is_some() => s.copy_all(tx),
+        Key::Command('a') if plain && !s.covered() => s.select_all(tx),
+        Key::Command('c') if plain && s.select_all.is_some() && !s.covered() => s.copy_all(tx),
         Key::Escape => {
-            if s.quick_open.is_some() {
-                s.quick_open = None;
-            } else if s.sheet.is_some() {
+            if s.sheet.is_some() {
                 s.sheet = None;
+            } else if s.quick_open.is_some() {
+                s.quick_open = None;
             } else if s.find.is_some() {
-                s.find = None;
+                leave_find(s, tx);
             } else {
                 return s.companion.escape();
             }
             true
         }
-        _ if s.companion.open && crate::companion::window_key(s, ev, tx) => true,
+        _ if s.companion.open && !s.covered() && crate::companion::window_key(s, ev, tx) => true,
+        // Reached only when what has focus doesn't use them. PageUp, PageDown, Home and End are
+        // Rune's.
+        Key::Up | Key::Down if plain && !mods.cmd && !s.covered() => {
+            s.scroll_document(if ev.key == Key::Up { -LINE } else { LINE }, tx)
+        }
         _ if !crate::menu::installed() => crate::menu::fallback_key(s, ev, tx),
         _ => false,
     }
@@ -493,26 +547,39 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 #[allow(dead_code)]
 fn unused(_: Color, _: Sheet) {}
 
-/// The sidebar's trailing edge: drag to resize it, double-click to reset it.
-fn sidebar_handle() -> El {
+/// The sidebar's trailing edge: drag or arrow it to resize, double-click to reset it.
+fn sidebar_handle(s: &App, p: &Palette) -> El {
+    const STEP: f32 = 8.0;
+    let (min, _) = crate::prefs::SIDEBAR_WIDTHS;
     el().key("sidebar-resize")
         .w(8.0)
         .h_full()
         .cursor(rune::Cursor::ResizeColumn)
-        .label("Resize sidebar")
-        .on_drag(|s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
+        .role("separator")
+        .orientation(rune::Orientation::Vertical)
+        .label("Sidebar width")
+        .range_value(s.sidebar_width() as f64, min as f64, s.sidebar_max_width() as f64)
+        .range_step(STEP as f64)
+        .focus_ring(2.0, -2.0, p.accent)
+        .on_step(move |s: &mut App, n, tx: &mut Tx| {
+            let width = s.sidebar_width() + n as f32 * STEP;
+            let width = width.clamp(min, s.sidebar_max_width()).round();
+            s.prefs = crate::prefs::update(|p| p.sidebar_width = width);
+            tx.instant();
+        })
+        .on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
             if d.phase == rune::Phase::Down {
                 // A press alone leaves the preference as it is, though it may draw narrower.
                 d.data = s.sidebar_width();
                 return;
             }
-            let (min, _) = crate::prefs::SIDEBAR_WIDTHS;
             let width = (d.data + d.dx).clamp(min, s.sidebar_max_width()).round();
-            if d.phase == rune::Phase::Up {
-                let width = if d.dx == 0.0 { s.prefs.sidebar_width } else { width };
-                s.prefs = crate::prefs::update(|p| p.sidebar_width = width);
-            } else {
+            if d.phase != rune::Phase::Up {
                 s.prefs.sidebar_width = width;
+            } else if d.cancelled() || d.dx == 0.0 {
+                s.prefs.sidebar_width = crate::prefs::get().sidebar_width;
+            } else {
+                s.prefs = crate::prefs::update(|p| p.sidebar_width = width);
             }
         })
         .on_double_press(|s: &mut App| s.prefs = crate::prefs::update(|p| p.sidebar_width = 240.0))

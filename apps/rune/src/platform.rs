@@ -222,7 +222,8 @@ fn migrate_mac_settings(home: &Path) -> std::io::Result<()> {
 
 /// A label as this system writes it. The app's labels are the Mac's: off the Mac, shortcuts
 /// are spelled out with Ctrl for ⌘ ("⇧⌘O" becomes "Ctrl+Shift+O"), the few that need both ⌘
-/// and ⌃ take the Linux app's keys, and Finder is the file manager.
+/// and ⌃ take the Linux app's keys, and Finder is the file manager ("Files" would read as the
+/// sidebar's tab).
 pub fn label(mac: &'static str) -> &'static str {
     if MAC {
         return mac;
@@ -286,11 +287,13 @@ fn translate(mac: &str) -> String {
             Some('↩') => out.push_str("Enter"),
             Some('⌫') => out.push_str("Backspace"),
             Some('⇥') => out.push_str("Tab"),
+            Some('+') => out.push_str("Plus"),
+            Some('-' | '−') => out.push_str("Minus"),
             Some(k) => out.push(k),
             None => {}
         }
     }
-    out.replace("Finder", "Files")
+    out.replace("Finder", "File Manager")
 }
 
 #[cfg(target_os = "macos")]
@@ -535,7 +538,7 @@ mod menus {
             mtm,
             "Find",
             vec![
-                item(mtm, "Find…", 1, "f", cmd),
+                item(mtm, "Find in Document…", 1, "f", cmd),
                 item(mtm, "Find in Folder…", 6, "f", cmd | NSEventModifierFlags::Shift),
                 item(mtm, "Find Next", 2, "g", cmd),
                 item(mtm, "Find Previous", 3, "g", cmd | NSEventModifierFlags::Shift),
@@ -589,7 +592,8 @@ mod menus {
             if !recents.is_empty() {
                 menu.addItem(&NSMenuItem::separatorItem(mtm));
             }
-            let clear = item(mtm, "Clear Menu", CLEAR_RECENTS, "", NSEventModifierFlags::empty());
+            let clear =
+                item(mtm, "Clear Recents", CLEAR_RECENTS, "", NSEventModifierFlags::empty());
             clear.setEnabled(!recents.is_empty());
             menu.addItem(&clear);
         });
@@ -674,7 +678,9 @@ mod tests {
         assert_eq!(translate("⌃⇥"), "Ctrl+Tab");
         assert_eq!(translate("⌘1–⌘9"), "Ctrl+1–Ctrl+9");
         assert_eq!(translate("Back (⌘[)"), "Back (Ctrl+[)");
-        assert_eq!(translate("Show in Finder"), "Show in Files");
+        assert_eq!(translate("Show in Finder"), "Show in File Manager");
+        assert_eq!(translate("⌘+ and ⌘-"), "Ctrl+Plus and Ctrl+Minus");
+        assert_eq!(translate("⌘−"), "Ctrl+Minus");
         assert_eq!(translate(""), "");
     }
 

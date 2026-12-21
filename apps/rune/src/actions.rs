@@ -85,6 +85,7 @@ pub fn run(s: &mut App, step: &str, arg: &str, tx: &mut Tx) {
             };
             crate::perf::mark(format!("appearance {arg}"));
             s.prefs = prefs::update(|p| p.appearance = a);
+            tx.color_motion(rune::Spring::NONE);
         }
         _ => eprintln!("MDOW_ACTIONS: unknown step {step}"),
     }

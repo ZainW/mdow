@@ -181,7 +181,6 @@ impl Palette {
 
     /// The outline of a floating panel, which on a flat theme is all that sets it apart from
     /// the page.
-    #[allow(dead_code)]
     pub fn float_line(&self) -> Color {
         if self.flat() { self.strong_line } else { self.line }
     }
@@ -272,7 +271,6 @@ impl Palette {
 
 /// A panel's outline, as its last child: a border on the panel itself would be painted over by
 /// the fills inside it.
-#[allow(dead_code)]
 pub fn ring(r: f32, c: Color) -> El {
     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(r).border(1.0, c).inert()
 }
