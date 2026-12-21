@@ -7,7 +7,7 @@ Dock icon or the app icon. `cargo run` is fine for everything else.
 
 ## Not on Linux yet
 
-Printing and PDF export (WebKit does them on the Mac), Share, Speech, Look Up, full screen from inside the app, and a window app ID (Rune doesn't set one, so docks show a generic icon for the running window). A second launch opens a second window rather than handing its files to the first.
+Printing and PDF export (WebKit does them on the Mac), Share, Look Up, and full screen from inside the app.
 
 ## Differs or missing
 
