@@ -255,6 +255,7 @@ pub fn open_new_window(paths: Vec<PathBuf>) {
 }
 
 fn main() {
+    let start = perf::enabled().then(std::time::Instant::now);
     platform::skip_absent_gpu_drivers();
     rune_mac::launch();
     rune::prewarm_gpu();
@@ -263,10 +264,6 @@ fn main() {
     rune::fast_exit(companion::stop_server);
     let app = rune::App::new(spec(init_main))
         .on_window(|w| webview::attach(windows::MAIN, w))
-        .on_frame_drawn(|_rt| {
-            perf::frame_drawn();
-            perf::bench_frame();
-        })
         // A `--settle` snapshot waits for the pictures and formulas it shows.
         .settle_ready(std::time::Duration::from_secs(20), |s: &App| !s.media.loading())
         .chrome(CHROME)
@@ -286,7 +283,7 @@ fn main() {
         })
     };
     let app = menu::install(app);
-    app.run();
+    perf::observe(app, start).run();
 }
 
 #[cfg(test)]
