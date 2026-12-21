@@ -234,7 +234,7 @@ pub fn open_panel(kind: app::Sheet) {
     let min_width = if kind == app::Sheet::Settings { 500.0 } else { 420.0 };
     spec.min_size = Some((min_width, 360.0));
     // Closing hides it; it comes back as it was.
-    let app = rune::App::new(spec).keep_running();
+    let app = ui::draw_menus(rune::App::new(spec)).keep_running();
     let spec = rune::WindowSpec::from_app(key, app)
         .chrome(CHROME)
         .titlebar(Titlebar::new(theme::HEADER_HEIGHT));
@@ -248,7 +248,7 @@ pub fn open_new_window(paths: Vec<PathBuf>) {
     windows::push_pending(key.clone(), paths);
     // Closing it ends it for good: commands stop going to it.
     let attach_key = key.clone();
-    let app = rune::App::new(spec(init_window))
+    let app = ui::draw_menus(rune::App::new(spec(init_window)))
         .on_window(move |w| webview::attach(&attach_key, w))
         .on_close(|s: &mut App, _tx| {
             s.companion.shutdown();
@@ -274,7 +274,7 @@ fn main() {
         });
     }
     rune::fast_exit(companion::stop_server);
-    let app = rune::App::new(spec(init_main))
+    let app = ui::draw_menus(rune::App::new(spec(init_main)))
         .on_window(|w| webview::attach(windows::MAIN, w))
         // A `--settle` snapshot waits for the pictures and formulas it shows.
         .settle_ready(std::time::Duration::from_secs(20), |s: &App| !s.media.loading())

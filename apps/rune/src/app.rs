@@ -315,6 +315,8 @@ pub struct App {
     pub quick_open: Option<QuickOpen>,
     pub sheet: Option<Sheet>,
     pub toast: Option<Toast>,
+    /// The pop-up menu Rune asked for where the system draws none of its own.
+    pub popup: Option<rune::PopupMenuRequest>,
     /// The picture open large, and how far it's zoomed and panned.
     pub zoomed: Option<crate::zoom::Zoomed>,
     /// The picture ← or → went to, while it loads.
@@ -382,6 +384,7 @@ impl App {
             quick_open: None,
             sheet: None,
             toast: None,
+            popup: None,
             zoomed: None,
             zoom_next: None,
             picture_zoom: rune_kit::ImageZoom::new(),

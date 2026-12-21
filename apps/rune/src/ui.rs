@@ -52,7 +52,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mut layer: Vec<El> = Vec::new();
     if let Some(kind) = s.panel {
         let body = crate::sheets::window_view(s, kind, &p, &k, &mut layer);
-        return window_root(body, layer);
+        return window_root(s, body, &k, layer);
     }
 
     let header = header(s, cx, &p, &k, &mut layer);
@@ -89,11 +89,31 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         layer.extend(above);
     }
     crate::zoom::view(s, cx, &p, &k, &mut layer);
-    window_root(root, layer)
+    window_root(s, root, &k, layer)
+}
+
+/// Draws the pop-up menus the system doesn't: every one, on Linux.
+pub fn draw_menus(app: rune::App<App>) -> rune::App<App> {
+    app.on_popup_menu(show_menu)
+}
+
+pub fn show_menu(s: &mut App, request: rune::PopupMenuRequest, _tx: &mut Tx) {
+    s.popup = Some(request);
 }
 
 /// The window's outermost element, the only one Rune tells of the window's focus.
-fn window_root(content: El, layer: Vec<El>) -> El {
+fn window_root(s: &App, content: El, k: &rune_kit::Kit, mut layer: Vec<El>) -> El {
+    if let Some(request) = &s.popup {
+        let _ = rune_kit::Menu::from_popup_menu(
+            "popup",
+            request,
+            |s: &mut App, picked, tx: &mut Tx| {
+                s.popup = None;
+                tx.resolve_popup_menu(picked);
+            },
+        )
+        .build(k, &mut layer);
+    }
     rune_kit::root(content, layer).on_window_focus(|s: &mut App, focused, _tx: &mut Tx| {
         s.focused = focused;
         crate::windows::set_focused(&s.key, focused);

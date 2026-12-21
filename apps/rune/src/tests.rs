@@ -44,8 +44,10 @@ fn fixture() -> TempDir {
 
 fn runtime(paths: Vec<PathBuf>) -> Runtime<App> {
     let env = Env { system_dark: false, scale: 2.0 };
-    let mut rt =
-        Runtime::new(App::new("test".into(), paths), crate::ui::view, (1100.0, 800.0), env);
+    let init = || App::new("test".into(), Vec::new());
+    let spec = rune::AppSpec::new("test", (1100.0, 800.0), init, crate::ui::view);
+    let mut rt = crate::ui::draw_menus(rune::App::new(spec)).headless_runtime((1100.0, 800.0), env);
+    rt.state = App::new("test".into(), paths);
     rt.poll = Some(|s, now, tx| s.poll(now, tx));
     rt.frame(0.0);
     rt
@@ -1051,7 +1053,7 @@ fn find_searches_from_where_it_opened_and_remembers_its_search() {
     search(&mut rt, "ca");
     assert_eq!(at(&rt), Some(0));
     search(&mut rt, "cab");
-    assert!(scrolled(&rt) > 1000.0);
+    assert!(rt.state.tab().pane().visible.start > 60, "the match is in view");
     search(&mut rt, "ca");
     assert_eq!(at(&rt), Some(0), "a longer word's match doesn't move the start");
 
@@ -1572,4 +1574,26 @@ fn bench_folder() {
         times.sort();
         eprintln!("quick open {query:>7}: {n} items, best {:?}, median {:?}", times[0], times[2]);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_more_menu_opens_picks_and_closes() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.click("more");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("popup-item-split").is_some(), "Mdow draws the menu itself");
+    rt.click("popup-item-split");
+    rt.frame(1.0);
+    assert_eq!(rt.state.tab().panes.len(), 2);
+    assert!(rt.state.popup.is_none());
+
+    rt.click("more");
+    rt.frame(2.0);
+    assert!(rt.state.popup.is_some());
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(3.0);
+    assert!(rt.state.popup.is_none(), "Escape closes it");
+    assert_eq!(rt.state.tab().panes.len(), 2);
 }

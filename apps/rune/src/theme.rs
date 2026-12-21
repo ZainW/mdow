@@ -245,6 +245,11 @@ impl Palette {
                 switch.track_border_off = p.strong_line;
             }
             kit.metrics.switch_look = Some(switch);
+            kit.metrics.menu = Some(rune_kit::MenuMetrics {
+                fill: Some(p.elevated),
+                border_color: Some(p.float_line()),
+                ..rune_kit::MenuMetrics::kit(&kit)
+            });
             kit.radius = rune_kit::Radius {
                 xs: p.r(2.0),
                 sm: p.r(4.0),
