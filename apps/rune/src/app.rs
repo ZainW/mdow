@@ -283,6 +283,8 @@ pub struct App {
     select_all_rows: Range<usize>,
     pub clock: f64,
     pub focused: bool,
+    /// The window's width when it was last drawn, for what has to give way in a narrow one.
+    pub window_width: std::cell::Cell<f32>,
     next_id: u64,
     watch_dirty: bool,
     assets_dirty: bool,
@@ -302,6 +304,9 @@ thread_local! {
     /// The appearance the last view was drawn in, so `poll` can make formulas to match.
     pub static DRAWN_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// The narrowest the document's card gets before the sidebar gives way to the companion.
+const SQUEEZED_CARD: f32 = 280.0;
 
 impl App {
     pub fn new(key: String, paths: Vec<PathBuf>) -> App {
@@ -339,6 +344,7 @@ impl App {
             select_all_rows: 0..0,
             clock: 0.0,
             focused: false,
+            window_width: std::cell::Cell::new(f32::INFINITY),
             next_id: 1,
             watch_dirty: true,
             assets_dirty: true,
@@ -390,6 +396,36 @@ impl App {
     /// The palette the window draws in: the setting's, as `ui::view` picks it.
     pub fn palette(&self) -> crate::theme::Palette {
         crate::theme::current(self.prefs.appearance, self.dark())
+    }
+
+    /// Whether the sidebar is drawn. In a window too narrow for both it gives way to the
+    /// companion, so the document stays readable; the setting is left alone, and the sidebar
+    /// comes back with the room.
+    pub fn sidebar_shown(&self) -> bool {
+        let needed = self.prefs.sidebar_width + crate::companion::MIN_WIDTH + SQUEEZED_CARD;
+        self.prefs.sidebar_open && !(self.companion.open && self.window_width.get() < needed)
+    }
+
+    /// The widest the sidebar may be: its own limit, or what leaves the document its room
+    /// beside the companion at its narrowest (the companion gives way first).
+    pub fn sidebar_max_width(&self) -> f32 {
+        let (min, max) = prefs::SIDEBAR_WIDTHS;
+        let companion = if self.companion.open { crate::companion::MIN_WIDTH } else { 0.0 };
+        (self.window_width.get() - companion - crate::companion::MIN_CARD).clamp(min, max)
+    }
+
+    /// The width the sidebar draws at: the setting's, or less in a narrow window.
+    pub fn sidebar_width(&self) -> f32 {
+        self.prefs.sidebar_width.min(self.sidebar_max_width())
+    }
+
+    /// Closes the companion if the sidebar, just asked for, is hidden to make room for it.
+    fn make_room_for_sidebar(&mut self) -> bool {
+        let hidden = self.prefs.sidebar_open && !self.sidebar_shown();
+        if hidden {
+            self.companion.hide();
+        }
+        hidden
     }
 
     // MARK: Setup and polling
@@ -1369,6 +1405,7 @@ impl App {
                     p.sidebar_open = true;
                     p.sidebar_mode = SidebarMode::Search;
                 });
+                self.make_room_for_sidebar();
                 let selected =
                     tx.text_selection().map(|s| s.text().trim().to_string()).unwrap_or_default();
                 let q = &mut self.folder_search.query;
@@ -1399,17 +1436,22 @@ impl App {
                 }
             }
             Cmd::ToggleSidebar => {
-                self.prefs = prefs::update(|p| p.sidebar_open = !p.sidebar_open);
+                if !self.make_room_for_sidebar() {
+                    self.prefs = prefs::update(|p| p.sidebar_open = !p.sidebar_open);
+                    self.make_room_for_sidebar();
+                }
             }
             Cmd::Sidebar(mode) => {
+                let shown = self.sidebar_shown();
                 self.prefs = prefs::update(|p| {
-                    if p.sidebar_open && p.sidebar_mode == mode {
+                    if shown && p.sidebar_mode == mode {
                         p.sidebar_open = false;
                     } else {
                         p.sidebar_open = true;
                         p.sidebar_mode = mode;
                     }
                 });
+                self.make_room_for_sidebar();
             }
             Cmd::ToggleCompanion => {
                 let doc = self.tab().pane().path().map(Path::to_path_buf);

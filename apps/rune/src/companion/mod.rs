@@ -27,6 +27,7 @@ mod types;
 mod view;
 
 pub use settings::settings_group_layered;
+pub use view::MIN_CARD;
 pub use view::panel;
 pub use view::panel_key as window_key;
 
@@ -193,14 +194,35 @@ impl Companion {
     /// Shows or hides the panel. `doc` and `folder` are what the window shows; OpenCode works
     /// in the folder, else the document's.
     pub fn toggle(&mut self, doc: Option<&Path>, folder: Option<&Path>) {
-        self.open = !self.open;
-        if !self.open && self.picker == Some(picker::PickerFor::Composer) {
-            self.picker = None;
+        if self.open {
+            self.hide();
+        } else {
+            self.open = true;
         }
         self.directory = Some(logic::session_directory(doc, folder, &logic::home()));
         if self.open {
             self.composer.focused = true;
         }
+    }
+
+    /// Hides the panel; a reply still arriving goes on.
+    pub fn hide(&mut self) {
+        self.open = false;
+        if self.picker == Some(picker::PickerFor::Composer) {
+            self.picker = None;
+        }
+    }
+
+    /// Escape in the composer, or anywhere nothing else takes it: stops the reply arriving.
+    /// Not while an edit waits for review, which stopping would decline. Whether it acted.
+    pub fn escape(&mut self) -> bool {
+        let stops = self.open
+            && self.conversation.streaming
+            && self.conversation.pending_change().is_none();
+        if stops {
+            self.stop();
+        }
+        stops
     }
 
     /// Stops whatever runs for this window (it is closing or starting over).

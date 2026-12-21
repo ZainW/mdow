@@ -1,7 +1,7 @@
 //! Mdow's colours and type, shared by the reader and the window around it. The palette is warm
 //! paper in light mode, neutral ink in dark, one clay accent.
 
-use rune::{Color, Family, TextStyle};
+use rune::{Color, El, Family, TextStyle, el};
 use std::cell::RefCell;
 
 pub const HEADER_HEIGHT: f32 = 40.0;
@@ -55,7 +55,12 @@ pub struct Palette {
     pub strong_line: Color,
     pub hover: Color,
     pub selected: Color,
+    /// The accent as a fill, an icon or a line. As text it's `accent_text`.
     pub accent: Color,
+    /// The accent as text, dark enough to read on every surface.
+    pub accent_text: Color,
+    /// Text and icons on an accent fill.
+    pub on_accent: Color,
     pub accent_soft: Color,
     pub selection: Color,
     pub inline_code_bg: Color,
@@ -63,6 +68,11 @@ pub struct Palette {
     pub mark: Color,
     pub find_match: Color,
     pub find_current: Color,
+    /// Text on `find_current`; the other matches take `text`.
+    pub on_find_current: Color,
+    /// Additions and removals in diffs, and the states that go with them.
+    pub added: Color,
+    pub removed: Color,
     pub shadow: Color,
     /// Syntax colours: comments, keywords, strings, entities and constants.
     pub syntax: [Color; 5],
@@ -117,13 +127,15 @@ impl Palette {
             elevated: pair(0xFFFFFF, 0x242424),
             well: pair(0xF5F3ED, 0x161616),
             text: pair(0x1E1C19, 0xECECEC),
-            secondary: pair(0x6B665E, 0xA3A3A3),
-            tertiary: pair(0x9E998F, 0x6E6E6E),
+            secondary: pair(0x5C5750, 0xA8A8A8),
+            tertiary: pair(0x6C675E, 0x8B8B8B),
             line: if dark { ink(0.08) } else { ink(0.1) },
             strong_line: if dark { ink(0.14) } else { ink(0.16) },
             hover: ink(0.05),
             selected: ink(0.085),
             accent: pair(0xB95A33, 0xE08A66),
+            accent_text: pair(0xA3461E, 0xE08A66),
+            on_accent: pair(0xFFFFFF, 0x1B1B1B),
             accent_soft: if dark { rgba(0xE08A66, 0.16) } else { rgba(0xB95A33, 0.12) },
             selection: if dark { rgba(0xE08A66, 0.3) } else { rgba(0xD97757, 0.24) },
             inline_code_bg: if dark { rgba(0xFFFFFF, 0.08) } else { srgb(0.24, 0.18, 0.12, 0.07) },
@@ -131,14 +143,17 @@ impl Palette {
             mark: if dark { srgb(0.95, 0.75, 0.25, 0.35) } else { srgb(1.0, 0.85, 0.35, 0.55) },
             find_match: if dark { srgb(1.0, 0.8, 0.3, 0.22) } else { srgb(1.0, 0.8, 0.3, 0.35) },
             find_current: if dark {
-                srgb(1.0, 0.72, 0.25, 0.6)
+                srgb(1.0, 0.72, 0.25, 0.85)
             } else {
                 srgb(1.0, 0.72, 0.2, 0.85)
             },
+            on_find_current: pair(0x1E1C19, 0x1B1B1B),
+            added: pair(0x247346, 0x74C48F),
+            removed: pair(0xB03E37, 0xEC7A70),
             shadow: if dark { rgba(0x000000, 0.5) } else { rgba(0x3C2D1E, 0.12) },
             // Soft enough for paper and ink.
             syntax: [
-                pair(0x8C877D, 0x7A7A7A),
+                pair(0x736E65, 0x808080),
                 pair(0xA3456B, 0xE38CB0),
                 pair(0x4F7A3A, 0x9CC48A),
                 pair(0x7A5AA8, 0xB9A0E8),
@@ -152,6 +167,23 @@ impl Palette {
                 pair(0xCF222E, 0xF85149),
             ],
         }
+    }
+
+    /// A radius drawn for Mdow's own rounding, scaled to the theme's: 0 where it's square.
+    pub fn r(&self, pt: f32) -> f32 {
+        pt * (self.radius / CARD_RADIUS).min(1.0)
+    }
+
+    /// Whether the theme draws no shadows, as Omarchy's do.
+    fn flat(&self) -> bool {
+        self.shadow.a == 0.0
+    }
+
+    /// The outline of a floating panel, which on a flat theme is all that sets it apart from
+    /// the page.
+    #[allow(dead_code)]
+    pub fn float_line(&self) -> Color {
+        if self.flat() { self.strong_line } else { self.line }
     }
 
     /// Alert colours: (accent, label) by kind.
@@ -197,11 +229,52 @@ impl Palette {
                 fg: p.text,
                 accent: p.accent,
             });
-            kit.c.border_focus = p.accent.alpha(0.6);
+            // The kit makes the rest of its colours up from those three; these are the palette's.
+            kit.c.border_focus = p.accent;
+            kit.c.border_base = p.line;
+            kit.c.surface_raised = p.elevated;
+            kit.c.layer_01 = p.well;
+            kit.c.text_muted = p.secondary;
+            kit.c.text_faint = p.tertiary;
+            kit.c.icon_muted = p.secondary;
+            kit.c.icon_faint = p.tertiary;
+            // The theme's own page is the one colour sure to stand out from its accent.
+            let knob = if p.id < 2 { Color::WHITE } else { p.paper };
+            kit.c.knob = knob;
+            kit.c.knob_on = knob;
+            kit.c.depth_top = Color::TRANSPARENT;
+            kit.c.depth_bottom = Color::TRANSPARENT;
+            let mut switch = rune_kit::SwitchLook::flat(&kit);
+            if p.id >= 2 {
+                // Off, a switch's track is the theme's lines; the kit would tint it more than
+                // the theme does.
+                kit.c.layer_04 = p.line;
+                switch.track_border = 1.0;
+                switch.track_border_off = p.strong_line;
+            }
+            kit.metrics.switch_look = Some(switch);
+            kit.radius = rune_kit::Radius {
+                xs: p.r(2.0),
+                sm: p.r(4.0),
+                md: p.r(6.0),
+                lg: p.r(8.0),
+                xl: p.r(10.0),
+            };
+            if p.flat() {
+                // Only the outline: a layer with no blur.
+                kit.elevation.floating.retain(|s| s.blur == 0.0);
+            }
             kits.push((p.id, kit.clone()));
             kit
         })
     }
+}
+
+/// A panel's outline, as its last child: a border on the panel itself would be painted over by
+/// the fills inside it.
+#[allow(dead_code)]
+pub fn ring(r: f32, c: Color) -> El {
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(r).border(1.0, c).inert()
 }
 
 /// A UI style in Inter.

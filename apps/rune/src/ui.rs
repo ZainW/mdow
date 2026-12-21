@@ -10,6 +10,10 @@ use rune::{Color, Cx, El, Icon, Key, KeyEvent, Tx, col, el, icon, row, text};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabReorder, TabStrip};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    // Return presses the focused button, as Space does.
+    cx.press_on_return();
+    // Tab from outside the document starts at what's in view.
+    cx.tab_into_view();
     // AppKit applies the setting to the app, and Rune reports it back; elsewhere it is ours.
     let dark = if rune::is_headless() || !platform::MAC {
         match s.prefs.appearance {
@@ -23,7 +27,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // With Automatic on Omarchy this is the theme's palette, whichever way the system leans.
     let p = theme::current(s.prefs.appearance, dark);
     DRAWN_DARK.with(|d| d.set(p.dark));
+    cx.focus_ring(2.0, 1.0, p.accent);
     let k = p.kit();
+    s.window_width.set(cx.layout_size("window").map_or(f32::INFINITY, |z| z[0]));
     let mut layer: Vec<El> = Vec::new();
     if let Some(kind) = s.panel {
         let body = crate::sheets::window_view(s, kind, &p, &k, &mut layer);
@@ -38,7 +44,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 
     let header = header(s, cx, &p, &k, &mut layer);
     let mut body = row().key("body").w_full().grow(1.0).min_h(0.0);
-    if s.prefs.sidebar_open {
+    if s.sidebar_shown() {
         body = body.child(crate::sidebar::view(s, &p, &k)).child(sidebar_handle());
     }
     body = body.child(card(s, cx, &p, &k));
@@ -156,7 +162,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
                 label("Show Sidebar (⌃⌘S)"),
                 p,
                 true,
-                Some(s.prefs.sidebar_open),
+                Some(s.sidebar_shown()),
             )
             .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleSidebar, tx)),
         )
@@ -421,7 +427,7 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         .min_w(0.0)
         .h_full()
         .min_h(0.0)
-        .pl(if s.prefs.sidebar_open { 0.0 } else { GUTTER })
+        .pl(if s.sidebar_shown() { 0.0 } else { GUTTER })
         .pr(GUTTER)
         .pb(GUTTER)
         .child(card)
@@ -474,7 +480,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             } else if s.find.is_some() {
                 s.find = None;
             } else {
-                return false;
+                return s.companion.escape();
             }
             true
         }
@@ -496,11 +502,14 @@ fn sidebar_handle() -> El {
         .label("Resize sidebar")
         .on_drag(|s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
             if d.phase == rune::Phase::Down {
-                d.data = s.prefs.sidebar_width;
+                // A press alone leaves the preference as it is, though it may draw narrower.
+                d.data = s.sidebar_width();
+                return;
             }
-            let (min, max) = crate::prefs::SIDEBAR_WIDTHS;
-            let width = (d.data + d.dx).clamp(min, max).round();
+            let (min, _) = crate::prefs::SIDEBAR_WIDTHS;
+            let width = (d.data + d.dx).clamp(min, s.sidebar_max_width()).round();
             if d.phase == rune::Phase::Up {
+                let width = if d.dx == 0.0 { s.prefs.sidebar_width } else { width };
                 s.prefs = crate::prefs::update(|p| p.sidebar_width = width);
             } else {
                 s.prefs.sidebar_width = width;

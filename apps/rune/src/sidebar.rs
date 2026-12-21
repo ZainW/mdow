@@ -93,7 +93,7 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         );
     col()
         .key("sidebar")
-        .w(s.prefs.sidebar_width)
+        .w(s.sidebar_width())
         .h_full()
         .min_h(0.0)
         .pt(2.0)

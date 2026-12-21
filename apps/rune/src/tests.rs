@@ -937,6 +937,56 @@ fn no_mac_key_symbols_off_the_mac() {
     }
 }
 
+#[test]
+fn the_sidebar_gives_way_to_the_companion_in_a_narrow_window() {
+    let dir = fixture();
+    let app = App::new("test".into(), vec![dir.join("README.md")]);
+    let env = Env { system_dark: false, scale: 2.0 };
+    let mut rt = Runtime::new(app, crate::ui::view, (640.0, 420.0), env);
+    rt.update(|s, _| s.prefs = crate::prefs::update(|p| p.sidebar_open = true));
+    rt.frame(0.0);
+    let widths = |rt: &Runtime<App>| {
+        let all = rt.elements();
+        // The companion's button has its panel's key, and comes first.
+        ["sidebar", "card", "companion"].map(|key| {
+            all.iter().rfind(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.rect[2])
+        })
+    };
+    assert_eq!(widths(&rt)[0], Some(240.0));
+
+    rt.update(|s, tx| s.run(Cmd::ToggleCompanion, tx));
+    rt.frame(1.0);
+    rt.frame(2.0);
+    let [sidebar, card, companion] = widths(&rt);
+    assert_eq!((sidebar, companion), (None, Some(300.0)));
+    assert!(card.unwrap() > 300.0, "the document keeps its room: {card:?}");
+    assert!(rt.state.prefs.sidebar_open, "the setting is left alone");
+
+    // Asking for the sidebar shows it, in the companion's place.
+    rt.update(|s, tx| s.run(Cmd::ToggleSidebar, tx));
+    rt.frame(3.0);
+    rt.frame(4.0);
+    assert!(rt.state.prefs.sidebar_open && !rt.state.companion.open);
+    assert_eq!(widths(&rt)[0], Some(240.0));
+
+    // A wide sidebar draws narrower rather than push the document out.
+    rt.update(|s, _| s.prefs.sidebar_width = 420.0);
+    rt.frame(5.0);
+    assert_eq!(widths(&rt)[0], Some(280.0));
+    assert_eq!(rt.state.prefs.sidebar_width, 420.0);
+}
+
+#[test]
+fn return_presses_the_focused_button() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|_, tx| tx.focus("quick-open", true));
+    rt.frame(1.0 / 60.0);
+    rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+    rt.frame(2.0 / 60.0);
+    assert!(rt.state.quick_open.is_some());
+}
+
 /// How long a frame takes while a reply streams into a long chat in the companion.
 /// `cargo test --release bench_companion_frame -- --ignored --nocapture`
 #[test]

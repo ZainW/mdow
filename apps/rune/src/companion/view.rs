@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Room the document card keeps when the panel is dragged wide.
-const MIN_CARD: f32 = 360.0;
+pub const MIN_CARD: f32 = 360.0;
 /// The widest a disclosure's row grows, inside the narrowest panel.
 const ROW_MAX: f32 = super::MIN_WIDTH - 40.0;
 /// Space between the panel's content and the document card (whose own gutter adds 8 points).
@@ -190,12 +190,9 @@ fn disclosure(
 /// The width the panel draws at: the dragged width, clamped to its range and to the room
 /// the window leaves the document.
 fn shown_width(s: &App) -> f32 {
-    let mut width = s.companion.width.clamp(super::MIN_WIDTH, super::MAX_WIDTH);
-    if let Some([body, _]) = rune::memo::layout_size("body") {
-        let sidebar = if s.prefs.sidebar_open { s.prefs.sidebar_width } else { 0.0 };
-        width = width.min((body - sidebar - MIN_CARD).max(super::MIN_WIDTH));
-    }
-    width.round()
+    let sidebar = if s.sidebar_shown() { s.prefs.sidebar_width } else { 0.0 };
+    let room = (s.window_width.get() - sidebar - MIN_CARD).max(super::MIN_WIDTH);
+    s.companion.width.clamp(super::MIN_WIDTH, super::MAX_WIDTH).min(room).round()
 }
 
 /// The panel's leading edge: drag to resize, double-click for the default width.
@@ -534,7 +531,7 @@ fn messages(s: &App, p: &Palette) -> El {
         conversation.messages.first().map(|m| m.id.clone()),
         conversation.messages.last().map(|m| m.id.clone()),
         trailing_rows(conversation),
-        p.dark,
+        p.id,
     );
     let list = col()
         .key("companion-list")
@@ -554,7 +551,7 @@ fn messages(s: &App, p: &Palette) -> El {
                 }
             },
             |s: &App, i| {
-                let p = Palette::get(s.dark());
+                let p = s.palette();
                 let c = &s.companion.conversation;
                 let row = match c.messages.get(i) {
                     Some(m) if m.role == Role::User => user_message(m, &p),
@@ -1074,6 +1071,8 @@ fn step_row(
                 .font(theme::ui(12.0, 400.0).lh(17.0))
                 .color(p.tertiary)
                 .wrap()
+                // It grows as it's read.
+                .wrap_greedy()
                 .selectable(true)
                 .selection_color(p.selection);
             let mut col_ = col()
@@ -1907,11 +1906,7 @@ fn composer_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.cmd && matches!(ev.key, Key::Enter | Key::Command('.')) {
         return panel_key(s, ev, tx);
     }
-    if ev.key == Key::Escape && s.companion.conversation.streaming {
-        s.companion.stop();
-        return true;
-    }
-    false
+    ev.key == Key::Escape && s.companion.escape()
 }
 
 /// The message box: the field, then a row with @, the document, the model and Send. In the
@@ -2067,6 +2062,11 @@ fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
         );
     }
     bar = bar.child(el().grow(1.0).min_w(6.0)).child(model_picker(c, p));
+    let stop_help = if c.conversation.pending_change().is_some() {
+        "Stop and decline the edit"
+    } else {
+        "Stop (esc)"
+    };
     let active = streaming || !c.composer.text.trim().is_empty();
     let send = row()
         .key(if streaming { "companion-stop" } else { "companion-send" })
@@ -2077,7 +2077,7 @@ fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
         .fill(p.accent.alpha(if active { 1.0 } else { 0.35 }))
         .role("button")
         .label(if streaming { "Stop" } else { "Send" })
-        .help(if streaming { "Stop (esc)" } else { "Send (↩)" })
+        .help(if streaming { stop_help } else { "Send (↩)" })
         .child(
             icon(
                 if streaming { &icons::STOP } else { &ci::ARROW_UP },
@@ -2318,6 +2318,38 @@ mod tests {
         assert_eq!(mention_query("mail me@x"), None);
         assert_eq!(mention_query("@notes done"), None);
         assert_eq!(mention_query("plain"), None);
+    }
+
+    #[test]
+    fn escape_stops_a_reply_but_never_declines_an_edit() {
+        let env = rune::Env { system_dark: false, scale: 2.0 };
+        let app = App::new("test".into(), Vec::new());
+        let mut rt = rune::Runtime::new(app, crate::ui::view, (1100.0, 800.0), env);
+        rt.on_key = Some(crate::ui::on_key);
+        rt.update(|s, _| s.companion.demo());
+        rt.frame(0.0);
+        let escape = KeyEvent { key: Key::Escape, mods: rune::Mods::default() };
+        for field in [true, false] {
+            rt.update(|s, _| s.companion.composer.focused = field);
+            rt.frame(1.0);
+            rt.key(escape.clone());
+            let c = &rt.state.companion.conversation;
+            assert!(c.streaming && c.pending_change().is_some(), "from the composer: {field}");
+        }
+
+        // With nothing to review it stops the turn, wherever the keys are going.
+        for field in [true, false] {
+            rt.update(|s, _| {
+                s.companion.conversation.reset();
+                s.companion.conversation.append_user_message("Hello");
+                s.companion.conversation.begin_request();
+                s.companion.composer.focused = field;
+            });
+            rt.frame(2.0);
+            rt.key(escape.clone());
+            assert!(!rt.state.companion.conversation.streaming, "from the composer: {field}");
+        }
+        assert!(!rt.state.companion.escape(), "nothing left to stop");
     }
 
     #[test]

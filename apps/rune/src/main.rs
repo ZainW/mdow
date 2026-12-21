@@ -255,6 +255,8 @@ pub fn open_new_window(paths: Vec<PathBuf>) {
 }
 
 fn main() {
+    // Paragraphs don't end on a lone word. Set before any text is laid out.
+    rune::text::set_pretty_wrap(true);
     platform::skip_absent_gpu_drivers();
     rune_mac::launch();
     rune::prewarm_gpu();
