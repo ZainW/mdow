@@ -44,17 +44,18 @@ fn load() -> Option<Palette> {
     Some(build(&colors, dir.join("light.mode").exists(), hyprland_rounding()))
 }
 
-/// Reads the theme and follows it from then on. Does nothing off Linux, in headless runs
-/// (which must be repeatable) and with `MDOW_OMARCHY=off`.
+/// Reads the theme and follows it from then on. Does nothing off Linux, with `MDOW_OMARCHY=off`,
+/// and in headless runs (which must be repeatable) unless `MDOW_OMARCHY_THEME` names the theme.
 pub fn start() {
+    let pinned = std::env::var_os("MDOW_OMARCHY_THEME").is_some();
     if !cfg!(target_os = "linux")
-        || rune::is_headless()
+        || (rune::is_headless() && !pinned)
         || std::env::var_os("MDOW_OMARCHY").is_some_and(|v| v == "off")
     {
         return;
     }
     *CURRENT.lock().unwrap() = load();
-    if palette().is_none() || std::env::var_os("MDOW_OMARCHY_THEME").is_some() {
+    if palette().is_none() || pinned {
         return;
     }
     let Some(dir) = state_dir() else { return };
