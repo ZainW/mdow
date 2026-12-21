@@ -16,7 +16,7 @@ use rune::{
     PopupMenu, ScrollSpec, Span, Spring, TextStyle, Tx, col, el, icon, rich, row, text,
 };
 use rune_kit::headless::{self, Disclosure, DragDirection, LineKind};
-use rune_kit::{Button, ButtonVariant, ControlSize, CopyButton, Kit, ScrollBar};
+use rune_kit::{Button, ButtonVariant, Callout, ControlSize, CopyButton, Kit, ScrollBar};
 use std::path::{Path, PathBuf};
 
 /// Room the document card keeps when the panel is dragged wide.
@@ -1178,42 +1178,25 @@ fn assistant_message(s: &App, m: &Message, latest: bool, p: &Palette, k: &Kit) -
 }
 
 fn turn_error(message: Option<&str>, retry: String, p: &Palette, k: &Kit) -> El {
-    card(10.0, p.removed.alpha(0.07), p.removed.alpha(0.22), p)
+    let message = message.unwrap_or("The agent stopped without saying why. Try again.");
+    Callout::danger()
+        .icon(&ci::WARNING)
+        .role("alert")
+        .child(
+            text(message.to_string())
+                .font(theme::ui(12.5, 400.0).lh(18.0))
+                .color(p.text)
+                .wrap()
+                .selectable(true),
+        )
+        .action(pill("Try Again", Pill::Secondary, p).build(k).key("companion-retry").on_press(
+            move |s: &mut App| {
+                let (doc, folder) = super::context(s);
+                s.companion.send(&retry, doc.as_deref(), folder.as_deref());
+            },
+        ))
+        .build(k)
         .key("companion-error")
-        .w_full()
-        .padding(12.0)
-        .gap(10.0)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .items_start()
-                .child(icon(&ci::WARNING, 12.0).color(p.removed).mt(3.0))
-                .child(
-                    text(
-                        message
-                            .unwrap_or("The agent stopped without saying why. Try again.")
-                            .to_string(),
-                    )
-                    .font(theme::ui(12.5, 400.0).lh(18.0))
-                    .color(p.text)
-                    .wrap()
-                    .selectable(true)
-                    .grow(1.0)
-                    .w(0.0),
-                ),
-        )
-        .child(
-            pill("Try Again", Pill::Secondary, p)
-                .build(k)
-                .key("companion-retry")
-                .self_start()
-                .ml(20.0)
-                .on_press(move |s: &mut App| {
-                    let (doc, folder) = super::context(s);
-                    s.companion.send(&retry, doc.as_deref(), folder.as_deref());
-                }),
-        )
 }
 
 fn sources(id: String, citations: &[Citation], expanded: bool, p: &Palette) -> El {
@@ -1408,7 +1391,7 @@ fn change_card(s: &App, change: &ChangePart, p: &Palette, k: &Kit) -> El {
         head = head.child(status);
     }
 
-    let mut c = col().w_full().clip_rounded(p.r(10.0)).child(head);
+    let mut c = col().child(head);
     for file in &change.files {
         c = c.child(hairline(p));
         if change.files.len() > 1 {
@@ -1447,19 +1430,15 @@ fn change_card(s: &App, change: &ChangePart, p: &Palette, k: &Kit) -> El {
             });
         c = c.child(hairline(p)).child(row().w_full().px(8.0).py(7.0).child(open));
     }
-    let waiting = if change.awaiting_review() { ", waiting for review" } else { "" };
-    col()
-        .key(format!("companion-change-{}", change.tool_call_id))
+    let awaiting = change.awaiting_review();
+    c.key(format!("companion-change-{}", change.tool_call_id))
         .w_full()
-        .radius(p.r(10.0))
         .fill(p.paper)
+        .border(1.0, if awaiting { p.accent.alpha(0.55) } else { p.line })
+        .radius(p.r(10.0))
+        .clip_rounded(p.r(10.0))
         .role("group")
-        .label(format!("Edit to {title}{waiting}"))
-        .child(c)
-        .child(theme::ring(
-            p.r(10.0),
-            if change.awaiting_review() { p.accent.alpha(0.55) } else { p.line },
-        ))
+        .label(format!("Edit to {title}{}", if awaiting { ", waiting for review" } else { "" }))
 }
 
 fn status_label(change: &ChangePart, p: &Palette) -> Option<El> {

@@ -1,7 +1,7 @@
 //! Mdow's colours and type, shared by the reader and the window around it. The palette is warm
 //! paper in light mode, neutral ink in dark, one clay accent.
 
-use rune::{Color, El, Family, TextStyle, el};
+use rune::{Color, Family, TextStyle};
 use std::cell::RefCell;
 
 pub const HEADER_HEIGHT: f32 = 40.0;
@@ -257,6 +257,13 @@ impl Palette {
                 lg: p.r(8.0),
                 xl: p.r(10.0),
             };
+            kit.c.danger.bg = p.removed.alpha(0.07);
+            kit.c.danger.border = p.removed.alpha(0.22);
+            kit.c.danger.icon = p.removed;
+            kit.metrics.callout = Some(rune_kit::CalloutMetrics {
+                radius: p.r(10.0),
+                ..rune_kit::CalloutMetrics::kit(&kit)
+            });
             kit.glyph.copy = &crate::icons::COPY;
             kit.glyph.check = &crate::icons::CHECK;
             kit.c.hover = p.hover;
@@ -307,12 +314,6 @@ impl Palette {
             kit
         })
     }
-}
-
-/// A panel's outline, as its last child: a border on the panel itself would be painted over by
-/// the fills inside it.
-pub fn ring(r: f32, c: Color) -> El {
-    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(r).border(1.0, c).inert()
 }
 
 /// A UI style in Inter.

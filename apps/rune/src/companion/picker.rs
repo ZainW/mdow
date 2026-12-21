@@ -261,12 +261,13 @@ pub fn popover(s: &App, target: PickerFor, p: &Palette, k: &rune_kit::Kit) -> Op
                 .w_full()
                 .shrink()
                 .min_h(0.0)
+                .border(1.0, p.float_line())
+                .radius(p.r(10.0))
                 .clip_rounded(p.r(10.0))
                 .child(col().w_full().padding(8.0).child(search))
                 .child(super::view::hairline(p))
                 .child(body),
-        )
-        .child(theme::ring(p.r(10.0), p.float_line()));
+        );
     let placement = match target {
         PickerFor::Composer => Placement::TopStart,
         PickerFor::Settings => Placement::BottomEnd,

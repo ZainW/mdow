@@ -38,6 +38,8 @@ pub fn view(
         .child(
             col()
                 .w_full()
+                .border(1.0, p.float_line())
+                .radius(radius)
                 .clip_rounded(radius)
                 .child(
                     row()
@@ -64,7 +66,6 @@ pub fn view(
                         .scroll_bar(k),
                 ),
         )
-        .child(theme::ring(radius, p.float_line()))
         .transition(rune::Transition::opacity());
     rune_kit::headless::Dialog::new("sheet")
         .content_key("sheet")

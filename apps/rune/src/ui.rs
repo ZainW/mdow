@@ -76,7 +76,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     let height = cx.layout_size("window").map_or(800.0, |z| z[1]);
     if let Some(q) = &s.quick_open {
-        layer.push(crate::quick_open::view(s, q, &p, &k, height));
+        crate::quick_open::view(s, q, &p, &k, height, &mut layer);
     }
     if let Some(sheet) = s.sheet {
         crate::sheets::view(s, sheet, &p, &k, height, &mut layer);
@@ -430,8 +430,16 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         .radius(p.radius)
         .fill(p.paper)
         .shadow(1.0, 3.0, p.shadow.alpha(p.shadow.a * 0.5))
-        .child(col().w_full().grow(1.0).min_h(0.0).clip_rounded(p.radius).child(inner))
-        .child(theme::ring(p.radius, p.line));
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .border(1.0, p.line)
+                .radius(p.radius)
+                .clip_rounded(p.radius)
+                .child(inner),
+        );
     col()
         // Keyed, so the document stays the same element, at the same place, when the sidebar
         // before it comes and goes.

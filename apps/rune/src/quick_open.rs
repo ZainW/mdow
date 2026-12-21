@@ -6,7 +6,7 @@ use crate::files;
 use crate::icons;
 use crate::platform::SHOW_IN_FILES;
 use crate::theme::{self, Palette};
-use rune::{El, Icon, Key, KeyEvent, Tx, col, icon, row, text};
+use rune::{El, Icon, Key, KeyEvent, Tx, col, el, icon, row, text};
 use rune_kit::ScrollBar;
 use std::path::{Path, PathBuf};
 
@@ -164,7 +164,14 @@ fn choose(s: &mut App, new_tab: bool, tx: &mut Tx) {
     }
 }
 
-pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_height: f32) -> El {
+pub fn view(
+    s: &App,
+    q: &QuickOpen,
+    p: &Palette,
+    k: &rune_kit::Kit,
+    window_height: f32,
+    layer: &mut Vec<El>,
+) {
     let list = items(s, &q.query.text);
     let selected = q.selected.min(list.len().saturating_sub(1));
     let field = rune_kit::TextInput::new(&q.query)
@@ -273,7 +280,6 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_heigh
     }
     let radius = p.r(12.0);
     let panel = col()
-        .key("quick-open")
         .w(600.0)
         .radius(radius)
         .fill(p.elevated)
@@ -282,6 +288,8 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_heigh
         .child(
             col()
                 .w_full()
+                .border(1.0, p.float_line())
+                .radius(radius)
                 .clip_rounded(radius)
                 .child(
                     row()
@@ -302,19 +310,17 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_heigh
                         .child(rows)
                         .scroll_bar(k),
                 ),
-        )
-        .child(theme::ring(radius, p.float_line()));
-    col()
-        .key("quick-open-backdrop")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .pt(72.0)
-        .modal(true, |s: &mut App| s.quick_open = None)
+        );
+    let instant = |e: El| e.instant_entrances().transition(rune::Transition::none());
+    rune_kit::headless::Dialog::new("quick-open")
+        .content_key("quick-open")
+        .open(true)
         .label("Quick Open")
-        .instant_entrances()
-        .transition(rune::Transition::none())
-        .child(row().w_full().justify_center().child(panel))
+        .on_close(|s: &mut App| s.quick_open = None)
+        .scrim(instant(el()))
+        .layer_box(instant(col().pt(72.0).items_center()))
+        .content(panel)
+        .build(layer);
 }
 
 #[cfg(test)]
