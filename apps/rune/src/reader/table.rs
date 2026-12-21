@@ -26,21 +26,29 @@ impl Ctx<'_> {
         let mut min = vec![0.0f32; columns];
         let mut max = vec![0.0f32; columns];
         let head = std::iter::once(&table.head).filter(|h| !h.is_empty()).map(|r| (r, 600.0));
-        for (r, weight) in head.chain(table.rows.iter().map(|r| (r, 400.0))) {
-            for (i, cell) in r.iter().enumerate().take(columns) {
-                let mut flat = flatten(cell, &self.inline_style(st.size, weight));
-                // Formulas and pictures take their own width, not their text's.
-                let images = self.inline_images(&flat, font(weight));
-                for (range, ..) in &images {
-                    flat.spans.push(Span::new(range.start, range.end).size(0.001));
+        rune::text::with_content_widths(|batch| {
+            for (r, weight) in head.chain(table.rows.iter().map(|r| (r, 400.0))) {
+                for (i, cell) in r.iter().enumerate().take(columns) {
+                    let mut flat = flatten(cell, &self.inline_style(st.size, weight));
+                    // Formulas and pictures take their own width, not their text's.
+                    let images = self.inline_images(&flat, font(weight));
+                    for (range, ..) in &images {
+                        flat.spans.push(Span::new(range.start, range.end).size(0.001));
+                    }
+                    let (lo, hi) = batch.content_widths(
+                        &flat.text,
+                        &flat.spans,
+                        &[],
+                        font(weight),
+                        Default::default(),
+                    );
+                    let widest = images.iter().map(|(_, w, _)| *w).fold(lo, f32::max);
+                    let total: f32 = images.iter().map(|(_, w, _)| w).sum();
+                    min[i] = min[i].max(widest.min(min_cap).ceil());
+                    max[i] = max[i].max((hi + total).ceil());
                 }
-                let (lo, hi) = rune::text::content_widths(&flat.text, &flat.spans, font(weight));
-                let widest = images.iter().map(|(_, w, _)| *w).fold(lo, f32::max);
-                let total: f32 = images.iter().map(|(_, w, _)| w).sum();
-                min[i] = min[i].max(widest.min(min_cap).ceil());
-                max[i] = max[i].max((hi + total).ceil());
             }
-        }
+        });
         for i in 0..columns {
             max[i] = max[i].max(min[i]) + pad(i);
             min[i] += pad(i);

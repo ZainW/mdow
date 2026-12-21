@@ -37,13 +37,15 @@ enum Done {
     Raster(String, u32, u32, Vec<u8>, [f32; 2]),
     /// Encoded bytes for Rune's decoder.
     Bytes(String, Vec<u8>),
+    Decoding(String, rune::Image),
     Image(String, rune::Image, [f32; 2]),
     Failed(String, String),
 }
 
 impl Done {
-    fn submit_raster(self, cache: Option<&rune::ImageCache>) -> Self {
+    fn submit(self, cache: Option<&rune::ImageCache>) -> Self {
         match (self, cache) {
+            (Self::Bytes(key, bytes), Some(cache)) => Self::Decoding(key, cache.load(bytes)),
             (Self::Raster(key, w, h, rgba, size), Some(cache)) => {
                 Self::Image(key, cache.rgba(w, h, rgba), size)
             }
@@ -191,7 +193,12 @@ impl Media {
         let pool = if remote { &mut self.remote } else { &mut self.local };
         pool.run(Box::new(move || {
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                work().submit_raster(cache.as_deref())
+                let done = work();
+                // On Linux, starting Rune's decoder can block behind Vulkan's loader lock.
+                if !cfg!(target_os = "linux") && matches!(done, Done::Bytes(..)) {
+                    return done;
+                }
+                done.submit(cache.as_deref())
             }))
             .unwrap_or_else(|_| Done::Failed(String::new(), "The worker stopped.".into()));
             let _ = tx.send(done);
@@ -279,20 +286,18 @@ impl Media {
         while let Ok(done) = self.rx.try_recv() {
             changed = true;
             // A request made before setup couldn't submit to Rune on its worker.
-            let cache = self.cache.as_deref();
-            match (done.submit_raster(cache), cache) {
-                (Done::Image(key, image, size), _) => {
+            match done.submit(self.cache.as_deref()) {
+                Done::Image(key, image, size) => {
                     self.assets.insert(key, Asset::Ready(image, size));
                 }
-                (Done::Bytes(key, bytes), Some(cache)) => {
-                    let image = cache.load(bytes);
+                Done::Decoding(key, image) => {
                     self.assets.insert(key.clone(), Asset::Ready(image, [0.0, 0.0]));
                     self.decoding.push(key);
                 }
-                (Done::Raster(key, ..) | Done::Bytes(key, _), _) => {
+                Done::Raster(key, ..) | Done::Bytes(key, _) => {
                     self.assets.insert(key, Asset::Failed("No image cache".into()));
                 }
-                (Done::Failed(key, err), _) => {
+                Done::Failed(key, err) => {
                     if !key.is_empty() {
                         self.assets.insert(key, Asset::Failed(err));
                     }
