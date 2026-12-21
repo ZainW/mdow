@@ -2,7 +2,7 @@
 
 use super::agents::Agent;
 use super::icons as ci;
-use super::logic::{self, DiffKind};
+use super::logic;
 use super::picker::{self, PickerFor};
 use super::types::*;
 use crate::app::App;
@@ -10,12 +10,12 @@ use crate::files::LinkTarget;
 use crate::icons;
 use crate::theme::{self, GUTTER, Palette};
 use crate::ui::chrome_button;
+use crate::ui::{EdgeWidth, PanelEdge};
 use rune::{
-    Color, Cursor, Drag, El, Family, GrowthSpec, HasPopup, Icon, Key, KeyEvent, LoopSpec,
-    Orientation, PopupItem, PopupMenu, ScrollSpec, Span, Spring, TextStyle, Tx, col, el, icon,
-    rich, row, text,
+    Color, Cursor, El, Family, GrowthSpec, HasPopup, Icon, Key, KeyEvent, LoopSpec, PopupItem,
+    PopupMenu, ScrollSpec, Span, Spring, TextStyle, Tx, col, el, icon, rich, row, text,
 };
-use rune_kit::headless::Disclosure;
+use rune_kit::headless::{self, Disclosure, DragDirection, LineKind};
 use rune_kit::{Button, ButtonVariant, ControlSize, CopyButton, Kit, ScrollBar};
 use std::path::{Path, PathBuf};
 
@@ -131,50 +131,23 @@ fn shown_width(s: &App) -> f32 {
     s.companion.width.clamp(super::MIN_WIDTH, max_width(s)).round()
 }
 
-fn resize_handle(width: f32, max: f32, p: &Palette) -> El {
-    el().key("companion-resize")
-        .absolute(-5.0, 0.0)
-        .w(10.0)
-        .h_full()
-        .cursor(Cursor::ResizeColumn)
-        .role("separator")
-        .label("Companion width")
-        .orientation(Orientation::Vertical)
-        .focusable(true)
-        .focus_ring(2.0, -2.0, p.accent)
-        .range_value(width.into(), super::MIN_WIDTH.into(), max.into())
-        .range_step(8.0)
-        .on_step(move |s: &mut App, n: i32, _tx: &mut Tx| {
-            let next = (width - n as f32 * 8.0).clamp(super::MIN_WIDTH, max);
-            if next != width {
-                s.companion.width = next;
-                super::save_width(next);
-            }
-        })
-        .on_drag(move |s: &mut App, d: &mut Drag, _tx: &mut Tx| {
-            if d.phase == rune::Phase::Down {
-                d.data = width;
-                s.companion.width_before = Some(s.companion.width);
-                return;
-            }
-            let c = &mut s.companion;
-            if d.dx != 0.0 {
-                let next = (d.data - d.dx).clamp(super::MIN_WIDTH, max);
-                c.width = c.width_before.filter(|_| next == d.data).unwrap_or(next);
-            }
-            if d.phase == rune::Phase::Up {
-                let before = c.width_before.take();
-                match before {
-                    Some(before) if d.cancelled() => c.width = before,
-                    _ => super::save_width(c.width),
-                }
-            }
-        })
-        .on_double_press(|s: &mut App| {
-            s.companion.width = super::DEFAULT_WIDTH;
-            super::save_width(super::DEFAULT_WIDTH);
-        })
-}
+/// The panel's edge towards the document.
+const EDGE: PanelEdge = PanelEdge {
+    key: "companion-resize",
+    label: "Companion width",
+    grows: DragDirection::Reversed,
+    min: super::MIN_WIDTH,
+    max: max_width,
+    width: shown_width,
+    set: |s, width| {
+        s.companion.width = match width {
+            EdgeWidth::Live(w) => w,
+            EdgeWidth::Restore => super::saved_width(),
+            EdgeWidth::Save(w) => super::save_width(w),
+            EdgeWidth::Default => super::save_width(super::DEFAULT_WIDTH),
+        }
+    },
+};
 
 pub fn panel(s: &App, p: &Palette, k: &Kit) -> El {
     let c = &s.companion;
@@ -216,7 +189,7 @@ pub fn panel(s: &App, p: &Palette, k: &Kit) -> El {
         }
         root = root.child(composer(s, p, k, false));
     }
-    root = root.child(resize_handle(width, max_width(s), p));
+    root = root.child(EDGE.view(s, p).absolute(-5.0, 0.0).w(10.0));
     // The model picker draws in the panel's own tree: it comes after the card in the window,
     // so it sits above it, and nothing here clips it.
     if let Some(popover) = picker::popover(s, PickerFor::Composer, p, k) {
@@ -1518,7 +1491,9 @@ const PREVIEW_LINES: usize = 14;
 
 /// A unified diff, long ones cut to a preview so the conversation stays readable.
 fn diff(s: &App, key: &str, file: &FileChange, collapsed_by_default: bool, p: &Palette) -> El {
-    let hunks = logic::parse_diff(&file.patch);
+    let mut hunks: Vec<_> =
+        headless::diff::parse(&file.patch).into_iter().flat_map(|f| f.hunks).collect();
+    hunks.retain(|h| !h.lines.is_empty());
     if hunks.is_empty() {
         let note = if file.status == FileStatus::Deleted {
             "Deletes this document."
@@ -1545,12 +1520,12 @@ fn diff(s: &App, key: &str, file: &FileChange, collapsed_by_default: bool, p: &P
         }
         for line in hunk.lines.iter().take(remaining) {
             let (marker, mark_color, fill, spoken) = match line.kind {
-                DiffKind::Add => ("+", p.added, Some(p.added.alpha(0.11)), "Added: "),
-                DiffKind::Remove => ("−", p.removed, Some(p.removed.alpha(0.10)), "Removed: "),
+                LineKind::Added => ("+", p.added, Some(p.added.alpha(0.11)), "Added: "),
+                LineKind::Removed => ("−", p.removed, Some(p.removed.alpha(0.10)), "Removed: "),
                 // An empty text has no line height.
-                DiffKind::Context => (" ", p.tertiary, None, ""),
+                LineKind::Context => (" ", p.tertiary, None, ""),
             };
-            let number = if line.kind == DiffKind::Remove { line.old_line } else { line.new_line };
+            let number = if line.kind == LineKind::Removed { line.old } else { line.new };
             let mut r = row()
                 .w_full()
                 .items_start()
@@ -1570,7 +1545,7 @@ fn diff(s: &App, key: &str, file: &FileChange, collapsed_by_default: bool, p: &P
                 .child(
                     text(if line.text.is_empty() { " ".to_string() } else { line.text.clone() })
                         .font(font)
-                        .color(if line.kind == DiffKind::Context { p.secondary } else { p.text })
+                        .color(if line.kind == LineKind::Context { p.secondary } else { p.text })
                         .wrap_anywhere()
                         .selectable(true)
                         .selection_color(p.selection)

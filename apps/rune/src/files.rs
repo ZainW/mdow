@@ -420,21 +420,6 @@ pub fn display_dir(path: &Path) -> String {
     }
 }
 
-/// Shorten the middle of a long path, as the desktop's `truncatePathMiddle`.
-pub fn truncate_middle(text: &str, max: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= max {
-        return text.to_string();
-    }
-    let keep = max.saturating_sub(1);
-    let head = keep / 2;
-    let tail = keep - head;
-    let mut out: String = chars[..head].iter().collect();
-    out.push('…');
-    out.extend(&chars[chars.len() - tail..]);
-    out
-}
-
 /// Breadcrumb segments: the folders above a file, from the open folder if it contains the file,
 /// otherwise the last three.
 pub fn breadcrumb_segments(file: &Path, root: Option<&Path>) -> Vec<(String, PathBuf)> {
@@ -700,11 +685,5 @@ mod tests {
                 assert_eq!(fuzzy_score(q, t), reference(q, t), "{q:?} in {t:?}");
             }
         }
-    }
-
-    #[test]
-    fn truncates_the_middle() {
-        assert_eq!(truncate_middle("abcdefghij", 7), "abc…hij");
-        assert_eq!(truncate_middle("short", 10), "short");
     }
 }

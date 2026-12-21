@@ -309,6 +309,8 @@ pub struct App {
     shown_tab: Option<u64>,
     pub quick_open: Option<QuickOpen>,
     pub sheet: Option<Sheet>,
+    /// The drag on a panel's edge, while there is one.
+    pub edge_drag: rune_kit::headless::SplitDragState,
     pub toasts: ToastStack<String>,
     /// The pop-up menu Rune asked for where the system draws none of its own.
     pub popup: Option<rune::PopupMenuRequest>,
@@ -379,6 +381,7 @@ impl App {
             shown_tab: None,
             quick_open: None,
             sheet: None,
+            edge_drag: Default::default(),
             toasts: ToastStack::default(),
             popup: None,
             zoomed: None,

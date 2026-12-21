@@ -26,7 +26,7 @@ pub fn view(
     let height = (window_height - 160.0).clamp(240.0, 600.0);
     let (title, body) = match sheet {
         Sheet::Settings => ("Settings", settings(s, p, k, &mut above)),
-        Sheet::Shortcuts => ("Keyboard Shortcuts", shortcuts(p)),
+        Sheet::Shortcuts => ("Keyboard Shortcuts", shortcuts(p, k)),
     };
     let radius = p.r(14.0);
     let panel = col()
@@ -87,7 +87,7 @@ pub fn window_view(
 ) -> El {
     let (title, body) = match sheet {
         Sheet::Settings => ("Settings", settings(s, p, k, above)),
-        Sheet::Shortcuts => ("Keyboard Shortcuts", shortcuts(p)),
+        Sheet::Shortcuts => ("Keyboard Shortcuts", shortcuts(p, k)),
     };
     col()
         .key("panel-window")
@@ -504,7 +504,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
 /// Shortcuts for things only the Mac build does.
 const MAC_ONLY_KEYS: &[&str] = &["mod+ctrl+f"];
 
-fn shortcuts(p: &Palette) -> El {
+fn shortcuts(p: &Palette, k: &rune_kit::Kit) -> El {
     let mut c = col().w_full().gap(18.0).p_all(20.0);
     for (title, items) in SHORTCUTS {
         let rows: Vec<El> = items
@@ -521,14 +521,7 @@ fn shortcuts(p: &Palette) -> El {
                             .grow(1.0),
                     )
                     .child(
-                        text(crate::platform::keys(keys))
-                            .font(theme::ui(12.0, 500.0))
-                            .color(p.secondary)
-                            .px(7.0)
-                            .py(2.0)
-                            .radius(p.r(5.0))
-                            .fill(p.well)
-                            .border(1.0, p.line),
+                        rune_kit::Keybind::new(&[crate::platform::keys(keys)]).keep_case().build(k),
                     )
             })
             .collect();

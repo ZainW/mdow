@@ -10,7 +10,7 @@ use crate::theme::{self, Palette};
 use crate::ui::chrome_button;
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::headless::{TabItem, Tabs};
-use rune_kit::{ScrollBar, Tree, TreeItem, TreeModel, TreeStyle};
+use rune_kit::{ScrollBar, Tree, TreeItem, TreeModel, TreeSelectCause, TreeStyle};
 use std::path::{Path, PathBuf};
 
 const FILES_TREE: &str = "files";
@@ -420,9 +420,9 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         let item = TreeItem::new(e.name.clone());
         if e.dir { item } else { item.icon(&icons::DOC).icon_color(icon_color) }
     })
-    .on_select(|s: &mut App, id, tx| {
+    .on_select_with(|s: &mut App, id, cause, tx| {
         // The keyboard only moves the selection; Return opens.
-        if tx.press_point().is_some() {
+        if cause == TreeSelectCause::Pointer {
             clicked(s, id, tx);
         }
     })

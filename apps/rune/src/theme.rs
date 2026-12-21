@@ -290,6 +290,16 @@ impl Palette {
                 large: icon_button(28.0, 17.0),
                 ..rune_kit::IconButtonMetrics::kit(&kit)
             });
+            kit.metrics.keybind = Some(rune_kit::KeybindMetrics {
+                height: 19.0,
+                padding_x: 7.0,
+                radius: p.r(5.0),
+                label: ui(12.0, 500.0),
+                fill: Some(p.well),
+                text_color: Some(p.secondary),
+                border_width: 1.0,
+                border_color: p.line,
+            });
             if p.flat() {
                 kit.elevation.floating.retain(|s| s.blur == 0.0);
             }

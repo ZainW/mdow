@@ -96,7 +96,6 @@ pub struct Companion {
     picker_index: usize,
     /// The panel's width as the user dragged it (clamped when drawn).
     width: f32,
-    width_before: Option<f32>,
     told: Told,
     /// The model and effort this window's chat runs on, over the agent's shared list.
     session_model: Option<service::SessionModel>,
@@ -128,7 +127,6 @@ impl Default for Companion {
             picker_query: TextEdit::new(""),
             picker_index: 0,
             width: saved_width(),
-            width_before: None,
             told: Told::default(),
             session_model: None,
         }
@@ -633,8 +631,8 @@ fn saved_width() -> f32 {
     crate::prefs::get().companion_width.clamp(MIN_WIDTH, MAX_WIDTH)
 }
 
-fn save_width(width: f32) {
-    crate::prefs::update(|p| p.companion_width = width.clamp(MIN_WIDTH, MAX_WIDTH));
+fn save_width(width: f32) -> f32 {
+    crate::prefs::update(|p| p.companion_width = width.clamp(MIN_WIDTH, MAX_WIDTH)).companion_width
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use crate::platform::{self, SHOW_IN_FILES, keys};
 use crate::reader;
 use crate::theme::{self, GUTTER, HEADER_HEIGHT, Palette, TRAFFIC_LIGHTS_WIDTH};
 use rune::{Cx, El, Icon, Key, KeyEvent, Spring, SpringPair, Transition, Tx, col, el, row, text};
+use rune_kit::headless::{DragDirection, SplitDragConfig, SplitDragEffect, SplitDragEvent};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabReorder, TabStrip};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, headless};
 
@@ -52,7 +53,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let header = header(s, cx, &p, &k, &mut layer);
     let mut body = row().key("body").w_full().grow(1.0).min_h(0.0);
     if s.sidebar_shown() {
-        body = body.child(crate::sidebar::view(s, &p, &k)).child(sidebar_handle(s, &p));
+        body = body.child(crate::sidebar::view(s, &p, &k)).child(SIDEBAR_EDGE.view(s, &p).w(8.0));
     }
     body = body.child(card(s, cx, &p, &k));
     if s.companion.open {
@@ -516,38 +517,88 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-fn sidebar_handle(s: &App, p: &Palette) -> El {
-    const STEP: f32 = 8.0;
-    let (min, _) = crate::prefs::SIDEBAR_WIDTHS;
-    el().key("sidebar-resize")
-        .w(8.0)
-        .h_full()
-        .cursor(rune::Cursor::ResizeColumn)
-        .role("separator")
-        .orientation(rune::Orientation::Vertical)
-        .label("Sidebar width")
-        .range_value(s.sidebar_width() as f64, min as f64, s.sidebar_max_width() as f64)
-        .range_step(STEP as f64)
-        .focus_ring(2.0, -2.0, p.accent)
-        .on_step(move |s: &mut App, n, tx: &mut Tx| {
-            let width = s.sidebar_width() + n as f32 * STEP;
-            let width = width.clamp(min, s.sidebar_max_width()).round();
-            s.prefs = crate::prefs::update(|p| p.sidebar_width = width);
-            tx.instant();
-        })
-        .on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
-            if d.phase == rune::Phase::Down {
-                d.data = s.sidebar_width();
-                return;
-            }
-            let width = (d.data + d.dx).clamp(min, s.sidebar_max_width()).round();
-            if d.phase != rune::Phase::Up {
-                s.prefs.sidebar_width = width;
-            } else if d.cancelled() || d.dx == 0.0 {
-                s.prefs.sidebar_width = crate::prefs::get().sidebar_width;
-            } else {
-                s.prefs = crate::prefs::update(|p| p.sidebar_width = width);
-            }
-        })
-        .on_double_press(|s: &mut App| s.prefs = crate::prefs::update(|p| p.sidebar_width = 240.0))
+/// What a panel's edge asks of its width.
+pub enum EdgeWidth {
+    /// Where the pointer has it, for now.
+    Live(f32),
+    Save(f32),
+    /// Back to what was saved: a drag was cancelled, or ended where it began.
+    Restore,
+    Default,
 }
+
+/// An edge that sets a panel's width: dragged, stepped with the arrow keys, or double-clicked
+/// back to the usual width.
+pub struct PanelEdge {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// Whether dragging to the right widens the panel or narrows it.
+    pub grows: DragDirection,
+    pub min: f32,
+    pub max: fn(&App) -> f32,
+    pub width: fn(&App) -> f32,
+    pub set: fn(&mut App, EdgeWidth),
+}
+
+impl PanelEdge {
+    pub fn view(&self, s: &App, p: &Palette) -> El {
+        const STEP: f32 = 8.0;
+        let PanelEdge { key, label, grows, min, max, width, set } = *self;
+        el().key(key)
+            .h_full()
+            .cursor(rune::Cursor::ResizeColumn)
+            .role("separator")
+            .orientation(rune::Orientation::Vertical)
+            .label(label)
+            .focusable(true)
+            .focus_ring(2.0, -2.0, p.accent)
+            .range_value(width(s).into(), min.into(), max(s).into())
+            .range_step(STEP.into())
+            .on_step(move |s: &mut App, n, tx: &mut Tx| {
+                let next = (width(s) + grows.apply(n as f32 * STEP)).clamp(min, max(s)).round();
+                if next != width(s) {
+                    set(s, EdgeWidth::Save(next));
+                    tx.instant();
+                }
+            })
+            .on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
+                let config = SplitDragConfig::points().direction(grows);
+                if d.phase == rune::Phase::Down {
+                    let press = SplitDragEvent::press(0.0, width(s), min, max(s));
+                    s.edge_drag.step(press, &config);
+                    return;
+                }
+                let moved = s.edge_drag.step(SplitDragEvent::Moved { position: d.dx }, &config);
+                if let Some(width) = moved.live() {
+                    set(s, EdgeWidth::Live(width.round()));
+                }
+                if d.phase != rune::Phase::Up || !s.edge_drag.is_dragging() {
+                    return;
+                }
+                let end =
+                    if d.cancelled() { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
+                match s.edge_drag.step(end, &config).effect {
+                    Some(SplitDragEffect::Commit { value, changed: true }) => {
+                        set(s, EdgeWidth::Save(value.round()))
+                    }
+                    _ => set(s, EdgeWidth::Restore),
+                }
+            })
+            .on_double_press(move |s: &mut App| set(s, EdgeWidth::Default))
+    }
+}
+
+const SIDEBAR_EDGE: PanelEdge = PanelEdge {
+    key: "sidebar-resize",
+    label: "Sidebar width",
+    grows: DragDirection::Forward,
+    min: crate::prefs::SIDEBAR_WIDTHS.0,
+    max: App::sidebar_max_width,
+    width: App::sidebar_width,
+    set: |s, width| match width {
+        EdgeWidth::Live(w) => s.prefs.sidebar_width = w,
+        EdgeWidth::Restore => s.prefs.sidebar_width = crate::prefs::get().sidebar_width,
+        EdgeWidth::Save(w) => s.prefs = crate::prefs::update(|p| p.sidebar_width = w),
+        EdgeWidth::Default => s.prefs = crate::prefs::update(|p| p.sidebar_width = 240.0),
+    },
+};

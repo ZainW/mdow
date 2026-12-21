@@ -121,13 +121,7 @@ fn parse_pairs(text: &str) -> HashMap<String, String> {
 }
 
 fn parse_color(value: &str) -> Option<Color> {
-    let digits = value.trim().strip_prefix('#')?;
-    let full = match digits.len() {
-        3 => digits.chars().flat_map(|c| [c, c]).collect::<String>(),
-        6 => digits.to_string(),
-        _ => return None,
-    };
-    rune::color::hex(&format!("#{full}"))
+    rune::color::hex(value.trim()).map(|c| c.alpha(1.0))
 }
 
 /// A colour's red, green and blue, 0 to 1.
