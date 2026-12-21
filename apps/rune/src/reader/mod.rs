@@ -136,9 +136,33 @@ pub fn prepare_find(doc: &LoadedDoc) {
     });
 }
 
-/// The most rows whose heights are guessed one by one. In a longer document wrong guesses even
-/// out, and guessing would slow its opening by milliseconds.
+/// Per-row estimates make Rune visit every key on the first frame.
 const ESTIMATED_ROWS: usize = 4_000;
+
+/// Sample short runs across longer documents. Sampling single rows at a regular interval
+/// can pick only the headings in a repeating section. Cap the influence of one tall row.
+fn average_height(doc: &LoadedDoc, st: &ReadStyle) -> f32 {
+    let blocks = &doc.doc.blocks;
+    let fallback = st.size * 3.0;
+    if blocks.len() <= ESTIMATED_ROWS {
+        return fallback;
+    }
+    let mut height = 0.0;
+    for group in 0..8 {
+        let start = (2 * group + 1) * blocks.len() / 16;
+        for (i, block) in blocks.iter().enumerate().skip(start).take(8) {
+            height += match block {
+                Block::Paragraph(_) | Block::Heading { .. } | Block::Code(_) => {
+                    let (top, _) = around(doc, i, st);
+                    (top + estimate::height(block, st.column, st).unwrap_or(fallback))
+                        .min(st.size * 20.0)
+                }
+                _ => fallback,
+            };
+        }
+    }
+    height / 64.0
+}
 
 /// The most matches find collects.
 const FIND_LIMIT: usize = 10_000;
@@ -284,7 +308,7 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
         .on_secondary_press(|s: &mut App, press, tx: &mut rune::Tx| s.reader_menu(None, press, tx))
         .virtual_rows(
             count,
-            st.size * 3.0,
+            average_height(doc, &st),
             move |_s: &App, i| row_key(pane_id, names[i]).into(),
             move |s: &App, i| build_row(s, pane_id, i, side, &st, &palette, &hits),
         )
@@ -524,6 +548,17 @@ mod tests {
         assert_eq!(super::measure(&prefs, 1000.0).0, super::SIDE, "wide panes keep their margins");
         assert_eq!(super::measure(&prefs, 384.0), (20.0, 344.0), "a narrow one gives them up");
         assert_eq!(super::measure(&prefs, 1000.0).1, 720.0);
+    }
+
+    #[test]
+    fn a_long_page_of_tall_rows_still_fills_its_short_first_screen() {
+        let code = format!("```\n{}```\n\n", "example\n".repeat(16));
+        let text = "Short.\n\n".repeat(100) + &code.repeat(4_000);
+        let (_dir, rt, pane) = reading(&text);
+        let view = rt.presented(&super::scroll_key(pane)).unwrap().0;
+        let last = rt.state.tab().pane().visible.end - 1;
+        let rect = rt.presented(&rt.state.row_key(pane, last).unwrap()).unwrap().0;
+        assert!(rect[1] + rect[3] >= view[1] + view[3] - 1.0);
     }
 
     #[test]
