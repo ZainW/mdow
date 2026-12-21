@@ -938,6 +938,7 @@ impl App {
             self.active = self.tab_for_new_document(true);
             self.tab().pane().id
         } else {
+            tx.instant();
             pane
         };
         self.navigate(pane, path, anchor, true);
@@ -1452,6 +1453,7 @@ impl App {
         self.assets_dirty = true;
         self.watch_dirty = true;
         self.refresh_find();
+        tx.instant();
         tx.set_title(self.window_title());
         tx.focus(reader::scroll_key(id), false);
     }
