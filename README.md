@@ -8,7 +8,7 @@ Mdow is a fast markdown viewer for macOS and Linux. Open files, browse folders, 
 
 - **Tabbed reading** — open multiple files at once
 - **Folder browsing** — sidebar with full directory tree
-- **Syntax highlighting** — for 200+ languages, with Rune's own lexers
+- **Syntax highlighting** — for about 80 languages, with Rune's own lexers
 - **Mermaid diagrams and math** — drawn natively, inline
 - **Quick Open** — jump to headings, files and commands with `⌘K` (`Ctrl+K` on Linux)
 - **Find in document** — highlight and step through matches with `⌘F` (`Ctrl+F`)

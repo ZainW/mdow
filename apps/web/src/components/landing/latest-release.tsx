@@ -16,13 +16,9 @@ export function LandingLatestRelease({ release }: { release: LatestReleaseData }
     <section className="py-20 md:py-28">
       <div className="mx-auto grid max-w-6xl gap-12 px-5 sm:px-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-16">
         <div>
-          <p className="eyebrow">Changelog</p>
-          <h2 className="font-display mt-3 text-4xl leading-[1.08] sm:text-5xl">
-            Quietly getting better.
+          <h2 className="font-display text-4xl leading-[1.15] sm:text-5xl sm:leading-[1.08]">
+            What’s new in {release.version}
           </h2>
-          <p className="mt-5 text-lg leading-relaxed text-muted-foreground">
-            Mdow ships small, careful releases. Every change is written down.
-          </p>
           <div className="mt-8 flex flex-wrap gap-2">
             <Link to="/changelog" className="btn btn-secondary btn-md">
               Read the changelog
@@ -57,10 +53,10 @@ export function LandingLatestRelease({ release }: { release: LatestReleaseData }
             <Link
               to="/changelog"
               hash={release.anchor}
-              className="group mt-6 inline-flex items-center gap-1.5 text-sm font-medium"
+              className="group link-underline relative mt-6 inline-flex items-center gap-1.5 text-sm font-medium before:absolute before:-inset-x-2 before:-inset-y-3 active:text-muted-foreground"
             >
               See all {release.total} changes in {release.version}
-              <ArrowRightIcon className="size-3.5 transition-transform duration-200 ease-out group-hover:translate-x-0.5" />
+              <ArrowRightIcon className="size-3.5 transition-transform duration-200 ease-out group-hover:translate-x-0.5 motion-reduce:group-hover:translate-x-0" />
             </Link>
           )}
         </article>

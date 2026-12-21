@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react'
 
-const DISMISS_KEY = 'mdow-download-bar-dismissed'
-
-/** True when the user has scrolled past the hero threshold. */
+/** True when the page is scrolled past the threshold. */
 export function useScrollPast(thresholdPx: number): boolean {
   const [past, setPast] = useState(false)
 
@@ -16,19 +14,4 @@ export function useScrollPast(thresholdPx: number): boolean {
   }, [thresholdPx])
 
   return past
-}
-
-export function useDownloadBarDismissed(): [boolean, () => void] {
-  const [dismissed, setDismissed] = useState(true)
-
-  useEffect(() => {
-    setDismissed(sessionStorage.getItem(DISMISS_KEY) === '1')
-  }, [])
-
-  const dismiss = () => {
-    sessionStorage.setItem(DISMISS_KEY, '1')
-    setDismissed(true)
-  }
-
-  return [dismissed, dismiss]
 }
