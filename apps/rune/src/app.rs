@@ -114,6 +114,8 @@ impl Cmd {
 pub struct Location {
     pub path: PathBuf,
     pub row: usize,
+    /// How far into the row the page starts.
+    pub offset: f64,
 }
 
 pub struct LoadedDoc {
@@ -129,6 +131,9 @@ pub struct LoadedDoc {
     pub modified: Option<SystemTime>,
     /// The `<details>` the reader opened or closed, by id: the rest are as the document has them.
     pub toggled: HashSet<usize>,
+    /// Names each row to Rune, which keeps the place in the page by them. A reload keeps the
+    /// names of the rows it leaves alone or edits, wherever they move to.
+    pub rows: Arc<[u32]>,
     /// Each row's texts as find searches them, made once the find bar first opens on it.
     pub find_texts: Arc<std::sync::OnceLock<Vec<Vec<String>>>>,
 }
@@ -150,6 +155,7 @@ impl LoadedDoc {
         crate::perf::note(&format!("parse {}", files::display_name(&path)), started);
         LoadedDoc {
             path,
+            rows: (0..doc.blocks.len() as u32).collect(),
             doc: Arc::new(doc),
             gaps,
             html,
@@ -165,15 +171,14 @@ impl LoadedDoc {
         self.doc.title.clone().unwrap_or_else(|| files::display_name(&self.path))
     }
 
-    /// This document read again in place of `old`, with the `<details>` the reader opened or
-    /// closed there kept while it has as many: they're known only by their place.
+    /// This document read again in place of `old`: with its rows' names, and the `<details>` the
+    /// reader opened or closed there while it has as many, as they're known only by their place.
     pub fn keeping(self, old: Option<LoadedDoc>) -> LoadedDoc {
-        match old {
-            Some(old) if old.doc.details == self.doc.details => {
-                LoadedDoc { toggled: old.toggled, ..self }
-            }
-            _ => self,
-        }
+        let Some(old) = old else { return self };
+        let rows = reader::kept_rows(&old, &self);
+        let toggled =
+            if old.doc.details == self.doc.details { old.toggled } else { HashSet::new() };
+        LoadedDoc { rows, toggled, ..self }
     }
 }
 
@@ -184,10 +189,8 @@ pub struct Pane {
     pub forward: Vec<Location>,
     /// The rows on screen, from the virtual list.
     pub visible: Range<usize>,
-    /// An anchor to scroll to once the document has rendered.
-    pub pending_anchor: Option<String>,
-    /// A row to scroll to once the document has rendered (Back and Forward).
-    pub pending_row: Option<usize>,
+    /// Where to put the page when next drawn: the first of these rows it has, back where it was.
+    place: Vec<rune::ScrollAnchor>,
 }
 
 impl Pane {
@@ -198,8 +201,7 @@ impl Pane {
             back: Vec::new(),
             forward: Vec::new(),
             visible: 0..0,
-            pending_anchor: None,
-            pending_row: None,
+            place: Vec::new(),
         }
     }
 
@@ -569,7 +571,9 @@ impl App {
         if self.poll_toast(tx) {
             changed = true;
         }
-        self.scroll_pending(tx);
+        if std::mem::take(&mut self.reveal_find) {
+            self.reveal_match(tx);
+        }
         if self.sync_derived(tx) {
             changed = true;
         }
@@ -616,34 +620,6 @@ impl App {
         true
     }
 
-    /// Scrolls waiting for a document's rows to be laid out: to an anchor, to a row (Back and
-    /// Forward), and to find's match in a document folder search opened.
-    fn scroll_pending(&mut self, tx: &mut Tx) {
-        let pending: Vec<(u64, Option<String>, Option<usize>)> = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes.iter())
-            .filter(|p| p.pending_anchor.is_some() || p.pending_row.is_some())
-            .map(|p| (p.id, p.pending_anchor.clone(), p.pending_row))
-            .collect();
-        for (pane, anchor, row) in pending {
-            if let Some(p) = self.pane_mut(pane) {
-                p.pending_anchor = None;
-                p.pending_row = None;
-            }
-            if let Some(anchor) = anchor {
-                self.scroll_to_anchor(pane, &anchor, tx);
-            }
-            if let Some(row) = row {
-                self.scroll_to_row(pane, row, tx);
-            }
-        }
-        if self.reveal_find {
-            self.reveal_find = false;
-            self.reveal_match(tx);
-        }
-    }
-
     /// Brings what follows the tabs and their documents up to date with them. Checking each
     /// frame costs a few comparisons, and catches every place the tabs and documents change.
     fn sync_derived(&mut self, tx: &mut Tx) -> bool {
@@ -652,9 +628,12 @@ impl App {
         let front = self.front();
         let id = self.tabs[front].id;
         if self.shown_tab != Some(id) {
-            self.shown_tab = Some(id);
+            if let Some(behind) = self.shown_tab.replace(id) {
+                self.note_places(behind, tx);
+            }
             tx.scroll_into_view_in("tabs-scroll", format!("t-{id}"));
         }
+        self.scroll_to_places(tx);
         if self.find.as_ref().is_some_and(|f| self.tab().panes.iter().all(|p| p.id != f.pane)) {
             self.close_find();
             changed = true;
@@ -682,6 +661,31 @@ impl App {
             changed = true;
         }
         changed
+    }
+
+    /// Notes where the panes of tab `behind` are as they go.
+    fn note_places(&self, behind: u64, tx: &mut Tx) {
+        for pane in self.tabs.iter().filter(|t| t.id == behind).flat_map(|t| &t.panes) {
+            let id = pane.id;
+            tx.read_anchors(reader::rows_key(id), PLACE_ROWS, move |s: &mut App, place, _| {
+                if let Some(pane) = s.pane_mut(id) {
+                    pane.place = place;
+                }
+            });
+        }
+    }
+
+    fn scroll_to_places(&mut self, tx: &mut Tx) {
+        for pane in self.tab_mut().panes.iter_mut().filter(|p| !p.place.is_empty()) {
+            let place = std::mem::take(&mut pane.place);
+            let Some(doc) = &pane.doc else { continue };
+            let there = |a: &rune::ScrollAnchor| {
+                reader::row_name(&a.key).is_some_and(|name| doc.rows.contains(&name))
+            };
+            if let Some(anchor) = place.into_iter().find(there) {
+                tx.scroll_to_anchor(anchor);
+            }
+        }
     }
 
     /// Brings the Files tree in front up to date with the filter and the document. Returns
@@ -912,7 +916,11 @@ impl App {
             tx.instant();
             pane
         };
-        self.navigate(pane, path, anchor, true);
+        self.note_place(pane, false, tx);
+        self.navigate(pane, path);
+        if let Some(anchor) = anchor {
+            self.scroll_to_anchor(pane, &anchor, tx);
+        }
         tx.set_title(self.window_title());
     }
 
@@ -932,6 +940,7 @@ impl App {
     }
 
     pub fn open_paths(&mut self, paths: &[PathBuf], tx: &mut Tx) {
+        self.note_place(self.tab().pane().id, false, tx);
         for p in paths {
             self.open_or_select(p);
         }
@@ -956,7 +965,7 @@ impl App {
         }
         self.active = self.tab_for_new_document(false);
         let id = self.tab().pane().id;
-        self.navigate(id, &path, None, true);
+        self.navigate(id, &path);
     }
 
     pub fn set_folder(&mut self, folder: &Path) {
@@ -976,32 +985,29 @@ impl App {
             && let Some(first) = first
         {
             let id = self.tab().pane().id;
-            self.navigate(id, &first, None, true);
+            self.navigate(id, &first);
         }
         self.watch_dirty = true;
     }
 
     /// Shows `path` in pane `id`, keeping history.
-    pub fn navigate(&mut self, id: u64, path: &Path, anchor: Option<String>, record: bool) {
+    fn navigate(&mut self, id: u64, path: &Path) {
         crate::perf::mark(format!("open {}", files::display_name(path)));
         let path = files::normalize(path);
         let version = self.id();
         let Some(pane) = self.pane_mut(id) else { return };
         if pane.path() == Some(path.as_path()) {
-            if let Some(a) = anchor {
-                pane.pending_anchor = Some(a);
-            }
             return;
         }
-        if record && let Some(d) = &pane.doc {
-            pane.back.push(Location { path: d.path.clone(), row: pane.visible.start });
+        if let Some(d) = &pane.doc {
+            pane.back.push(Location { path: d.path.clone(), row: pane.visible.start, offset: 0.0 });
             pane.forward.clear();
         }
         let loaded = LoadedDoc::load(&path, version);
         let ok = loaded.error.is_none();
         pane.doc = Some(loaded);
         pane.visible = 0..0;
-        pane.pending_anchor = anchor;
+        pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, 0), 0.0)];
         self.find_origin = 0;
         if ok {
             self.prefs = prefs::update(|p| p.note_recent(&path));
@@ -1009,6 +1015,24 @@ impl App {
         self.assets_dirty = true;
         self.watch_dirty = true;
         self.refresh_find();
+    }
+
+    /// Where pane `id` is reading, exactly, for the last entry of its history (Forward's, with
+    /// `forward`) if this handler adds one.
+    fn note_place(&self, id: u64, forward: bool, tx: &mut Tx) {
+        let Some(doc) = self.pane(id).and_then(|p| p.doc.as_ref()) else { return };
+        let (path, rows) = (doc.path.clone(), doc.rows.clone());
+        tx.read_anchors(reader::rows_key(id), 1, move |s: &mut App, place, _| {
+            let Some(anchor) = place.first() else { return };
+            let name = reader::row_name(&anchor.key);
+            let row = rows.iter().position(|row| Some(*row) == name);
+            let left = s
+                .pane_mut(id)
+                .and_then(|p| if forward { p.forward.last_mut() } else { p.back.last_mut() });
+            if let (Some(row), Some(left)) = (row, left.filter(|l| l.path == path)) {
+                (left.row, left.offset) = (row, anchor.local_offset);
+            }
+        });
     }
 
     pub fn open_link(&mut self, pane: u64, href: &str, tx: &mut Tx) {
@@ -1039,10 +1063,12 @@ impl App {
                     self.show_missing(&target);
                     return;
                 }
-                self.open_document(pane, &target, anchor, tx.mods().cmd, tx);
-                let view = reader::scroll_key(self.tab().pane().id);
-                tx.scroll_to_instant(view.clone(), 0.0, 0.0);
-                tx.focus(view, false);
+                let new_tab = tx.mods().cmd;
+                if anchor.is_none() && !new_tab {
+                    tx.scroll_to_instant(reader::scroll_key(pane), 0.0, 0.0);
+                }
+                self.open_document(pane, &target, anchor, new_tab, tx);
+                tx.focus(reader::scroll_key(self.tab().pane().id), false);
             }
             LinkTarget::File(target) => {
                 if target.exists() {
@@ -1067,10 +1093,20 @@ impl App {
         self.scroll_to_row(pane, row, tx);
     }
 
+    /// The key of row `row` of pane `pane`'s document.
+    pub fn row_key(&self, pane: u64, row: usize) -> Option<String> {
+        let doc = self.pane(pane)?.doc.as_ref()?;
+        Some(reader::row_key(pane, *doc.rows.get(row)?))
+    }
+
     pub fn scroll_to_row(&mut self, pane: u64, row: usize, tx: &mut Tx) {
-        let key = reader::row_key(pane, row);
-        tx.scroll_into_view(key.clone());
-        tx.scroll_key_to(key, 0.0);
+        if let Some(key) = self.row_key(pane, row) {
+            if let Some(pane) = self.pane_mut(pane) {
+                pane.place.clear();
+            }
+            tx.scroll_into_view(key.clone());
+            tx.scroll_key_to(key, 0.0);
+        }
     }
 
     pub fn rows_visible(&mut self, pane: u64, range: Range<usize>) -> bool {
@@ -1351,7 +1387,10 @@ impl App {
         for id in closed {
             self.toggle_details(pane, id);
         }
-        let row = reader::row_key(pane, m.row);
+        let Some(row) = self.row_key(pane, m.row) else { return };
+        if let Some(pane) = self.pane_mut(pane) {
+            pane.place.clear();
+        }
         tx.scroll_center_highlight_in(reader::scroll_key(pane), row, "find-current");
     }
 
@@ -1376,6 +1415,7 @@ impl App {
     // MARK: History
 
     fn history(&mut self, forward: bool, tx: &mut Tx) {
+        self.note_place(self.tab().pane().id, !forward, tx);
         let version = self.id();
         let pane = self.tab_mut().pane_mut();
         let id = pane.id;
@@ -1383,13 +1423,12 @@ impl App {
             return;
         };
         if let Some(d) = &pane.doc {
-            let here = Location { path: d.path.clone(), row: pane.visible.start };
+            let here = Location { path: d.path.clone(), row: pane.visible.start, offset: 0.0 };
             if forward { pane.back.push(here) } else { pane.forward.push(here) }
         }
         pane.doc = Some(LoadedDoc::load(&loc.path, version));
         pane.visible = 0..0;
-        // The new rows aren't laid out yet; `poll` scrolls once they are.
-        pane.pending_row = Some(loc.row);
+        pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, loc.row as u32), loc.offset)];
         self.find_origin = loc.row;
         self.assets_dirty = true;
         self.watch_dirty = true;
@@ -1658,6 +1697,10 @@ impl App {
                 }
             }
             Cmd::ToggleSplit => {
+                let rows = reader::rows_key(self.tab().panes[0].id);
+                tx.read_anchors(rows, 1, |_: &mut App, place, tx| {
+                    place.into_iter().for_each(|anchor| tx.scroll_to_anchor(anchor));
+                });
                 let id = self.id();
                 let tab = self.tab_mut();
                 if tab.panes.len() > 1 {
@@ -2015,6 +2058,9 @@ fn first_document(tree: &[files::TreeNode], folder: &Path) -> Option<PathBuf> {
     }
     first(tree)
 }
+
+/// How many rows of a page to know its place by, should the first be gone when it comes back.
+const PLACE_ROWS: usize = 8;
 
 /// Rows either side of the visible ones whose pictures and formulas are made before they scroll
 /// into view. A long document has thousands; making them all at once held up opening it.

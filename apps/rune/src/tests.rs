@@ -252,7 +252,7 @@ fn searching_the_folder_opens_a_match_with_find_on_it() {
     assert_eq!((f.query.text.as_str(), f.matches.len(), f.current), ("needle", 2, Some(1)));
     let pane = rt.state.tab().pane().id;
     let row = f.matches[1].row;
-    assert!(rt.find(&crate::reader::row_key(pane, row)).is_some(), "scrolled to the match");
+    assert!(rt.find(&crate::reader::row_key(pane, row as u32)).is_some(), "scrolled to the match");
 }
 
 #[test]
@@ -1223,6 +1223,110 @@ fn the_reader_keeps_its_place_as_the_sidebar_comes_and_goes() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(scrolled(&rt), 1440.0, "from the button too");
+}
+
+/// The paragraph at the top of the page, and how far its top is from the page's.
+fn reading(rt: &Runtime<App>) -> (String, f32) {
+    let view = crate::reader::scroll_key(rt.state.tab().panes[0].id);
+    let all = rt.elements();
+    let top = all.iter().find(|e| !e.exiting && e.key.as_ref() == Some(&view)).unwrap().rect[1];
+    let first = all.iter().find(|e| {
+        e.rect[1] + e.rect[3] > top + 1.0
+            && e.text.as_ref().is_some_and(|t| t.starts_with("Paragraph"))
+    });
+    let first = first.expect("a paragraph is on the page");
+    let name = first.text.as_deref().unwrap().split('.').next().unwrap();
+    (name.into(), first.rect[1] - top)
+}
+
+/// Paragraphs of two to eight lines, from number `from` to `to`.
+fn tall(from: usize, to: usize) -> String {
+    (from..to)
+        .map(|i| format!("Paragraph {i}. {}\n\n", "The tide came in. ".repeat(12 + i * 7 % 40)))
+        .collect()
+}
+
+#[test]
+fn a_reload_keeps_the_line_being_read_wherever_it_moves_to() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 1);
+    let write = |rt: &mut Runtime<App>, text: String| {
+        std::fs::write(&path, text).unwrap();
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(&path), tx);
+        });
+        for dt in [0.12, 0.05, 0.05, 0.02] {
+            rt.frame(dt);
+        }
+    };
+    write(&mut rt, tall(0, 200));
+    scroll_to(&mut rt, 6130.0);
+    let before = reading(&rt);
+    assert!(before.1 < -20.0, "partway into a paragraph: {before:?}");
+    let n: usize = before.0["Paragraph ".len()..].parse().unwrap();
+    let edited = tall(n, n + 1).replacen("tide", "slow tide", 1);
+    for (what, text) in [
+        ("added above", format!("New.\n\n- One\n- Two\n\n{}", tall(0, 200))),
+        ("added above, and further down", format!("{}New.\n\n{}", tall(0, 190), tall(190, 200))),
+        ("removed above", tall(5, 200)),
+        ("edited in two places above", format!("{}Else.\n\n{}", tall(5, 9), tall(12, 200))),
+        ("the paragraph itself", format!("{}{edited}{}", tall(3, n), tall(n + 1, 200))),
+    ] {
+        write(&mut rt, text);
+        assert_eq!(reading(&rt), before, "{what}");
+    }
+    write(&mut rt, tall(0, n) + &tall(n + 1, 200));
+    assert_eq!(reading(&rt).0, format!("Paragraph {}", n + 1), "the next, when it's gone");
+}
+
+#[test]
+fn tabs_history_and_a_split_come_back_to_the_line_being_read() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 1);
+    let other = dir.join("other.md");
+    std::fs::write(&other, tall(300, 500)).unwrap();
+    std::fs::write(&path, tall(0, 200)).unwrap();
+    rt.update(|s, tx| s.open_in_front(&other, false, tx));
+    rt.frame(0.02);
+    rt.update(|s, tx| s.run(Cmd::Back, tx));
+    rt.frame(0.02);
+    scroll_to(&mut rt, 6130.0);
+    let before = reading(&rt);
+    assert!(before.1 < -20.0, "partway into a paragraph: {before:?}");
+    let settle = |rt: &mut Runtime<App>| {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+
+    rt.update(|s, tx| s.open_in_front(&other, false, tx));
+    settle(&mut rt);
+    assert_eq!(scrolled(&rt), 0.0, "another document starts at its top");
+    scroll_to(&mut rt, 2130.0);
+    let there = reading(&rt);
+    rt.update(|s, tx| s.run(Cmd::Back, tx));
+    settle(&mut rt);
+    assert_eq!(reading(&rt), before, "Back");
+    rt.update(|s, tx| s.run(Cmd::Forward, tx));
+    settle(&mut rt);
+    assert_eq!(reading(&rt), there, "Forward");
+    rt.update(|s, tx| s.run(Cmd::Back, tx));
+    settle(&mut rt);
+
+    let first = rt.state.tab().id;
+    rt.update(|s, tx| s.open_in_front(&other, true, tx));
+    settle(&mut rt);
+    assert_eq!(scrolled(&rt), 0.0, "a new tab starts at the top");
+    rt.click(&format!("t-{first}"));
+    settle(&mut rt);
+    assert_eq!(reading(&rt), before, "a tab coming forward");
+
+    for panes in [2, 1] {
+        rt.update(|s, tx| s.run(Cmd::ToggleSplit, tx));
+        settle(&mut rt);
+        assert_eq!(rt.state.tab().panes.len(), panes);
+        assert_eq!(reading(&rt), before, "{panes} panes");
+    }
 }
 
 #[test]

@@ -13,9 +13,12 @@ use crate::theme::{self, Palette};
 use blocks::{Ctx, Hit, ReadStyle};
 use rune::{El, GrowthSpec, ScrollSpec, col, row, text};
 use rune_kit::ScrollBar;
+use rune_kit::headless::{FileDiff, Side};
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Room between the card's edge and the text column.
 pub const SIDE: f32 = 48.0;
@@ -30,8 +33,13 @@ pub fn rows_key(pane: u64) -> String {
     format!("rows-{pane}")
 }
 
-pub fn row_key(pane: u64, row: usize) -> String {
+pub fn row_key(pane: u64, row: u32) -> String {
     format!("p{pane}r{row}")
+}
+
+/// The name of the row keyed `key`.
+pub fn row_name(key: &str) -> Option<u32> {
+    key.rsplit('r').next()?.parse().ok()
 }
 
 /// A find match: the row, which text in it, and the byte range.
@@ -55,6 +63,40 @@ fn find_texts(doc: &Doc) -> Vec<Vec<String>> {
             texts
         })
         .collect()
+}
+
+/// The names of `new`'s rows, read again in place of `old`: a row Rune's diff matches or pairs
+/// with one there has its name.
+pub fn kept_rows(old: &LoadedDoc, new: &LoadedDoc) -> Arc<[u32]> {
+    // A line for each row: how it starts, which pairs an edited row with what it was, and a hash
+    // of it all, as the diff takes far longer over long lines.
+    let lines = |doc: &LoadedDoc| {
+        let mut out = String::new();
+        for texts in doc.find_texts.get_or_init(|| find_texts(&doc.doc)) {
+            let start = texts.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control());
+            out.extend(start.take(40));
+            let mut hash = DefaultHasher::new();
+            texts.hash(&mut hash);
+            out.push_str(&format!(" {:x}\n", hash.finish()));
+        }
+        out
+    };
+    let diff = FileDiff::from_texts_with_context("", &lines(old), &lines(new), 0);
+    let name = |line: u32| old.rows[line as usize - 1];
+    let mut fresh = old.rows.iter().max().map_or(0, |last| last + 1)..;
+    let mut rows = Vec::with_capacity(new.rows.len());
+    let mut from = 0;
+    for hunk in &diff.hunks {
+        let to = hunk.first(Side::Old) as usize - 1;
+        rows.extend_from_slice(&old.rows[from..to]);
+        for line in hunk.lines.iter().filter(|line| line.new.is_some()) {
+            let was = line.old.or_else(|| hunk.lines[line.pair?].old);
+            rows.extend(was.map(name).or_else(|| fresh.next()));
+        }
+        from = hunk.end_u64(Side::Old) as usize - 1;
+    }
+    rows.extend_from_slice(&old.rows[from..]);
+    rows.into()
 }
 
 /// Flattens `doc`'s texts for find on another thread, as the find bar opens, so the first
@@ -200,6 +242,7 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
     let palette = *p;
     let count = doc.doc.blocks.len();
     let copied = doc.doc.clone();
+    let names = doc.rows.clone();
     let rows = col()
         .key(rows_key(pane_id))
         .w_full()
@@ -209,10 +252,10 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
         .virtual_rows(
             count,
             st.size * 3.0,
-            move |_s: &App, i| row_key(pane_id, i).into(),
+            move |_s: &App, i| row_key(pane_id, names[i]).into(),
             move |s: &App, i| build_row(s, pane_id, i, side, &st, &palette, &hits),
         )
-        .virtual_rows_version(pane_id)
+        .virtual_rows_version((pane_id, doc.version))
         // All of a long document is more rows than Rune builds for a copy.
         .virtual_document_copy(doc.version, move |range| {
             let (start, end) = (range.start(), range.end());
@@ -389,7 +432,8 @@ mod tests {
     #[test]
     fn a_language_gets_a_strip_of_its_own() {
         let (_dir, rt, pane) = reading("```rust\na\n```\n\n```\na\n```\n");
-        let height = |row| rt.presented(&super::row_key(pane, row)).expect("the block draws").0[3];
+        let height =
+            |row| rt.presented(&super::row_key(pane, row as u32)).expect("the block draws").0[3];
         let copy = |row| rt.presented(&copy_key(&rt, pane, row)).expect("its Copy draws").0;
         assert_eq!([copy(0)[2], copy(0)[3]], [70.0, 24.0]);
         let gap = (1.25 * 16.0 * super::blocks::BLOCK_GAP).round();
