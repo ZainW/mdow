@@ -95,24 +95,28 @@ pub fn items() -> Vec<MenuItem<App>> {
         // Edit: Rune adds Undo, Cut, Copy, Paste and Select All; `platform::install_submenus`
         // adds Find and Speech.
         // View
-        item("View", "Show Sidebar", Some("cmd+ctrl+s"), |s, tx| route(s, tx, Cmd::ToggleSidebar)),
-        item("View", "Outline", Some("cmd+ctrl+1"), |s, tx| {
+        item("View", "Toggle Sidebar", Some("cmd+ctrl+s"), |s, tx| {
+            route(s, tx, Cmd::ToggleSidebar)
+        }),
+        item("View", "Show Outline", Some("cmd+ctrl+1"), |s, tx| {
             route(s, tx, Cmd::Sidebar(SidebarMode::Outline))
         }),
-        item("View", "Files", Some("cmd+ctrl+2"), |s, tx| {
+        item("View", "Show Files", Some("cmd+ctrl+2"), |s, tx| {
             route(s, tx, Cmd::Sidebar(SidebarMode::Files))
         }),
-        item("View", "Recents", Some("cmd+ctrl+3"), |s, tx| {
+        item("View", "Show Recents", Some("cmd+ctrl+3"), |s, tx| {
             route(s, tx, Cmd::Sidebar(SidebarMode::Recents))
         }),
-        item("View", "Search", Some("cmd+ctrl+4"), |s, tx| {
+        item("View", "Show Search", Some("cmd+ctrl+4"), |s, tx| {
             route(s, tx, Cmd::Sidebar(SidebarMode::Search))
         }),
-        item("View", "Show Companion", Some("cmd+alt+0"), |s, tx| {
+        item("View", "Toggle Companion", Some("cmd+alt+0"), |s, tx| {
             route(s, tx, Cmd::ToggleCompanion)
         }),
         MenuItem::separator().menu("View"),
-        item("View", "Split View", Some("cmd+backslash"), |s, tx| route(s, tx, Cmd::ToggleSplit)),
+        item("View", "Toggle Split View", Some("cmd+backslash"), |s, tx| {
+            route(s, tx, Cmd::ToggleSplit)
+        }),
         MenuItem::separator().menu("View"),
         item("View", "Actual Size", Some("cmd+0"), |s, tx| route(s, tx, Cmd::ActualSize)),
         item("View", "Zoom In", Some("cmd+plus"), |s, tx| route(s, tx, Cmd::ZoomIn)),
@@ -134,19 +138,21 @@ pub fn items() -> Vec<MenuItem<App>> {
         item("Go", "Quick Open…", Some("cmd+k"), |s, tx| route(s, tx, Cmd::QuickOpen)),
         // Window
         MenuItem::separator().menu("Window"),
-        item("Window", "Show Previous Tab", Some("cmd+shift+["), |s, tx| {
-            route(s, tx, Cmd::PreviousTab)
-        }),
-        item("Window", "Show Next Tab", Some("cmd+shift+]"), |s, tx| route(s, tx, Cmd::NextTab)),
-        item("Window", "Next Tab", Some("ctrl+tab"), |s, tx| route(s, tx, Cmd::NextTab)),
+        item("Window", "Previous Tab", Some("cmd+shift+["), |s, tx| route(s, tx, Cmd::PreviousTab)),
+        item("Window", "Next Tab", Some("cmd+shift+]"), |s, tx| route(s, tx, Cmd::NextTab)),
+        // The same two again: an item holds one shortcut.
+        item("Window", "Next Tab", Some("ctrl+tab"), |s, tx| route(s, tx, Cmd::NextTab))
+            .id("Window/Next Tab/ctrl"),
         item("Window", "Previous Tab", Some("ctrl+shift+tab"), |s, tx| {
             route(s, tx, Cmd::PreviousTab)
-        }),
+        })
+        .id("Window/Previous Tab/ctrl"),
         // Help
         item("Help", "Keyboard Shortcuts", Some("cmd+slash"), |s, tx| route(s, tx, Cmd::Shortcuts)),
     ];
     for (i, action) in TAB_SLOTS.iter().enumerate() {
-        let title = if i == 8 { "Last Tab".to_string() } else { format!("Tab {}", i + 1) };
+        let title =
+            if i == 8 { "Go to Last Tab".to_string() } else { format!("Go to Tab {}", i + 1) };
         v.push(
             MenuItem::new(title.clone(), *action)
                 .menu("Window")
@@ -240,7 +246,9 @@ pub fn fallback_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         },
         _ => return false,
     };
-    s.run(cmd, tx);
+    if !tx.key_repeat() || cmd.repeats() {
+        s.run(cmd, tx);
+    }
     true
 }
 
