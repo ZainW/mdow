@@ -37,7 +37,21 @@ enum Done {
     Raster(String, u32, u32, Vec<u8>, [f32; 2]),
     /// Encoded bytes for Rune's decoder.
     Bytes(String, Vec<u8>),
+    Image(String, rune::Image, Option<[f32; 2]>),
     Failed(String, String),
+}
+
+impl Done {
+    fn submit(self, cache: Option<&rune::ImageCache>) -> Self {
+        let Some(cache) = cache else { return self };
+        match self {
+            Self::Raster(key, w, h, rgba, size) => {
+                Self::Image(key, cache.rgba(w, h, rgba), Some(size))
+            }
+            Self::Bytes(key, bytes) => Self::Image(key, cache.load(bytes), None),
+            other => other,
+        }
+    }
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -74,7 +88,7 @@ impl Pool {
 }
 
 pub struct Media {
-    cache: Option<rune::ImageCache>,
+    cache: Option<Arc<rune::ImageCache>>,
     waker: Option<rune::Waker>,
     assets: HashMap<String, Asset>,
     /// Raster files handed to Rune's decoder, waiting for their size.
@@ -139,7 +153,7 @@ pub fn inline_math_key(tex: &str, palette: u32, size: f32) -> String {
 
 impl Media {
     pub fn setup(&mut self, waker: rune::Waker) {
-        self.cache = Some(rune::ImageCache::new(waker.clone()));
+        self.cache = Some(Arc::new(rune::ImageCache::new(waker.clone())));
         self.waker = Some(waker);
     }
 
@@ -174,11 +188,14 @@ impl Media {
     /// Runs `work` on the remote pool or the local one, and lands what it makes.
     fn spawn(&mut self, remote: bool, work: impl FnOnce() -> Done + Send + 'static) {
         let tx = self.tx.clone();
+        let cache = self.cache.clone();
         let waker = self.waker.clone();
         let pool = if remote { &mut self.remote } else { &mut self.local };
         pool.run(Box::new(move || {
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|_| Done::Failed(String::new(), "The worker stopped.".into()));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                work().submit(cache.as_deref())
+            }))
+            .unwrap_or_else(|_| Done::Failed(String::new(), "The worker stopped.".into()));
             let _ = tx.send(done);
             if let Some(w) = waker {
                 w();
@@ -263,26 +280,17 @@ impl Media {
         }
         while let Ok(done) = self.rx.try_recv() {
             changed = true;
-            match done {
-                Done::Raster(key, w, h, rgba, size) => match &self.cache {
-                    Some(cache) => {
-                        let image = cache.rgba(w, h, rgba);
-                        self.assets.insert(key, Asset::Ready(image, size));
+            // A request made before setup couldn't submit to Rune on its worker.
+            match done.submit(self.cache.as_deref()) {
+                Done::Image(key, image, size) => {
+                    if size.is_none() {
+                        self.decoding.push(key.clone());
                     }
-                    None => {
-                        self.assets.insert(key, Asset::Failed("No image cache".into()));
-                    }
-                },
-                Done::Bytes(key, bytes) => match &self.cache {
-                    Some(cache) => {
-                        let image = cache.load(bytes);
-                        self.assets.insert(key.clone(), Asset::Ready(image, [0.0, 0.0]));
-                        self.decoding.push(key);
-                    }
-                    None => {
-                        self.assets.insert(key, Asset::Failed("No image cache".into()));
-                    }
-                },
+                    self.assets.insert(key, Asset::Ready(image, size.unwrap_or_default()));
+                }
+                Done::Raster(key, ..) | Done::Bytes(key, _) => {
+                    self.assets.insert(key, Asset::Failed("No image cache".into()));
+                }
                 Done::Failed(key, err) => {
                     if !key.is_empty() {
                         self.assets.insert(key, Asset::Failed(err));
