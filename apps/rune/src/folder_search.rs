@@ -74,6 +74,8 @@ pub fn search(
     }
     let started = std::time::Instant::now();
     let fold = rune_kit::search::Fold::default();
+    let needle = query.to_ascii_lowercase();
+    let finder = query.is_ascii().then(|| memchr::memmem::Finder::new(needle.as_bytes()));
     for path in paths {
         if cancelled() {
             return None;
@@ -93,14 +95,25 @@ pub fn search(
         };
         let mut hits = Vec::new();
         'texts: for t in texts.iter() {
-            for range in fold.find(t, query) {
+            let mut hit = |range| {
                 if out.total == MAX_MATCHES {
                     out.capped = true;
-                    break 'texts;
+                    return false;
                 }
                 let (snippet, range) = snippet(t, range);
                 hits.push(Hit { ordinal: hits.len(), snippet, range });
                 out.total += 1;
+                true
+            };
+            // Inline code's thin spaces keep their byte offsets and never match ASCII.
+            let more = match &finder {
+                Some(finder) if t.is_ascii() || t.split('\u{2009}').all(str::is_ascii) => finder
+                    .find_iter(t.to_ascii_lowercase().as_bytes())
+                    .all(|at| hit(at..at + needle.len())),
+                _ => fold.find(t, query).into_iter().all(hit),
+            };
+            if !more {
+                break 'texts;
             }
         }
         if !hits.is_empty() {
@@ -647,6 +660,17 @@ mod tests {
         assert_eq!(a[1].snippet, "The cafe opens. A cafe link.", "markup is gone");
         assert_eq!(&a[1].snippet[a[1].range.clone()], "cafe");
         assert!(!r.capped);
+    }
+
+    #[test]
+    fn matches_inside_and_after_inline_code_keep_their_ranges() {
+        let (_dir, paths) = folder(&[("a.md", "See `Gauge` and GAUGE.\n\n`café` gauge\n")]);
+        let cache = Cache::default();
+        let results = search(&paths, "gAuGe", &cache, &never).unwrap();
+        let matched: Vec<_> =
+            results.files[0].hits.iter().map(|h| &h.snippet[h.range.clone()]).collect();
+        assert_eq!(matched, ["Gauge", "GAUGE", "gauge"]);
+        assert_eq!(search(&paths, "CAFE", &cache, &never).unwrap().total, 1);
     }
 
     #[test]
