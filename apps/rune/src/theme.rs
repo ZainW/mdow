@@ -257,6 +257,37 @@ impl Palette {
                 lg: p.r(8.0),
                 xl: p.r(10.0),
             };
+            kit.c.hover = p.hover;
+            kit.c.pressed = p.selected;
+            kit.c.bg_icon_button_contrast = p.accent;
+            kit.c.submit_fg = p.on_accent;
+            kit.c.submit_icon = p.on_accent;
+            kit.c.submit_highlight = Color::TRANSPARENT;
+            kit.c.submit_hover = if p.on_accent.luminance() > 0.5 {
+                Color::BLACK.alpha(0.1)
+            } else {
+                Color::WHITE.alpha(0.12)
+            };
+            kit.elevation.button_contrast = Vec::new();
+            // The companion's pills, and the buttons in the window's bars.
+            kit.ty.small_medium = ui(12.0, 500.0);
+            kit.metrics.button = Some(rune_kit::BySize {
+                small: rune_kit::ButtonMetrics {
+                    height: 24.0,
+                    padding_x: 10.0,
+                    radius: p.r(12.0),
+                    icon: 11.0,
+                },
+                ..rune_kit::ButtonMetrics::kit(&kit)
+            });
+            let icon_button =
+                |size, icon| rune_kit::IconButtonMetrics { size, radius: p.r(6.0), icon };
+            kit.metrics.icon_button = Some(rune_kit::BySize {
+                small: icon_button(24.0, 13.0),
+                regular: icon_button(28.0, 15.0),
+                large: icon_button(28.0, 17.0),
+                ..rune_kit::IconButtonMetrics::kit(&kit)
+            });
             if p.flat() {
                 kit.elevation.floating.retain(|s| s.blur == 0.0);
             }

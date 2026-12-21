@@ -73,27 +73,21 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .center_y()
         .border_sides([0.5, 0.0, 0.0, 0.0], p.line)
         .child(
-            chrome_button(
-                "settings",
-                &icons::GEAR,
-                &crate::platform::with_keys("Settings", "mod+comma"),
-                p,
-                true,
-                None,
-            )
-            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Settings, tx)),
+            chrome_button(&icons::GEAR, "Settings")
+                .shortcut(crate::platform::keys("mod+comma"))
+                .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Settings, tx))
+                .build(k)
+                .key("settings"),
         )
         .child(el().grow(1.0))
         .child(
             chrome_button(
-                "appearance",
                 if dark { &icons::SUN } else { &icons::MOON },
                 if dark { "Switch to Light" } else { "Switch to Dark" },
-                p,
-                true,
-                None,
             )
-            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleAppearance, tx)),
+            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleAppearance, tx))
+            .build(k)
+            .key("appearance"),
         );
     col()
         .key("sidebar")

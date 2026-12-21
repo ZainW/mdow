@@ -3,13 +3,12 @@
 
 use crate::app::{App, Cmd, DRAWN_DARK, FindState, Toast};
 use crate::icons;
-use crate::platform::{self, SHOW_IN_FILES, with_keys};
+use crate::platform::{self, SHOW_IN_FILES, keys};
 use crate::reader;
 use crate::theme::{self, GUTTER, HEADER_HEIGHT, Palette, TRAFFIC_LIGHTS_WIDTH};
-use rune::{
-    Cx, El, Icon, Key, KeyEvent, Spring, SpringPair, Transition, Tx, col, el, icon, row, text,
-};
+use rune::{Cx, El, Icon, Key, KeyEvent, Spring, SpringPair, Transition, Tx, col, el, row, text};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabReorder, TabStrip};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.press_on_return();
@@ -145,43 +144,12 @@ fn toast(t: &Toast, p: &Palette) -> El {
         )
 }
 
-/// A flat icon button in the header or sidebar.
-pub fn chrome_button(
-    key: &str,
-    glyph: &'static Icon,
-    label: &str,
-    p: &Palette,
-    enabled: bool,
-    on: Option<bool>,
-) -> El {
-    let color = if !enabled {
-        p.tertiary.alpha(0.6)
-    } else if on == Some(true) {
-        p.text
-    } else {
-        p.secondary
-    };
-    let mut b = row()
-        .key(key.to_string())
-        .size(28.0, 28.0)
-        .center()
-        .radius(p.r(6.0))
-        .role("button")
-        .label(label.to_string())
-        .help(label.to_string())
-        .child(icon(glyph, 17.0).color(color));
-    if on == Some(true) {
-        b = b.fill(p.selected);
-    }
-    if enabled {
-        b = b.hover(p.hover).press(p.selected).focusable(true);
-    } else {
-        b = b.disabled(true);
-    }
-    if let Some(on) = on {
-        b = b.checked(on);
-    }
-    b
+/// An icon button in the window's bars.
+pub fn chrome_button(glyph: &'static Icon, label: &str) -> IconButton {
+    IconButton::new(glyph)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .help(label)
 }
 
 fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
@@ -191,39 +159,30 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         .pl(if platform::MAC { TRAFFIC_LIGHTS_WIDTH } else { GUTTER })
         .child(
             chrome_button(
-                "sidebar-toggle",
                 &icons::SIDEBAR,
-                &with_keys(
-                    if s.sidebar_shown() { "Hide Sidebar" } else { "Show Sidebar" },
-                    "mod+ctrl+s",
-                ),
-                p,
-                true,
-                Some(s.sidebar_shown()),
+                if s.sidebar_shown() { "Hide Sidebar" } else { "Show Sidebar" },
             )
-            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleSidebar, tx)),
+            .shortcut(keys("mod+ctrl+s"))
+            .pressed(s.sidebar_shown())
+            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleSidebar, tx))
+            .build(k)
+            .key("sidebar-toggle"),
         )
         .child(
-            chrome_button(
-                "back",
-                &icons::BACK,
-                &with_keys("Back", "mod+["),
-                p,
-                s.can_go(false),
-                None,
-            )
-            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Back, tx)),
+            chrome_button(&icons::BACK, "Back")
+                .shortcut(keys("mod+["))
+                .disabled(!s.can_go(false))
+                .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Back, tx))
+                .build(k)
+                .key("back"),
         )
         .child(
-            chrome_button(
-                "forward",
-                &icons::FORWARD,
-                &with_keys("Forward", "mod+]"),
-                p,
-                s.can_go(true),
-                None,
-            )
-            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Forward, tx)),
+            chrome_button(&icons::FORWARD, "Forward")
+                .shortcut(keys("mod+]"))
+                .disabled(!s.can_go(true))
+                .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Forward, tx))
+                .build(k)
+                .key("forward"),
         );
 
     // A tab whose document has a companion edit waiting for review gets a dot.
@@ -260,8 +219,11 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         .close_icon(&icons::CLOSE)
         .fill(p.chrome)
         .trailing_action(
-            chrome_button("new-tab", &icons::PLUS, &with_keys("New Tab", "mod+t"), p, true, None)
-                .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::NewTab, tx)),
+            chrome_button(&icons::PLUS, "New Tab")
+                .shortcut(keys("mod+t"))
+                .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::NewTab, tx))
+                .build(k)
+                .key("new-tab"),
         )
         .on_select(|s: &mut App, id: &str, tx: &mut Tx| {
             if let Some(i) = s.tabs.iter().position(|t| t.id.to_string() == id) {
@@ -288,79 +250,77 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         .center_y()
         .pr(GUTTER)
         .child(
-            chrome_button(
-                "quick-open",
-                &icons::SEARCH,
-                &with_keys("Quick Open", "mod+k"),
-                p,
-                true,
-                Some(s.quick_open.is_some()),
-            )
-            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::QuickOpen, tx)),
+            chrome_button(&icons::SEARCH, "Quick Open")
+                .shortcut(keys("mod+k"))
+                .pressed(s.quick_open.is_some())
+                .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::QuickOpen, tx))
+                .build(k)
+                .key("quick-open"),
         )
         .child(
             chrome_button(
-                "companion",
                 &icons::CHAT,
-                &with_keys(
-                    if s.companion.open { "Hide Companion" } else { "Show Companion" },
-                    "mod+alt+0",
-                ),
-                p,
-                true,
-                Some(s.companion.open),
+                if s.companion.open { "Hide Companion" } else { "Show Companion" },
             )
-            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleCompanion, tx)),
+            .shortcut(keys("mod+alt+0"))
+            .pressed(s.companion.open)
+            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleCompanion, tx))
+            .build(k)
+            .key("companion"),
         )
         .child(
-            chrome_button(
-                "more",
-                &icons::MORE,
-                "More Actions",
-                p,
-                s.tab().pane().doc.is_some(),
-                None,
-            )
-            .has_popup(rune::HasPopup::Menu)
-            .on_press(|s: &mut App, tx: &mut Tx| {
-                let split = if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" };
-                let mut menu = rune::PopupMenu::new()
-                    .item(
-                        rune::PopupItem::new("editor", "Open in Editor")
-                            .symbol("square.and.pencil"),
-                    )
-                    .item(rune::PopupItem::new("finder", SHOW_IN_FILES).symbol("folder"))
-                    .item(rune::PopupItem::new("copy", "Copy Path").symbol("doc.on.clipboard"));
-                if platform::MAC {
-                    menu = menu.item(
-                        rune::PopupItem::new("share", "Share…").symbol("square.and.arrow.up"),
-                    );
-                }
-                menu = menu
-                    .separator()
-                    .item(rune::PopupItem::new("split", split).symbol("rectangle.split.2x1"))
-                    .item(rune::PopupItem::new("reload", "Reload").symbol("arrow.clockwise"));
-                if platform::MAC {
+            chrome_button(&icons::MORE, "More Actions")
+                .disabled(!s.tab().pane().doc.is_some())
+                .build(k)
+                .key("more")
+                .has_popup(rune::HasPopup::Menu)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    let split =
+                        if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" };
+                    let mut menu = rune::PopupMenu::new()
+                        .item(
+                            rune::PopupItem::new("editor", "Open in Editor")
+                                .symbol("square.and.pencil"),
+                        )
+                        .item(rune::PopupItem::new("finder", SHOW_IN_FILES).symbol("folder"))
+                        .item(rune::PopupItem::new("copy", "Copy Path").symbol("doc.on.clipboard"));
+                    if platform::MAC {
+                        menu = menu.item(
+                            rune::PopupItem::new("share", "Share…").symbol("square.and.arrow.up"),
+                        );
+                    }
                     menu = menu
                         .separator()
-                        .item(rune::PopupItem::new("pdf", "Export as PDF…").symbol("doc.richtext"))
-                        .item(rune::PopupItem::new("print", "Print…").symbol("printer"));
-                }
-                tx.popup_menu(menu, "more", |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
-                    let cmd = match picked {
-                        Some("finder") => Cmd::ShowInFinder,
-                        Some("editor") => Cmd::OpenInEditor,
-                        Some("copy") => Cmd::CopyPath,
-                        Some("reload") => Cmd::Reload,
-                        Some("split") => Cmd::ToggleSplit,
-                        Some("share") => Cmd::Share,
-                        Some("pdf") => Cmd::ExportPdf,
-                        Some("print") => Cmd::Print,
-                        _ => return,
-                    };
-                    s.run(cmd, tx);
-                });
-            }),
+                        .item(rune::PopupItem::new("split", split).symbol("rectangle.split.2x1"))
+                        .item(rune::PopupItem::new("reload", "Reload").symbol("arrow.clockwise"));
+                    if platform::MAC {
+                        menu = menu
+                            .separator()
+                            .item(
+                                rune::PopupItem::new("pdf", "Export as PDF…")
+                                    .symbol("doc.richtext"),
+                            )
+                            .item(rune::PopupItem::new("print", "Print…").symbol("printer"));
+                    }
+                    tx.popup_menu(
+                        menu,
+                        "more",
+                        |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
+                            let cmd = match picked {
+                                Some("finder") => Cmd::ShowInFinder,
+                                Some("editor") => Cmd::OpenInEditor,
+                                Some("copy") => Cmd::CopyPath,
+                                Some("reload") => Cmd::Reload,
+                                Some("split") => Cmd::ToggleSplit,
+                                Some("share") => Cmd::Share,
+                                Some("pdf") => Cmd::ExportPdf,
+                                Some("print") => Cmd::Print,
+                                _ => return,
+                            };
+                            s.run(cmd, tx);
+                        },
+                    );
+                }),
         );
 
     row()

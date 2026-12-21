@@ -9,12 +9,13 @@ use crate::app::App;
 use crate::files::LinkTarget;
 use crate::icons;
 use crate::theme::{self, GUTTER, Palette};
+use crate::ui::chrome_button;
 use rune::{
     Color, Cursor, Drag, El, Family, GrowthSpec, HasPopup, Icon, Key, KeyEvent, LiveRegion,
     LoopSpec, Orientation, PopupItem, PopupMenu, ScrollSpec, Span, Spring, TextStyle, Tx, col, el,
     icon, rich, row, text,
 };
-use rune_kit::ScrollBar;
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -45,64 +46,16 @@ enum Pill {
 }
 
 /// A small pill button.
-fn pill(
-    key: impl Into<String>,
-    glyph: Option<&'static Icon>,
-    label: &str,
-    kind: Pill,
-    p: &Palette,
-) -> El {
-    let fg = match kind {
-        Pill::Primary => p.on_accent,
-        Pill::Secondary => p.text,
-        Pill::Quiet => p.secondary,
-    };
-    let mut b = row()
-        .key(key.into())
-        .h(24.0)
-        .px(10.0)
-        .gap(4.0)
-        .center_y()
-        .radius(p.r(12.0))
-        .role("button")
-        .label(label.to_string())
-        .focusable(true)
-        .press_scale(0.97);
-    if let Some(g) = glyph {
-        b = b.child(icon(g, 11.0).color(fg));
-    }
-    b = b.child(text(label.to_string()).font(theme::ui(12.0, 500.0)).color(fg));
+fn pill(label: &str, kind: Pill, p: &Palette) -> Button {
+    let (line, quiet) = (p.strong_line, p.secondary);
+    let b = Button::new(label).control_size(ControlSize::Small);
     match kind {
-        Pill::Primary if p.on_accent.luminance() > 0.5 => {
-            b.fill(p.accent).hover(Color::BLACK.alpha(0.1))
+        Pill::Primary => b.variant(ButtonVariant::Submit),
+        Pill::Secondary => {
+            b.variant(ButtonVariant::Outline).skin_with(move |s| s.ring(Some((1.0, line))))
         }
-        Pill::Primary => b.fill(p.accent).hover(Color::WHITE.alpha(0.12)),
-        Pill::Secondary => b.border(1.0, p.strong_line).hover(p.hover).press(p.selected),
-        Pill::Quiet => b.hover(p.hover).press(p.selected),
+        Pill::Quiet => b.variant(ButtonVariant::Ghost).skin_with(move |s| s.ink(quiet).icon(quiet)),
     }
-}
-
-/// A square icon button with a soft rounded fill on hover, like the window's chrome buttons.
-fn icon_button(
-    key: impl Into<String>,
-    glyph: &'static Icon,
-    label: &str,
-    side: f32,
-    size: f32,
-    p: &Palette,
-    enabled: bool,
-) -> El {
-    let color = if enabled { p.secondary } else { p.tertiary.alpha(0.6) };
-    let b = row()
-        .key(key.into())
-        .size(side, side)
-        .center()
-        .radius(p.r(7.0))
-        .role("button")
-        .label(label.to_string())
-        .help(label.to_string())
-        .child(icon(glyph, size).color(color));
-    if enabled { b.hover(p.hover).press(p.selected).focusable(true) } else { b.disabled(true) }
 }
 
 fn card(radius: f32, fill: Color, border: Color, p: &Palette) -> El {
@@ -226,7 +179,7 @@ fn resize_handle(width: f32, max: f32, p: &Palette) -> El {
         })
 }
 
-pub fn panel(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
+pub fn panel(s: &App, p: &Palette, k: &Kit) -> El {
     let c = &s.companion;
     let ready = c.is_available();
     let no_models = ready && !c.models.stale && c.models.options.is_empty();
@@ -241,9 +194,9 @@ pub fn panel(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .label("Companion")
         .on_key(panel_key)
         .transition(rune::Transition::opacity())
-        .child(header(s, p));
+        .child(header(s, p, k));
     if !ready {
-        root = root.child(setup(c.agent, c.status.as_ref(), p));
+        root = root.child(setup(c.agent, c.status.as_ref(), p, k));
     } else if no_models && c.conversation.messages.is_empty() && !c.agent.is_acp() {
         root = root.child(setup_message(
             c.agent,
@@ -252,6 +205,7 @@ pub fn panel(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             None,
             &["opencode auth login"],
             p,
+            k,
         ));
     } else if c.conversation.messages.is_empty() {
         root = root.child(empty_state(s, p, k));
@@ -261,7 +215,7 @@ pub fn panel(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             root = root.child(notice.pt(6.0));
         }
         if let Some(change) = c.conversation.pending_change() {
-            root = root.child(review_bar(s, change, p));
+            root = root.child(review_bar(s, change, p, k));
         }
         root = root.child(composer(s, p, k, false));
     }
@@ -310,7 +264,7 @@ pub fn panel_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-fn header(s: &App, p: &Palette) -> El {
+fn header(s: &App, p: &Palette, k: &Kit) -> El {
     let c = &s.companion;
     let agent = c.agent;
     let started = !c.conversation.messages.is_empty();
@@ -353,8 +307,12 @@ fn header(s: &App, p: &Palette) -> El {
         .child(chip)
         .child(el().grow(1.0))
         .child(
-            icon_button("companion-new-chat", &ci::NEW_CHAT, "New Chat", 28.0, 15.0, p, started)
-                .on_press(|s: &mut App| s.companion.new_chat()),
+            chrome_button(&ci::NEW_CHAT, "New Chat")
+                .control_size(ControlSize::Regular)
+                .disabled(!started)
+                .on_press(|s: &mut App| s.companion.new_chat())
+                .build(k)
+                .key("companion-new-chat"),
         )
 }
 
@@ -374,7 +332,7 @@ fn open_agent_menu(s: &mut App, tx: &mut Tx) {
 
 // MARK: Setup
 
-fn setup(agent: Agent, status: Option<&RuntimeStatus>, p: &Palette) -> El {
+fn setup(agent: Agent, status: Option<&RuntimeStatus>, p: &Palette, k: &Kit) -> El {
     let Some(status) = status else {
         return row()
             .key("companion-starting")
@@ -407,6 +365,7 @@ fn setup(agent: Agent, status: Option<&RuntimeStatus>, p: &Palette) -> El {
                 detail.as_deref(),
                 agent.setup_commands(),
                 p,
+                k,
             )
         }
         Availability::Outdated => setup_message(
@@ -419,6 +378,7 @@ fn setup(agent: Agent, status: Option<&RuntimeStatus>, p: &Palette) -> El {
             None,
             &["opencode upgrade"],
             p,
+            k,
         ),
         Availability::Failed | Availability::Available => setup_message(
             agent,
@@ -430,6 +390,7 @@ fn setup(agent: Agent, status: Option<&RuntimeStatus>, p: &Palette) -> El {
             None,
             &[],
             p,
+            k,
         ),
     }
 }
@@ -441,6 +402,7 @@ fn setup_message(
     detail: Option<&str>,
     commands: &[&str],
     p: &Palette,
+    k: &Kit,
 ) -> El {
     let mut c = col()
         .w_full()
@@ -457,7 +419,7 @@ fn setup_message(
                 .selectable(true),
         );
     for (i, command) in commands.iter().enumerate() {
-        c = c.child(command_line(i, command, p));
+        c = c.child(command_line(i, command, p, k));
     }
     if let Some(d) = detail {
         c = c.child(
@@ -471,18 +433,24 @@ fn setup_message(
         .gap(6.0)
         .pt(4.0)
         .child(
-            pill("companion-check-again", None, "Check Again", Pill::Secondary, p)
-                .on_press(|s: &mut App| s.companion.connect()),
+            pill("Check Again", Pill::Secondary, p)
+                .on_press(|s: &mut App| s.companion.connect())
+                .build(k)
+                .key("companion-check-again"),
         )
         .child(
-            pill("companion-docs", None, &format!("{} Docs", agent.name()), Pill::Quiet, p)
+            pill(&format!("{} Docs", agent.name()), Pill::Quiet, p)
                 .on_press(move |_s: &mut App, tx: &mut Tx| {
                     let _ = tx.open_url(docs);
-                }),
+                })
+                .build(k)
+                .key("companion-docs"),
         )
         .child(
-            pill("companion-other-agent", None, "Use Another Agent", Pill::Quiet, p)
-                .on_press(|s: &mut App, tx: &mut Tx| open_agent_menu(s, tx)),
+            pill("Use Another Agent", Pill::Quiet, p)
+                .on_press(|s: &mut App, tx: &mut Tx| open_agent_menu(s, tx))
+                .build(k)
+                .key("companion-other-agent"),
         );
     col()
         .key("companion-setup")
@@ -494,7 +462,7 @@ fn setup_message(
         .scroll_bar(&p.kit())
 }
 
-fn command_line(i: usize, command: &str, p: &Palette) -> El {
+fn command_line(i: usize, command: &str, p: &Palette, k: &Kit) -> El {
     let copy = command.to_string();
     card(8.0, p.paper, p.line, p).key(format!("companion-command-{i}")).w_full().child(
         row()
@@ -516,19 +484,14 @@ fn command_line(i: usize, command: &str, p: &Palette) -> El {
                     .w(0.0),
             )
             .child(
-                icon_button(
-                    format!("companion-copy-command-{i}"),
-                    &icons::COPY,
-                    "Copy",
-                    24.0,
-                    13.0,
-                    p,
-                    true,
-                )
-                .on_press(move |_s: &mut App, tx: &mut Tx| {
-                    tx.copy(copy.clone());
-                    tx.announce("Copied", LiveRegion::Polite);
-                }),
+                chrome_button(&icons::COPY, "Copy")
+                    .control_size(ControlSize::Small)
+                    .on_press(move |_s: &mut App, tx: &mut Tx| {
+                        tx.copy(copy.clone());
+                        tx.announce("Copied", LiveRegion::Polite);
+                    })
+                    .build(k)
+                    .key(format!("companion-copy-command-{i}")),
             ),
     )
 }
@@ -572,14 +535,15 @@ fn messages(s: &App, p: &Palette) -> El {
             },
             |s: &App, i| {
                 let p = s.palette();
+                let k = p.kit();
                 let c = &s.companion.conversation;
                 let row = match c.messages.get(i) {
                     Some(m) if m.role == Role::User => user_message(m, &p),
                     Some(m) => {
                         let latest = i + 1 == c.messages.len();
-                        assistant_message(s, m, latest, &p, &p.kit())
+                        assistant_message(s, m, latest, &p, &k)
                     }
-                    None => trailing_row(c, i - c.messages.len(), &p),
+                    None => trailing_row(c, i - c.messages.len(), &p, &k),
                 };
                 let key = match c.messages.get(i) {
                     Some(m) => format!("companion-row-{}", m.id),
@@ -602,7 +566,12 @@ fn messages(s: &App, p: &Palette) -> El {
 }
 
 /// The `n`th row after the messages: the failed turn's error first, then the warnings.
-fn trailing_row(conversation: &super::conversation::Conversation, n: usize, p: &Palette) -> El {
+fn trailing_row(
+    conversation: &super::conversation::Conversation,
+    n: usize,
+    p: &Palette,
+    k: &Kit,
+) -> El {
     let failed =
         conversation.messages.last().is_some_and(|m| m.status == Some(MessageStatus::Error));
     if failed && n == 0 {
@@ -613,7 +582,7 @@ fn trailing_row(conversation: &super::conversation::Conversation, n: usize, p: &
             .find(|m| m.role == Role::User)
             .map(|m| m.content.clone())
             .unwrap_or_default();
-        return turn_error(conversation.error.as_deref(), retry, p);
+        return turn_error(conversation.error.as_deref(), retry, p, k);
     }
     let i = n - usize::from(failed);
     let warning = conversation.warnings.get(i).map(String::as_str).unwrap_or("");
@@ -718,7 +687,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// Before the first question: a greeting and the composer in the middle, suggestions under it.
-fn empty_state(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
+fn empty_state(s: &App, p: &Palette, k: &Kit) -> El {
     let (doc, folder) = super::context(s);
     let doc_name = doc.as_deref().map(file_name);
     let scope = doc_name.clone().or_else(|| folder.as_deref().map(file_name));
@@ -950,7 +919,7 @@ fn activity(
     steps: &[(usize, &Part)],
     live: bool,
     p: &Palette,
-    k: &rune_kit::Kit,
+    k: &Kit,
 ) -> El {
     let c = &s.companion;
     let id = format!("{}/act{}", m.id, steps[0].0);
@@ -1012,7 +981,7 @@ fn step_row(
     live: bool,
     last: bool,
     p: &Palette,
-    k: &rune_kit::Kit,
+    k: &Kit,
 ) -> El {
     let c = &s.companion;
     let failed = matches!(step, Part::Tool(tool) if tool.state == ToolState::Error || tool_kind(tool) == "declined");
@@ -1162,7 +1131,7 @@ fn step_row(
     }))
 }
 
-fn assistant_message(s: &App, m: &Message, latest: bool, p: &Palette, k: &rune_kit::Kit) -> El {
+fn assistant_message(s: &App, m: &Message, latest: bool, p: &Palette, k: &Kit) -> El {
     let c = &s.companion;
     let streaming = m.status == Some(MessageStatus::Streaming);
     let mut out = col()
@@ -1192,7 +1161,7 @@ fn assistant_message(s: &App, m: &Message, latest: bool, p: &Palette, k: &rune_k
                 p,
                 k,
             ),
-            Part::Change(change) => change_card(s, change, p),
+            Part::Change(change) => change_card(s, change, p, k),
             Part::Status(t) => note(format!("companion-status-{}-{i}", m.id), &ci::BANG, t, p),
             _ => el(),
         });
@@ -1254,7 +1223,7 @@ fn assistant_message(s: &App, m: &Message, latest: bool, p: &Palette, k: &rune_k
     out
 }
 
-fn turn_error(message: Option<&str>, retry: String, p: &Palette) -> El {
+fn turn_error(message: Option<&str>, retry: String, p: &Palette, k: &Kit) -> El {
     card(10.0, p.removed.alpha(0.07), p.removed.alpha(0.22), p)
         .key("companion-error")
         .w_full()
@@ -1281,7 +1250,9 @@ fn turn_error(message: Option<&str>, retry: String, p: &Palette) -> El {
                 ),
         )
         .child(
-            pill("companion-retry", None, "Try Again", Pill::Secondary, p)
+            pill("Try Again", Pill::Secondary, p)
+                .build(k)
+                .key("companion-retry")
                 .self_start()
                 .ml(20.0)
                 .on_press(move |s: &mut App| {
@@ -1342,7 +1313,7 @@ fn sources(id: String, citations: &[Citation], expanded: bool, p: &Palette) -> E
 /// Assistant markdown through Rune Kit's renderer, in the panel's type: Charter prose and
 /// headings, Geist Mono code on a card, and links in the accent. `streaming` is the reply still
 /// arriving: words fade in and a half-typed table or emphasis waits to become one.
-fn reply_text(key: String, markdown: &str, streaming: bool, p: &Palette, k: &rune_kit::Kit) -> El {
+fn reply_text(key: String, markdown: &str, streaming: bool, p: &Palette, k: &Kit) -> El {
     let heading = serif(16.0, 600.0).lh(22.0);
     let small_heading = serif(14.5, 600.0).lh(21.5);
     let style = rune_kit::MarkdownStyle::from_kit(k)
@@ -1440,7 +1411,7 @@ fn detail_box(title: &str, body: &str, error: bool, p: &Palette) -> El {
 
 // MARK: Change cards
 
-fn change_card(s: &App, change: &ChangePart, p: &Palette) -> El {
+fn change_card(s: &App, change: &ChangePart, p: &Palette, k: &Kit) -> El {
     let settled = matches!(change.status, ChangeStatus::Rejected | ChangeStatus::Failed);
     let additions: i64 = change.files.iter().map(|f| f.additions).sum();
     let deletions: i64 = change.files.iter().map(|f| f.deletions).sum();
@@ -1512,15 +1483,13 @@ fn change_card(s: &App, change: &ChangePart, p: &Palette) -> El {
         && file.status != FileStatus::Deleted
     {
         let path = PathBuf::from(&file.path);
-        let open = pill(
-            format!("companion-open-{}", change.tool_call_id),
-            None,
-            "Open Document",
-            Pill::Quiet,
-            p,
-        )
-        .ml(-4.0)
-        .on_press(move |s: &mut App, tx: &mut Tx| s.open_paths(std::slice::from_ref(&path), tx));
+        let open = pill("Open Document", Pill::Quiet, p)
+            .build(k)
+            .key(format!("companion-open-{}", change.tool_call_id))
+            .ml(-4.0)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.open_paths(std::slice::from_ref(&path), tx)
+            });
         c = c.child(hairline(p)).child(row().w_full().px(8.0).py(7.0).child(open));
     }
     let waiting = if change.awaiting_review() { ", waiting for review" } else { "" };
@@ -1675,7 +1644,7 @@ fn diff(s: &App, key: &str, file: &FileChange, collapsed_by_default: bool, p: &P
 
 /// Stays above the composer while OpenCode waits for a decision on an edit, wherever the change
 /// card has scrolled to. ⌘↩ accepts and ⌘⌫ declines.
-fn review_bar(s: &App, change: &ChangePart, p: &Palette) -> El {
+fn review_bar(s: &App, change: &ChangePart, p: &Palette, k: &Kit) -> El {
     let first = change.files.first();
     let label = match change.files.len() {
         0 => "Suggested edit".to_string(),
@@ -1697,7 +1666,9 @@ fn review_bar(s: &App, change: &ChangePart, p: &Palette) -> El {
     if let Some(f) = elsewhere {
         let path = PathBuf::from(&f.path);
         buttons = buttons.child(
-            pill("companion-review-open", None, "Open", Pill::Quiet, p)
+            pill("Open", Pill::Quiet, p)
+                .build(k)
+                .key("companion-review-open")
                 .help(format!("Open {}", f.display_path))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     s.open_paths(std::slice::from_ref(&path), tx)
@@ -1713,13 +1684,19 @@ fn review_bar(s: &App, change: &ChangePart, p: &Palette) -> El {
         };
         buttons = buttons
             .child(
-                pill("companion-review-decline", None, "Decline", Pill::Secondary, p)
-                    .help(crate::platform::with_keys("Decline", "mod+backspace"))
+                pill("Decline", Pill::Secondary, p)
+                    .help("Decline")
+                    .shortcut(crate::platform::keys("mod+backspace"))
+                    .build(k)
+                    .key("companion-review-decline")
                     .on_press(decide(permission.clone(), Decision::Reject)),
             )
             .child(
-                pill("companion-review-accept", None, "Accept", Pill::Primary, p)
-                    .help(crate::platform::with_keys("Accept", "mod+enter"))
+                pill("Accept", Pill::Primary, p)
+                    .help("Accept")
+                    .shortcut(crate::platform::keys("mod+enter"))
+                    .build(k)
+                    .key("companion-review-accept")
                     .on_press(decide(permission, Decision::Approve)),
             );
     }
@@ -1883,7 +1860,7 @@ fn composer_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The message box: the field, then a row with @, the document, the model and Send. In the
 /// greeting (`centered`) it sits in the middle of the panel.
-fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
+fn composer(s: &App, p: &Palette, k: &Kit, centered: bool) -> El {
     let c = &s.companion;
     let (doc, folder) = super::context(s);
     let streaming = c.conversation.streaming;
@@ -2026,13 +2003,17 @@ fn composer(s: &App, p: &Palette, k: &rune_kit::Kit, centered: bool) -> El {
 
     let has_documents = s.tab().scan.as_ref().is_some_and(|sc| !sc.tree.is_empty());
     let mut bar = row().w_full().px(8.0).pb(8.0).gap(2.0).center_y().child(
-        icon_button("companion-mention", &ci::AT, "Add a Document", 28.0, 14.0, p, has_documents)
+        chrome_button(&ci::AT, "Add a Document")
+            .control_size(ControlSize::Regular)
+            .disabled(!has_documents)
             .help(if has_documents {
                 "Add a Document"
             } else {
                 "Open a folder to add its documents"
             })
-            .on_press(|s: &mut App| s.companion.start_mention()),
+            .on_press(|s: &mut App| s.companion.start_mention())
+            .build(k)
+            .key("companion-mention"),
     );
     if let Some(d) = &doc {
         let reach = if c.agent.edits() { "and suggest edits" } else { "but can’t edit it" };

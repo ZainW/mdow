@@ -48,8 +48,10 @@ pub fn view(
                         .border_sides([0.0, 0.0, 0.5, 0.0], p.line)
                         .child(text(title).font(theme::ui(15.0, 600.0)).color(p.text).grow(1.0))
                         .child(
-                            chrome_button("sheet-close", &icons::CLOSE, "Close", p, true, None)
-                                .on_press(|s: &mut App| s.sheet = None),
+                            chrome_button(&icons::CLOSE, "Close")
+                                .on_press(|s: &mut App| s.sheet = None)
+                                .build(k)
+                                .key("sheet-close"),
                         ),
                 )
                 .child(
@@ -178,6 +180,7 @@ fn stepper(
     step: fn(&mut prefs::Prefs, bool),
     pr: &prefs::Prefs,
     p: &Palette,
+    k: &rune_kit::Kit,
 ) -> El {
     let run = move |s: &mut App, up: bool, tx: &mut Tx| {
         s.prefs = prefs::update(|pr| step(pr, up));
@@ -185,7 +188,10 @@ fn stepper(
     };
     let button = |(key, label, enabled): (&'static str, &'static str, bool), up: bool| {
         let glyph = if up { &icons::PLUS } else { &icons::MINUS };
-        chrome_button(key, glyph, label, p, enabled, None)
+        chrome_button(glyph, label)
+            .disabled(!enabled)
+            .build(k)
+            .key(key)
             .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
                 let wait = match d.phase {
                     rune::Phase::Down => REPEAT_DELAY,
@@ -345,6 +351,7 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
         },
         pr,
         p,
+        k,
     );
     let zoom = stepper(
         ("zoom-out", "Zoom Out", pr.can_zoom_out()),
@@ -353,6 +360,7 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
         |pr, up| if up { pr.zoom_in() } else { pr.zoom_out() },
         pr,
         p,
+        k,
     );
     let reset = rune_kit::Button::new("Reset Reading Settings")
         .variant(rune_kit::ButtonVariant::Ghost)

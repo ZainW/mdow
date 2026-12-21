@@ -197,11 +197,6 @@ fn keys_on(specs: &str, platform: KeyPlatform) -> String {
     specs.split('–').map(any).collect::<Vec<_>>().join("–")
 }
 
-/// A button's label with its shortcut, as its tooltip reads: "Back (⌘[)".
-pub fn with_keys(label: &str, spec: &str) -> String {
-    format!("{label} ({})", keys(spec))
-}
-
 /// Adds `path` to the system's recent documents (the Dock menu and Recent Items).
 #[cfg(target_os = "macos")]
 pub fn note_recent(path: &Path) {
