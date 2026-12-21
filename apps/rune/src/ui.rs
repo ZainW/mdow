@@ -499,7 +499,6 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let plain = !mods.shift && !mods.alt && !mods.ctrl;
     match &ev.key {
         Key::Command('a') if plain && !s.covered() => s.select_all(tx),
-        Key::Command('c') if plain && s.select_all.is_some() && !s.covered() => s.copy_all(tx),
         Key::Escape => {
             if let Some(z) = s.zoomed.take() {
                 tx.focus_when_shown(z.id(), tx.focus_visible());

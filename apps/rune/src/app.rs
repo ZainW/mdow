@@ -329,9 +329,6 @@ pub struct App {
     pub web_slots: std::collections::HashMap<u64, rune::NativeView>,
     /// The `say` process reading the document aloud.
     speech: Option<rune_speech::Speech>,
-    /// The pane whose whole document ⌘A selected, until the selection changes.
-    pub select_all: Option<u64>,
-    select_all_rows: Range<usize>,
     pub clock: f64,
     pub focused: bool,
     pub window_width: std::cell::Cell<f32>,
@@ -394,8 +391,6 @@ impl App {
             waker: None,
             web_slots: Default::default(),
             speech: None,
-            select_all: None,
-            select_all_rows: 0..0,
             clock: 0.0,
             focused: false,
             window_width: std::cell::Cell::new(f32::INFINITY),
@@ -686,14 +681,6 @@ impl App {
         }
         if self.sync_web_views() {
             changed = true;
-        }
-        // Rows scrolled into view after ⌘A are selected too.
-        if let Some(id) = self.select_all
-            && let Some(p) = self.pane(id)
-            && p.visible != self.select_all_rows
-        {
-            self.select_all_rows = p.visible.clone();
-            tx.select_all_text(reader::rows_key(id));
         }
         if self.sync_zoom(tx) {
             changed = true;
@@ -1211,21 +1198,7 @@ impl App {
         if pane.doc.as_ref().is_none_or(|d| d.error.is_some()) {
             return false;
         }
-        let (id, visible) = (pane.id, pane.visible.clone());
-        self.select_all = Some(id);
-        self.select_all_rows = visible;
-        tx.select_all_text(reader::rows_key(id));
-        true
-    }
-
-    /// ⌘C after ⌘A: the whole document, including rows that aren't on screen.
-    pub fn copy_all(&mut self, tx: &mut Tx) -> bool {
-        let pane = self.tab().pane();
-        let (Some(id), Some(doc)) = (self.select_all, pane.doc.as_ref()) else { return false };
-        if id != pane.id {
-            return false;
-        }
-        tx.copy(reader::plain_text(doc));
+        tx.select_all_text(reader::rows_key(pane.id));
         true
     }
 
@@ -1774,8 +1747,8 @@ impl App {
                     .text_selection()
                     .map(|s| s.text().to_string())
                     .filter(|t| !t.trim().is_empty());
-                let text =
-                    selected.or_else(|| self.tab().pane().doc.as_ref().map(reader::plain_text));
+                let text = selected
+                    .or_else(|| self.tab().pane().doc.as_ref().map(|d| reader::plain_text(&d.doc)));
                 if let Some(text) = text {
                     self.speech
                         .get_or_insert_default()
@@ -1869,7 +1842,7 @@ impl App {
                 }
                 Some("lookup") => {
                     if let Some(t) = &selected {
-                        let _ = tx.open_url(&format!("dict://{}", encode(t).replace('+', "%20")));
+                        tx.look_up(t, press);
                     }
                 }
                 Some("google") => {

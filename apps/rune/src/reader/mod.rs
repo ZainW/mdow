@@ -199,23 +199,13 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
     }
     let palette = *p;
     let count = doc.doc.blocks.len();
+    let copied = doc.doc.clone();
     let rows = col()
         .key(rows_key(pane_id))
         .w_full()
         .growth(GrowthSpec::default())
         .selection_group(true)
         .on_secondary_press(|s: &mut App, press, tx: &mut rune::Tx| s.reader_menu(None, press, tx))
-        // ⌘A selects every text; scrolling then unmounts rows, so the flag outlives them and
-        // ⌘C copies the whole document (`ui::on_key`). Selecting part of anything drops it.
-        .on_selection_change(|s: &mut App, change: &rune::SelectionChange, tx: &mut rune::Tx| {
-            let whole = change
-                .selection()
-                .is_some_and(|sel| sel.texts().iter().all(|t| !t.is_selected() || t.is_whole()));
-            if !whole {
-                s.select_all = None;
-            }
-            tx.live_only();
-        })
         .virtual_rows(
             count,
             st.size * 3.0,
@@ -223,6 +213,17 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
             move |s: &App, i| build_row(s, pane_id, i, side, &st, &palette, &hits),
         )
         .virtual_rows_version(pane_id)
+        // All of a long document is more rows than Rune builds for a copy.
+        .virtual_document_copy(doc.version, move |range| {
+            let (start, end) = (range.start(), range.end());
+            let from_top = (start.row_index(), start.byte_offset()) == (0, 0);
+            if !from_top || end.row_index() + 1 != copied.blocks.len() {
+                return None;
+            }
+            let mut last = Vec::new();
+            blocks::texts(copied.blocks.last()?, &mut last);
+            (end.byte_offset() == last.last()?.len()).then(|| plain_text(&copied))
+        })
         .on_visible_rows(move |s: &mut App, range| s.rows_visible(pane_id, range));
     col()
         .key(scroll_key(pane_id))
@@ -292,9 +293,9 @@ pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, pane: u64, p
 }
 
 /// The document as plain text, as copying all of it gives: each text on its own line.
-pub fn plain_text(doc: &LoadedDoc) -> String {
+pub fn plain_text(doc: &Doc) -> String {
     let mut texts = Vec::new();
-    for b in &doc.doc.blocks {
+    for b in &doc.blocks {
         blocks::texts(b, &mut texts);
     }
     texts.join("\n")

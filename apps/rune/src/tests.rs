@@ -629,12 +629,31 @@ fn select_all_copies_rows_that_were_never_on_screen() {
     let mut rt = runtime(vec![dir.join("long.md")]);
     rt.frame(1.0 / 60.0);
     assert!(rt.update_if(|s, tx| s.select_all(tx)));
-    let pane = rt.state.tab().pane().id;
-    assert_eq!(rt.state.select_all, Some(pane));
-    let doc = rt.state.tab().pane().doc.as_ref().unwrap();
-    let text = crate::reader::plain_text(doc);
+    rt.frame(1.0 / 60.0);
+    let mut text = String::new();
+    rt.update(|_, tx| text = tx.text_selection().unwrap().text().into());
     assert!(text.starts_with("Paragraph 0."));
     assert!(text.ends_with("Paragraph 399."), "the whole document, not only mounted rows");
+}
+
+#[test]
+fn a_drag_keeps_the_rows_it_scrolls_past() {
+    let dir = fixture();
+    let long: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    std::fs::write(dir.join("long.md"), long).unwrap();
+    let mut rt = runtime(vec![dir.join("long.md")]);
+    rt.frame(1.0 / 60.0);
+    let (x, y) = rt.find(&crate::reader::row_key(rt.state.tab().pane().id, 1)).unwrap();
+    rt.pointer_down(x, y);
+    for _ in 0..40 {
+        rt.pointer_move(x, y + 200.0);
+        rt.wheel(x, y + 200.0, -200.0);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_move(x, y + 210.0);
+    rt.pointer_up(x, y + 210.0);
+    let text = rt.selected_text().unwrap();
+    assert!(text.contains("Paragraph 5.") && text.contains("Paragraph 100."), "{text}");
 }
 
 #[test]
