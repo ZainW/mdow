@@ -421,6 +421,6 @@ mod tests {
         }
         assert_eq!(super::measure(&prefs, 1000.0).0, super::SIDE, "wide panes keep their margins");
         assert_eq!(super::measure(&prefs, 384.0), (20.0, 344.0), "a narrow one gives them up");
-        assert_eq!(super::measure(&prefs, 1000.0).1, 640.0);
+        assert_eq!(super::measure(&prefs, 1000.0).1, 720.0);
     }
 }

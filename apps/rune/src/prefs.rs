@@ -164,9 +164,9 @@ impl ReadingWidth {
     /// The text column's maximum width in points at the default text size.
     pub fn points(self) -> Option<f32> {
         match self {
-            ReadingWidth::Narrow => Some(520.0),
-            ReadingWidth::Standard => Some(640.0),
-            ReadingWidth::Wide => Some(800.0),
+            ReadingWidth::Narrow => Some(600.0),
+            ReadingWidth::Standard => Some(720.0),
+            ReadingWidth::Wide => Some(920.0),
             ReadingWidth::Full => None,
         }
     }
