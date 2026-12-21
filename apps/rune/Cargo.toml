@@ -22,6 +22,8 @@ rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "ad90f01bed9e
 rune-speech = { git = "https://github.com/anomalyco/rune", rev = "ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db" }
 rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db" }
 rune-url = { git = "https://github.com/anomalyco/rune", rev = "ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db" }
+rune-base64 = { git = "https://github.com/anomalyco/rune", rev = "ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db" }
+rune-rand = { git = "https://github.com/anomalyco/rune", rev = "ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db" }
 comrak = { version = "1.3", default-features = false }
 latex-rust = "3"
 # Badges and diagrams set in the system's fonts: Rune's own SVG text wants the font files given.

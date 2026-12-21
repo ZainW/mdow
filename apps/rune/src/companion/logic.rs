@@ -219,26 +219,10 @@ pub fn parse_shell_path(output: &str) -> Option<String> {
 }
 
 /// A fresh per-launch password for the private server, never written to disk.
-pub fn make_password() -> String {
-    use std::io::Read;
+pub fn make_password() -> Result<String, rune_rand::EntropyError> {
     let mut bytes = [0u8; 24];
-    let filled =
-        std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok();
-    if !filled {
-        // Not expected on macOS; fall back on the hasher's per-process random keys.
-        use std::hash::{BuildHasher, Hasher};
-        for (i, chunk) in bytes.chunks_mut(8).enumerate() {
-            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-            h.write_usize(i);
-            h.write_u128(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos()),
-            );
-            chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
-        }
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    rune_rand::fill_os_random(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]
@@ -338,9 +322,9 @@ mod tests {
 
     #[test]
     fn passwords_are_long_and_fresh() {
-        let password = make_password();
+        let password = make_password().unwrap();
         assert_eq!(password.len(), 48);
         assert!(password.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(password, make_password());
+        assert_ne!(password, make_password().unwrap());
     }
 }

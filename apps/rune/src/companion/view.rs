@@ -1290,6 +1290,7 @@ fn reply_text(key: String, markdown: &str, streaming: bool, p: &Palette, k: &Kit
         .code_block_padding(11.0, 9.0)
         .code_block_radius(p.r(8.0))
         .table_header_fill(p.well)
+        .table_radius(p.r(6.0))
         .diff(p.added.alpha(0.12), p.removed.alpha(0.12))
         .selection(p.selection);
     let mut markdown = rune_kit::Markdown::new(markdown)

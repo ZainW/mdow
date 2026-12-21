@@ -194,7 +194,7 @@ impl Server {
         on_exit: impl FnOnce(u64) + Send + 'static,
     ) -> Result<Server, String> {
         stop_orphan();
-        let password = logic::make_password();
+        let password = logic::make_password().map_err(|e| e.to_string())?;
         let mut child = Command::new(binary)
             .args(["serve", "--hostname=127.0.0.1", "--port=0"])
             .env("PATH", environment_path())

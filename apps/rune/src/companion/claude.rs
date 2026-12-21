@@ -22,7 +22,7 @@ use super::acp::{self, Event};
 use super::agents::Agent;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -150,26 +150,10 @@ pub fn stop_all() {
     }
 }
 
-/// A random version 4 UUID, for `--session-id`.
-fn uuid() -> String {
-    let mut b = [0u8; 16];
-    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        b = (t ^ ((std::process::id() as u128) << 64)).to_le_bytes();
-    }
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
-}
-
 /// Starts a chat in `directory`: the process, then the SDK's `initialize`.
 fn start(directory: &str, instructions: &str) -> Result<Value, String> {
     let program = Agent::Claude.command()?;
-    let id = uuid();
+    let id = rune_rand::Uuid::new_v4().map_err(|e| e.to_string())?.to_string();
     let mut command = Command::new(&program[0]);
     command
         .args(&program[1..])
@@ -749,6 +733,5 @@ mod tests {
         st.model = "claude-haiku-4-5".into();
         assert_eq!(options(&st).len(), 1);
         assert_eq!(acp::models_in(&json!({"configOptions": options(&st)})).len(), 2);
-        assert_eq!(uuid().len(), 36);
     }
 }
