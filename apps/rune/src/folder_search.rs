@@ -402,7 +402,10 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             },
         );
     }
-    let field = field.build(k).key("search-field");
+    let field = field
+        .build(k)
+        .key("search-field")
+        .on_unmount(crate::sidebar::keys_to_document(|s: &mut App| &mut s.folder_search.query));
     let mut c = col()
         .key("search-panel")
         .w_full()

@@ -53,7 +53,6 @@ pub fn show_main_if_hidden() {
     }
 }
 
-/// Puts the window frames, native menus and dialogs of every window in the setting's scheme.
 pub fn set_appearance(appearance: Appearance) {
     if let Some(h) = MAIN_APP.get() {
         h.set_color_scheme(match appearance {

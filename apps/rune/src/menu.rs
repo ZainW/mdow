@@ -148,7 +148,6 @@ fn items(recents: &[PathBuf], width: ReadingWidth) -> Vec<MenuItem<App>> {
     v
 }
 
-/// File › Open Recent: each path by its name, with its folder where two share one.
 fn recent_items(recents: &[PathBuf]) -> Vec<MenuItem<App>> {
     let recents = &recents[..recents.len().min(20)];
     let names: Vec<String> = recents.iter().map(|p| files::display_name(p)).collect();
@@ -183,7 +182,6 @@ pub fn install(app: rune::App<App>) -> rune::App<App> {
     app
 }
 
-/// Lists `recents` in File › Open Recent and ticks the text width in use.
 pub fn refresh(recents: &[PathBuf], width: ReadingWidth) {
     if installed() {
         windows::set_menu(items(recents, width));

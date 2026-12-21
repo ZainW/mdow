@@ -148,7 +148,6 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// Pushes the open picker into `layer`, when its button is on screen.
 pub fn overlay(s: &App, target: PickerFor, p: &Palette, k: &rune_kit::Kit, layer: &mut Vec<El>) {
     if s.companion.picker != Some(target) {
         return;

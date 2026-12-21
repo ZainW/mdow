@@ -51,8 +51,6 @@
   font-display: block;
 }
 
-/* The Mac's key symbols, which Geist Mono lacks. Only those: letters go on to the
-   system's monospace when Geist Mono doesn't load. */
 @font-face {
   font-family: 'Inter Key Symbols';
   src: url('../assets/fonts/InterVariable.woff2') format('woff2');

@@ -5,10 +5,8 @@
 use super::blocks::{BLOCK_GAP, CODE_STRIP, ReadStyle};
 use crate::doc::{Block, Inline, Part, gaps};
 
-/// The average width of a character of running text, of its size.
 const CHAR: f32 = 0.45;
 
-/// How tall [`super::blocks::Ctx::block`] draws `b`, or `None` for what has a size of its own.
 pub fn height(b: &Block, width: f32, st: &ReadStyle) -> Option<f32> {
     let line = (st.size * st.line).round();
     let text = |inlines: &[Inline]| lines(inlines, st.size, width) * line;
@@ -54,7 +52,6 @@ pub fn height(b: &Block, width: f32, st: &ReadStyle) -> Option<f32> {
             let column = width / columns as f32;
             let rows = std::iter::once(&table.head).filter(|h| !h.is_empty()).chain(&table.rows);
             rows.map(|cells| {
-                // Columns share the width by what's in them, so a cell alone says little.
                 let all: f32 = cells.iter().map(|c| lines(c, st.size, column)).sum();
                 (all / columns as f32).floor().max(1.0) * line + 14.0
             })
@@ -73,7 +70,6 @@ pub fn height(b: &Block, width: f32, st: &ReadStyle) -> Option<f32> {
     })
 }
 
-/// How tall `blocks` are one under another, as [`super::blocks::Ctx::blocks`] spaces them.
 fn stack(blocks: &[Block], width: f32, st: &ReadStyle, scale: f32) -> f32 {
     let each = blocks.iter().map(|b| height(b, width, st).unwrap_or(st.size * st.line));
     each.zip(gaps(blocks)).map(|(h, gap)| h + (gap as f32 * st.size * scale).round()).sum()

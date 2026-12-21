@@ -38,7 +38,6 @@ pub fn row_key(pane: u64, row: u32) -> String {
     format!("p{pane}r{row}")
 }
 
-/// The name of the row keyed `key`.
 pub fn row_name(key: &str) -> Option<u32> {
     key.rsplit('r').next()?.parse().ok()
 }
@@ -139,8 +138,6 @@ pub fn prepare_find(doc: &LoadedDoc) {
 /// Per-row estimates make Rune visit every key on the first frame.
 const ESTIMATED_ROWS: usize = 4_000;
 
-/// Sample short runs across longer documents. Sampling single rows at a regular interval
-/// can pick only the headings in a repeating section. Cap the influence of one tall row.
 fn average_height(doc: &LoadedDoc, st: &ReadStyle) -> f32 {
     let blocks = &doc.doc.blocks;
     let fallback = st.size * 3.0;
@@ -224,7 +221,6 @@ pub fn find(doc: &LoadedDoc, query: &str) -> Vec<Match> {
     out
 }
 
-/// The space above and below row `i`.
 fn around(doc: &LoadedDoc, i: usize, st: &ReadStyle) -> (f32, f32) {
     let gap = doc.gaps.get(i).copied().unwrap_or(0.0) as f32;
     let top = if i == 0 { TOP } else { (gap * st.size * blocks::BLOCK_GAP).round() };
@@ -353,11 +349,9 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
         .scroll_bar(&p.kit())
 }
 
-/// A file that couldn't be read, in pane `pane`.
 pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, pane: u64, p: &Palette) -> El {
     let full = crate::files::display_dir(path) + "/" + &crate::files::display_name(path);
     col()
-        // The focus comes here from the link that led to it, as it does to a document.
         .key(scroll_key(pane))
         .role("document")
         .label(kind.title())

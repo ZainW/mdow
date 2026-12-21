@@ -166,8 +166,6 @@ fn choose(s: &mut App, new_tab: bool, tx: &mut Tx) {
     }
 }
 
-/// Selects row `i`. Only the pointer moving does this: a row the keys scrolled under a still
-/// pointer leaves the selection with the keys.
 fn pointer_moved_over(s: &mut App, i: usize, tx: &mut Tx) {
     match s.quick_open.as_mut() {
         Some(q) if q.selected != i => q.selected = i,

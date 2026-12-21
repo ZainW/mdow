@@ -40,7 +40,6 @@ use std::sync::LazyLock;
 /// The desktop entry's name, which docks and window rules know the windows by.
 pub const APP_ID: &str = "com.zain.mdow";
 
-/// The documents and folders among a launch's arguments, relative ones in `cwd`.
 fn paths_in(args: impl IntoIterator<Item = impl Into<OsString>>, cwd: &Path) -> Vec<PathBuf> {
     let mut args = args.into_iter().map(Into::into);
     let mut out = Vec::new();
@@ -59,8 +58,6 @@ fn paths_in(args: impl IntoIterator<Item = impl Into<OsString>>, cwd: &Path) -> 
     out
 }
 
-/// Opens files from outside (Finder and the Dock, or a later launch) in the document window
-/// focused last, and brings it forward.
 fn open_from_outside(paths: Vec<PathBuf>) {
     let target = windows::document_target();
     match DOCUMENTS.with_borrow(|d| d.get(&target).cloned()) {
@@ -178,7 +175,6 @@ const CHROME: Chrome = Chrome {
 };
 
 thread_local! {
-    /// The document windows besides the main one.
     static DOCUMENTS: std::cell::RefCell<std::collections::HashMap<String, rune::WindowHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static PANELS: std::cell::RefCell<std::collections::HashMap<&'static str, rune::WindowHandle>> =
@@ -250,7 +246,6 @@ fn main() {
     // Paragraphs don't end on a lone word. Set before any text is laid out.
     rune::text::set_pretty_wrap(true);
     rune::set_app_id(APP_ID);
-    // A development build runs beside the installed app.
     if !cfg!(debug_assertions) && !rune::is_headless() && !rune::single_instance(APP_ID) {
         return;
     }
@@ -293,8 +288,6 @@ fn main() {
     let app = menu::install(app);
     let app = perf::observe(app, start);
     if linux_window {
-        // Loading Vulkan during startup blocks thread creation on the dynamic loader lock.
-        // Skip only the event loop's prewarm. The window still hands over to the GPU after paint.
         rune::run_windows_with_cpu_first(
             rune::RunOptions::default(),
             rune::CpuFirst::Only,

@@ -84,7 +84,6 @@ pub struct Companion {
     mention: Option<String>,
     mention_index: usize,
     mention_closed: Option<usize>,
-    /// The message whose Copy button copied last.
     copied: String,
     copy: CopyButtonState,
     /// Headless screenshots with `MDOW_COMPANION_DEMO` show a sample transcript.
@@ -370,7 +369,6 @@ impl Companion {
         }
     }
 
-    /// The saved agent, when this window runs another.
     fn changed_default(&self) -> Option<Agent> {
         Some(saved_agent()).filter(|agent| !self.demo && *agent != self.agent)
     }
@@ -426,7 +424,6 @@ impl Companion {
         }
     }
 
-    /// Adopts `agent` and, with the panel open, connects to it.
     fn switch_to(&mut self, agent: Agent) {
         self.adopt(agent);
         if self.open && !self.demo {

@@ -217,7 +217,6 @@ fn stepper(
         .child(button(more, true))
 }
 
-/// A setting's current value, which opens a menu or a list of the others.
 pub fn dropdown(
     key: &'static str,
     name: &str,

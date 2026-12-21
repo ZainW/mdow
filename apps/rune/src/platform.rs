@@ -128,7 +128,6 @@ fn migrate_mac_settings(home: &Path) -> std::io::Result<()> {
     publish_new(&previous, &current)
 }
 
-/// Copies `src` to `dst`, which appears whole or not at all. Fails if `dst` already exists.
 fn publish_new(src: &Path, dst: &Path) -> std::io::Result<()> {
     use std::fs;
 
@@ -140,8 +139,6 @@ fn publish_new(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 pub const SHOW_IN_FILES: &str = if MAC { "Show in Finder" } else { "Show in File Manager" };
 
-/// Shortcuts as this system writes them: `mod+k` is ⌘K on the Mac and Ctrl+K elsewhere. Takes
-/// one, several joined with " or ", a range with "–", or none.
 pub fn keys(specs: &str) -> String {
     keys_on(specs, KeyPlatform::current())
 }

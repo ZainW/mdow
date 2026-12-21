@@ -109,6 +109,21 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .child(footer)
 }
 
+/// For a sidebar field's `on_unmount`: a field that leaves the sidebar gives up the keys, and
+/// the document takes them unless another field has them by now.
+pub fn keys_to_document(
+    field: fn(&mut App) -> &mut rune::TextEdit,
+) -> impl Fn(&mut App, &mut Tx) + 'static {
+    move |s: &mut App, tx: &mut Tx| {
+        if !std::mem::take(&mut field(s).focused) {
+            return;
+        }
+        if !s.files_filter.focused && !s.folder_search.query.focused {
+            tx.focus(crate::reader::scroll_key(s.tab().pane().id), false);
+        }
+    }
+}
+
 fn section_title(label: &str, p: &Palette) -> El {
     text(label.to_string())
         .font(theme::ui(11.0, 600.0))
@@ -414,7 +429,10 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             },
         );
     }
-    let filter = filter.build(k).key("files-filter");
+    let filter = filter
+        .build(k)
+        .key("files-filter")
+        .on_unmount(keys_to_document(|s: &mut App| &mut s.files_filter));
     let count = tab.files.model.visible_len();
     let icon_color = p.tertiary;
     let list = Tree::new(

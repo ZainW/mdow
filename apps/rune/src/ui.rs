@@ -145,7 +145,6 @@ fn toast(message: &str, p: &Palette) -> El {
         .child(toast)
 }
 
-/// An icon button in the window's bars.
 pub fn chrome_button(glyph: &'static Icon, label: &str) -> IconButton {
     IconButton::new(glyph)
         .variant(IconButtonVariant::GhostMuted)
@@ -362,7 +361,6 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
                 if let Some(slot) = s.web_slots.get(&id) {
                     page = page.native_view(slot);
                 }
-                // The page starts below the find bar while that's open.
                 let finding = s.find.as_ref().is_some_and(|f| f.pane == id);
                 col()
                     .key(format!("web-{id}"))
@@ -524,22 +522,16 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// What a panel's edge asks of its width.
 pub enum EdgeWidth {
-    /// Where the pointer has it, for now.
     Live(f32),
     Save(f32),
-    /// Back to what was saved: a drag was cancelled, or ended where it began.
     Restore,
     Default,
 }
 
-/// An edge that sets a panel's width: dragged, stepped with the arrow keys, or double-clicked
-/// back to the usual width.
 pub struct PanelEdge {
     pub key: &'static str,
     pub label: &'static str,
-    /// Whether dragging to the right widens the panel or narrows it.
     pub grows: DragDirection,
     pub min: f32,
     pub max: fn(&App) -> f32,

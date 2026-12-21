@@ -48,7 +48,6 @@ pub struct Palette {
     pub elevated: Color,
     /// Recessed areas inside the paper, like code blocks.
     pub well: Color,
-    /// What a segmented control's selected segment, in `elevated`, stands out from.
     pub track: Color,
     pub text: Color,
     pub secondary: Color,
@@ -282,7 +281,6 @@ impl Palette {
                 Color::WHITE.alpha(0.12)
             };
             kit.elevation.button_contrast = Vec::new();
-            // The companion's pills, and the buttons in the window's bars.
             kit.ty.small_medium = ui(12.0, 500.0);
             kit.metrics.button = Some(rune_kit::BySize {
                 small: rune_kit::ButtonMetrics {

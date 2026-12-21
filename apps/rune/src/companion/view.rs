@@ -122,19 +122,16 @@ fn disclosure(
 
 // MARK: Panel
 
-/// The widest the panel may be: its own limit, or the room the window leaves the document.
 fn max_width(s: &App) -> f32 {
     let sidebar = if s.sidebar_shown() { s.prefs.sidebar_width } else { 0.0 };
     let room = s.window_width.get() - sidebar - MIN_CARD;
     room.clamp(super::MIN_WIDTH, super::MAX_WIDTH).round()
 }
 
-/// The width the panel draws at: the dragged width, or less in a narrow window.
 fn shown_width(s: &App) -> f32 {
     s.companion.width.clamp(super::MIN_WIDTH, max_width(s)).round()
 }
 
-/// The panel's edge towards the document.
 const EDGE: PanelEdge = PanelEdge {
     key: "companion-resize",
     label: "Companion width",
@@ -205,7 +202,7 @@ fn notice(c: &super::Companion, p: &Palette) -> Option<El> {
 }
 
 /// ⌘↩ accepts the pending edit and ⌘⌫ declines it (unless the composer has the keys); ⌘.
-/// stops the response. A held key decides one edit, not the next to come.
+/// stops the response.
 pub fn panel_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !ev.mods.cmd {
         return false;

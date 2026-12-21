@@ -88,7 +88,6 @@ fn ready(s: &App, image: &Image) -> Option<(rune::Image, [f32; 2])> {
     }
 }
 
-/// Whether the preview has `z` to show: its document still has it, and it has loaded.
 pub fn shows(s: &App, z: Zoomed) -> bool {
     image(s, z).is_some_and(|image| ready(s, image).is_some())
 }

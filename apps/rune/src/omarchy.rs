@@ -230,7 +230,6 @@ fn build(colors: &str, light_file: bool, rounding: f32) -> Palette {
         paper: bg,
         elevated: bg,
         well,
-        // `well` can be a hair from the page, which leaves the selected segment unmarked.
         track: over(fg.alpha(0.14), bg),
         text: fg,
         secondary: quiet(0.3, secondary),
@@ -344,7 +343,6 @@ mod tests {
         }
     }
 
-    /// The themes Omarchy installs, by name; none off Omarchy.
     fn installed() -> Vec<(String, Palette)> {
         let dirs = std::fs::read_dir("/usr/share/omarchy/themes").into_iter().flatten().flatten();
         dirs.filter_map(|dir| {

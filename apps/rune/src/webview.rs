@@ -226,14 +226,12 @@ mod imp {
         }
     }
 
-    /// Remembers the window's content view, for attaching print panels to its window.
     pub fn attach(window: &str, handle: &rune::WindowHandle) {
         if let Ok(Some(view)) = handle.with_raw_handle(ns_view) {
             HOSTS.with_borrow_mut(|h| h.insert(window.to_string(), view));
         }
     }
 
-    /// Shows `path` in `slot`, which Rune lays out with pane `pane`.
     pub fn show(
         window: &str,
         pane: u64,

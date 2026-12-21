@@ -343,7 +343,6 @@ thread_local! {
     static PREFS: Mutex<Option<(Prefs, u64)>> = const { Mutex::new(None) };
 }
 
-/// The settings, and how many times they have changed.
 fn with_prefs<R>(f: impl FnOnce(&mut (Prefs, u64)) -> R) -> R {
     #[cfg(not(test))]
     return f(PREFS.lock().unwrap().get_or_insert_with(|| (load(), 1)));

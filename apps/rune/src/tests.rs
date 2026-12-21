@@ -1225,7 +1225,6 @@ fn the_reader_keeps_its_place_as_the_sidebar_comes_and_goes() {
     assert_eq!(scrolled(&rt), 1440.0, "from the button too");
 }
 
-/// The paragraph at the top of the page, and how far its top is from the page's.
 fn reading(rt: &Runtime<App>) -> (String, f32) {
     let view = crate::reader::scroll_key(rt.state.tab().panes[0].id);
     let all = rt.elements();
@@ -1239,7 +1238,6 @@ fn reading(rt: &Runtime<App>) -> (String, f32) {
     (name.into(), first.rect[1] - top)
 }
 
-/// Paragraphs of two to eight lines, from number `from` to `to`.
 fn tall(from: usize, to: usize) -> String {
     (from..to)
         .map(|i| format!("Paragraph {i}. {}\n\n", "The tide came in. ".repeat(12 + i * 7 % 40)))
@@ -1446,7 +1444,6 @@ fn a_picture_lost_in_a_reload_gives_the_window_back() {
     let picture = crate::zoom::Zoomed { pane: rt.state.tab().pane().id, row: 1, index: 0 };
     rt.click(&picture.id());
     assert_eq!(rt.state.zoomed, Some(picture));
-    // The row still has a picture, but not one that can be drawn.
     std::fs::write(&path, "# Pictures\n\n![Gone](gone.svg)\n\nMore.\n").unwrap();
     rt.update(|s, tx| {
         s.handle_changes(std::slice::from_ref(&path), tx);

@@ -114,7 +114,6 @@ impl Cmd {
 pub struct Location {
     pub path: PathBuf,
     pub row: usize,
-    /// How far into the row the page starts.
     pub offset: f64,
 }
 
@@ -171,8 +170,6 @@ impl LoadedDoc {
         self.doc.title.clone().unwrap_or_else(|| files::display_name(&self.path))
     }
 
-    /// This document read again in place of `old`: with its rows' names, and the `<details>` the
-    /// reader opened or closed there while it has as many, as they're known only by their place.
     pub fn keeping(self, old: Option<LoadedDoc>) -> LoadedDoc {
         let Some(old) = old else { return self };
         let rows = reader::kept_rows(&old, &self);
@@ -189,7 +186,6 @@ pub struct Pane {
     pub forward: Vec<Location>,
     /// The rows on screen, from the virtual list.
     pub visible: Range<usize>,
-    /// Where to put the page when next drawn: the first of these rows it has, back where it was.
     place: Vec<rune::ScrollAnchor>,
 }
 
@@ -209,7 +205,6 @@ impl Pane {
         self.doc.as_ref().map(|d| d.path.as_path())
     }
 
-    /// The index of the first of `place`'s rows its document has.
     fn first_left(&self, place: &[rune::ScrollAnchor]) -> Option<usize> {
         let doc = self.doc.as_ref()?;
         place
@@ -319,7 +314,6 @@ pub struct App {
     shown_tab: Option<u64>,
     pub quick_open: Option<QuickOpen>,
     pub sheet: Option<Sheet>,
-    /// The drag on a panel's edge, while there is one.
     pub edge_drag: rune_kit::headless::SplitDragState,
     pub toasts: ToastStack<String>,
     /// The pop-up menu Rune asked for where the system draws none of its own.
@@ -331,7 +325,6 @@ pub struct App {
     pub picture_zoom: rune_kit::ImageZoom,
     pub companion: crate::companion::Companion,
     pub watcher: Watcher,
-    /// The code block whose Copy button copied last.
     pub copied_code: usize,
     pub copy: CopyButtonState,
     pub waker: Option<rune::Waker>,
@@ -609,7 +602,6 @@ impl App {
         changed
     }
 
-    /// Times the toast out, waiting while the window is behind another.
     fn poll_toast(&mut self, tx: &mut Tx) -> bool {
         let now = self.clock;
         let page = if self.focused { ToastPage::Shown } else { ToastPage::Hidden };
@@ -671,7 +663,6 @@ impl App {
         changed
     }
 
-    /// Notes where the panes of tab `behind` are as they go.
     fn note_places(&self, behind: u64, tx: &mut Tx) {
         for pane in self.tabs.iter().filter(|t| t.id == behind).flat_map(|t| &t.panes) {
             let id = pane.id;
@@ -702,8 +693,6 @@ impl App {
         });
     }
 
-    /// Brings the Files tree in front up to date with the filter and the document. Returns
-    /// whether anything changed.
     pub fn sync_files(&mut self) -> bool {
         let front = self.front();
         let tab = &mut self.tabs[front];
@@ -866,7 +855,6 @@ impl App {
             changed = true;
         }
         if changed {
-            // Left open with nothing to draw, it would go on covering the window.
             if self.zoomed.is_some_and(|z| !crate::zoom::shows(self, z)) {
                 self.zoomed = None;
             }
@@ -1032,8 +1020,6 @@ impl App {
         self.refresh_find();
     }
 
-    /// Where pane `id` is reading, exactly, for the last entry of its history (Forward's, with
-    /// `forward`) if this handler adds one.
     fn note_place(&self, id: u64, forward: bool, tx: &mut Tx) {
         let Some(doc) = self.pane(id).and_then(|p| p.doc.as_ref()) else { return };
         let (path, rows) = (doc.path.clone(), doc.rows.clone());
@@ -1108,7 +1094,6 @@ impl App {
         self.scroll_to_row(pane, row, tx);
     }
 
-    /// The key of row `row` of pane `pane`'s document.
     pub fn row_key(&self, pane: u64, row: usize) -> Option<String> {
         let doc = self.pane(pane)?.doc.as_ref()?;
         Some(reader::row_key(pane, *doc.rows.get(row)?))
@@ -1141,7 +1126,6 @@ impl App {
         self.toast_for(format!("Couldn’t find {}.", files::display_name(path)), TOAST_PROBLEM);
     }
 
-    /// Shows one toast at a time: a new one takes the last one's place.
     fn toast_for(&mut self, text: String, secs: f64) {
         let (key, now) = ("toast".into(), self.clock);
         self.toasts.step(ToastEvent::Shown { key, options: text, secs: Some(secs), now });
@@ -1202,8 +1186,6 @@ impl App {
         }
     }
 
-    /// Shows the page of each HTML pane in front, and drops those of panes that are gone.
-    /// True when a pane got its slot, for the view to lay out.
     fn sync_web_views(&mut self) -> bool {
         let html = |p: &&Pane| p.doc.as_ref().is_some_and(|d| d.html);
         let alive: Vec<u64> =
@@ -1492,24 +1474,7 @@ impl App {
         q.set_selection(0, n);
     }
 
-    /// A field left focused after it's gone from the sidebar would keep taking the keys, so
-    /// they go to the document instead.
-    fn unfocus_undrawn_sidebar_fields(&mut self, tx: &mut Tx) {
-        let mode = self.sidebar_shown().then_some(self.prefs.sidebar_mode);
-        let had = self.files_filter.focused || self.folder_search.query.focused;
-        self.files_filter.focused &= mode == Some(SidebarMode::Files) && self.tab().scan.is_some();
-        self.folder_search.query.focused &= mode == Some(SidebarMode::Search);
-        if had && !self.files_filter.focused && !self.folder_search.query.focused {
-            tx.focus(reader::scroll_key(self.tab().pane().id), false);
-        }
-    }
-
     pub fn run(&mut self, cmd: Cmd, tx: &mut Tx) {
-        self.run_command(cmd, tx);
-        self.unfocus_undrawn_sidebar_fields(tx);
-    }
-
-    fn run_command(&mut self, cmd: Cmd, tx: &mut Tx) {
         if self.panel.is_some() {
             match cmd {
                 Cmd::CloseTab | Cmd::CloseWindow => tx.close_window(),
@@ -2074,7 +2039,6 @@ fn first_document(tree: &[files::TreeNode], folder: &Path) -> Option<PathBuf> {
     first(tree)
 }
 
-/// How many rows of a page to know its place by, should the first be gone when it comes back.
 const PLACE_ROWS: usize = 8;
 
 /// Rows either side of the visible ones whose pictures and formulas are made before they scroll
