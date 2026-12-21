@@ -1,3 +1,5 @@
+import geistMonoFont from '~/assets/fonts/GeistMono-Variable.woff2?url'
+import newsreaderItalicFont from '~/assets/fonts/Newsreader-Italic-Variable.woff2?url'
 import { createFileRoute } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 import { setResponseHeader } from '@tanstack/react-start/server'
@@ -8,10 +10,17 @@ import { LandingThemeShowcase } from '~/components/landing/theme-showcase'
 import { LandingReaderSection } from '~/components/landing/reader-section'
 import { LandingLatestRelease } from '~/components/landing/latest-release'
 import { LandingCta } from '~/components/landing/cta'
-import { DownloadBar } from '~/components/landing/download-bar'
 import { getReleases, releaseHeadline } from '~/lib/changelog'
 import { fetchLatestRelease } from '~/lib/github-releases'
-import { absoluteUrl, canonical, jsonLd, seo, SITE_URL } from '~/lib/seo'
+import {
+  absoluteUrl,
+  canonical,
+  jsonLd,
+  seo,
+  SITE_DESCRIPTION,
+  SITE_TITLE,
+  SITE_URL,
+} from '~/lib/seo'
 
 const loadHomeData = createServerFn({ method: 'GET' }).handler(async () => {
   const release = await fetchLatestRelease()
@@ -44,11 +53,19 @@ export const Route = createFileRoute('/')({
   loader: () => loadHomeData(),
   head: ({ loaderData }) => ({
     meta: seo({
-      title: 'Mdow: A Native Markdown Reader for macOS and Linux',
-      description:
-        'A fast, GPU-rendered markdown reader for your notes, docs and READMEs, written in Rust. Native Mermaid, math and code, your Omarchy theme, and answers from Claude, Codex, Cursor or OpenCode. Free and open source.',
+      title: SITE_TITLE,
+      description: SITE_DESCRIPTION,
     }),
-    links: [canonical('/')],
+    links: [
+      canonical('/'),
+      ...[newsreaderItalicFont, geistMonoFont].map((href) => ({
+        rel: 'preload',
+        as: 'font',
+        type: 'font/woff2',
+        href,
+        crossOrigin: 'anonymous' as const,
+      })),
+    ],
     scripts: [
       {
         type: 'application/ld+json',
@@ -72,11 +89,11 @@ export const Route = createFileRoute('/')({
             priceCurrency: 'USD',
           },
           featureList: [
-            'Companion chat with Claude Code, Codex, Cursor and OpenCode',
-            'Clickable source citations and reviewable edits',
-            'GPU-rendered markdown and local HTML reading',
-            'Native Mermaid diagrams and LaTeX math',
-            'Syntax highlighting',
+            'A companion that runs Claude Code, Codex, Cursor or OpenCode',
+            'Answers that list their sources, and edits you review',
+            'GPU-rendered markdown, and local HTML files',
+            'Mermaid diagrams and LaTeX math',
+            'Syntax highlighting for about 80 languages',
             'Omarchy theme support',
             'Folder browsing and document outlines',
           ],
@@ -105,7 +122,6 @@ function HomePage() {
       <LandingReaderSection />
       {latestRelease && <LandingLatestRelease release={latestRelease} />}
       <LandingCta release={release} />
-      <DownloadBar release={release} />
     </>
   )
 }

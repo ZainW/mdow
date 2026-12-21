@@ -24,25 +24,21 @@ interface GhRelease {
 }
 
 const REPO = 'ZainW/mdow'
-/** The Mac app, built on Rune like Mdow for Linux: `Mdow-Rune-<version>.zip`. */
-const MAC_RUNE = /^mdow-rune-\d+\.\d+\.\d+(-[0-9a-z.]+)?\.zip$/
+const MAC_ZIP = /^mdow-\d+\.\d+\.\d+(-[0-9a-z.]+)?\.zip$/
+const MAC_ZIP_BEFORE_2_0 = /^mdow-rune-\d+\.\d+\.\d+(-[0-9a-z.]+)?\.zip$/
 const LINUX_APPIMAGE = /^mdow-\d+\.\d+\.\d+(-[0-9a-z.]+)?-x86_64\.appimage$/
 
 export function parseRelease(release: GhRelease): ReleaseInfo | null {
   if (!release?.assets?.length) return null
 
-  let mac: string | null = null
-  let appImage: string | null = null
-  for (const asset of release.assets) {
-    const normalized = asset.name.toLowerCase()
-    if (MAC_RUNE.test(normalized)) mac = asset.browser_download_url
-    else if (LINUX_APPIMAGE.test(normalized)) appImage = asset.browser_download_url
-  }
+  const url = (name: RegExp) =>
+    release.assets.find((asset) => name.test(asset.name.toLowerCase()))?.browser_download_url ??
+    null
   return {
     version: release.tag_name.replace(/^v/, ''),
     publishedAt: release.published_at,
     htmlUrl: release.html_url,
-    assets: { mac, appImage },
+    assets: { mac: url(MAC_ZIP) ?? url(MAC_ZIP_BEFORE_2_0), appImage: url(LINUX_APPIMAGE) },
   }
 }
 

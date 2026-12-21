@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Platform-specific installation instructions
+description: Install Mdow on macOS or Linux
 category: Basics
 order: 2
 ---
@@ -11,16 +11,16 @@ Download the latest release from the [download page](/download) or [GitHub Relea
 
 ## macOS
 
-Mdow needs an Apple Silicon Mac running macOS 15 or newer. Download `Mdow-Rune-<version>.zip`
-from the [download page](/download), unzip it, and move `Mdow Rune.app` to Applications. It's
+Mdow needs an Apple Silicon Mac running macOS 15 or newer. Download `Mdow-<version>.zip`
+from the [download page](/download), unzip it, and move `Mdow.app` to Applications. It's
 signed and notarized.
 
-It is the same app as Mdow for Linux, drawn by its own GPU renderer, with the Mac's menu bar,
-Finder and web views where they belong.
+It is the same app as Mdow for Linux, with the Mac's menu bar and Finder. HTML files and
+printing use the system's WebKit.
 
-The earlier Mdow for Mac (`Mdow.app`, built in Swift) is retired and no longer gets updates;
-you can delete it once you've moved to this one, which keeps its own settings. The Electron
-version and Mdow Native's beta are retired too.
+Upgrading from 1.17 or 1.18? The app was called `Mdow Rune.app` then. Mdow copies its settings
+the first time it starts, unless it already has its own, and you can delete the old app. If you
+still have the retired Swift version, choose Replace when Finder asks. The Electron version and Mdow Native beta are also retired.
 
 ## Linux
 

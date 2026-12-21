@@ -10,6 +10,7 @@ interface DownloadButtonProps {
   className?: string
   variant?: 'primary' | 'secondary'
   size?: 'sm' | 'md' | 'lg'
+  'data-for'?: PlatformId
 }
 
 export function PlatformIcon({
@@ -30,10 +31,11 @@ export function DownloadButton({
   className,
   variant = 'primary',
   size = 'md',
+  'data-for': dataFor,
 }: DownloadButtonProps) {
   const cls = variant === 'primary' ? btnPrimary(size, className) : btnSecondary(size, className)
   return (
-    <a href={href} className={cls}>
+    <a href={href} className={cls} data-for={dataFor}>
       {platform && <PlatformIcon platform={platform} className="-ml-0.5 size-[17px]" />}
       {children}
     </a>

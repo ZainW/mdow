@@ -9,34 +9,23 @@ Do this on a clean `main` that matches `origin/main`. Do not skip changelog/RSS.
 
 ## 1. Version
 
-Bump `version` in the root `package.json`. The Mac bundle (`apps/rune/scripts/bundle.sh`) and the Linux packages read it, and the release workflow fails if it does not match the tag. Set the same `version` in `apps/rune/Cargo.toml` (the companion reports it to agents) and run `cargo check` in `apps/rune` so `Cargo.lock` follows. Leave `apps/web/package.json` alone.
+Bump `version` in the root `package.json` and the same `version` in `apps/rune/Cargo.toml`. Leave `apps/web/package.json` alone.
 
 Patch for fixes and small additions. Minor for user-facing features. Match recent history (`1.5.1` command palette, `1.4.1` native beta).
 
 ## 2. Changelog and static site files
 
-Edit `apps/web/content/changelog.md`:
-
-- Add `## vX.Y.Z` at the top, below the frontmatter and `# Changelog`
-- Put `Latest release.` on the new section
-- Remove `Latest release.` from the previous version
-- Concise bullets, not paragraphs
-
-Then regenerate RSS, synced public docs, and the sitemap:
+Add the new version's section to `apps/web/content/changelog.md` with concise `- ` bullets, not paragraphs. Then regenerate the static files:
 
 ```bash
 pnpm run --filter web generate:static
 ```
 
-Commit the updated `apps/web/public/changelog/rss.xml` (and any synced `apps/web/public/docs/*.md`). Existing RSS `pubDate` values stay; only the new version gets today's date.
+Commit the updated `apps/web/public/changelog/rss.xml` (and any synced `apps/web/public/docs/*.md`).
 
 ## 3. Verify
 
-```bash
-pnpm run typecheck && pnpm run lint && pnpm run fmt:check && pnpm run test
-```
-
-Fix failures before tagging.
+Run the `verify` skill.
 
 ## 4. Commit, push, tag
 
@@ -57,7 +46,7 @@ Do not force-push. Do not skip hooks.
 
 ## 5. GitHub Release notes
 
-Pushing the tag starts `.github/workflows/release.yml`. It creates a draft named after the tag, uploads the Mac app (the Rune app, `Mdow-Rune-X.Y.Z.zip`, signed and notarized), Mdow for Linux (the same Rune app as `Mdow-X.Y.Z-x86_64.AppImage`, built by `linux.yml`, with `Mdow-X.Y.Z-linux-SHA256SUMS`), then publishes with `--latest` once all of them are attached.
+Pushing the tag starts `.github/workflows/release.yml`. It creates a draft named after the tag and uploads the signed and notarized `Mdow-X.Y.Z.zip` for Mac, the `Mdow-X.Y.Z-x86_64.AppImage` built by `linux.yml`, and `Mdow-X.Y.Z-linux-SHA256SUMS`. Once all assets are attached, the workflow publishes the release with `--latest`.
 
 As soon as the draft exists, set notes from the changelog bullets (no `Latest release.` line):
 
@@ -89,9 +78,7 @@ Poll `gh run list --workflow=release.yml --branch vX.Y.Z` until the run succeeds
 gh release view vX.Y.Z
 ```
 
-The release must be published (not draft), marked latest, and include `Mdow-Rune-X.Y.Z.zip` and `Mdow-X.Y.Z-x86_64.AppImage`.
-
-There is no Homebrew tap updater in this repo. Skip it.
+The release must be published (not draft), marked latest, and include `Mdow-X.Y.Z.zip` and `Mdow-X.Y.Z-x86_64.AppImage`.
 
 ## 8. If something is already tagged
 

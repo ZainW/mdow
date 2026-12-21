@@ -43,9 +43,17 @@ fn fixture() -> TempDir {
 }
 
 fn runtime(paths: Vec<PathBuf>) -> Runtime<App> {
+    runtime_keyed("test", paths)
+}
+
+/// A window of its own key, for a test that sends its window a command: every `"test"` window
+/// reads the same queue.
+fn runtime_keyed(key: &str, paths: Vec<PathBuf>) -> Runtime<App> {
     let env = Env { system_dark: false, scale: 2.0 };
-    let mut rt =
-        Runtime::new(App::new("test".into(), paths), crate::ui::view, (1100.0, 800.0), env);
+    let init = || App::new("test".into(), Vec::new());
+    let spec = rune::AppSpec::new("test", (1100.0, 800.0), init, crate::ui::view);
+    let mut rt = crate::ui::draw_menus(rune::App::new(spec)).headless_runtime((1100.0, 800.0), env);
+    rt.state = App::new(key.into(), paths);
     rt.poll = Some(|s, now, tx| s.poll(now, tx));
     rt.frame(0.0);
     rt
@@ -250,7 +258,7 @@ fn searching_the_folder_opens_a_match_with_find_on_it() {
     assert_eq!((f.query.text.as_str(), f.matches.len(), f.current), ("needle", 2, Some(1)));
     let pane = rt.state.tab().pane().id;
     let row = f.matches[1].row;
-    assert!(rt.find(&crate::reader::row_key(pane, row)).is_some(), "scrolled to the match");
+    assert!(rt.find(&crate::reader::row_key(pane, row as u32)).is_some(), "scrolled to the match");
 }
 
 #[test]
@@ -280,6 +288,27 @@ fn an_html_hit_waits_for_its_page_and_another_document_cancels_it() {
     rt.update(|s, tx| s.open_in_front(&dir.join("README.md"), false, tx));
     rt.frame(2.0 / 60.0);
     assert_eq!(rt.state.web_reveal, None);
+}
+
+#[test]
+fn an_html_page_fills_its_pane_below_the_find_bar_and_hides_behind_a_layer() {
+    let dir = fixture();
+    std::fs::write(dir.join("page.html"), "<p>A page.</p>").unwrap();
+    let page = crate::files::normalize(&dir.join("page.html"));
+    let mut rt = runtime(vec![page]);
+    rt.frame(0.0);
+    rt.state.tab_mut().pane_mut().doc.as_mut().unwrap().html = true;
+    let step = |rt: &mut Runtime<App>, cmd: Option<Cmd>| {
+        rt.update(|s, tx| cmd.into_iter().for_each(|c| s.run(c, tx)));
+        (1..60).for_each(|i| {
+            rt.frame(i as f64 / 60.0);
+        });
+        rt.native_views().first().map(|v| v.rect)
+    };
+    let [x, y, w, h] = step(&mut rt, None).expect("the page is laid out");
+    assert_eq!(step(&mut rt, Some(Cmd::Find)), Some([x, y + 112.0, w, h - 112.0]), "in pixels");
+    rt.update(|s, _| s.close_find());
+    assert_eq!(step(&mut rt, Some(Cmd::QuickOpen)), None, "behind Quick Open");
 }
 
 #[test]
@@ -598,6 +627,85 @@ fn quick_open_ranks_headings_files_and_commands() {
     );
 }
 
+fn selection(rt: &mut Runtime<App>) -> String {
+    let mut text = String::new();
+    rt.update(|_, tx| text = tx.text_selection().map(|t| t.text().to_string()).unwrap_or_default());
+    text
+}
+
+#[test]
+fn a_selection_inside_one_block_copies_only_itself() {
+    let dir = fixture();
+    std::fs::write(dir.join("list.md"), "- Alpha\n- Bravo\n- Delta\n").unwrap();
+    let mut rt = runtime(vec![dir.join("list.md")]);
+    rt.frame(1.0 / 60.0);
+    let all = rt.elements();
+    let [x, y, w, h] = all.iter().find(|e| e.text.as_deref() == Some("Delta")).unwrap().rect;
+    rt.pointer_down(x - 1.0, y + h / 2.0);
+    rt.pointer_move(x + w + 20.0, y + h / 2.0);
+    rt.pointer_up(x + w + 20.0, y + h / 2.0);
+    rt.frame(2.0 / 60.0);
+    assert_eq!(selection(&mut rt), "Delta");
+}
+
+#[test]
+fn select_all_copies_every_row_when_the_last_block_has_no_text() {
+    let dir = fixture();
+    let long: String = (0..11_000).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    std::fs::write(dir.join("ruled.md"), long + "---\n").unwrap();
+    let mut rt = runtime(vec![dir.join("ruled.md")]);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.update_if(|s, tx| s.select_all(tx)));
+    rt.frame(2.0 / 60.0);
+    let text = selection(&mut rt);
+    assert_eq!(text.matches("Paragraph").count(), 11_000);
+}
+
+#[test]
+fn try_again_reloads_the_pane_it_is_in() {
+    let dir = fixture();
+    let (gone, other) = (dir.join("README.md"), dir.join("guide/intro.md"));
+    let mut rt = runtime_keyed("try-again", vec![gone.clone()]);
+    rt.update(|s, tx| s.run(Cmd::ToggleSplit, tx));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.open_in_front(&other, false, tx));
+    let focused = rt.state.tab().pane().id;
+    let left = rt.state.tab().panes.iter().find(|p| p.id != focused).unwrap().id;
+    let text = std::fs::read_to_string(&gone).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    rt.update(|s, tx| s.run(Cmd::ReloadPane(left), tx));
+    rt.frame(2.0 / 60.0);
+    let error = |rt: &Runtime<App>| rt.state.pane(left).unwrap().doc.as_ref().unwrap().error;
+    assert!(error(&rt).is_some());
+    std::fs::write(&gone, text).unwrap();
+    rt.click("error-retry");
+    rt.frame(3.0 / 60.0);
+    rt.frame(4.0 / 60.0);
+    assert_eq!(error(&rt), None);
+    assert_eq!(rt.state.tab().pane().id, focused, "the keyboard stays where it was");
+}
+
+#[test]
+fn find_next_after_a_folder_result_goes_to_the_one_after() {
+    let dir = fixture();
+    std::fs::write(dir.join("two.md"), "The needle.\n\nAnother needle.\n").unwrap();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.poll = Some(|s, now, tx| s.poll(now, tx));
+    rt.update(|s, tx| {
+        s.run(Cmd::Find, tx);
+        s.close_find();
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    let path = crate::files::normalize(&dir.join("two.md"));
+    rt.update(|s, tx| crate::folder_search::open_hit(s, &path, 0, false, tx));
+    rt.frame(10.0);
+    rt.update(|s, tx| s.run(Cmd::FindNext, tx));
+    assert_eq!(rt.state.find.as_ref().unwrap().current, Some(1));
+}
+
 #[test]
 fn select_all_copies_rows_that_were_never_on_screen() {
     let dir = fixture();
@@ -606,12 +714,31 @@ fn select_all_copies_rows_that_were_never_on_screen() {
     let mut rt = runtime(vec![dir.join("long.md")]);
     rt.frame(1.0 / 60.0);
     assert!(rt.update_if(|s, tx| s.select_all(tx)));
-    let pane = rt.state.tab().pane().id;
-    assert_eq!(rt.state.select_all, Some(pane));
-    let doc = rt.state.tab().pane().doc.as_ref().unwrap();
-    let text = crate::reader::plain_text(doc);
+    rt.frame(1.0 / 60.0);
+    let mut text = String::new();
+    rt.update(|_, tx| text = tx.text_selection().unwrap().text().into());
     assert!(text.starts_with("Paragraph 0."));
     assert!(text.ends_with("Paragraph 399."), "the whole document, not only mounted rows");
+}
+
+#[test]
+fn a_drag_keeps_the_rows_it_scrolls_past() {
+    let dir = fixture();
+    let long: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    std::fs::write(dir.join("long.md"), long).unwrap();
+    let mut rt = runtime(vec![dir.join("long.md")]);
+    rt.frame(1.0 / 60.0);
+    let (x, y) = rt.find(&crate::reader::row_key(rt.state.tab().pane().id, 1)).unwrap();
+    rt.pointer_down(x, y);
+    for _ in 0..40 {
+        rt.pointer_move(x, y + 200.0);
+        rt.wheel(x, y + 200.0, -200.0);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_move(x, y + 210.0);
+    rt.pointer_up(x, y + 210.0);
+    let text = rt.selected_text().unwrap();
+    assert!(text.contains("Paragraph 5.") && text.contains("Paragraph 100."), "{text}");
 }
 
 #[test]
@@ -659,7 +786,6 @@ fn every_picture_and_formula_drawn_is_requested() {
     // With nothing loaded, what the reader looks for is exactly what was requested.
     rt.update(|s, _| {
         s.media = crate::media::Media::default();
-        s.media_revision += 1;
     });
     rt.frame(2.0 / 60.0);
     let drawn: HashSet<String> = rt.state.media.missed.take().into_iter().collect();
@@ -697,7 +823,6 @@ fn pictures_and_formulas_in_a_line_stand_in_it_follow_links_and_copy_as_text() {
         std::thread::sleep(std::time::Duration::from_millis(10));
         rt.update(|s, _| {
             s.media.poll();
-            s.media_revision += 1;
         });
     }
     rt.frame(1.0 / 60.0);
@@ -752,7 +877,6 @@ fn with_pictures(doc: &str) -> (TempDir, Runtime<App>) {
         std::thread::sleep(std::time::Duration::from_millis(10));
         rt.update(|s, _| {
             s.media.poll();
-            s.media_revision += 1;
         });
     }
     rt.frame(1.0 / 60.0);
@@ -894,10 +1018,7 @@ fn bench_diagram_rows() {
     let drawn = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("diagram")).count();
     eprintln!("first frame {:?}, {drawn} diagrams", began.elapsed());
     for i in 1..=5 {
-        rt.update_if(|s, _| {
-            s.media_revision += 1;
-            true
-        });
+        rt.update_if(|_, _| true);
         let began = std::time::Instant::now();
         rt.frame(i as f64 / 60.0);
         eprintln!("rows rebuilt {:?}", began.elapsed());
@@ -935,6 +1056,715 @@ fn no_mac_key_symbols_off_the_mac() {
             panic!("scene {i} shows a Mac key: {line}{}", tree[at..].split('"').next().unwrap());
         }
     }
+}
+
+#[test]
+fn the_sidebar_gives_way_to_the_companion_in_a_narrow_window() {
+    let dir = fixture();
+    let app = App::new("test".into(), vec![dir.join("README.md")]);
+    let env = Env { system_dark: false, scale: 2.0 };
+    let mut rt = Runtime::new(app, crate::ui::view, (640.0, 420.0), env);
+    rt.update(|s, _| s.prefs = crate::prefs::update(|p| p.sidebar_open = true));
+    rt.frame(0.0);
+    let widths = |rt: &Runtime<App>| {
+        let all = rt.elements();
+        ["sidebar", "card", "companion"].map(|key| {
+            all.iter().rfind(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.rect[2])
+        })
+    };
+    assert_eq!(widths(&rt)[0], Some(240.0));
+
+    rt.update(|s, tx| s.run(Cmd::ToggleCompanion, tx));
+    rt.frame(1.0);
+    rt.frame(2.0);
+    let [sidebar, card, companion] = widths(&rt);
+    assert_eq!((sidebar, companion), (None, Some(300.0)));
+    assert!(card.unwrap() > 300.0, "the document keeps its room: {card:?}");
+    assert!(rt.state.prefs.sidebar_open, "the setting is left alone");
+
+    rt.update(|s, tx| s.run(Cmd::ToggleSidebar, tx));
+    rt.frame(3.0);
+    rt.frame(4.0);
+    assert!(rt.state.prefs.sidebar_open && !rt.state.companion.open);
+    assert_eq!(widths(&rt)[0], Some(240.0));
+
+    rt.update(|s, _| s.prefs.sidebar_width = 420.0);
+    rt.frame(5.0);
+    assert_eq!(widths(&rt)[0], Some(280.0));
+    assert_eq!(rt.state.prefs.sidebar_width, 420.0);
+}
+
+#[test]
+fn return_presses_the_focused_button() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|_, tx| tx.focus("quick-open", true));
+    rt.frame(1.0 / 60.0);
+    rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+    rt.frame(2.0 / 60.0);
+    assert!(rt.state.quick_open.is_some());
+}
+
+/// A diagram's height is a fraction of a point with the app's fonts, so it ends a hair below
+/// the top of the window after a jump to the heading under it.
+#[test]
+fn a_heading_jumped_to_is_the_one_the_outline_marks() {
+    let dir = fixture();
+    let path = dir.join("sections.md");
+    let section = |i: usize| {
+        format!(
+            "## Section {i}\n\n```mermaid\nflowchart LR\n  A[Edit] --> B[(Log)]\n  B --> C[Peer {i}]\n```\n\n"
+        )
+    };
+    let text: String = (0..8).map(section).chain([paragraphs(60)]).collect();
+    std::fs::write(&path, text).unwrap();
+    let env = Env { system_dark: false, scale: 2.0 };
+    let spec = rune::AppSpec {
+        fonts: crate::theme::FONTS,
+        families: (crate::theme::UI_FAMILY, crate::theme::MONO_FAMILY),
+        ..rune::AppSpec::new(
+            "test",
+            (1100.0, 800.0),
+            || App::new("test".into(), Vec::new()),
+            crate::ui::view,
+        )
+    };
+    let mut rt = rune::App::new(spec).headless_runtime((1100.0, 800.0), env);
+    rt.state = App::new("test".into(), vec![path]);
+    rt.frame(0.0);
+    let mut marked = Vec::new();
+    for heading in [3, 1, 6, 2, 7, 5, 4] {
+        let (pane, row) = {
+            let p = rt.state.tab().pane();
+            (p.id, p.doc.as_ref().unwrap().doc.headings[heading].row)
+        };
+        rt.update(|s, tx| s.scroll_to_row(pane, row, tx));
+        rt.frame(1.0);
+        rt.frame(2.0);
+        marked.push(rt.state.tab().pane().current_heading().unwrap());
+    }
+    assert_eq!(marked, [3, 1, 6, 2, 7, 5, 4]);
+}
+
+fn long_runtime(dir: &TempDir, lines: usize) -> (PathBuf, Runtime<App>) {
+    let path = crate::files::normalize(&dir.join("long.md"));
+    std::fs::write(&path, paragraphs(lines)).unwrap();
+    let mut rt = runtime(vec![path.clone()]);
+    rt.on_key = Some(crate::ui::on_key);
+    (path, rt)
+}
+
+fn paragraphs(n: usize) -> String {
+    (0..n).map(|i| format!("Paragraph {i}.\n\n")).collect()
+}
+
+fn press(rt: &mut Runtime<App>, key: rune::Key, cmd: bool) {
+    rt.key(rune::KeyEvent { key, mods: rune::Mods { cmd, ..rune::Mods::default() } });
+    rt.frame(1.0 / 60.0);
+}
+
+fn scrolled(rt: &Runtime<App>) -> f32 {
+    let pane = rt.state.tab().pane().id;
+    let top = |key: String| {
+        let all = rt.elements();
+        all.iter().find(|e| !e.exiting && e.key.as_ref() == Some(&key)).map(|e| e.rect[1])
+    };
+    top(crate::reader::scroll_key(pane)).unwrap() - top(crate::reader::rows_key(pane)).unwrap()
+}
+
+fn scroll_to(rt: &mut Runtime<App>, y: f32) {
+    let key = crate::reader::scroll_key(rt.state.tab().pane().id);
+    rt.update(|_, tx| tx.scroll_to_y(key, y));
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn escape_closes_find_and_leaves_no_link_to_press() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.on_key = Some(crate::ui::on_key);
+    let readme = current(&rt);
+    for close_from_field in [true, false] {
+        press(&mut rt, rune::Key::Command('f'), true);
+        if !close_from_field {
+            rt.update(|_, tx| tx.blur());
+            rt.frame(1.0 / 60.0);
+        }
+        press(&mut rt, rune::Key::Escape, false);
+        assert!(rt.state.find.is_none());
+        press(&mut rt, rune::Key::Enter, false);
+        assert_eq!(current(&rt), readme, "Return opens nothing");
+    }
+}
+
+#[test]
+fn find_searches_from_where_it_opened_and_remembers_its_search() {
+    let dir = fixture();
+    let filler = paragraphs(60);
+    std::fs::write(dir.join("find.md"), format!("cat\n\n{filler}cat\n\n{filler}cable\n\ncat\n"))
+        .unwrap();
+    let mut rt = runtime(vec![dir.join("find.md")]);
+    let search = |rt: &mut Runtime<App>, text: &str| {
+        rt.update(|s, tx| {
+            s.find.as_mut().unwrap().query.replace_text(text);
+            s.find_changed(tx);
+        });
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    let at = |rt: &Runtime<App>| rt.state.find.as_ref().and_then(|f| f.current);
+    rt.update(|s, tx| s.run(Cmd::Find, tx));
+    search(&mut rt, "ca");
+    assert_eq!(at(&rt), Some(0));
+    search(&mut rt, "cab");
+    assert!(rt.state.tab().pane().visible.start > 60, "the match is in view");
+    search(&mut rt, "ca");
+    assert_eq!(at(&rt), Some(0), "a longer word's match doesn't move the start");
+
+    rt.update(|s, tx| s.find_step(true, tx));
+    assert_eq!(at(&rt), Some(1));
+    rt.update(|s, _| s.close_find());
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.run(Cmd::FindNext, tx));
+    assert_eq!(rt.state.find.as_ref().unwrap().query.text, "ca");
+    assert_eq!(at(&rt), Some(2), "Find Next goes on from the match it left");
+
+    rt.update(|s, tx| {
+        s.open_in_front(&dir.join("find.md"), true, tx);
+        s.close_find();
+        s.run(Cmd::FindNext, tx);
+    });
+    assert_eq!(at(&rt), Some(0));
+}
+
+#[test]
+fn find_stays_on_the_pane_it_opened_in() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|s, tx| {
+        s.run(Cmd::ToggleSplit, tx);
+        s.tab_mut().focus = 0;
+        s.run(Cmd::Find, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let first = rt.state.tab().panes[0].id;
+    rt.update(|s, tx| {
+        s.tab_mut().focus = 1;
+        s.find.as_mut().unwrap().query.replace_text("thing");
+        s.find_changed(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.find.as_ref().unwrap().pane, first);
+    let all = rt.elements();
+    let rect = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+    let (bar, pane) = (rect("find-bar"), rect(&format!("pane-{first}")));
+    assert!(bar[0] >= pane[0] && bar[0] + bar[2] <= pane[0] + pane[2] + 0.5, "{bar:?} {pane:?}");
+    drop(all);
+    rt.update(|s, tx| s.run(Cmd::NewTab, tx));
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.find.is_none(), "it doesn't follow to an empty tab");
+}
+
+#[test]
+fn a_layer_over_the_window_takes_the_shortcuts() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md"), dir.join("guide/intro.md")]);
+    rt.on_key = Some(crate::ui::on_key);
+    let sidebar = rt.state.prefs.sidebar_open;
+    let zoom = rt.state.prefs.zoom;
+    rt.update(|s, tx| {
+        s.run(Cmd::QuickOpen, tx);
+        s.sheet = Some(crate::app::Sheet::Settings);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        s.run(Cmd::ToggleSidebar, tx);
+        s.run(Cmd::ZoomIn, tx);
+        s.run(Cmd::ToggleSplit, tx);
+    });
+    assert_eq!((rt.state.prefs.sidebar_open, rt.state.prefs.zoom), (sidebar, zoom));
+    assert_eq!(rt.state.tab().panes.len(), 1);
+    rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+    assert!(rt.state.sheet.is_none() && rt.state.quick_open.is_some());
+    rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+    assert!(rt.state.quick_open.is_none());
+    assert_eq!(rt.state.tabs.len(), 2, "the tabs behind stay open");
+    let picture = crate::zoom::Zoomed { pane: rt.state.tab().pane().id, row: 0, index: 0 };
+    rt.update(|s, tx| {
+        s.zoomed = Some(picture);
+        s.run(Cmd::QuickOpen, tx);
+    });
+    assert!(rt.state.zoomed.is_none() && rt.state.quick_open.is_some());
+    rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+    rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+    assert_eq!(rt.state.tabs.len(), 1);
+}
+
+#[test]
+fn holding_a_shortcut_repeats_only_what_moves() {
+    let dir = fixture();
+    let paths = ["README.md", "guide/intro.md"].map(|p| dir.join(p));
+    let mut rt = runtime(paths.to_vec());
+    rt.on_key = Some(crate::ui::on_key);
+    let hold = |rt: &mut Runtime<App>, key: rune::Key, mods: rune::Mods| {
+        let ev = rune::KeyEvent { key, mods };
+        rt.key(ev.clone());
+        rt.frame(1.0 / 60.0);
+        for _ in 0..2 {
+            rt.repeat_key(ev.clone());
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    let cmd = rune::Mods { cmd: true, ..rune::Mods::default() };
+    hold(&mut rt, rune::Key::Command('t'), cmd);
+    assert_eq!(rt.state.tabs.len(), 3, "one new tab");
+    hold(&mut rt, rune::Key::Command('w'), cmd);
+    assert_eq!(rt.state.tabs.len(), 2, "one closed");
+    let from = rt.state.active;
+    hold(&mut rt, rune::Key::Tab, rune::Mods { ctrl: true, ..rune::Mods::default() });
+    assert_eq!(rt.state.active, (from + 3) % 2, "three tabs along");
+}
+
+#[test]
+fn the_reader_keeps_its_place_as_the_sidebar_comes_and_goes() {
+    let dir = fixture();
+    let (_, mut rt) = long_runtime(&dir, 300);
+    rt.update(|s, _| s.prefs = crate::prefs::update(|p| p.sidebar_open = true));
+    rt.frame(1.0 / 60.0);
+    scroll_to(&mut rt, 1440.0);
+    assert_eq!(scrolled(&rt), 1440.0);
+    for open in [false, true] {
+        rt.update(|s, tx| s.run(Cmd::ToggleSidebar, tx));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.prefs.sidebar_open, open);
+        assert_eq!(scrolled(&rt), 1440.0, "sidebar open: {open}");
+        let docs = rt.elements().iter().filter(|e| e.key.as_deref() == Some("card")).count();
+        assert_eq!(docs, 1, "the document isn't drawn twice on the way");
+    }
+    rt.click("sidebar-toggle");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(scrolled(&rt), 1440.0, "from the button too");
+}
+
+fn reading(rt: &Runtime<App>) -> (String, f32) {
+    let view = crate::reader::scroll_key(rt.state.tab().panes[0].id);
+    let all = rt.elements();
+    let top = all.iter().find(|e| !e.exiting && e.key.as_ref() == Some(&view)).unwrap().rect[1];
+    let first = all.iter().find(|e| {
+        e.rect[1] + e.rect[3] > top + 1.0
+            && e.text.as_ref().is_some_and(|t| t.starts_with("Paragraph"))
+    });
+    let first = first.expect("a paragraph is on the page");
+    let name = first.text.as_deref().unwrap().split('.').next().unwrap();
+    (name.into(), first.rect[1] - top)
+}
+
+fn tall(from: usize, to: usize) -> String {
+    (from..to)
+        .map(|i| format!("Paragraph {i}. {}\n\n", "The tide came in. ".repeat(12 + i * 7 % 40)))
+        .collect()
+}
+
+#[test]
+fn a_reload_keeps_the_line_being_read_wherever_it_moves_to() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 1);
+    let write = |rt: &mut Runtime<App>, text: String| {
+        std::fs::write(&path, text).unwrap();
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(&path), tx);
+        });
+        for dt in [0.12, 0.05, 0.05, 0.02] {
+            rt.frame(dt);
+        }
+    };
+    write(&mut rt, tall(0, 200));
+    scroll_to(&mut rt, 6130.0);
+    let before = reading(&rt);
+    assert!(before.1 < -20.0, "partway into a paragraph: {before:?}");
+    let n: usize = before.0["Paragraph ".len()..].parse().unwrap();
+    let edited = tall(n, n + 1).replacen("tide", "slow tide", 1);
+    for (what, text) in [
+        ("added above", format!("New.\n\n- One\n- Two\n\n{}", tall(0, 200))),
+        ("added above, and further down", format!("{}New.\n\n{}", tall(0, 190), tall(190, 200))),
+        ("removed above", tall(5, 200)),
+        ("edited in two places above", format!("{}Else.\n\n{}", tall(5, 9), tall(12, 200))),
+        ("the paragraph itself", format!("{}{edited}{}", tall(3, n), tall(n + 1, 200))),
+    ] {
+        write(&mut rt, text);
+        assert_eq!(reading(&rt), before, "{what}");
+    }
+    rt.update(|s, tx| s.run(Cmd::Reload, tx));
+    for dt in [0.12, 0.05, 0.05, 0.02] {
+        rt.frame(dt);
+    }
+    assert_eq!(reading(&rt), before, "reloaded by hand");
+    let top_of = |rt: &Runtime<App>, n: usize| {
+        let name = format!("Paragraph {n}.");
+        let all = rt.elements();
+        all.iter().find(|e| e.text.as_ref().is_some_and(|t| t.starts_with(&name))).unwrap().rect[1]
+    };
+    let next = top_of(&rt, n + 1);
+    write(&mut rt, tall(0, n) + &tall(n + 1, 200));
+    assert_eq!(top_of(&rt, n + 1), next, "the next stays, when it's gone");
+    scroll_to(&mut rt, 0.0);
+    write(&mut rt, format!("Paragraph new. First.\n\n{}", tall(5, 200)));
+    assert_eq!(reading(&rt).0, "Paragraph new", "what's added at the top shows there");
+}
+
+#[test]
+fn tabs_history_and_a_split_come_back_to_the_line_being_read() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 1);
+    let other = dir.join("other.md");
+    std::fs::write(&other, tall(300, 500)).unwrap();
+    std::fs::write(&path, tall(0, 200)).unwrap();
+    rt.update(|s, tx| s.open_in_front(&other, false, tx));
+    rt.frame(0.02);
+    rt.update(|s, tx| s.run(Cmd::Back, tx));
+    rt.frame(0.02);
+    scroll_to(&mut rt, 6130.0);
+    let before = reading(&rt);
+    assert!(before.1 < -20.0, "partway into a paragraph: {before:?}");
+    let settle = |rt: &mut Runtime<App>| {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+
+    rt.update(|s, tx| s.open_in_front(&other, false, tx));
+    settle(&mut rt);
+    assert_eq!(scrolled(&rt), 0.0, "another document starts at its top");
+    scroll_to(&mut rt, 2130.0);
+    let there = reading(&rt);
+    rt.update(|s, tx| s.run(Cmd::Back, tx));
+    settle(&mut rt);
+    assert_eq!(reading(&rt), before, "Back");
+    rt.update(|s, tx| s.run(Cmd::Forward, tx));
+    settle(&mut rt);
+    assert_eq!(reading(&rt), there, "Forward");
+    rt.update(|s, tx| s.run(Cmd::Back, tx));
+    settle(&mut rt);
+
+    let first = rt.state.tab().id;
+    rt.update(|s, tx| s.open_in_front(&other, true, tx));
+    settle(&mut rt);
+    assert_eq!(scrolled(&rt), 0.0, "a new tab starts at the top");
+    rt.click(&format!("t-{first}"));
+    settle(&mut rt);
+    assert_eq!(reading(&rt), before, "a tab coming forward");
+
+    for panes in [2, 1] {
+        rt.update(|s, tx| s.run(Cmd::ToggleSplit, tx));
+        settle(&mut rt);
+        assert_eq!(rt.state.tab().panes.len(), panes);
+        assert_eq!(reading(&rt), before, "{panes} panes");
+    }
+}
+
+#[test]
+fn a_save_in_two_steps_keeps_the_document_and_its_place() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 300);
+    scroll_to(&mut rt, 900.0);
+    let blocks = |rt: &Runtime<App>| {
+        rt.state.tab().pane().doc.as_ref().map(|d| (d.doc.blocks.len(), d.error)).unwrap()
+    };
+    let change = |rt: &mut Runtime<App>| {
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(&path), tx);
+        });
+    };
+    let empty: fn(&Path) = |p| std::fs::write(p, "").unwrap();
+    let remove: fn(&Path) = |p| std::fs::remove_file(p).unwrap();
+    for (n, step) in [(301, empty), (302, remove)] {
+        step(&path);
+        change(&mut rt);
+        rt.frame(0.12);
+        rt.frame(0.02);
+        assert_eq!(blocks(&rt).1, None);
+        assert!(blocks(&rt).0 >= 300, "the half-saved document isn't shown");
+        std::fs::write(&path, paragraphs(n)).unwrap();
+        change(&mut rt);
+        rt.frame(0.05);
+        assert_ne!(blocks(&rt).0, n, "it waits for the save to settle");
+        rt.frame(0.06);
+        rt.frame(0.02);
+        assert_eq!(blocks(&rt), (n, None));
+        assert_eq!(scrolled(&rt), 900.0);
+    }
+    empty(&path);
+    change(&mut rt);
+    rt.frame(0.12);
+    rt.frame(0.32);
+    assert_eq!(blocks(&rt), (0, None));
+    remove(&path);
+    change(&mut rt);
+    rt.frame(0.12);
+    rt.frame(0.32);
+    assert_eq!(blocks(&rt).1, Some(crate::files::ErrorKind::NotFound));
+}
+
+#[test]
+fn a_toast_goes_on_its_own_but_waits_for_the_window() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.window_focus(true);
+    rt.update(|s, tx| s.run(Cmd::CopyPath, tx));
+    rt.frame(1.0 / 60.0);
+    rt.frame(3.0);
+    assert!(rt.state.toasts.front().is_some());
+    rt.window_focus(false);
+    rt.frame(0.01);
+    rt.frame(10.0);
+    assert!(rt.state.toasts.front().is_some(), "not behind another window");
+    rt.window_focus(true);
+    rt.frame(0.01);
+    rt.frame(0.5);
+    assert!(rt.state.toasts.front().is_some(), "it goes on from what was left");
+    rt.frame(0.6);
+    assert!(rt.state.toasts.front().is_none());
+
+    let pane = rt.state.tab().pane().id;
+    rt.update(|s, tx| s.open_link(pane, "gone.md", tx));
+    assert_eq!(rt.state.toasts.front().unwrap().options, "Couldn’t find gone.md.");
+    rt.frame(0.01);
+    rt.frame(5.0);
+    assert!(rt.state.toasts.front().is_some(), "a problem stays longer");
+    rt.frame(1.1);
+    assert!(rt.state.toasts.front().is_none());
+}
+
+#[test]
+fn a_toast_goes_from_a_focused_window_whatever_covers_it() {
+    let dir = fixture();
+    let covers: [fn(&mut App, &mut rune::Tx); 3] =
+        [|_, _| {}, |s, tx| s.run(Cmd::QuickOpen, tx), |s, tx| s.run(Cmd::Settings, tx)];
+    for (i, cover) in covers.into_iter().enumerate() {
+        let mut rt = runtime(vec![dir.join("README.md")]);
+        rt.window_focus(true);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.focused, "window {i} hears its focus");
+        rt.update(|s, tx| {
+            s.run(Cmd::CopyPath, tx);
+            cover(s, tx);
+        });
+        rt.frame(1.0 / 60.0);
+        rt.frame(8.0);
+        assert!(rt.state.toasts.front().is_none(), "window {i}");
+    }
+
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.panel = Some(crate::app::Sheet::Settings));
+    rt.frame(1.0 / 60.0);
+    rt.window_focus(true);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.focused, "the Settings window hears its focus too");
+}
+
+#[test]
+fn a_picture_lost_in_a_reload_gives_the_window_back() {
+    let (dir, mut rt) = with_pictures("# Pictures\n\n![A](a.svg)\n");
+    rt.on_key = Some(crate::ui::on_key);
+    let path = crate::files::normalize(&dir.join("pictures.md"));
+    let picture = crate::zoom::Zoomed { pane: rt.state.tab().pane().id, row: 1, index: 0 };
+    rt.click(&picture.id());
+    assert_eq!(rt.state.zoomed, Some(picture));
+    std::fs::write(&path, "# Pictures\n\n![Gone](gone.svg)\n\nMore.\n").unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&path), tx);
+    });
+    rt.frame(0.12);
+    rt.frame(0.02);
+    assert_eq!(rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks.len(), 3, "it reloaded");
+    assert_eq!(rt.state.zoomed, None);
+    press(&mut rt, rune::Key::Command('t'), true);
+    assert_eq!(rt.state.tabs.len(), 2, "the shortcuts work again");
+}
+
+#[test]
+fn escape_closes_an_opened_picture_before_what_is_under_it() {
+    let (_dir, mut rt) = with_pictures("# Pictures\n\n![A](a.svg)\n");
+    let picture = crate::zoom::Zoomed { pane: rt.state.tab().pane().id, row: 1, index: 0 };
+    rt.update(|s, tx| {
+        s.run(Cmd::Find, tx);
+        s.zoomed = Some(picture);
+    });
+    let escape = rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() };
+    rt.update(|s, tx| {
+        crate::ui::on_key(s, &escape, tx);
+    });
+    assert!(rt.state.zoomed.is_none() && rt.state.find.is_some());
+}
+
+#[test]
+fn an_unreadable_file_takes_the_focus_as_a_document_does() {
+    let dir = fixture();
+    let huge = std::fs::File::create(dir.join("huge.md")).unwrap();
+    huge.set_len(crate::files::MAX_DOCUMENT_BYTES + 1).unwrap();
+    std::fs::write(dir.join("links.md"), "[Too big](huge.md)\n").unwrap();
+    let mut rt = runtime(vec![dir.join("links.md")]);
+    rt.on_key = Some(crate::ui::on_key);
+    rt.update(|s, _| s.prefs = crate::prefs::update(|p| p.sidebar_open = true));
+    rt.frame(1.0 / 60.0);
+    let width = rt.state.prefs.sidebar_width;
+    let pane = rt.state.tab().pane().id;
+    let load = |rt: &Runtime<App>| rt.state.tab().pane().doc.as_ref().and_then(|d| d.error);
+    rt.update(|s, tx| s.open_link(pane, "huge.md", tx));
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(load(&rt).is_some(), "it can't be read");
+    press(&mut rt, rune::Key::Right, false);
+    assert_eq!(rt.state.prefs.sidebar_width, width, "the arrows don't resize the sidebar");
+    let key = crate::reader::scroll_key(pane);
+    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_ref() == Some(&key)));
+}
+
+#[test]
+fn find_starts_over_from_the_readers_place_in_another_pane() {
+    let dir = fixture();
+    let (_, mut rt) = long_runtime(&dir, 60);
+    rt.update(|s, tx| {
+        s.run(Cmd::ToggleSplit, tx);
+        s.tab_mut().focus = 0;
+        s.run(Cmd::Find, tx);
+        s.find.as_mut().unwrap().query.replace_text("Paragraph");
+        s.find_changed(tx);
+        s.find_step(true, tx);
+        s.find_step(true, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let at = |rt: &Runtime<App>| rt.state.find.as_ref().and_then(|f| f.current);
+    assert_eq!(at(&rt), Some(2));
+    rt.update(|s, tx| {
+        s.tab_mut().focus = 1;
+        s.run(Cmd::Find, tx);
+    });
+    assert_eq!(rt.state.find.as_ref().unwrap().pane, rt.state.tab().panes[1].id);
+    assert_eq!(at(&rt), Some(0));
+    rt.update(|s, tx| s.find_step(true, tx));
+    assert_eq!(at(&rt), Some(0), "the first step goes to it, not past it");
+}
+
+#[test]
+fn a_search_field_the_companion_hid_leaves_the_keyboard_alone() {
+    let dir = fixture();
+    let app = App::new("test".into(), vec![dir.join("README.md")]);
+    let env = Env { system_dark: false, scale: 2.0 };
+    let mut rt = Runtime::new(app, crate::ui::view, (640.0, 420.0), env);
+    rt.frame(0.0);
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::Sidebar(crate::prefs::SidebarMode::Search), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.folder_search.query.focused);
+    for _ in 0..2 {
+        rt.update(|s, tx| s.run(Cmd::ToggleCompanion, tx));
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.folder_search.query.focused);
+    }
+}
+
+#[test]
+fn a_files_filter_that_isnt_drawn_leaves_the_keyboard_alone() {
+    use crate::prefs::SidebarMode;
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    let hiders = [
+        Cmd::ToggleSidebar,
+        Cmd::Sidebar(SidebarMode::Files),
+        Cmd::Sidebar(SidebarMode::Outline),
+        Cmd::FindInFolder,
+    ];
+    for hide in hiders {
+        rt.update(|s, tx| {
+            s.set_folder(&dir);
+            s.files_filter.focused = true;
+            s.run(Cmd::ZoomIn, tx);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.files_filter.focused, "still drawn before {hide:?}");
+        rt.update(|s, tx| s.run(hide.clone(), tx));
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.files_filter.focused, "after {hide:?}");
+        if hide != Cmd::FindInFolder {
+            let document = crate::reader::scroll_key(rt.state.tab().pane().id);
+            let mut focused = None;
+            rt.update(|_, tx| focused = tx.focused().map(str::to_owned));
+            assert_eq!(focused, Some(document), "the document has the keys after {hide:?}");
+        }
+    }
+}
+
+#[test]
+fn up_and_down_scroll_the_document_when_nothing_else_takes_them() {
+    let dir = fixture();
+    let (_, mut rt) = long_runtime(&dir, 300);
+    press(&mut rt, rune::Key::Down, false);
+    press(&mut rt, rune::Key::Down, false);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(scrolled(&rt), 80.0);
+    press(&mut rt, rune::Key::Up, false);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(scrolled(&rt), 40.0);
+
+    rt.update(|s, tx| s.run(Cmd::Find, tx));
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, rune::Key::Down, false);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(scrolled(&rt), 40.0, "a field keeps its arrows");
+}
+
+#[test]
+fn the_sidebar_edge_takes_the_keyboard_and_escape_undoes_a_drag() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.on_key = Some(crate::ui::on_key);
+    rt.update(|s, _| {
+        s.prefs = crate::prefs::update(|p| {
+            p.sidebar_open = true;
+            p.sidebar_width = 240.0;
+        })
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.focus("sidebar-resize", true));
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, rune::Key::Right, false);
+    assert_eq!(crate::prefs::get().sidebar_width, 248.0);
+    press(&mut rt, rune::Key::Left, false);
+    assert_eq!(crate::prefs::get().sidebar_width, 240.0);
+
+    let (x, y) = rt.find("sidebar-resize").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 60.0, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.prefs.sidebar_width, 300.0);
+    press(&mut rt, rune::Key::Escape, false);
+    assert_eq!(rt.state.prefs.sidebar_width, 240.0);
+    assert_eq!(crate::prefs::get().sidebar_width, 240.0);
+}
+
+#[test]
+fn showing_search_puts_the_keyboard_in_its_field() {
+    use crate::prefs::SidebarMode;
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::Sidebar(SidebarMode::Search), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.folder_search.query.focused);
+    rt.update(|s, tx| s.run(Cmd::Sidebar(SidebarMode::Files), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.folder_search.query.focused);
 }
 
 /// How long a frame takes while a reply streams into a long chat in the companion.
@@ -1056,4 +1886,95 @@ fn bench_folder() {
         times.sort();
         eprintln!("quick open {query:>7}: {n} items, best {:?}, median {:?}", times[0], times[2]);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_more_menu_opens_picks_and_closes() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.click("more");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("popup-item-split").is_some(), "Mdow draws the menu itself");
+    rt.click("popup-item-split");
+    rt.frame(1.0);
+    assert_eq!(rt.state.tab().panes.len(), 2);
+    assert!(rt.state.popup.is_none());
+
+    rt.click("more");
+    rt.frame(2.0);
+    assert!(rt.state.popup.is_some());
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(3.0);
+    assert!(rt.state.popup.is_none(), "Escape closes it");
+    assert_eq!(rt.state.tab().panes.len(), 2);
+}
+
+#[test]
+fn a_launch_opens_the_paths_that_exist() {
+    let dir = fixture();
+    let readme = dir.join("README.md");
+    let args = ["--flag", "README.md", "gone.md", "-NSDocumentRevisionsDebugMode", "guide"];
+    assert_eq!(crate::paths_in(args, &dir), std::slice::from_ref(&readme));
+    assert_eq!(crate::paths_in([readme.clone()], Path::new("/")), [readme]);
+}
+
+#[test]
+fn settings_steppers_step_once_a_press_and_repeat_while_held() {
+    let mut rt = runtime(vec![]);
+    rt.state.prefs = crate::prefs::update(|p| p.text_size = 16.0);
+    rt.update(|s, _| s.sheet = Some(crate::app::Sheet::Settings));
+    let run = |rt: &mut Runtime<App>, seconds: f32| {
+        for _ in 0..(seconds * 100.0).round() as usize {
+            rt.frame(0.01);
+        }
+    };
+    let key = |key| rune::KeyEvent { key, mods: rune::Mods::default() };
+    let size = |rt: &Runtime<App>| rt.state.prefs.text_size;
+    run(&mut rt, 1.0);
+
+    let [x, y, w, h] = rt.presented("text-larger").unwrap().0;
+    let at = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_down(at.0, at.1);
+    run(&mut rt, 0.1);
+    assert_eq!(size(&rt), 17.0, "on the way down");
+    rt.pointer_up(at.0, at.1);
+    run(&mut rt, 1.0);
+    assert_eq!(size(&rt), 17.0, "once a click");
+
+    rt.pointer_down(at.0, at.1);
+    run(&mut rt, 0.35);
+    assert_eq!(size(&rt), 18.0, "it waits before repeating");
+    run(&mut rt, 0.35);
+    let held = size(&rt);
+    assert!((21.0..=24.0).contains(&held), "about every 60 ms after that: {held}");
+    rt.pointer_up(at.0, at.1);
+    run(&mut rt, 1.0);
+    assert_eq!(size(&rt), held, "letting go stops it");
+
+    for (k, name) in [(rune::Key::Text(" ".into()), "Space"), (rune::Key::Enter, "Return")] {
+        let before = size(&rt);
+        rt.update(|_, tx| tx.focus("text-smaller", true));
+        run(&mut rt, 0.05);
+        rt.key(key(k));
+        run(&mut rt, 1.0);
+        assert_eq!(size(&rt), before - 1.0, "{name} steps once");
+    }
+
+    let largest = crate::prefs::TEXT_SIZES.1;
+    rt.state.prefs = crate::prefs::update(|p| p.text_size = largest - 1.0);
+    run(&mut rt, 0.1);
+    rt.pointer_down(at.0, at.1);
+    run(&mut rt, 1.0);
+    rt.pointer_up(at.0, at.1);
+    assert_eq!(size(&rt), largest, "a held press stops at the end");
+    run(&mut rt, 0.1);
+    assert!(!rt.take_announcements().is_empty(), "each step is read out");
+    rt.pointer_down(at.0, at.1);
+    run(&mut rt, 1.0);
+    rt.pointer_up(at.0, at.1);
+    rt.update(|_, tx| tx.focus("text-larger", true));
+    rt.key(key(rune::Key::Enter));
+    run(&mut rt, 0.1);
+    assert_eq!(rt.take_announcements(), [], "a button at its end does nothing");
 }

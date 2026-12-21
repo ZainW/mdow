@@ -1,7 +1,3 @@
 export type PlatformId = 'mac' | 'linux'
 
-export function detectPlatform(userAgent: string): PlatformId {
-  if (userAgent.includes('Mac')) return 'mac'
-  if (userAgent.includes('Linux')) return 'linux'
-  return 'mac'
-}
+export const PLATFORM_SCRIPT = `(function(){try{var n=navigator,u=n.userAgent,m=/Macintosh/.test(u);var p=/iPhone|iPad|iPod|Android/.test(u)||(m&&n.maxTouchPoints>1)?'mobile':m?'mac':/Linux/.test(u)?'linux':'';if(p)document.documentElement.dataset.platform=p}catch(e){}})()`

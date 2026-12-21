@@ -20,23 +20,9 @@ struct Out<'a> {
     html: String,
 }
 
-/// A `file://` URL for `path`, with the characters URLs reserve escaped.
-fn file_url(path: &Path) -> String {
-    let mut out = String::from("file://");
-    for b in path.to_string_lossy().bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
 fn image_url(src: &ImageSrc) -> Option<String> {
     match src {
-        ImageSrc::File(p) => Some(file_url(p)),
+        ImageSrc::File(p) => rune_url::Url::from_file_path(p).ok().map(String::from),
         ImageSrc::Remote(u) => Some(u.clone()),
         ImageSrc::Missing => None,
     }
@@ -327,7 +313,7 @@ dt {{ font-weight: 600 }} dd {{ margin: .2em 0 .6em 1.5em }}
 pub fn write_temp(doc: &Doc, source: &Path, body_family: &str) -> Option<PathBuf> {
     let title = doc.title.clone().unwrap_or_else(|| crate::files::display_name(source));
     let page = html(doc, &title, body_family);
-    let dir = std::env::temp_dir().join("mdow-rune-print");
+    let dir = std::env::temp_dir().join("mdow-print");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{}.html", std::process::id()));
     std::fs::write(&path, page).ok()?;
@@ -361,7 +347,7 @@ mod tests {
         let page = html(&doc, "d", "Charter");
         assert!(page.contains("<div class=\"diagram\"><svg"), "{page}");
         assert!(page.contains(">Alpha</text>"), "{page}");
-        assert!(page.contains("<pre><code>kanban"), "{page}");
+        assert!(page.contains(">kanban</span>"), "{page}");
     }
 
     #[test]

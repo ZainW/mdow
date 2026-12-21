@@ -852,7 +852,6 @@ impl Translator {
         out
     }
 
-    /// A document the agent read, for "Used N sources".
     fn cite(&mut self, call: &Call) -> Vec<Update> {
         let Some(path) =
             call.input.as_deref().and_then(|i| serde_json::from_str::<Value>(i).ok()).and_then(
@@ -958,79 +957,8 @@ fn file_change(path: &str, old: Option<&str>, new: &str, directory: &str) -> Fil
 
 /// A unified diff of two texts with three lines of context, and its added and removed counts.
 pub fn unified_diff(name: &str, old: &str, new: &str) -> (String, i64, i64) {
-    let a: Vec<&str> = if old.is_empty() { Vec::new() } else { old.lines().collect() };
-    let b: Vec<&str> = new.lines().collect();
-    // The longest common subsequence, by table; very large documents fall back to replacing
-    // the lines between the shared head and tail.
-    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let tail =
-        a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
-    let (am, bm) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
-    let mut ops: Vec<(char, usize, usize)> = (0..head).map(|i| (' ', i, i)).collect();
-    if am.len() * bm.len() <= 4_000_000 {
-        let (n, m) = (am.len(), bm.len());
-        let mut t = vec![0u32; (n + 1) * (m + 1)];
-        for i in (0..n).rev() {
-            for j in (0..m).rev() {
-                t[i * (m + 1) + j] = if am[i] == bm[j] {
-                    t[(i + 1) * (m + 1) + j + 1] + 1
-                } else {
-                    t[(i + 1) * (m + 1) + j].max(t[i * (m + 1) + j + 1])
-                };
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < n || j < m {
-            if i < n && j < m && am[i] == bm[j] {
-                ops.push((' ', head + i, head + j));
-                i += 1;
-                j += 1;
-            } else if i < n && (j == m || t[(i + 1) * (m + 1) + j] >= t[i * (m + 1) + j + 1]) {
-                // Removals come before the additions that replace them.
-                ops.push(('-', head + i, head + j));
-                i += 1;
-            } else {
-                ops.push(('+', head + i, head + j));
-                j += 1;
-            }
-        }
-    } else {
-        ops.extend((0..am.len()).map(|i| ('-', head + i, head)));
-        ops.extend((0..bm.len()).map(|j| ('+', head + am.len(), head + j)));
-    }
-    ops.extend((0..tail).map(|k| (' ', a.len() - tail + k, b.len() - tail + k)));
-
-    let (additions, deletions) = ops.iter().fold((0, 0), |(x, y), o| match o.0 {
-        '+' => (x + 1, y),
-        '-' => (x, y + 1),
-        _ => (x, y),
-    });
-    let mut out = format!("--- {name}\n+++ {name}\n");
-    let changed: Vec<usize> =
-        ops.iter().enumerate().filter(|(_, o)| o.0 != ' ').map(|(i, _)| i).collect();
-    let mut k = 0;
-    while k < changed.len() {
-        let start = changed[k].saturating_sub(3);
-        let mut end = changed[k] + 3;
-        while k + 1 < changed.len() && changed[k + 1] <= end + 3 {
-            k += 1;
-            end = changed[k] + 3;
-        }
-        let end = end.min(ops.len() - 1);
-        let hunk = &ops[start..=end];
-        let old_count = hunk.iter().filter(|o| o.0 != '+').count();
-        let new_count = hunk.iter().filter(|o| o.0 != '-').count();
-        let (old_start, new_start) = (hunk[0].1 + 1, hunk[0].2 + 1);
-        out.push_str(&format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"));
-        for (op, i, j) in hunk {
-            let line = if *op == '+' { b[*j] } else { a[*i] };
-            out.push(*op);
-            out.push_str(line);
-            out.push('\n');
-        }
-        k += 1;
-    }
-    (out, additions, deletions)
+    let diff = rune_kit::headless::FileDiff::from_texts(name, old, new);
+    (diff.patch(), diff.additions() as i64, diff.deletions() as i64)
 }
 
 #[cfg(test)]
@@ -1070,12 +998,11 @@ mod tests {
         let (patch, add, del) =
             unified_diff("a.md", "# A\n\nTeh fox.\nEnd\n", "# A\n\nThe fox.\nEnd\n");
         assert_eq!((add, del), (1, 1));
-        assert_eq!(
-            patch,
-            "--- a.md\n+++ a.md\n@@ -1,4 +1,4 @@\n # A\n \n-Teh fox.\n+The fox.\n End\n"
+        assert!(
+            patch.ends_with("@@ -1,4 +1,4 @@\n # A\n \n-Teh fox.\n+The fox.\n End\n"),
+            "{patch}"
         );
-        let hunks = super::super::logic::parse_diff(&patch);
-        assert_eq!(hunks.len(), 1);
+        assert_eq!(rune_kit::headless::diff::parse(&patch)[0].hunks.len(), 1);
         let (_, add, del) = unified_diff("b.md", "", "new\nfile\n");
         assert_eq!((add, del), (2, 0));
     }

@@ -33,67 +33,47 @@ mod zoom;
 
 use app::App;
 use rune::{AppSpec, Chrome, Titlebar};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
-/// Documents and folders named on the command line (Rune's own `--` flags are skipped).
-fn launch_paths() -> Vec<PathBuf> {
+/// The desktop entry's name, which docks and window rules know the windows by.
+pub const APP_ID: &str = "com.zain.mdow";
+
+fn paths_in(args: impl IntoIterator<Item = impl Into<OsString>>, cwd: &Path) -> Vec<PathBuf> {
+    let mut args = args.into_iter().map(Into::into);
     let mut out = Vec::new();
-    let mut skip_next = false;
-    for arg in rune::extra_args() {
-        if skip_next {
-            skip_next = false;
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy();
+        // AppKit's own settings, each with a value.
+        if text.starts_with("-Apple") || text.starts_with("-NS") {
+            args.next();
             continue;
         }
-        if arg.starts_with("--") {
-            // Rune's flags that take a value.
-            skip_next = !arg.contains('=')
-                && matches!(
-                    arg.as_str(),
-                    "--snap"
-                        | "--scene"
-                        | "--at"
-                        | "--size"
-                        | "--scale"
-                        | "--theme"
-                        | "--script"
-                        | "--frames"
-                        | "--start"
-                        | "--out"
-                        | "--video"
-                        | "--fps"
-                        | "--duration"
-                        | "--tree"
-                        | "--trace"
-                        | "--window"
-                        | "--every"
-                        | "--cols"
-                        | "--strip"
-                        | "--crop"
-                        | "--desktop"
-                        | "--keys"
-                        | "--keys-theme"
-                );
-            continue;
-        }
-        if arg.starts_with("-Apple") || arg.starts_with("-NS") {
-            skip_next = true;
-            continue;
-        }
-        let path = PathBuf::from(&arg);
-        let path = if path.is_absolute() {
-            path
-        } else {
-            std::env::current_dir().unwrap_or_default().join(path)
-        };
-        if path.exists() {
+        let path = cwd.join(&arg);
+        if !text.starts_with("--") && path.exists() {
             out.push(path);
         }
     }
     out
 }
 
+fn open_from_outside(paths: Vec<PathBuf>) {
+    let target = windows::document_target();
+    match DOCUMENTS.with_borrow(|d| d.get(&target).cloned()) {
+        Some(window) => window.open(),
+        None => windows::show_main(),
+    }
+    if !paths.is_empty() {
+        windows::send(&target, app::Cmd::Open(paths));
+    }
+}
+
+static THEME: LazyLock<()> = LazyLock::new(omarchy::start);
+
 fn init_main() -> App {
-    let mut paths = launch_paths();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let mut paths = paths_in(rune::extra_args(), &cwd);
     if paths.is_empty() && !rune::is_headless() && platform::keeps_windows() {
         // Reopen last session's tabs, when "Close windows when quitting an application" is off.
         paths = prefs::get()
@@ -105,7 +85,13 @@ fn init_main() -> App {
             .filter(|p| p.exists())
             .collect();
     }
-    App::new(windows::MAIN.to_string(), paths)
+    let app = App::new(windows::MAIN.to_string(), paths);
+    #[cfg(target_os = "linux")]
+    if !rune::is_headless() {
+        warm_layout();
+    }
+    LazyLock::force(&THEME);
+    app
 }
 
 fn init_window() -> App {
@@ -193,6 +179,8 @@ const CHROME: Chrome = Chrome {
 };
 
 thread_local! {
+    static DOCUMENTS: std::cell::RefCell<std::collections::HashMap<String, rune::WindowHandle>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
     static PANELS: std::cell::RefCell<std::collections::HashMap<&'static str, rune::WindowHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static NEXT_PANEL: std::cell::Cell<Option<app::Sheet>> = const { std::cell::Cell::new(None) };
@@ -226,9 +214,10 @@ pub fn open_panel(kind: app::Sheet) {
     };
     let mut spec = spec(init_panel);
     spec.size = size;
-    spec.min_size = Some((420.0, 360.0));
+    let min_width = if kind == app::Sheet::Settings { 500.0 } else { 420.0 };
+    spec.min_size = Some((min_width, 360.0));
     // Closing hides it; it comes back as it was.
-    let app = rune::App::new(spec).keep_running();
+    let app = ui::draw_menus(rune::App::new(spec)).keep_running();
     let spec = rune::WindowSpec::from_app(key, app)
         .chrome(CHROME)
         .titlebar(Titlebar::new(theme::HEADER_HEIGHT));
@@ -242,30 +231,70 @@ pub fn open_new_window(paths: Vec<PathBuf>) {
     windows::push_pending(key.clone(), paths);
     // Closing it ends it for good: commands stop going to it.
     let attach_key = key.clone();
-    let app = rune::App::new(spec(init_window))
+    let app = ui::draw_menus(rune::App::new(spec(init_window)))
         .on_window(move |w| webview::attach(&attach_key, w))
         .on_close(|s: &mut App, _tx| {
             s.companion.shutdown();
             crate::windows::unregister(&s.key);
+            DOCUMENTS.with_borrow_mut(|d| d.remove(&s.key));
         });
-    let spec = rune::WindowSpec::from_app(key, app)
+    let spec = rune::WindowSpec::from_app(key.clone(), app)
         .chrome(CHROME)
         .titlebar(Titlebar::new(theme::HEADER_HEIGHT));
-    let _ = rune::open_window(spec);
+    let handle = rune::open_window(spec);
+    DOCUMENTS.with_borrow_mut(|d| d.insert(key, handle));
+}
+
+/// Register Rune's thread-local layout and text destructors before Vulkan's
+/// dlopen can block the first Wayland resize on the loader lock.
+#[cfg(target_os = "linux")]
+fn warm_layout() {
+    use rune::text::{FontConfig, TextSystem};
+    use rune::{Env, Runtime, row};
+
+    drop(row().child(row().child(row())));
+    rune::text::outline::trim_thread_scratch(false);
+    let text = TextSystem::with_config(FontConfig::new().system_fonts(false).bundled_fonts(false));
+    let mut rt = Runtime::with_text_hosted(
+        true,
+        |extra, _| {
+            rune::text::content_widths("", &[], theme::ui(12.0, 400.0));
+            let root = row().child(row().absolute(0.0, 0.0));
+            if *extra { root.child(row()) } else { root }
+        },
+        (1.0, 1.0),
+        Env::new(false, 1.0),
+        text,
+    );
+    rt.frame(0.0);
+    rt.update(|extra, _| *extra = false);
+    rt.frame(0.0);
 }
 
 fn main() {
-    platform::skip_absent_gpu_drivers();
+    let start = perf::enabled().then(std::time::Instant::now);
+    // Paragraphs don't end on a lone word. Set before any text is laid out.
+    rune::text::set_pretty_wrap(true);
+    rune::set_app_id(APP_ID);
+    if !cfg!(debug_assertions) && !rune::is_headless() && !rune::single_instance(APP_ID) {
+        return;
+    }
     rune_mac::launch();
-    rune::prewarm_gpu();
-    platform::install_open_handler();
-    omarchy::start();
+    let linux_window = cfg!(target_os = "linux") && !rune::is_headless();
+    if linux_window {
+        let _ = std::thread::Builder::new().spawn(|| {
+            LazyLock::force(&THEME);
+        });
+    } else {
+        rune::prewarm_gpu();
+    }
     rune::fast_exit(companion::stop_server);
-    let app = rune::App::new(spec(init_main))
+    let app = ui::draw_menus(rune::App::new(spec(init_main)))
         .on_window(|w| webview::attach(windows::MAIN, w))
-        .on_frame_drawn(|_rt| {
-            perf::frame_drawn();
-            perf::bench_frame();
+        .on_open_files(|_, paths, _| open_from_outside(paths.to_vec()))
+        .on_open_args(|_, launch, _| {
+            let cwd = launch.cwd().map(Path::to_path_buf).unwrap_or_default();
+            open_from_outside(paths_in(launch.args, &cwd));
         })
         // A `--settle` snapshot waits for the pictures and formulas it shows.
         .settle_ready(std::time::Duration::from_secs(20), |s: &App| !s.media.loading())
@@ -285,8 +314,18 @@ fn main() {
             s.companion.shutdown();
         })
     };
+    windows::set_main(app.handle());
     let app = menu::install(app);
-    app.run();
+    let app = perf::observe(app, start);
+    if linux_window {
+        rune::run_windows_with_cpu_first(
+            rune::RunOptions::default(),
+            rune::CpuFirst::Only,
+            move |_| [rune::WindowSpec::from_app(windows::MAIN, app)],
+        );
+    } else {
+        app.run();
+    }
 }
 
 #[cfg(test)]

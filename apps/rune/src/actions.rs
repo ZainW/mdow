@@ -1,7 +1,7 @@
 //! `MDOW_ACTIONS` runs steps once a window has launched, for checking things in the real app
 //! without clicking. Steps are separated by
 //! `;`: `export=/tmp/out.pdf`, `find=text`, `palette`, `settings`, `split`, `appearance=dark`,
-//! `newtab`, `open=/path`, `zoom=in|out`, `companion`, `selectall`, `glide=distance,seconds`
+//! `newtab`, `open=/path`, `zoom=in|out`, `sidebar`, `search=text`, `companion`, `selectall`, `glide=distance,seconds`
 //! (scrolls and logs how the frames went), `wait` and `quit`.
 
 use crate::app::{App, Cmd, QuickOpen};
@@ -46,6 +46,15 @@ pub fn run(s: &mut App, step: &str, arg: &str, tx: &mut Tx) {
             s.quick_open = Some(QuickOpen { query, selected: 0 });
         }
         "settings" => s.run(Cmd::Settings, tx),
+        "sidebar" => {
+            crate::perf::mark("sidebar");
+            s.run(Cmd::ToggleSidebar, tx);
+        }
+        "search" => {
+            crate::perf::mark("folder query");
+            s.run(Cmd::FindInFolder, tx);
+            s.folder_search.query.replace_text(arg);
+        }
         "shortcuts" => s.run(Cmd::Shortcuts, tx),
         "split" => s.run(Cmd::ToggleSplit, tx),
         "tab" => s.run(Cmd::SelectTab(arg.parse::<usize>().unwrap_or(1).saturating_sub(1)), tx),
@@ -85,6 +94,7 @@ pub fn run(s: &mut App, step: &str, arg: &str, tx: &mut Tx) {
             };
             crate::perf::mark(format!("appearance {arg}"));
             s.prefs = prefs::update(|p| p.appearance = a);
+            tx.color_motion(rune::Spring::NONE);
         }
         _ => eprintln!("MDOW_ACTIONS: unknown step {step}"),
     }

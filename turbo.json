@@ -34,7 +34,18 @@
     },
     "test": {
       "dependsOn": ["^build"],
-      "inputs": ["src/**", "tsconfig*.json", "vitest.config.*", "package.json"],
+      "inputs": [
+        "src/**",
+        "content/**",
+        "public/docs/**",
+        "public/changelog/**",
+        "tsconfig*.json",
+        "vitest.config.*",
+        "package.json",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/apps/rune/Cargo.toml",
+        "$TURBO_ROOT$/apps/rune/Cargo.lock"
+      ],
       "outputs": ["coverage/**"]
     }
   }

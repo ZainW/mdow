@@ -13,7 +13,7 @@ export function DocsCopyMarkdown({ markdown, slug }: DocsCopyMarkdownProps) {
       <CopyButton value={markdown} label="Copy page" />
       <a
         href={`/docs/${slug}.md`}
-        className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-subtle bg-card px-2 text-xs font-medium text-muted-foreground transition-[background-color,color] duration-150 ease hover:bg-muted hover:text-foreground"
+        className="relative inline-flex h-8 items-center gap-1.5 rounded-md border border-border-subtle bg-card px-2 text-xs font-medium text-muted-foreground transition-[scale,background-color,color] duration-150 before:absolute before:inset-x-0 before:-inset-y-[7px] hover:bg-muted hover:text-foreground active:scale-[0.97] active:bg-muted motion-reduce:active:scale-100"
       >
         <FileIcon className="size-3.5" />
         .md

@@ -1,14 +1,7 @@
 import type { ReactNode } from 'react'
 import { formatShortcut } from '~/hooks/use-mod-key'
 import { cn } from '~/lib/utils'
-import {
-  ChevronDownIcon,
-  ChevronRightIcon,
-  FileIcon,
-  FolderIcon,
-  SearchIcon,
-  SparkIcon,
-} from '../icons'
+import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon, SearchIcon } from '../icons'
 
 /**
  * Small HTML illustrations of Mdow's UI for the feature grid. They are drawn
@@ -46,17 +39,11 @@ function Pane({ className, children }: { className?: string; children: ReactNode
 
 export function CompanionMock() {
   return (
-    <Illustration label="The Mdow AI companion answering a question about architecture.md with clickable source citations">
+    <Illustration label="The Mdow companion answering a question about sync.md, with a suggested edit to accept or decline">
       <Pane className="mx-auto max-w-md">
-        <div className="flex items-center justify-between border-b border-border-subtle px-4 py-2.5">
-          <span className="flex items-center gap-2 font-medium">
-            <SparkIcon className="size-3.5 text-accent" />
-            Companion
-          </span>
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="size-1.5 rounded-full bg-[oklch(0.68_0.15_150)]" />
-            Claude
-          </span>
+        <div className="flex items-center gap-2 border-b border-border-subtle px-4 py-2.5 font-medium">
+          Claude
+          <ChevronDownIcon className="-ml-0.5 size-3 text-faint" />
         </div>
         <div className="space-y-3 p-4">
           <div className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2 leading-snug">
@@ -67,13 +54,7 @@ export function CompanionMock() {
           </div>
           <div className="max-w-[92%] leading-relaxed text-foreground/90">
             Each device keeps a vector clock. When two edits race, the one with the later clock wins
-            and the other is kept as a sibling revision
-            <Cite n={1} />. Nothing is discarded silently
-            <Cite n={2} />.
-          </div>
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            <SourceChip n={1} path="sync.md" line="42" />
-            <SourceChip n={2} path="decisions/007.md" line="12" />
+            and the other is kept as a sibling revision. Nothing is discarded silently.
           </div>
           <div className="overflow-hidden rounded-lg border border-border-subtle font-mono text-[11px]">
             <div className="flex items-center justify-between border-b border-border-subtle bg-surface px-3 py-1.5 text-muted-foreground">
@@ -92,35 +73,18 @@ export function CompanionMock() {
               + the later clock wins; the other is kept
             </div>
           </div>
+          <div className="text-xs text-muted-foreground">2 documents read ›</div>
         </div>
       </Pane>
     </Illustration>
   )
 }
 
-function Cite({ n }: { n: number }) {
-  return (
-    <sup className="ml-0.5 inline-flex size-4 -translate-y-px items-center justify-center rounded bg-link/12 font-mono text-[10px] font-medium text-link">
-      {n}
-    </sup>
-  )
-}
-
-function SourceChip({ n, path, line }: { n: number; path: string; line: string }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-card px-2 py-1 font-mono text-[11px] text-muted-foreground">
-      <span className="text-link">{n}</span>
-      {path}
-      <span className="text-faint">:{line}</span>
-    </span>
-  )
-}
-
 export function MathMock() {
   return (
     <Illustration label="A typeset formula: a precedes b if and only if every entry of a is at most the matching entry of b">
-      <div className="text-center font-serif">
-        <div className="text-[1.9rem] leading-none tracking-tight">
+      <div className="@container text-center font-serif">
+        <div className="whitespace-nowrap text-[min(2.25rem,12cqw)] leading-none tracking-tight">
           <i>a</i> <span className="mx-1">⪯</span> <i>b</i>
           <span className="mx-3 text-muted-foreground">⟺</span>∀<i>i</i>, <i>a</i>
           <sub className="text-[0.55em]">
@@ -131,16 +95,14 @@ export function MathMock() {
             <i>i</i>
           </sub>
         </div>
-        <div className="mt-5 text-[1.5rem] leading-none text-muted-foreground">
+        <div className="mt-5 text-[1.75rem] leading-none text-muted-foreground">
           <i>e</i>
           <sup className="text-[0.6em]">
             <i>iπ</i>
           </sup>{' '}
           + 1 = 0
         </div>
-        <p className="mt-6 font-mono text-[11px] text-faint">
-          $$ a \preceq b \iff \forall i,\ a_i \le b_i $$
-        </p>
+        <p className="mt-6 whitespace-nowrap font-mono text-[11px] text-faint">$$ a_i \le b_i $$</p>
       </div>
     </Illustration>
   )
@@ -327,7 +289,7 @@ export function PaletteMock({ modKey }: { modKey: string }) {
             <div
               key={item.label}
               className={cn(
-                'flex items-center justify-between rounded-lg px-2.5 py-2',
+                'flex items-center justify-between rounded-[7px] px-2.5 py-2',
                 item.active && 'bg-muted',
               )}
             >

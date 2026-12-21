@@ -11,35 +11,44 @@ impl Ctx<'_> {
         let p = self.p;
         let st = self.st;
         let columns = columns(table);
-        let line = (st.size * (st.line - 0.12).max(1.1 * 1.2)).round();
+        let line = st.table_line();
         let font = |weight: f32| TextStyle {
             family: Family::Named(st.body_family),
             line_height: line,
+            features: "'tnum' 1",
             ..TextStyle::new(st.size, weight)
         };
         let pad =
-            |i: usize| if i == 0 { 2.0 } else { 10.0 } + if i + 1 == columns { 2.0 } else { 10.0 };
+            |i: usize| if i == 0 { 0.0 } else { 10.0 } + if i + 1 == columns { 0.0 } else { 10.0 };
         // Each column's min- and max-content width, as a browser's automatic table layout reads
         // them. A long unbreakable run (a URL) counts for at most `MIN_CAP` and breaks anywhere.
         let min_cap = (st.size * 12.0).round();
         let mut min = vec![0.0f32; columns];
         let mut max = vec![0.0f32; columns];
         let head = std::iter::once(&table.head).filter(|h| !h.is_empty()).map(|r| (r, 600.0));
-        for (r, weight) in head.chain(table.rows.iter().map(|r| (r, 400.0))) {
-            for (i, cell) in r.iter().enumerate().take(columns) {
-                let mut flat = flatten(cell, &self.inline_style(st.size, weight));
-                // Formulas and pictures take their own width, not their text's.
-                let images = self.inline_images(&flat, font(weight));
-                for (range, ..) in &images {
-                    flat.spans.push(Span::new(range.start, range.end).size(0.001));
+        rune::text::with_content_widths(|batch| {
+            for (r, weight) in head.chain(table.rows.iter().map(|r| (r, 400.0))) {
+                for (i, cell) in r.iter().enumerate().take(columns) {
+                    let mut flat = flatten(cell, &self.inline_style(st.size, weight));
+                    // Formulas and pictures take their own width, not their text's.
+                    let images = self.inline_images(&flat, font(weight));
+                    for (range, ..) in &images {
+                        flat.spans.push(Span::new(range.start, range.end).size(0.001));
+                    }
+                    let (lo, hi) = batch.content_widths(
+                        &flat.text,
+                        &flat.spans,
+                        &[],
+                        font(weight),
+                        Default::default(),
+                    );
+                    let widest = images.iter().map(|(_, w, _)| *w).fold(lo, f32::max);
+                    let total: f32 = images.iter().map(|(_, w, _)| w).sum();
+                    min[i] = min[i].max(widest.min(min_cap).ceil());
+                    max[i] = max[i].max((hi + total).ceil());
                 }
-                let (lo, hi) = rune::text::content_widths(&flat.text, &flat.spans, font(weight));
-                let widest = images.iter().map(|(_, w, _)| *w).fold(lo, f32::max);
-                let total: f32 = images.iter().map(|(_, w, _)| w).sum();
-                min[i] = min[i].max(widest.min(min_cap).ceil());
-                max[i] = max[i].max((hi + total).ceil());
             }
-        }
+        });
         for i in 0..columns {
             max[i] = max[i].max(min[i]) + pad(i);
             min[i] += pad(i);
@@ -47,23 +56,26 @@ impl Ctx<'_> {
         let widths = column_widths(&min, &max, width);
         let cell = |ctx: &Ctx, inlines: &[Inline], i: usize, header: bool| -> El {
             let weight = if header { 600.0 } else { 400.0 };
-            let t = ctx.inlines(inlines, st.size, weight, color, line);
+            let flat = flatten(inlines, &ctx.inline_style(st.size, weight));
+            let t = ctx.text(flat, font(weight), color);
             let align = match table.aligns.get(i).copied().unwrap_or(CellAlign::None) {
                 CellAlign::Center => Align::Center,
                 CellAlign::Right => Align::End,
                 _ => Align::Start,
             };
             col()
+                .role(if header { "columnheader" } else { "cell" })
                 .w(widths[i])
                 .py(7.0)
-                .pl(if i == 0 { 2.0 } else { 10.0 })
-                .pr(if i + 1 == columns { 2.0 } else { 10.0 })
+                .pl(if i == 0 { 0.0 } else { 10.0 })
+                .pr(if i + 1 == columns { 0.0 } else { 10.0 })
                 .child(t.w_full().align(align).wrap_anywhere())
         };
         let total: f32 = widths.iter().sum();
-        let mut c = col().w(total);
+        let mut c = col().role("table").w(total);
         if !table.head.is_empty() {
-            let mut r = row().w_full().border_sides([0.0, 0.0, 1.0, 0.0], p.strong_line);
+            let mut r =
+                row().role("row").w_full().border_sides([0.0, 0.0, 1.0, 0.0], p.strong_line);
             for i in 0..columns {
                 let empty = Vec::new();
                 r = r.child(cell(self, table.head.get(i).unwrap_or(&empty), i, true));
@@ -72,7 +84,7 @@ impl Ctx<'_> {
         }
         let n = table.rows.len();
         for (ri, cells) in table.rows.iter().enumerate() {
-            let mut r = row().w_full();
+            let mut r = row().role("row").w_full();
             if ri + 1 < n {
                 r = r.border_sides([0.0, 0.0, 0.5, 0.0], p.line);
             }

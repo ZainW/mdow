@@ -26,9 +26,15 @@ export function DocsLayout({
 
   return (
     <div className="mx-auto max-w-6xl px-5 sm:px-6">
-      <div className="sticky top-[calc(4rem+env(safe-area-inset-top))] z-dropdown -mx-5 flex items-center gap-2 border-b border-border-subtle bg-background/90 px-5 py-2.5 backdrop-blur-lg sm:-mx-6 sm:px-6 lg:hidden">
+      <div
+        data-docs-bar
+        className="sticky top-[calc(4rem+env(safe-area-inset-top))] z-10 -mx-5 flex items-center gap-2 border-b border-border-subtle bg-background/90 px-5 py-2.5 backdrop-blur-lg sm:-mx-6 sm:px-6 lg:hidden"
+      >
         <DocsMobileNav docs={docs} currentSlug={currentSlug} />
-        <DocsSearchTrigger onOpen={openSearch} className="h-9 w-auto flex-1" />
+        <DocsSearchTrigger
+          onOpen={openSearch}
+          className="relative h-9 w-auto flex-1 before:absolute before:inset-x-0 before:-inset-y-[5px]"
+        />
       </div>
 
       <div className="flex gap-10">

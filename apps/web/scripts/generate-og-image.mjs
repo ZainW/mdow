@@ -77,7 +77,7 @@ const html = `<!DOCTYPE html>
   <div class="copy">
     <div class="brand"><img src="data:image/svg+xml;base64,${logo}" alt="" />Mdow</div>
     <h1>A quiet place to read <em>markdown</em>.</h1>
-    <p>A fast, focused reader for your notes, docs, and READMEs.</p>
+    <p>One native app for Mac and Linux, drawn on the GPU.</p>
   </div>
   <div class="url">mdow.wania.app · Free for macOS &amp; Linux</div>
   <div class="shot">

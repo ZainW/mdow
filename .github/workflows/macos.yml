@@ -63,14 +63,14 @@ jobs:
 
       - name: Run it without a window
         run: |
-          "dist/Mdow Rune.app/Contents/MacOS/mdow" --snap "$RUNNER_TEMP/readme.png" --size 1200x800 README.md
+          "dist/Mdow.app/Contents/MacOS/mdow" --snap "$RUNNER_TEMP/readme.png" --size 1200x800 README.md
           test -s "$RUNNER_TEMP/readme.png"
 
       - name: Zip the app
-        run: ditto -c -k --keepParent "dist/Mdow Rune.app" "dist/Mdow-Rune.zip"
+        run: ditto -c -k --keepParent "dist/Mdow.app" "dist/Mdow.zip"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: mdow-rune-mac
-          path: apps/rune/dist/Mdow-Rune.zip
+          name: mdow-mac
+          path: apps/rune/dist/Mdow.zip
           compression-level: 0

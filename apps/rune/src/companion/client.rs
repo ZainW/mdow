@@ -117,7 +117,7 @@ impl HttpError {
         let text = String::from_utf8_lossy(body);
         let text = text.trim();
         if text.is_empty() {
-            HttpError::new(status, format!("OpenCode request failed ({status})"))
+            HttpError::new(status, format!("OpenCode returned an error ({status})."))
         } else {
             HttpError::new(status, text.chars().take(200).collect::<String>())
         }
@@ -207,15 +207,7 @@ impl Transport for UreqTransport {
 
 /// Escapes one path segment or query value, like `encodeURIComponent`.
 pub fn encode_component(value: &str) -> String {
-    let mut out = String::new();
-    for b in value.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    rune_url::utf8_percent_encode(value, rune_url::percent::COMPONENT).to_string()
 }
 
 pub fn location_query(directory: &str) -> String {
@@ -224,25 +216,7 @@ pub fn location_query(directory: &str) -> String {
 
 /// HTTP Basic credentials for the private server.
 pub fn basic_auth(password: &str) -> String {
-    format!("Basic {}", base64(format!("opencode:{password}").as_bytes()))
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = (chunk[0] as u32) << 16
-            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
-            | *chunk.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+    format!("Basic {}", rune_base64::STANDARD.encode(format!("opencode:{password}")))
 }
 
 #[derive(Clone)]
@@ -367,7 +341,7 @@ impl Client {
         json.pointer("/data/id")
             .and_then(Value::as_str)
             .map(Into::into)
-            .ok_or_else(|| HttpError::new(200, "OpenCode did not create a session."))
+            .ok_or_else(|| HttpError::new(200, "OpenCode didn’t start a chat."))
     }
 
     pub fn set_instructions(
@@ -470,7 +444,10 @@ pub fn stream_events(
             .call();
         match response {
             Ok(response) if response.status().as_u16() == 401 => {
-                return Err(HttpError::new(401, "OpenCode refused the companion's password."));
+                return Err(HttpError::new(
+                    401,
+                    "OpenCode refused Mdow’s connection. Check again to restart it.",
+                ));
             }
             Ok(response) if response.status().as_u16() == 200 => {
                 attempt = 0;
@@ -569,7 +546,7 @@ mod tests {
         let c = client(&fake, "http://x", "p");
         assert_eq!(c.prompt("ses_1", "hi"), Err(HttpError::new(400, "Unknown model")));
         assert_eq!(fake.last().2.body, Some(json!({ "text": "hi" })));
-        assert_eq!(HttpError::from_body(500, b"").message, "OpenCode request failed (500)");
+        assert_eq!(HttpError::from_body(500, b"").message, "OpenCode returned an error (500).");
     }
 
     #[test]
@@ -669,9 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn encodes_base64() {
-        assert_eq!(base64(b"opencode:pw"), "b3BlbmNvZGU6cHc=");
-        assert_eq!(base64(b"ab"), "YWI=");
-        assert_eq!(base64(b"abc"), "YWJj");
+    fn signs_in_to_the_private_server() {
+        assert_eq!(basic_auth("pw"), "Basic b3BlbmNvZGU6cHc=");
     }
 }

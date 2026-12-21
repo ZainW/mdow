@@ -4,18 +4,22 @@
 
 pub mod blocks;
 pub mod diagram;
+mod estimate;
 pub mod inline;
 mod table;
 
 use crate::app::{App, LoadedDoc};
-use crate::doc::Doc;
+use crate::doc::{Block, Doc};
 use crate::theme::{self, Palette};
 use blocks::{Ctx, Hit, ReadStyle};
 use rune::{El, GrowthSpec, ScrollSpec, col, row, text};
 use rune_kit::ScrollBar;
+use rune_kit::headless::{FileDiff, Side};
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Room between the card's edge and the text column.
 pub const SIDE: f32 = 48.0;
@@ -30,8 +34,12 @@ pub fn rows_key(pane: u64) -> String {
     format!("rows-{pane}")
 }
 
-pub fn row_key(pane: u64, row: usize) -> String {
+pub fn row_key(pane: u64, row: u32) -> String {
     format!("p{pane}r{row}")
+}
+
+pub fn row_name(key: &str) -> Option<u32> {
+    key.rsplit('r').next()?.parse().ok()
 }
 
 /// A find match: the row, which text in it, and the byte range.
@@ -46,15 +54,73 @@ pub struct Match {
 /// once rather than on every find keystroke. Their ASCII letters are lowercase: folding ignores
 /// case.
 fn find_texts(doc: &Doc) -> Vec<Vec<String>> {
-    doc.blocks
+    doc.blocks.iter().map(row_texts).collect()
+}
+
+fn row_texts(block: &Block) -> Vec<String> {
+    let mut texts = Vec::new();
+    blocks::texts(block, &mut texts);
+    texts.iter_mut().for_each(|t| t.make_ascii_lowercase());
+    texts
+}
+
+fn same_text(a: &Block, b: &Block) -> bool {
+    match (a, b) {
+        (Block::Paragraph(x), Block::Paragraph(y))
+        | (Block::Heading { inlines: x, .. }, Block::Heading { inlines: y, .. })
+            if x == y =>
+        {
+            true
+        }
+        (Block::Code(x), Block::Code(y)) => x.text().eq_ignore_ascii_case(y.text()),
+        _ => row_texts(a) == row_texts(b),
+    }
+}
+
+/// The names of `new`'s rows, read again in place of `old`: a row Rune's diff matches or pairs
+/// with one there has its name.
+pub fn kept_rows(old: &LoadedDoc, new: &LoadedDoc) -> Arc<[u32]> {
+    // Trim in the same order as Rune's Myers diff, before building strings for untouched rows.
+    let (a, b) = (&old.doc.blocks, &new.doc.blocks);
+    let prefix = a.iter().zip(b).take_while(|(x, y)| same_text(x, y)).count();
+    if prefix == a.len() && prefix == b.len() {
+        return old.rows.clone();
+    }
+    let suffix = a[prefix..]
         .iter()
-        .map(|b| {
-            let mut texts = Vec::new();
-            blocks::texts(b, &mut texts);
-            texts.iter_mut().for_each(|t| t.make_ascii_lowercase());
-            texts
-        })
-        .collect()
+        .rev()
+        .zip(b[prefix..].iter().rev())
+        .take_while(|(x, y)| same_text(x, y))
+        .count();
+    // A line for each row: how it starts, which pairs an edited row with what it was, and a hash
+    // of it all, as the diff takes far longer over long lines.
+    let lines = |blocks: &[Block]| {
+        let mut out = String::new();
+        for texts in blocks[prefix..blocks.len() - suffix].iter().map(row_texts) {
+            let start = texts.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control());
+            out.extend(start.take(40));
+            let mut hash = DefaultHasher::new();
+            texts.hash(&mut hash);
+            out.push_str(&format!(" {:x}\n", hash.finish()));
+        }
+        out
+    };
+    let diff = FileDiff::from_texts_with_context("", &lines(a), &lines(b), 0);
+    let name = |line: u32| old.rows[prefix + line as usize - 1];
+    let mut fresh = old.rows.iter().max().map_or(0, |last| last + 1)..;
+    let mut rows = Vec::with_capacity(new.rows.len());
+    let mut from = 0;
+    for hunk in &diff.hunks {
+        let to = prefix + hunk.first(Side::Old) as usize - 1;
+        rows.extend_from_slice(&old.rows[from..to]);
+        for line in hunk.lines.iter().filter(|line| line.new.is_some()) {
+            let was = line.old.or_else(|| hunk.lines[line.pair?].old);
+            rows.extend(was.map(name).or_else(|| fresh.next()));
+        }
+        from = prefix + hunk.end_u64(Side::Old) as usize - 1;
+    }
+    rows.extend_from_slice(&old.rows[from..]);
+    rows.into()
 }
 
 /// Flattens `doc`'s texts for find on another thread, as the find bar opens, so the first
@@ -67,6 +133,49 @@ pub fn prepare_find(doc: &LoadedDoc) {
     std::thread::spawn(move || {
         cell.get_or_init(|| find_texts(&doc));
     });
+}
+
+/// Whether `range` runs from the document's first character to its last. An end in a block of
+/// several texts (a list, a table) doesn't say which one it is in, so those never count.
+fn whole_document(doc: &Doc, range: &rune::VirtualDocumentCopyRange) -> bool {
+    let has_text = |b: &Block| !row_texts(b).is_empty();
+    let (Some(first), Some(last)) =
+        (doc.blocks.iter().position(has_text), doc.blocks.iter().rposition(has_text))
+    else {
+        return false;
+    };
+    let (start, end) = (range.start(), range.end());
+    let (top, bottom) = (row_texts(&doc.blocks[first]), row_texts(&doc.blocks[last]));
+    (start.row_index(), start.byte_offset(), top.len()) == (first, 0, 1)
+        && (end.row_index(), bottom.len()) == (last, 1)
+        && end.byte_offset() == bottom[0].len()
+}
+
+const TOUCHING: f32 = 2.0;
+/// Per-row estimates make Rune visit every key on the first frame.
+const ESTIMATED_ROWS: usize = 4_000;
+
+fn average_height(doc: &LoadedDoc, st: &ReadStyle) -> f32 {
+    let blocks = &doc.doc.blocks;
+    let fallback = st.size * 3.0;
+    if blocks.len() <= ESTIMATED_ROWS {
+        return fallback;
+    }
+    let mut height = 0.0;
+    for group in 0..8 {
+        let start = (2 * group + 1) * blocks.len() / 16;
+        for (i, block) in blocks.iter().enumerate().skip(start).take(8) {
+            height += match block {
+                Block::Paragraph(_) | Block::Heading { .. } | Block::Code(_) => {
+                    let (top, _) = around(doc, i, st);
+                    (top + estimate::height(block, st.column, st).unwrap_or(fallback))
+                        .min(st.size * 20.0)
+                }
+                _ => fallback,
+            };
+        }
+    }
+    height / 64.0
 }
 
 /// The most matches find collects.
@@ -129,6 +238,12 @@ pub fn find(doc: &LoadedDoc, query: &str) -> Vec<Match> {
     out
 }
 
+fn around(doc: &LoadedDoc, i: usize, st: &ReadStyle) -> (f32, f32) {
+    let gap = doc.gaps.get(i).copied().unwrap_or(0.0) as f32;
+    let top = if i == 0 { TOP } else { (gap * st.size * blocks::BLOCK_GAP).round() };
+    (top, if i + 1 == doc.doc.blocks.len() { BOTTOM } else { 0.0 })
+}
+
 /// Builds one row of the pane `pane`'s document.
 fn build_row(
     s: &App,
@@ -142,10 +257,7 @@ fn build_row(
     let Some(pane) = s.pane(pane_id) else { return col() };
     let Some(doc) = pane.doc.as_ref() else { return col() };
     let Some(block) = doc.doc.blocks.get(i) else { return col() };
-    let n = doc.doc.blocks.len();
-    let gap = doc.gaps.get(i).copied().unwrap_or(0.0) as f32;
-    let top = if i == 0 { TOP } else { (gap * st.size * 0.8).round() };
-    let bottom = if i + 1 == n { BOTTOM } else { 0.0 };
+    let (top, bottom) = around(doc, i, st);
     let empty = Vec::new();
     let pictures = Cell::new(0);
     let ctx = Ctx {
@@ -156,7 +268,7 @@ fn build_row(
         media: &s.media,
         hits: hits.get(&i).unwrap_or(&empty),
         texts: Cell::new(0),
-        copied: s.copied_code.map(|(id, _)| id),
+        copied: s.copy.is_copied().then_some(s.copied_code),
         toggled: &doc.toggled,
         row: i,
         pictures: &pictures,
@@ -172,11 +284,14 @@ fn build_row(
         .child(col().w(st.column).min_w(0.0).child(content))
 }
 
-/// The room each side of the text column and the column's width in a pane `width` points wide:
-/// a narrow pane gives up its margins, down to 16 points, before its text.
 fn measure(prefs: &crate::prefs::Prefs, width: f32) -> (f32, f32) {
-    let side = ((width - 280.0) / 2.0).clamp(16.0, SIDE);
+    let side = if width < 200.0 { 16.0 } else { ((width - 400.0) / 2.0).clamp(20.0, SIDE) };
     (side, prefs.column_width((width - 2.0 * side).max(120.0)).floor())
+}
+
+fn title(doc: &LoadedDoc) -> String {
+    let own = doc.doc.title.clone().or_else(|| doc.doc.headings.first().map(|h| h.text.clone()));
+    own.unwrap_or_else(|| crate::files::display_name(&doc.path))
 }
 
 /// The document in pane `pane_id`, `width` points wide.
@@ -196,42 +311,41 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
     }
     let palette = *p;
     let count = doc.doc.blocks.len();
-    let version = (
-        doc.version,
-        st.size.to_bits(),
-        (column.to_bits(), side.to_bits()),
-        p.id,
-        s.media_revision,
-        s.find_revision,
-        s.copied_code.map(|c| c.0),
-        s.zoomed,
-        (st.body_family, st.code_family, st.line.to_bits()),
-    );
-    let rows = col()
+    let copied = doc.doc.clone();
+    let names = doc.rows.clone();
+    let mut rows = col()
         .key(rows_key(pane_id))
         .w_full()
         .growth(GrowthSpec::default())
         .selection_group(true)
         .on_secondary_press(|s: &mut App, press, tx: &mut rune::Tx| s.reader_menu(None, press, tx))
-        // ⌘A selects every text; scrolling then unmounts rows, so the flag outlives them and
-        // ⌘C copies the whole document (`ui::on_key`). Selecting part of anything drops it.
-        .on_selection_change(|s: &mut App, change: &rune::SelectionChange, tx: &mut rune::Tx| {
-            let whole = change
-                .selection()
-                .is_some_and(|sel| sel.texts().iter().all(|t| !t.is_selected() || t.is_whole()));
-            if !whole {
-                s.select_all = None;
-            }
-            tx.live_only();
-        })
         .virtual_rows(
             count,
-            st.size * 3.0,
-            move |_s: &App, i| row_key(pane_id, i).into(),
+            average_height(doc, &st),
+            move |_s: &App, i| row_key(pane_id, names[i]).into(),
             move |s: &App, i| build_row(s, pane_id, i, side, &st, &palette, &hits),
         )
-        .virtual_rows_version(version)
-        .on_visible_rows(move |s: &mut App, range| s.rows_visible(pane_id, range));
+        .virtual_rows_version((pane_id, doc.version))
+        // All of a long document is more rows than Rune builds for a copy.
+        .virtual_document_copy(doc.version, move |range| {
+            whole_document(&copied, range).then(|| plain_text(&copied))
+        })
+        // A row that only touches the top edge isn't the one being read: after a jump to a
+        // heading, the row above it ends exactly there.
+        .visible_rows_inset(TOUCHING, 0.0)
+        .on_visible_rows_detail(move |s: &mut App, rows| s.rows_visible(pane_id, rows.overlapping));
+    if count <= ESTIMATED_ROWS {
+        rows = rows
+            .virtual_row_estimates(move |s: &App, i| {
+                let doc = s.pane(pane_id)?.doc.as_ref()?;
+                let (top, bottom) = around(doc, i, &st);
+                Some(top + estimate::height(doc.doc.blocks.get(i)?, st.column, &st)? + bottom)
+            })
+            .virtual_row_estimates_version((
+                doc.version,
+                [st.size, st.line, st.column].map(f32::to_bits),
+            ));
+    }
     col()
         .key(scroll_key(pane_id))
         .w_full()
@@ -239,42 +353,70 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_anchor()
+        .role("document")
+        .label(title(doc))
+        .focusable(true)
+        .no_focus_ring()
+        .tab_index(-1)
         .child(rows)
         .scroll_bar(&p.kit())
 }
 
-/// A file that couldn't be read.
-pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, p: &Palette) -> El {
+pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, pane: u64, p: &Palette) -> El {
+    let full = crate::files::display_dir(path) + "/" + &crate::files::display_name(path);
     col()
+        .key(scroll_key(pane))
+        .role("document")
+        .label(kind.title())
+        .focusable(true)
+        .no_focus_ring()
+        .tab_index(-1)
         .w_full()
         .grow(1.0)
         .center()
         .gap(8.0)
         .px(40.0)
-        .child(text(kind.title()).font(theme::ui(17.0, 600.0)).color(p.text))
+        .child(
+            text(kind.title())
+                .font(rune::TextStyle {
+                    family: rune::Family::Named("Charter"),
+                    ..rune::TextStyle::new(19.0, 600.0)
+                })
+                .color(p.text),
+        )
         .child(
             text(kind.body())
-                .font(theme::ui(13.0, 400.0))
+                .font(theme::ui(13.0, 400.0).lh(19.0))
                 .color(p.secondary)
                 .wrap()
                 .max_w(420.0)
                 .align(rune::Align::Center),
         )
         .child(
-            text(crate::files::truncate_middle(
-                &(crate::files::display_dir(path) + "/" + &crate::files::display_name(path)),
-                64,
-            ))
-            .font(theme::mono(11.0, 400.0))
-            .color(p.tertiary)
-            .pt(6.0),
+            row().w_full().max_w(520.0).justify_center().pt(6.0).child(
+                text(full.clone())
+                    .font(theme::mono(11.0, 400.0))
+                    .color(p.tertiary)
+                    .truncate_middle()
+                    .help_when_truncated(full)
+                    .min_w(0.0),
+            ),
+        )
+        .child(
+            rune_kit::Button::new("Try Again")
+                .on_press(move |s: &mut App| {
+                    crate::windows::send(&s.key, crate::app::Cmd::ReloadPane(pane))
+                })
+                .build(&p.kit())
+                .key("error-retry")
+                .mt(8.0),
         )
 }
 
 /// The document as plain text, as copying all of it gives: each text on its own line.
-pub fn plain_text(doc: &LoadedDoc) -> String {
+pub fn plain_text(doc: &Doc) -> String {
     let mut texts = Vec::new();
-    for b in &doc.doc.blocks {
+    for b in &doc.blocks {
         blocks::texts(b, &mut texts);
     }
     texts.join("\n")
@@ -282,6 +424,117 @@ pub fn plain_text(doc: &LoadedDoc) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::app::App;
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    #[test]
+    fn reload_keeps_row_names_on_both_sides_of_an_edit() {
+        let dir = crate::tests::TempDir::new("reload");
+        let path = dir.join("notes.md");
+        let load = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            super::LoadedDoc::load(&path, 1)
+        };
+        let old = load("One\n\nTwo\n\nTwo\n\nThree");
+        let new = load("**ONE**\n\nTwo\n\nThree").keeping(Some(old));
+        assert_eq!(&*new.rows, &[0, 1, 3]);
+        let new = load("One\n\nTwo\n\nNew\n\nThree").keeping(Some(new));
+        assert_eq!(&*new.rows, &[0, 1, 4, 3]);
+        let new = load("Zero\n\nOne\n\nTwo\n\nNew\n\nThree\n\nFour").keeping(Some(new));
+        assert_eq!(&*new.rows, &[5, 0, 1, 4, 3, 6]);
+    }
+
+    fn reading(text: &str) -> (crate::tests::TempDir, Runtime<App>, u64) {
+        let dir = crate::tests::TempDir::new("reader");
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>";
+        std::fs::write(dir.join("a.svg"), svg).unwrap();
+        std::fs::write(dir.join("a.md"), text).unwrap();
+        let app = App::new("reader".into(), vec![dir.join("a.md")]);
+        let env = Env { system_dark: false, scale: 2.0 };
+        let mut rt = Runtime::new(app, crate::ui::view, (1100.0, 800.0), env);
+        rt.poll = Some(|s, now, tx| s.poll(now, tx));
+        let src = crate::doc::ImageSrc::File(dir.join("a.svg"));
+        rt.update(|s, _| {
+            s.media.setup(std::sync::Arc::new(|| {}));
+            s.media.request_image(&src);
+        });
+        let began = std::time::Instant::now();
+        while rt
+            .state
+            .media
+            .get(&crate::media::image_key(&src))
+            .is_none_or(|a| !matches!(a, crate::media::Asset::Ready(..)))
+        {
+            assert!(began.elapsed().as_secs() < 10, "the picture loads");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.update(|s, _| {
+                s.media.poll();
+            });
+        }
+        rt.frame(1.0 / 60.0);
+        let pane = rt.state.tab().pane().id;
+        (dir, rt, pane)
+    }
+
+    fn press(rt: &mut Runtime<App>, key: Key) {
+        rt.key(KeyEvent { key, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn copy_key(rt: &Runtime<App>, pane: u64, row: usize) -> String {
+        match &rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks[row] {
+            crate::doc::Block::Code(chunk) => format!("copy-{pane}-{}", chunk.source.id),
+            other => panic!("row {row} isn't code: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn details_and_copy_take_the_keyboard() {
+        let (_dir, mut rt, pane) = reading(
+            "<details>\n<summary>More</summary>\n\nhidden\n\n</details>\n\n```rust\nfn a() {}\n```\n",
+        );
+        rt.update(|_, tx| tx.focus(format!("details-{pane}-1"), true));
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.tab().pane().doc.as_ref().unwrap().toggled.contains(&1));
+        press(&mut rt, Key::Enter);
+        assert!(
+            rt.state.tab().pane().doc.as_ref().unwrap().toggled.is_empty(),
+            "the summary keeps the focus as it opens"
+        );
+
+        let copy = copy_key(&rt, pane, 1);
+        rt.update(|_, tx| tx.focus(copy, true));
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.copy.is_copied());
+    }
+
+    #[test]
+    fn a_closed_picture_gets_the_focus_back() {
+        let (_dir, mut rt, pane) = reading("# A\n\n![Chart](a.svg)\n");
+        let z = crate::zoom::Zoomed { pane, row: 1, index: 0 };
+        rt.update(|_, tx| tx.focus(z.id(), true));
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.zoomed, Some(z));
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.zoomed, None);
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.zoomed, Some(z), "Return opens it again");
+    }
+
+    #[test]
+    fn a_language_gets_a_strip_of_its_own() {
+        let (_dir, rt, pane) = reading("```rust\na\n```\n\n```\na\n```\n");
+        let height =
+            |row| rt.presented(&super::row_key(pane, row as u32)).expect("the block draws").0[3];
+        let copy = |row| rt.presented(&copy_key(&rt, pane, row)).expect("its Copy draws").0;
+        assert_eq!([copy(0)[2], copy(0)[3]], [70.0, 24.0]);
+        let gap = (1.25 * 16.0 * super::blocks::BLOCK_GAP).round();
+        assert_eq!(height(0) - super::TOP, height(1) - super::BOTTOM - gap + 32.0 - 12.0);
+    }
+
     #[test]
     fn find_stops_at_its_limit() {
         let dir = crate::tests::TempDir::new("find-limit");
@@ -302,5 +555,46 @@ mod tests {
             assert!(2.0 * side + column <= width, "{width}: {side} + {column}");
         }
         assert_eq!(super::measure(&prefs, 1000.0).0, super::SIDE, "wide panes keep their margins");
+        assert_eq!(super::measure(&prefs, 384.0), (20.0, 344.0), "a narrow one gives them up");
+        assert_eq!(super::measure(&prefs, 1000.0).1, 720.0);
+    }
+
+    #[test]
+    fn a_long_page_of_tall_rows_still_fills_its_short_first_screen() {
+        let code = format!("```\n{}```\n\n", "example\n".repeat(16));
+        let text = "Short.\n\n".repeat(100) + &code.repeat(4_000);
+        let (_dir, rt, pane) = reading(&text);
+        let view = rt.presented(&super::scroll_key(pane)).unwrap().0;
+        let last = rt.state.tab().pane().visible.end - 1;
+        let rect = rt.presented(&rt.state.row_key(pane, last).unwrap()).unwrap().0;
+        assert!(rect[1] + rect[3] >= view[1] + view[3] - 1.0);
+    }
+
+    #[test]
+    fn a_rows_height_is_guessed_close_to_how_it_draws() {
+        let long = "The tide came in over the flats and the boats swung round. ".repeat(9);
+        let text = format!(
+            "# A title\n\n{long}\n\n## A heading\n\nShort.\n\n```rust\nfn a() {{\n}}\n```\n\n\
+             ```\nplain\n```\n\n- One\n- Two\n- {long}\n\n> {long}\n\n> [!NOTE]\n> {long}\n\n\
+             1. One\n\n   {long}\n\n2. Two\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n---\n\nEnd.\n"
+        );
+        let (_dir, mut rt, pane) = reading(&text);
+        let column = {
+            let doc = rt.state.tab().pane().doc.as_ref().unwrap();
+            assert_eq!(doc.doc.blocks.len(), 13);
+            rt.elements().iter().find(|e| e.role == "heading").unwrap().rect[2]
+        };
+        let st = super::ReadStyle { column, ..rt.state.read_style() };
+        for i in 0..13 {
+            rt.update(|s, tx| s.scroll_to_row(pane, i, tx));
+            rt.frame(1.0 / 60.0);
+            let key = rt.state.row_key(pane, i).unwrap();
+            let drawn = rt.presented(&key).expect("the row draws").0[3];
+            let doc = rt.state.tab().pane().doc.as_ref().unwrap();
+            let (top, bottom) = super::around(doc, i, &st);
+            let guess = super::estimate::height(&doc.doc.blocks[i], column, &st).unwrap();
+            let off = top + guess + bottom - drawn;
+            assert!(off < 4.0 && off > -0.2 * drawn - 4.0, "row {i}: {off} of {drawn}");
+        }
     }
 }

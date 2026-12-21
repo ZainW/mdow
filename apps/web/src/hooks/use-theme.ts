@@ -6,6 +6,10 @@ type ThemePreference = 'light' | 'dark' | 'system'
 const STORAGE_KEY = 'theme'
 const TRANSITION_GUARD_MS = 50
 
+const THEME_COLORS: Record<Theme, string> = { light: '#fbf9f5', dark: '#12100f' }
+
+export const THEME_COLOR_SCRIPT = `(function(){var m=document.createElement('meta');m.name='theme-color';m.content=document.documentElement.classList.contains('dark')?'${THEME_COLORS.dark}':'${THEME_COLORS.light}';document.head.append(m)})()`
+
 function getSystemTheme(): Theme {
   if (typeof window === 'undefined') return 'light'
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
@@ -27,6 +31,7 @@ function applyTheme(theme: Theme) {
   const root = document.documentElement
   root.classList.add('theme-switching')
   root.classList.toggle('dark', theme === 'dark')
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLORS[theme])
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
       setTimeout(() => root.classList.remove('theme-switching'), TRANSITION_GUARD_MS)

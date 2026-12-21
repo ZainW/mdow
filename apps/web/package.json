@@ -15,6 +15,7 @@
     "lint": "oxlint",
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
+    "fmt:file": "oxfmt",
     "test": "vitest run"
   },
   "dependencies": {

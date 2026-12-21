@@ -2,12 +2,13 @@
 //!
 //! Native menu items belong to the first window's app and run with its state, so they don't act
 //! directly: they queue a [`Cmd`] for the focused window and wake it, and that window runs it in
-//! its next `poll`. Files opened from Finder or the Dock arrive the same way.
+//! its next `poll`. Files opened from outside arrive the same way.
 
-use crate::app::Cmd;
+use crate::app::{App, Cmd};
+use crate::prefs::Appearance;
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 struct Entry {
     key: String,
@@ -25,6 +26,42 @@ static ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1
 static NEXT_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub const MAIN: &str = "main";
+
+static MAIN_APP: OnceLock<rune::AppHandle<App>> = OnceLock::new();
+
+pub fn set_main(handle: rune::AppHandle<App>) {
+    let _ = MAIN_APP.set(handle);
+}
+
+pub fn set_menu(items: Vec<rune::MenuItem<App>>) {
+    if let Some(h) = MAIN_APP.get() {
+        let _ = h.set_menu(items);
+    }
+}
+
+pub fn show_main() {
+    if let Some(h) = MAIN_APP.get() {
+        h.open();
+    }
+}
+
+/// Brings back the main window when a command or an opened file lands in it while it's closed
+/// (closing hides it; the app keeps running, as Mac document apps do).
+pub fn show_main_if_hidden() {
+    if MAIN_APP.get().is_some_and(|h| !h.is_visible()) {
+        show_main();
+    }
+}
+
+pub fn set_appearance(appearance: Appearance) {
+    if let Some(h) = MAIN_APP.get() {
+        h.set_color_scheme(match appearance {
+            Appearance::System => rune::ColorScheme::System,
+            Appearance::Light => rune::ColorScheme::Light,
+            Appearance::Dark => rune::ColorScheme::Dark,
+        });
+    }
+}
 
 pub fn register(key: &str, waker: rune::Waker) {
     let mut w = WINDOWS.lock().unwrap();
@@ -64,11 +101,6 @@ pub fn target() -> String {
 pub fn send(key: &str, cmd: Cmd) {
     QUEUE.lock().unwrap().push((key.to_string(), cmd));
     wake(key);
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn send_to_front(cmd: Cmd) {
-    send(&target(), cmd);
 }
 
 pub fn take(key: &str) -> Vec<Cmd> {

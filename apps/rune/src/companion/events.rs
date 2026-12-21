@@ -5,6 +5,8 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
+pub const UNFINISHED: &str = "OpenCode couldn’t finish this reply. Try again.";
+
 /// One server event: `{ id, type, data }`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpencodeEvent {
@@ -326,11 +328,7 @@ impl Translator {
                     updates: self.close_reasoning(),
                     finish: Some(TurnFinish {
                         outcome: Outcome::Failed,
-                        error: Some(
-                            error.unwrap_or_else(|| {
-                                "OpenCode could not finish the response.".into()
-                            }),
-                        ),
+                        error: Some(error.unwrap_or_else(|| UNFINISHED.into())),
                     }),
                     ..Default::default()
                 }

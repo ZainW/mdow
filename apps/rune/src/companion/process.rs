@@ -94,7 +94,7 @@ pub fn detect() -> (RuntimeStatus, Option<Resolved>) {
             RuntimeStatus::new(
                 Availability::Failed,
                 None,
-                Some(format!("Could not run {path} --version.")),
+                Some(format!("Couldn’t check the OpenCode version at {path}.")),
             ),
             None,
         );
@@ -194,7 +194,7 @@ impl Server {
         on_exit: impl FnOnce(u64) + Send + 'static,
     ) -> Result<Server, String> {
         stop_orphan();
-        let password = logic::make_password();
+        let password = logic::make_password().map_err(|e| e.to_string())?;
         let mut child = Command::new(binary)
             .args(["serve", "--hostname=127.0.0.1", "--port=0"])
             .env("PATH", environment_path())
@@ -204,7 +204,7 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Could not start OpenCode: {e}"))?;
+            .map_err(|e| format!("Couldn’t start OpenCode: {e}"))?;
         let pid = child.id() as i32;
         SERVER_PID.store(pid, Ordering::SeqCst);
         record(pid);
@@ -244,9 +244,9 @@ impl Server {
                 let lines: Vec<&str> = text.trim().lines().collect();
                 let detail = lines[lines.len().saturating_sub(3)..].join("\n");
                 let _ = tx.send(Err(if detail.is_empty() {
-                    format!("OpenCode exited ({code})")
+                    format!("OpenCode stopped (code {code}).")
                 } else {
-                    format!("OpenCode exited ({code}): {detail}")
+                    format!("OpenCode stopped (code {code}): {detail}")
                 }));
                 on_exit(id);
             });
@@ -258,7 +258,7 @@ impl Server {
                 if !exited.load(Ordering::SeqCst) {
                     unsafe { kill(pid, SIGTERM) };
                 }
-                Err("OpenCode did not start within 20 seconds.".into())
+                Err("OpenCode took longer than 20 seconds to start.".into())
             }
         }
     }
@@ -299,7 +299,7 @@ fn drain(
 fn pid_file() -> PathBuf {
     let home = PathBuf::from(logic::home());
     let dir = if crate::platform::MAC {
-        home.join("Library/Caches/com.zain.mdow.Rune")
+        home.join("Library/Caches/com.zain.mdow")
     } else {
         std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)

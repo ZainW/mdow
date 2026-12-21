@@ -239,7 +239,7 @@ pub struct Doc {
 }
 
 const HEADING_SCALE: [f64; 6] = [1.875, 1.5, 1.15, 1.0, 0.95, 0.875];
-const HEADING_TOP: [f64; 6] = [2.0, 1.8, 1.5, 1.3, 1.2, 1.0];
+const HEADING_TOP: [f64; 6] = [2.0, 1.8, 1.5, 1.5, 1.45, 1.45];
 const HEADING_BOTTOM: [f64; 6] = [0.6, 0.5, 0.4, 0.3, 0.25, 0.2];
 
 impl Block {
@@ -381,13 +381,17 @@ fn text_of(inlines: &[Inline], alt: bool) -> String {
     out
 }
 
-fn options() -> Options<'static> {
+fn options(text: &str) -> Options<'static> {
     let mut options = Options::default();
     options.extension.strikethrough = true;
     options.extension.table = true;
-    options.extension.autolink = true;
-    options.extension.tasklist = true;
-    options.extension.footnotes = true;
+    // Comrak tracks source positions through every text merge for these two extensions.
+    // Bare email and task markers must be literal; URL matching starts at :// or www.
+    options.extension.autolink =
+        text.contains('@') || text.contains("://") || text.contains("www.");
+    options.extension.tasklist =
+        text.contains("[ ]") || text.contains("[x]") || text.contains("[X]");
+    options.extension.footnotes = text.contains("[^");
     options.extension.alerts = true;
     options.extension.math_dollars = true;
     options.extension.superscript = false;
@@ -446,7 +450,7 @@ pub fn parse_html(html: &str, path: &Path) -> Doc {
 
 fn parse_blocks(text: &str, ctx: &mut Ctx) -> Vec<Block> {
     let arena = Arena::new();
-    let root = comrak::parse_document(&arena, text, &options());
+    let root = comrak::parse_document(&arena, text, &options(text));
     children_blocks(root, ctx, 0)
 }
 
@@ -691,22 +695,7 @@ fn frontmatter_title(raw: &str) -> Option<String> {
 }
 
 pub fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = |b: u8| (b as char).to_digit(16);
-            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                out.push((hi * 16 + lo) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    rune_url::percent::percent_decode_str(s).decode_utf8_lossy().into_owned()
 }
 
 /// The last part of a path or URL, without its query or fragment: an image's name when it has
@@ -788,6 +777,12 @@ fn convert_inlines<'a>(node: Node<'a>, base: &Path) -> Vec<Inline> {
 fn inlines_at<'a>(node: Node<'a>, depth: usize, base: &Path) -> Vec<Inline> {
     if depth >= MAX_INLINE_NESTING {
         return vec![Inline::Text(flat_text(node))];
+    }
+    if let Some(child) = node.first_child()
+        && child.next_sibling().is_none()
+        && let NodeValue::Text(text) = &child.data().value
+    {
+        return vec![Inline::Text(text.to_string())];
     }
     // A stack of open inline HTML tags: (tag, href, collected children).
     let mut stack: Vec<(String, Option<String>, Vec<Inline>)> =
@@ -1030,6 +1025,38 @@ mod tests {
         let names: Vec<_> =
             doc.headings.iter().map(|h| (h.text.as_str(), h.slug.as_str())).collect();
         assert_eq!(names, [("Mdow", "mdow"), ("only", "only")]);
+    }
+
+    #[test]
+    fn recognizes_each_bare_link_on_its_own() {
+        for (text, url) in [
+            ("https://example.com", "https://example.com"),
+            ("www.example.com", "http://www.example.com"),
+            ("reader@example.com", "mailto:reader@example.com"),
+        ] {
+            let doc = parse(text);
+            let Block::Paragraph(inlines) = &doc.blocks[0] else { panic!("paragraph") };
+            assert!(
+                matches!(&inlines[..], [Inline::Link { url: href, .. }] if href == url),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn encoded_at_sign_does_not_make_a_link() {
+        let doc = parse("reader&#64;example.com");
+        let Block::Paragraph(inlines) = &doc.blocks[0] else { panic!("paragraph") };
+        assert_eq!(inlines, &[Inline::Text("reader@example.com".into())]);
+    }
+
+    #[test]
+    fn recognizes_each_task_marker_on_its_own() {
+        for (marker, checked) in [(" ", false), ("x", true), ("X", true)] {
+            let doc = parse(&format!("- [{marker}] task"));
+            let Block::List(list) = &doc.blocks[0] else { panic!("list") };
+            assert_eq!(list.items[0].task, Some(checked));
+        }
     }
 
     #[test]

@@ -151,7 +151,9 @@ fn ensure_client() -> Result<Client, String> {
     }
     let (status, binary) = process::detect();
     let Some(binary) = binary else {
-        return Err(status.detail.unwrap_or_else(|| "OpenCode is not available.".into()));
+        return Err(status
+            .detail
+            .unwrap_or_else(|| "OpenCode isn’t running. Check again to restart it.".into()));
     };
     process::install_cleanup();
     let server = Server::start(&binary.path, server_exited)?;
@@ -209,7 +211,7 @@ fn server_exited(id: u64) {
             RuntimeStatus::new(
                 Availability::Failed,
                 None,
-                Some("OpenCode stopped unexpectedly.".into()),
+                Some("OpenCode stopped. Check again to restart it.".into()),
             )
         });
         r.models = ModelState::loading();
@@ -303,9 +305,7 @@ fn fetch_models(client: &Client, directory: &str) -> Result<ModelState, super::c
     {
         current = Some(fallback.value());
     }
-    let reason = options
-        .is_empty()
-        .then(|| "No models yet. Run `opencode auth login` to connect a provider.".to_string());
+    let reason = options.is_empty().then(|| "No models. Run opencode auth login.".to_string());
     Ok(ModelState {
         options,
         current,
@@ -328,7 +328,7 @@ pub fn select_model(agent: Agent, value: &str) -> Result<(), String> {
             .get(&agent)
             .is_some_and(|a| a.models.options.iter().any(|o| o.value == value));
         if !known {
-            return Err(format!("Model is not available: {value}"));
+            return Err(format!("{value} isn’t available any more. Choose another model."));
         }
         crate::prefs::update(|p| {
             p.companion_agent_models.insert(agent.raw().into(), value.to_string());
@@ -342,7 +342,7 @@ pub fn select_model(agent: Agent, value: &str) -> Result<(), String> {
         return Ok(());
     }
     if ModelRef::parse(value).is_none() || !has_model(value) {
-        return Err(format!("Model is not available: {value}"));
+        return Err(format!("{value} isn’t available any more. Choose another model."));
     }
     crate::prefs::update(|p| p.companion_model = Some(value.to_string()));
     runtime().models.current = Some(value.to_string());
@@ -423,10 +423,9 @@ pub enum Msg {
     Update(Update),
     /// Shown under the conversation.
     Error(String),
-    /// Sending a review failed: show its buttons again.
-    Restore {
+    ReviewFailed {
         tool_call_id: String,
-        permission_id: String,
+        permission_id: Option<String>,
     },
     /// The model and effort this window's own chat runs on.
     Session(SessionModel),
@@ -597,7 +596,11 @@ impl Actor {
                 }
                 Cmd::Review { permission_id, tool_call_id, decision } => {
                     if let Err(e) = self.reply_permission(&permission_id, decision) {
-                        self.emit(Msg::Restore { tool_call_id, permission_id });
+                        let waiting = self.pending.contains(&permission_id);
+                        if waiting || decision == Decision::Approve {
+                            let permission_id = waiting.then_some(permission_id);
+                            self.emit(Msg::ReviewFailed { tool_call_id, permission_id });
+                        }
                         self.emit(Msg::Error(e));
                     }
                 }
@@ -635,7 +638,7 @@ impl Actor {
                     self.close_session();
                     if self.turn.is_some() {
                         self.emit(Msg::Update(Update::Error(
-                            "OpenCode stopped unexpectedly. Send again to restart it.".into(),
+                            "OpenCode stopped. Send your message again to restart it.".into(),
                         )));
                         self.set_turn(None);
                     }
@@ -678,9 +681,7 @@ impl Actor {
         epoch: u64,
     ) {
         if self.turn.is_some() {
-            self.emit(Msg::Update(Update::Warning(
-                "Wait for the current response or stop it first.".into(),
-            )));
+            self.emit(Msg::Update(Update::Warning(super::WAIT_FOR_REPLY.into())));
             return;
         }
         let message_id = new_id("turn");
@@ -782,7 +783,7 @@ impl Actor {
         let opened = match open_rx.recv_timeout(EVENT_STREAM_TIMEOUT) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(e),
-            Err(_) => Err("OpenCode did not open its event stream.".into()),
+            Err(_) => Err("OpenCode didn’t respond. Try again.".into()),
         };
         if opened.is_err() {
             self.close_session();
@@ -860,7 +861,7 @@ impl Actor {
         let id = turn.message_id.clone();
         self.emit(Msg::Update(match finish.outcome {
             Outcome::Failed => {
-                Update::Error(finish.error.unwrap_or_else(|| "OpenCode failed.".into()))
+                Update::Error(finish.error.unwrap_or_else(|| super::events::UNFINISHED.into()))
             }
             Outcome::Interrupted => Update::Cancelled(id),
             Outcome::Succeeded => Update::Done(id),
@@ -870,11 +871,11 @@ impl Actor {
     }
 
     fn reply_permission(&mut self, permission_id: &str, decision: Decision) -> Result<(), String> {
-        let stale = || "This change is no longer waiting for review.".to_string();
+        let stale = || "This edit is no longer waiting for you.".to_string();
         let (Some(active), Some(client)) = (&self.active, current_client()) else {
             return Err(stale());
         };
-        if !is_available() || !self.pending.remove(permission_id) {
+        if !is_available() || !self.pending.contains(permission_id) {
             return Err(stale());
         }
         // `always` would save the rule in OpenCode's global config, so Mdow only answers once.
@@ -882,7 +883,11 @@ impl Actor {
             Decision::Approve => (PermissionReply::Once, None),
             Decision::Reject => (PermissionReply::Reject, Some("The user rejected this change.")),
         };
-        client.reply_permission(&active.id, permission_id, reply, message).map_err(|e| e.message)
+        client
+            .reply_permission(&active.id, permission_id, reply, message)
+            .map_err(|e| e.message)?;
+        self.pending.remove(permission_id);
+        Ok(())
     }
 
     fn cancel(&mut self) {
@@ -949,7 +954,7 @@ fn absorb_models(agent: Agent, reply: &Value) {
         }
         a.models.stale = false;
         a.models.unavailable_reason =
-            a.models.options.is_empty().then(|| "This agent lists no models.".to_string());
+            a.models.options.is_empty().then(|| "This agent chooses its own model.".to_string());
     });
 }
 
@@ -1054,11 +1059,14 @@ impl Actor {
                 client
                     .request("session/set_mode", json!({"sessionId": id, "modeId": mode}))
                     .map_err(|e| {
-                        abandon(format!("Couldn’t put {} in its {mode} mode: {e}", agent.name()))
+                        abandon(format!(
+                            "Couldn’t make {} read-only, so Mdow didn’t start it: {e}",
+                            agent.name()
+                        ))
                     })?;
             } else {
                 return Err(abandon(format!(
-                    "{} has no {mode} mode, so Mdow won’t run it.",
+                    "This version of {} has no read-only mode, so Mdow won’t run it.",
                     agent.name()
                 )));
             }
@@ -1117,9 +1125,7 @@ impl Actor {
         epoch: u64,
     ) {
         if self.turn.is_some() {
-            self.emit(Msg::Update(Update::Warning(
-                "Wait for the current response or stop it first.".into(),
-            )));
+            self.emit(Msg::Update(Update::Warning(super::WAIT_FOR_REPLY.into())));
             return;
         }
         let message_id = new_id("turn");
@@ -1224,7 +1230,7 @@ impl Actor {
                 Some("refusal") => Update::Error("The model declined to answer.".into()),
                 Some("max_tokens" | "max_turn_requests") => {
                     self.emit(Msg::Update(Update::Warning(
-                        "The answer was cut off at the model’s limit.".into(),
+                        "The reply hit the agent’s limit and was cut off.".into(),
                     )));
                     Update::Done(id)
                 }
@@ -1366,7 +1372,7 @@ mod tests {
                     conversation.apply(u);
                 }
                 Msg::Error(e) => panic!("{e}"),
-                Msg::Restore { .. } => panic!("review was refused"),
+                Msg::ReviewFailed { .. } => panic!("review was refused"),
                 Msg::Session(_) => {}
             }
         }

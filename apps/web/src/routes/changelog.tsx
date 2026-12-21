@@ -23,7 +23,7 @@ export const Route = createFileRoute('/changelog')({
   head: () => ({
     meta: seo({
       title: 'Changelog — Mdow',
-      description: 'Every Mdow release, newest first: new features, fixes, and improvements.',
+      description: 'What changed in each version of Mdow, newest first.',
       path: '/changelog',
     }),
     links: [canonical('/changelog')],
@@ -37,8 +37,7 @@ function ChangelogPage() {
   return (
     <div className="mx-auto max-w-5xl px-5 pb-24 pt-14 sm:px-6 md:pt-20">
       <header className="max-w-2xl">
-        <p className="eyebrow">Changelog</p>
-        <h1 className="font-display mt-3 text-4xl sm:text-5xl">What&rsquo;s new in Mdow</h1>
+        <h1 className="font-display title-page">What&rsquo;s new in Mdow</h1>
         <p className="mt-4 text-lg leading-relaxed text-muted-foreground">
           Every release, newest first. To update,{' '}
           <Link to="/download" className="link-underline text-foreground">
@@ -68,18 +67,20 @@ function ChangelogPage() {
             key={release.version}
             id={release.anchor}
             className={cn(
-              'grid scroll-mt-24 gap-3 border-t border-border-subtle py-10 md:grid-cols-[12rem_1fr] md:gap-10',
+              'grid scroll-mt-2 gap-3 border-t border-border-subtle py-10 md:grid-cols-[12rem_1fr] md:gap-10',
               index === 0 && 'border-border',
             )}
           >
             <div className="md:sticky md:top-24 md:self-start">
               <div className="flex items-center gap-2.5">
-                <a
-                  href={`#${release.anchor}`}
-                  className="font-mono text-[15px] font-medium tabular-nums text-foreground hover:underline hover:underline-offset-4"
-                >
-                  {release.version}
-                </a>
+                <h2 className="font-mono text-[15px] font-medium tabular-nums text-foreground">
+                  <a
+                    href={`#${release.anchor}`}
+                    className="hover:underline hover:underline-offset-4"
+                  >
+                    {release.version}
+                  </a>
+                </h2>
                 {index === 0 && (
                   <span className="rounded-full bg-accent/12 px-2 py-0.5 text-[11px] font-medium text-accent">
                     Latest
@@ -97,7 +98,7 @@ function ChangelogPage() {
             </div>
             <div
               className={cn(
-                'prose max-w-[68ch] text-[15px]',
+                'prose max-w-[34rem] text-[15px]',
                 'prose-ul:my-0 prose-li:my-1.5 prose-p:my-0',
               )}
               // Trusted: rendered server-side from our own changelog.md by md4x.

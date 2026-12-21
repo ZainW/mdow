@@ -37,7 +37,21 @@ enum Done {
     Raster(String, u32, u32, Vec<u8>, [f32; 2]),
     /// Encoded bytes for Rune's decoder.
     Bytes(String, Vec<u8>),
+    Decoding(String, rune::Image),
+    Image(String, rune::Image, [f32; 2]),
     Failed(String, String),
+}
+
+impl Done {
+    fn submit(self, cache: Option<&rune::ImageCache>) -> Self {
+        match (self, cache) {
+            (Self::Bytes(key, bytes), Some(cache)) => Self::Decoding(key, cache.load(bytes)),
+            (Self::Raster(key, w, h, rgba, size), Some(cache)) => {
+                Self::Image(key, cache.rgba(w, h, rgba), size)
+            }
+            (other, _) => other,
+        }
+    }
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -74,7 +88,7 @@ impl Pool {
 }
 
 pub struct Media {
-    cache: Option<rune::ImageCache>,
+    cache: Option<Arc<rune::ImageCache>>,
     waker: Option<rune::Waker>,
     assets: HashMap<String, Asset>,
     /// Raster files handed to Rune's decoder, waiting for their size.
@@ -139,7 +153,7 @@ pub fn inline_math_key(tex: &str, palette: u32, size: f32) -> String {
 
 impl Media {
     pub fn setup(&mut self, waker: rune::Waker) {
-        self.cache = Some(rune::ImageCache::new(waker.clone()));
+        self.cache = Some(Arc::new(rune::ImageCache::new(waker.clone())));
         self.waker = Some(waker);
     }
 
@@ -174,11 +188,19 @@ impl Media {
     /// Runs `work` on the remote pool or the local one, and lands what it makes.
     fn spawn(&mut self, remote: bool, work: impl FnOnce() -> Done + Send + 'static) {
         let tx = self.tx.clone();
+        let cache = self.cache.clone();
         let waker = self.waker.clone();
         let pool = if remote { &mut self.remote } else { &mut self.local };
         pool.run(Box::new(move || {
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|_| Done::Failed(String::new(), "The worker stopped.".into()));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let done = work();
+                // On Linux, starting Rune's decoder can block behind Vulkan's loader lock.
+                if !cfg!(target_os = "linux") && matches!(done, Done::Bytes(..)) {
+                    return done;
+                }
+                done.submit(cache.as_deref())
+            }))
+            .unwrap_or_else(|_| Done::Failed(String::new(), "The worker stopped.".into()));
             let _ = tx.send(done);
             if let Some(w) = waker {
                 w();
@@ -263,26 +285,18 @@ impl Media {
         }
         while let Ok(done) = self.rx.try_recv() {
             changed = true;
-            match done {
-                Done::Raster(key, w, h, rgba, size) => match &self.cache {
-                    Some(cache) => {
-                        let image = cache.rgba(w, h, rgba);
-                        self.assets.insert(key, Asset::Ready(image, size));
-                    }
-                    None => {
-                        self.assets.insert(key, Asset::Failed("No image cache".into()));
-                    }
-                },
-                Done::Bytes(key, bytes) => match &self.cache {
-                    Some(cache) => {
-                        let image = cache.load(bytes);
-                        self.assets.insert(key.clone(), Asset::Ready(image, [0.0, 0.0]));
-                        self.decoding.push(key);
-                    }
-                    None => {
-                        self.assets.insert(key, Asset::Failed("No image cache".into()));
-                    }
-                },
+            // A request made before setup couldn't submit to Rune on its worker.
+            match done.submit(self.cache.as_deref()) {
+                Done::Image(key, image, size) => {
+                    self.assets.insert(key, Asset::Ready(image, size));
+                }
+                Done::Decoding(key, image) => {
+                    self.assets.insert(key.clone(), Asset::Ready(image, [0.0, 0.0]));
+                    self.decoding.push(key);
+                }
+                Done::Raster(key, ..) | Done::Bytes(key, _) => {
+                    self.assets.insert(key, Asset::Failed("No image cache".into()));
+                }
                 Done::Failed(key, err) => {
                     if !key.is_empty() {
                         self.assets.insert(key, Asset::Failed(err));
@@ -347,8 +361,17 @@ fn fontdb() -> Arc<usvg::fontdb::Database> {
 }
 
 fn raster(key: String, data: &[u8], dir: Option<std::path::PathBuf>) -> Done {
+    let select = usvg::FontResolver::default_font_selector();
     let options = usvg::Options {
-        fontdb: fontdb(),
+        font_resolver: usvg::FontResolver {
+            select_font: Box::new(move |font, db| {
+                if db.is_empty() {
+                    *db = fontdb();
+                }
+                select(font, db)
+            }),
+            ..Default::default()
+        },
         resources_dir: dir,
         font_family: crate::theme::UI_FAMILY.to_string(),
         ..usvg::Options::default()

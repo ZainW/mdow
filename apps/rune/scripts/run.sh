@@ -13,7 +13,7 @@ for a in "$@"; do
 done
 if [[ "$(uname -s)" == "Darwin" ]]; then
   CONFIGURATION=debug bash scripts/bundle.sh >/dev/null
-  exec "$ROOT/dist/Mdow Rune.app/Contents/MacOS/mdow" "${args[@]}"
+  exec "$ROOT/dist/Mdow.app/Contents/MacOS/mdow" "${args[@]}"
 fi
 cargo build
 exec "${CARGO_TARGET_DIR:-$ROOT/target}/debug/mdow" "${args[@]}"

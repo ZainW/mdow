@@ -10,6 +10,8 @@ use crate::sidebar::FilesTree;
 use crate::watch::Watcher;
 use crate::windows;
 use rune::{TextEdit, Tx};
+use rune_kit::CopyButtonState;
+use rune_kit::headless::{ToastEffect, ToastEvent, ToastPage, ToastStack};
 use rune_kit::shell::TabDragState;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -34,6 +36,8 @@ pub enum Cmd {
     /// Leave the app (Ctrl+Q on Linux; the Mac's menu bar has its own Quit).
     Quit,
     Reload,
+    /// Reload one pane's file, whichever pane has the keyboard.
+    ReloadPane(u64),
     ShowInFinder,
     OpenInEditor,
     CopyPath,
@@ -74,11 +78,45 @@ pub enum Cmd {
     OpenUrl(u64, String, bool),
 }
 
+impl Cmd {
+    fn reaches_past_a_layer(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Open(_)
+                | Cmd::OpenUrl(..)
+                | Cmd::QuickOpen
+                | Cmd::CloseTab
+                | Cmd::CloseWindow
+                | Cmd::NewWindow
+                | Cmd::Quit
+                | Cmd::Settings
+                | Cmd::Shortcuts
+        )
+    }
+
+    pub fn repeats(&self) -> bool {
+        matches!(
+            self,
+            Cmd::NextTab
+                | Cmd::PreviousTab
+                | Cmd::NextHeading
+                | Cmd::PreviousHeading
+                | Cmd::FindNext
+                | Cmd::FindPrevious
+                | Cmd::ZoomIn
+                | Cmd::ZoomOut
+                | Cmd::Back
+                | Cmd::Forward
+        )
+    }
+}
+
 /// Where a pane is reading.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Location {
     pub path: PathBuf,
     pub row: usize,
+    pub offset: f64,
 }
 
 pub struct LoadedDoc {
@@ -94,6 +132,9 @@ pub struct LoadedDoc {
     pub modified: Option<SystemTime>,
     /// The `<details>` the reader opened or closed, by id: the rest are as the document has them.
     pub toggled: HashSet<usize>,
+    /// Names each row to Rune, which keeps the place in the page by them. A reload keeps the
+    /// names of the rows it leaves alone or edits, wherever they move to.
+    pub rows: Arc<[u32]>,
     /// Each row's texts as find searches them, made once the find bar first opens on it.
     pub find_texts: Arc<std::sync::OnceLock<Vec<Vec<String>>>>,
 }
@@ -115,6 +156,7 @@ impl LoadedDoc {
         crate::perf::note(&format!("parse {}", files::display_name(&path)), started);
         LoadedDoc {
             path,
+            rows: (0..doc.blocks.len() as u32).collect(),
             doc: Arc::new(doc),
             gaps,
             html,
@@ -130,15 +172,12 @@ impl LoadedDoc {
         self.doc.title.clone().unwrap_or_else(|| files::display_name(&self.path))
     }
 
-    /// This document read again in place of `old`, with the `<details>` the reader opened or
-    /// closed there kept while it has as many: they're known only by their place.
     pub fn keeping(self, old: Option<LoadedDoc>) -> LoadedDoc {
-        match old {
-            Some(old) if old.doc.details == self.doc.details => {
-                LoadedDoc { toggled: old.toggled, ..self }
-            }
-            _ => self,
-        }
+        let Some(old) = old else { return self };
+        let rows = reader::kept_rows(&old, &self);
+        let toggled =
+            if old.doc.details == self.doc.details { old.toggled } else { HashSet::new() };
+        LoadedDoc { rows, toggled, ..self }
     }
 }
 
@@ -149,10 +188,7 @@ pub struct Pane {
     pub forward: Vec<Location>,
     /// The rows on screen, from the virtual list.
     pub visible: Range<usize>,
-    /// An anchor to scroll to once the document has rendered.
-    pub pending_anchor: Option<String>,
-    /// A row to scroll to once the document has rendered (Back and Forward).
-    pub pending_row: Option<usize>,
+    place: Vec<rune::ScrollAnchor>,
 }
 
 impl Pane {
@@ -163,13 +199,19 @@ impl Pane {
             back: Vec::new(),
             forward: Vec::new(),
             visible: 0..0,
-            pending_anchor: None,
-            pending_row: None,
+            place: Vec::new(),
         }
     }
 
     pub fn path(&self) -> Option<&Path> {
         self.doc.as_ref().map(|d| d.path.as_path())
+    }
+
+    fn first_left(&self, place: &[rune::ScrollAnchor]) -> Option<usize> {
+        let doc = self.doc.as_ref()?;
+        place
+            .iter()
+            .position(|a| reader::row_name(&a.key).is_some_and(|name| doc.rows.contains(&name)))
     }
 
     /// The heading the reader is in: the last one at or above the top visible row.
@@ -234,10 +276,19 @@ pub enum Sheet {
     Shortcuts,
 }
 
-pub struct Toast {
-    pub text: String,
-    pub until: f64,
+const TOAST: f64 = 4.0;
+const TOAST_PROBLEM: f64 = 6.0;
+
+struct Reload {
+    path: PathBuf,
+    due: f64,
+    since: f64,
+    doubted: bool,
 }
+
+const RELOAD_WAIT: f64 = 0.1;
+const RELOAD_WAIT_MAX: f64 = 1.0;
+const RELOAD_DOUBT: f64 = 0.3;
 
 pub struct App {
     /// This window's key in `windows`.
@@ -250,12 +301,13 @@ pub struct App {
     pub prefs: Prefs,
     prefs_revision: u64,
     pub media: Media,
-    /// Bumped when an image or formula lands, so rows that show it rebuild.
-    pub media_revision: u64,
     pub files_filter: TextEdit,
     pub folder_search: crate::folder_search::FolderSearch,
     pub find: Option<FindState>,
-    pub find_revision: u64,
+    find_origin: usize,
+    pub find_unvisited: bool,
+    last_find: String,
+    last_match: Option<(u64, u64, usize)>,
     /// Scroll to find's current match once the document's rows are laid out.
     pub reveal_find: bool,
     /// A folder-search hit in an HTML page, for its pane's web view to select once it exists.
@@ -264,7 +316,10 @@ pub struct App {
     shown_tab: Option<u64>,
     pub quick_open: Option<QuickOpen>,
     pub sheet: Option<Sheet>,
-    pub toast: Option<Toast>,
+    pub edge_drag: rune_kit::headless::SplitDragState,
+    pub toasts: ToastStack<String>,
+    /// The pop-up menu Rune asked for where the system draws none of its own.
+    pub popup: Option<rune::PopupMenuRequest>,
     /// The picture open large, and how far it's zoomed and panned.
     pub zoomed: Option<crate::zoom::Zoomed>,
     /// The picture ← or → went to, while it loads.
@@ -272,18 +327,18 @@ pub struct App {
     pub picture_zoom: rune_kit::ImageZoom,
     pub companion: crate::companion::Companion,
     pub watcher: Watcher,
-    pub copied_code: Option<(usize, f64)>,
+    pub copied_code: usize,
+    pub copy: CopyButtonState,
     pub waker: Option<rune::Waker>,
     /// Where each HTML pane is drawn, and in which appearance.
-    pub web_rects: std::collections::HashMap<u64, ([f32; 4], bool)>,
+    pub web_slots: std::collections::HashMap<u64, rune::NativeView>,
     /// The `say` process reading the document aloud.
-    speech: Option<std::process::Child>,
-    /// The pane whose whole document ⌘A selected, until the selection changes.
-    pub select_all: Option<u64>,
-    select_all_rows: Range<usize>,
+    speech: Option<rune_speech::Speech>,
     pub clock: f64,
     pub focused: bool,
+    pub window_width: std::cell::Cell<f32>,
     next_id: u64,
+    reloads: Vec<Reload>,
     watch_dirty: bool,
     assets_dirty: bool,
     /// The theme assets were last requested for.
@@ -292,7 +347,6 @@ pub struct App {
     assets_font: f32,
     started: bool,
     frame_saved: bool,
-    submenus_dirty: bool,
     actions_done: usize,
     menu_recents: Vec<PathBuf>,
     saved_session: Vec<PathBuf>,
@@ -302,6 +356,8 @@ thread_local! {
     /// The appearance the last view was drawn in, so `poll` can make formulas to match.
     pub static DRAWN_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+const SQUEEZED_CARD: f32 = 280.0;
 
 impl App {
     pub fn new(key: String, paths: Vec<PathBuf>) -> App {
@@ -315,31 +371,36 @@ impl App {
             prefs_revision: prefs::revision(),
             prefs,
             media: Media::default(),
-            media_revision: 0,
             files_filter: TextEdit::new(""),
             folder_search: Default::default(),
             find: None,
-            find_revision: 0,
+            find_origin: 0,
+            find_unvisited: false,
+            last_find: String::new(),
+            last_match: None,
             reveal_find: false,
             web_reveal: None,
             shown_tab: None,
             quick_open: None,
             sheet: None,
-            toast: None,
+            edge_drag: Default::default(),
+            toasts: ToastStack::default(),
+            popup: None,
             zoomed: None,
             zoom_next: None,
             picture_zoom: rune_kit::ImageZoom::new(),
             companion: Default::default(),
             watcher: Watcher::default(),
-            copied_code: None,
+            copied_code: 0,
+            copy: CopyButtonState::new(),
             waker: None,
-            web_rects: Default::default(),
+            web_slots: Default::default(),
             speech: None,
-            select_all: None,
-            select_all_rows: 0..0,
             clock: 0.0,
             focused: false,
+            window_width: std::cell::Cell::new(f32::INFINITY),
             next_id: 1,
+            reloads: Vec::new(),
             watch_dirty: true,
             assets_dirty: true,
             assets_palette: None,
@@ -347,7 +408,6 @@ impl App {
             assets_font: 0.0,
             started: false,
             frame_saved: false,
-            submenus_dirty: true,
             actions_done: 0,
             menu_recents: Vec::new(),
             saved_session: Vec::new(),
@@ -392,6 +452,29 @@ impl App {
         crate::theme::current(self.prefs.appearance, self.dark())
     }
 
+    pub fn sidebar_shown(&self) -> bool {
+        let needed = self.prefs.sidebar_width + crate::companion::MIN_WIDTH + SQUEEZED_CARD;
+        self.prefs.sidebar_open && !(self.companion.open && self.window_width.get() < needed)
+    }
+
+    pub fn sidebar_max_width(&self) -> f32 {
+        let (min, max) = prefs::SIDEBAR_WIDTHS;
+        let companion = if self.companion.open { crate::companion::MIN_WIDTH } else { 0.0 };
+        (self.window_width.get() - companion - crate::companion::MIN_CARD).clamp(min, max)
+    }
+
+    pub fn sidebar_width(&self) -> f32 {
+        self.prefs.sidebar_width.min(self.sidebar_max_width())
+    }
+
+    fn make_room_for_sidebar(&mut self) -> bool {
+        let hidden = self.prefs.sidebar_open && !self.sidebar_shown();
+        if hidden {
+            self.companion.hide();
+        }
+        hidden
+    }
+
     // MARK: Setup and polling
 
     pub fn setup(&mut self, waker: rune::Waker) {
@@ -408,14 +491,7 @@ impl App {
         if !self.started {
             self.started = true;
             tx.set_title(self.window_title());
-            crate::platform::set_appearance(self.prefs.appearance);
-        }
-        if self.key == windows::MAIN && self.submenus_dirty && !rune::is_headless() {
-            // Rune makes its menus as the first window starts; the submenus go in after.
-            if crate::platform::install_submenus() {
-                self.submenus_dirty = false;
-                crate::platform::refresh_submenus(&self.prefs.recents, self.prefs.reading_width);
-            }
+            windows::set_appearance(self.prefs.appearance);
         }
         // MDOW_ACTIONS, one step a second after launch.
         if self.key == windows::MAIN && !rune::is_headless() {
@@ -440,16 +516,23 @@ impl App {
         if prefs::revision() != self.prefs_revision {
             self.prefs_revision = prefs::revision();
             let recents_before = std::mem::take(&mut self.menu_recents);
+            let appearance = self.prefs.appearance;
             self.prefs = prefs::get();
+            if self.prefs.appearance != appearance {
+                tx.color_motion(rune::Spring::NONE);
+            }
+            self.companion.follow_default(self.panel.is_some());
             if self.key == windows::MAIN
                 && let Some(newest) = self.prefs.recents.first()
                 && recents_before.first() != Some(newest)
             {
                 crate::platform::note_recent(newest);
             }
-            self.submenus_dirty = true;
+            if self.key == windows::MAIN {
+                crate::menu::refresh(&self.prefs.recents, self.prefs.reading_width);
+            }
             self.menu_recents = self.prefs.recents.clone();
-            crate::platform::set_appearance(self.prefs.appearance);
+            windows::set_appearance(self.prefs.appearance);
             self.refresh_find();
             changed = true;
         }
@@ -458,13 +541,13 @@ impl App {
             self.assets_dirty = true;
         }
         if self.media.poll() {
-            self.media_revision += 1;
             changed = true;
         }
         // A theme change (the setting, the system's, or `omarchy theme set`) redraws the window
         // and the diagrams and formulas in it.
         if crate::omarchy::revision() != self.theme_revision {
             self.theme_revision = crate::omarchy::revision();
+            tx.color_motion(rune::Spring::NONE);
             changed = true;
         }
         let palette = self.palette().id;
@@ -480,23 +563,20 @@ impl App {
         if !changes.is_empty() && self.handle_changes(&changes, tx) {
             changed = true;
         }
+        if !self.reloads.is_empty() && self.reload_changed(tx) {
+            changed = true;
+        }
         if self.watch_dirty {
             self.watch_dirty = false;
             self.update_watches();
         }
-        if let Some((_, at)) = self.copied_code
-            && now - at > 1.5
-        {
-            self.copied_code = None;
+        changed |= self.copy.poll(now);
+        if self.poll_toast(tx) {
             changed = true;
         }
-        if let Some(t) = &self.toast
-            && now > t.until
-        {
-            self.toast = None;
-            changed = true;
+        if std::mem::take(&mut self.reveal_find) {
+            self.reveal_match(tx);
         }
-        self.scroll_pending(tx);
         if self.sync_derived(tx) {
             changed = true;
         }
@@ -515,11 +595,6 @@ impl App {
             f.web_found = Some(found);
             changed = true;
         }
-        if let Some(child) = self.speech.as_mut()
-            && child.try_wait().ok().flatten().is_some()
-        {
-            self.speech = None;
-        }
         if self.companion.poll(tx) {
             changed = true;
         }
@@ -529,32 +604,22 @@ impl App {
         changed
     }
 
-    /// Scrolls waiting for a document's rows to be laid out: to an anchor, to a row (Back and
-    /// Forward), and to find's match in a document folder search opened.
-    fn scroll_pending(&mut self, tx: &mut Tx) {
-        let pending: Vec<(u64, Option<String>, Option<usize>)> = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes.iter())
-            .filter(|p| p.pending_anchor.is_some() || p.pending_row.is_some())
-            .map(|p| (p.id, p.pending_anchor.clone(), p.pending_row))
-            .collect();
-        for (pane, anchor, row) in pending {
-            if let Some(p) = self.pane_mut(pane) {
-                p.pending_anchor = None;
-                p.pending_row = None;
-            }
-            if let Some(anchor) = anchor {
-                self.scroll_to_anchor(pane, &anchor, tx);
-            }
-            if let Some(row) = row {
-                self.scroll_to_row(pane, row, tx);
+    fn poll_toast(&mut self, tx: &mut Tx) -> bool {
+        let now = self.clock;
+        let page = if self.focused { ToastPage::Shown } else { ToastPage::Hidden };
+        self.toasts.step(ToastEvent::Page { page, now });
+        let shown = self.toasts.entries().len();
+        for effect in self.toasts.step(ToastEvent::Tick { now }) {
+            if let ToastEffect::WakeAt(due) = effect {
+                tx.wake_at(due);
             }
         }
-        if self.reveal_find {
-            self.reveal_find = false;
-            self.reveal_match(tx);
+        if self.toasts.entries().len() == shown {
+            return false;
         }
+        // No input caused this, and Rune would cut it.
+        tx.animated();
+        true
     }
 
     /// Brings what follows the tabs and their documents up to date with them. Checking each
@@ -565,16 +630,19 @@ impl App {
         let front = self.front();
         let id = self.tabs[front].id;
         if self.shown_tab != Some(id) {
-            self.shown_tab = Some(id);
+            if let Some(behind) = self.shown_tab.replace(id) {
+                self.note_places(behind, tx);
+            }
             tx.scroll_into_view_in("tabs-scroll", format!("t-{id}"));
+        }
+        self.scroll_to_places(tx);
+        if self.find.as_ref().is_some_and(|f| self.tab().panes.iter().all(|p| p.id != f.pane)) {
+            self.close_find();
+            changed = true;
         }
         // The Files tree in front follows the filter and the document; the others catch up as
         // they come forward.
-        let tab = &mut self.tabs[front];
-        let doc = tab.panes[tab.focused()].path();
-        if let Some(folder) = &tab.folder
-            && tab.files.sync(folder, &self.files_filter.text, doc)
-        {
+        if self.sync_files() {
             changed = true;
         }
         let tab = &self.tabs[front];
@@ -588,19 +656,51 @@ impl App {
         if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
             changed = true;
         }
-        self.sync_web_views();
-        // Rows scrolled into view after ⌘A are selected too.
-        if let Some(id) = self.select_all
-            && let Some(p) = self.pane(id)
-            && p.visible != self.select_all_rows
-        {
-            self.select_all_rows = p.visible.clone();
-            tx.select_all_text(reader::rows_key(id));
+        if self.sync_web_views() {
+            changed = true;
         }
         if self.sync_zoom(tx) {
             changed = true;
         }
         changed
+    }
+
+    fn note_places(&self, behind: u64, tx: &mut Tx) {
+        for pane in self.tabs.iter().filter(|t| t.id == behind).flat_map(|t| &t.panes) {
+            let id = pane.id;
+            tx.read_anchors(reader::rows_key(id), PLACE_ROWS, move |s: &mut App, place, _| {
+                if let Some(pane) = s.pane_mut(id) {
+                    pane.place = place;
+                }
+            });
+        }
+    }
+
+    fn scroll_to_places(&mut self, tx: &mut Tx) {
+        for pane in self.tab_mut().panes.iter_mut().filter(|p| !p.place.is_empty()) {
+            let place = std::mem::take(&mut pane.place);
+            if let Some(i) = pane.first_left(&place) {
+                tx.scroll_to_anchor(place[i].clone());
+            }
+        }
+    }
+
+    /// Holds pane `id` at the first row on the page a reload in this handler leaves, if the top
+    /// one goes. While it stays, Rune holds the page by it.
+    fn hold_place(&self, id: u64, tx: &mut Tx) {
+        tx.read_anchors(reader::rows_key(id), PLACE_ROWS, move |s: &mut App, place, tx| {
+            if let Some(i) = s.pane(id).and_then(|p| p.first_left(&place)).filter(|i| *i > 0) {
+                tx.scroll_to_anchor(place[i].clone());
+            }
+        });
+    }
+
+    pub fn sync_files(&mut self) -> bool {
+        let front = self.front();
+        let tab = &mut self.tabs[front];
+        let doc = tab.panes[tab.focused()].path();
+        let Some(folder) = &tab.folder else { return false };
+        tab.files.sync(folder, &self.files_filter.text, doc)
     }
 
     fn request_assets(&mut self) {
@@ -681,41 +781,85 @@ impl App {
         if !reload {
             return changed;
         }
-        let ids: Vec<u64> = self
+        let open: HashSet<PathBuf> = self
             .tabs
             .iter()
             .flat_map(|t| t.panes.iter())
-            .filter(|p| {
-                p.path().is_some_and(|path| {
-                    let path = real(path);
-                    changes.contains(&path)
-                })
-            })
-            .map(|p| p.id)
+            .filter_map(Pane::path)
+            .filter(|path| changes.contains(&real(path)))
+            .map(Path::to_path_buf)
             .collect();
-        for id in ids {
-            let Some(path) = self.pane(id).and_then(|p| p.path().map(Path::to_path_buf)) else {
-                continue;
-            };
-            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-            let same = self
-                .pane(id)
-                .and_then(|p| p.doc.as_ref())
-                .is_some_and(|d| d.modified == modified && modified.is_some());
-            if same {
+        for path in open {
+            let now = self.clock;
+            let i = self.reloads.iter().position(|r| r.path == path).unwrap_or_else(|| {
+                self.reloads.push(Reload { path, due: now, since: now, doubted: false });
+                self.reloads.len() - 1
+            });
+            let r = &mut self.reloads[i];
+            r.due = (now + RELOAD_WAIT).min((r.since + RELOAD_WAIT_MAX).max(now));
+            r.doubted = false;
+            tx.wake_at(r.due);
+        }
+        if changed {
+            self.refresh_find();
+            tx.set_title(self.window_title());
+        }
+        changed
+    }
+
+    fn reload_changed(&mut self, tx: &mut Tx) -> bool {
+        let now = self.clock;
+        let mut changed = false;
+        for mut r in std::mem::take(&mut self.reloads) {
+            if now < r.due {
+                tx.wake_at(r.due);
+                self.reloads.push(r);
                 continue;
             }
-            let version = self.id();
-            if let Some(p) = self.pane_mut(id) {
-                // Keeps the reader's place: rows keep their keys, so the virtual list holds the
-                // row at the top of the view while the content under it changes. Open details
-                // stay open.
-                p.doc = Some(LoadedDoc::load(&path, version).keeping(p.doc.take()));
+            let modified = std::fs::metadata(&r.path).and_then(|m| m.modified()).ok();
+            let stale: Vec<u64> = self
+                .tabs
+                .iter()
+                .flat_map(|t| t.panes.iter())
+                .filter(|p| {
+                    p.doc.as_ref().is_some_and(|d| {
+                        d.path == r.path && (modified.is_none() || d.modified != modified)
+                    })
+                })
+                .map(|p| p.id)
+                .collect();
+            if stale.is_empty() {
+                continue;
+            }
+            let had_text = stale.iter().any(|id| {
+                self.pane(*id)
+                    .and_then(|p| p.doc.as_ref())
+                    .is_some_and(|d| d.error.is_none() && !d.doc.blocks.is_empty())
+            });
+            if had_text
+                && !r.doubted
+                && files::read_document(&r.path).map_or(true, |text| text.is_empty())
+            {
+                r.doubted = true;
+                r.due = now + RELOAD_DOUBT;
+                tx.wake_at(r.due);
+                self.reloads.push(r);
+                continue;
+            }
+            for id in stale {
+                self.hold_place(id, tx);
+                let version = self.id();
+                if let Some(p) = self.pane_mut(id) {
+                    p.doc = Some(LoadedDoc::load(&r.path, version).keeping(p.doc.take()));
+                }
             }
             self.assets_dirty = true;
             changed = true;
         }
         if changed {
+            if self.zoomed.is_some_and(|z| !crate::zoom::shows(self, z)) {
+                self.zoomed = None;
+            }
             self.refresh_find();
             tx.set_title(self.window_title());
         }
@@ -774,9 +918,14 @@ impl App {
             self.active = self.tab_for_new_document(true);
             self.tab().pane().id
         } else {
+            tx.instant();
             pane
         };
-        self.navigate(pane, path, anchor, true);
+        self.note_place(pane, false, tx);
+        self.navigate(pane, path);
+        if let Some(anchor) = anchor {
+            self.scroll_to_anchor(pane, &anchor, tx);
+        }
         tx.set_title(self.window_title());
     }
 
@@ -796,6 +945,7 @@ impl App {
     }
 
     pub fn open_paths(&mut self, paths: &[PathBuf], tx: &mut Tx) {
+        self.note_place(self.tab().pane().id, false, tx);
         for p in paths {
             self.open_or_select(p);
         }
@@ -820,7 +970,7 @@ impl App {
         }
         self.active = self.tab_for_new_document(false);
         let id = self.tab().pane().id;
-        self.navigate(id, &path, None, true);
+        self.navigate(id, &path);
     }
 
     pub fn set_folder(&mut self, folder: &Path) {
@@ -840,38 +990,52 @@ impl App {
             && let Some(first) = first
         {
             let id = self.tab().pane().id;
-            self.navigate(id, &first, None, true);
+            self.navigate(id, &first);
         }
         self.watch_dirty = true;
     }
 
     /// Shows `path` in pane `id`, keeping history.
-    pub fn navigate(&mut self, id: u64, path: &Path, anchor: Option<String>, record: bool) {
+    fn navigate(&mut self, id: u64, path: &Path) {
         crate::perf::mark(format!("open {}", files::display_name(path)));
         let path = files::normalize(path);
         let version = self.id();
         let Some(pane) = self.pane_mut(id) else { return };
         if pane.path() == Some(path.as_path()) {
-            if let Some(a) = anchor {
-                pane.pending_anchor = Some(a);
-            }
             return;
         }
-        if record && let Some(d) = &pane.doc {
-            pane.back.push(Location { path: d.path.clone(), row: pane.visible.start });
+        if let Some(d) = &pane.doc {
+            pane.back.push(Location { path: d.path.clone(), row: pane.visible.start, offset: 0.0 });
             pane.forward.clear();
         }
         let loaded = LoadedDoc::load(&path, version);
         let ok = loaded.error.is_none();
         pane.doc = Some(loaded);
         pane.visible = 0..0;
-        pane.pending_anchor = anchor;
+        pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, 0), 0.0)];
+        self.find_origin = 0;
         if ok {
             self.prefs = prefs::update(|p| p.note_recent(&path));
         }
         self.assets_dirty = true;
         self.watch_dirty = true;
         self.refresh_find();
+    }
+
+    fn note_place(&self, id: u64, forward: bool, tx: &mut Tx) {
+        let Some(doc) = self.pane(id).and_then(|p| p.doc.as_ref()) else { return };
+        let (path, rows) = (doc.path.clone(), doc.rows.clone());
+        tx.read_anchors(reader::rows_key(id), 1, move |s: &mut App, place, _| {
+            let Some(anchor) = place.first() else { return };
+            let name = reader::row_name(&anchor.key);
+            let row = rows.iter().position(|row| Some(*row) == name);
+            let left = s
+                .pane_mut(id)
+                .and_then(|p| if forward { p.forward.last_mut() } else { p.back.last_mut() });
+            if let (Some(row), Some(left)) = (row, left.filter(|l| l.path == path)) {
+                (left.row, left.offset) = (row, anchor.local_offset);
+            }
+        });
     }
 
     pub fn open_link(&mut self, pane: u64, href: &str, tx: &mut Tx) {
@@ -899,17 +1063,21 @@ impl App {
             }
             LinkTarget::Document(target, anchor) => {
                 if !target.exists() {
-                    self.show_toast(format!("{} doesn't exist.", files::display_name(&target)));
+                    self.show_missing(&target);
                     return;
                 }
-                self.open_document(pane, &target, anchor, tx.mods().cmd, tx);
-                tx.scroll_to_instant(reader::scroll_key(self.tab().pane().id), 0.0, 0.0);
+                let new_tab = tx.mods().cmd;
+                if anchor.is_none() && !new_tab {
+                    tx.scroll_to_instant(reader::scroll_key(pane), 0.0, 0.0);
+                }
+                self.open_document(pane, &target, anchor, new_tab, tx);
+                tx.focus(reader::scroll_key(self.tab().pane().id), false);
             }
             LinkTarget::File(target) => {
                 if target.exists() {
-                    crate::platform::open_with_default_app(&target);
+                    crate::platform::open_with_default_app(&target, tx);
                 } else {
-                    self.show_toast(format!("{} doesn't exist.", files::display_name(&target)));
+                    self.show_missing(&target);
                 }
             }
         }
@@ -928,10 +1096,19 @@ impl App {
         self.scroll_to_row(pane, row, tx);
     }
 
+    pub fn row_key(&self, pane: u64, row: usize) -> Option<String> {
+        let doc = self.pane(pane)?.doc.as_ref()?;
+        Some(reader::row_key(pane, *doc.rows.get(row)?))
+    }
+
     pub fn scroll_to_row(&mut self, pane: u64, row: usize, tx: &mut Tx) {
-        let key = reader::row_key(pane, row);
-        tx.scroll_into_view(key.clone());
-        tx.scroll_key_to(key, 0.0);
+        if let Some(key) = self.row_key(pane, row) {
+            if let Some(pane) = self.pane_mut(pane) {
+                pane.place.clear();
+            }
+            tx.scroll_into_view(key.clone());
+            tx.scroll_key_to(key, 0.0);
+        }
     }
 
     pub fn rows_visible(&mut self, pane: u64, range: Range<usize>) -> bool {
@@ -944,7 +1121,16 @@ impl App {
     }
 
     pub fn show_toast(&mut self, text: String) {
-        self.toast = Some(Toast { text, until: self.clock + 3.0 });
+        self.toast_for(text, TOAST);
+    }
+
+    pub fn show_missing(&mut self, path: &Path) {
+        self.toast_for(format!("Couldn’t find {}.", files::display_name(path)), TOAST_PROBLEM);
+    }
+
+    fn toast_for(&mut self, text: String, secs: f64) {
+        let (key, now) = ("toast".into(), self.clock);
+        self.toasts.step(ToastEvent::Shown { key, options: text, secs: Some(secs), now });
     }
 
     pub fn window_title(&self) -> String {
@@ -960,7 +1146,7 @@ impl App {
         if i < self.tabs.len() {
             crate::perf::mark(format!("switch to tab {}", i + 1));
             self.active = i;
-            self.find = None;
+            self.close_find();
             tx.set_title(self.window_title());
         }
     }
@@ -983,7 +1169,7 @@ impl App {
                 self.active = self.active.saturating_sub(1);
             }
         }
-        self.find = None;
+        self.close_find();
         self.watch_dirty = true;
         tx.set_title(self.window_title());
     }
@@ -1002,50 +1188,28 @@ impl App {
         }
     }
 
-    /// Lays pane `id`'s web view over it, below the find bar while that's open.
-    pub fn place_web(&self, id: u64) {
-        let Some(([x, y, w, h], dark)) = self.web_rects.get(&id).copied() else { return };
-        let Some(path) =
-            self.pane(id).and_then(|p| p.doc.as_ref()).filter(|d| d.html).map(|d| d.path.clone())
-        else {
-            return;
-        };
-        let top = if self.find.as_ref().is_some_and(|f| f.pane == id) { 56.0 } else { 0.0 };
-        let rect = [x, y + top, w, (h - top).max(1.0)];
-        crate::webview::place(
-            &self.key,
-            id,
-            &path,
-            rect,
-            dark,
-            self.prefs.darken_html,
-            self.prefs.zoom,
-        );
-    }
-
-    /// Shows the web views of the tab in front's HTML panes, hides the rest, and drops those of
-    /// panes that are gone.
-    fn sync_web_views(&mut self) {
-        let front: Vec<u64> = self
+    fn sync_web_views(&mut self) -> bool {
+        let html = |p: &&Pane| p.doc.as_ref().is_some_and(|d| d.html);
+        let alive: Vec<u64> =
+            self.tabs.iter().flat_map(|t| &t.panes).filter(html).map(|p| p.id).collect();
+        self.web_slots.retain(|id, _| alive.contains(id));
+        crate::webview::retain_panes(&self.key, &alive);
+        let front: Vec<(u64, PathBuf)> = self
             .tab()
             .panes
             .iter()
-            .filter(|p| p.doc.as_ref().is_some_and(|d| d.html && d.error.is_none()))
-            .map(|p| p.id)
+            .filter(html)
+            .filter_map(|p| {
+                p.doc.as_ref().filter(|d| d.error.is_none()).map(|d| (p.id, d.path.clone()))
+            })
             .collect();
-        let alive: Vec<u64> = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes.iter())
-            .filter(|p| p.doc.as_ref().is_some_and(|d| d.html))
-            .map(|p| p.id)
-            .collect();
-        crate::webview::retain_panes(&self.key, &alive);
-        for id in &front {
-            self.place_web(*id);
+        let dark = self.palette().dark;
+        let slots = self.web_slots.len();
+        for (id, path) in front {
+            let slot = self.web_slots.entry(id).or_default();
+            let (darken, zoom) = (self.prefs.darken_html, self.prefs.zoom);
+            crate::webview::show(&self.key, id, slot, &path, dark, darken, zoom);
         }
-        let covered = self.quick_open.is_some() || self.sheet.is_some() || self.zoomed.is_some();
-        crate::webview::sync(&self.key, &front, covered);
         // A folder-search hit waits for its page's web view; another document in the pane
         // cancels it.
         if let Some(r) = self.web_reveal.take()
@@ -1057,6 +1221,7 @@ impl App {
         {
             self.web_reveal = Some(r);
         }
+        self.web_slots.len() != slots
     }
 
     /// The document in front as a page for WebKit to print, or None for an HTML page (WebKit
@@ -1075,49 +1240,94 @@ impl App {
         if pane.doc.as_ref().is_none_or(|d| d.error.is_some()) {
             return false;
         }
-        let (id, visible) = (pane.id, pane.visible.clone());
-        self.select_all = Some(id);
-        self.select_all_rows = visible;
-        tx.select_all_text(reader::rows_key(id));
+        tx.select_all_text(reader::rows_key(pane.id));
         true
     }
 
-    /// ⌘C after ⌘A: the whole document, including rows that aren't on screen.
-    pub fn copy_all(&mut self, tx: &mut Tx) -> bool {
+    pub fn close_find(&mut self) {
+        let Some(f) = self.find.take() else { return };
+        let version = self.pane(f.pane).and_then(|p| p.doc.as_ref()).map(|d| d.version);
+        self.last_match = version
+            .zip(f.current)
+            .filter(|_| !self.find_unvisited)
+            .map(|(version, current)| (f.pane, version, current));
+        self.last_find = f.query.text.clone();
+    }
+
+    fn open_find(&mut self) {
         let pane = self.tab().pane();
-        let (Some(id), Some(doc)) = (self.select_all, pane.doc.as_ref()) else { return false };
-        if id != pane.id {
-            return false;
+        let (id, version) = (pane.id, pane.doc.as_ref().map(|d| d.version));
+        self.find = Some(FindState {
+            query: TextEdit::new(&self.last_find),
+            pane: id,
+            matches: Vec::new(),
+            current: None,
+            web_found: None,
+        });
+        self.refresh_find();
+        let left = self
+            .last_match
+            .filter(|(pane, v, _)| *pane == id && Some(*v) == version)
+            .map(|(.., current)| current);
+        self.find_unvisited = left.is_none();
+        let first = self.first_match_from_origin();
+        if let Some(f) = self.find.as_mut() {
+            f.current = left.filter(|c| *c < f.matches.len()).or(first);
         }
-        tx.copy(reader::plain_text(doc));
-        true
+    }
+
+    fn first_match_from_origin(&self) -> Option<usize> {
+        let f = self.find.as_ref().filter(|f| !f.matches.is_empty())?;
+        Some(f.matches.iter().position(|m| m.row >= self.find_origin).unwrap_or(0))
     }
 
     pub fn refresh_find(&mut self) {
-        let Some(query) = self.find.as_ref().map(|f| f.query.text.clone()) else { return };
-        let pane = self.tab().pane();
-        let (id, matches) = (pane.id, pane.doc.as_ref().map(|d| reader::find(d, &query)));
-        let matches = matches.unwrap_or_default();
+        let Some(f) = self.find.as_ref() else { return };
+        let query = f.query.text.clone();
+        let Some(pane) = self.pane(f.pane) else { return };
+        let matches = pane.doc.as_ref().map(|d| reader::find(d, &query)).unwrap_or_default();
         let Some(find) = self.find.as_mut() else { return };
-        find.pane = id;
         find.current = if matches.is_empty() {
             None
         } else {
             Some(find.current.unwrap_or(0).min(matches.len() - 1))
         };
         find.matches = matches;
-        self.find_revision += 1;
     }
 
     /// The pane in front shows an HTML page.
+    fn reload_pane(&mut self, id: u64, tx: &mut Tx) {
+        let Some(path) = self.pane(id).and_then(|p| p.path().map(Path::to_path_buf)) else {
+            return;
+        };
+        self.hold_place(id, tx);
+        let version = self.id();
+        let Some(pane) = self.pane_mut(id) else { return };
+        let doc = LoadedDoc::load(&path, version).keeping(pane.doc.take());
+        let html = doc.html && doc.error.is_none();
+        pane.doc = Some(doc);
+        if html {
+            crate::webview::reload(&self.key, id);
+        }
+        self.assets_dirty = true;
+        self.refresh_find();
+    }
+
     pub fn front_is_html(&self) -> bool {
         self.tab().pane().doc.as_ref().is_some_and(|d| d.html && d.error.is_none())
     }
 
+    pub fn finds_in_html(&self) -> bool {
+        self.find
+            .as_ref()
+            .and_then(|f| self.pane(f.pane))
+            .and_then(|p| p.doc.as_ref())
+            .is_some_and(|d| d.html && d.error.is_none())
+    }
+
     fn find_in_page(&mut self, backwards: bool) {
-        let pane = self.tab().pane().id;
         let Some(f) = self.find.as_mut() else { return };
-        f.pane = pane;
+        let pane = f.pane;
         let query = f.query.text.clone();
         if query.is_empty() {
             f.web_found = None;
@@ -1126,30 +1336,26 @@ impl App {
         crate::webview::find(&self.key, pane, &query, backwards, self.waker.clone());
     }
 
-    /// After typing: the first match at or below the reader's place.
     pub fn find_changed(&mut self, tx: &mut Tx) {
-        if self.front_is_html() {
+        if self.finds_in_html() {
             self.find_in_page(false);
             return;
         }
-        let top = self.tab().pane().visible.start;
-        if let Some(f) = self.find.as_mut() {
-            f.current = None;
-        }
+        self.find_unvisited = false;
         self.refresh_find();
-        if let Some(f) = self.find.as_mut()
-            && !f.matches.is_empty()
-        {
-            f.current = Some(f.matches.iter().position(|m| m.row >= top).unwrap_or(0));
+        let first = self.first_match_from_origin();
+        if let Some(f) = self.find.as_mut() {
+            f.current = first;
         }
         self.reveal_match(tx);
     }
 
     pub fn find_step(&mut self, forward: bool, tx: &mut Tx) {
-        if self.front_is_html() {
+        if self.finds_in_html() {
             self.find_in_page(!forward);
             return;
         }
+        let unvisited = std::mem::take(&mut self.find_unvisited);
         let Some(f) = self.find.as_mut() else { return };
         let n = f.matches.len();
         if n == 0 {
@@ -1157,10 +1363,13 @@ impl App {
         }
         f.current = Some(match f.current {
             None => 0,
+            Some(c) if forward && unvisited => c,
             Some(c) if forward => (c + 1) % n,
             Some(c) => (c + n - 1) % n,
         });
-        self.find_revision += 1;
+        if let Some(m) = f.current.and_then(|c| f.matches.get(c)) {
+            self.find_origin = m.row;
+        }
         self.reveal_match(tx);
     }
 
@@ -1194,9 +1403,11 @@ impl App {
         for id in closed {
             self.toggle_details(pane, id);
         }
-        let key = reader::row_key(pane, m.row);
-        tx.scroll_into_view(key);
-        tx.scroll_center("find-current");
+        let Some(row) = self.row_key(pane, m.row) else { return };
+        if let Some(pane) = self.pane_mut(pane) {
+            pane.place.clear();
+        }
+        tx.scroll_center_highlight_in(reader::scroll_key(pane), row, "find-current");
     }
 
     // MARK: Headings
@@ -1220,23 +1431,27 @@ impl App {
     // MARK: History
 
     fn history(&mut self, forward: bool, tx: &mut Tx) {
+        self.note_place(self.tab().pane().id, !forward, tx);
         let version = self.id();
         let pane = self.tab_mut().pane_mut();
+        let id = pane.id;
         let Some(loc) = (if forward { pane.forward.pop() } else { pane.back.pop() }) else {
             return;
         };
         if let Some(d) = &pane.doc {
-            let here = Location { path: d.path.clone(), row: pane.visible.start };
+            let here = Location { path: d.path.clone(), row: pane.visible.start, offset: 0.0 };
             if forward { pane.back.push(here) } else { pane.forward.push(here) }
         }
         pane.doc = Some(LoadedDoc::load(&loc.path, version));
         pane.visible = 0..0;
-        // The new rows aren't laid out yet; `poll` scrolls once they are.
-        pane.pending_row = Some(loc.row);
+        pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, loc.row as u32), loc.offset)];
+        self.find_origin = loc.row;
         self.assets_dirty = true;
         self.watch_dirty = true;
         self.refresh_find();
+        tx.instant();
         tx.set_title(self.window_title());
+        tx.focus(reader::scroll_key(id), false);
     }
 
     pub fn can_go(&self, forward: bool) -> bool {
@@ -1244,7 +1459,39 @@ impl App {
         if forward { !p.forward.is_empty() } else { !p.back.is_empty() }
     }
 
+    pub fn scroll_document(&mut self, by: f32, tx: &mut Tx) -> bool {
+        let pane = self.tab().pane();
+        if pane.doc.as_ref().is_none_or(|d| d.html || d.error.is_some()) {
+            return false;
+        }
+        let view = reader::scroll_key(pane.id);
+        let rows = reader::rows_key(pane.id);
+        // Reads run in the order they're asked for, after this handler and before its frame.
+        let top = std::rc::Rc::new(std::cell::Cell::new(None));
+        let found = top.clone();
+        tx.read_layout(view.clone(), move |_: &mut App, rect, _| {
+            found.set(rect.map(|r| r[1]));
+        });
+        tx.read_layout(rows, move |_: &mut App, rect, tx| {
+            if let (Some(top), Some([_, y, ..])) = (top.get(), rect) {
+                tx.scroll_to_y(view, top - y + by);
+            }
+        });
+        true
+    }
+
     // MARK: Commands
+
+    pub fn covered(&self) -> bool {
+        self.quick_open.is_some() || self.sheet.is_some() || self.zoomed.is_some()
+    }
+
+    fn focus_folder_search(&mut self) {
+        let q = &mut self.folder_search.query;
+        q.focused = true;
+        let n = q.text.len();
+        q.set_selection(0, n);
+    }
 
     pub fn run(&mut self, cmd: Cmd, tx: &mut Tx) {
         if self.panel.is_some() {
@@ -1263,6 +1510,10 @@ impl App {
             }
             return;
         }
+        if self.covered() && !cmd.reaches_past_a_layer() {
+            return;
+        }
+        let from_keys = tx.press_point().is_none();
         match cmd {
             Cmd::Open(paths) => self.open_paths(&paths, tx),
             Cmd::OpenDialog => {
@@ -1291,7 +1542,7 @@ impl App {
                 }
             }
             Cmd::ClearRecents => {
-                self.prefs = prefs::update(|p| p.recents.clear());
+                self.clear_recents();
             }
             Cmd::NewWindow => crate::open_new_window(Vec::new()),
             Cmd::NewTab => {
@@ -1300,8 +1551,12 @@ impl App {
                 tx.set_title(self.window_title());
             }
             Cmd::CloseTab => {
-                if self.sheet.is_some() {
+                if self.zoomed.is_some() {
+                    self.zoomed = None;
+                } else if self.sheet.is_some() {
                     self.sheet = None;
+                } else if self.quick_open.is_some() {
+                    self.quick_open = None;
                 } else {
                     let i = self.active;
                     self.close_tab(i, tx);
@@ -1316,44 +1571,41 @@ impl App {
             }
             Cmd::Reload => {
                 self.rescan_tab(self.front());
-                let version = self.id();
-                let pane = self.tab_mut().pane_mut();
-                if let Some(path) = pane.path().map(Path::to_path_buf) {
-                    pane.doc = Some(LoadedDoc::load(&path, version));
-                }
-                let id = self.tab().pane().id;
-                if self.front_is_html() {
-                    crate::webview::reload(&self.key, id);
-                }
-                self.assets_dirty = true;
-                self.refresh_find();
+                self.reload_pane(self.tab().pane().id, tx);
             }
+            Cmd::ReloadPane(id) => self.reload_pane(id, tx),
             Cmd::ShowInFinder => {
                 if let Some(p) = self.tab().pane().path() {
-                    crate::platform::reveal_in_files(p);
+                    let _ = tx.reveal_path(p);
                 }
             }
             Cmd::OpenInEditor => {
                 if let Some(p) = self.tab().pane().path() {
-                    crate::platform::open_in_editor(p);
+                    crate::platform::open_in_editor(p, tx);
                 }
             }
             Cmd::CopyPath => {
                 if let Some(p) = self.tab().pane().path() {
                     tx.copy(p.display().to_string());
-                    self.show_toast("Copied the path".into());
+                    self.show_toast("Path copied".into());
                 }
             }
             Cmd::Find => {
-                if self.find.is_none() {
-                    let pane = self.tab().pane().id;
-                    self.find = Some(FindState {
-                        query: TextEdit::new(""),
-                        pane,
-                        matches: Vec::new(),
-                        current: None,
-                        web_found: None,
-                    });
+                let pane = self.tab().pane();
+                let (id, top) = (pane.id, pane.visible.start);
+                self.find_origin = top;
+                match self.find.as_mut() {
+                    None => self.open_find(),
+                    Some(f) if f.pane != id => {
+                        f.pane = id;
+                        self.refresh_find();
+                        self.find_unvisited = true;
+                        let first = self.first_match_from_origin();
+                        if let Some(f) = self.find.as_mut() {
+                            f.current = first;
+                        }
+                    }
+                    Some(_) => {}
                 }
                 if let Some(f) = self.find.as_mut() {
                     f.query.focused = true;
@@ -1369,24 +1621,23 @@ impl App {
                     p.sidebar_open = true;
                     p.sidebar_mode = SidebarMode::Search;
                 });
+                self.make_room_for_sidebar();
                 let selected =
                     tx.text_selection().map(|s| s.text().trim().to_string()).unwrap_or_default();
-                let q = &mut self.folder_search.query;
                 if !selected.is_empty() && !selected.contains('\n') {
-                    q.replace_text(&selected);
+                    self.folder_search.query.replace_text(&selected);
                 }
-                q.focused = true;
-                let n = q.text.len();
-                q.set_selection(0, n);
+                self.focus_folder_search();
+                if from_keys {
+                    tx.instant();
+                }
             }
-            Cmd::FindNext => {
+            Cmd::FindNext | Cmd::FindPrevious => {
                 if self.find.is_none() {
                     self.run(Cmd::Find, tx);
-                } else {
-                    self.find_step(true, tx);
                 }
+                self.find_step(cmd == Cmd::FindNext, tx);
             }
-            Cmd::FindPrevious => self.find_step(false, tx),
             Cmd::UseSelectionForFind => {
                 let selected =
                     tx.text_selection().map(|s| s.text().to_string()).unwrap_or_default();
@@ -1399,24 +1650,47 @@ impl App {
                 }
             }
             Cmd::ToggleSidebar => {
-                self.prefs = prefs::update(|p| p.sidebar_open = !p.sidebar_open);
+                if !self.make_room_for_sidebar() {
+                    self.prefs = prefs::update(|p| p.sidebar_open = !p.sidebar_open);
+                    self.make_room_for_sidebar();
+                }
+                if from_keys {
+                    tx.instant();
+                }
             }
             Cmd::Sidebar(mode) => {
+                let shown = self.sidebar_shown();
                 self.prefs = prefs::update(|p| {
-                    if p.sidebar_open && p.sidebar_mode == mode {
+                    if shown && p.sidebar_mode == mode {
                         p.sidebar_open = false;
                     } else {
                         p.sidebar_open = true;
                         p.sidebar_mode = mode;
                     }
                 });
+                self.make_room_for_sidebar();
+                if mode == SidebarMode::Search && self.prefs.sidebar_open {
+                    self.focus_folder_search();
+                }
+                if from_keys {
+                    tx.instant();
+                }
             }
             Cmd::ToggleCompanion => {
                 let doc = self.tab().pane().path().map(Path::to_path_buf);
                 let folder = self.tab().folder.clone();
                 self.companion.toggle(doc.as_deref(), folder.as_deref());
+                if from_keys {
+                    tx.instant();
+                } else if !self.companion.open {
+                    tx.motion(rune::Spring::new(0.24, 0.0));
+                }
             }
             Cmd::ToggleSplit => {
+                let rows = reader::rows_key(self.tab().panes[0].id);
+                tx.read_anchors(rows, 1, |_: &mut App, place, tx| {
+                    place.into_iter().for_each(|anchor| tx.scroll_to_anchor(anchor));
+                });
                 let id = self.id();
                 let tab = self.tab_mut();
                 if tab.panes.len() > 1 {
@@ -1435,12 +1709,15 @@ impl App {
             }
             Cmd::ActualSize => {
                 self.prefs = prefs::update(|p| p.zoom = 1.0);
+                tx.instant();
             }
             Cmd::ZoomIn => {
                 self.prefs = prefs::update(|p| p.zoom_in());
+                tx.instant();
             }
             Cmd::ZoomOut => {
                 self.prefs = prefs::update(|p| p.zoom_out());
+                tx.instant();
             }
             Cmd::ReadingWidth(w) => {
                 self.prefs = prefs::update(|p| p.reading_width = w);
@@ -1450,7 +1727,8 @@ impl App {
                 self.prefs = prefs::update(|p| {
                     p.appearance = if dark { Appearance::Light } else { Appearance::Dark }
                 });
-                crate::platform::set_appearance(self.prefs.appearance);
+                windows::set_appearance(self.prefs.appearance);
+                tx.color_motion(rune::Spring::NONE);
             }
             Cmd::FullScreen => rune_mac::toggle_full_screen(),
             Cmd::Back => self.history(false, tx),
@@ -1464,6 +1742,7 @@ impl App {
                     let mut query = TextEdit::new("");
                     query.focused = true;
                     self.quick_open = Some(QuickOpen { query, selected: 0 });
+                    self.zoomed = None;
                 }
             }
             Cmd::NextTab => {
@@ -1522,14 +1801,19 @@ impl App {
                     .text_selection()
                     .map(|s| s.text().to_string())
                     .filter(|t| !t.trim().is_empty());
-                let text =
-                    selected.or_else(|| self.tab().pane().doc.as_ref().map(reader::plain_text));
+                let text = selected
+                    .or_else(|| self.tab().pane().doc.as_ref().map(|d| reader::plain_text(&d.doc)));
                 if let Some(text) = text {
-                    self.stop_speaking();
-                    self.speech = crate::platform::speak(&text);
+                    self.speech
+                        .get_or_insert_default()
+                        .speak(text, &rune_speech::SpeechOptions::default());
                 }
             }
-            Cmd::StopSpeaking => self.stop_speaking(),
+            Cmd::StopSpeaking => {
+                if let Some(speech) = &self.speech {
+                    speech.stop();
+                }
+            }
             Cmd::JumpToSelection => {
                 // The row the selection starts in: its key is the first path segment like
                 // `p{pane}r{row}`.
@@ -1580,7 +1864,7 @@ impl App {
         menu = menu.item(rune::PopupItem::new("all", "Select All"));
         // So is the system voice.
         if crate::platform::MAC {
-            menu = menu.separator().item(if self.speech.is_some() {
+            menu = menu.separator().item(if self.speech.as_ref().is_some_and(|s| s.is_active()) {
                 rune::PopupItem::new("stop", "Stop Speaking")
             } else {
                 rune::PopupItem::new("speak", "Start Speaking")
@@ -1612,7 +1896,7 @@ impl App {
                 }
                 Some("lookup") => {
                     if let Some(t) = &selected {
-                        let _ = tx.open_url(&format!("dict://{}", encode(t).replace('+', "%20")));
+                        tx.look_up(t, press);
                     }
                 }
                 Some("google") => {
@@ -1649,7 +1933,7 @@ impl App {
             menu = menu.item(rune::PopupItem::new("open", "Open")).separator();
         }
         menu = menu
-            .item(rune::PopupItem::new("finder", crate::platform::label("Show in Finder")))
+            .item(rune::PopupItem::new("finder", crate::platform::SHOW_IN_FILES))
             .item(rune::PopupItem::new("path", "Copy Path"));
         if recent {
             menu = menu
@@ -1661,22 +1945,23 @@ impl App {
             match picked {
                 Some("open") => s.open_paths(std::slice::from_ref(&path), tx),
                 Some("tab") => s.open_in_front(&path, true, tx),
-                Some("finder") => crate::platform::reveal_in_files(&path),
+                Some("finder") => {
+                    let _ = tx.reveal_path(&path);
+                }
                 Some("path") => tx.copy(path.display().to_string()),
                 Some("remove") => {
                     let p = path.clone();
                     s.prefs = prefs::update(|pr| pr.recents.retain(|r| *r != p));
                 }
-                Some("clear") => s.prefs = prefs::update(|pr| pr.recents.clear()),
+                Some("clear") => s.clear_recents(),
                 _ => {}
             }
         });
     }
 
-    fn stop_speaking(&mut self) {
-        if let Some(mut child) = self.speech.take() {
-            let _ = child.kill();
-        }
+    fn clear_recents(&mut self) {
+        self.prefs = prefs::update(|p| p.recents.clear());
+        self.show_toast("Cleared recents".into());
     }
 
     /// A link clicked in an HTML page: other documents open in Mdow, the rest in their apps.
@@ -1692,7 +1977,7 @@ impl App {
         let path = PathBuf::from(doc::percent_decode(path));
         if !files::is_document(&path) {
             if path.exists() {
-                crate::platform::open_with_default_app(&path);
+                crate::platform::open_with_default_app(&path, tx);
             }
             return;
         }
@@ -1718,6 +2003,7 @@ impl App {
         self.tabs.clear();
         self.add_tab();
         self.find = None;
+        self.last_find.clear();
         self.quick_open = None;
         self.sheet = None;
         self.companion.shutdown();
@@ -1762,6 +2048,8 @@ fn first_document(tree: &[files::TreeNode], folder: &Path) -> Option<PathBuf> {
     }
     first(tree)
 }
+
+const PLACE_ROWS: usize = 8;
 
 /// Rows either side of the visible ones whose pictures and formulas are made before they scroll
 /// into view. A long document has thousands; making them all at once held up opening it.

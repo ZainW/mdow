@@ -3,7 +3,7 @@
 //! Tokens are classified into six roles rather than coloured directly, so one highlight pass
 //! serves both the light and the dark palette.
 
-use rune_kit::syntax::{Paint, Syntax};
+use rune_kit::syntax::{Highlighter, Paint, Syntax, SyntaxSession};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -56,12 +56,18 @@ fn alias(lang: &str) -> &str {
 /// Fence names Rune's lexers don't know, read by the lexer that reads them best.
 fn stand_in(lang: &str) -> &str {
     match lang {
-        "console" | "sh-session" | "fish" => "bash",
+        "sh-session" => "bash",
         "node" => "javascript",
         "python3" => "python",
         "xhtml" => "html",
         other => other,
     }
+}
+
+/// Whether Rune has a lexer for `lang`. It reads any other name with a general one, which finds
+/// keywords in the prose of a `prompt` or a `tree`.
+fn known(lang: &str) -> bool {
+    !matches!(SyntaxSession::new(Some(lang), "").lang_name(), "auto" | "plain")
 }
 
 /// The language label for a fence's info string: its first word.
@@ -77,8 +83,12 @@ pub fn fence_language(info: &str) -> String {
 /// rows rebuilt on every commit don't lex again; it colours the first 128 KiB of the code.
 pub fn highlight(lang: &str, code: &str) -> Vec<Span> {
     let lang = lang.trim().to_ascii_lowercase();
+    let lang = stand_in(&lang);
     let mut spans: Vec<Span> = Vec::new();
-    for (range, paint) in rune_kit::syntax::highlight(Some(stand_in(&lang)), code).iter() {
+    if !known(lang) {
+        return spans;
+    }
+    for (range, paint) in Highlighter::builtin().highlight(Some(lang), code).iter() {
         let Paint::Kind(kind) = paint else { continue };
         let tok = role(*kind);
         if tok == Tok::Plain {
@@ -198,11 +208,11 @@ mod tests {
             "python3",
             "xhtml",
         ] {
-            assert!(rune_kit::syntax::known(stand_in(lang)), "{lang}");
+            assert!(known(stand_in(lang)), "{lang}");
         }
         assert_eq!(tok_at("RS", "let x = \"s\";", "\"s\""), Some(Tok::String));
         assert!(highlight("text", "let x = \"s\";").is_empty());
-        assert!(highlight("nope-lang", "let x = \"s\";").is_empty());
+        assert!(highlight("prompt", "Wait for it, if you like").is_empty());
     }
 
     #[test]

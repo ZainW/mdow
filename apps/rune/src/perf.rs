@@ -1,8 +1,73 @@
 //! `MDOW_PERF=1` logs how long opening and switching documents take, from the request to the
-//! frame that shows the result.
+//! frame that shows the result. `frames` logs each draw and available presentation feedback;
+//! `stages` also traces Rune's frame stages. Times are ms from main, `MDOWSTART` in Unix ns.
 
 use std::cell::RefCell;
 use std::time::Instant;
+
+pub fn observe(app: rune::App<crate::App>, start: Option<Instant>) -> rune::App<crate::App> {
+    let Some(start) = start else {
+        return app.on_frame_drawn(|_| bench_frame());
+    };
+    let now =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    eprintln!("MDOWSTART {}", now.saturating_sub(start.elapsed()).as_nanos());
+    let mode = std::env::var("MDOW_PERF").unwrap_or_default();
+    let frames = matches!(mode.as_str(), "frames" | "stages");
+    let ms = move |at: Instant| at.saturating_duration_since(start).as_secs_f64() * 1000.0;
+    let mut first = true;
+    let mut first_present = true;
+    let app = app
+        .on_frame_drawn(move |rt| {
+            if first || frames {
+                first = false;
+                let pane = rt.state.tab().pane();
+                let kind = match &pane.doc {
+                    None => "welcome",
+                    Some(d) if d.error.is_some() => "error",
+                    Some(_) => "document",
+                };
+                eprintln!(
+                    "MDOWDRAW {:.3} {kind} {} {} {}",
+                    ms(Instant::now()),
+                    rt.state.media.loading(),
+                    pane.visible.start,
+                    pane.visible.end
+                );
+            }
+            frame_drawn();
+            bench_frame();
+        })
+        .on_frame_presented(move |p| {
+            if (first_present || frames)
+                && let Some(at) = p.presented_at()
+            {
+                first_present = false;
+                eprintln!("MDOWPRESENT {} {:.3}", p.seq(), ms(at));
+            }
+        });
+    let app = if frames {
+        app.on_frame_encoded(|e| {
+            if e.outcome() == rune::FrameOutcome::Drawn {
+                eprintln!(
+                    "MDOWFRAME {} {:.3} {:.3}",
+                    e.seq(),
+                    e.update_ms().unwrap_or_default(),
+                    e.encode_ms().unwrap_or_default()
+                );
+            }
+        })
+    } else {
+        app
+    };
+    if mode == "stages" {
+        app.on_frame_stage(move |e| {
+            eprintln!("MDOWSTAGE {:.3} {:?} {:?}", ms(e.at()), e.stage(), e.boundary());
+        })
+    } else {
+        app
+    }
+}
 
 thread_local! {
     static PENDING: RefCell<Option<(String, Instant)>> = const { RefCell::new(None) };
@@ -13,7 +78,7 @@ pub fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("MDOW_PERF").is_some())
 }
 
-/// Starts timing `label` until the next frame reaches the screen.
+/// Starts timing `label` until the next frame is drawn.
 pub fn mark(label: impl Into<String>) {
     if enabled() {
         PENDING.with_borrow_mut(|p| *p = Some((label.into(), Instant::now())));

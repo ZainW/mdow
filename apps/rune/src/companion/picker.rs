@@ -7,7 +7,7 @@ use super::types::*;
 use crate::app::{App, Sheet};
 use crate::icons;
 use crate::theme::{self, Palette};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text};
+use rune::{El, Key, KeyEvent, Spring, TextEdit, Tx, col, icon, row, text};
 use rune_kit::{Placement, popover};
 
 /// Which picker is open.
@@ -124,12 +124,12 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let c = &mut s.companion;
     match ev.key {
         Key::Down if !list.is_empty() => {
-            c.picker_index = (c.picker_index + 1).min(list.len() - 1);
+            c.picker_index = (c.picker_index + 1) % list.len();
             tx.scroll_into_view(row_key(c.picker_index));
             true
         }
         Key::Up if !list.is_empty() => {
-            c.picker_index = c.picker_index.saturating_sub(1);
+            c.picker_index = (c.picker_index.min(list.len() - 1) + list.len() - 1) % list.len();
             tx.scroll_into_view(row_key(c.picker_index));
             true
         }
@@ -148,61 +148,40 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// Pushes the open picker's scrim and popover into `layer`, when its trigger is on screen.
 pub fn overlay(s: &App, target: PickerFor, p: &Palette, k: &rune_kit::Kit, layer: &mut Vec<El>) {
-    if let Some(popover) = popover(s, target, p, k) {
-        layer.push(rune_kit::scrim("companion-picker-scrim", close));
-        layer.push(popover);
-    }
-}
-
-/// The open picker's popover, anchored to its trigger; it closes on a press outside it.
-pub fn popover(s: &App, target: PickerFor, p: &Palette, k: &rune_kit::Kit) -> Option<El> {
     if s.companion.picker != Some(target) {
-        return None;
+        return;
     }
     let shown = match target {
         PickerFor::Composer => s.companion.open,
-        PickerFor::Settings => s.sheet == Some(Sheet::Settings),
+        PickerFor::Settings => [s.sheet, s.panel].contains(&Some(Sheet::Settings)),
     };
     if !shown {
-        return None;
+        return;
     }
     let c = &s.companion;
     let chosen = current(s, target);
     let list = choices(&c.models, &c.picker_query.text, with_default(target));
     let highlighted = c.picker_index.min(list.len().saturating_sub(1));
 
-    let field = rune::text_input(&c.picker_query, theme::ui(12.5, 400.0))
-        .key("companion-pick-search")
-        .single_line()
-        .w_full()
-        .color(p.text)
-        .placeholder("Search models", p.tertiary)
-        .caret(p.text, p.selection)
+    let search = rune_kit::TextInput::new(&c.picker_query)
+        .placeholder("Search models")
         .label("Search models")
+        .leading_icon(&icons::SEARCH)
+        .active_descendant((!list.is_empty()).then(|| row_key(highlighted)))
         .on_edit(|s: &mut App| &mut s.companion.picker_query)
-        .on_input_change(|s: &mut App, _tx: &mut Tx| s.companion.picker_index = 0)
-        .on_input_key(key);
-    let search = row()
-        .w_full()
-        .h(28.0)
-        .px(9.0)
-        .gap(7.0)
-        .center_y()
-        .radius(7.0)
-        .fill(p.hover)
-        .child(icon(&icons::SEARCH, 12.0).color(p.tertiary))
-        .child(col().grow(1.0).w(0.0).child(field));
-
+        .on_change(|s: &mut App, _tx: &mut Tx| s.companion.picker_index = 0)
+        .on_key(key)
+        .build(k)
+        .key("companion-pick-search");
     let body = if list.is_empty() {
         col()
             .w_full()
             .h(120.0)
             .center()
-            .child(text("No matching models.").font(theme::ui(12.5, 400.0)).color(p.secondary))
+            .child(text("No matching models").font(theme::ui(12.5, 400.0)).color(p.secondary))
     } else {
-        let mut rows = col().w_full().gap(1.0).px(6.0).pb(6.0).role("listbox");
+        let mut rows = col().w_full().gap(1.0).px(6.0).pb(6.0).role("listbox").label("Models");
         let mut last_provider: Option<&str> = None;
         for (i, ch) in list.iter().enumerate() {
             if ch.value.is_some() && last_provider != Some(ch.provider.as_str()) {
@@ -225,8 +204,10 @@ pub fn popover(s: &App, target: PickerFor, p: &Palette, k: &rune_kit::Kit) -> Op
                 .px(8.0)
                 .gap(8.0)
                 .center_y()
-                .radius(6.0)
+                .radius(p.r(4.0))
                 .hover(p.hover)
+                .press(p.selected)
+                .motion(Spring::NONE)
                 .role("option")
                 .checked(is_current)
                 .label(ch.name.clone())
@@ -236,6 +217,7 @@ pub fn popover(s: &App, target: PickerFor, p: &Palette, k: &rune_kit::Kit) -> Op
                         .font(theme::ui(12.5, 400.0))
                         .color(p.text)
                         .truncate()
+                        .help_when_truncated(ch.name.clone())
                         .grow(1.0)
                         .w(0.0),
                 );
@@ -248,33 +230,37 @@ pub fn popover(s: &App, target: PickerFor, p: &Palette, k: &rune_kit::Kit) -> Op
             rows = rows.child(r);
             if ch.value.is_none() {
                 // A rule under "OpenCode’s default", as the menu had.
-                rows = rows.child(el().w_full().h(1.0).fill(p.line).mx(2.0).my(4.0));
+                rows = rows.child(super::view::hairline(p).mx(2.0).my(4.0));
             }
         }
         col().w_full().min_h(0.0).child(popover::fit_scroll(rows))
     };
 
-    let surface = col()
-        .key("companion-picker")
-        .w(300.0)
-        .max_h(380.0)
-        .min_h(0.0)
-        .radius(10.0)
-        .fill(p.elevated)
-        .border(1.0, p.line)
-        .shadow(6.0, 24.0, p.shadow)
-        .clip_rounded(10.0)
-        .role("dialog")
-        .label("Models")
-        .modal(true, close)
-        .child(col().w_full().padding(8.0).child(search))
-        .child(el().w_full().h(1.0).fill(p.line))
-        .child(body);
     let placement = match target {
         PickerFor::Composer => Placement::TopStart,
         PickerFor::Settings => Placement::BottomEnd,
     };
-    Some(popover::anchored(k, surface, target.anchor(), placement, 6.0))
+    rune_kit::Popover::new("companion-picker")
+        .anchor_key(target.anchor())
+        .placement(placement)
+        .gutter(6.0)
+        .width(300.0)
+        .padding(0.0)
+        .label("Models")
+        .shadows([rune::Shadow { y: 6.0, blur: 24.0, color: p.shadow, ..Default::default() }])
+        .open(true)
+        .on_close(close)
+        .child(
+            col()
+                .w_full()
+                .max_h(378.0)
+                .shrink()
+                .min_h(0.0)
+                .child(col().w_full().padding(8.0).child(search))
+                .child(super::view::hairline(p))
+                .child(body),
+        )
+        .build_overlay(k, layer);
 }
 
 #[cfg(test)]
@@ -323,5 +309,29 @@ mod tests {
         // Letters scattered through a name don't match.
         assert!(choices(&state(), "cnt", false).is_empty());
         assert_eq!(choices(&state(), "zen gpt", false).len(), 1);
+    }
+
+    #[test]
+    fn arrows_wrap_and_the_settings_window_shows_it() {
+        let env = rune::Env { system_dark: false, scale: 2.0 };
+        let app = App::new("test".into(), Vec::new());
+        let mut rt = rune::Runtime::new(app, crate::ui::view, (620.0, 700.0), env);
+        rt.update(|s, _| {
+            s.panel = Some(Sheet::Settings);
+            s.companion.models = state();
+            s.companion.picker = Some(PickerFor::Settings);
+            s.companion.picker_query.focused = true;
+        });
+        rt.frame(0.0);
+        rt.frame(1.0);
+        assert!(rt.find(&row_key(0)).is_some(), "drawn in the Settings window");
+        let n = choices(&state(), "", true).len();
+        rt.update(|s, _| s.companion.picker_index = 0);
+        rt.frame(1.0);
+        for (key, want) in [(Key::Up, n - 1), (Key::Down, 0)] {
+            rt.key(KeyEvent { key, mods: rune::Mods::default() });
+            rt.frame(1.0);
+            assert_eq!(rt.state.companion.picker_index, want);
+        }
     }
 }

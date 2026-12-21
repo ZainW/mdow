@@ -6,9 +6,8 @@
 use crate::app::App;
 use crate::doc::{Block, Image};
 use crate::media::{self, Asset};
-use crate::reader;
 use crate::theme::Palette;
-use rune::{Cx, El, Key, KeyEvent, Transition, Tx, el};
+use rune::{Color, Cx, El, Key, KeyEvent, Spring, Transition, Tx, el};
 use rune_kit::{Kit, Preview, image_zoom};
 use std::collections::HashSet;
 
@@ -89,6 +88,10 @@ fn ready(s: &App, image: &Image) -> Option<(rune::Image, [f32; 2])> {
     }
 }
 
+pub fn shows(s: &App, z: Zoomed) -> bool {
+    image(s, z).is_some_and(|image| ready(s, image).is_some())
+}
+
 /// Whether ← and → stop at `image`: it opens large, and hasn't failed to load.
 fn stop(s: &App, image: &Image) -> bool {
     image.link.is_none()
@@ -100,7 +103,7 @@ impl App {
         self.picture_zoom.reset();
         self.zoomed = Some(z);
         self.zoom_next = None;
-        tx.focus(image_zoom::KEY, false);
+        tx.focus(image_zoom::KEY, tx.focus_visible());
     }
 
     /// ← and → in the preview: the previous or next picture in the document that opens large,
@@ -119,7 +122,9 @@ impl App {
             next.map(|(next, image)| (next, image.src.clone(), ready(self, image).is_some()))
         };
         let Some((next, src, ready)) = next else { return true };
-        tx.scroll_into_view(reader::row_key(next.pane, next.row));
+        if let Some(key) = self.row_key(next.pane, next.row) {
+            tx.scroll_into_view(key);
+        }
         if ready {
             self.show_next(next, tx);
         } else {
@@ -155,23 +160,50 @@ impl App {
     }
 }
 
+pub fn label(alt: &str) -> &str {
+    let alt = alt.trim();
+    if alt.is_empty() { "Image" } else { alt }
+}
+
+/// A faint line around a picture, as its child: Rune paints a picture over its own border.
+pub fn edge(radius: f32, p: &Palette) -> El {
+    let line = if p.dark { Color::WHITE } else { Color::BLACK };
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(radius)
+        .border(1.0, line.alpha(0.1))
+        .inert()
+}
+
 /// The open picture over the page, for the window's top layer.
 pub fn view(s: &App, cx: &mut Cx<App>, p: &Palette, k: &Kit, layer: &mut Vec<El>) {
     let Some(z) = s.zoomed else { return };
-    let Some((image, size)) = image(s, z).and_then(|i| ready(s, i)) else { return };
-    let window = cx.layout_size("window").unwrap_or([1100.0, 800.0]);
+    let Some(shown) = image(s, z) else { return };
+    let Some((image, size)) = ready(s, shown) else { return };
+    let label = label(&shown.alt).to_string();
+    let window = cx.window_size().into();
     let id = z.id();
-    let shown =
-        el().key(id.clone()).matched(id).pixels(image.pixels()).transition(Transition::opacity());
+    let shown = el()
+        .key(id.clone())
+        .matched(id)
+        .matched_motion(Spring::new(0.3, 0.0))
+        .pixels(image.pixels())
+        .child(edge(k.radius.md * s.picture_zoom.view().scale, p))
+        .transition(Transition::opacity());
     let preview = Preview::new(|s: &mut App| &mut s.picture_zoom, size, shown)
-        .on_close(|s: &mut App, _| s.zoomed = None)
+        .on_close(|s: &mut App, tx: &mut Tx| {
+            if let Some(z) = s.zoomed.take() {
+                tx.focus_when_shown(z.id(), tx.focus_visible());
+            }
+        })
         .on_key(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| match ev.key {
             Key::Left => s.step_picture(false, tx),
             Key::Right => s.step_picture(true, tx),
             _ => false,
         })
+        .bar_fill(p.well)
         .controls_transition(Transition::opacity())
-        .build(&s.picture_zoom, k, window, cx.is_reduced_motion());
+        .build(&s.picture_zoom, k, window, cx.is_reduced_motion())
+        .label(label);
     layer.push(
         el().key("picture-scrim")
             .absolute(0.0, 0.0)

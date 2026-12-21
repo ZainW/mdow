@@ -6,7 +6,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const DEFAULT_TEXT_SIZE: f32 = 16.0;
 pub const TEXT_SIZES: (f32, f32) = (11.0, 28.0);
@@ -66,6 +65,10 @@ impl BodyFont {
             BodyFont::Avenir => "Avenir Next",
         }
     }
+    pub fn offered(self) -> bool {
+        crate::platform::MAC
+            || matches!(self, BodyFont::Charter | BodyFont::Inter | BodyFont::Georgia)
+    }
     /// The CSS family list Rune loads: bundled faces first, installed ones on first use.
     pub fn family(self) -> &'static str {
         match self {
@@ -95,10 +98,14 @@ impl CodeFont {
     pub fn name(self) -> &'static str {
         match self {
             CodeFont::GeistMono => "Geist Mono",
-            CodeFont::SfMono => "SF Mono",
+            CodeFont::SfMono if crate::platform::MAC => "SF Mono",
+            CodeFont::SfMono => "System Mono",
             CodeFont::Menlo => "Menlo",
             CodeFont::Monaco => "Monaco",
         }
+    }
+    pub fn offered(self) -> bool {
+        crate::platform::MAC || matches!(self, CodeFont::GeistMono | CodeFont::SfMono)
     }
     pub fn family(self) -> rune::Family {
         match self {
@@ -158,7 +165,7 @@ impl ReadingWidth {
             ReadingWidth::Narrow => "Narrow",
             ReadingWidth::Standard => "Standard",
             ReadingWidth::Wide => "Wide",
-            ReadingWidth::Full => "Full Width",
+            ReadingWidth::Full => "Full",
         }
     }
     /// The text column's maximum width in points at the default text size.
@@ -297,6 +304,12 @@ impl Prefs {
         self.zoom = d.zoom;
     }
 
+    pub fn reading_is_default(&self) -> bool {
+        let mut reset = self.clone();
+        reset.reset_reading();
+        reset == *self
+    }
+
     /// These settings within what Settings and the window can set: the file may have been
     /// edited by hand.
     fn clamped(mut self) -> Prefs {
@@ -323,20 +336,19 @@ impl Prefs {
 }
 
 #[cfg(not(test))]
-static PREFS: Mutex<Option<Prefs>> = Mutex::new(None);
+static PREFS: Mutex<Option<(Prefs, u64)>> = Mutex::new(None);
 // Tests run in parallel, each on its own thread, so each keeps its own settings.
 #[cfg(test)]
 thread_local! {
-    static PREFS: Mutex<Option<Prefs>> = const { Mutex::new(None) };
+    static PREFS: Mutex<Option<(Prefs, u64)>> = const { Mutex::new(None) };
 }
 
-fn with_prefs<R>(f: impl FnOnce(&mut Prefs) -> R) -> R {
+fn with_prefs<R>(f: impl FnOnce(&mut (Prefs, u64)) -> R) -> R {
     #[cfg(not(test))]
-    return f(PREFS.lock().unwrap().get_or_insert_with(load));
+    return f(PREFS.lock().unwrap().get_or_insert_with(|| (load(), 1)));
     #[cfg(test)]
-    PREFS.with(|p| f(p.lock().unwrap().get_or_insert_with(load)))
+    PREFS.with(|p| f(p.lock().unwrap().get_or_insert_with(|| (load(), 1))))
 }
-static REVISION: AtomicU64 = AtomicU64::new(1);
 
 fn file() -> PathBuf {
     crate::platform::settings_file()
@@ -347,6 +359,7 @@ fn load() -> Prefs {
     if rune::is_headless() || cfg!(test) {
         return Prefs::default();
     }
+    crate::platform::migrate_settings();
     std::fs::read(file())
         .ok()
         .and_then(|b| serde_json::from_slice::<Prefs>(&b).ok())
@@ -356,18 +369,20 @@ fn load() -> Prefs {
 
 /// The settings as they stand.
 pub fn get() -> Prefs {
-    with_prefs(|p| p.clone())
+    with_prefs(|(p, _)| p.clone())
 }
 
 /// Changes the settings, saves them and bumps the revision every window watches.
 pub fn update(f: impl FnOnce(&mut Prefs)) -> Prefs {
-    let (before, after) = with_prefs(|prefs| {
+    let (before, after) = with_prefs(|(prefs, revision)| {
         let before = prefs.clone();
         f(prefs);
+        if *prefs != before {
+            *revision += 1;
+        }
         (before, prefs.clone())
     });
     if after != before {
-        REVISION.fetch_add(1, Ordering::Relaxed);
         // Like `load`, tests and headless runs keep to memory and leave the real file alone.
         if !rune::is_headless() && !cfg!(test) {
             let path = file();
@@ -384,7 +399,7 @@ pub fn update(f: impl FnOnce(&mut Prefs)) -> Prefs {
 }
 
 pub fn revision() -> u64 {
-    REVISION.load(Ordering::Relaxed)
+    with_prefs(|(_, revision)| *revision)
 }
 
 #[cfg(test)]

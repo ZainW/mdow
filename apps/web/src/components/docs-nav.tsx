@@ -8,7 +8,7 @@ interface DocsNavProps {
 }
 
 const cardClass =
-  'group surface-card flex flex-col gap-1 rounded-xl px-5 py-4 transition-[box-shadow] duration-150 ease'
+  'group surface-card surface-card-link flex flex-col gap-1 rounded-xl px-5 py-4 active:bg-surface'
 
 export function DocsNav({ docs, currentSlug }: DocsNavProps) {
   const currentIndex = docs.findIndex((d) => d.slug === currentSlug)
