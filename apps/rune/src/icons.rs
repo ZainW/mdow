@@ -30,9 +30,9 @@ icon!(
     r#"<circle cx="8.75" cy="8.75" r="5.25" stroke="currentColor" stroke-width="1.4"/><path d="M12.6 12.6l4 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#
 );
 icon!(
-    SPARKLE,
-    "mdow-sparkle",
-    r#"<path d="M10 2.5c.5 3.6 1.9 5 5.5 5.5-3.6.5-5 1.9-5.5 5.5-.5-3.6-1.9-5-5.5-5.5 3.6-.5 5-1.9 5.5-5.5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M15.5 13.5c.2 1.3.7 1.8 2 2-1.3.2-1.8.7-2 2-.2-1.3-.7-1.8-2-2 1.3-.2 1.8-.7 2-2z" fill="currentColor"/>"#
+    CHAT,
+    "mdow-chat",
+    r#"<path d="M3.75 6A2.25 2.25 0 0 1 6 3.75h8A2.25 2.25 0 0 1 16.25 6v5.5A2.25 2.25 0 0 1 14 13.75H9.75L6.5 16.5v-2.75H6a2.25 2.25 0 0 1-2.25-2.25z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>"#
 );
 icon!(
     MORE,

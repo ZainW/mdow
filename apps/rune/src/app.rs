@@ -551,7 +551,11 @@ impl App {
         if prefs::revision() != self.prefs_revision {
             self.prefs_revision = prefs::revision();
             let recents_before = std::mem::take(&mut self.menu_recents);
+            let appearance = self.prefs.appearance;
             self.prefs = prefs::get();
+            if self.prefs.appearance != appearance {
+                tx.color_motion(rune::Spring::NONE);
+            }
             self.companion.follow_default(self.panel.is_some());
             if self.key == windows::MAIN
                 && let Some(newest) = self.prefs.recents.first()

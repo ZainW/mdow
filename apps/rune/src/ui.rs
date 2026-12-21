@@ -1,14 +1,13 @@
 //! The window: a header with the window buttons, tabs and actions; the sidebar; and the document
 //! on a rounded card of paper, with find floating over it.
 
-use crate::app::{App, Cmd, DRAWN_DARK, FindState, Sheet, Toast};
+use crate::app::{App, Cmd, DRAWN_DARK, FindState, Toast};
 use crate::icons;
 use crate::platform::{self, label};
 use crate::reader;
 use crate::theme::{self, GUTTER, HEADER_HEIGHT, Palette, TRAFFIC_LIGHTS_WIDTH};
 use rune::{
-    Color, Cx, El, Icon, Key, KeyEvent, Spring, SpringPair, Transition, Tx, col, el, icon, row,
-    text,
+    Cx, El, Icon, Key, KeyEvent, Spring, SpringPair, Transition, Tx, col, el, icon, row, text,
 };
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabReorder, TabStrip};
 
@@ -286,7 +285,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         .child(
             chrome_button(
                 "companion",
-                &icons::SPARKLE,
+                &icons::CHAT,
                 label(if s.companion.open {
                     "Hide Companion (⌥⌘0)"
                 } else {
@@ -543,9 +542,6 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => false,
     }
 }
-
-#[allow(dead_code)]
-fn unused(_: Color, _: Sheet) {}
 
 /// The sidebar's trailing edge: drag or arrow it to resize, double-click to reset it.
 fn sidebar_handle(s: &App, p: &Palette) -> El {

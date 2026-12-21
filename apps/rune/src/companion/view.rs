@@ -1408,9 +1408,7 @@ fn open_reply_link(s: &mut App, href: &str, tx: &mut Tx) {
                 s.navigate(pane, &path, Some(anchor), false);
             }
         }
-        Some(LinkTarget::Document(path, _)) => {
-            s.show_toast(format!("Couldn’t find {}.", crate::files::display_name(&path)))
-        }
+        Some(LinkTarget::Document(path, _)) => s.show_missing(&path),
         _ => {}
     }
 }
