@@ -1,38 +1,27 @@
 //! The menu bar: File, Edit (with Find), View, Go, Window and
-//! Help, plus Settings in the app menu. Submenus Rune's menus can't hold (Open Recent, Find,
-//! Speech, Text Width) are added in AppKit by `platform::install_submenus`. Rune adds the
-//! standard Edit and Window items (Copy, Select All, Minimize).
+//! Help, plus Settings in the app menu. Rune adds the standard Edit and Window items (Copy,
+//! Select All, Minimize).
 //!
 //! Each item queues its command for the window in front (see `windows`).
 
 use crate::app::{App, Cmd};
-use crate::prefs::SidebarMode;
+use crate::files;
+use crate::prefs::{ReadingWidth, SidebarMode};
 use crate::windows;
 use rune::{Key, KeyEvent, MenuItem, Shortcut, Tx};
-use std::sync::OnceLock;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
-static HANDLE: OnceLock<rune::AppHandle<App>> = OnceLock::new();
 
 pub fn installed() -> bool {
     INSTALLED.load(Ordering::Relaxed)
 }
 
-/// Brings back the main window when a command or an opened file lands in it while it's closed
-/// (closing hides it; the app keeps running, as Mac document apps do).
-pub fn show_main_if_hidden() {
-    if let Some(h) = HANDLE.get()
-        && !h.is_visible()
-    {
-        h.open();
-    }
-}
-
 fn route(s: &mut App, tx: &mut Tx, cmd: Cmd) {
     let target = windows::target();
     if target == windows::MAIN && !matches!(cmd, Cmd::NewWindow | Cmd::Settings | Cmd::Shortcuts) {
-        show_main_if_hidden();
+        windows::show_main_if_hidden();
     }
     if target == s.key || !windows::keys().contains(&target) {
         s.run(cmd, tx);
@@ -45,123 +34,140 @@ fn key(chord: &str) -> Shortcut {
     chord.parse().unwrap_or_else(|_| panic!("bad chord {chord}"))
 }
 
-fn item(
-    menu: &str,
-    title: &str,
-    chord: Option<&str>,
-    action: fn(&mut App, &mut Tx),
-) -> MenuItem<App> {
-    let mut i = MenuItem::new(title, action).menu(menu).id(format!("{menu}/{title}"));
-    if let Some(c) = chord {
-        i = i.key_equivalent(key(c));
+fn command(title: &str, chord: Option<&str>, cmd: Cmd) -> MenuItem<App> {
+    let item = MenuItem::with_action(title, move |s, tx| route(s, tx, cmd.clone()));
+    match chord {
+        Some(chord) => item.key_equivalent(key(chord)),
+        None => item,
     }
-    i
 }
 
-macro_rules! tab {
-    ($($n:literal),*) => {
-        [$(|s: &mut App, tx: &mut Tx| route(s, tx, Cmd::SelectTab($n))),*]
-    };
+fn item(menu: &str, title: &str, chord: Option<&str>, cmd: Cmd) -> MenuItem<App> {
+    command(title, chord, cmd).menu(menu).id(format!("{menu}/{title}"))
 }
 
-const TAB_SLOTS: [fn(&mut App, &mut Tx); 9] = tab!(0, 1, 2, 3, 4, 5, 6, 7, 8);
-
-pub fn items() -> Vec<MenuItem<App>> {
+fn items(recents: &[PathBuf], width: ReadingWidth) -> Vec<MenuItem<App>> {
     let mut v = vec![
-        MenuItem::new("Settings…", |s, tx| route(s, tx, Cmd::Settings))
-            .id("settings")
-            .key_equivalent(key("cmd+comma")),
+        command("Settings…", Some("cmd+comma"), Cmd::Settings).id("settings"),
         // File
-        item("File", "New Window", Some("cmd+n"), |s, tx| route(s, tx, Cmd::NewWindow)),
-        item("File", "New Tab", Some("cmd+t"), |s, tx| route(s, tx, Cmd::NewTab)),
-        item("File", "Open…", Some("cmd+o"), |s, tx| route(s, tx, Cmd::OpenDialog)),
-        item("File", "Open Folder…", Some("cmd+shift+o"), |s, tx| {
-            route(s, tx, Cmd::OpenFolderDialog)
-        }),
+        item("File", "New Window", Some("cmd+n"), Cmd::NewWindow),
+        item("File", "New Tab", Some("cmd+t"), Cmd::NewTab),
+        item("File", "Open…", Some("cmd+o"), Cmd::OpenDialog),
+        item("File", "Open Folder…", Some("cmd+shift+o"), Cmd::OpenFolderDialog),
+        MenuItem::submenu("Open Recent", recent_items(recents)).menu("File"),
         MenuItem::separator().menu("File"),
-        item("File", "Close Tab", Some("cmd+w"), |s, tx| route(s, tx, Cmd::CloseTab)),
-        item("File", "Close Window", Some("cmd+shift+w"), |s, tx| route(s, tx, Cmd::CloseWindow)),
-        item("File", "Reload", Some("cmd+r"), |s, tx| route(s, tx, Cmd::Reload)),
+        item("File", "Close Tab", Some("cmd+w"), Cmd::CloseTab),
+        item("File", "Close Window", Some("cmd+shift+w"), Cmd::CloseWindow),
+        item("File", "Reload", Some("cmd+r"), Cmd::Reload),
         MenuItem::separator().menu("File"),
-        item("File", "Show in Finder", Some("cmd+alt+r"), |s, tx| route(s, tx, Cmd::ShowInFinder)),
-        item("File", "Open in Editor", Some("cmd+shift+e"), |s, tx| {
-            route(s, tx, Cmd::OpenInEditor)
-        }),
-        item("File", "Copy Path", Some("cmd+alt+c"), |s, tx| route(s, tx, Cmd::CopyPath)),
+        item("File", "Show in Finder", Some("cmd+alt+r"), Cmd::ShowInFinder),
+        item("File", "Open in Editor", Some("cmd+shift+e"), Cmd::OpenInEditor),
+        item("File", "Copy Path", Some("cmd+alt+c"), Cmd::CopyPath),
         MenuItem::separator().menu("File"),
-        item("File", "Export as PDF…", None, |s, tx| route(s, tx, Cmd::ExportPdf)),
-        item("File", "Page Setup…", Some("cmd+shift+p"), |s, tx| route(s, tx, Cmd::PageSetup)),
-        item("File", "Print…", Some("cmd+p"), |s, tx| route(s, tx, Cmd::Print)),
-        // Edit: Rune adds Undo, Cut, Copy, Paste and Select All; `platform::install_submenus`
-        // adds Find and Speech.
+        item("File", "Export as PDF…", None, Cmd::ExportPdf),
+        item("File", "Page Setup…", Some("cmd+shift+p"), Cmd::PageSetup),
+        item("File", "Print…", Some("cmd+p"), Cmd::Print),
+        // Edit: Rune adds Undo, Cut, Copy, Paste and Select All.
+        MenuItem::separator().menu("Edit"),
+        MenuItem::submenu(
+            "Find",
+            [
+                command("Find in Document…", Some("cmd+f"), Cmd::Find),
+                command("Find in Folder…", Some("cmd+shift+f"), Cmd::FindInFolder),
+                command("Find Next", Some("cmd+g"), Cmd::FindNext),
+                command("Find Previous", Some("cmd+shift+g"), Cmd::FindPrevious),
+                command("Use Selection for Find", Some("cmd+e"), Cmd::UseSelectionForFind),
+                command("Jump to Selection", Some("cmd+j"), Cmd::JumpToSelection),
+            ],
+        )
+        .menu("Edit"),
+        MenuItem::submenu(
+            "Speech",
+            [
+                command("Start Speaking", None, Cmd::StartSpeaking),
+                command("Stop Speaking", None, Cmd::StopSpeaking),
+            ],
+        )
+        .menu("Edit"),
         // View
-        item("View", "Toggle Sidebar", Some("cmd+ctrl+s"), |s, tx| {
-            route(s, tx, Cmd::ToggleSidebar)
-        }),
-        item("View", "Show Outline", Some("cmd+ctrl+1"), |s, tx| {
-            route(s, tx, Cmd::Sidebar(SidebarMode::Outline))
-        }),
-        item("View", "Show Files", Some("cmd+ctrl+2"), |s, tx| {
-            route(s, tx, Cmd::Sidebar(SidebarMode::Files))
-        }),
-        item("View", "Show Recents", Some("cmd+ctrl+3"), |s, tx| {
-            route(s, tx, Cmd::Sidebar(SidebarMode::Recents))
-        }),
-        item("View", "Show Search", Some("cmd+ctrl+4"), |s, tx| {
-            route(s, tx, Cmd::Sidebar(SidebarMode::Search))
-        }),
-        item("View", "Toggle Companion", Some("cmd+alt+0"), |s, tx| {
-            route(s, tx, Cmd::ToggleCompanion)
-        }),
+        item("View", "Toggle Sidebar", Some("cmd+ctrl+s"), Cmd::ToggleSidebar),
+        item("View", "Show Outline", Some("cmd+ctrl+1"), Cmd::Sidebar(SidebarMode::Outline)),
+        item("View", "Show Files", Some("cmd+ctrl+2"), Cmd::Sidebar(SidebarMode::Files)),
+        item("View", "Show Recents", Some("cmd+ctrl+3"), Cmd::Sidebar(SidebarMode::Recents)),
+        item("View", "Show Search", Some("cmd+ctrl+4"), Cmd::Sidebar(SidebarMode::Search)),
+        item("View", "Toggle Companion", Some("cmd+alt+0"), Cmd::ToggleCompanion),
         MenuItem::separator().menu("View"),
-        item("View", "Toggle Split View", Some("cmd+backslash"), |s, tx| {
-            route(s, tx, Cmd::ToggleSplit)
-        }),
+        item("View", "Toggle Split View", Some("cmd+backslash"), Cmd::ToggleSplit),
         MenuItem::separator().menu("View"),
-        item("View", "Actual Size", Some("cmd+0"), |s, tx| route(s, tx, Cmd::ActualSize)),
-        item("View", "Zoom In", Some("cmd+plus"), |s, tx| route(s, tx, Cmd::ZoomIn)),
-        item("View", "Zoom Out", Some("cmd+minus"), |s, tx| route(s, tx, Cmd::ZoomOut)),
+        item("View", "Actual Size", Some("cmd+0"), Cmd::ActualSize),
+        item("View", "Zoom In", Some("cmd+plus"), Cmd::ZoomIn),
+        item("View", "Zoom Out", Some("cmd+minus"), Cmd::ZoomOut),
+        MenuItem::submenu(
+            "Text Width",
+            [
+                ("Narrow", ReadingWidth::Narrow),
+                ("Standard", ReadingWidth::Standard),
+                ("Wide", ReadingWidth::Wide),
+                ("Full Width", ReadingWidth::Full),
+            ]
+            .map(|(title, w)| command(title, None, Cmd::ReadingWidth(w)).checked(w == width)),
+        )
+        .menu("View"),
         MenuItem::separator().menu("View"),
-        item("View", "Toggle Light and Dark", None, |s, tx| route(s, tx, Cmd::ToggleAppearance)),
-        item("View", "Enter Full Screen", Some("cmd+ctrl+f"), |s, tx| {
-            route(s, tx, Cmd::FullScreen)
-        }),
+        item("View", "Toggle Light and Dark", None, Cmd::ToggleAppearance),
+        item("View", "Enter Full Screen", Some("cmd+ctrl+f"), Cmd::FullScreen),
         // Go
-        item("Go", "Back", Some("cmd+["), |s, tx| route(s, tx, Cmd::Back)),
-        item("Go", "Forward", Some("cmd+]"), |s, tx| route(s, tx, Cmd::Forward)),
+        item("Go", "Back", Some("cmd+["), Cmd::Back),
+        item("Go", "Forward", Some("cmd+]"), Cmd::Forward),
         MenuItem::separator().menu("Go"),
-        item("Go", "Previous Heading", Some("cmd+alt+up"), |s, tx| {
-            route(s, tx, Cmd::PreviousHeading)
-        }),
-        item("Go", "Next Heading", Some("cmd+alt+down"), |s, tx| route(s, tx, Cmd::NextHeading)),
+        item("Go", "Previous Heading", Some("cmd+alt+up"), Cmd::PreviousHeading),
+        item("Go", "Next Heading", Some("cmd+alt+down"), Cmd::NextHeading),
         MenuItem::separator().menu("Go"),
-        item("Go", "Quick Open…", Some("cmd+k"), |s, tx| route(s, tx, Cmd::QuickOpen)),
+        item("Go", "Quick Open…", Some("cmd+k"), Cmd::QuickOpen),
         // Window
         MenuItem::separator().menu("Window"),
-        item("Window", "Previous Tab", Some("cmd+shift+["), |s, tx| route(s, tx, Cmd::PreviousTab)),
-        item("Window", "Next Tab", Some("cmd+shift+]"), |s, tx| route(s, tx, Cmd::NextTab)),
+        item("Window", "Previous Tab", Some("cmd+shift+["), Cmd::PreviousTab),
+        item("Window", "Next Tab", Some("cmd+shift+]"), Cmd::NextTab),
         // The same two again: an item holds one shortcut.
-        item("Window", "Next Tab", Some("ctrl+tab"), |s, tx| route(s, tx, Cmd::NextTab))
-            .id("Window/Next Tab/ctrl"),
-        item("Window", "Previous Tab", Some("ctrl+shift+tab"), |s, tx| {
-            route(s, tx, Cmd::PreviousTab)
-        })
-        .id("Window/Previous Tab/ctrl"),
+        item("Window", "Next Tab", Some("ctrl+tab"), Cmd::NextTab).id("Window/Next Tab/ctrl"),
+        item("Window", "Previous Tab", Some("ctrl+shift+tab"), Cmd::PreviousTab)
+            .id("Window/Previous Tab/ctrl"),
         // Help
-        item("Help", "Keyboard Shortcuts", Some("cmd+slash"), |s, tx| route(s, tx, Cmd::Shortcuts)),
+        item("Help", "Keyboard Shortcuts", Some("cmd+slash"), Cmd::Shortcuts),
     ];
-    for (i, action) in TAB_SLOTS.iter().enumerate() {
+    for i in 0..9 {
         let title =
             if i == 8 { "Go to Last Tab".to_string() } else { format!("Go to Tab {}", i + 1) };
         v.push(
-            MenuItem::new(title.clone(), *action)
+            command(&title, Some(&format!("cmd+{}", i + 1)), Cmd::SelectTab(i))
                 .menu("Window")
                 .id(format!("tab-{i}"))
-                .key_equivalent(key(&format!("cmd+{}", i + 1)))
                 .keys_first(),
         );
     }
     v
+}
+
+/// File › Open Recent: each path by its name, with its folder where two share one.
+fn recent_items(recents: &[PathBuf]) -> Vec<MenuItem<App>> {
+    let recents = &recents[..recents.len().min(20)];
+    let names: Vec<String> = recents.iter().map(|p| files::display_name(p)).collect();
+    let mut items: Vec<_> = recents
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            let mut title = names[i].clone();
+            if names.iter().filter(|n| **n == title).count() > 1 {
+                title = format!("{title} — {}", files::display_dir(path));
+            }
+            command(&title, None, Cmd::OpenRecent(i)).id(format!("recent-{i}"))
+        })
+        .collect();
+    if !items.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    items.push(command("Clear Recents", None, Cmd::ClearRecents).enabled(!recents.is_empty()));
+    items
 }
 
 pub fn install(app: rune::App<App>) -> rune::App<App> {
@@ -169,12 +175,19 @@ pub fn install(app: rune::App<App>) -> rune::App<App> {
         return app;
     }
     let mut app = app.standard_menus();
-    for item in items() {
+    let prefs = crate::prefs::get();
+    for item in items(&prefs.recents, prefs.reading_width) {
         app = app.menu_item(item);
     }
-    let _ = HANDLE.set(app.handle());
     INSTALLED.store(true, Ordering::Relaxed);
     app
+}
+
+/// Lists `recents` in File › Open Recent and ticks the text width in use.
+pub fn refresh(recents: &[PathBuf], width: ReadingWidth) {
+    if installed() {
+        windows::set_menu(items(recents, width));
+    }
 }
 
 /// The modifiers held besides Command. Off the Mac, Command is the Control key, so Rune
@@ -259,5 +272,35 @@ fn sidebar_mode(digit: char) -> SidebarMode {
         '2' => SidebarMode::Files,
         '3' => SidebarMode::Recents,
         _ => SidebarMode::Search,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recents_with_one_name_show_their_folders() {
+        let paths = ["/a/README.md", "/b/README.md", "/b/notes.md"].map(PathBuf::from);
+        let items = recent_items(&paths);
+        let titles: Vec<&str> = items.iter().map(MenuItem::title).collect();
+        assert_eq!(titles, ["README.md — /a", "README.md — /b", "notes.md", "", "Clear Recents"]);
+        assert!(!recent_items(&[])[0].is_enabled(), "nothing to clear");
+    }
+
+    #[test]
+    fn every_shortcut_belongs_to_one_item() {
+        fn shortcuts(items: &[MenuItem<App>], out: &mut Vec<Shortcut>) {
+            for item in items {
+                out.extend(item.key_equivalent_shortcut().cloned());
+                shortcuts(item.children().unwrap_or_default(), out);
+            }
+        }
+        let mut all = Vec::new();
+        shortcuts(&items(&[], ReadingWidth::Wide), &mut all);
+        assert!(all.contains(&key("cmd+f")) && all.contains(&key("cmd+comma")));
+        for (i, chord) in all.iter().enumerate() {
+            assert!(!all[..i].contains(chord), "{chord:?} is taken twice");
+        }
     }
 }

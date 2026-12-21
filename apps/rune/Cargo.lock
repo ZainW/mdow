@@ -592,6 +592,7 @@ dependencies = [
  "rune-kit",
  "rune-mac",
  "rune-mermaid",
+ "rune-speech",
  "serde",
  "serde_json",
  "ureq",
@@ -1705,6 +1706,18 @@ dependencies = [
  "rune-x11",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "rune-speech"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db#ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db"
+dependencies = [
+ "js-sys",
+ "rune-core",
+ "rune-objc",
+ "rune-win32",
+ "wasm-bindgen",
 ]
 
 [[package]]

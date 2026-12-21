@@ -329,7 +329,7 @@ pub struct App {
     /// Where each HTML pane is drawn, and in which appearance.
     pub web_rects: std::collections::HashMap<u64, ([f32; 4], bool)>,
     /// The `say` process reading the document aloud.
-    speech: Option<std::process::Child>,
+    speech: Option<rune_speech::Speech>,
     /// The pane whose whole document ⌘A selected, until the selection changes.
     pub select_all: Option<u64>,
     select_all_rows: Range<usize>,
@@ -346,7 +346,6 @@ pub struct App {
     assets_font: f32,
     started: bool,
     frame_saved: bool,
-    submenus_dirty: bool,
     actions_done: usize,
     menu_recents: Vec<PathBuf>,
     saved_session: Vec<PathBuf>,
@@ -408,7 +407,6 @@ impl App {
             assets_font: 0.0,
             started: false,
             frame_saved: false,
-            submenus_dirty: true,
             actions_done: 0,
             menu_recents: Vec::new(),
             saved_session: Vec::new(),
@@ -492,14 +490,7 @@ impl App {
         if !self.started {
             self.started = true;
             tx.set_title(self.window_title());
-            crate::platform::set_appearance(self.prefs.appearance);
-        }
-        if self.key == windows::MAIN && self.submenus_dirty && !rune::is_headless() {
-            // Rune makes its menus as the first window starts; the submenus go in after.
-            if crate::platform::install_submenus() {
-                self.submenus_dirty = false;
-                crate::platform::refresh_submenus(&self.prefs.recents, self.prefs.reading_width);
-            }
+            windows::set_appearance(self.prefs.appearance);
         }
         // MDOW_ACTIONS, one step a second after launch.
         if self.key == windows::MAIN && !rune::is_headless() {
@@ -536,9 +527,11 @@ impl App {
             {
                 crate::platform::note_recent(newest);
             }
-            self.submenus_dirty = true;
+            if self.key == windows::MAIN {
+                crate::menu::refresh(&self.prefs.recents, self.prefs.reading_width);
+            }
             self.menu_recents = self.prefs.recents.clone();
-            crate::platform::set_appearance(self.prefs.appearance);
+            windows::set_appearance(self.prefs.appearance);
             self.refresh_find();
             changed = true;
         }
@@ -603,11 +596,6 @@ impl App {
         {
             f.web_found = Some(found);
             changed = true;
-        }
-        if let Some(child) = self.speech.as_mut()
-            && child.try_wait().ok().flatten().is_some()
-        {
-            self.speech = None;
         }
         if self.companion.poll(tx) {
             changed = true;
@@ -1071,7 +1059,7 @@ impl App {
             }
             LinkTarget::File(target) => {
                 if target.exists() {
-                    crate::platform::open_with_default_app(&target);
+                    crate::platform::open_with_default_app(&target, tx);
                 } else {
                     self.show_missing(&target);
                 }
@@ -1583,12 +1571,12 @@ impl App {
             }
             Cmd::ShowInFinder => {
                 if let Some(p) = self.tab().pane().path() {
-                    crate::platform::reveal_in_files(p);
+                    let _ = tx.reveal_path(p);
                 }
             }
             Cmd::OpenInEditor => {
                 if let Some(p) = self.tab().pane().path() {
-                    crate::platform::open_in_editor(p);
+                    crate::platform::open_in_editor(p, tx);
                 }
             }
             Cmd::CopyPath => {
@@ -1734,7 +1722,7 @@ impl App {
                 self.prefs = prefs::update(|p| {
                     p.appearance = if dark { Appearance::Light } else { Appearance::Dark }
                 });
-                crate::platform::set_appearance(self.prefs.appearance);
+                windows::set_appearance(self.prefs.appearance);
                 tx.color_motion(rune::Spring::NONE);
             }
             Cmd::FullScreen => rune_mac::toggle_full_screen(),
@@ -1811,11 +1799,16 @@ impl App {
                 let text =
                     selected.or_else(|| self.tab().pane().doc.as_ref().map(reader::plain_text));
                 if let Some(text) = text {
-                    self.stop_speaking();
-                    self.speech = crate::platform::speak(&text);
+                    self.speech
+                        .get_or_insert_default()
+                        .speak(text, &rune_speech::SpeechOptions::default());
                 }
             }
-            Cmd::StopSpeaking => self.stop_speaking(),
+            Cmd::StopSpeaking => {
+                if let Some(speech) = &self.speech {
+                    speech.stop();
+                }
+            }
             Cmd::JumpToSelection => {
                 // The row the selection starts in: its key is the first path segment like
                 // `p{pane}r{row}`.
@@ -1866,7 +1859,7 @@ impl App {
         menu = menu.item(rune::PopupItem::new("all", "Select All"));
         // So is the system voice.
         if crate::platform::MAC {
-            menu = menu.separator().item(if self.speech.is_some() {
+            menu = menu.separator().item(if self.speech.as_ref().is_some_and(|s| s.is_active()) {
                 rune::PopupItem::new("stop", "Stop Speaking")
             } else {
                 rune::PopupItem::new("speak", "Start Speaking")
@@ -1947,7 +1940,9 @@ impl App {
             match picked {
                 Some("open") => s.open_paths(std::slice::from_ref(&path), tx),
                 Some("tab") => s.open_in_front(&path, true, tx),
-                Some("finder") => crate::platform::reveal_in_files(&path),
+                Some("finder") => {
+                    let _ = tx.reveal_path(&path);
+                }
                 Some("path") => tx.copy(path.display().to_string()),
                 Some("remove") => {
                     let p = path.clone();
@@ -1964,12 +1959,6 @@ impl App {
         self.show_toast("Cleared recents".into());
     }
 
-    fn stop_speaking(&mut self) {
-        if let Some(mut child) = self.speech.take() {
-            let _ = child.kill();
-        }
-    }
-
     /// A link clicked in an HTML page: other documents open in Mdow, the rest in their apps.
     fn open_url_from_page(&mut self, pane: u64, url: &str, new_tab: bool, tx: &mut Tx) {
         let Some(path) = url.strip_prefix("file://") else {
@@ -1983,7 +1972,7 @@ impl App {
         let path = PathBuf::from(doc::percent_decode(path));
         if !files::is_document(&path) {
             if path.exists() {
-                crate::platform::open_with_default_app(&path);
+                crate::platform::open_with_default_app(&path, tx);
             }
             return;
         }

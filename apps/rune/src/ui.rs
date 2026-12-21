@@ -14,15 +14,10 @@ use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabReorder, TabStrip
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.press_on_return();
     cx.tab_into_view();
-    // AppKit applies the setting to the app, and Rune reports it back; elsewhere it is ours.
-    let dark = if rune::is_headless() || !platform::MAC {
-        match s.prefs.appearance {
-            crate::prefs::Appearance::Dark => true,
-            crate::prefs::Appearance::Light => false,
-            crate::prefs::Appearance::System => cx.system_dark(),
-        }
-    } else {
-        cx.system_dark()
+    let dark = match s.prefs.appearance {
+        crate::prefs::Appearance::Dark => true,
+        crate::prefs::Appearance::Light => false,
+        crate::prefs::Appearance::System => cx.system_dark(),
     };
     // With Automatic on Omarchy this is the theme's palette, whichever way the system leans.
     let p = theme::current(s.prefs.appearance, dark);
