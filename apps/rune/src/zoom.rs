@@ -180,7 +180,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, p: &Palette, k: &Kit, layer: &mut Vec<El>
     let Some(shown) = image(s, z) else { return };
     let Some((image, size)) = ready(s, shown) else { return };
     let label = label(&shown.alt).to_string();
-    let window = cx.layout_size("window").unwrap_or([1100.0, 800.0]);
+    let window = cx.window_size().into();
     let id = z.id();
     let shown = el()
         .key(id.clone())

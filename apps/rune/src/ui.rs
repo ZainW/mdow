@@ -43,7 +43,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .skip_delay(0.3),
         );
     }
-    s.window_width.set(cx.layout_size("window").map_or(f32::INFINITY, |z| z[0]));
+    s.window_width.set(cx.window_width());
     let mut layer: Vec<El> = Vec::new();
     if let Some(kind) = s.panel {
         let body = crate::sheets::window_view(s, kind, &p, &k, &mut layer);
@@ -74,7 +74,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(t) = s.toasts.front() {
         root = root.child(toast(&t.options, &p));
     }
-    let height = cx.layout_size("window").map_or(800.0, |z| z[1]);
+    let height = cx.window_height();
     if let Some(q) = &s.quick_open {
         crate::quick_open::view(s, q, &p, &k, height, &mut layer);
     }

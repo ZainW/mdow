@@ -221,6 +221,10 @@ fn outline(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                     })
             },
         )
+        .virtual_row_labels(move |s: &App, i| {
+            let doc = s.pane(pane_id).and_then(|p| p.doc.as_ref());
+            doc.and_then(|d| d.doc.headings.get(i)).map_or("".into(), |h| h.text.as_str().into())
+        })
         .virtual_rows_version((doc.version, current, p.id));
     col()
         .key("outline")
@@ -588,6 +592,26 @@ mod tests {
     fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
         let all = rt.elements();
         all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).expect(key).rect
+    }
+
+    #[test]
+    fn typing_in_the_outline_finds_a_heading_that_is_not_drawn() {
+        let dir = TempDir::new("outline-type");
+        let mut text: String = (0..300).map(|i| format!("# Part {i}\n\n")).collect();
+        text.push_str("# Zebra\n");
+        std::fs::write(dir.join("long.md"), text).unwrap();
+        let app = App::new("main".into(), vec![dir.join("long.md")]);
+        let env = Env { system_dark: false, scale: 2.0 };
+        let mut rt = Runtime::new(app, crate::ui::view, (1100.0, 800.0), env);
+        rt.update(|s, _| s.prefs.sidebar_mode = crate::prefs::SidebarMode::Outline);
+        rt.frame(1.0);
+        assert!(rt.find("outline-300").is_none());
+        rt.update(|_, tx| tx.focus("outline-0", true));
+        rt.frame(1.0);
+        rt.key(KeyEvent { key: Key::Text("z".into()), mods: Mods::default() });
+        rt.frame(1.0);
+        rt.frame(1.0);
+        assert!(rt.find("outline-300").is_some());
     }
 
     #[test]
