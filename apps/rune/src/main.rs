@@ -255,11 +255,13 @@ fn main() {
         return;
     }
     rune_mac::launch();
-    rune::prewarm_gpu();
-    if cfg!(target_os = "linux") && !rune::is_headless() {
+    let linux_window = cfg!(target_os = "linux") && !rune::is_headless();
+    if linux_window {
         let _ = std::thread::Builder::new().spawn(|| {
             LazyLock::force(&THEME);
         });
+    } else {
+        rune::prewarm_gpu();
     }
     rune::fast_exit(companion::stop_server);
     let app = ui::draw_menus(rune::App::new(spec(init_main)))
@@ -289,7 +291,18 @@ fn main() {
     };
     windows::set_main(app.handle());
     let app = menu::install(app);
-    perf::observe(app, start).run();
+    let app = perf::observe(app, start);
+    if linux_window {
+        // Loading Vulkan during startup blocks thread creation on the dynamic loader lock.
+        // Skip only the event loop's prewarm. The window still hands over to the GPU after paint.
+        rune::run_windows_with_cpu_first(
+            rune::RunOptions::default(),
+            rune::CpuFirst::Only,
+            move |_| [rune::WindowSpec::from_app(windows::MAIN, app)],
+        );
+    } else {
+        app.run();
+    }
 }
 
 #[cfg(test)]
