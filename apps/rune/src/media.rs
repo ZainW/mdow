@@ -347,8 +347,17 @@ fn fontdb() -> Arc<usvg::fontdb::Database> {
 }
 
 fn raster(key: String, data: &[u8], dir: Option<std::path::PathBuf>) -> Done {
+    let select = usvg::FontResolver::default_font_selector();
     let options = usvg::Options {
-        fontdb: fontdb(),
+        font_resolver: usvg::FontResolver {
+            select_font: Box::new(move |font, db| {
+                if db.is_empty() {
+                    *db = fontdb();
+                }
+                select(font, db)
+            }),
+            ..Default::default()
+        },
         resources_dir: dir,
         font_family: crate::theme::UI_FAMILY.to_string(),
         ..usvg::Options::default()
