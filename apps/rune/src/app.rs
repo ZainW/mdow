@@ -324,7 +324,7 @@ pub struct App {
     pub copy: CopyButtonState,
     pub waker: Option<rune::Waker>,
     /// Where each HTML pane is drawn, and in which appearance.
-    pub web_rects: std::collections::HashMap<u64, ([f32; 4], bool)>,
+    pub web_slots: std::collections::HashMap<u64, rune::NativeView>,
     /// The `say` process reading the document aloud.
     speech: Option<rune_speech::Speech>,
     /// The pane whose whole document ⌘A selected, until the selection changes.
@@ -389,7 +389,7 @@ impl App {
             copied_code: 0,
             copy: CopyButtonState::new(),
             waker: None,
-            web_rects: Default::default(),
+            web_slots: Default::default(),
             speech: None,
             select_all: None,
             select_all_rows: 0..0,
@@ -681,7 +681,9 @@ impl App {
         if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
             changed = true;
         }
-        self.sync_web_views();
+        if self.sync_web_views() {
+            changed = true;
+        }
         // Rows scrolled into view after ⌘A are selected too.
         if let Some(id) = self.select_all
             && let Some(p) = self.pane(id)
@@ -1152,49 +1154,30 @@ impl App {
         }
     }
 
-    /// Lays pane `id`'s web view over it, below the find bar while that's open.
-    pub fn place_web(&self, id: u64) {
-        let Some(([x, y, w, h], dark)) = self.web_rects.get(&id).copied() else { return };
-        let Some(path) =
-            self.pane(id).and_then(|p| p.doc.as_ref()).filter(|d| d.html).map(|d| d.path.clone())
-        else {
-            return;
-        };
-        let top = if self.find.as_ref().is_some_and(|f| f.pane == id) { 56.0 } else { 0.0 };
-        let rect = [x, y + top, w, (h - top).max(1.0)];
-        crate::webview::place(
-            &self.key,
-            id,
-            &path,
-            rect,
-            dark,
-            self.prefs.darken_html,
-            self.prefs.zoom,
-        );
-    }
-
-    /// Shows the web views of the tab in front's HTML panes, hides the rest, and drops those of
-    /// panes that are gone.
-    fn sync_web_views(&mut self) {
-        let front: Vec<u64> = self
+    /// Shows the page of each HTML pane in front, and drops those of panes that are gone.
+    /// True when a pane got its slot, for the view to lay out.
+    fn sync_web_views(&mut self) -> bool {
+        let html = |p: &&Pane| p.doc.as_ref().is_some_and(|d| d.html);
+        let alive: Vec<u64> =
+            self.tabs.iter().flat_map(|t| &t.panes).filter(html).map(|p| p.id).collect();
+        self.web_slots.retain(|id, _| alive.contains(id));
+        crate::webview::retain_panes(&self.key, &alive);
+        let front: Vec<(u64, PathBuf)> = self
             .tab()
             .panes
             .iter()
-            .filter(|p| p.doc.as_ref().is_some_and(|d| d.html && d.error.is_none()))
-            .map(|p| p.id)
+            .filter(html)
+            .filter_map(|p| {
+                p.doc.as_ref().filter(|d| d.error.is_none()).map(|d| (p.id, d.path.clone()))
+            })
             .collect();
-        let alive: Vec<u64> = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes.iter())
-            .filter(|p| p.doc.as_ref().is_some_and(|d| d.html))
-            .map(|p| p.id)
-            .collect();
-        crate::webview::retain_panes(&self.key, &alive);
-        for id in &front {
-            self.place_web(*id);
+        let dark = self.palette().dark;
+        let slots = self.web_slots.len();
+        for (id, path) in front {
+            let slot = self.web_slots.entry(id).or_default();
+            let (darken, zoom) = (self.prefs.darken_html, self.prefs.zoom);
+            crate::webview::show(&self.key, id, slot, &path, dark, darken, zoom);
         }
-        crate::webview::sync(&self.key, &front, self.covered());
         // A folder-search hit waits for its page's web view; another document in the pane
         // cancels it.
         if let Some(r) = self.web_reveal.take()
@@ -1206,6 +1189,7 @@ impl App {
         {
             self.web_reveal = Some(r);
         }
+        self.web_slots.len() != slots
     }
 
     /// The document in front as a page for WebKit to print, or None for an HTML page (WebKit

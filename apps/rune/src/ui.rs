@@ -355,20 +355,22 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
                 crate::welcome::view(s, p, height)
             }
             Some(d) if d.error.is_some() => reader::error(d.error.unwrap(), &d.path, id, p),
-            // WebKit draws the page in a native view laid over this one.
+            // WebKit draws the page, in a native view.
             Some(d) if d.html => {
-                let dark = p.dark;
+                let mut page = el().w_full().grow(1.0).min_h(0.0);
+                if let Some(slot) = s.web_slots.get(&id) {
+                    page = page.native_view(slot);
+                }
+                // The page starts below the find bar while that's open.
+                let finding = s.find.as_ref().is_some_and(|f| f.pane == id);
                 col()
                     .key(format!("web-{id}"))
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
                     .fill(p.paper)
-                    .on_drawn_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                        s.web_rects.insert(id, (r, dark));
-                        s.place_web(id);
-                        tx.live_only();
-                    })
+                    .pt(if finding { 56.0 } else { 0.0 })
+                    .child(page)
             }
             Some(d) => reader::document(s, id, d, pane_width, p),
         };

@@ -285,6 +285,27 @@ fn an_html_hit_waits_for_its_page_and_another_document_cancels_it() {
 }
 
 #[test]
+fn an_html_page_fills_its_pane_below_the_find_bar_and_hides_behind_a_layer() {
+    let dir = fixture();
+    std::fs::write(dir.join("page.html"), "<p>A page.</p>").unwrap();
+    let page = crate::files::normalize(&dir.join("page.html"));
+    let mut rt = runtime(vec![page]);
+    rt.frame(0.0);
+    rt.state.tab_mut().pane_mut().doc.as_mut().unwrap().html = true;
+    let step = |rt: &mut Runtime<App>, cmd: Option<Cmd>| {
+        rt.update(|s, tx| cmd.into_iter().for_each(|c| s.run(c, tx)));
+        (1..60).for_each(|i| {
+            rt.frame(i as f64 / 60.0);
+        });
+        rt.native_views().first().map(|v| v.rect)
+    };
+    let [x, y, w, h] = step(&mut rt, None).expect("the page is laid out");
+    assert_eq!(step(&mut rt, Some(Cmd::Find)), Some([x, y + 112.0, w, h - 112.0]), "in pixels");
+    rt.update(|s, _| s.close_find());
+    assert_eq!(step(&mut rt, Some(Cmd::QuickOpen)), None, "behind Quick Open");
+}
+
+#[test]
 fn the_keyboard_moves_through_folder_search_results() {
     let dir = fixture();
     std::fs::write(dir.join("notes.md"), "One needle.\n\nTwo needles.\n\nThree needles.\n")
