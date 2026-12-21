@@ -311,12 +311,9 @@ pub struct App {
     pub prefs: Prefs,
     prefs_revision: u64,
     pub media: Media,
-    /// Bumped when an image or formula lands, so rows that show it rebuild.
-    pub media_revision: u64,
     pub files_filter: TextEdit,
     pub folder_search: crate::folder_search::FolderSearch,
     pub find: Option<FindState>,
-    pub find_revision: u64,
     /// The row find searches from: where the reader was as it opened, or the match last stepped
     /// to. Typing scrolls to matches, so the view's own place drifts.
     find_origin: usize,
@@ -390,11 +387,9 @@ impl App {
             prefs_revision: prefs::revision(),
             prefs,
             media: Media::default(),
-            media_revision: 0,
             files_filter: TextEdit::new(""),
             folder_search: Default::default(),
             find: None,
-            find_revision: 0,
             find_origin: 0,
             find_unvisited: false,
             last_find: String::new(),
@@ -574,7 +569,6 @@ impl App {
             self.assets_dirty = true;
         }
         if self.media.poll() {
-            self.media_revision += 1;
             changed = true;
         }
         // A theme change (the setting, the system's, or `omarchy theme set`) redraws the window
@@ -1352,7 +1346,6 @@ impl App {
             Some(find.current.unwrap_or(0).min(matches.len() - 1))
         };
         find.matches = matches;
-        self.find_revision += 1;
     }
 
     /// The pane in front shows an HTML page.
@@ -1415,7 +1408,6 @@ impl App {
         if let Some(m) = f.current.and_then(|c| f.matches.get(c)) {
             self.find_origin = m.row;
         }
-        self.find_revision += 1;
         self.reveal_match(tx);
     }
 

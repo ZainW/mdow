@@ -34,6 +34,7 @@ mod zoom;
 use app::App;
 use rune::{AppSpec, Chrome, Titlebar};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 /// Documents and folders named on the command line (Rune's own `--` flags are skipped).
 fn launch_paths() -> Vec<PathBuf> {
@@ -92,6 +93,8 @@ fn launch_paths() -> Vec<PathBuf> {
     out
 }
 
+static THEME: LazyLock<()> = LazyLock::new(omarchy::start);
+
 fn init_main() -> App {
     let mut paths = launch_paths();
     if paths.is_empty() && !rune::is_headless() && platform::keeps_windows() {
@@ -105,7 +108,9 @@ fn init_main() -> App {
             .filter(|p| p.exists())
             .collect();
     }
-    App::new(windows::MAIN.to_string(), paths)
+    let app = App::new(windows::MAIN.to_string(), paths);
+    LazyLock::force(&THEME);
+    app
 }
 
 fn init_window() -> App {
@@ -257,20 +262,21 @@ pub fn open_new_window(paths: Vec<PathBuf>) {
 }
 
 fn main() {
+    let start = perf::enabled().then(std::time::Instant::now);
     // Paragraphs don't end on a lone word. Set before any text is laid out.
     rune::text::set_pretty_wrap(true);
     platform::skip_absent_gpu_drivers();
     rune_mac::launch();
     rune::prewarm_gpu();
     platform::install_open_handler();
-    omarchy::start();
+    if cfg!(target_os = "linux") && !rune::is_headless() {
+        let _ = std::thread::Builder::new().spawn(|| {
+            LazyLock::force(&THEME);
+        });
+    }
     rune::fast_exit(companion::stop_server);
     let app = rune::App::new(spec(init_main))
         .on_window(|w| webview::attach(windows::MAIN, w))
-        .on_frame_drawn(|_rt| {
-            perf::frame_drawn();
-            perf::bench_frame();
-        })
         // A `--settle` snapshot waits for the pictures and formulas it shows.
         .settle_ready(std::time::Duration::from_secs(20), |s: &App| !s.media.loading())
         .chrome(CHROME)
@@ -290,7 +296,7 @@ fn main() {
         })
     };
     let app = menu::install(app);
-    app.run();
+    perf::observe(app, start).run();
 }
 
 #[cfg(test)]

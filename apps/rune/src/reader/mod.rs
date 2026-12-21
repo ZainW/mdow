@@ -202,17 +202,6 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
     }
     let palette = *p;
     let count = doc.doc.blocks.len();
-    let version = (
-        doc.version,
-        st.size.to_bits(),
-        (column.to_bits(), side.to_bits()),
-        p.id,
-        s.media_revision,
-        s.find_revision,
-        s.copied_code.map(|c| c.0),
-        s.zoomed,
-        (st.body_family, st.code_family, st.line.to_bits()),
-    );
     let rows = col()
         .key(rows_key(pane_id))
         .w_full()
@@ -236,7 +225,7 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
             move |_s: &App, i| row_key(pane_id, i).into(),
             move |s: &App, i| build_row(s, pane_id, i, side, &st, &palette, &hits),
         )
-        .virtual_rows_version(version)
+        .virtual_rows_version(pane_id)
         .on_visible_rows(move |s: &mut App, range| s.rows_visible(pane_id, range));
     col()
         .key(scroll_key(pane_id))
@@ -332,7 +321,6 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
             rt.update(|s, _| {
                 s.media.poll();
-                s.media_revision += 1;
             });
         }
         rt.frame(1.0 / 60.0);

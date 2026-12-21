@@ -381,13 +381,13 @@ fn text_of(inlines: &[Inline], alt: bool) -> String {
     out
 }
 
-fn options() -> Options<'static> {
+fn options(text: &str) -> Options<'static> {
     let mut options = Options::default();
     options.extension.strikethrough = true;
     options.extension.table = true;
     options.extension.autolink = true;
     options.extension.tasklist = true;
-    options.extension.footnotes = true;
+    options.extension.footnotes = text.contains("[^");
     options.extension.alerts = true;
     options.extension.math_dollars = true;
     options.extension.superscript = false;
@@ -446,7 +446,7 @@ pub fn parse_html(html: &str, path: &Path) -> Doc {
 
 fn parse_blocks(text: &str, ctx: &mut Ctx) -> Vec<Block> {
     let arena = Arena::new();
-    let root = comrak::parse_document(&arena, text, &options());
+    let root = comrak::parse_document(&arena, text, &options(text));
     children_blocks(root, ctx, 0)
 }
 
@@ -788,6 +788,12 @@ fn convert_inlines<'a>(node: Node<'a>, base: &Path) -> Vec<Inline> {
 fn inlines_at<'a>(node: Node<'a>, depth: usize, base: &Path) -> Vec<Inline> {
     if depth >= MAX_INLINE_NESTING {
         return vec![Inline::Text(flat_text(node))];
+    }
+    if let Some(child) = node.first_child()
+        && child.next_sibling().is_none()
+        && let NodeValue::Text(text) = &child.data().value
+    {
+        return vec![Inline::Text(text.to_string())];
     }
     // A stack of open inline HTML tags: (tag, href, collected children).
     let mut stack: Vec<(String, Option<String>, Vec<Inline>)> =

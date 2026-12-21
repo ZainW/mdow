@@ -659,7 +659,6 @@ fn every_picture_and_formula_drawn_is_requested() {
     // With nothing loaded, what the reader looks for is exactly what was requested.
     rt.update(|s, _| {
         s.media = crate::media::Media::default();
-        s.media_revision += 1;
     });
     rt.frame(2.0 / 60.0);
     let drawn: HashSet<String> = rt.state.media.missed.take().into_iter().collect();
@@ -697,7 +696,6 @@ fn pictures_and_formulas_in_a_line_stand_in_it_follow_links_and_copy_as_text() {
         std::thread::sleep(std::time::Duration::from_millis(10));
         rt.update(|s, _| {
             s.media.poll();
-            s.media_revision += 1;
         });
     }
     rt.frame(1.0 / 60.0);
@@ -752,7 +750,6 @@ fn with_pictures(doc: &str) -> (TempDir, Runtime<App>) {
         std::thread::sleep(std::time::Duration::from_millis(10));
         rt.update(|s, _| {
             s.media.poll();
-            s.media_revision += 1;
         });
     }
     rt.frame(1.0 / 60.0);
@@ -894,10 +891,7 @@ fn bench_diagram_rows() {
     let drawn = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("diagram")).count();
     eprintln!("first frame {:?}, {drawn} diagrams", began.elapsed());
     for i in 1..=5 {
-        rt.update_if(|s, _| {
-            s.media_revision += 1;
-            true
-        });
+        rt.update_if(|_, _| true);
         let began = std::time::Instant::now();
         rt.frame(i as f64 / 60.0);
         eprintln!("rows rebuilt {:?}", began.elapsed());
