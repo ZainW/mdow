@@ -11,13 +11,13 @@ use crate::icons;
 use crate::theme::{self, GUTTER, Palette};
 use crate::ui::chrome_button;
 use rune::{
-    Color, Cursor, Drag, El, Family, GrowthSpec, HasPopup, Icon, Key, KeyEvent, LiveRegion,
-    LoopSpec, Orientation, PopupItem, PopupMenu, ScrollSpec, Span, Spring, TextStyle, Tx, col, el,
-    icon, rich, row, text,
+    Color, Cursor, Drag, El, Family, GrowthSpec, HasPopup, Icon, Key, KeyEvent, LoopSpec,
+    Orientation, PopupItem, PopupMenu, ScrollSpec, Span, Spring, TextStyle, Tx, col, el, icon,
+    rich, row, text,
 };
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
+use rune_kit::headless::Disclosure;
+use rune_kit::{Button, ButtonVariant, ControlSize, CopyButton, Kit, ScrollBar};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 /// Room the document card keeps when the panel is dragged wide.
 pub const MIN_CARD: f32 = 360.0;
@@ -90,8 +90,8 @@ fn disclosure(
     p: &Palette,
 ) -> El {
     let toggle = id.clone();
+    let turn = if expanded { std::f32::consts::FRAC_PI_2 } else { 0.0 };
     let header = row()
-        .key(format!("dis-{id}"))
         .self_start()
         .max_w(ROW_MAX)
         .min_w(0.0)
@@ -103,21 +103,18 @@ fn disclosure(
         .radius(p.r(6.0))
         .hover(p.hover)
         .press(p.selected)
-        .role("button")
-        .focusable(true)
-        .expanded(expanded)
-        .on_press(move |s: &mut App| s.companion.toggle_expanded(&toggle))
         .child(label)
-        .child(icon(&icons::CHEVRON_RIGHT, 10.0).color(p.tertiary).rotate(if expanded {
-            std::f32::consts::FRAC_PI_2
-        } else {
-            0.0
-        }));
-    let mut c = col().w_full().gap(4.0).child(header);
-    if expanded {
-        c = c.child(content().transition(rune::Transition::opacity()));
-    }
-    c
+        .child(icon(&icons::CHEVRON_RIGHT, 10.0).color(p.tertiary).rotate(turn));
+    let key = format!("dis-{id}");
+    Disclosure::new(key.clone(), expanded)
+        .trigger_key(key.clone())
+        .trigger(header)
+        .content_with(|| content().transition(rune::Transition::opacity()))
+        .on_toggle(move |s: &mut App| s.companion.toggle_expanded(&toggle))
+        .build()
+        .key(format!("{key}-group"))
+        .w_full()
+        .gap(4.0)
 }
 
 // MARK: Panel
@@ -463,7 +460,6 @@ fn setup_message(
 }
 
 fn command_line(i: usize, command: &str, p: &Palette, k: &Kit) -> El {
-    let copy = command.to_string();
     card(8.0, p.paper, p.line, p).key(format!("companion-command-{i}")).w_full().child(
         row()
             .w_full()
@@ -484,12 +480,9 @@ fn command_line(i: usize, command: &str, p: &Palette, k: &Kit) -> El {
                     .w(0.0),
             )
             .child(
-                chrome_button(&icons::COPY, "Copy")
+                CopyButton::new(command)
+                    .help("Copy")
                     .control_size(ControlSize::Small)
-                    .on_press(move |_s: &mut App, tx: &mut Tx| {
-                        tx.copy(copy.clone());
-                        tx.announce("Copied", LiveRegion::Polite);
-                    })
                     .build(k)
                     .key(format!("companion-copy-command-{i}")),
             ),
@@ -1188,36 +1181,24 @@ fn assistant_message(s: &App, m: &Message, latest: bool, p: &Palette, k: &Kit) -
     }
     if m.status == Some(MessageStatus::Complete) && !m.content.trim().is_empty() {
         // Copy keeps the markdown, ready to paste.
-        let copied = c.copied.as_ref().is_some_and(|(id, _)| *id == m.id);
-        let content = m.content.clone();
+        let copied = c.copy.is_copied() && c.copied == m.id;
         let id = m.id.clone();
-        let button = row()
-            .key(format!("companion-copy-{}", m.id))
-            .self_start()
-            .h(24.0)
-            .ml(-6.0)
-            .mt(-6.0)
-            .px(6.0)
-            .gap(4.0)
-            .center_y()
-            .radius(p.r(6.0))
-            .hover(p.hover)
-            .press(p.selected)
-            .role("button")
-            .label(if copied { "Copied" } else { "Copy Response" })
-            .focusable(true)
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                tx.copy(content.clone());
-                tx.announce("Copied", LiveRegion::Polite);
-                s.companion.copied = Some((id.clone(), Instant::now()));
-                tx.wake_after(Duration::from_millis(1500));
+        let button = CopyButton::new(m.content.clone())
+            .show_label(true)
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .copied(copied)
+            .copied_color(p.secondary)
+            .on_copy(move |s: &mut App, tx: &mut Tx| {
+                s.companion.copied = id.clone();
+                s.companion.copy.trigger_tx(CopyButton::DEFAULT_DURATION, tx);
             })
-            .child(icon(if copied { &icons::CHECK } else { &icons::COPY }, 12.0).color(p.tertiary))
-            .child(
-                text(if copied { "Copied" } else { "Copy" })
-                    .font(theme::ui(11.5, 400.0))
-                    .color(p.tertiary),
-            );
+            .build(k)
+            .key(format!("companion-copy-{}", m.id))
+            .label(if copied { "Copied" } else { "Copy Response" })
+            .self_start()
+            .ml(-10.0)
+            .mt(-6.0);
         out = out.child(if latest || copied { button } else { button.group_opacity(0.0, 1.0) });
     }
     out
@@ -2402,7 +2383,7 @@ mod tests {
         let c = &rt.state.companion;
         assert_eq!(c.composer.text, "And the title?");
         assert!(c.conversation.pending_change().is_some());
-        assert!(rt.state.toast.is_some());
+        assert!(rt.state.toasts.front().is_some());
     }
 
     #[test]

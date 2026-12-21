@@ -34,11 +34,12 @@ pub use view::panel_key as window_key;
 pub use agents::Agent;
 use conversation::Conversation;
 use rune::{LiveRegion, TextEdit, Tx};
+use rune_kit::CopyButtonState;
 use service::{Cmd, Handle, Msg};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use types::*;
 
 /// Stops the OpenCode server and the other agents as the app ends (`rune::fast_exit`). Rune ends
@@ -83,8 +84,9 @@ pub struct Companion {
     mention: Option<String>,
     mention_index: usize,
     mention_closed: Option<usize>,
-    /// The message whose Copy button just copied, and when.
-    copied: Option<(String, Instant)>,
+    /// The message whose Copy button copied last.
+    copied: String,
+    copy: CopyButtonState,
     /// Headless screenshots with `MDOW_COMPANION_DEMO` show a sample transcript.
     demo: bool,
     demo_filled: bool,
@@ -118,7 +120,8 @@ impl Default for Companion {
             mention: None,
             mention_index: 0,
             mention_closed: None,
-            copied: None,
+            copied: String::new(),
+            copy: CopyButtonState::new(),
             demo: rune::is_headless() && std::env::var_os("MDOW_COMPANION_DEMO").is_some(),
             demo_filled: false,
             picker: None,
@@ -199,15 +202,7 @@ impl Companion {
             let into = now.saturating_sub(since) % 1000;
             tx.wake_after(Duration::from_millis(1000 - into + 10));
         }
-        if let Some((_, at)) = &self.copied {
-            let left = Duration::from_millis(1500).saturating_sub(at.elapsed());
-            if left.is_zero() {
-                self.copied = None;
-                changed = true;
-            } else {
-                tx.wake_after(left);
-            }
-        }
+        changed |= self.copy.poll(tx.clock());
         self.tell(tx);
         changed
     }

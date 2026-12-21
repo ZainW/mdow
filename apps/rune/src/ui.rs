@@ -1,14 +1,14 @@
 //! The window: a header with the window buttons, tabs and actions; the sidebar; and the document
 //! on a rounded card of paper, with find floating over it.
 
-use crate::app::{App, Cmd, DRAWN_DARK, FindState, Toast};
+use crate::app::{App, Cmd, DRAWN_DARK, FindState};
 use crate::icons;
 use crate::platform::{self, SHOW_IN_FILES, keys};
 use crate::reader;
 use crate::theme::{self, GUTTER, HEADER_HEIGHT, Palette, TRAFFIC_LIGHTS_WIDTH};
 use rune::{Cx, El, Icon, Key, KeyEvent, Spring, SpringPair, Transition, Tx, col, el, row, text};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabReorder, TabStrip};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, headless};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.press_on_return();
@@ -70,17 +70,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             s.open_paths(files, tx);
         });
 
-    if let Some(t) = &s.toast {
-        root = root.child(toast(t, &p));
+    if let Some(t) = s.toasts.front() {
+        root = root.child(toast(&t.options, &p));
     }
     let height = cx.layout_size("window").map_or(800.0, |z| z[1]);
     if let Some(q) = &s.quick_open {
         layer.push(crate::quick_open::view(s, q, &p, &k, height));
     }
     if let Some(sheet) = s.sheet {
-        let mut above = Vec::new();
-        layer.push(crate::sheets::view(s, sheet, &p, &k, height, &mut above));
-        layer.extend(above);
+        crate::sheets::view(s, sheet, &p, &k, height, &mut layer);
     }
     crate::zoom::view(s, cx, &p, &k, &mut layer);
     window_root(s, root, &k, layer)
@@ -114,7 +112,21 @@ fn window_root(s: &App, content: El, k: &rune_kit::Kit, mut layer: Vec<El>) -> E
     })
 }
 
-fn toast(t: &Toast, p: &Palette) -> El {
+fn toast(message: &str, p: &Palette) -> El {
+    let bubble = text(message.to_string())
+        .font(theme::ui(12.5, 500.0))
+        .color(p.text)
+        .px(14.0)
+        .py(8.0)
+        .radius(p.r(8.0))
+        .fill(p.elevated)
+        .border(1.0, p.float_line())
+        .shadow(6.0, 20.0, p.shadow);
+    let toast = headless::Toast::new("toast-text")
+        .label(message)
+        .live_region(rune::LiveRegion::Polite)
+        .content(bubble)
+        .build();
     row()
         .key("toast")
         .absolute(0.0, 0.0)
@@ -124,24 +136,12 @@ fn toast(t: &Toast, p: &Palette) -> El {
         .items_end()
         .pb(28.0)
         .inert()
-        .a11y_hidden()
         .transition(
             Transition::offset(0.0, 8.0)
                 .combined(Transition::opacity())
                 .springs(SpringPair::new(Spring::new(0.25, 0.0), Spring::new(0.18, 0.0))),
         )
-        .child(
-            text(t.text.clone())
-                .key("toast-text")
-                .font(theme::ui(12.5, 500.0))
-                .color(p.text)
-                .px(14.0)
-                .py(8.0)
-                .radius(p.r(8.0))
-                .fill(p.elevated)
-                .border(1.0, p.float_line())
-                .shadow(6.0, 20.0, p.shadow),
-        )
+        .child(toast)
 }
 
 /// An icon button in the window's bars.

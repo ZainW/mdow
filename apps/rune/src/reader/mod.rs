@@ -156,7 +156,7 @@ fn build_row(
         media: &s.media,
         hits: hits.get(&i).unwrap_or(&empty),
         texts: Cell::new(0),
-        copied: s.copied_code.map(|(id, _)| id),
+        copied: s.copy.is_copied().then_some(s.copied_code),
         toggled: &doc.toggled,
         row: i,
         pictures: &pictures,
@@ -368,7 +368,7 @@ mod tests {
         rt.update(|_, tx| tx.focus(copy, true));
         rt.frame(1.0 / 60.0);
         press(&mut rt, Key::Enter);
-        assert!(rt.state.copied_code.is_some());
+        assert!(rt.state.copy.is_copied());
     }
 
     #[test]

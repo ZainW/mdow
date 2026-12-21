@@ -20,16 +20,16 @@ pub fn view(
     p: &Palette,
     k: &rune_kit::Kit,
     window_height: f32,
-    above: &mut Vec<El>,
-) -> El {
+    layer: &mut Vec<El>,
+) {
+    let mut above = Vec::new();
     let height = (window_height - 160.0).clamp(240.0, 600.0);
     let (title, body) = match sheet {
-        Sheet::Settings => ("Settings", settings(s, p, k, above)),
+        Sheet::Settings => ("Settings", settings(s, p, k, &mut above)),
         Sheet::Shortcuts => ("Keyboard Shortcuts", shortcuts(p)),
     };
     let radius = p.r(14.0);
     let panel = col()
-        .key("sheet")
         .w(560.0)
         .radius(radius)
         .fill(p.elevated)
@@ -66,16 +66,15 @@ pub fn view(
         )
         .child(theme::ring(radius, p.float_line()))
         .transition(rune::Transition::opacity());
-    col()
-        .key("sheet-backdrop")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .center()
-        .fill(rune::Color::BLACK.alpha(if p.dark { 0.35 } else { 0.12 }))
-        .modal(true, |s: &mut App| s.sheet = None)
+    rune_kit::headless::Dialog::new("sheet")
+        .content_key("sheet")
+        .open(true)
         .label(title)
-        .child(panel)
+        .on_close(|s: &mut App| s.sheet = None)
+        .scrim(el().fill(rune::Color::BLACK.alpha(if p.dark { 0.35 } else { 0.12 })))
+        .content(panel)
+        .build(layer);
+    layer.extend(above);
 }
 
 /// Settings or Keyboard Shortcuts filling a window of their own.

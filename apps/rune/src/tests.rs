@@ -1236,26 +1236,26 @@ fn a_toast_goes_on_its_own_but_waits_for_the_window() {
     rt.update(|s, tx| s.run(Cmd::CopyPath, tx));
     rt.frame(1.0 / 60.0);
     rt.frame(3.0);
-    assert!(rt.state.toast.is_some());
+    assert!(rt.state.toasts.front().is_some());
     rt.window_focus(false);
     rt.frame(0.01);
     rt.frame(10.0);
-    assert!(rt.state.toast.is_some(), "not behind another window");
+    assert!(rt.state.toasts.front().is_some(), "not behind another window");
     rt.window_focus(true);
     rt.frame(0.01);
     rt.frame(0.5);
-    assert!(rt.state.toast.is_some(), "it goes on from what was left");
+    assert!(rt.state.toasts.front().is_some(), "it goes on from what was left");
     rt.frame(0.6);
-    assert!(rt.state.toast.is_none());
+    assert!(rt.state.toasts.front().is_none());
 
     let pane = rt.state.tab().pane().id;
     rt.update(|s, tx| s.open_link(pane, "gone.md", tx));
-    assert_eq!(rt.state.toast.as_ref().unwrap().text, "Couldn’t find gone.md.");
+    assert_eq!(rt.state.toasts.front().unwrap().options, "Couldn’t find gone.md.");
     rt.frame(0.01);
     rt.frame(5.0);
-    assert!(rt.state.toast.is_some(), "a problem stays longer");
+    assert!(rt.state.toasts.front().is_some(), "a problem stays longer");
     rt.frame(1.1);
-    assert!(rt.state.toast.is_none());
+    assert!(rt.state.toasts.front().is_none());
 }
 
 #[test]
@@ -1274,7 +1274,7 @@ fn a_toast_goes_from_a_focused_window_whatever_covers_it() {
         });
         rt.frame(1.0 / 60.0);
         rt.frame(8.0);
-        assert!(rt.state.toast.is_none(), "window {i}");
+        assert!(rt.state.toasts.front().is_none(), "window {i}");
     }
 
     let mut rt = runtime(Vec::new());

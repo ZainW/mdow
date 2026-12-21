@@ -257,6 +257,8 @@ impl Palette {
                 lg: p.r(8.0),
                 xl: p.r(10.0),
             };
+            kit.glyph.copy = &crate::icons::COPY;
+            kit.glyph.check = &crate::icons::CHECK;
             kit.c.hover = p.hover;
             kit.c.pressed = p.selected;
             kit.c.bg_icon_button_contrast = p.accent;

@@ -10,6 +10,8 @@ use crate::sidebar::FilesTree;
 use crate::watch::Watcher;
 use crate::windows;
 use rune::{TextEdit, Tx};
+use rune_kit::CopyButtonState;
+use rune_kit::headless::{ToastEffect, ToastEvent, ToastPage, ToastStack};
 use rune_kit::shell::TabDragState;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -267,13 +269,6 @@ pub enum Sheet {
     Shortcuts,
 }
 
-pub struct Toast {
-    pub text: String,
-    left: f64,
-    until: Option<f64>,
-    announced: bool,
-}
-
 const TOAST: f64 = 4.0;
 const TOAST_PROBLEM: f64 = 6.0;
 
@@ -314,7 +309,7 @@ pub struct App {
     shown_tab: Option<u64>,
     pub quick_open: Option<QuickOpen>,
     pub sheet: Option<Sheet>,
-    pub toast: Option<Toast>,
+    pub toasts: ToastStack<String>,
     /// The pop-up menu Rune asked for where the system draws none of its own.
     pub popup: Option<rune::PopupMenuRequest>,
     /// The picture open large, and how far it's zoomed and panned.
@@ -324,7 +319,9 @@ pub struct App {
     pub picture_zoom: rune_kit::ImageZoom,
     pub companion: crate::companion::Companion,
     pub watcher: Watcher,
-    pub copied_code: Option<(usize, f64)>,
+    /// The code block whose Copy button copied last.
+    pub copied_code: usize,
+    pub copy: CopyButtonState,
     pub waker: Option<rune::Waker>,
     /// Where each HTML pane is drawn, and in which appearance.
     pub web_rects: std::collections::HashMap<u64, ([f32; 4], bool)>,
@@ -382,14 +379,15 @@ impl App {
             shown_tab: None,
             quick_open: None,
             sheet: None,
-            toast: None,
+            toasts: ToastStack::default(),
             popup: None,
             zoomed: None,
             zoom_next: None,
             picture_zoom: rune_kit::ImageZoom::new(),
             companion: Default::default(),
             watcher: Watcher::default(),
-            copied_code: None,
+            copied_code: 0,
+            copy: CopyButtonState::new(),
             waker: None,
             web_rects: Default::default(),
             speech: None,
@@ -569,12 +567,7 @@ impl App {
             self.watch_dirty = false;
             self.update_watches();
         }
-        if let Some((_, at)) = self.copied_code
-            && now - at > 1.5
-        {
-            self.copied_code = None;
-            changed = true;
-        }
+        changed |= self.copy.poll(now);
         if self.poll_toast(tx) {
             changed = true;
         }
@@ -606,25 +599,20 @@ impl App {
         changed
     }
 
+    /// Times the toast out, waiting while the window is behind another.
     fn poll_toast(&mut self, tx: &mut Tx) -> bool {
-        let (now, focused) = (self.clock, self.focused);
-        let Some(t) = self.toast.as_mut() else { return false };
-        if !t.announced {
-            t.announced = true;
-            tx.announce(t.text.clone(), rune::LiveRegion::Polite);
-        }
-        if !focused {
-            if let Some(until) = t.until.take() {
-                t.left = (until - now).max(0.0);
+        let now = self.clock;
+        let page = if self.focused { ToastPage::Shown } else { ToastPage::Hidden };
+        self.toasts.step(ToastEvent::Page { page, now });
+        let shown = self.toasts.entries().len();
+        for effect in self.toasts.step(ToastEvent::Tick { now }) {
+            if let ToastEffect::WakeAt(due) = effect {
+                tx.wake_at(due);
             }
+        }
+        if self.toasts.entries().len() == shown {
             return false;
         }
-        let until = *t.until.get_or_insert(now + t.left);
-        if now < until {
-            tx.wake_at(until);
-            return false;
-        }
-        self.toast = None;
         // No input caused this, and Rune would cut it.
         tx.animated();
         true
@@ -1096,14 +1084,17 @@ impl App {
     }
 
     pub fn show_toast(&mut self, text: String) {
-        self.toast = Some(Toast { text, left: TOAST, until: None, announced: false });
+        self.toast_for(text, TOAST);
     }
 
     pub fn show_missing(&mut self, path: &Path) {
-        self.show_toast(format!("Couldn’t find {}.", files::display_name(path)));
-        if let Some(t) = self.toast.as_mut() {
-            t.left = TOAST_PROBLEM;
-        }
+        self.toast_for(format!("Couldn’t find {}.", files::display_name(path)), TOAST_PROBLEM);
+    }
+
+    /// Shows one toast at a time: a new one takes the last one's place.
+    fn toast_for(&mut self, text: String, secs: f64) {
+        let (key, now) = ("toast".into(), self.clock);
+        self.toasts.step(ToastEvent::Shown { key, options: text, secs: Some(secs), now });
     }
 
     pub fn window_title(&self) -> String {
