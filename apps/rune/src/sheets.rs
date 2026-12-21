@@ -185,18 +185,14 @@ fn stepper(
     let button = |(key, label, enabled): (&'static str, &'static str, bool), up: bool| {
         let glyph = if up { &icons::PLUS } else { &icons::MINUS };
         chrome_button(key, glyph, label, p, enabled, None)
+            .press_on_down()
+            .on_press_tx(move |s: &mut App, tx: &mut Tx| run(s, up, tx))
             .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
-                let wait = match d.phase {
-                    rune::Phase::Down => REPEAT_DELAY,
-                    rune::Phase::Move if tx.drag_repeat() => REPEAT_EVERY,
-                    _ => return,
-                };
-                run(s, up, tx);
-                tx.drag_repeat_after(wait);
-            })
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                if tx.press_point().is_none() {
+                if d.phase == rune::Phase::Down {
+                    tx.drag_repeat_after(REPEAT_DELAY);
+                } else if tx.drag_repeat() {
                     run(s, up, tx);
+                    tx.drag_repeat_after(REPEAT_EVERY);
                 }
             })
     };

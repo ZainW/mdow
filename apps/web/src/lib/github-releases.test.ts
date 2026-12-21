@@ -23,7 +23,7 @@ function releaseWithAssets(assets: (typeof sample.assets)[number][]) {
 }
 
 describe('parseRelease', () => {
-  it('extracts release metadata and the legacy Mac archive', () => {
+  it('extracts release metadata and the Mac archive under its name before 2.0', () => {
     const result = parseRelease(sample)!
     expect(result.version).toBe('1.18.0')
     expect(result.htmlUrl).toBe('https://github.com/ZainW/mdow/releases/tag/v1.18.0')
@@ -53,7 +53,7 @@ describe('parseRelease', () => {
     expect(parsed.assets.mac).toBeNull()
   })
 
-  it('finds the current Mac archive and the Linux AppImage', () => {
+  it('finds the Mac archive under its current name, and the Linux AppImage', () => {
     const parsed = parseRelease({
       ...sample,
       tag_name: 'v2.0.0',
@@ -64,6 +64,16 @@ describe('parseRelease', () => {
       ],
     })!
     expect(parsed.assets).toEqual({ mac: 'mac', appImage: 'appimage' })
+  })
+
+  it('prefers the current Mac archive name to the one before 2.0', () => {
+    const parsed = parseRelease(
+      releaseWithAssets([
+        asset('Mdow-Rune-2.0.0.zip', 'before 2.0'),
+        asset('Mdow-2.0.0.zip', 'current'),
+      ]),
+    )!
+    expect(parsed.assets.mac).toBe('current')
   })
 
   it('leaves Linux empty for a release without it', () => {

@@ -684,11 +684,7 @@ impl App {
         }
         // The Files tree in front follows the filter and the document; the others catch up as
         // they come forward.
-        let tab = &mut self.tabs[front];
-        let doc = tab.panes[tab.focused()].path();
-        if let Some(folder) = &tab.folder
-            && tab.files.sync(folder, &self.files_filter.text, doc)
-        {
+        if self.sync_files() {
             changed = true;
         }
         let tab = &self.tabs[front];
@@ -715,6 +711,16 @@ impl App {
             changed = true;
         }
         changed
+    }
+
+    /// Brings the Files tree in front up to date with the filter and the document. Returns
+    /// whether anything changed.
+    pub fn sync_files(&mut self) -> bool {
+        let front = self.front();
+        let tab = &mut self.tabs[front];
+        let doc = tab.panes[tab.focused()].path();
+        let Some(folder) = &tab.folder else { return false };
+        tab.files.sync(folder, &self.files_filter.text, doc)
     }
 
     fn request_assets(&mut self) {
@@ -1489,7 +1495,19 @@ impl App {
         q.set_selection(0, n);
     }
 
+    /// A field left focused after it's gone from the sidebar would keep taking the keys.
+    fn unfocus_undrawn_sidebar_fields(&mut self) {
+        let mode = self.sidebar_shown().then_some(self.prefs.sidebar_mode);
+        self.files_filter.focused &= mode == Some(SidebarMode::Files) && self.tab().scan.is_some();
+        self.folder_search.query.focused &= mode == Some(SidebarMode::Search);
+    }
+
     pub fn run(&mut self, cmd: Cmd, tx: &mut Tx) {
+        self.run_command(cmd, tx);
+        self.unfocus_undrawn_sidebar_fields();
+    }
+
+    fn run_command(&mut self, cmd: Cmd, tx: &mut Tx) {
         if self.panel.is_some() {
             match cmd {
                 Cmd::CloseTab | Cmd::CloseWindow => tx.close_window(),
@@ -1659,7 +1677,6 @@ impl App {
                     self.prefs = prefs::update(|p| p.sidebar_open = !p.sidebar_open);
                     self.make_room_for_sidebar();
                 }
-                self.folder_search.query.focused &= self.prefs.sidebar_open;
                 if from_keys {
                     tx.instant();
                 }
@@ -1677,8 +1694,6 @@ impl App {
                 self.make_room_for_sidebar();
                 if mode == SidebarMode::Search && self.prefs.sidebar_open {
                     self.focus_folder_search();
-                } else {
-                    self.folder_search.query.focused = false;
                 }
                 if from_keys {
                     tx.instant();
@@ -1688,7 +1703,6 @@ impl App {
                 let doc = self.tab().pane().path().map(Path::to_path_buf);
                 let folder = self.tab().folder.clone();
                 self.companion.toggle(doc.as_deref(), folder.as_deref());
-                self.folder_search.query.focused &= self.sidebar_shown();
                 if from_keys {
                     tx.instant();
                 } else if !self.companion.open {

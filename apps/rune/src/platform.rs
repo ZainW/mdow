@@ -203,17 +203,21 @@ pub fn migrate_settings() {
 }
 
 fn migrate_mac_settings(home: &Path) -> std::io::Result<()> {
-    use std::fs;
-
     let previous = home.join(LEGACY_MAC_SETTINGS);
     let current = mac_settings_file(home);
     if current.exists() || !previous.is_file() {
         return Ok(());
     }
+    std::fs::create_dir_all(current.parent().unwrap())?;
+    publish_new(&previous, &current)
+}
 
-    fs::create_dir_all(current.parent().unwrap())?;
-    let staged = current.with_extension(format!("migration-{}", std::process::id()));
-    let result = fs::copy(previous, &staged).and_then(|_| fs::hard_link(&staged, current));
+/// Copies `src` to `dst`, which appears whole or not at all. Fails if `dst` already exists.
+fn publish_new(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::fs;
+
+    let staged = dst.with_extension(format!("staged-{}", std::process::id()));
+    let result = fs::copy(src, &staged).and_then(|_| fs::hard_link(&staged, dst));
     let _ = fs::remove_file(staged);
     result
 }

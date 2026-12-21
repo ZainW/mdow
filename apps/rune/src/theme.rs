@@ -253,7 +253,8 @@ impl Palette {
                 xl: p.r(10.0),
             };
             if p.flat() {
-                kit.elevation.floating.retain(|s| s.blur == 0.0);
+                let outline = rune::Shadow { spread: 0.5, color: p.line, ..Default::default() };
+                kit.elevation.floating = vec![outline];
             }
             kits.push((p.id, kit.clone()));
             kit

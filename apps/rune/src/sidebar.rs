@@ -333,17 +333,16 @@ fn clicked(s: &mut App, id: &str, tx: &mut Tx) {
     tx.blur();
 }
 
+fn clear_filter(s: &mut App) {
+    s.files_filter.replace_text("");
+    s.sync_files();
+}
+
 fn filter_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let filtering = !s.files_filter.text.trim().is_empty();
     match &ev.key {
         rune::Key::Enter if filtering => {
-            let query = s.files_filter.text.clone();
-            let tab = s.tab_mut();
-            let doc = tab.pane().path().map(Path::to_path_buf);
-            if let Some(folder) = &tab.folder {
-                tab.files.sync(folder, &query, doc.as_deref());
-            }
-            let Some(path) = tab.files.first_document().map(|e| e.path.clone()) else {
+            let Some(path) = s.tab().files.first_document().map(|e| e.path.clone()) else {
                 return true;
             };
             s.open_in_front(&path, ev.mods.cmd, tx);
@@ -364,7 +363,7 @@ fn filter_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         rune::Key::Escape if !s.files_filter.text.is_empty() => {
-            s.files_filter.replace_text("");
+            clear_filter(s);
             true
         }
         _ => false,
@@ -405,11 +404,14 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .label("Filter documents")
         .leading_icon(&icons::SEARCH)
         .on_edit(|s: &mut App| &mut s.files_filter)
+        .on_change(|s: &mut App, _tx: &mut Tx| {
+            s.sync_files();
+        })
         .on_key(filter_key);
     if !s.files_filter.text.is_empty() {
         filter = filter.clear_button().clear_button_label("Clear Filter").on_action(
             |s: &mut App, _tx: &mut Tx| {
-                s.files_filter.replace_text("");
+                clear_filter(s);
                 s.files_filter.focused = true;
             },
         );
@@ -711,8 +713,9 @@ mod tests {
         press(&mut rt, Key::Enter);
         assert_eq!(open(&rt), "README.md", "an empty filter opens nothing");
 
-        rt.update(|s, _| s.files_filter.replace_text("intro"));
-        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        for key in "intro".chars().map(|c| Key::Text(c.to_string())).chain([Key::Enter]) {
+            rt.key(KeyEvent { key, mods: Mods::default() });
+        }
         rt.frame(1.0 / 60.0);
         assert_eq!(open(&rt), "intro.md", "past the folder it's in");
         assert!(!rt.state.files_filter.focused, "the reader has the keys");

@@ -163,6 +163,15 @@ fn choose(s: &mut App, new_tab: bool, tx: &mut Tx) {
     }
 }
 
+/// Selects row `i`. Only the pointer moving does this: a row the keys scrolled under a still
+/// pointer leaves the selection with the keys.
+fn pointer_moved_over(s: &mut App, i: usize, tx: &mut Tx) {
+    match s.quick_open.as_mut() {
+        Some(q) if q.selected != i => q.selected = i,
+        _ => tx.live_only(),
+    }
+}
+
 pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_height: f32) -> El {
     let list = items(s, &q.query.text);
     let selected = q.selected.min(list.len().saturating_sub(1));
@@ -237,10 +246,7 @@ pub fn view(s: &App, q: &QuickOpen, p: &Palette, k: &rune_kit::Kit, window_heigh
             .fill(if on { p.accent_soft } else { rune::Color::TRANSPARENT })
             .press(p.selected)
             .motion(rune::Spring::NONE)
-            .on_pointer_move_local(move |s: &mut App, _, tx: &mut Tx| match s.quick_open.as_mut() {
-                Some(q) if q.selected != i => q.selected = i,
-                _ => tx.live_only(),
-            })
+            .on_pointer_move_local(move |s: &mut App, _, tx: &mut Tx| pointer_moved_over(s, i, tx))
             .child(icon(item.glyph, 15.0).color(if on { p.accent } else { p.tertiary }))
             .child(
                 text(item.title.clone())

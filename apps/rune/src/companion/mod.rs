@@ -281,7 +281,10 @@ impl Companion {
             self.stop();
         }
         self.open = false;
-        self.new_chat();
+        self.reset_chat();
+        if let Some(agent) = self.changed_default() {
+            self.adopt(agent);
+        }
         self.picker = None;
     }
 
@@ -354,20 +357,29 @@ impl Companion {
     }
 
     fn new_chat(&mut self) {
+        self.reset_chat();
+        self.follow_default(true);
+    }
+
+    fn reset_chat(&mut self) {
         self.bump_epoch();
         self.conversation.reset();
         self.expanded.clear();
         self.diff_open.clear();
         self.send_cmd(Cmd::NewChat);
-        self.follow_default(true);
     }
 
     pub fn follow_default(&mut self, settings: bool) {
-        let agent = saved_agent();
-        if !self.demo && agent != self.agent && (settings || self.conversation.messages.is_empty())
+        if (settings || self.conversation.messages.is_empty())
+            && let Some(agent) = self.changed_default()
         {
-            self.adopt(agent);
+            self.switch_to(agent);
         }
+    }
+
+    /// The saved agent, when this window runs another.
+    fn changed_default(&self) -> Option<Agent> {
+        Some(saved_agent()).filter(|agent| !self.demo && *agent != self.agent)
     }
 
     /// Accepts (`once`) or declines a suggested edit.
@@ -417,7 +429,15 @@ impl Companion {
         crate::prefs::update(|p| p.companion_agent = agent.raw().to_string());
         self.new_chat();
         if self.agent != agent {
-            self.adopt(agent);
+            self.switch_to(agent);
+        }
+    }
+
+    /// Adopts `agent` and, with the panel open, connects to it.
+    fn switch_to(&mut self, agent: Agent) {
+        self.adopt(agent);
+        if self.open && !self.demo {
+            self.connect();
         }
     }
 
@@ -431,9 +451,6 @@ impl Companion {
         self.status = status;
         self.models = models;
         self.revision = 0;
-        if self.open {
-            self.connect();
-        }
     }
 
     fn toggle_expanded(&mut self, id: &str) {
@@ -661,5 +678,11 @@ mod tests {
         c.agent = other;
         c.follow_default(false);
         assert_eq!(c.agent, saved, "so does an empty one");
+
+        c.agent = other;
+        c.conversation.append_user_message("Hello");
+        c.shutdown();
+        assert!(c.conversation.messages.is_empty());
+        assert_eq!(c.agent, saved, "and the window that opens after this one closed");
     }
 }

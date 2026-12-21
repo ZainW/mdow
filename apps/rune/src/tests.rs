@@ -1389,6 +1389,31 @@ fn a_search_field_the_companion_hid_leaves_the_keyboard_alone() {
 }
 
 #[test]
+fn a_files_filter_that_isnt_drawn_leaves_the_keyboard_alone() {
+    use crate::prefs::SidebarMode;
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    let hiders = [
+        Cmd::ToggleSidebar,
+        Cmd::Sidebar(SidebarMode::Files),
+        Cmd::Sidebar(SidebarMode::Outline),
+        Cmd::FindInFolder,
+    ];
+    for hide in hiders {
+        rt.update(|s, tx| {
+            s.set_folder(&dir);
+            s.files_filter.focused = true;
+            s.run(Cmd::ZoomIn, tx);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.files_filter.focused, "still drawn before {hide:?}");
+        rt.update(|s, tx| s.run(hide.clone(), tx));
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.files_filter.focused, "after {hide:?}");
+    }
+}
+
+#[test]
 fn up_and_down_scroll_the_document_when_nothing_else_takes_them() {
     let dir = fixture();
     let (_, mut rt) = long_runtime(&dir, 300);
