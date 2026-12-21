@@ -789,6 +789,12 @@ fn inlines_at<'a>(node: Node<'a>, depth: usize, base: &Path) -> Vec<Inline> {
     if depth >= MAX_INLINE_NESTING {
         return vec![Inline::Text(flat_text(node))];
     }
+    if let Some(child) = node.first_child()
+        && child.next_sibling().is_none()
+        && let NodeValue::Text(text) = &child.data().value
+    {
+        return vec![Inline::Text(text.to_string())];
+    }
     // A stack of open inline HTML tags: (tag, href, collected children).
     let mut stack: Vec<(String, Option<String>, Vec<Inline>)> =
         vec![(String::new(), None, Vec::new())];
