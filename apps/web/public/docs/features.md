@@ -1,6 +1,6 @@
 ---
 title: Features
-description: What makes Mdow special
+description: What Mdow does, feature by feature
 category: Guide
 order: 4
 ---
@@ -9,11 +9,11 @@ order: 4
 
 ## Native and GPU-rendered
 
-Mdow is written in Rust on Rune, a UI framework with its own GPU renderer. There's no browser engine behind the page. Each top-level block is its own virtual row, so long documents open and scroll as easily as short ones.
+Mdow is written in Rust on Rune, a UI framework with its own GPU renderer. Markdown is never shown in a web view. Each top-level block is its own virtual row, so long documents open and scroll as easily as short ones.
 
 ## AI companion
 
-Ask about the focused document, an open folder, or files and folders picked with `@` tags, with Claude Code, Codex, Cursor or OpenCode. Citations link back to the source files, and any edit an agent suggests comes back as a diff for you to accept or decline. See the [AI companion guide](/docs/ai-companion).
+Ask about the focused document, an open folder, or files and folders picked with `@` tags, with Claude Code, Codex, Cursor or OpenCode. Each answer lists the files it read, and any edit an agent suggests comes back as a diff for you to accept or decline. See the [AI companion guide](/docs/ai-companion).
 
 ## Tabbed reading
 
@@ -23,21 +23,25 @@ Open multiple documents at once and switch between them from the tab bar. Close 
 
 ## Side-by-side reading
 
-Split view (`⌘\` or `Ctrl+\`) puts a second pane beside the first, in the same tab. It starts on the document you're reading; pick a file from the sidebar or Quick Open to show it in the pane you're in, and keep notes beside the spec or two versions of a page side by side.
+Split view (`⌘\`, or `Ctrl+\` on Linux) puts a second pane beside the first, in the same tab. It starts on the document you're reading; pick a file from the sidebar or Quick Open to show it in the pane you're in, and keep notes beside the spec or two versions of a page side by side.
 
 ## Syntax highlighting
 
-Code blocks get syntax colours for every grammar bat ships, a language label, and a copy button on hover, in both light and dark themes.
+Code blocks get syntax colours for about 80 languages, a language label, and a copy button on hover. Other languages show as plain text.
 
 ![Mdow rendering a document with syntax highlighting and Mermaid](/screenshots/reading-light.webp)
 
 ## Mermaid diagrams
 
-Mermaid blocks are drawn natively, in the theme's colours, right where you wrote them. No browser or JavaScript is involved.
+Mermaid blocks are drawn natively, in the theme's colours, right where you wrote them. That covers flowcharts, sequence, state, class, entity-relationship, gantt, pie, mindmap, timeline and git graph diagrams, among others. No browser or JavaScript is involved.
 
 ## Math
 
 `$$…$$` and ` ```math ` blocks, and inline math, are typeset natively with STIX Two Math.
+
+## Pictures
+
+Click a picture to open it large. Pinch, double-click or use Ctrl and the wheel to zoom, drag to pan, and press the left and right arrows for the document's other pictures.
 
 ## Light and dark themes
 
@@ -57,15 +61,15 @@ Open a folder and browse its contents in a collapsible tree view. Click any Mark
 
 ## Quick Open
 
-Press `Cmd+K` (or `Ctrl+K` on Linux) to open Quick Open. Jump to a heading in the open document, a file in the open folder or a recent one, or run a command: open a folder, toggle the sidebar or split view, switch between light and dark, open settings, and more without leaving the keyboard. See the [shortcuts page](/docs/shortcuts) for the full list.
+Press `⌘K` (`Ctrl+K`) to open Quick Open. Jump to a heading in the open document, a file in the open folder or a recent one, or run a command: open a folder, toggle the sidebar or split view, switch between light and dark, open settings, and more without leaving the keyboard. See the [shortcuts page](/docs/shortcuts) for the full list.
 
 ## Find in document
 
-Press `Cmd+F` (or `Ctrl+F`) to search within the current document. Matches are highlighted and counted as you type; `Cmd+G` and `Shift+Cmd+G` (`Ctrl+G`, `Ctrl+Shift+G`) step between them.
+Press `⌘F` (`Ctrl+F`) to search within the current document. Matches are highlighted and counted as you type; `⌘G` and `⇧⌘G` (`Ctrl+G` and `Ctrl+Shift+G`) step between them.
 
 ## Search in folder
 
-Press `Cmd+Shift+F` (or `Ctrl+Shift+F` on Linux) to search every document in the open folder from the sidebar. Results are grouped by file, one line per match. Click a match to open the document at it, with find filled in so `Cmd+G` steps through the rest.
+Press `⇧⌘F` (`Ctrl+Shift+F`) to search every document in the open folder from the sidebar. Results are grouped by file, one line per match. Click a match to open the document at it, with find filled in so `⌘G` (`Ctrl+G`) steps through the rest.
 
 ## Live file watching
 

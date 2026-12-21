@@ -6,5 +6,4 @@ export const AUTHOR = { name: 'Zain Wania', url: 'https://zainwania.dev' }
 export const NAV_LINKS = [
   { to: '/docs', label: 'Docs' },
   { to: '/changelog', label: 'Changelog' },
-  { to: '/download', label: 'Download' },
 ] as const

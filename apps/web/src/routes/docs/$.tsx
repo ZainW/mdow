@@ -59,7 +59,7 @@ function DocPage() {
       currentSlug={doc.meta.slug}
       headings={headings}
     >
-      <article className="mx-auto max-w-[44rem]">
+      <article className="mx-auto max-w-[36rem]">
         <div className="mb-8 flex items-center justify-between gap-4">
           <p className="text-sm text-muted-foreground">{doc.meta.category}</p>
           <DocsCopyMarkdown markdown={markdown} slug={doc.meta.slug} />
@@ -71,7 +71,11 @@ function DocPage() {
           dangerouslySetInnerHTML={{ __html: doc.html }}
         />
         {codeBlocks.map((target, i) =>
-          createPortal(<CopyButton value={target.code} />, target.host, `copy-${i}`),
+          createPortal(
+            <CopyButton value={target.code} className="before:-inset-[7px]" />,
+            target.host,
+            `copy-${i}`,
+          ),
         )}
         <DocsNav docs={allDocs} currentSlug={doc.meta.slug} />
       </article>

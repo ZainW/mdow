@@ -3,7 +3,8 @@ import { Link } from '@tanstack/react-router'
 import { AUTHOR, GITHUB_URL, LICENSE_URL, RELEASES_URL } from '~/lib/site'
 import { Logo } from './logo'
 
-const linkClass = 'text-muted-foreground transition-colors duration-150 ease hover:text-foreground'
+const linkClass =
+  'py-3 text-muted-foreground transition-[color] duration-150 hover:text-foreground active:text-foreground sm:py-1.5'
 
 export function SiteFooter() {
   return (
@@ -11,7 +12,10 @@ export function SiteFooter() {
       <div className="mx-auto max-w-6xl px-5 sm:px-6">
         <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-[1.6fr_1fr_1fr_1fr]">
           <div className="max-w-xs">
-            <Link to="/" className="inline-flex items-center gap-2.5 font-semibold tracking-tight">
+            <Link
+              to="/"
+              className="-my-2.5 inline-flex items-center gap-2.5 py-2.5 font-semibold tracking-[-0.01em]"
+            >
               <Logo className="size-6" alt="" />
               Mdow
             </Link>
@@ -59,7 +63,7 @@ export function SiteFooter() {
             Made by{' '}
             <a
               href={AUTHOR.url}
-              className="link-underline text-muted-foreground"
+              className="link-underline relative text-muted-foreground before:absolute before:-inset-x-2 before:-inset-y-3.5 active:text-foreground"
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -76,7 +80,7 @@ function FooterColumn({ title, children }: { title: string; children: ReactNode 
   return (
     <div>
       <h2 className="text-[13px] font-medium text-foreground">{title}</h2>
-      <div className="mt-4 flex flex-col gap-3 text-sm">{children}</div>
+      <div className="mt-1 flex flex-col text-sm sm:mt-2.5">{children}</div>
     </div>
   )
 }
