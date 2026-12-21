@@ -9,7 +9,7 @@ pub mod inline;
 mod table;
 
 use crate::app::{App, LoadedDoc};
-use crate::doc::Doc;
+use crate::doc::{Block, Doc};
 use crate::theme::{self, Palette};
 use blocks::{Ctx, Hit, ReadStyle};
 use rune::{El, GrowthSpec, ScrollSpec, col, row, text};
@@ -55,25 +55,49 @@ pub struct Match {
 /// once rather than on every find keystroke. Their ASCII letters are lowercase: folding ignores
 /// case.
 fn find_texts(doc: &Doc) -> Vec<Vec<String>> {
-    doc.blocks
-        .iter()
-        .map(|b| {
-            let mut texts = Vec::new();
-            blocks::texts(b, &mut texts);
-            texts.iter_mut().for_each(|t| t.make_ascii_lowercase());
-            texts
-        })
-        .collect()
+    doc.blocks.iter().map(row_texts).collect()
+}
+
+fn row_texts(block: &Block) -> Vec<String> {
+    let mut texts = Vec::new();
+    blocks::texts(block, &mut texts);
+    texts.iter_mut().for_each(|t| t.make_ascii_lowercase());
+    texts
+}
+
+fn same_text(a: &Block, b: &Block) -> bool {
+    match (a, b) {
+        (Block::Paragraph(x), Block::Paragraph(y))
+        | (Block::Heading { inlines: x, .. }, Block::Heading { inlines: y, .. })
+            if x == y =>
+        {
+            true
+        }
+        (Block::Code(x), Block::Code(y)) => x.text().eq_ignore_ascii_case(y.text()),
+        _ => row_texts(a) == row_texts(b),
+    }
 }
 
 /// The names of `new`'s rows, read again in place of `old`: a row Rune's diff matches or pairs
 /// with one there has its name.
 pub fn kept_rows(old: &LoadedDoc, new: &LoadedDoc) -> Arc<[u32]> {
+    // Trim in the same order as Rune's Myers diff, before building strings for untouched rows.
+    let (a, b) = (&old.doc.blocks, &new.doc.blocks);
+    let prefix = a.iter().zip(b).take_while(|(x, y)| same_text(x, y)).count();
+    if prefix == a.len() && prefix == b.len() {
+        return old.rows.clone();
+    }
+    let suffix = a[prefix..]
+        .iter()
+        .rev()
+        .zip(b[prefix..].iter().rev())
+        .take_while(|(x, y)| same_text(x, y))
+        .count();
     // A line for each row: how it starts, which pairs an edited row with what it was, and a hash
     // of it all, as the diff takes far longer over long lines.
-    let lines = |doc: &LoadedDoc| {
+    let lines = |blocks: &[Block]| {
         let mut out = String::new();
-        for texts in doc.find_texts.get_or_init(|| find_texts(&doc.doc)) {
+        for texts in blocks[prefix..blocks.len() - suffix].iter().map(row_texts) {
             let start = texts.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control());
             out.extend(start.take(40));
             let mut hash = DefaultHasher::new();
@@ -82,19 +106,19 @@ pub fn kept_rows(old: &LoadedDoc, new: &LoadedDoc) -> Arc<[u32]> {
         }
         out
     };
-    let diff = FileDiff::from_texts_with_context("", &lines(old), &lines(new), 0);
-    let name = |line: u32| old.rows[line as usize - 1];
+    let diff = FileDiff::from_texts_with_context("", &lines(a), &lines(b), 0);
+    let name = |line: u32| old.rows[prefix + line as usize - 1];
     let mut fresh = old.rows.iter().max().map_or(0, |last| last + 1)..;
     let mut rows = Vec::with_capacity(new.rows.len());
     let mut from = 0;
     for hunk in &diff.hunks {
-        let to = hunk.first(Side::Old) as usize - 1;
+        let to = prefix + hunk.first(Side::Old) as usize - 1;
         rows.extend_from_slice(&old.rows[from..to]);
         for line in hunk.lines.iter().filter(|line| line.new.is_some()) {
             let was = line.old.or_else(|| hunk.lines[line.pair?].old);
             rows.extend(was.map(name).or_else(|| fresh.next()));
         }
-        from = hunk.end_u64(Side::Old) as usize - 1;
+        from = prefix + hunk.end_u64(Side::Old) as usize - 1;
     }
     rows.extend_from_slice(&old.rows[from..]);
     rows.into()
@@ -369,6 +393,23 @@ pub fn plain_text(doc: &Doc) -> String {
 mod tests {
     use crate::app::App;
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    #[test]
+    fn reload_keeps_row_names_on_both_sides_of_an_edit() {
+        let dir = crate::tests::TempDir::new("reload");
+        let path = dir.join("notes.md");
+        let load = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            super::LoadedDoc::load(&path, 1)
+        };
+        let old = load("One\n\nTwo\n\nTwo\n\nThree");
+        let new = load("**ONE**\n\nTwo\n\nThree").keeping(Some(old));
+        assert_eq!(&*new.rows, &[0, 1, 3]);
+        let new = load("One\n\nTwo\n\nNew\n\nThree").keeping(Some(new));
+        assert_eq!(&*new.rows, &[0, 1, 4, 3]);
+        let new = load("Zero\n\nOne\n\nTwo\n\nNew\n\nThree\n\nFour").keeping(Some(new));
+        assert_eq!(&*new.rows, &[5, 0, 1, 4, 3, 6]);
+    }
 
     fn reading(text: &str) -> (crate::tests::TempDir, Runtime<App>, u64) {
         let dir = crate::tests::TempDir::new("reader");
