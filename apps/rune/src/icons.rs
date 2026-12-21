@@ -45,6 +45,11 @@ icon!(
     r#"<path d="M10 4.5v11M4.5 10h11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#
 );
 icon!(
+    MINUS,
+    "mdow-minus",
+    r#"<path d="M4.5 10h11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#
+);
+icon!(
     CLOSE,
     "mdow-close",
     r#"<path d="M6 6l8 8M14 6l-8 8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#

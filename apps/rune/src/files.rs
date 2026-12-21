@@ -36,36 +36,26 @@ pub enum ErrorKind {
 impl ErrorKind {
     pub fn title(self) -> &'static str {
         match self {
-            ErrorKind::NotFound => "File not found",
-            ErrorKind::Deleted => "File moved or deleted",
-            ErrorKind::PermissionDenied => "Access denied",
-            ErrorKind::ReadError => "Couldn't read file",
-            ErrorKind::TooLarge => "File too large",
+            ErrorKind::NotFound => "Document not found",
+            ErrorKind::Deleted => "Document moved or deleted",
+            ErrorKind::PermissionDenied => "No permission to read this document",
+            ErrorKind::ReadError => "Couldn’t read this document",
+            ErrorKind::TooLarge => "Document too large",
         }
     }
     pub fn body(self) -> &'static str {
         match self {
             ErrorKind::NotFound => {
-                "This file seems to have wandered off. It may have been moved or renamed."
+                "There’s no file at this path. It may have been moved, renamed or deleted."
             }
-            ErrorKind::Deleted => {
-                "This file was here a moment ago. Someone (or something) must have moved it."
-            }
-            ErrorKind::PermissionDenied => {
-                "You don't have permission to read this file. Check the file permissions and try again."
-            }
+            ErrorKind::Deleted => "This file was here when you opened it, but it’s gone now.",
+            ErrorKind::PermissionDenied => "Change the file’s permissions, then reload.",
             ErrorKind::ReadError => {
-                "Something went wrong trying to read this file. It might be corrupted or locked by another process."
+                "The system returned an error while reading the file. Reload to try again."
             }
-            ErrorKind::TooLarge => "Mdow reads documents up to 64 MB. Open this one in an editor.",
-        }
-    }
-    pub fn icon(self) -> &'static str {
-        match self {
-            ErrorKind::NotFound => "action-unavailable-symbolic",
-            ErrorKind::Deleted => "user-trash-symbolic",
-            ErrorKind::PermissionDenied => "dialog-password-symbolic",
-            ErrorKind::ReadError | ErrorKind::TooLarge => "dialog-error-symbolic",
+            ErrorKind::TooLarge => {
+                "Mdow opens documents up to 64 MB. Open this one in an editor instead."
+            }
         }
     }
 }
