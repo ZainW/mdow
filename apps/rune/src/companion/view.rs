@@ -152,7 +152,8 @@ const EDGE: PanelEdge = PanelEdge {
     },
 };
 
-pub fn panel(s: &App, p: &Palette, k: &Kit) -> El {
+pub fn panel(s: &App, p: &Palette, k: &Kit, layer: &mut Vec<El>) -> El {
+    picker::overlay(s, PickerFor::Composer, p, k, layer);
     let c = &s.companion;
     let ready = c.is_available();
     let no_models = ready && !c.models.stale && c.models.options.is_empty();
@@ -192,13 +193,7 @@ pub fn panel(s: &App, p: &Palette, k: &Kit) -> El {
         }
         root = root.child(composer(s, p, k, false));
     }
-    root = root.child(EDGE.view(s, p).absolute(-5.0, 0.0).w(10.0));
-    // The model picker draws in the panel's own tree: it comes after the card in the window,
-    // so it sits above it, and nothing here clips it.
-    if let Some(popover) = picker::popover(s, PickerFor::Composer, p, k) {
-        root = root.child(popover);
-    }
-    root
+    root.child(EDGE.view(s, p).absolute(-5.0, 0.0).w(10.0))
 }
 
 fn notice(c: &super::Companion, p: &Palette) -> Option<El> {
@@ -1949,19 +1944,28 @@ fn composer(s: &App, p: &Palette, k: &Kit, centered: bool) -> El {
     if let Some(d) = &doc {
         let reach = if c.agent.edits() { "and suggest edits" } else { "but can’t edit it" };
         bar = bar.child(
-            composer_chip(
-                "companion-chip-doc",
-                Some(&icons::DOC),
-                file_name(d),
-                None,
-                p.secondary,
-                false,
-                p,
-            )
-            .help(format!("{} can read {} {reach}.", c.agent.name(), d.display())),
+            row()
+                .key("companion-chip-doc")
+                .h(28.0)
+                .px(8.0)
+                .gap(5.0)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .label(file_name(d))
+                .child(icon(&icons::DOC, 12.0).color(p.secondary))
+                .child(
+                    text(file_name(d))
+                        .font(theme::ui(12.0, 500.0))
+                        .color(p.secondary)
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .help(format!("{} can read {} {reach}.", c.agent.name(), d.display())),
         );
     }
-    bar = bar.child(el().grow(1.0).min_w(6.0)).child(model_picker(c, p));
+    bar = bar.child(el().grow(1.0).min_w(6.0)).child(model_picker(c, p, k));
     let stop_help = if c.conversation.pending_change().is_some() {
         "Stop and decline the edit"
     } else {
@@ -1987,44 +1991,6 @@ fn composer(s: &App, p: &Palette, k: &Kit, centered: bool) -> El {
     }
     let send = send.build(k).key("companion-send").ml(4.0);
     outer.child(card_col.child(bar.child(send)))
-}
-
-/// A quiet button in the composer's bottom row: an icon and a few words, filled on hover.
-fn composer_chip(
-    key: &str,
-    glyph: Option<&'static Icon>,
-    title: String,
-    trailing: Option<String>,
-    tint: Color,
-    menu: bool,
-    p: &Palette,
-) -> El {
-    let mut r = row()
-        .key(key.to_string())
-        .h(28.0)
-        .px(8.0)
-        .gap(5.0)
-        .center_y()
-        .shrink()
-        .min_w(0.0)
-        .radius(p.r(8.0))
-        .label(title.clone());
-    if let Some(g) = glyph {
-        r = r.child(icon(g, 12.0).color(tint));
-    }
-    r = r
-        .child(text(title).font(theme::ui(12.0, 500.0)).color(tint).truncate().shrink().min_w(0.0));
-    if let Some(t) = trailing {
-        r = r.child(text(t).font(theme::ui(12.0, 400.0)).color(p.tertiary));
-    }
-    if menu {
-        r = r
-            .child(icon(&icons::CHEVRON_DOWN, 8.0).color(p.tertiary))
-            .hover(p.hover)
-            .press(p.selected)
-            .press_scale(0.97);
-    }
-    r
 }
 
 fn logic_basename(path: &str) -> String {
@@ -2082,7 +2048,7 @@ fn short_name(name: &str) -> String {
 
 /// The model button: the searchable picker for OpenCode's many models, a menu with the effort
 /// levels for the ACP agents.
-fn model_picker(c: &super::Companion, p: &Palette) -> El {
+fn model_picker(c: &super::Companion, p: &Palette, k: &Kit) -> El {
     let state = &c.models;
     let unavailable = state.stale || state.options.is_empty();
     let label = match state.current_option() {
@@ -2105,14 +2071,35 @@ fn model_picker(c: &super::Companion, p: &Palette) -> El {
             None => "Choose a model".into(),
         }
     };
-    let b =
-        composer_chip("companion-model", None, label.clone(), effort, p.secondary, !unavailable, p)
-            .role("combobox")
-            .label(format!("Model: {label}"))
-            .help(help)
-            .opacity(if unavailable { 0.6 } else { 1.0 });
+    let (shown, ink, faint) = (label.clone(), p.secondary, p.tertiary);
+    let mut b = Button::new(label.clone())
+        .variant(ButtonVariant::Ghost)
+        .disabled(unavailable)
+        .label_with(move |_, _| {
+            let name = text(shown).font(theme::ui(12.0, 500.0)).color(ink).truncate().shrink();
+            row()
+                .gap(5.0)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .child(name.min_w(0.0))
+                .children(effort.map(|e| text(e).font(theme::ui(12.0, 400.0)).color(faint)))
+        });
+    if !unavailable {
+        b = b.trailing(icon(&icons::CHEVRON_DOWN, 8.0).color(p.tertiary));
+    }
+    let b = b
+        .build(k)
+        .key("companion-model")
+        .px(8.0)
+        .shrink()
+        .min_w(0.0)
+        .radius(p.r(8.0))
+        .role("combobox")
+        .label(format!("Model: {label}"))
+        .help(help);
     if unavailable {
-        return b.disabled(true);
+        return b;
     }
     if c.agent.is_acp() {
         return b

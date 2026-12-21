@@ -116,7 +116,7 @@ pub fn window_view(
         )
 }
 
-fn group(title: &str, p: &Palette, rows: Vec<El>) -> El {
+pub fn group(title: &str, p: &Palette, rows: Vec<El>) -> El {
     let mut box_ = col().w_full().radius(p.r(10.0)).fill(p.paper).border(1.0, p.line);
     let n = rows.len();
     for (i, r) in rows.into_iter().enumerate() {
@@ -135,7 +135,7 @@ fn group(title: &str, p: &Palette, rows: Vec<El>) -> El {
         .child(box_)
 }
 
-fn setting(label: &str, detail: Option<&str>, control: El, p: &Palette) -> El {
+pub fn setting(label: &str, detail: Option<&str>, control: El, p: &Palette) -> El {
     let mut left = col()
         .grow(1.0)
         .min_w(0.0)
@@ -221,41 +221,51 @@ fn stepper(
         .child(button(more, true))
 }
 
-fn picker(
+/// A setting's current value, which opens a menu or a list of the others.
+pub fn dropdown(
     key: &'static str,
     name: &str,
-    current: usize,
-    shown: &'static str,
-    options: Vec<(String, String)>,
+    shown: &str,
+    popup: rune::HasPopup,
     p: &Palette,
+    k: &rune_kit::Kit,
+) -> El {
+    let (fill, line, ink) = (p.well, p.line, p.text);
+    let label = format!("{name}: {shown}");
+    let shown = shown.to_string();
+    rune_kit::Button::new(shown.clone())
+        .variant(rune_kit::ButtonVariant::Outline)
+        .skin_with(move |s| s.fill(fill).ring(Some((1.0, line))).ink(ink))
+        .label_with(move |_, ink| {
+            text(shown).font(theme::ui(12.5, 500.0)).color(ink).truncate().shrink().min_w(0.0)
+        })
+        .trailing(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(p.tertiary))
+        .build(k)
+        .key(key)
+        .h(28.0)
+        .px(10.0)
+        .role("combobox")
+        .label(label)
+        .has_popup(popup)
+        .focusable(true)
+}
+
+fn picker(
+    key: &'static str,
+    button: El,
+    current: usize,
+    options: Vec<(String, String)>,
     pick: fn(&mut App, &str),
 ) -> El {
     let current = current.to_string();
-    row()
-        .key(key)
-        .h(28.0)
-        .gap(6.0)
-        .center_y()
-        .px(10.0)
-        .radius(p.r(6.0))
-        .fill(p.well)
-        .border(1.0, p.line)
-        .hover(p.hover)
-        .press(p.selected)
-        .role("combobox")
-        .label(format!("{name}: {shown}"))
-        .has_popup(rune::HasPopup::Menu)
-        .focusable(true)
-        .child(text(shown).font(theme::ui(12.5, 500.0)).color(p.text))
-        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(p.tertiary))
-        .on_press(move |_s: &mut App, tx: &mut Tx| {
-            let menu = rune::PopupMenu::picker(options.clone(), &current);
-            tx.popup_menu(menu, key, move |s: &mut App, picked: Option<&str>, _tx: &mut Tx| {
-                if let Some(id) = picked {
-                    pick(s, id);
-                }
-            });
-        })
+    button.on_press(move |_s: &mut App, tx: &mut Tx| {
+        let menu = rune::PopupMenu::picker(options.clone(), &current);
+        tx.popup_menu(menu, key, move |s: &mut App, picked: Option<&str>, _tx: &mut Tx| {
+            if let Some(id) = picked {
+                pick(s, id);
+            }
+        });
+    })
 }
 
 fn segmented<T: Copy + PartialEq + 'static>(
@@ -291,16 +301,14 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
         });
     let body_font = picker(
         "body-font",
-        "Text font",
+        dropdown("body-font", "Text font", pr.body_font.name(), rune::HasPopup::Menu, p, k),
         BodyFont::ALL.iter().position(|f| *f == pr.body_font).unwrap_or(0),
-        pr.body_font.name(),
         BodyFont::ALL
             .iter()
             .enumerate()
             .filter(|(_, f)| f.offered())
             .map(|(i, f)| (i.to_string(), f.name().to_string()))
             .collect(),
-        p,
         |s, id| {
             if let Some(f) = id.parse::<usize>().ok().and_then(|i| BodyFont::ALL.get(i).copied()) {
                 s.prefs = prefs::update(|pr| pr.body_font = f);
@@ -309,16 +317,14 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
     );
     let code_font = picker(
         "code-font",
-        "Code font",
+        dropdown("code-font", "Code font", pr.code_font.name(), rune::HasPopup::Menu, p, k),
         CodeFont::ALL.iter().position(|f| *f == pr.code_font).unwrap_or(0),
-        pr.code_font.name(),
         CodeFont::ALL
             .iter()
             .enumerate()
             .filter(|(_, f)| f.offered())
             .map(|(i, f)| (i.to_string(), f.name().to_string()))
             .collect(),
-        p,
         |s, id| {
             if let Some(f) = id.parse::<usize>().ok().and_then(|i| CodeFont::ALL.get(i).copied()) {
                 s.prefs = prefs::update(|pr| pr.code_font = f);

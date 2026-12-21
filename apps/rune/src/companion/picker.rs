@@ -7,7 +7,7 @@ use super::types::*;
 use crate::app::{App, Sheet};
 use crate::icons;
 use crate::theme::{self, Palette};
-use rune::{Anim, El, Key, KeyEvent, Spring, TextEdit, Tx, col, icon, row, text};
+use rune::{El, Key, KeyEvent, Spring, TextEdit, Tx, col, icon, row, text};
 use rune_kit::{Placement, popover};
 
 /// Which picker is open.
@@ -148,25 +148,17 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// Pushes the open picker's scrim and popover into `layer`, when its trigger is on screen.
+/// Pushes the open picker into `layer`, when its button is on screen.
 pub fn overlay(s: &App, target: PickerFor, p: &Palette, k: &rune_kit::Kit, layer: &mut Vec<El>) {
-    if let Some(popover) = popover(s, target, p, k) {
-        layer.push(rune_kit::scrim("companion-picker-scrim", close));
-        layer.push(popover);
-    }
-}
-
-/// The open picker's popover, anchored to its trigger; it closes on a press outside it.
-pub fn popover(s: &App, target: PickerFor, p: &Palette, k: &rune_kit::Kit) -> Option<El> {
     if s.companion.picker != Some(target) {
-        return None;
+        return;
     }
     let shown = match target {
         PickerFor::Composer => s.companion.open,
         PickerFor::Settings => [s.sheet, s.panel].contains(&Some(Sheet::Settings)),
     };
     if !shown {
-        return None;
+        return;
     }
     let c = &s.companion;
     let chosen = current(s, target);
@@ -245,36 +237,31 @@ pub fn popover(s: &App, target: PickerFor, p: &Palette, k: &rune_kit::Kit) -> Op
         col().w_full().min_h(0.0).child(popover::fit_scroll(rows))
     };
 
-    let surface = col()
-        .key("companion-picker")
-        .w(300.0)
-        .max_h(380.0)
-        .min_h(0.0)
-        .radius(p.r(10.0))
-        .fill(p.elevated)
-        .shadow(6.0, 24.0, p.shadow)
-        .role("dialog")
-        .label("Models")
-        .modal(true, close)
-        .child(
-            col()
-                .w_full()
-                .shrink()
-                .min_h(0.0)
-                .border(1.0, p.float_line())
-                .radius(p.r(10.0))
-                .clip_rounded(p.r(10.0))
-                .child(col().w_full().padding(8.0).child(search))
-                .child(super::view::hairline(p))
-                .child(body),
-        );
     let placement = match target {
         PickerFor::Composer => Placement::TopStart,
         PickerFor::Settings => Placement::BottomEnd,
     };
-    let popover = popover::anchored(k, surface, target.anchor(), placement, 6.0);
-    // The kit's quarter second lingers over the composer after a choice.
-    Some(popover.transition_motion(Anim::INSTANT, Spring::new(0.15, 0.0)))
+    rune_kit::Popover::new("companion-picker")
+        .anchor_key(target.anchor())
+        .placement(placement)
+        .gutter(6.0)
+        .width(300.0)
+        .padding(0.0)
+        .label("Models")
+        .shadows([rune::Shadow { y: 6.0, blur: 24.0, color: p.shadow, ..Default::default() }])
+        .open(true)
+        .on_close(close)
+        .child(
+            col()
+                .w_full()
+                .max_h(378.0)
+                .shrink()
+                .min_h(0.0)
+                .child(col().w_full().padding(8.0).child(search))
+                .child(super::view::hairline(p))
+                .child(body),
+        )
+        .build_overlay(k, layer);
 }
 
 #[cfg(test)]

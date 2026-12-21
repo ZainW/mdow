@@ -250,6 +250,10 @@ impl Palette {
                 border_color: Some(p.float_line()),
                 ..rune_kit::MenuMetrics::kit(&kit)
             });
+            kit.metrics.popover = Some(rune_kit::PopoverMetrics {
+                border_color: Some(p.float_line()),
+                ..rune_kit::PopoverMetrics::kit(&kit)
+            });
             kit.radius = rune_kit::Radius {
                 xs: p.r(2.0),
                 sm: p.r(4.0),

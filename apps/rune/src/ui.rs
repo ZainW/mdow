@@ -57,7 +57,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     body = body.child(card(s, cx, &p, &k));
     if s.companion.open {
-        body = body.child(crate::companion::panel(s, &p, &k));
+        body = body.child(crate::companion::panel(s, &p, &k, &mut layer));
     }
 
     let mut root = col()
