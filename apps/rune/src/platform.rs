@@ -190,6 +190,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_website_lists_every_shortcut_as_the_app_spells_it() {
+        use KeyPlatform::{Linux, Mac};
+        let page = include_str!("../../web/content/docs/shortcuts.md").replace("\\\\", "\\");
+        let listed: std::collections::HashSet<&str> = page
+            .lines()
+            .filter(|line| line.starts_with('|'))
+            .flat_map(|line| line.split('|'))
+            .map(str::trim)
+            .flat_map(|cell| cell.split(", "))
+            .flat_map(|cell| cell.split(" or "))
+            .flat_map(|cell| cell.split('–'))
+            .collect();
+        let mut missing = Vec::new();
+        for (_, items) in crate::sheets::SHORTCUTS {
+            for (label, spec) in *items {
+                for platform in [Mac, Linux] {
+                    if platform == Linux && crate::sheets::MAC_ONLY_KEYS.contains(spec) {
+                        continue;
+                    }
+                    let keys = keys_on(spec, platform);
+                    for chord in keys.split(" or ").flat_map(|c| c.split('–')) {
+                        if !listed.contains(chord) {
+                            missing.push(format!("{label}: {chord}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(missing, Vec::<String>::new());
+    }
+
+    #[test]
     fn migrates_mac_settings_only_if_the_new_file_is_missing() {
         use std::fs;
 

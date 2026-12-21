@@ -53,7 +53,7 @@ On Linux, Show in Finder is called Show in File Manager. It selects the file in 
 | Split view        | ⌘\\   | Ctrl+\\            |
 | Actual size       | ⌘0    | Ctrl+0             |
 | Zoom in           | ⌘+    | Ctrl++             |
-| Zoom out          | ⌘−    | Ctrl+-             |
+| Zoom out          | ⌘-    | Ctrl+-             |
 | Enter full screen | ⌃⌘F   | Your desktop's own |
 
 ## Go
@@ -62,8 +62,8 @@ On Linux, Show in Finder is called Show in File Manager. It selects the file in 
 | ---------------- | ----- | --------------- |
 | Back             | ⌘[    | Ctrl+[ or Alt+← |
 | Forward          | ⌘]    | Ctrl+] or Alt+→ |
-| Previous heading | ⌥⌘↑   | Ctrl+Alt+Up     |
-| Next heading     | ⌥⌘↓   | Ctrl+Alt+Down   |
+| Previous heading | ⌥⌘↑   | Ctrl+Alt+↑      |
+| Next heading     | ⌥⌘↓   | Ctrl+Alt+↓      |
 
 ## Tabs
 

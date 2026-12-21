@@ -504,7 +504,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
 ];
 
 /// Shortcuts for things only the Mac build does.
-const MAC_ONLY_KEYS: &[&str] = &["mod+ctrl+f"];
+pub const MAC_ONLY_KEYS: &[&str] = &["mod+ctrl+f"];
 
 fn shortcuts(p: &Palette, k: &rune_kit::Kit) -> El {
     let mut c = col().w_full().gap(18.0).p_all(20.0);
