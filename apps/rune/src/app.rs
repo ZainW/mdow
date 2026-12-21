@@ -209,6 +209,14 @@ impl Pane {
         self.doc.as_ref().map(|d| d.path.as_path())
     }
 
+    /// The index of the first of `place`'s rows its document has.
+    fn first_left(&self, place: &[rune::ScrollAnchor]) -> Option<usize> {
+        let doc = self.doc.as_ref()?;
+        place
+            .iter()
+            .position(|a| reader::row_name(&a.key).is_some_and(|name| doc.rows.contains(&name)))
+    }
+
     /// The heading the reader is in: the last one at or above the top visible row.
     pub fn current_heading(&self) -> Option<usize> {
         let doc = self.doc.as_ref()?;
@@ -678,14 +686,20 @@ impl App {
     fn scroll_to_places(&mut self, tx: &mut Tx) {
         for pane in self.tab_mut().panes.iter_mut().filter(|p| !p.place.is_empty()) {
             let place = std::mem::take(&mut pane.place);
-            let Some(doc) = &pane.doc else { continue };
-            let there = |a: &rune::ScrollAnchor| {
-                reader::row_name(&a.key).is_some_and(|name| doc.rows.contains(&name))
-            };
-            if let Some(anchor) = place.into_iter().find(there) {
-                tx.scroll_to_anchor(anchor);
+            if let Some(i) = pane.first_left(&place) {
+                tx.scroll_to_anchor(place[i].clone());
             }
         }
+    }
+
+    /// Holds pane `id` at the first row on the page a reload in this handler leaves, if the top
+    /// one goes. While it stays, Rune holds the page by it.
+    fn hold_place(&self, id: u64, tx: &mut Tx) {
+        tx.read_anchors(reader::rows_key(id), PLACE_ROWS, move |s: &mut App, place, tx| {
+            if let Some(i) = s.pane(id).and_then(|p| p.first_left(&place)).filter(|i| *i > 0) {
+                tx.scroll_to_anchor(place[i].clone());
+            }
+        });
     }
 
     /// Brings the Files tree in front up to date with the filter and the document. Returns
@@ -842,6 +856,7 @@ impl App {
                 continue;
             }
             for id in stale {
+                self.hold_place(id, tx);
                 let version = self.id();
                 if let Some(p) = self.pane_mut(id) {
                     p.doc = Some(LoadedDoc::load(&r.path, version).keeping(p.doc.take()));

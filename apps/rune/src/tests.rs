@@ -1275,8 +1275,17 @@ fn a_reload_keeps_the_line_being_read_wherever_it_moves_to() {
         write(&mut rt, text);
         assert_eq!(reading(&rt), before, "{what}");
     }
+    let top_of = |rt: &Runtime<App>, n: usize| {
+        let name = format!("Paragraph {n}.");
+        let all = rt.elements();
+        all.iter().find(|e| e.text.as_ref().is_some_and(|t| t.starts_with(&name))).unwrap().rect[1]
+    };
+    let next = top_of(&rt, n + 1);
     write(&mut rt, tall(0, n) + &tall(n + 1, 200));
-    assert_eq!(reading(&rt).0, format!("Paragraph {}", n + 1), "the next, when it's gone");
+    assert_eq!(top_of(&rt, n + 1), next, "the next stays, when it's gone");
+    scroll_to(&mut rt, 0.0);
+    write(&mut rt, format!("Paragraph new. First.\n\n{}", tall(5, 200)));
+    assert_eq!(reading(&rt).0, "Paragraph new", "what's added at the top shows there");
 }
 
 #[test]

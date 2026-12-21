@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
-const CODE_STRIP: f32 = 32.0;
+pub const CODE_STRIP: f32 = 32.0;
 const COPY_HEIGHT: f32 = 24.0;
 
 pub const BLOCK_GAP: f32 = 0.8;
@@ -64,7 +64,18 @@ impl ReadStyle {
         };
         (self.size * scale).round()
     }
-    fn fitted_heading_size(&self, level: u8) -> f32 {
+    pub fn heading_line(&self, level: u8) -> f32 {
+        let leading = match level {
+            1 => 1.18,
+            2 => 1.28,
+            _ => 1.344,
+        };
+        (self.fitted_heading_size(level) * leading).round()
+    }
+    pub fn table_line(&self) -> f32 {
+        (self.size * (self.line - 0.12).max(1.1 * 1.2)).round()
+    }
+    pub fn fitted_heading_size(&self, level: u8) -> f32 {
         self.heading_size(level).min((self.column / 7.0).round()).max(self.size)
     }
     /// The size display math is typeset at.
@@ -286,16 +297,11 @@ impl Ctx<'_> {
                 let size = st.fitted_heading_size(*level);
                 let weight = if *level <= 2 { 700.0 } else { 600.0 };
                 let color = if *level == 6 { p.secondary } else { color };
-                let leading = match level {
-                    1 => 1.18,
-                    2 => 1.28,
-                    _ => 1.344,
-                };
                 let mut flat = flatten(inlines, &self.inline_style(size, weight));
                 flat.math_size = Some(st.heading_size(*level));
                 let style = TextStyle {
                     family: Family::Named(st.body_family),
-                    line_height: (size * leading).round(),
+                    line_height: st.heading_line(*level),
                     ..TextStyle::new(size, weight)
                 };
                 self.text(flat, style, color).role("heading").level(*level as u32)
