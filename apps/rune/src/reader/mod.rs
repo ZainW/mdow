@@ -144,7 +144,7 @@ fn build_row(
     let Some(block) = doc.doc.blocks.get(i) else { return col() };
     let n = doc.doc.blocks.len();
     let gap = doc.gaps.get(i).copied().unwrap_or(0.0) as f32;
-    let top = if i == 0 { TOP } else { (gap * st.size * 0.8).round() };
+    let top = if i == 0 { TOP } else { (gap * st.size * blocks::BLOCK_GAP).round() };
     let bottom = if i + 1 == n { BOTTOM } else { 0.0 };
     let empty = Vec::new();
     let pictures = Cell::new(0);
@@ -173,10 +173,16 @@ fn build_row(
 }
 
 /// The room each side of the text column and the column's width in a pane `width` points wide:
-/// a narrow pane gives up its margins, down to 16 points, before its text.
+/// a narrow pane gives up its margins, down to 20 points and 16 in a sliver, before its text.
 fn measure(prefs: &crate::prefs::Prefs, width: f32) -> (f32, f32) {
-    let side = ((width - 280.0) / 2.0).clamp(16.0, SIDE);
+    let side = if width < 200.0 { 16.0 } else { ((width - 400.0) / 2.0).clamp(20.0, SIDE) };
     (side, prefs.column_width((width - 2.0 * side).max(120.0)).floor())
+}
+
+/// What a screen reader calls the document: its own title, else its first heading or its file.
+fn title(doc: &LoadedDoc) -> String {
+    let own = doc.doc.title.clone().or_else(|| doc.doc.headings.first().map(|h| h.text.clone()));
+    own.unwrap_or_else(|| crate::files::display_name(&doc.path))
 }
 
 /// The document in pane `pane_id`, `width` points wide.
@@ -239,12 +245,19 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_anchor()
+        // Following a link puts the focus here: its own element goes with the page it was on.
+        .role("document")
+        .label(title(doc))
+        .focusable(true)
+        .no_focus_ring()
+        .tab_index(-1)
         .child(rows)
         .scroll_bar(&p.kit())
 }
 
 /// A file that couldn't be read.
 pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, p: &Palette) -> El {
+    let full = crate::files::display_dir(path) + "/" + &crate::files::display_name(path);
     col()
         .w_full()
         .grow(1.0)
@@ -254,20 +267,28 @@ pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, p: &Palette)
         .child(text(kind.title()).font(theme::ui(17.0, 600.0)).color(p.text))
         .child(
             text(kind.body())
-                .font(theme::ui(13.0, 400.0))
+                .font(theme::ui(13.0, 400.0).lh(19.0))
                 .color(p.secondary)
                 .wrap()
                 .max_w(420.0)
                 .align(rune::Align::Center),
         )
         .child(
-            text(crate::files::truncate_middle(
-                &(crate::files::display_dir(path) + "/" + &crate::files::display_name(path)),
-                64,
-            ))
-            .font(theme::mono(11.0, 400.0))
-            .color(p.tertiary)
-            .pt(6.0),
+            row().w_full().max_w(520.0).justify_center().pt(6.0).child(
+                text(full.clone())
+                    .font(theme::mono(11.0, 400.0))
+                    .color(p.tertiary)
+                    .truncate_middle()
+                    .help_when_truncated(full)
+                    .min_w(0.0),
+            ),
+        )
+        .child(
+            rune_kit::Button::new("Try Again")
+                .on_press(|s: &mut App| crate::windows::send(&s.key, crate::app::Cmd::Reload))
+                .build(&p.kit())
+                .key("error-retry")
+                .mt(8.0),
         )
 }
 
@@ -282,6 +303,103 @@ pub fn plain_text(doc: &LoadedDoc) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::app::App;
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    /// A window reading `text`, with a picture `a.svg` beside it, once that has loaded.
+    fn reading(text: &str) -> (crate::tests::TempDir, Runtime<App>, u64) {
+        let dir = crate::tests::TempDir::new("reader");
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>";
+        std::fs::write(dir.join("a.svg"), svg).unwrap();
+        std::fs::write(dir.join("a.md"), text).unwrap();
+        let app = App::new("reader".into(), vec![dir.join("a.md")]);
+        let env = Env { system_dark: false, scale: 2.0 };
+        let mut rt = Runtime::new(app, crate::ui::view, (1100.0, 800.0), env);
+        rt.poll = Some(|s, now, tx| s.poll(now, tx));
+        let src = crate::doc::ImageSrc::File(dir.join("a.svg"));
+        rt.update(|s, _| {
+            s.media.setup(std::sync::Arc::new(|| {}));
+            s.media.request_image(&src);
+        });
+        let began = std::time::Instant::now();
+        while rt
+            .state
+            .media
+            .get(&crate::media::image_key(&src))
+            .is_none_or(|a| !matches!(a, crate::media::Asset::Ready(..)))
+        {
+            assert!(began.elapsed().as_secs() < 10, "the picture loads");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.update(|s, _| {
+                s.media.poll();
+                s.media_revision += 1;
+            });
+        }
+        rt.frame(1.0 / 60.0);
+        let pane = rt.state.tab().pane().id;
+        (dir, rt, pane)
+    }
+
+    fn press(rt: &mut Runtime<App>, key: Key) {
+        rt.key(KeyEvent { key, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// The Copy button of the code block that is row `row`.
+    fn copy_key(rt: &Runtime<App>, pane: u64, row: usize) -> String {
+        match &rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks[row] {
+            crate::doc::Block::Code(chunk) => format!("copy-{pane}-{}", chunk.source.id),
+            other => panic!("row {row} isn't code: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn details_and_copy_take_the_keyboard() {
+        let (_dir, mut rt, pane) = reading(
+            "<details>\n<summary>More</summary>\n\nhidden\n\n</details>\n\n```rust\nfn a() {}\n```\n",
+        );
+        rt.update(|_, tx| tx.focus(format!("details-{pane}-1"), true));
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.tab().pane().doc.as_ref().unwrap().toggled.contains(&1));
+        press(&mut rt, Key::Enter);
+        assert!(
+            rt.state.tab().pane().doc.as_ref().unwrap().toggled.is_empty(),
+            "the summary keeps the focus as it opens"
+        );
+
+        let copy = copy_key(&rt, pane, 1);
+        rt.update(|_, tx| tx.focus(copy, true));
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.copied_code.is_some());
+    }
+
+    #[test]
+    fn a_closed_picture_gets_the_focus_back() {
+        let (_dir, mut rt, pane) = reading("# A\n\n![Chart](a.svg)\n");
+        let z = crate::zoom::Zoomed { pane, row: 1, index: 0 };
+        rt.update(|_, tx| tx.focus(z.id(), true));
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.zoomed, Some(z));
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.zoomed, None);
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.zoomed, Some(z), "Return opens it again");
+    }
+
+    #[test]
+    fn a_language_gets_a_strip_of_its_own() {
+        let (_dir, rt, pane) = reading("```rust\na\n```\n\n```\na\n```\n");
+        let height = |row| rt.presented(&super::row_key(pane, row)).expect("the block draws").0[3];
+        let copy = |row| rt.presented(&copy_key(&rt, pane, row)).expect("its Copy draws").0;
+        assert_eq!([copy(0)[2], copy(0)[3]], [70.0, 24.0]);
+        // The first row has the page's top margin, the second its gap and the bottom margin.
+        let gap = (1.25 * 16.0 * super::blocks::BLOCK_GAP).round();
+        assert_eq!(height(0) - super::TOP, height(1) - super::BOTTOM - gap + 32.0 - 12.0);
+    }
+
     #[test]
     fn find_stops_at_its_limit() {
         let dir = crate::tests::TempDir::new("find-limit");
@@ -302,5 +420,7 @@ mod tests {
             assert!(2.0 * side + column <= width, "{width}: {side} + {column}");
         }
         assert_eq!(super::measure(&prefs, 1000.0).0, super::SIDE, "wide panes keep their margins");
+        assert_eq!(super::measure(&prefs, 384.0), (20.0, 344.0), "a narrow one gives them up");
+        assert_eq!(super::measure(&prefs, 1000.0).1, 640.0);
     }
 }

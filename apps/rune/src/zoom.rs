@@ -7,8 +7,8 @@ use crate::app::App;
 use crate::doc::{Block, Image};
 use crate::media::{self, Asset};
 use crate::reader;
-use crate::theme::Palette;
-use rune::{Cx, El, Key, KeyEvent, Transition, Tx, el};
+use crate::theme::{self, Palette};
+use rune::{Color, Cx, El, Key, KeyEvent, Spring, Transition, Tx, el};
 use rune_kit::{Kit, Preview, image_zoom};
 use std::collections::HashSet;
 
@@ -100,7 +100,8 @@ impl App {
         self.picture_zoom.reset();
         self.zoomed = Some(z);
         self.zoom_next = None;
-        tx.focus(image_zoom::KEY, false);
+        // Whether the picture was opened from the keyboard: closing it brings the ring back there.
+        tx.focus(image_zoom::KEY, tx.focus_visible());
     }
 
     /// ← and → in the preview: the previous or next picture in the document that opens large,
@@ -155,23 +156,48 @@ impl App {
     }
 }
 
+/// What a picture is called where it can't be seen.
+pub fn label(alt: &str) -> &str {
+    let alt = alt.trim();
+    if alt.is_empty() { "Image" } else { alt }
+}
+
+/// The line just inside a picture that keeps a pale one off the paper: black or white, whatever
+/// the theme, so it never tints the picture.
+pub fn edge(radius: f32, p: &Palette) -> El {
+    theme::ring(radius, if p.dark { Color::WHITE.alpha(0.1) } else { Color::BLACK.alpha(0.1) })
+}
+
 /// The open picture over the page, for the window's top layer.
 pub fn view(s: &App, cx: &mut Cx<App>, p: &Palette, k: &Kit, layer: &mut Vec<El>) {
     let Some(z) = s.zoomed else { return };
-    let Some((image, size)) = image(s, z).and_then(|i| ready(s, i)) else { return };
+    let Some(shown) = image(s, z) else { return };
+    let Some((image, size)) = ready(s, shown) else { return };
+    let label = label(&shown.alt).to_string();
     let window = cx.layout_size("window").unwrap_or([1100.0, 800.0]);
     let id = z.id();
-    let shown =
-        el().key(id.clone()).matched(id).pixels(image.pixels()).transition(Transition::opacity());
+    // Opening on the scrim's clock, so the picture lands as the page is covered.
+    let shown = el()
+        .key(id.clone())
+        .matched(id)
+        .matched_motion(Spring::new(0.3, 0.0))
+        .pixels(image.pixels())
+        .child(edge(k.radius.md * s.picture_zoom.view().scale, p))
+        .transition(Transition::opacity());
     let preview = Preview::new(|s: &mut App| &mut s.picture_zoom, size, shown)
-        .on_close(|s: &mut App, _| s.zoomed = None)
+        .on_close(|s: &mut App, tx: &mut Tx| {
+            if let Some(z) = s.zoomed.take() {
+                tx.focus_when_shown(z.id(), tx.focus_visible());
+            }
+        })
         .on_key(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| match ev.key {
             Key::Left => s.step_picture(false, tx),
             Key::Right => s.step_picture(true, tx),
             _ => false,
         })
         .controls_transition(Transition::opacity())
-        .build(&s.picture_zoom, k, window, cx.is_reduced_motion());
+        .build(&s.picture_zoom, k, window, cx.is_reduced_motion())
+        .label(label);
     layer.push(
         el().key("picture-scrim")
             .absolute(0.0, 0.0)

@@ -19,9 +19,17 @@ pub struct Flat {
     pub uncopied: Vec<Range<usize>>,
     /// Inline formulas: the range their readable text takes, and their TeX.
     pub maths: Vec<(Range<usize>, String)>,
+    /// The size formulas are typeset at where it isn't the text's: a drawing scales to fit.
+    pub math_size: Option<f32>,
+    /// Text off the baseline, a superscript or subscript, and by how many points.
+    pub raised: Vec<(Range<usize>, f32)>,
     /// Pictures in the text: the range their alt text takes, and their source.
     pub images: Vec<(Range<usize>, ImageSrc)>,
 }
+
+/// How far small scripts stand off the baseline, in text sizes.
+const SUP_RAISE: f32 = 0.33;
+const SUB_DROP: f32 = -0.15;
 
 #[derive(Clone, Copy, Default)]
 struct Fmt {
@@ -67,7 +75,16 @@ pub fn flatten(inlines: &[Inline], st: &InlineStyle) -> Flat {
     for (r, _) in &mut out.links {
         r.end = r.end.min(len);
     }
+    out.raised.retain(|(r, _)| r.start < len);
+    for (r, _) in &mut out.raised {
+        r.end = r.end.min(len);
+    }
     out
+}
+
+/// A link at rest: the accent, and an underline that hovering makes solid.
+fn link_ink(s: Span, p: &Palette) -> Span {
+    s.color(p.accent_text).underline(p.accent_text.alpha(0.4))
 }
 
 fn styled(fmt: Fmt, st: &InlineStyle, start: usize, end: usize) -> Option<Span> {
@@ -82,7 +99,7 @@ fn styled(fmt: Fmt, st: &InlineStyle, start: usize, end: usize) -> Option<Span> 
         s = s.italic();
     }
     if fmt.link {
-        s = s.color(st.p.accent);
+        s = link_ink(s, st.p);
     }
     if fmt.underline {
         s = s.underline(st.p.text.alpha(0.6));
@@ -131,7 +148,7 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
                 }
                 s = s.bg(st.p.inline_code_bg, 2.5);
                 if fmt.link {
-                    s = s.color(st.p.accent);
+                    s = link_ink(s, st.p);
                 }
                 if fmt.bold {
                     s = s.weight(600.0);
@@ -144,12 +161,15 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
             Inline::Mark(c) => walk(c, st, Fmt { mark: true, ..fmt }, out),
             Inline::Sup(c) | Inline::Sub(c) => {
                 // Raised or lowered as Unicode's script characters when it has them all (x², H₂O);
-                // otherwise small, on the line.
+                // otherwise small, off the baseline.
                 let sup = matches!(inline, Inline::Sup(_));
                 if fmt.script.is_none() && scriptable(c, sup) && !c.is_empty() {
                     walk(c, st, Fmt { script: Some(sup), ..fmt }, out);
                 } else {
+                    let start = out.text.len();
                     walk(c, st, Fmt { small: true, ..fmt }, out);
+                    let by = st.size * if sup { SUP_RAISE } else { SUB_DROP };
+                    out.raised.push((start..out.text.len(), by));
                 }
             }
             Inline::Strike(c) => {
@@ -173,7 +193,7 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
                 };
                 let start = out.text.len();
                 out.text.push_str(&label);
-                let color = if fmt.link { st.p.accent } else { st.p.secondary };
+                let color = if fmt.link { st.p.accent_text } else { st.p.secondary };
                 out.spans.push(Span::new(start, out.text.len()).color(color).italic());
                 out.images.push((start..out.text.len(), src.clone()));
             }
@@ -194,12 +214,13 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
                 let sup: Option<String> =
                     label.chars().map(|c| c.to_digit(10).map(|d| SUP[d as usize])).collect();
                 let start = out.text.len();
-                let mut span = Span::new(start, start).color(st.p.accent).weight(600.0);
+                let mut span = Span::new(start, start).color(st.p.accent_text).weight(600.0);
                 match sup {
                     Some(s) => out.text.push_str(&s),
                     None => {
                         out.text.push_str(label);
                         span = span.size((st.size * 0.72).round());
+                        out.raised.push((start..out.text.len(), st.size * SUP_RAISE));
                     }
                 }
                 span.end = out.text.len() as u32;
@@ -454,7 +475,9 @@ mod tests {
             "H₂O"
         );
         // No superscript t or h: kept as small text.
-        assert_eq!(text(&[Inline::Text("19".into()), Inline::Sup(t("th"))]), "19th");
+        let flat = flatten(&[Inline::Text("19".into()), Inline::Sup(t("th"))], &st);
+        assert_eq!(flat.text, "19th");
+        assert_eq!(flat.raised, [(2..4, 16.0 * SUP_RAISE)], "small text stands off the line");
 
         // A footnote-style link stays a link.
         let link = |c| Inline::Link { url: "#note".into(), children: c };
