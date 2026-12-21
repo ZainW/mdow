@@ -59,15 +59,14 @@ pub fn start() {
     }
     let Some(dir) = state_dir() else { return };
     std::thread::spawn(move || {
-        use notify::Watcher as _;
         let (tx, rx) = std::sync::mpsc::channel();
-        let Ok(mut watcher) = notify::recommended_watcher(move |_| {
+        let Ok(mut watcher) = rune_fs_watch::Watcher::new(move |_| {
             let _ = tx.send(());
         }) else {
             return;
         };
         // The theme directory is swapped as a whole, so watch its parent.
-        if watcher.watch(&dir, notify::RecursiveMode::NonRecursive).is_err() {
+        if watcher.watch(&dir, rune_fs_watch::RecursiveMode::NonRecursive).is_err() {
             return;
         }
         while rx.recv().is_ok() {

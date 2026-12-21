@@ -1,7 +1,7 @@
-//! Live reload: watches the open documents and each tab's folder with FSEvents (notify), and
+//! Live reload: watches the open documents and each tab's folder with Rune's file watcher, and
 //! reports changed paths to the window's `poll`.
 
-use notify::{RecursiveMode, Watcher as _};
+use rune_fs_watch::{Event, RecursiveMode};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -12,7 +12,7 @@ type Watches = HashMap<PathBuf, RecursiveMode>;
 #[derive(Default)]
 pub struct Watcher {
     /// To the thread that owns the system's watcher. A big folder means thousands of watches
-    /// to add, each a round trip to notify's own thread: they aren't made on the main thread.
+    /// to add, each a call into the system: they aren't made on the main thread.
     wanted: Option<Sender<Watches>>,
     rx: Option<Receiver<PathBuf>>,
 }
@@ -20,11 +20,8 @@ pub struct Watcher {
 impl Watcher {
     pub fn setup(&mut self, waker: rune::Waker) {
         let (tx, rx) = channel();
-        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let watcher = rune_fs_watch::Watcher::new(move |res: rune_fs_watch::Result<Event>| {
             let Ok(event) = res else { return };
-            if matches!(event.kind, notify::EventKind::Access(_)) {
-                return;
-            }
             for path in event.paths {
                 let _ = tx.send(path);
             }
