@@ -1,14 +1,11 @@
 //! WebKit, for what Rune can't draw: HTML files shown as the page itself (in a `WKWebView` with
-//! page scripts off, laid over the pane), and printing or exporting a document as a paginated
+//! page scripts off, in a slot Rune lays out with the pane), and printing or exporting a document as a paginated
 //! PDF with real text. Pages that have no dark mode are darkened in dark mode by a
 //! script in Mdow's own content world.
 
 #[cfg(target_os = "macos")]
 use crate::app::Cmd;
 use std::path::{Path, PathBuf};
-
-/// Where an HTML pane sits, in the window's points from its top-left.
-pub type Rect = [f32; 4];
 
 /// Match `ordinal` (from 0) of `query` in the page at `path`, to select in pane `pane`.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +34,7 @@ mod imp {
         WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKWebView,
         WKWebViewConfiguration, WKWebsiteDataStore,
     };
+    use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::ptr::NonNull;
@@ -221,40 +219,33 @@ mod imp {
         }
     }
 
-    /// Remembers the window's content view, for laying web views over panes.
-    pub fn attach(window: &str, handle: &rune::WindowHandle) {
-        let view = handle.with_raw_handle(|h| match h.as_raw() {
-            rune::raw_window_handle::RawWindowHandle::AppKit(a) => unsafe {
-                Retained::retain(a.ns_view.as_ptr() as *mut NSView)
-            },
+    fn ns_view(handle: WindowHandle<'_>) -> Option<Retained<NSView>> {
+        match handle.as_raw() {
+            RawWindowHandle::AppKit(a) => unsafe { Retained::retain(a.ns_view.as_ptr().cast()) },
             _ => None,
-        });
-        if let Ok(Some(view)) = view {
+        }
+    }
+
+    /// Remembers the window's content view, for attaching print panels to its window.
+    pub fn attach(window: &str, handle: &rune::WindowHandle) {
+        if let Ok(Some(view)) = handle.with_raw_handle(ns_view) {
             HOSTS.with_borrow_mut(|h| h.insert(window.to_string(), view));
         }
     }
 
-    fn to_ns(host: &NSView, [x, y, w, h]: Rect) -> NSRect {
-        let y = if host.isFlipped() { y } else { host.bounds().size.height as f32 - y - h };
-        NSRect::new(
-            NSPoint::new(x as f64, y as f64),
-            NSSize::new(w.max(1.0) as f64, h.max(1.0) as f64),
-        )
-    }
-
-    /// Shows `path` over pane `pane`, at `rect`.
-    pub fn place(
+    /// Shows `path` in `slot`, which Rune lays out with pane `pane`.
+    pub fn show(
         window: &str,
         pane: u64,
+        slot: &rune::NativeView,
         path: &Path,
-        rect: Rect,
         dark: bool,
         darken: bool,
         zoom: f32,
     ) {
         let Some(mtm) = MainThreadMarker::new() else { return };
-        let Some(host) = HOSTS.with_borrow(|h| h.get(window).cloned()) else { return };
-        let frame = to_ns(&host, rect);
+        let Ok(handle) = slot.window_handle() else { return };
+        let Some(host) = ns_view(handle) else { return };
         WEBS.with_borrow_mut(|webs| {
             let key = (window.to_string(), pane);
             let stale = webs.get(&key).is_some_and(|w| w.path != path);
@@ -263,13 +254,7 @@ mod imp {
             }
             let web = webs.entry(key).or_insert_with(|| {
                 let delegate = Delegate::new(mtm, window, pane);
-                let view = make_web(mtm, &delegate, frame);
-                // Round it with the document card under it.
-                view.setWantsLayer(true);
-                if let Some(layer) = view.layer() {
-                    let _: () = unsafe { msg_send![&*layer, setCornerRadius: 11.0f64] };
-                    let _: () = unsafe { msg_send![&*layer, setMasksToBounds: true] };
-                }
+                let view = make_web(mtm, &delegate, host.bounds());
                 host.addSubview(&view);
                 let dir = path.parent().unwrap_or(Path::new("/"));
                 unsafe {
@@ -285,8 +270,6 @@ mod imp {
                     zoom: 0.0,
                 }
             });
-            web.view.setFrame(frame);
-            web.view.setHidden(false);
             let on = dark && darken;
             if web.dark != dark || web.darken != darken {
                 web.dark = dark;
@@ -297,16 +280,6 @@ mod imp {
             if (web.zoom - zoom as f64).abs() > 0.001 {
                 web.zoom = zoom as f64;
                 unsafe { web.view.setPageZoom(zoom as f64) };
-            }
-        });
-    }
-
-    /// Hides the web views of `window` other than `keep`, and all of them while `covered`
-    /// (Quick Open, a sheet or a picture's preview is up: Rune draws those under native views).
-    pub fn sync(window: &str, keep: &[u64], covered: bool) {
-        WEBS.with_borrow(|webs| {
-            for ((_, pane), web) in webs.iter().filter(|(_, w)| w.window == window) {
-                web.view.setHidden(covered || !keep.contains(pane));
             }
         });
     }
@@ -508,14 +481,13 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::{attach, find, found, page_setup, place, print, reload, retain_panes, reveal, sync};
+pub use imp::{attach, find, found, page_setup, print, reload, retain_panes, reveal, show};
 
 #[cfg(not(target_os = "macos"))]
 mod stub {
     use super::*;
     pub fn attach(_: &str, _: &rune::WindowHandle) {}
-    pub fn place(_: &str, _: u64, _: &Path, _: Rect, _: bool, _: bool, _: f32) {}
-    pub fn sync(_: &str, _: &[u64], _: bool) {}
+    pub fn show(_: &str, _: u64, _: &rune::NativeView, _: &Path, _: bool, _: bool, _: f32) {}
     pub fn retain_panes(_: &str, _: &[u64]) {}
     pub fn reload(_: &str, _: u64) {}
     pub fn find(_: &str, _: u64, _: &str, _: bool, _: Option<rune::Waker>) {}

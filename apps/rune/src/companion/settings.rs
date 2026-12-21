@@ -5,18 +5,18 @@ use super::agents::Agent;
 use super::picker::{self, PickerFor};
 use super::types::Availability;
 use crate::app::App;
-use crate::icons;
+use crate::sheets::{dropdown, group, setting};
 use crate::theme::{self, Palette};
-use rune::{El, HasPopup, Tx, col, el, row, text};
+use rune::{El, HasPopup, Tx, el, row, text};
 
 /// The section, with the searchable model picker mounted in `layer`. Push `layer` after the
 /// Settings sheet, so the picker sits above it: inside the sheet its scroll view would clip it.
 pub fn settings_group_layered(s: &App, p: &Palette, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
     picker::overlay(s, PickerFor::Settings, p, k, layer);
-    group(s, p)
+    companion_group(s, p, k)
 }
 
-fn group(s: &App, p: &Palette) -> El {
+fn companion_group(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let c = &s.companion;
     let agent = c.agent;
     let saved = s.prefs.companion_model.clone();
@@ -57,61 +57,31 @@ fn group(s: &App, p: &Palette) -> El {
     let model = if c.models.options.is_empty() {
         text(model_name).font(theme::mono(11.5, 400.0)).color(p.secondary)
     } else {
-        row()
-            .key("companion-default-model")
-            .h(28.0)
-            .gap(6.0)
-            .center_y()
-            .px(10.0)
-            .radius(p.r(6.0))
-            .fill(p.well)
-            .border(1.0, p.line)
-            .hover(p.hover)
-            .press(p.selected)
-            .role("combobox")
-            .label(format!("Default model: {model_name}"))
-            .has_popup(HasPopup::Dialog)
-            .focusable(true)
-            .child(text(model_name).font(theme::ui(12.5, 500.0)).color(p.text).truncate())
-            .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(p.tertiary))
+        dropdown("companion-default-model", "Default model", &model_name, HasPopup::Dialog, p, k)
             .expanded(c.picker == Some(PickerFor::Settings))
-            .on_press_tx(|s: &mut App, tx: &mut Tx| picker::open(s, PickerFor::Settings, tx))
+            .on_press(|s: &mut App, tx: &mut Tx| picker::open(s, PickerFor::Settings, tx))
     };
 
-    let agent_menu = row()
-        .key("companion-settings-agent")
-        .h(28.0)
-        .gap(6.0)
-        .center_y()
-        .px(10.0)
-        .radius(p.r(6.0))
-        .fill(p.well)
-        .border(1.0, p.line)
-        .hover(p.hover)
-        .press(p.selected)
-        .role("combobox")
-        .label(format!("Agent: {}", agent.name()))
-        .has_popup(HasPopup::Menu)
-        .focusable(true)
-        .child(text(agent.name()).font(theme::ui(12.5, 500.0)).color(p.text))
-        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(p.tertiary))
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
-            let current = s.companion.agent;
-            let mut menu = rune::PopupMenu::new();
-            for a in Agent::ALL {
-                menu =
-                    menu.item(rune::PopupItem::new(a.raw(), a.menu_label()).checked(a == current));
-            }
-            tx.popup_menu(
-                menu,
-                "companion-settings-agent",
-                |s: &mut App, picked: Option<&str>, _tx: &mut Tx| {
-                    if let Some(a) = picked.and_then(Agent::from_raw) {
-                        s.companion.choose_agent(a);
-                    }
-                },
-            );
-        });
+    let agent_menu =
+        dropdown("companion-settings-agent", "Agent", agent.name(), HasPopup::Menu, p, k).on_press(
+            |s: &mut App, tx: &mut Tx| {
+                let current = s.companion.agent;
+                let mut menu = rune::PopupMenu::new();
+                for a in Agent::ALL {
+                    menu = menu
+                        .item(rune::PopupItem::new(a.raw(), a.menu_label()).checked(a == current));
+                }
+                tx.popup_menu(
+                    menu,
+                    "companion-settings-agent",
+                    |s: &mut App, picked: Option<&str>, _tx: &mut Tx| {
+                        if let Some(a) = picked.and_then(Agent::from_raw) {
+                            s.companion.choose_agent(a);
+                        }
+                    },
+                );
+            },
+        );
     let mut rows = vec![
         setting("Agent", Some("New chats use this agent."), agent_menu, p),
         setting("Status", None, status, p),
@@ -119,18 +89,8 @@ fn group(s: &App, p: &Palette) -> El {
     if !agent.is_acp() {
         rows.push(setting("Default model", Some("New chats start with this model."), model, p));
     }
-    let mut box_ = col().w_full().radius(p.r(10.0)).fill(p.paper).border(1.0, p.line);
-    let n = rows.len();
-    for (i, r) in rows.into_iter().enumerate() {
-        let r = r.px(14.0).py(10.0);
-        box_ = box_.child(if i + 1 < n { r.border_sides([0.0, 0.0, 0.5, 0.0], p.line) } else { r });
-    }
-    col()
+    group("Companion", p, rows)
         .key("companion-settings")
-        .w_full()
-        .gap(8.0)
-        .child(text("COMPANION").font(rune::TextStyle { tracking: 0.5, ..theme::ui(10.5, 600.0) }).color(p.tertiary).px(14.0))
-        .child(box_)
         .child(
             text(match agent {
                 Agent::OpenCode => "OpenCode runs on this computer with the providers you’ve signed in to. You can also switch models in the companion.".to_string(),
@@ -142,18 +102,4 @@ fn group(s: &App, p: &Palette) -> El {
                 .px(14.0)
                 .pt(2.0),
         )
-}
-
-fn setting(label: &str, detail: Option<&str>, control: El, p: &Palette) -> El {
-    let mut left = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(text(label.to_string()).font(theme::ui(13.0, 500.0)).color(p.text));
-    if let Some(d) = detail {
-        left = left.child(
-            text(d.to_string()).font(theme::ui(11.5, 400.0).lh(16.0)).color(p.tertiary).wrap(),
-        );
-    }
-    row().w_full().gap(16.0).center_y().child(left).child(control)
 }

@@ -7,7 +7,7 @@ use crate::app::App;
 use crate::doc::{Block, Image};
 use crate::media::{self, Asset};
 use crate::reader;
-use crate::theme::{self, Palette};
+use crate::theme::Palette;
 use rune::{Color, Cx, El, Key, KeyEvent, Spring, Transition, Tx, el};
 use rune_kit::{Kit, Preview, image_zoom};
 use std::collections::HashSet;
@@ -165,8 +165,13 @@ pub fn label(alt: &str) -> &str {
     if alt.is_empty() { "Image" } else { alt }
 }
 
+/// A faint line around a picture, as its child: Rune paints a picture over its own border.
 pub fn edge(radius: f32, p: &Palette) -> El {
-    theme::ring(radius, if p.dark { Color::WHITE.alpha(0.1) } else { Color::BLACK.alpha(0.1) })
+    let line = if p.dark { Color::WHITE } else { Color::BLACK };
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(radius)
+        .border(1.0, line.alpha(0.1))
+        .inert()
 }
 
 /// The open picture over the page, for the window's top layer.
@@ -175,7 +180,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, p: &Palette, k: &Kit, layer: &mut Vec<El>
     let Some(shown) = image(s, z) else { return };
     let Some((image, size)) = ready(s, shown) else { return };
     let label = label(&shown.alt).to_string();
-    let window = cx.layout_size("window").unwrap_or([1100.0, 800.0]);
+    let window = cx.window_size().into();
     let id = z.id();
     let shown = el()
         .key(id.clone())

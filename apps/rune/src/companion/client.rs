@@ -207,15 +207,7 @@ impl Transport for UreqTransport {
 
 /// Escapes one path segment or query value, like `encodeURIComponent`.
 pub fn encode_component(value: &str) -> String {
-    let mut out = String::new();
-    for b in value.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    rune_url::utf8_percent_encode(value, rune_url::percent::COMPONENT).to_string()
 }
 
 pub fn location_query(directory: &str) -> String {
@@ -224,25 +216,7 @@ pub fn location_query(directory: &str) -> String {
 
 /// HTTP Basic credentials for the private server.
 pub fn basic_auth(password: &str) -> String {
-    format!("Basic {}", base64(format!("opencode:{password}").as_bytes()))
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = (chunk[0] as u32) << 16
-            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
-            | *chunk.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+    format!("Basic {}", rune_base64::STANDARD.encode(format!("opencode:{password}")))
 }
 
 #[derive(Clone)]
@@ -672,9 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn encodes_base64() {
-        assert_eq!(base64(b"opencode:pw"), "b3BlbmNvZGU6cHc=");
-        assert_eq!(base64(b"ab"), "YWI=");
-        assert_eq!(base64(b"abc"), "YWJj");
+    fn signs_in_to_the_private_server() {
+        assert_eq!(basic_auth("pw"), "Basic b3BlbmNvZGU6cHc=");
     }
 }

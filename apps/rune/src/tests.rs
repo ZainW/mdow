@@ -44,8 +44,10 @@ fn fixture() -> TempDir {
 
 fn runtime(paths: Vec<PathBuf>) -> Runtime<App> {
     let env = Env { system_dark: false, scale: 2.0 };
-    let mut rt =
-        Runtime::new(App::new("test".into(), paths), crate::ui::view, (1100.0, 800.0), env);
+    let init = || App::new("test".into(), Vec::new());
+    let spec = rune::AppSpec::new("test", (1100.0, 800.0), init, crate::ui::view);
+    let mut rt = crate::ui::draw_menus(rune::App::new(spec)).headless_runtime((1100.0, 800.0), env);
+    rt.state = App::new("test".into(), paths);
     rt.poll = Some(|s, now, tx| s.poll(now, tx));
     rt.frame(0.0);
     rt
@@ -280,6 +282,27 @@ fn an_html_hit_waits_for_its_page_and_another_document_cancels_it() {
     rt.update(|s, tx| s.open_in_front(&dir.join("README.md"), false, tx));
     rt.frame(2.0 / 60.0);
     assert_eq!(rt.state.web_reveal, None);
+}
+
+#[test]
+fn an_html_page_fills_its_pane_below_the_find_bar_and_hides_behind_a_layer() {
+    let dir = fixture();
+    std::fs::write(dir.join("page.html"), "<p>A page.</p>").unwrap();
+    let page = crate::files::normalize(&dir.join("page.html"));
+    let mut rt = runtime(vec![page]);
+    rt.frame(0.0);
+    rt.state.tab_mut().pane_mut().doc.as_mut().unwrap().html = true;
+    let step = |rt: &mut Runtime<App>, cmd: Option<Cmd>| {
+        rt.update(|s, tx| cmd.into_iter().for_each(|c| s.run(c, tx)));
+        (1..60).for_each(|i| {
+            rt.frame(i as f64 / 60.0);
+        });
+        rt.native_views().first().map(|v| v.rect)
+    };
+    let [x, y, w, h] = step(&mut rt, None).expect("the page is laid out");
+    assert_eq!(step(&mut rt, Some(Cmd::Find)), Some([x, y + 112.0, w, h - 112.0]), "in pixels");
+    rt.update(|s, _| s.close_find());
+    assert_eq!(step(&mut rt, Some(Cmd::QuickOpen)), None, "behind Quick Open");
 }
 
 #[test]
@@ -606,12 +629,31 @@ fn select_all_copies_rows_that_were_never_on_screen() {
     let mut rt = runtime(vec![dir.join("long.md")]);
     rt.frame(1.0 / 60.0);
     assert!(rt.update_if(|s, tx| s.select_all(tx)));
-    let pane = rt.state.tab().pane().id;
-    assert_eq!(rt.state.select_all, Some(pane));
-    let doc = rt.state.tab().pane().doc.as_ref().unwrap();
-    let text = crate::reader::plain_text(doc);
+    rt.frame(1.0 / 60.0);
+    let mut text = String::new();
+    rt.update(|_, tx| text = tx.text_selection().unwrap().text().into());
     assert!(text.starts_with("Paragraph 0."));
     assert!(text.ends_with("Paragraph 399."), "the whole document, not only mounted rows");
+}
+
+#[test]
+fn a_drag_keeps_the_rows_it_scrolls_past() {
+    let dir = fixture();
+    let long: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    std::fs::write(dir.join("long.md"), long).unwrap();
+    let mut rt = runtime(vec![dir.join("long.md")]);
+    rt.frame(1.0 / 60.0);
+    let (x, y) = rt.find(&crate::reader::row_key(rt.state.tab().pane().id, 1)).unwrap();
+    rt.pointer_down(x, y);
+    for _ in 0..40 {
+        rt.pointer_move(x, y + 200.0);
+        rt.wheel(x, y + 200.0, -200.0);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_move(x, y + 210.0);
+    rt.pointer_up(x, y + 210.0);
+    let text = rt.selected_text().unwrap();
+    assert!(text.contains("Paragraph 5.") && text.contains("Paragraph 100."), "{text}");
 }
 
 #[test]
@@ -1051,7 +1093,7 @@ fn find_searches_from_where_it_opened_and_remembers_its_search() {
     search(&mut rt, "ca");
     assert_eq!(at(&rt), Some(0));
     search(&mut rt, "cab");
-    assert!(scrolled(&rt) > 1000.0);
+    assert!(rt.state.tab().pane().visible.start > 60, "the match is in view");
     search(&mut rt, "ca");
     assert_eq!(at(&rt), Some(0), "a longer word's match doesn't move the start");
 
@@ -1234,26 +1276,26 @@ fn a_toast_goes_on_its_own_but_waits_for_the_window() {
     rt.update(|s, tx| s.run(Cmd::CopyPath, tx));
     rt.frame(1.0 / 60.0);
     rt.frame(3.0);
-    assert!(rt.state.toast.is_some());
+    assert!(rt.state.toasts.front().is_some());
     rt.window_focus(false);
     rt.frame(0.01);
     rt.frame(10.0);
-    assert!(rt.state.toast.is_some(), "not behind another window");
+    assert!(rt.state.toasts.front().is_some(), "not behind another window");
     rt.window_focus(true);
     rt.frame(0.01);
     rt.frame(0.5);
-    assert!(rt.state.toast.is_some(), "it goes on from what was left");
+    assert!(rt.state.toasts.front().is_some(), "it goes on from what was left");
     rt.frame(0.6);
-    assert!(rt.state.toast.is_none());
+    assert!(rt.state.toasts.front().is_none());
 
     let pane = rt.state.tab().pane().id;
     rt.update(|s, tx| s.open_link(pane, "gone.md", tx));
-    assert_eq!(rt.state.toast.as_ref().unwrap().text, "Couldn’t find gone.md.");
+    assert_eq!(rt.state.toasts.front().unwrap().options, "Couldn’t find gone.md.");
     rt.frame(0.01);
     rt.frame(5.0);
-    assert!(rt.state.toast.is_some(), "a problem stays longer");
+    assert!(rt.state.toasts.front().is_some(), "a problem stays longer");
     rt.frame(1.1);
-    assert!(rt.state.toast.is_none());
+    assert!(rt.state.toasts.front().is_none());
 }
 
 #[test]
@@ -1272,7 +1314,7 @@ fn a_toast_goes_from_a_focused_window_whatever_covers_it() {
         });
         rt.frame(1.0 / 60.0);
         rt.frame(8.0);
-        assert!(rt.state.toast.is_none(), "window {i}");
+        assert!(rt.state.toasts.front().is_none(), "window {i}");
     }
 
     let mut rt = runtime(Vec::new());
@@ -1603,4 +1645,35 @@ fn bench_folder() {
         times.sort();
         eprintln!("quick open {query:>7}: {n} items, best {:?}, median {:?}", times[0], times[2]);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_more_menu_opens_picks_and_closes() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.click("more");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("popup-item-split").is_some(), "Mdow draws the menu itself");
+    rt.click("popup-item-split");
+    rt.frame(1.0);
+    assert_eq!(rt.state.tab().panes.len(), 2);
+    assert!(rt.state.popup.is_none());
+
+    rt.click("more");
+    rt.frame(2.0);
+    assert!(rt.state.popup.is_some());
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(3.0);
+    assert!(rt.state.popup.is_none(), "Escape closes it");
+    assert_eq!(rt.state.tab().panes.len(), 2);
+}
+
+#[test]
+fn a_launch_opens_the_paths_that_exist() {
+    let dir = fixture();
+    let readme = dir.join("README.md");
+    let args = ["--flag", "README.md", "gone.md", "-NSDocumentRevisionsDebugMode", "guide"];
+    assert_eq!(crate::paths_in(args, &dir), std::slice::from_ref(&readme));
+    assert_eq!(crate::paths_in([readme.clone()], Path::new("/")), [readme]);
 }

@@ -3,6 +3,7 @@
 
 use crate::app::{App, Sheet};
 use crate::icons;
+use crate::platform::SHOW_IN_FILES;
 use crate::prefs::{self, Appearance, BodyFont, CodeFont, LineSpacing, ReadingWidth};
 use crate::theme::{self, Palette};
 use crate::ui::chrome_button;
@@ -19,16 +20,16 @@ pub fn view(
     p: &Palette,
     k: &rune_kit::Kit,
     window_height: f32,
-    above: &mut Vec<El>,
-) -> El {
+    layer: &mut Vec<El>,
+) {
+    let mut above = Vec::new();
     let height = (window_height - 160.0).clamp(240.0, 600.0);
     let (title, body) = match sheet {
-        Sheet::Settings => ("Settings", settings(s, p, k, above)),
-        Sheet::Shortcuts => ("Keyboard Shortcuts", shortcuts(p)),
+        Sheet::Settings => ("Settings", settings(s, p, k, &mut above)),
+        Sheet::Shortcuts => ("Keyboard Shortcuts", shortcuts(p, k)),
     };
     let radius = p.r(14.0);
     let panel = col()
-        .key("sheet")
         .w(560.0)
         .radius(radius)
         .fill(p.elevated)
@@ -37,6 +38,8 @@ pub fn view(
         .child(
             col()
                 .w_full()
+                .border(1.0, p.float_line())
+                .radius(radius)
                 .clip_rounded(radius)
                 .child(
                     row()
@@ -47,8 +50,10 @@ pub fn view(
                         .border_sides([0.0, 0.0, 0.5, 0.0], p.line)
                         .child(text(title).font(theme::ui(15.0, 600.0)).color(p.text).grow(1.0))
                         .child(
-                            chrome_button("sheet-close", &icons::CLOSE, "Close", p, true, None)
-                                .on_press(|s: &mut App| s.sheet = None),
+                            chrome_button(&icons::CLOSE, "Close")
+                                .on_press(|s: &mut App| s.sheet = None)
+                                .build(k)
+                                .key("sheet-close"),
                         ),
                 )
                 .child(
@@ -61,18 +66,16 @@ pub fn view(
                         .scroll_bar(k),
                 ),
         )
-        .child(theme::ring(radius, p.float_line()))
         .transition(rune::Transition::opacity());
-    col()
-        .key("sheet-backdrop")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .center()
-        .fill(rune::Color::BLACK.alpha(if p.dark { 0.35 } else { 0.12 }))
-        .modal(true, |s: &mut App| s.sheet = None)
+    rune_kit::headless::Dialog::new("sheet")
+        .content_key("sheet")
+        .open(true)
         .label(title)
-        .child(panel)
+        .on_close(|s: &mut App| s.sheet = None)
+        .scrim(el().fill(rune::Color::BLACK.alpha(if p.dark { 0.35 } else { 0.12 })))
+        .content(panel)
+        .build(layer);
+    layer.extend(above);
 }
 
 /// Settings or Keyboard Shortcuts filling a window of their own.
@@ -85,7 +88,7 @@ pub fn window_view(
 ) -> El {
     let (title, body) = match sheet {
         Sheet::Settings => ("Settings", settings(s, p, k, above)),
-        Sheet::Shortcuts => ("Keyboard Shortcuts", shortcuts(p)),
+        Sheet::Shortcuts => ("Keyboard Shortcuts", shortcuts(p, k)),
     };
     col()
         .key("panel-window")
@@ -113,7 +116,7 @@ pub fn window_view(
         )
 }
 
-fn group(title: &str, p: &Palette, rows: Vec<El>) -> El {
+pub fn group(title: &str, p: &Palette, rows: Vec<El>) -> El {
     let mut box_ = col().w_full().radius(p.r(10.0)).fill(p.paper).border(1.0, p.line);
     let n = rows.len();
     for (i, r) in rows.into_iter().enumerate() {
@@ -132,7 +135,7 @@ fn group(title: &str, p: &Palette, rows: Vec<El>) -> El {
         .child(box_)
 }
 
-fn setting(label: &str, detail: Option<&str>, control: El, p: &Palette) -> El {
+pub fn setting(label: &str, detail: Option<&str>, control: El, p: &Palette) -> El {
     let mut left = col()
         .grow(1.0)
         .min_w(0.0)
@@ -177,6 +180,7 @@ fn stepper(
     step: fn(&mut prefs::Prefs, bool),
     pr: &prefs::Prefs,
     p: &Palette,
+    k: &rune_kit::Kit,
 ) -> El {
     let run = move |s: &mut App, up: bool, tx: &mut Tx| {
         s.prefs = prefs::update(|pr| step(pr, up));
@@ -184,9 +188,12 @@ fn stepper(
     };
     let button = |(key, label, enabled): (&'static str, &'static str, bool), up: bool| {
         let glyph = if up { &icons::PLUS } else { &icons::MINUS };
-        chrome_button(key, glyph, label, p, enabled, None)
+        chrome_button(glyph, label)
+            .disabled(!enabled)
+            .build(k)
+            .key(key)
             .press_on_down()
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| run(s, up, tx))
+            .on_press(move |s: &mut App, tx: &mut Tx| run(s, up, tx))
             .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
                 if d.phase == rune::Phase::Down {
                     tx.drag_repeat_after(REPEAT_DELAY);
@@ -210,41 +217,51 @@ fn stepper(
         .child(button(more, true))
 }
 
-fn picker(
+/// A setting's current value, which opens a menu or a list of the others.
+pub fn dropdown(
     key: &'static str,
     name: &str,
-    current: usize,
-    shown: &'static str,
-    options: Vec<(String, String)>,
+    shown: &str,
+    popup: rune::HasPopup,
     p: &Palette,
+    k: &rune_kit::Kit,
+) -> El {
+    let (fill, line, ink) = (p.well, p.line, p.text);
+    let label = format!("{name}: {shown}");
+    let shown = shown.to_string();
+    rune_kit::Button::new(shown.clone())
+        .variant(rune_kit::ButtonVariant::Outline)
+        .skin_with(move |s| s.fill(fill).ring(Some((1.0, line))).ink(ink))
+        .label_with(move |_, ink| {
+            text(shown).font(theme::ui(12.5, 500.0)).color(ink).truncate().shrink().min_w(0.0)
+        })
+        .trailing(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(p.tertiary))
+        .build(k)
+        .key(key)
+        .h(28.0)
+        .px(10.0)
+        .role("combobox")
+        .label(label)
+        .has_popup(popup)
+        .focusable(true)
+}
+
+fn picker(
+    key: &'static str,
+    button: El,
+    current: usize,
+    options: Vec<(String, String)>,
     pick: fn(&mut App, &str),
 ) -> El {
     let current = current.to_string();
-    row()
-        .key(key)
-        .h(28.0)
-        .gap(6.0)
-        .center_y()
-        .px(10.0)
-        .radius(p.r(6.0))
-        .fill(p.well)
-        .border(1.0, p.line)
-        .hover(p.hover)
-        .press(p.selected)
-        .role("combobox")
-        .label(format!("{name}: {shown}"))
-        .has_popup(rune::HasPopup::Menu)
-        .focusable(true)
-        .child(text(shown).font(theme::ui(12.5, 500.0)).color(p.text))
-        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(p.tertiary))
-        .on_press_tx(move |_s: &mut App, tx: &mut Tx| {
-            let menu = rune::PopupMenu::picker(options.clone(), &current);
-            tx.popup_menu(menu, key, move |s: &mut App, picked: Option<&str>, _tx: &mut Tx| {
-                if let Some(id) = picked {
-                    pick(s, id);
-                }
-            });
-        })
+    button.on_press(move |_s: &mut App, tx: &mut Tx| {
+        let menu = rune::PopupMenu::picker(options.clone(), &current);
+        tx.popup_menu(menu, key, move |s: &mut App, picked: Option<&str>, _tx: &mut Tx| {
+            if let Some(id) = picked {
+                pick(s, id);
+            }
+        });
+    })
 }
 
 fn segmented<T: Copy + PartialEq + 'static>(
@@ -280,16 +297,14 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
         });
     let body_font = picker(
         "body-font",
-        "Text font",
+        dropdown("body-font", "Text font", pr.body_font.name(), rune::HasPopup::Menu, p, k),
         BodyFont::ALL.iter().position(|f| *f == pr.body_font).unwrap_or(0),
-        pr.body_font.name(),
         BodyFont::ALL
             .iter()
             .enumerate()
             .filter(|(_, f)| f.offered())
             .map(|(i, f)| (i.to_string(), f.name().to_string()))
             .collect(),
-        p,
         |s, id| {
             if let Some(f) = id.parse::<usize>().ok().and_then(|i| BodyFont::ALL.get(i).copied()) {
                 s.prefs = prefs::update(|pr| pr.body_font = f);
@@ -298,16 +313,14 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
     );
     let code_font = picker(
         "code-font",
-        "Code font",
+        dropdown("code-font", "Code font", pr.code_font.name(), rune::HasPopup::Menu, p, k),
         CodeFont::ALL.iter().position(|f| *f == pr.code_font).unwrap_or(0),
-        pr.code_font.name(),
         CodeFont::ALL
             .iter()
             .enumerate()
             .filter(|(_, f)| f.offered())
             .map(|(i, f)| (i.to_string(), f.name().to_string()))
             .collect(),
-        p,
         |s, id| {
             if let Some(f) = id.parse::<usize>().ok().and_then(|i| CodeFont::ALL.get(i).copied()) {
                 s.prefs = prefs::update(|pr| pr.code_font = f);
@@ -340,6 +353,7 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
         },
         pr,
         p,
+        k,
     );
     let zoom = stepper(
         ("zoom-out", "Zoom Out", pr.can_zoom_out()),
@@ -348,6 +362,7 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
         |pr, up| if up { pr.zoom_in() } else { pr.zoom_out() },
         pr,
         p,
+        k,
     );
     let reset = rune_kit::Button::new("Reset Reading Settings")
         .variant(rune_kit::ButtonVariant::Ghost)
@@ -430,71 +445,75 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "File",
         &[
-            ("New Window", "⌘N"),
-            ("New Tab", "⌘T"),
-            ("Open…", "⌘O"),
-            ("Open Folder…", "⇧⌘O"),
-            ("Close Tab", "⌘W"),
-            ("Close Window", "⇧⌘W"),
-            ("Reload", "⌘R"),
-            ("Show in Finder", "⌥⌘R"),
-            ("Open in Editor", "⇧⌘E"),
-            ("Copy Path", "⌥⌘C"),
+            ("New Window", "mod+n"),
+            ("New Tab", "mod+t"),
+            ("Open…", "mod+o"),
+            ("Open Folder…", "mod+shift+o"),
+            ("Close Tab", "mod+w"),
+            ("Close Window", "mod+shift+w"),
+            ("Reload", "mod+r"),
+            (SHOW_IN_FILES, "mod+alt+r"),
+            ("Open in Editor", "mod+shift+e"),
+            ("Copy Path", "mod+alt+c"),
         ],
     ),
     (
         "Find",
         &[
-            ("Find in Document…", "⌘F"),
-            ("Find in Folder…", "⇧⌘F"),
-            ("Find Next", "⌘G"),
-            ("Find Previous", "⇧⌘G"),
-            ("Use Selection for Find", "⌘E"),
-            ("Quick Open…", "⌘K"),
+            ("Find in Document…", "mod+f"),
+            ("Find in Folder…", "mod+shift+f"),
+            ("Find Next", "mod+g"),
+            ("Find Previous", "mod+shift+g"),
+            ("Use Selection for Find", "mod+e"),
+            ("Quick Open…", "mod+k"),
         ],
     ),
     (
         "View",
         &[
-            ("Toggle Sidebar", "⌃⌘S"),
-            ("Show Outline", "⌃⌘1"),
-            ("Show Files", "⌃⌘2"),
-            ("Show Recents", "⌃⌘3"),
-            ("Show Search", "⌃⌘4"),
-            ("Toggle Companion", "⌥⌘0"),
-            ("Toggle Split View", "⌘\\"),
-            ("Actual Size", "⌘0"),
-            ("Zoom In", "⌘+"),
-            ("Zoom Out", "⌘−"),
-            ("Enter Full Screen", "⌃⌘F"),
+            ("Toggle Sidebar", "mod+ctrl+s"),
+            ("Show Outline", "mod+ctrl+1"),
+            ("Show Files", "mod+ctrl+2"),
+            ("Show Recents", "mod+ctrl+3"),
+            ("Show Search", "mod+ctrl+4"),
+            ("Toggle Companion", "mod+alt+0"),
+            ("Toggle Split View", "mod+\\"),
+            ("Actual Size", "mod+0"),
+            ("Zoom In", "mod+plus"),
+            ("Zoom Out", "mod+-"),
+            ("Enter Full Screen", "mod+ctrl+f"),
         ],
     ),
     (
         "Go",
-        &[("Back", "⌘["), ("Forward", "⌘]"), ("Previous Heading", "⌥⌘↑"), ("Next Heading", "⌥⌘↓")],
+        &[
+            ("Back", "mod+["),
+            ("Forward", "mod+]"),
+            ("Previous Heading", "mod+alt+up"),
+            ("Next Heading", "mod+alt+down"),
+        ],
     ),
     (
         "Window",
         &[
-            ("Previous Tab", "⇧⌘[ or ⌃⇧⇥"),
-            ("Next Tab", "⇧⌘] or ⌃⇥"),
-            ("Go to Tab 1–8 or Last Tab", "⌘1–⌘9"),
+            ("Previous Tab", "mod+shift+[ or ctrl+shift+tab"),
+            ("Next Tab", "mod+shift+] or ctrl+tab"),
+            ("Go to Tab 1–8 or Last Tab", "mod+1–mod+9"),
         ],
     ),
-    ("App", &[("Settings…", "⌘,"), ("Keyboard Shortcuts", "⌘/"), ("Quit", "⌘Q")]),
+    ("App", &[("Settings…", "mod+comma"), ("Keyboard Shortcuts", "mod+/"), ("Quit", "mod+q")]),
 ];
 
 /// Shortcuts for things only the Mac build does.
-const MAC_ONLY_KEYS: &[&str] = &["⌃⌘F"];
+const MAC_ONLY_KEYS: &[&str] = &["mod+ctrl+f"];
 
-fn shortcuts(p: &Palette) -> El {
+fn shortcuts(p: &Palette, k: &rune_kit::Kit) -> El {
     let mut c = col().w_full().gap(18.0).p_all(20.0);
     for (title, items) in SHORTCUTS {
         let rows: Vec<El> = items
             .iter()
             .filter(|(_, keys)| crate::platform::MAC || !MAC_ONLY_KEYS.contains(keys))
             .map(|(label, keys)| {
-                let (label, keys) = (crate::platform::label(label), crate::platform::label(keys));
                 row()
                     .w_full()
                     .center_y()
@@ -505,14 +524,7 @@ fn shortcuts(p: &Palette) -> El {
                             .grow(1.0),
                     )
                     .child(
-                        text(keys.to_string())
-                            .font(theme::ui(12.0, 500.0))
-                            .color(p.secondary)
-                            .px(7.0)
-                            .py(2.0)
-                            .radius(p.r(5.0))
-                            .fill(p.well)
-                            .border(1.0, p.line),
+                        rune_kit::Keybind::new(&[crate::platform::keys(keys)]).keep_case().build(k),
                     )
             })
             .collect();

@@ -10,6 +10,8 @@ use crate::sidebar::FilesTree;
 use crate::watch::Watcher;
 use crate::windows;
 use rune::{TextEdit, Tx};
+use rune_kit::CopyButtonState;
+use rune_kit::headless::{ToastEffect, ToastEvent, ToastPage, ToastStack};
 use rune_kit::shell::TabDragState;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -267,13 +269,6 @@ pub enum Sheet {
     Shortcuts,
 }
 
-pub struct Toast {
-    pub text: String,
-    left: f64,
-    until: Option<f64>,
-    announced: bool,
-}
-
 const TOAST: f64 = 4.0;
 const TOAST_PROBLEM: f64 = 6.0;
 
@@ -314,7 +309,11 @@ pub struct App {
     shown_tab: Option<u64>,
     pub quick_open: Option<QuickOpen>,
     pub sheet: Option<Sheet>,
-    pub toast: Option<Toast>,
+    /// The drag on a panel's edge, while there is one.
+    pub edge_drag: rune_kit::headless::SplitDragState,
+    pub toasts: ToastStack<String>,
+    /// The pop-up menu Rune asked for where the system draws none of its own.
+    pub popup: Option<rune::PopupMenuRequest>,
     /// The picture open large, and how far it's zoomed and panned.
     pub zoomed: Option<crate::zoom::Zoomed>,
     /// The picture ← or → went to, while it loads.
@@ -322,15 +321,14 @@ pub struct App {
     pub picture_zoom: rune_kit::ImageZoom,
     pub companion: crate::companion::Companion,
     pub watcher: Watcher,
-    pub copied_code: Option<(usize, f64)>,
+    /// The code block whose Copy button copied last.
+    pub copied_code: usize,
+    pub copy: CopyButtonState,
     pub waker: Option<rune::Waker>,
     /// Where each HTML pane is drawn, and in which appearance.
-    pub web_rects: std::collections::HashMap<u64, ([f32; 4], bool)>,
+    pub web_slots: std::collections::HashMap<u64, rune::NativeView>,
     /// The `say` process reading the document aloud.
-    speech: Option<std::process::Child>,
-    /// The pane whose whole document ⌘A selected, until the selection changes.
-    pub select_all: Option<u64>,
-    select_all_rows: Range<usize>,
+    speech: Option<rune_speech::Speech>,
     pub clock: f64,
     pub focused: bool,
     pub window_width: std::cell::Cell<f32>,
@@ -344,7 +342,6 @@ pub struct App {
     assets_font: f32,
     started: bool,
     frame_saved: bool,
-    submenus_dirty: bool,
     actions_done: usize,
     menu_recents: Vec<PathBuf>,
     saved_session: Vec<PathBuf>,
@@ -381,18 +378,19 @@ impl App {
             shown_tab: None,
             quick_open: None,
             sheet: None,
-            toast: None,
+            edge_drag: Default::default(),
+            toasts: ToastStack::default(),
+            popup: None,
             zoomed: None,
             zoom_next: None,
             picture_zoom: rune_kit::ImageZoom::new(),
             companion: Default::default(),
             watcher: Watcher::default(),
-            copied_code: None,
+            copied_code: 0,
+            copy: CopyButtonState::new(),
             waker: None,
-            web_rects: Default::default(),
+            web_slots: Default::default(),
             speech: None,
-            select_all: None,
-            select_all_rows: 0..0,
             clock: 0.0,
             focused: false,
             window_width: std::cell::Cell::new(f32::INFINITY),
@@ -405,7 +403,6 @@ impl App {
             assets_font: 0.0,
             started: false,
             frame_saved: false,
-            submenus_dirty: true,
             actions_done: 0,
             menu_recents: Vec::new(),
             saved_session: Vec::new(),
@@ -489,14 +486,7 @@ impl App {
         if !self.started {
             self.started = true;
             tx.set_title(self.window_title());
-            crate::platform::set_appearance(self.prefs.appearance);
-        }
-        if self.key == windows::MAIN && self.submenus_dirty && !rune::is_headless() {
-            // Rune makes its menus as the first window starts; the submenus go in after.
-            if crate::platform::install_submenus() {
-                self.submenus_dirty = false;
-                crate::platform::refresh_submenus(&self.prefs.recents, self.prefs.reading_width);
-            }
+            windows::set_appearance(self.prefs.appearance);
         }
         // MDOW_ACTIONS, one step a second after launch.
         if self.key == windows::MAIN && !rune::is_headless() {
@@ -533,9 +523,11 @@ impl App {
             {
                 crate::platform::note_recent(newest);
             }
-            self.submenus_dirty = true;
+            if self.key == windows::MAIN {
+                crate::menu::refresh(&self.prefs.recents, self.prefs.reading_width);
+            }
             self.menu_recents = self.prefs.recents.clone();
-            crate::platform::set_appearance(self.prefs.appearance);
+            windows::set_appearance(self.prefs.appearance);
             self.refresh_find();
             changed = true;
         }
@@ -573,12 +565,7 @@ impl App {
             self.watch_dirty = false;
             self.update_watches();
         }
-        if let Some((_, at)) = self.copied_code
-            && now - at > 1.5
-        {
-            self.copied_code = None;
-            changed = true;
-        }
+        changed |= self.copy.poll(now);
         if self.poll_toast(tx) {
             changed = true;
         }
@@ -601,11 +588,6 @@ impl App {
             f.web_found = Some(found);
             changed = true;
         }
-        if let Some(child) = self.speech.as_mut()
-            && child.try_wait().ok().flatten().is_some()
-        {
-            self.speech = None;
-        }
         if self.companion.poll(tx) {
             changed = true;
         }
@@ -615,25 +597,20 @@ impl App {
         changed
     }
 
+    /// Times the toast out, waiting while the window is behind another.
     fn poll_toast(&mut self, tx: &mut Tx) -> bool {
-        let (now, focused) = (self.clock, self.focused);
-        let Some(t) = self.toast.as_mut() else { return false };
-        if !t.announced {
-            t.announced = true;
-            tx.announce(t.text.clone(), rune::LiveRegion::Polite);
-        }
-        if !focused {
-            if let Some(until) = t.until.take() {
-                t.left = (until - now).max(0.0);
+        let now = self.clock;
+        let page = if self.focused { ToastPage::Shown } else { ToastPage::Hidden };
+        self.toasts.step(ToastEvent::Page { page, now });
+        let shown = self.toasts.entries().len();
+        for effect in self.toasts.step(ToastEvent::Tick { now }) {
+            if let ToastEffect::WakeAt(due) = effect {
+                tx.wake_at(due);
             }
+        }
+        if self.toasts.entries().len() == shown {
             return false;
         }
-        let until = *t.until.get_or_insert(now + t.left);
-        if now < until {
-            tx.wake_at(until);
-            return false;
-        }
-        self.toast = None;
         // No input caused this, and Rune would cut it.
         tx.animated();
         true
@@ -698,14 +675,8 @@ impl App {
         if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
             changed = true;
         }
-        self.sync_web_views();
-        // Rows scrolled into view after ⌘A are selected too.
-        if let Some(id) = self.select_all
-            && let Some(p) = self.pane(id)
-            && p.visible != self.select_all_rows
-        {
-            self.select_all_rows = p.visible.clone();
-            tx.select_all_text(reader::rows_key(id));
+        if self.sync_web_views() {
+            changed = true;
         }
         if self.sync_zoom(tx) {
             changed = true;
@@ -1075,7 +1046,7 @@ impl App {
             }
             LinkTarget::File(target) => {
                 if target.exists() {
-                    crate::platform::open_with_default_app(&target);
+                    crate::platform::open_with_default_app(&target, tx);
                 } else {
                     self.show_missing(&target);
                 }
@@ -1112,14 +1083,17 @@ impl App {
     }
 
     pub fn show_toast(&mut self, text: String) {
-        self.toast = Some(Toast { text, left: TOAST, until: None, announced: false });
+        self.toast_for(text, TOAST);
     }
 
     pub fn show_missing(&mut self, path: &Path) {
-        self.show_toast(format!("Couldn’t find {}.", files::display_name(path)));
-        if let Some(t) = self.toast.as_mut() {
-            t.left = TOAST_PROBLEM;
-        }
+        self.toast_for(format!("Couldn’t find {}.", files::display_name(path)), TOAST_PROBLEM);
+    }
+
+    /// Shows one toast at a time: a new one takes the last one's place.
+    fn toast_for(&mut self, text: String, secs: f64) {
+        let (key, now) = ("toast".into(), self.clock);
+        self.toasts.step(ToastEvent::Shown { key, options: text, secs: Some(secs), now });
     }
 
     pub fn window_title(&self) -> String {
@@ -1177,49 +1151,30 @@ impl App {
         }
     }
 
-    /// Lays pane `id`'s web view over it, below the find bar while that's open.
-    pub fn place_web(&self, id: u64) {
-        let Some(([x, y, w, h], dark)) = self.web_rects.get(&id).copied() else { return };
-        let Some(path) =
-            self.pane(id).and_then(|p| p.doc.as_ref()).filter(|d| d.html).map(|d| d.path.clone())
-        else {
-            return;
-        };
-        let top = if self.find.as_ref().is_some_and(|f| f.pane == id) { 56.0 } else { 0.0 };
-        let rect = [x, y + top, w, (h - top).max(1.0)];
-        crate::webview::place(
-            &self.key,
-            id,
-            &path,
-            rect,
-            dark,
-            self.prefs.darken_html,
-            self.prefs.zoom,
-        );
-    }
-
-    /// Shows the web views of the tab in front's HTML panes, hides the rest, and drops those of
-    /// panes that are gone.
-    fn sync_web_views(&mut self) {
-        let front: Vec<u64> = self
+    /// Shows the page of each HTML pane in front, and drops those of panes that are gone.
+    /// True when a pane got its slot, for the view to lay out.
+    fn sync_web_views(&mut self) -> bool {
+        let html = |p: &&Pane| p.doc.as_ref().is_some_and(|d| d.html);
+        let alive: Vec<u64> =
+            self.tabs.iter().flat_map(|t| &t.panes).filter(html).map(|p| p.id).collect();
+        self.web_slots.retain(|id, _| alive.contains(id));
+        crate::webview::retain_panes(&self.key, &alive);
+        let front: Vec<(u64, PathBuf)> = self
             .tab()
             .panes
             .iter()
-            .filter(|p| p.doc.as_ref().is_some_and(|d| d.html && d.error.is_none()))
-            .map(|p| p.id)
+            .filter(html)
+            .filter_map(|p| {
+                p.doc.as_ref().filter(|d| d.error.is_none()).map(|d| (p.id, d.path.clone()))
+            })
             .collect();
-        let alive: Vec<u64> = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes.iter())
-            .filter(|p| p.doc.as_ref().is_some_and(|d| d.html))
-            .map(|p| p.id)
-            .collect();
-        crate::webview::retain_panes(&self.key, &alive);
-        for id in &front {
-            self.place_web(*id);
+        let dark = self.palette().dark;
+        let slots = self.web_slots.len();
+        for (id, path) in front {
+            let slot = self.web_slots.entry(id).or_default();
+            let (darken, zoom) = (self.prefs.darken_html, self.prefs.zoom);
+            crate::webview::show(&self.key, id, slot, &path, dark, darken, zoom);
         }
-        crate::webview::sync(&self.key, &front, self.covered());
         // A folder-search hit waits for its page's web view; another document in the pane
         // cancels it.
         if let Some(r) = self.web_reveal.take()
@@ -1231,6 +1186,7 @@ impl App {
         {
             self.web_reveal = Some(r);
         }
+        self.web_slots.len() != slots
     }
 
     /// The document in front as a page for WebKit to print, or None for an HTML page (WebKit
@@ -1249,21 +1205,7 @@ impl App {
         if pane.doc.as_ref().is_none_or(|d| d.error.is_some()) {
             return false;
         }
-        let (id, visible) = (pane.id, pane.visible.clone());
-        self.select_all = Some(id);
-        self.select_all_rows = visible;
-        tx.select_all_text(reader::rows_key(id));
-        true
-    }
-
-    /// ⌘C after ⌘A: the whole document, including rows that aren't on screen.
-    pub fn copy_all(&mut self, tx: &mut Tx) -> bool {
-        let pane = self.tab().pane();
-        let (Some(id), Some(doc)) = (self.select_all, pane.doc.as_ref()) else { return false };
-        if id != pane.id {
-            return false;
-        }
-        tx.copy(reader::plain_text(doc));
+        tx.select_all_text(reader::rows_key(pane.id));
         true
     }
 
@@ -1409,9 +1351,8 @@ impl App {
         for id in closed {
             self.toggle_details(pane, id);
         }
-        let key = reader::row_key(pane, m.row);
-        tx.scroll_into_view(key);
-        tx.scroll_center("find-current");
+        let row = reader::row_key(pane, m.row);
+        tx.scroll_center_highlight_in(reader::scroll_key(pane), row, "find-current");
     }
 
     // MARK: Headings
@@ -1606,12 +1547,12 @@ impl App {
             }
             Cmd::ShowInFinder => {
                 if let Some(p) = self.tab().pane().path() {
-                    crate::platform::reveal_in_files(p);
+                    let _ = tx.reveal_path(p);
                 }
             }
             Cmd::OpenInEditor => {
                 if let Some(p) = self.tab().pane().path() {
-                    crate::platform::open_in_editor(p);
+                    crate::platform::open_in_editor(p, tx);
                 }
             }
             Cmd::CopyPath => {
@@ -1753,7 +1694,7 @@ impl App {
                 self.prefs = prefs::update(|p| {
                     p.appearance = if dark { Appearance::Light } else { Appearance::Dark }
                 });
-                crate::platform::set_appearance(self.prefs.appearance);
+                windows::set_appearance(self.prefs.appearance);
                 tx.color_motion(rune::Spring::NONE);
             }
             Cmd::FullScreen => rune_mac::toggle_full_screen(),
@@ -1827,14 +1768,19 @@ impl App {
                     .text_selection()
                     .map(|s| s.text().to_string())
                     .filter(|t| !t.trim().is_empty());
-                let text =
-                    selected.or_else(|| self.tab().pane().doc.as_ref().map(reader::plain_text));
+                let text = selected
+                    .or_else(|| self.tab().pane().doc.as_ref().map(|d| reader::plain_text(&d.doc)));
                 if let Some(text) = text {
-                    self.stop_speaking();
-                    self.speech = crate::platform::speak(&text);
+                    self.speech
+                        .get_or_insert_default()
+                        .speak(text, &rune_speech::SpeechOptions::default());
                 }
             }
-            Cmd::StopSpeaking => self.stop_speaking(),
+            Cmd::StopSpeaking => {
+                if let Some(speech) = &self.speech {
+                    speech.stop();
+                }
+            }
             Cmd::JumpToSelection => {
                 // The row the selection starts in: its key is the first path segment like
                 // `p{pane}r{row}`.
@@ -1885,7 +1831,7 @@ impl App {
         menu = menu.item(rune::PopupItem::new("all", "Select All"));
         // So is the system voice.
         if crate::platform::MAC {
-            menu = menu.separator().item(if self.speech.is_some() {
+            menu = menu.separator().item(if self.speech.as_ref().is_some_and(|s| s.is_active()) {
                 rune::PopupItem::new("stop", "Stop Speaking")
             } else {
                 rune::PopupItem::new("speak", "Start Speaking")
@@ -1917,7 +1863,7 @@ impl App {
                 }
                 Some("lookup") => {
                     if let Some(t) = &selected {
-                        let _ = tx.open_url(&format!("dict://{}", encode(t).replace('+', "%20")));
+                        tx.look_up(t, press);
                     }
                 }
                 Some("google") => {
@@ -1954,7 +1900,7 @@ impl App {
             menu = menu.item(rune::PopupItem::new("open", "Open")).separator();
         }
         menu = menu
-            .item(rune::PopupItem::new("finder", crate::platform::label("Show in Finder")))
+            .item(rune::PopupItem::new("finder", crate::platform::SHOW_IN_FILES))
             .item(rune::PopupItem::new("path", "Copy Path"));
         if recent {
             menu = menu
@@ -1966,7 +1912,9 @@ impl App {
             match picked {
                 Some("open") => s.open_paths(std::slice::from_ref(&path), tx),
                 Some("tab") => s.open_in_front(&path, true, tx),
-                Some("finder") => crate::platform::reveal_in_files(&path),
+                Some("finder") => {
+                    let _ = tx.reveal_path(&path);
+                }
                 Some("path") => tx.copy(path.display().to_string()),
                 Some("remove") => {
                     let p = path.clone();
@@ -1983,12 +1931,6 @@ impl App {
         self.show_toast("Cleared recents".into());
     }
 
-    fn stop_speaking(&mut self) {
-        if let Some(mut child) = self.speech.take() {
-            let _ = child.kill();
-        }
-    }
-
     /// A link clicked in an HTML page: other documents open in Mdow, the rest in their apps.
     fn open_url_from_page(&mut self, pane: u64, url: &str, new_tab: bool, tx: &mut Tx) {
         let Some(path) = url.strip_prefix("file://") else {
@@ -2002,7 +1944,7 @@ impl App {
         let path = PathBuf::from(doc::percent_decode(path));
         if !files::is_document(&path) {
             if path.exists() {
-                crate::platform::open_with_default_app(&path);
+                crate::platform::open_with_default_app(&path, tx);
             }
             return;
         }

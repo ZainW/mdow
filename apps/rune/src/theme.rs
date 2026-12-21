@@ -1,7 +1,7 @@
 //! Mdow's colours and type, shared by the reader and the window around it. The palette is warm
 //! paper in light mode, neutral ink in dark, one clay accent.
 
-use rune::{Color, El, Family, TextStyle, el};
+use rune::{Color, Family, TextStyle};
 use std::cell::RefCell;
 
 pub const HEADER_HEIGHT: f32 = 40.0;
@@ -245,6 +245,15 @@ impl Palette {
                 switch.track_border_off = p.strong_line;
             }
             kit.metrics.switch_look = Some(switch);
+            kit.metrics.menu = Some(rune_kit::MenuMetrics {
+                fill: Some(p.elevated),
+                border_color: Some(p.float_line()),
+                ..rune_kit::MenuMetrics::kit(&kit)
+            });
+            kit.metrics.popover = Some(rune_kit::PopoverMetrics {
+                border_color: Some(p.float_line()),
+                ..rune_kit::PopoverMetrics::kit(&kit)
+            });
             kit.radius = rune_kit::Radius {
                 xs: p.r(2.0),
                 sm: p.r(4.0),
@@ -252,6 +261,56 @@ impl Palette {
                 lg: p.r(8.0),
                 xl: p.r(10.0),
             };
+            kit.c.danger.bg = p.removed.alpha(0.07);
+            kit.c.danger.border = p.removed.alpha(0.22);
+            kit.c.danger.icon = p.removed;
+            kit.metrics.callout = Some(rune_kit::CalloutMetrics {
+                radius: p.r(10.0),
+                ..rune_kit::CalloutMetrics::kit(&kit)
+            });
+            kit.glyph.copy = &crate::icons::COPY;
+            kit.glyph.check = &crate::icons::CHECK;
+            kit.c.hover = p.hover;
+            kit.c.pressed = p.selected;
+            kit.c.bg_icon_button_contrast = p.accent;
+            kit.c.submit_fg = p.on_accent;
+            kit.c.submit_icon = p.on_accent;
+            kit.c.submit_highlight = Color::TRANSPARENT;
+            kit.c.submit_hover = if p.on_accent.luminance() > 0.5 {
+                Color::BLACK.alpha(0.1)
+            } else {
+                Color::WHITE.alpha(0.12)
+            };
+            kit.elevation.button_contrast = Vec::new();
+            // The companion's pills, and the buttons in the window's bars.
+            kit.ty.small_medium = ui(12.0, 500.0);
+            kit.metrics.button = Some(rune_kit::BySize {
+                small: rune_kit::ButtonMetrics {
+                    height: 24.0,
+                    padding_x: 10.0,
+                    radius: p.r(12.0),
+                    icon: 11.0,
+                },
+                ..rune_kit::ButtonMetrics::kit(&kit)
+            });
+            let icon_button =
+                |size, icon| rune_kit::IconButtonMetrics { size, radius: p.r(6.0), icon };
+            kit.metrics.icon_button = Some(rune_kit::BySize {
+                small: icon_button(24.0, 13.0),
+                regular: icon_button(28.0, 15.0),
+                large: icon_button(28.0, 17.0),
+                ..rune_kit::IconButtonMetrics::kit(&kit)
+            });
+            kit.metrics.keybind = Some(rune_kit::KeybindMetrics {
+                height: 19.0,
+                padding_x: 7.0,
+                radius: p.r(5.0),
+                label: ui(12.0, 500.0),
+                fill: Some(p.well),
+                text_color: Some(p.secondary),
+                border_width: 1.0,
+                border_color: p.line,
+            });
             if p.flat() {
                 let outline = rune::Shadow { spread: 0.5, color: p.line, ..Default::default() };
                 kit.elevation.floating = vec![outline];
@@ -260,12 +319,6 @@ impl Palette {
             kit
         })
     }
-}
-
-/// A panel's outline, as its last child: a border on the panel itself would be painted over by
-/// the fills inside it.
-pub fn ring(r: f32, c: Color) -> El {
-    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(r).border(1.0, c).inert()
 }
 
 /// A UI style in Inter.

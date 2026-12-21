@@ -400,18 +400,12 @@ impl Ctx<'_> {
                     if shown { &crate::icons::CHEVRON_DOWN } else { &crate::icons::CHEVRON_RIGHT };
                 let (pane, id) = (self.pane, *id);
                 let head = row()
-                    .key(format!("details-{pane}-{id}"))
                     .w_full()
                     .items_start()
                     .radius(p.r(4.0))
                     .hover(p.hover)
                     .press(p.selected)
                     .cursor(rune::Cursor::Pointer)
-                    .role("button")
-                    .focusable(true)
-                    .expanded(shown)
-                    .label(plain(summary))
-                    .on_press(move |s: &mut App| s.toggle_details(pane, id))
                     .child(
                         row()
                             .w(indent)
@@ -420,11 +414,20 @@ impl Ctx<'_> {
                             .child(icon(chevron, (st.size * 0.9).round()).color(p.secondary)),
                     )
                     .child(self.inlines(summary, st.size, 400.0, color, line).grow(1.0).min_w(0.0));
-                let mut c = col().w_full().child(head);
-                if shown {
-                    let body = self.blocks(blocks, width - indent, color, list_depth);
-                    c = c.child(col().w_full().pl(indent).pt(st.block_spacing()).child(body));
-                } else {
+                let key = format!("details-{pane}-{id}");
+                let details = rune_kit::headless::Disclosure::new(key.clone(), shown)
+                    .trigger_key(key.clone())
+                    .label(plain(summary))
+                    .trigger(head)
+                    .content_with(|| {
+                        let body = self.blocks(blocks, width - indent, color, list_depth);
+                        col().w_full().pl(indent).pt(st.block_spacing()).child(body)
+                    })
+                    .on_toggle(move |s: &mut App| s.toggle_details(pane, id))
+                    .build()
+                    .key(format!("{key}-group"))
+                    .w_full();
+                if !shown {
                     // Hidden texts and pictures still count, so find's numbering matches `texts`
                     // and the pictures after these match `zoom::pictures`.
                     let mut hidden = Vec::new();
@@ -435,7 +438,7 @@ impl Ctx<'_> {
                     let pictures = crate::zoom::pictures(b, self.toggled).len();
                     self.pictures.set(self.pictures.get() + pictures);
                 }
-                c
+                details
             }
             Block::Table(table) => self.table(table, width, color),
             Block::Images(images) => self.images(images, width),
@@ -596,36 +599,25 @@ impl Ctx<'_> {
     fn copy_button(&self, id: usize, source: &str) -> El {
         let p = self.p;
         let copied = self.copied == Some(id);
-        let source = source.to_string();
-        row()
+        rune_kit::CopyButton::new(source)
+            .show_label(true)
+            .variant(rune_kit::ButtonVariant::GhostMuted)
+            .control_size(rune_kit::ControlSize::Small)
+            .copied(copied)
+            .copied_color(p.secondary)
+            .on_copy(move |s: &mut App, tx: &mut rune::Tx| {
+                s.copied_code = id;
+                s.copy.trigger_tx(rune_kit::CopyButton::DEFAULT_DURATION, tx);
+            })
+            .build(&p.kit())
             .key(format!("copy-{}-{id}", self.pane))
-            .gap(4.0)
+            .label("Copy Code")
+            .px(0.0)
             .center()
             .size(70.0, COPY_HEIGHT)
             .radius(p.r(3.0))
             .fill(p.elevated)
             .border(1.0, p.line)
-            .hover(p.hover)
-            .press(p.selected)
-            .cursor(rune::Cursor::Pointer)
-            .role("button")
-            .focusable(true)
-            .label("Copy Code")
-            .child(
-                icon(if copied { &crate::icons::CHECK } else { &crate::icons::COPY }, 13.0)
-                    .color(p.secondary),
-            )
-            .child(
-                text(if copied { "Copied" } else { "Copy" })
-                    .font(theme::ui(11.0, 500.0))
-                    .color(p.secondary),
-            )
-            .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
-                tx.copy(source.clone());
-                tx.announce("Copied", rune::LiveRegion::Polite);
-                s.copied_code = Some((id, s.clock));
-                tx.wake_after(std::time::Duration::from_millis(1600));
-            })
             .group_opacity(if copied { 1.0 } else { 0.0 }, 1.0)
     }
 
@@ -744,9 +736,7 @@ impl Ctx<'_> {
                     .focusable(true)
                     .cursor(rune::Cursor::Pointer)
                     .help(link.clone())
-                    .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
-                        s.open_link(pane, &link, tx)
-                    });
+                    .on_press(move |s: &mut App, tx: &mut rune::Tx| s.open_link(pane, &link, tx));
             }
             r = r.child(e);
         }
@@ -770,7 +760,7 @@ impl Ctx<'_> {
             .focusable(true)
             .label(crate::zoom::label(alt).to_string())
             .cursor(rune::Cursor::Pointer)
-            .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| s.open_picture(z, tx))
+            .on_press(move |s: &mut App, tx: &mut rune::Tx| s.open_picture(z, tx))
     }
 }
 

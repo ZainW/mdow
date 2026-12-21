@@ -108,15 +108,10 @@ pub fn model_options(models: &[ModelInfo], providers: &[ProviderInfo]) -> Vec<Mo
         })
         .collect();
     options.sort_by(|a, b| {
-        localized_cmp(&a.provider_name, &b.provider_name)
-            .then_with(|| localized_cmp(&a.name, &b.name))
+        rune::text::compare_names(&a.provider_name, &b.provider_name)
+            .then_with(|| rune::text::compare_names(&a.name, &b.name))
     });
     options
-}
-
-/// Case-insensitive first, as `localizedCompare` sorts.
-fn localized_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b))
 }
 
 // MARK: Binary and server
@@ -224,112 +219,10 @@ pub fn parse_shell_path(output: &str) -> Option<String> {
 }
 
 /// A fresh per-launch password for the private server, never written to disk.
-pub fn make_password() -> String {
-    use std::io::Read;
+pub fn make_password() -> Result<String, rune_rand::EntropyError> {
     let mut bytes = [0u8; 24];
-    let filled =
-        std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok();
-    if !filled {
-        // Not expected on macOS; fall back on the hasher's per-process random keys.
-        use std::hash::{BuildHasher, Hasher};
-        for (i, chunk) in bytes.chunks_mut(8).enumerate() {
-            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-            h.write_usize(i);
-            h.write_u128(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos()),
-            );
-            chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
-        }
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-// MARK: Unified diff
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiffKind {
-    Context,
-    Add,
-    Remove,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiffLine {
-    pub kind: DiffKind,
-    pub text: String,
-    pub old_line: Option<u32>,
-    pub new_line: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiffHunk {
-    pub header: String,
-    pub lines: Vec<DiffLine>,
-}
-
-/// `@@ -a[,b] +c[,d] @@ rest`: the two start lines and the rest.
-fn hunk_header(line: &str) -> Option<(u32, u32, String)> {
-    let rest = line.strip_prefix("@@ -")?;
-    let (old, rest) = rest.split_once(' ')?;
-    let rest = rest.strip_prefix('+')?;
-    let (new, rest) = rest.split_once(" @@")?;
-    let start = |s: &str| s.split(',').next().and_then(|n| n.parse::<u32>().ok());
-    Some((start(old)?, start(new)?, rest.trim().to_string()))
-}
-
-/// Parses the hunks of a unified diff, skipping file headers and "no newline" markers.
-pub fn parse_diff(patch: &str) -> Vec<DiffHunk> {
-    let mut hunks: Vec<DiffHunk> = Vec::new();
-    let (mut old, mut new) = (0u32, 0u32);
-    for raw in patch.replace("\r\n", "\n").split('\n') {
-        if let Some((o, n, header)) = hunk_header(raw) {
-            old = o;
-            new = n;
-            hunks.push(DiffHunk { header, lines: Vec::new() });
-            continue;
-        }
-        let Some(hunk) = hunks.last_mut() else { continue };
-        if raw.starts_with('\\') {
-            continue;
-        }
-        let Some(marker) = raw.chars().next() else { continue };
-        let text = raw[marker.len_utf8()..].to_string();
-        match marker {
-            '+' => {
-                hunk.lines.push(DiffLine {
-                    kind: DiffKind::Add,
-                    text,
-                    old_line: None,
-                    new_line: Some(new),
-                });
-                new += 1;
-            }
-            '-' => {
-                hunk.lines.push(DiffLine {
-                    kind: DiffKind::Remove,
-                    text,
-                    old_line: Some(old),
-                    new_line: None,
-                });
-                old += 1;
-            }
-            ' ' => {
-                hunk.lines.push(DiffLine {
-                    kind: DiffKind::Context,
-                    text,
-                    old_line: Some(old),
-                    new_line: Some(new),
-                });
-                old += 1;
-                new += 1;
-            }
-            _ => {}
-        }
-    }
-    hunks.retain(|h| !h.lines.is_empty());
-    hunks
+    rune_rand::fill_os_random(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]
@@ -429,39 +322,9 @@ mod tests {
 
     #[test]
     fn passwords_are_long_and_fresh() {
-        let password = make_password();
+        let password = make_password().unwrap();
         assert_eq!(password.len(), 48);
         assert!(password.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(password, make_password());
-    }
-
-    #[test]
-    fn parses_unified_diffs() {
-        let hunks = parse_diff(
-            "Index: x\n===\n--- a\n+++ b\n@@ -1,3 +1,3 @@ Title\n # Notes\n \n-Teh fox.\n+The fox.\n\\ No newline at end of file\n",
-        );
-        assert_eq!(hunks.len(), 1);
-        assert_eq!(hunks[0].header, "Title");
-        let kinds: Vec<DiffKind> = hunks[0].lines.iter().map(|l| l.kind).collect();
-        assert_eq!(kinds, [DiffKind::Context, DiffKind::Context, DiffKind::Remove, DiffKind::Add]);
-        assert_eq!(
-            hunks[0].lines[2],
-            DiffLine {
-                kind: DiffKind::Remove,
-                text: "Teh fox.".into(),
-                old_line: Some(3),
-                new_line: None
-            }
-        );
-        assert_eq!(
-            hunks[0].lines[3],
-            DiffLine {
-                kind: DiffKind::Add,
-                text: "The fox.".into(),
-                old_line: None,
-                new_line: Some(3)
-            }
-        );
-        assert!(parse_diff("").is_empty());
+        assert_ne!(password, make_password().unwrap());
     }
 }

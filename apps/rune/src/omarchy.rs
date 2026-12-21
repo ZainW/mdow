@@ -8,7 +8,7 @@
 
 use crate::theme::Palette;
 use rune::Color;
-use rune_kit::over;
+use rune_kit::{legible_on_all, over};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -59,15 +59,14 @@ pub fn start() {
     }
     let Some(dir) = state_dir() else { return };
     std::thread::spawn(move || {
-        use notify::Watcher as _;
         let (tx, rx) = std::sync::mpsc::channel();
-        let Ok(mut watcher) = notify::recommended_watcher(move |_| {
+        let Ok(mut watcher) = rune_fs_watch::Watcher::new(move |_| {
             let _ = tx.send(());
         }) else {
             return;
         };
         // The theme directory is swapped as a whole, so watch its parent.
-        if watcher.watch(&dir, notify::RecursiveMode::NonRecursive).is_err() {
+        if watcher.watch(&dir, rune_fs_watch::RecursiveMode::NonRecursive).is_err() {
             return;
         }
         while rx.recv().is_ok() {
@@ -122,13 +121,7 @@ fn parse_pairs(text: &str) -> HashMap<String, String> {
 }
 
 fn parse_color(value: &str) -> Option<Color> {
-    let digits = value.trim().strip_prefix('#')?;
-    let full = match digits.len() {
-        3 => digits.chars().flat_map(|c| [c, c]).collect::<String>(),
-        6 => digits.to_string(),
-        _ => return None,
-    };
-    rune::color::hex(&format!("#{full}"))
+    rune::color::hex(value.trim()).map(|c| c.alpha(1.0))
 }
 
 /// A colour's red, green and blue, 0 to 1.
@@ -142,9 +135,7 @@ fn rgb(c: Color) -> [f64; 3] {
 
 /// WCAG relative luminance.
 fn luminance(c: Color) -> f64 {
-    let lin = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-    let [r, g, b] = rgb(c);
-    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    c.luminance().into()
 }
 
 fn contrast(a: Color, b: Color) -> f64 {
@@ -152,23 +143,10 @@ fn contrast(a: Color, b: Color) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// The nearest colour to `color` that reaches `target` against every surface it sits on.
-/// Colours that already pass are untouched, so a theme only changes where it would be hard to
-/// read.
-fn legible(color: Color, surfaces: &[Color], target: f64) -> Color {
-    legible_on(color, |_| surfaces.to_vec(), target)
-}
-
-fn legible_on(color: Color, surfaces: impl Fn(Color) -> Vec<Color>, target: f64) -> Color {
-    let passes = |c: Color| surfaces(c).iter().all(|s| contrast(c, *s) >= target);
-    if passes(color) {
-        return color;
-    }
-    let surfaces = surfaces(color);
-    let darkest = surfaces.iter().map(|s| luminance(*s)).fold(1.0, f64::min);
-    let lightest = surfaces.iter().map(|s| luminance(*s)).fold(0.0, f64::max);
-    let goal = if lightest + darkest > 0.36 { Color::BLACK } else { Color::WHITE };
-    (1..=20).map(|step| color.mix(goal, step as f32 / 20.0)).find(|c| passes(*c)).unwrap_or(goal)
+/// `color` made to read at `target` on surfaces tinted with the colour itself, which shift as it
+/// does. Like `legible_on_all`, leaves a colour alone that already reads.
+fn legible_on(color: Color, surfaces: impl Fn(Color) -> Vec<Color>, target: f32) -> Color {
+    (0..8).fold(color, |c, _| legible_on_all(c, &surfaces(c), target))
 }
 
 fn build(colors: &str, light_file: bool, rounding: f32) -> Palette {
@@ -215,11 +193,11 @@ fn build(colors: &str, light_file: bool, rounding: f32) -> Palette {
         (0..=100)
             .map(|step| fg.mix(bg, faded * (1.0 - step as f32 / 100.0)))
             .find(|c| surfaces.iter().all(|s| contrast(*c, *s) >= target))
-            .unwrap_or_else(|| legible(fg, &surfaces, target))
+            .unwrap_or_else(|| legible_on_all(fg, &surfaces, target as f32))
     };
     let least = surfaces.iter().map(|s| contrast(fg, *s)).fold(f64::INFINITY, f64::min);
     let secondary = (4.5 * least).sqrt().clamp(4.5, 6.0);
-    let code = |color: Color| legible(color, &[well, bg], 4.5);
+    let code = |color: Color| legible_on_all(color, &[well, bg], 4.5);
     let tint = |c: Color| over(c.alpha(if dark { 0.09 } else { 0.06 }), bg);
     let alert = |color: Color| legible_on(color, |c| vec![tint(c)], 4.5);
     let alerts = [blue, green, magenta, yellow, red].map(alert);
@@ -227,12 +205,12 @@ fn build(colors: &str, light_file: bool, rounding: f32) -> Palette {
         let on = |c: Color| vec![bg, well, over(c.alpha(0.12), bg), over(c.alpha(0.12), well)];
         legible_on(color, on, 4.5)
     };
-    let accent = legible(accent, &[bg, chrome], 4.5);
+    let accent = legible_on_all(accent, &[bg, chrome], 4.5);
     let accent_soft = accent.alpha(0.14);
     let mut linked = vec![bg, chrome, well, over(accent_soft, bg)];
     linked.extend(hovered);
     linked.extend(alerts.map(tint));
-    let accent_text = legible(accent, &linked, 4.5);
+    let accent_text = legible_on_all(accent, &linked, 4.5);
     let on_accent = if contrast(Color::BLACK, accent) >= contrast(Color::WHITE, accent) {
         Color::BLACK
     } else {

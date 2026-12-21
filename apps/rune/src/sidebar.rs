@@ -10,7 +10,7 @@ use crate::theme::{self, Palette};
 use crate::ui::chrome_button;
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::headless::{TabItem, Tabs};
-use rune_kit::{ScrollBar, Tree, TreeItem, TreeModel, TreeStyle};
+use rune_kit::{ScrollBar, Tree, TreeItem, TreeModel, TreeSelectCause, TreeStyle};
 use std::path::{Path, PathBuf};
 
 const FILES_TREE: &str = "files";
@@ -73,27 +73,21 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .center_y()
         .border_sides([0.5, 0.0, 0.0, 0.0], p.line)
         .child(
-            chrome_button(
-                "settings",
-                &icons::GEAR,
-                crate::platform::label("Settings (⌘,)"),
-                p,
-                true,
-                None,
-            )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::Settings, tx)),
+            chrome_button(&icons::GEAR, "Settings")
+                .shortcut(crate::platform::keys("mod+comma"))
+                .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::Settings, tx))
+                .build(k)
+                .key("settings"),
         )
         .child(el().grow(1.0))
         .child(
             chrome_button(
-                "appearance",
                 if dark { &icons::SUN } else { &icons::MOON },
                 if dark { "Switch to Light" } else { "Switch to Dark" },
-                p,
-                true,
-                None,
             )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleAppearance, tx)),
+            .on_press(|s: &mut App, tx: &mut Tx| s.run(Cmd::ToggleAppearance, tx))
+            .build(k)
+            .key("appearance"),
         );
     col()
         .key("sidebar")
@@ -208,7 +202,7 @@ fn outline(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                     h.slug
                 );
                 sidebar_row(format!("outline-{i}"), h.text.clone(), depth, current == Some(i), &p)
-                    .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
                         s.scroll_to_row(pane_id, row_index, tx)
                     })
                     .on_secondary_press(move |_s: &mut App, press, tx: &mut Tx| {
@@ -227,6 +221,10 @@ fn outline(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                     })
             },
         )
+        .virtual_row_labels(move |s: &App, i| {
+            let doc = s.pane(pane_id).and_then(|p| p.doc.as_ref());
+            doc.and_then(|d| d.doc.headings.get(i)).map_or("".into(), |h| h.text.as_str().into())
+        })
         .virtual_rows_version((doc.version, current, p.id));
     col()
         .key("outline")
@@ -428,9 +426,9 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         let item = TreeItem::new(e.name.clone());
         if e.dir { item } else { item.icon(&icons::DOC).icon_color(icon_color) }
     })
-    .on_select(|s: &mut App, id, tx| {
+    .on_select_with(|s: &mut App, id, cause, tx| {
         // The keyboard only moves the selection; Return opens.
-        if tx.press_point().is_some() {
+        if cause == TreeSelectCause::Pointer {
             clicked(s, id, tx);
         }
     })
@@ -537,7 +535,7 @@ fn recents(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                         s.file_menu(path.clone(), true, press, tx)
                     }
                 })
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     s.open_paths(std::slice::from_ref(&path), tx)
                 }),
         );
@@ -596,6 +594,26 @@ mod tests {
     fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
         let all = rt.elements();
         all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).expect(key).rect
+    }
+
+    #[test]
+    fn typing_in_the_outline_finds_a_heading_that_is_not_drawn() {
+        let dir = TempDir::new("outline-type");
+        let mut text: String = (0..300).map(|i| format!("# Part {i}\n\n")).collect();
+        text.push_str("# Zebra\n");
+        std::fs::write(dir.join("long.md"), text).unwrap();
+        let app = App::new("main".into(), vec![dir.join("long.md")]);
+        let env = Env { system_dark: false, scale: 2.0 };
+        let mut rt = Runtime::new(app, crate::ui::view, (1100.0, 800.0), env);
+        rt.update(|s, _| s.prefs.sidebar_mode = crate::prefs::SidebarMode::Outline);
+        rt.frame(1.0);
+        assert!(rt.find("outline-300").is_none());
+        rt.update(|_, tx| tx.focus("outline-0", true));
+        rt.frame(1.0);
+        rt.key(KeyEvent { key: Key::Text("z".into()), mods: Mods::default() });
+        rt.frame(1.0);
+        rt.frame(1.0);
+        assert!(rt.find("outline-300").is_some());
     }
 
     #[test]
