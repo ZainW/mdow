@@ -239,7 +239,7 @@ pub struct Doc {
 }
 
 const HEADING_SCALE: [f64; 6] = [1.875, 1.5, 1.15, 1.0, 0.95, 0.875];
-const HEADING_TOP: [f64; 6] = [2.0, 1.8, 1.5, 1.3, 1.2, 1.0];
+const HEADING_TOP: [f64; 6] = [2.0, 1.8, 1.5, 1.5, 1.45, 1.45];
 const HEADING_BOTTOM: [f64; 6] = [0.6, 0.5, 0.4, 0.3, 0.25, 0.2];
 
 impl Block {

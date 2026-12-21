@@ -16,6 +16,13 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
+/// The strip above a code block's first line that holds its language and Copy.
+const CODE_STRIP: f32 = 32.0;
+const COPY_HEIGHT: f32 = 24.0;
+
+/// The body sizes a unit of [`crate::doc::gaps`] is, at the top level and inside other blocks.
+pub const BLOCK_GAP: f32 = 0.8;
+
 /// How a document is set: sizes in points, at the current zoom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReadStyle {
@@ -32,7 +39,7 @@ impl ReadStyle {
         (self.size * 0.86).round()
     }
     pub fn block_spacing(&self) -> f32 {
-        (self.size * 0.85).round()
+        (self.size * BLOCK_GAP).round()
     }
     pub fn body(&self, weight: f32) -> TextStyle {
         TextStyle {
@@ -58,6 +65,10 @@ impl ReadStyle {
             _ => 1.0,
         };
         (self.size * scale).round()
+    }
+    /// [`Self::heading_size`], less where the column is too narrow for a long word that large.
+    fn fitted_heading_size(&self, level: u8) -> f32 {
+        self.heading_size(level).min((self.column / 7.0).round()).max(self.size)
     }
     /// The size display math is typeset at.
     pub fn math_size(&self) -> f32 {
@@ -181,7 +192,7 @@ impl Ctx<'_> {
         for (range, url) in flat.links {
             e = e.link(
                 Link::new(range, url.clone())
-                    .hover(LinkPaint::new().underline(self.p.accent))
+                    .hover(LinkPaint::new().underline(self.p.accent_text))
                     .help(url),
             );
         }
@@ -193,6 +204,11 @@ impl Ctx<'_> {
         for r in flat.strikes {
             e = e.strike(r.start, r.end, None);
         }
+        e = e.span_radius(self.p.r(4.0)).span_styles(
+            flat.raised
+                .into_iter()
+                .map(|(r, by)| rune::text::SpanStyle::new(r.start, r.end).baseline_offset(by)),
+        );
         e = e.selectable(true).selection_color(self.p.selection);
         for r in flat.uncopied {
             e = e.uncopied(r);
@@ -200,8 +216,13 @@ impl Ctx<'_> {
         let highlights: Vec<TextHighlight> = hits
             .iter()
             .map(|(range, current)| {
-                let bg = if *current { self.p.find_current } else { self.p.find_match };
-                let hl = TextHighlight::new(range.clone(), bg).pad(1.0);
+                let (bg, ink) = if *current {
+                    (self.p.find_current, self.p.on_find_current)
+                } else {
+                    (self.p.find_match, self.p.text)
+                };
+                let hl =
+                    TextHighlight::new(range.clone(), bg).color(ink).pad(1.0).radius(self.p.r(4.0));
                 if *current { hl.key("find-current") } else { hl }
             })
             .collect();
@@ -217,11 +238,13 @@ impl Ctx<'_> {
     ) -> Vec<(Range<usize>, f32, InlineImage)> {
         let mut out = Vec::new();
         for (range, tex) in &flat.maths {
-            let key = media::inline_math_key(tex, self.p.id, style.size);
+            let set = flat.math_size.unwrap_or(style.size);
+            let key = media::inline_math_key(tex, self.p.id, set);
             if let Some(Asset::Ready(image, [w, h])) = self.media.get(&key) {
-                let depth = self.media.depth(&key);
-                let image = InlineImage::new(image.pixels().clone(), *w, h - depth, depth);
-                out.push((range.clone(), *w, image.label(tex.as_str())));
+                let scale = style.size / set;
+                let (w, h, depth) = (w * scale, h * scale, self.media.depth(&key) * scale);
+                let image = InlineImage::new(image.pixels().clone(), w, h - depth, depth);
+                out.push((range.clone(), w, image.label(tex.as_str())));
             }
         }
         for (range, src) in &flat.images {
@@ -263,10 +286,22 @@ impl Ctx<'_> {
         let st = self.st;
         match b {
             Block::Heading { level, inlines, .. } => {
-                let size = st.heading_size(*level);
+                let size = st.fitted_heading_size(*level);
                 let weight = if *level <= 2 { 700.0 } else { 600.0 };
                 let color = if *level == 6 { p.secondary } else { color };
-                self.inlines(inlines, size, weight, color, size * 1.12 * 1.2)
+                let leading = match level {
+                    1 => 1.18,
+                    2 => 1.28,
+                    _ => 1.344,
+                };
+                let mut flat = flatten(inlines, &self.inline_style(size, weight));
+                flat.math_size = Some(st.heading_size(*level));
+                let style = TextStyle {
+                    family: Family::Named(st.body_family),
+                    line_height: (size * leading).round(),
+                    ..TextStyle::new(size, weight)
+                };
+                self.text(flat, style, color).role("heading").level(*level as u32)
             }
             Block::Paragraph(inlines) => self.paragraph(inlines, color),
             Block::Code(chunk) => self.code(
@@ -287,7 +322,9 @@ impl Ctx<'_> {
                 Some(Asset::Ready(image, size)) => {
                     self.skip_text();
                     let scaled = fit(*size, width);
-                    row().w_full().justify_center().child(picture(image, scaled, width))
+                    row().w_full().justify_center().child(
+                        picture(image, scaled, width, p).role("img").label(tex.trim().to_string()),
+                    )
                 }
                 Some(Asset::Failed(_)) => self.code(tex, "latex", Part::Whole, usize::MAX, tex),
                 _ => {
@@ -300,11 +337,12 @@ impl Ctx<'_> {
                 }
             },
             Block::Quote(blocks) => {
-                let inner = self.blocks(blocks, width - 21.0, p.secondary, list_depth);
+                let inner = self.blocks(blocks, width - 18.0, p.secondary, list_depth);
                 row()
+                    .role("blockquote")
                     .w_full()
-                    .child(el().w(3.0).radius(1.5).fill(p.quote_bar))
-                    .child(inner.pl(18.0).grow(1.0).min_w(0.0).py(2.0))
+                    .child(el().w(3.0).radius(p.r(1.5)).fill(p.quote_bar))
+                    .child(inner.pl(15.0).grow(1.0).min_w(0.0).py(2.0))
             }
             Block::Alert(kind, blocks) => {
                 let (tint, label) = p.alert(*kind);
@@ -316,16 +354,19 @@ impl Ctx<'_> {
                         text(label.to_uppercase())
                             .font(TextStyle {
                                 tracking: 0.6,
-                                ..theme::mono((st.size * 0.72).round(), 600.0)
+                                ..theme::ui((st.size * 0.72).round().max(11.0), 600.0)
                             })
                             .color(tint),
                     );
                 let inner = self.blocks(blocks, width - 37.0, color, list_depth);
                 row()
+                    .role("note")
+                    .label(label)
                     .w_full()
-                    .radius(6.0)
+                    .radius(p.r(6.0))
+                    .clip_rounded(p.r(6.0))
                     .fill(tint.alpha(if p.dark { 0.09 } else { 0.06 }))
-                    .child(el().w(3.0).corners([6.0, 0.0, 0.0, 6.0]).fill(tint))
+                    .child(el().w(3.0).fill(tint))
                     .child(
                         col()
                             .grow(1.0)
@@ -340,7 +381,7 @@ impl Ctx<'_> {
             }
             Block::List(list) => self.list(list, width, color, list_depth),
             Block::Definitions(defs) => {
-                let indent = (st.size * 1.5).round();
+                let indent = (st.size * 1.4).round();
                 let mut c = col().w_full().gap(st.block_spacing());
                 for def in defs {
                     let line = st.size * st.line;
@@ -362,10 +403,17 @@ impl Ctx<'_> {
                     if shown { &crate::icons::CHEVRON_DOWN } else { &crate::icons::CHEVRON_RIGHT };
                 let (pane, id) = (self.pane, *id);
                 let head = row()
+                    .key(format!("details-{pane}-{id}"))
                     .w_full()
                     .items_start()
+                    .radius(p.r(4.0))
+                    .hover(p.hover)
+                    .press(p.selected)
                     .cursor(rune::Cursor::Pointer)
-                    .label(if shown { "Collapse" } else { "Expand" })
+                    .role("button")
+                    .focusable(true)
+                    .expanded(shown)
+                    .label(plain(summary))
                     .on_press(move |s: &mut App| s.toggle_details(pane, id))
                     .child(
                         row()
@@ -399,10 +447,10 @@ impl Ctx<'_> {
                 let mut c =
                     col().w_full().gap(6.0).child(el().w_full().h(1.0).fill(p.line).mb(10.0));
                 let st_small = st.footnotes();
-                let small = st_small.size;
+                let line = (st_small.size * st_small.line).round();
                 for note in notes {
                     let ctx = Ctx { st: &st_small, ..self.reborrow() };
-                    let body = ctx.blocks(&note.blocks, width - 28.0, p.secondary, list_depth);
+                    let body = ctx.blocks(&note.blocks, width - 56.0, p.secondary, list_depth);
                     self.texts.set(ctx.texts.get());
                     c = c.child(
                         row()
@@ -411,13 +459,15 @@ impl Ctx<'_> {
                             .items_start()
                             .child(
                                 text(format!("{}.", note.label))
-                                    .font(theme::ui(small, 500.0))
+                                    .font(TextStyle {
+                                        features: "'tnum' 1",
+                                        ..st_small.body(400.0)
+                                    })
                                     .color(p.tertiary)
-                                    .w(28.0)
-                                    .pt(2.0),
+                                    .w(28.0),
                             )
                             .child(body.grow(1.0).min_w(0.0))
-                            .child(back_link(self.pane, &note.label, small, p)),
+                            .child(back_link(self.pane, &note.label, st_small.size, line, p)),
                     );
                 }
                 c
@@ -444,7 +494,7 @@ impl Ctx<'_> {
 
     /// Blocks inside a quote, list item or footnote, spaced as at the top level.
     pub fn blocks(&self, blocks: &[Block], width: f32, color: Color, list_depth: usize) -> El {
-        self.blocks_scaled(blocks, width, color, list_depth, 0.85)
+        self.blocks_scaled(blocks, width, color, list_depth, BLOCK_GAP)
     }
 
     /// `blocks`, with the gaps between them `scale` times the body size per unit.
@@ -490,7 +540,7 @@ impl Ctx<'_> {
             Part::Middle => (false, false),
             Part::Last => (false, true),
         };
-        let r = 8.0;
+        let r = p.r(8.0);
         let mut block = col()
             .w_full()
             .fill(p.well)
@@ -503,61 +553,87 @@ impl Ctx<'_> {
             .border_sides(
                 [if top { 1.0 } else { 0.0 }, 1.0, if bottom { 1.0 } else { 0.0 }, 1.0],
                 p.line,
-            )
+            );
+        let mut lines = row()
+            .w_full()
             .px(14.0)
             .pt(if top { 12.0 } else { 0.0 })
             .pb(if bottom { 12.0 } else { 0.0 })
             .scroll_x()
             .child(body);
         if top && id != usize::MAX {
+            // The language and Copy keep out of what scrolls sideways. A language has a strip of
+            // its own above the code; without one, Copy shows over the first line.
             let label = crate::highlight::display_name(lang);
-            let copied = self.copied == Some(id);
-            let source = whole.to_string();
-            let copy = row()
-                .key(format!("copy-{}-{id}", self.pane))
-                .gap(4.0)
-                .center_y()
-                .px(7.0)
-                .h(22.0)
-                .radius(5.0)
-                .fill(p.elevated)
-                .border(1.0, p.line)
-                .hover(p.hover)
-                .cursor(rune::Cursor::Pointer)
-                .label("Copy code")
-                .child(
-                    icon(if copied { &crate::icons::CHECK } else { &crate::icons::COPY }, 13.0)
-                        .color(p.secondary),
-                )
-                .child(
-                    text(if copied { "Copied" } else { "Copy" })
-                        .font(theme::ui(11.0, 500.0))
-                        .color(p.secondary),
-                )
-                .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
-                    tx.copy(source.clone());
-                    s.copied_code = Some((id, s.clock));
-                    tx.wake_after(std::time::Duration::from_millis(1600));
-                });
-            let mut bar =
-                row().absolute(0.0, 6.0).w_full().pr(8.0).justify_end_items().gap(8.0).center_y();
+            let inset = if label.is_some() { (CODE_STRIP - COPY_HEIGHT) / 2.0 } else { 6.0 };
             if let Some(label) = label {
-                bar = bar.child(
-                    text(label)
-                        .font(theme::mono(11.0, 500.0))
-                        .color(p.tertiary)
-                        .group_opacity(1.0, 0.0),
+                lines = lines.pt(0.0);
+                block = block.child(
+                    row()
+                        .w_full()
+                        .h(CODE_STRIP)
+                        .px(14.0)
+                        .center_y()
+                        .child(text(label).font(theme::mono(11.0, 500.0)).color(p.tertiary)),
                 );
             }
-            bar = bar.child(copy.group_opacity(if copied { 1.0 } else { 0.0 }, 1.0));
             let whole_code = whole.to_string();
-            block = block.hover_group().child(bar).on_secondary_press(
-                move |s: &mut App, press, tx: &mut rune::Tx| {
+            block = block
+                .hover_group()
+                .child(lines)
+                .child(
+                    row()
+                        .absolute(0.0, inset)
+                        .w_full()
+                        .pr(8.0)
+                        .justify_end()
+                        .child(self.copy_button(id, whole)),
+                )
+                .on_secondary_press(move |s: &mut App, press, tx: &mut rune::Tx| {
                     s.reader_menu(Some(whole_code.clone()), press, tx)
-                },
-            );
+                });
+        } else {
+            block = block.child(lines);
         }
         block
+    }
+
+    /// Copies the code block `id`, `source`. It shows while the pointer or the focus is in the
+    /// block, and for a moment after copying.
+    fn copy_button(&self, id: usize, source: &str) -> El {
+        let p = self.p;
+        let copied = self.copied == Some(id);
+        let source = source.to_string();
+        row()
+            .key(format!("copy-{}-{id}", self.pane))
+            .gap(4.0)
+            .center()
+            .size(70.0, COPY_HEIGHT)
+            .radius(p.r(3.0))
+            .fill(p.elevated)
+            .border(1.0, p.line)
+            .hover(p.hover)
+            .press(p.selected)
+            .cursor(rune::Cursor::Pointer)
+            .role("button")
+            .focusable(true)
+            .label("Copy Code")
+            .child(
+                icon(if copied { &crate::icons::CHECK } else { &crate::icons::COPY }, 13.0)
+                    .color(p.secondary),
+            )
+            .child(
+                text(if copied { "Copied" } else { "Copy" })
+                    .font(theme::ui(11.0, 500.0))
+                    .color(p.secondary),
+            )
+            .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
+                tx.copy(source.clone());
+                tx.announce("Copied", rune::LiveRegion::Polite);
+                s.copied_code = Some((id, s.clock));
+                tx.wake_after(std::time::Duration::from_millis(1600));
+            })
+            .group_opacity(if copied { 1.0 } else { 0.0 }, 1.0)
     }
 
     fn list(&self, list: &List, width: f32, color: Color, depth: usize) -> El {
@@ -567,16 +643,20 @@ impl Ctx<'_> {
         // a number too wide for it hangs out to the left, as a browser's list marker does.
         let marker_w = (st.size * 1.4).round();
         let gap = if list.tight { (st.size * 0.25).round() } else { st.block_spacing() };
-        let mut c = col().w_full().gap(gap);
+        let mut c = col().role("list").w_full().gap(gap);
+        if list.ordered {
+            c = c.list_start(list.start as u64);
+        }
         let bullets = ["•", "◦", "▪"];
         for (i, item) in list.items.iter().enumerate() {
             let marker: El = match item.task {
                 Some(done) => {
                     let size = (st.size * 0.95).round();
-                    let mut b = el().size(size, size).radius(4.0).center();
+                    let mut b = el().size(size, size).radius(p.r(4.0)).center();
+                    b = b.role("img").label(if done { "Done" } else { "Not done" });
                     b = if done {
                         b.fill(p.accent)
-                            .child(icon(&crate::icons::CHECK, size - 3.0).color(Color::WHITE))
+                            .child(icon(&crate::icons::CHECK, size - 3.0).color(p.on_accent))
                     } else {
                         b.border(1.5, p.tertiary)
                     };
@@ -585,18 +665,27 @@ impl Ctx<'_> {
                 None if list.ordered => row().w(marker_w).justify_end().pr(6.0).child(
                     text(format!("{}.", list.start + i))
                         .font(TextStyle { features: "'tnum' 1", ..st.body(400.0) })
-                        .color(p.secondary),
+                        .color(p.secondary)
+                        .role("list-marker"),
                 ),
                 None => text(bullets[depth.min(2)])
                     .font(st.body(400.0))
                     .color(p.secondary)
                     .w(marker_w)
-                    .align(Align::Center),
+                    .align(Align::Center)
+                    .a11y_hidden(),
             };
-            let scale = if list.tight { 0.25 } else { 0.85 };
+            let scale = if list.tight { 0.25 } else { BLOCK_GAP };
             let body = self.blocks_scaled(&item.blocks, width - marker_w, color, depth + 1, scale);
-            c = c
-                .child(row().w_full().items_start().child(marker).child(body.grow(1.0).min_w(0.0)));
+            c = c.child(
+                row()
+                    .role("listitem")
+                    .position_in_set(i + 1, list.items.len())
+                    .w_full()
+                    .items_start()
+                    .child(marker)
+                    .child(body.grow(1.0).min_w(0.0)),
+            );
         }
         c
     }
@@ -612,14 +701,16 @@ impl Ctx<'_> {
             let index = self.pictures.get();
             self.pictures.set(index + 1);
             let key = media::image_key(&image.src);
+            let mut missing = false;
             let mut e = match (self.media.get(&key), &image.src) {
                 (Some(Asset::Ready(img, size)), _) if size[0] > 0.0 && image.link.is_none() => {
                     self.zoomable(img, fit(*size, width), &image.alt, index)
                 }
                 (Some(Asset::Ready(img, size)), _) if size[0] > 0.0 => {
-                    picture(img, fit(*size, width), width)
+                    picture(img, fit(*size, width), width, p)
                 }
                 (Some(Asset::Failed(_)), _) | (_, ImageSrc::Missing) => {
+                    missing = true;
                     let name = image.src.name();
                     let label = [image.alt.trim(), name.as_str(), "Image"]
                         .into_iter()
@@ -632,7 +723,7 @@ impl Ctx<'_> {
                         .max_w(width)
                         .px(10.0)
                         .h(30.0)
-                        .radius(6.0)
+                        .radius(p.r(6.0))
                         .fill(p.well)
                         .border(1.0, p.line)
                         .label(format!("Missing image: {label}"))
@@ -645,13 +736,24 @@ impl Ctx<'_> {
                                 .min_w(0.0),
                         )
                 }
-                _ => el().size(if single { 160.0 } else { 80.0 }, 20.0).radius(4.0).fill(p.well),
+                _ => {
+                    el().size(if single { 160.0 } else { 80.0 }, 20.0).radius(p.r(4.0)).fill(p.well)
+                }
             };
             if let Some(link) = image.link.clone() {
                 let pane = self.pane;
-                e = e.cursor(rune::Cursor::Pointer).help(link.clone()).on_press_tx(
-                    move |s: &mut App, tx: &mut rune::Tx| s.open_link(pane, &link, tx),
-                );
+                if !missing {
+                    let alt = image.alt.trim();
+                    e = e.label(if alt.is_empty() { link.clone() } else { alt.to_string() });
+                }
+                e = e
+                    .role("link")
+                    .focusable(true)
+                    .cursor(rune::Cursor::Pointer)
+                    .help(link.clone())
+                    .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
+                        s.open_link(pane, &link, tx)
+                    });
             }
             r = r.child(e);
         }
@@ -666,24 +768,17 @@ impl Ctx<'_> {
         if self.zoomed == Some(index) {
             return el().key(format!("{id}-open")).size(size[0].max(1.0), size[1].max(1.0));
         }
-        let label = if alt.trim().is_empty() { "Image" } else { alt };
-        picture(image, size, size[0])
+        picture(image, size, size[0], self.p)
+            .child(crate::zoom::edge(self.p.r(2.0), self.p))
+            // Closing the preview, on its scrim's clock.
+            .matched_motion(rune::Spring::new(0.24, 0.0))
             .key(id.clone())
             .matched(id)
             .role("button")
-            .label(label.to_string())
+            .focusable(true)
+            .label(crate::zoom::label(alt).to_string())
             .cursor(rune::Cursor::Pointer)
             .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| s.open_picture(z, tx))
-    }
-}
-
-trait ElExt {
-    fn justify_end_items(self) -> Self;
-}
-
-impl ElExt for El {
-    fn justify_end_items(self) -> Self {
-        self.justify_end()
     }
 }
 
@@ -700,9 +795,9 @@ fn inline_size(size: [f32; 2], line: f32, width: f32) -> [f32; 2] {
     fit(size, width)
 }
 
-fn picture(image: &rune::Image, size: [f32; 2], width: f32) -> El {
+fn picture(image: &rune::Image, size: [f32; 2], width: f32, p: &Palette) -> El {
     let [w, h] = fit(size, width);
-    el().size(w.max(1.0), h.max(1.0)).radius(2.0).pixels(image.pixels())
+    el().size(w.max(1.0), h.max(1.0)).radius(p.r(2.0)).pixels(image.pixels())
 }
 
 /// The texts of a block in the order [`Ctx::block`] draws them, for find. Closed details count
@@ -776,14 +871,15 @@ fn alert_icon(kind: crate::doc::AlertKind) -> &'static rune::Icon {
 }
 
 /// The ↩ after a footnote, back to where it's referenced.
-fn back_link(pane: u64, label: &str, size: f32, p: &Palette) -> El {
+fn back_link(pane: u64, label: &str, size: f32, line: f32, p: &Palette) -> El {
     let id = format!("#fnref-{label}");
-    rich("↩", vec![Span::new(0, "↩".len()).color(p.accent)])
-        .font(theme::ui(size, 500.0))
-        .link(Link::new(0.."↩".len(), id).hover(LinkPaint::new().underline(p.accent)))
+    rich("↩", vec![Span::new(0, "↩".len()).color(p.accent_text)])
+        .font(theme::ui(size, 500.0).lh(line))
+        .link(Link::new(0.."↩".len(), id).hover(LinkPaint::new().underline(p.accent_text)))
         .on_link(move |s: &mut App, id: &str, tx: &mut rune::Tx| s.open_link(pane, id, tx))
         .label("Back to reference")
-        .pl(6.0)
+        .w(28.0)
+        .align(Align::End)
 }
 
 #[cfg(test)]
@@ -796,6 +892,20 @@ mod tests {
         assert_eq!(inline_size([40.0, 40.0], 24.0, 600.0), [24.0, 24.0], "an icon to the line");
         assert_eq!(inline_size([200.0, 100.0], 24.0, 600.0), [200.0, 100.0], "a picture as it is");
         assert_eq!(inline_size([1200.0, 300.0], 24.0, 600.0), [600.0, 150.0], "to the column");
+    }
+
+    #[test]
+    fn headings_shrink_to_a_narrow_column_but_not_under_the_text() {
+        let st = |column| ReadStyle {
+            size: 16.0,
+            body_family: "Charter",
+            code_family: Family::Mono,
+            line: 1.6,
+            column,
+        };
+        assert_eq!(st(640.0).fitted_heading_size(1), 32.0);
+        assert_eq!(st(159.0).fitted_heading_size(1), 23.0);
+        assert_eq!(st(60.0).fitted_heading_size(1), 16.0);
     }
 
     #[test]

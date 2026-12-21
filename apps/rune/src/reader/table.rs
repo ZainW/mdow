@@ -15,10 +15,11 @@ impl Ctx<'_> {
         let font = |weight: f32| TextStyle {
             family: Family::Named(st.body_family),
             line_height: line,
+            features: "'tnum' 1",
             ..TextStyle::new(st.size, weight)
         };
         let pad =
-            |i: usize| if i == 0 { 2.0 } else { 10.0 } + if i + 1 == columns { 2.0 } else { 10.0 };
+            |i: usize| if i == 0 { 0.0 } else { 10.0 } + if i + 1 == columns { 0.0 } else { 10.0 };
         // Each column's min- and max-content width, as a browser's automatic table layout reads
         // them. A long unbreakable run (a URL) counts for at most `MIN_CAP` and breaks anywhere.
         let min_cap = (st.size * 12.0).round();
@@ -47,23 +48,26 @@ impl Ctx<'_> {
         let widths = column_widths(&min, &max, width);
         let cell = |ctx: &Ctx, inlines: &[Inline], i: usize, header: bool| -> El {
             let weight = if header { 600.0 } else { 400.0 };
-            let t = ctx.inlines(inlines, st.size, weight, color, line);
+            let flat = flatten(inlines, &ctx.inline_style(st.size, weight));
+            let t = ctx.text(flat, font(weight), color);
             let align = match table.aligns.get(i).copied().unwrap_or(CellAlign::None) {
                 CellAlign::Center => Align::Center,
                 CellAlign::Right => Align::End,
                 _ => Align::Start,
             };
             col()
+                .role(if header { "columnheader" } else { "cell" })
                 .w(widths[i])
                 .py(7.0)
-                .pl(if i == 0 { 2.0 } else { 10.0 })
-                .pr(if i + 1 == columns { 2.0 } else { 10.0 })
+                .pl(if i == 0 { 0.0 } else { 10.0 })
+                .pr(if i + 1 == columns { 0.0 } else { 10.0 })
                 .child(t.w_full().align(align).wrap_anywhere())
         };
         let total: f32 = widths.iter().sum();
-        let mut c = col().w(total);
+        let mut c = col().role("table").w(total);
         if !table.head.is_empty() {
-            let mut r = row().w_full().border_sides([0.0, 0.0, 1.0, 0.0], p.strong_line);
+            let mut r =
+                row().role("row").w_full().border_sides([0.0, 0.0, 1.0, 0.0], p.strong_line);
             for i in 0..columns {
                 let empty = Vec::new();
                 r = r.child(cell(self, table.head.get(i).unwrap_or(&empty), i, true));
@@ -72,7 +76,7 @@ impl Ctx<'_> {
         }
         let n = table.rows.len();
         for (ri, cells) in table.rows.iter().enumerate() {
-            let mut r = row().w_full();
+            let mut r = row().role("row").w_full();
             if ri + 1 < n {
                 r = r.border_sides([0.0, 0.0, 0.5, 0.0], p.line);
             }
