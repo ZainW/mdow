@@ -553,6 +553,7 @@ dependencies = [
  "rune-mac",
  "rune-mermaid",
  "rune-speech",
+ "rune-url",
  "serde",
  "serde_json",
  "ureq",
@@ -1761,6 +1762,11 @@ source = "git+https://github.com/anomalyco/rune?rev=ad90f01bed9ef3112c4e4ac1d74d
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "rune-url"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db#ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db"
 
 [[package]]
 name = "rune-vector"

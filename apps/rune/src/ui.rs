@@ -270,7 +270,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         )
         .child(
             chrome_button(&icons::MORE, "More Actions")
-                .disabled(!s.tab().pane().doc.is_some())
+                .disabled(s.tab().pane().doc.is_none())
                 .build(k)
                 .key("more")
                 .has_popup(rune::HasPopup::Menu)

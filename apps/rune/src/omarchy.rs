@@ -141,9 +141,7 @@ fn rgb(c: Color) -> [f64; 3] {
 
 /// WCAG relative luminance.
 fn luminance(c: Color) -> f64 {
-    let lin = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-    let [r, g, b] = rgb(c);
-    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    c.luminance().into()
 }
 
 fn contrast(a: Color, b: Color) -> f64 {
