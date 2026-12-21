@@ -48,6 +48,8 @@ pub struct Palette {
     pub elevated: Color,
     /// Recessed areas inside the paper, like code blocks.
     pub well: Color,
+    /// What a segmented control's selected segment, in `elevated`, stands out from.
+    pub track: Color,
     pub text: Color,
     pub secondary: Color,
     pub tertiary: Color,
@@ -121,6 +123,7 @@ impl Palette {
             paper: pair(0xFDFCF9, 0x1B1B1B),
             elevated: pair(0xFFFFFF, 0x242424),
             well: pair(0xF5F3ED, 0x161616),
+            track: pair(0xF5F3ED, 0x161616),
             text: pair(0x1E1C19, 0xECECEC),
             secondary: pair(0x5C5750, 0xA8A8A8),
             tertiary: pair(0x6C675E, 0x8B8B8B),
@@ -223,7 +226,7 @@ impl Palette {
             kit.c.border_focus = p.accent;
             kit.c.border_base = p.line;
             kit.c.surface_raised = p.elevated;
-            kit.c.layer_01 = p.well;
+            kit.c.layer_01 = p.track;
             kit.c.text_muted = p.secondary;
             kit.c.text_faint = p.tertiary;
             kit.c.icon_muted = p.secondary;

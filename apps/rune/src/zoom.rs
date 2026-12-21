@@ -89,6 +89,11 @@ fn ready(s: &App, image: &Image) -> Option<(rune::Image, [f32; 2])> {
     }
 }
 
+/// Whether the preview has `z` to show: its document still has it, and it has loaded.
+pub fn shows(s: &App, z: Zoomed) -> bool {
+    image(s, z).is_some_and(|image| ready(s, image).is_some())
+}
+
 /// Whether ← and → stop at `image`: it opens large, and hasn't failed to load.
 fn stop(s: &App, image: &Image) -> bool {
     image.link.is_none()
@@ -190,6 +195,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, p: &Palette, k: &Kit, layer: &mut Vec<El>
             Key::Right => s.step_picture(true, tx),
             _ => false,
         })
+        .bar_fill(p.well)
         .controls_transition(Transition::opacity())
         .build(&s.picture_zoom, k, window, cx.is_reduced_motion())
         .label(label);

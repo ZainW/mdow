@@ -1230,18 +1230,16 @@ fn a_save_in_two_steps_keeps_the_document_and_its_place() {
 fn a_toast_goes_on_its_own_but_waits_for_the_window() {
     let dir = fixture();
     let mut rt = runtime(vec![dir.join("README.md")]);
-    rt.update(|s, tx| {
-        s.focused = true;
-        s.run(Cmd::CopyPath, tx);
-    });
+    rt.window_focus(true);
+    rt.update(|s, tx| s.run(Cmd::CopyPath, tx));
     rt.frame(1.0 / 60.0);
     rt.frame(3.0);
     assert!(rt.state.toast.is_some());
-    rt.update(|s, _| s.focused = false);
+    rt.window_focus(false);
     rt.frame(0.01);
     rt.frame(10.0);
     assert!(rt.state.toast.is_some(), "not behind another window");
-    rt.update(|s, _| s.focused = true);
+    rt.window_focus(true);
     rt.frame(0.01);
     rt.frame(0.5);
     assert!(rt.state.toast.is_some(), "it goes on from what was left");
@@ -1256,6 +1254,138 @@ fn a_toast_goes_on_its_own_but_waits_for_the_window() {
     assert!(rt.state.toast.is_some(), "a problem stays longer");
     rt.frame(1.1);
     assert!(rt.state.toast.is_none());
+}
+
+#[test]
+fn a_toast_goes_from_a_focused_window_whatever_covers_it() {
+    let dir = fixture();
+    let covers: [fn(&mut App, &mut rune::Tx); 3] =
+        [|_, _| {}, |s, tx| s.run(Cmd::QuickOpen, tx), |s, tx| s.run(Cmd::Settings, tx)];
+    for (i, cover) in covers.into_iter().enumerate() {
+        let mut rt = runtime(vec![dir.join("README.md")]);
+        rt.window_focus(true);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.focused, "window {i} hears its focus");
+        rt.update(|s, tx| {
+            s.run(Cmd::CopyPath, tx);
+            cover(s, tx);
+        });
+        rt.frame(1.0 / 60.0);
+        rt.frame(8.0);
+        assert!(rt.state.toast.is_none(), "window {i}");
+    }
+
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.panel = Some(crate::app::Sheet::Settings));
+    rt.frame(1.0 / 60.0);
+    rt.window_focus(true);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.focused, "the Settings window hears its focus too");
+}
+
+#[test]
+fn a_picture_lost_in_a_reload_gives_the_window_back() {
+    let (dir, mut rt) = with_pictures("# Pictures\n\n![A](a.svg)\n");
+    rt.on_key = Some(crate::ui::on_key);
+    let path = crate::files::normalize(&dir.join("pictures.md"));
+    let picture = crate::zoom::Zoomed { pane: rt.state.tab().pane().id, row: 1, index: 0 };
+    rt.click(&picture.id());
+    assert_eq!(rt.state.zoomed, Some(picture));
+    // The row still has a picture, but not one that can be drawn.
+    std::fs::write(&path, "# Pictures\n\n![Gone](gone.svg)\n\nMore.\n").unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&path), tx);
+    });
+    rt.frame(0.12);
+    rt.frame(0.02);
+    assert_eq!(rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks.len(), 3, "it reloaded");
+    assert_eq!(rt.state.zoomed, None);
+    press(&mut rt, rune::Key::Command('t'), true);
+    assert_eq!(rt.state.tabs.len(), 2, "the shortcuts work again");
+}
+
+#[test]
+fn escape_closes_an_opened_picture_before_what_is_under_it() {
+    let (_dir, mut rt) = with_pictures("# Pictures\n\n![A](a.svg)\n");
+    let picture = crate::zoom::Zoomed { pane: rt.state.tab().pane().id, row: 1, index: 0 };
+    rt.update(|s, tx| {
+        s.run(Cmd::Find, tx);
+        s.zoomed = Some(picture);
+    });
+    let escape = rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() };
+    rt.update(|s, tx| {
+        crate::ui::on_key(s, &escape, tx);
+    });
+    assert!(rt.state.zoomed.is_none() && rt.state.find.is_some());
+}
+
+#[test]
+fn an_unreadable_file_takes_the_focus_as_a_document_does() {
+    let dir = fixture();
+    let huge = std::fs::File::create(dir.join("huge.md")).unwrap();
+    huge.set_len(crate::files::MAX_DOCUMENT_BYTES + 1).unwrap();
+    std::fs::write(dir.join("links.md"), "[Too big](huge.md)\n").unwrap();
+    let mut rt = runtime(vec![dir.join("links.md")]);
+    rt.on_key = Some(crate::ui::on_key);
+    rt.update(|s, _| s.prefs = crate::prefs::update(|p| p.sidebar_open = true));
+    rt.frame(1.0 / 60.0);
+    let width = rt.state.prefs.sidebar_width;
+    let pane = rt.state.tab().pane().id;
+    let load = |rt: &Runtime<App>| rt.state.tab().pane().doc.as_ref().and_then(|d| d.error);
+    rt.update(|s, tx| s.open_link(pane, "huge.md", tx));
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(load(&rt).is_some(), "it can't be read");
+    press(&mut rt, rune::Key::Right, false);
+    assert_eq!(rt.state.prefs.sidebar_width, width, "the arrows don't resize the sidebar");
+    let key = crate::reader::scroll_key(pane);
+    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_ref() == Some(&key)));
+}
+
+#[test]
+fn find_starts_over_from_the_readers_place_in_another_pane() {
+    let dir = fixture();
+    let (_, mut rt) = long_runtime(&dir, 60);
+    rt.update(|s, tx| {
+        s.run(Cmd::ToggleSplit, tx);
+        s.tab_mut().focus = 0;
+        s.run(Cmd::Find, tx);
+        s.find.as_mut().unwrap().query.replace_text("Paragraph");
+        s.find_changed(tx);
+        s.find_step(true, tx);
+        s.find_step(true, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let at = |rt: &Runtime<App>| rt.state.find.as_ref().and_then(|f| f.current);
+    assert_eq!(at(&rt), Some(2));
+    rt.update(|s, tx| {
+        s.tab_mut().focus = 1;
+        s.run(Cmd::Find, tx);
+    });
+    assert_eq!(rt.state.find.as_ref().unwrap().pane, rt.state.tab().panes[1].id);
+    assert_eq!(at(&rt), Some(0));
+    rt.update(|s, tx| s.find_step(true, tx));
+    assert_eq!(at(&rt), Some(0), "the first step goes to it, not past it");
+}
+
+#[test]
+fn a_search_field_the_companion_hid_leaves_the_keyboard_alone() {
+    let dir = fixture();
+    let app = App::new("test".into(), vec![dir.join("README.md")]);
+    let env = Env { system_dark: false, scale: 2.0 };
+    let mut rt = Runtime::new(app, crate::ui::view, (640.0, 420.0), env);
+    rt.frame(0.0);
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::Sidebar(crate::prefs::SidebarMode::Search), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.folder_search.query.focused);
+    for _ in 0..2 {
+        rt.update(|s, tx| s.run(Cmd::ToggleCompanion, tx));
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.folder_search.query.focused);
+    }
 }
 
 #[test]

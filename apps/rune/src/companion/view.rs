@@ -169,15 +169,19 @@ fn disclosure(
 
 // MARK: Panel
 
-/// The width the panel draws at: the dragged width, clamped to its range and to the room
-/// the window leaves the document.
-fn shown_width(s: &App) -> f32 {
+/// The widest the panel may be: its own limit, or the room the window leaves the document.
+fn max_width(s: &App) -> f32 {
     let sidebar = if s.sidebar_shown() { s.prefs.sidebar_width } else { 0.0 };
-    let room = (s.window_width.get() - sidebar - MIN_CARD).max(super::MIN_WIDTH);
-    s.companion.width.clamp(super::MIN_WIDTH, super::MAX_WIDTH).min(room).round()
+    let room = s.window_width.get() - sidebar - MIN_CARD;
+    room.clamp(super::MIN_WIDTH, super::MAX_WIDTH).round()
 }
 
-fn resize_handle(width: f32, p: &Palette) -> El {
+/// The width the panel draws at: the dragged width, or less in a narrow window.
+fn shown_width(s: &App) -> f32 {
+    s.companion.width.clamp(super::MIN_WIDTH, max_width(s)).round()
+}
+
+fn resize_handle(width: f32, max: f32, p: &Palette) -> El {
     el().key("companion-resize")
         .absolute(-5.0, 0.0)
         .w(10.0)
@@ -188,11 +192,14 @@ fn resize_handle(width: f32, p: &Palette) -> El {
         .orientation(Orientation::Vertical)
         .focusable(true)
         .focus_ring(2.0, -2.0, p.accent)
-        .range_value(width.into(), super::MIN_WIDTH.into(), super::MAX_WIDTH.into())
+        .range_value(width.into(), super::MIN_WIDTH.into(), max.into())
         .range_step(8.0)
         .on_step(move |s: &mut App, n: i32, _tx: &mut Tx| {
-            s.companion.width = (width - n as f32 * 8.0).clamp(super::MIN_WIDTH, super::MAX_WIDTH);
-            super::save_width(s.companion.width);
+            let next = (width - n as f32 * 8.0).clamp(super::MIN_WIDTH, max);
+            if next != width {
+                s.companion.width = next;
+                super::save_width(next);
+            }
         })
         .on_drag(move |s: &mut App, d: &mut Drag, _tx: &mut Tx| {
             if d.phase == rune::Phase::Down {
@@ -202,7 +209,8 @@ fn resize_handle(width: f32, p: &Palette) -> El {
             }
             let c = &mut s.companion;
             if d.dx != 0.0 {
-                c.width = (d.data - d.dx).clamp(super::MIN_WIDTH, super::MAX_WIDTH);
+                let next = (d.data - d.dx).clamp(super::MIN_WIDTH, max);
+                c.width = c.width_before.filter(|_| next == d.data).unwrap_or(next);
             }
             if d.phase == rune::Phase::Up {
                 let before = c.width_before.take();
@@ -257,7 +265,7 @@ pub fn panel(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         }
         root = root.child(composer(s, p, k, false));
     }
-    root = root.child(resize_handle(width, p));
+    root = root.child(resize_handle(width, max_width(s), p));
     // The model picker draws in the panel's own tree: it comes after the card in the window,
     // so it sits above it, and nothing here clips it.
     if let Some(popover) = picker::popover(s, PickerFor::Composer, p, k) {
@@ -275,19 +283,23 @@ fn notice(c: &super::Companion, p: &Palette) -> Option<El> {
 }
 
 /// ⌘↩ accepts the pending edit and ⌘⌫ declines it (unless the composer has the keys); ⌘.
-/// stops the response.
-pub fn panel_key(s: &mut App, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+/// stops the response. A held key decides one edit, not the next to come.
+pub fn panel_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !ev.mods.cmd {
         return false;
     }
     let pending = s.companion.conversation.pending_change().and_then(|c| c.permission_id.clone());
     match (&ev.key, pending) {
         (Key::Enter, Some(id)) => {
-            s.companion.review(&id, Decision::Approve);
+            if !tx.key_repeat() {
+                s.companion.review(&id, Decision::Approve);
+            }
             true
         }
         (Key::Backspace, Some(id)) if !s.companion.composer.focused => {
-            s.companion.review(&id, Decision::Reject);
+            if !tx.key_repeat() {
+                s.companion.review(&id, Decision::Reject);
+            }
             true
         }
         (Key::Command('.'), _) if s.companion.conversation.streaming => {
@@ -1352,6 +1364,8 @@ fn reply_text(key: String, markdown: &str, streaming: bool, p: &Palette, k: &run
         .code_block_font(theme::mono(11.5, 400.0).lh(16.0))
         .code_block_padding(11.0, 9.0)
         .code_block_radius(p.r(8.0))
+        .table_header_fill(p.well)
+        .diff(p.added.alpha(0.12), p.removed.alpha(0.12))
         .selection(p.selection);
     let mut markdown = rune_kit::Markdown::new(markdown)
         .style(style)
@@ -1718,7 +1732,7 @@ fn review_bar(s: &App, change: &ChangePart, p: &Palette) -> El {
     } else {
         row().w_full().gap(8.0).center_y().child(title).child(buttons)
     };
-    let bar = card(12.0, p.paper, p.accent.alpha(0.35), p)
+    let bar = card(12.0, p.paper, p.strong_line, p)
         .key("companion-review")
         .w_full()
         .child(body.pl(12.0).pr(8.0).py(8.0))
@@ -2255,37 +2269,6 @@ fn open_acp_model_menu(s: &mut App, tx: &mut Tx) {
     });
 }
 
-/// The models as a native menu: flat for one provider, a submenu each for several. With
-/// `default_item`, "OpenCode’s default" (id "") leads it.
-pub(super) fn model_menu(state: &ModelState, default_item: bool) -> PopupMenu {
-    let current =
-        if default_item { crate::prefs::get().companion_model } else { state.current.clone() };
-    let mut menu = PopupMenu::new();
-    if default_item {
-        menu = menu
-            .item(PopupItem::new("", "OpenCode’s default").checked(current.is_none()))
-            .separator();
-    }
-    let item = |o: &ModelOption| {
-        PopupItem::new(o.value.clone(), o.name.clone())
-            .checked(current.as_deref() == Some(o.value.as_str()))
-    };
-    let providers = state.providers();
-    if providers.len() <= 1 {
-        menu = menu.items(state.options.iter().map(item));
-        if let Some(c) = &current {
-            menu = menu.selected(c.clone());
-        }
-    } else {
-        for provider in providers {
-            let sub = PopupMenu::new()
-                .items(state.options.iter().filter(|o| o.provider_name == provider).map(item));
-            menu = menu.submenu(provider, sub);
-        }
-    }
-    menu
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2479,5 +2462,49 @@ mod tests {
         rt.frame(1.0);
         press(&mut rt, Key::Right);
         assert_eq!(rt.state.companion.width, crate::companion::MIN_WIDTH);
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_the_wider_setting() {
+        let env = rune::Env { system_dark: false, scale: 2.0 };
+        let app = App::new("test".into(), Vec::new());
+        let mut rt = rune::Runtime::new(app, crate::ui::view, (820.0, 600.0), env);
+        rt.on_key = Some(crate::ui::on_key);
+        rt.update(|s, tx| {
+            s.prefs = crate::prefs::update(|p| p.sidebar_open = false);
+            s.companion.demo();
+            s.companion.width = 520.0;
+            crate::companion::save_width(520.0);
+            tx.focus("companion-resize", true);
+        });
+        rt.frame(0.0);
+        rt.frame(1.0);
+        assert_eq!(shown_width(&rt.state), 460.0);
+        press(&mut rt, Key::Left);
+        assert_eq!(rt.state.companion.width, 520.0, "there is no room to widen into");
+        assert_eq!(crate::prefs::get().companion_width, 520.0);
+        press(&mut rt, Key::Right);
+        assert_eq!(rt.state.companion.width, 452.0);
+        assert_eq!(crate::prefs::get().companion_width, 452.0);
+    }
+
+    #[test]
+    fn a_held_key_decides_no_edit() {
+        let cmd = rune::Mods { cmd: true, ..rune::Mods::default() };
+        for key in [Key::Enter, Key::Backspace] {
+            let mut rt = window();
+            rt.update(|s, _| s.companion.composer.focused = false);
+            rt.frame(1.0);
+            let waiting = |rt: &rune::Runtime<App>| {
+                rt.state.companion.conversation.pending_change().is_some()
+            };
+            let ev = KeyEvent { key: key.clone(), mods: cmd };
+            rt.repeat_key(ev.clone());
+            rt.frame(1.0);
+            assert!(waiting(&rt), "{key:?} held from before the edit came");
+            rt.key(ev);
+            rt.frame(1.0);
+            assert!(!waiting(&rt), "{key:?} pressed");
+        }
     }
 }

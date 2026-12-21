@@ -12,7 +12,15 @@ import { LandingLatestRelease } from '~/components/landing/latest-release'
 import { LandingCta } from '~/components/landing/cta'
 import { getReleases, releaseHeadline } from '~/lib/changelog'
 import { fetchLatestRelease } from '~/lib/github-releases'
-import { absoluteUrl, canonical, jsonLd, seo, SITE_URL } from '~/lib/seo'
+import {
+  absoluteUrl,
+  canonical,
+  jsonLd,
+  seo,
+  SITE_DESCRIPTION,
+  SITE_TITLE,
+  SITE_URL,
+} from '~/lib/seo'
 
 const loadHomeData = createServerFn({ method: 'GET' }).handler(async () => {
   const release = await fetchLatestRelease()
@@ -45,9 +53,8 @@ export const Route = createFileRoute('/')({
   loader: () => loadHomeData(),
   head: ({ loaderData }) => ({
     meta: seo({
-      title: 'Mdow: a native markdown reader for Mac and Linux',
-      description:
-        'Read markdown in a native app for Mac and Linux. Mermaid, math and code drawn on the GPU, with no Electron. Free and open source.',
+      title: SITE_TITLE,
+      description: SITE_DESCRIPTION,
     }),
     links: [
       canonical('/'),

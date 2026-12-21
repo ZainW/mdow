@@ -188,9 +188,7 @@ export function LandingThemeShowcase() {
         >
           <div>
             <p className="eyebrow">Made for Omarchy</p>
-            <h2 className="font-display mt-3 text-balance text-4xl leading-[1.15] sm:text-5xl sm:leading-[1.08]">
-              It wears your theme.
-            </h2>
+            <h2 className="font-display mt-3 text-balance title-section">It wears your theme.</h2>
             <p className="mt-5 text-lg leading-relaxed text-muted-foreground">
               On Omarchy, Mdow takes its colours from the theme you’re running and its corners from
               Hyprland. Run{' '}

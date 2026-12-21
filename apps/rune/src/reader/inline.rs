@@ -142,7 +142,7 @@ fn walk(inlines: &[Inline], st: &InlineStyle, fmt: Fmt, out: &mut Flat) {
                 if !st.code_family_mono {
                     s.mono = true;
                 }
-                s = s.bg(st.p.inline_code_bg, 2.5);
+                s = s.bg(st.p.inline_code_bg, st.p.r(2.5));
                 if fmt.link {
                     s = link_ink(s, st.p);
                 }

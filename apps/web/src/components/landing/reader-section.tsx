@@ -20,7 +20,7 @@ export function LandingReaderSection() {
     <section className="border-y border-border-subtle bg-surface/70 py-20 md:py-28 dark:bg-surface">
       <div className="mx-auto grid max-w-6xl items-center gap-14 px-5 sm:px-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-16">
         <div>
-          <h2 className="font-display text-4xl leading-[1.15] sm:text-5xl sm:leading-[1.08]">
+          <h2 className="font-display title-section">
             Write in your editor.
             <br />
             Read in Mdow.

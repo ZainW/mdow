@@ -18,9 +18,7 @@ export function LandingEngine() {
     <section className="engine-band border-y border-[var(--engine-line)] py-20 md:py-28">
       <div className="mx-auto max-w-6xl px-5 sm:px-6">
         <div className="max-w-2xl">
-          <h2 className="font-display text-balance text-4xl leading-[1.15] sm:text-5xl sm:leading-[1.08]">
-            Not a web page in a window.
-          </h2>
+          <h2 className="font-display text-balance title-section">Not a web page in a window.</h2>
           <p className="mt-5 max-w-xl text-lg leading-relaxed text-[var(--engine-muted)]">
             Many markdown apps are a browser with a file menu. Mdow is one Rust program that draws
             every page itself, on Mac and Linux.

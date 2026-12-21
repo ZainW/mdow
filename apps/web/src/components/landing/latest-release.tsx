@@ -16,9 +16,7 @@ export function LandingLatestRelease({ release }: { release: LatestReleaseData }
     <section className="py-20 md:py-28">
       <div className="mx-auto grid max-w-6xl gap-12 px-5 sm:px-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-16">
         <div>
-          <h2 className="font-display text-4xl leading-[1.15] sm:text-5xl sm:leading-[1.08]">
-            What’s new in {release.version}
-          </h2>
+          <h2 className="font-display title-section">What’s new in {release.version}</h2>
           <div className="mt-8 flex flex-wrap gap-2">
             <Link to="/changelog" className="btn btn-secondary btn-md">
               Read the changelog

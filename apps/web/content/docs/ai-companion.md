@@ -32,7 +32,7 @@ You choose what goes with each question:
 
 ## Sources
 
-Under an answer, "Used 2 sources" lists the files the agent read. Select one to open it in Mdow.
+Under an answer, "2 documents read" lists the files the agent read. Select one to open it in Mdow.
 
 ## Edits need your OK
 

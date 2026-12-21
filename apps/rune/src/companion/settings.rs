@@ -3,7 +3,6 @@
 
 use super::agents::Agent;
 use super::picker::{self, PickerFor};
-use super::service;
 use super::types::Availability;
 use crate::app::App;
 use crate::icons;
@@ -14,10 +13,10 @@ use rune::{El, HasPopup, Tx, col, el, row, text};
 /// Settings sheet, so the picker sits above it: inside the sheet its scroll view would clip it.
 pub fn settings_group_layered(s: &App, p: &Palette, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
     picker::overlay(s, PickerFor::Settings, p, k, layer);
-    group(s, p, true)
+    group(s, p)
 }
 
-fn group(s: &App, p: &Palette, layered: bool) -> El {
+fn group(s: &App, p: &Palette) -> El {
     let c = &s.companion;
     let agent = c.agent;
     let saved = s.prefs.companion_model.clone();
@@ -58,8 +57,7 @@ fn group(s: &App, p: &Palette, layered: bool) -> El {
     let model = if c.models.options.is_empty() {
         text(model_name).font(theme::mono(11.5, 400.0)).color(p.secondary)
     } else {
-        let menu = super::view::model_menu(&c.models, true);
-        let trigger = row()
+        row()
             .key("companion-default-model")
             .h(28.0)
             .gap(6.0)
@@ -76,22 +74,8 @@ fn group(s: &App, p: &Palette, layered: bool) -> El {
             .focusable(true)
             .child(text(model_name).font(theme::ui(12.5, 500.0)).color(p.text).truncate())
             .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(p.tertiary))
-            .expanded(c.picker == Some(PickerFor::Settings));
-        if layered {
-            trigger.on_press_tx(|s: &mut App, tx: &mut Tx| picker::open(s, PickerFor::Settings, tx))
-        } else {
-            trigger.on_press_tx(move |_s: &mut App, tx: &mut Tx| {
-                tx.popup_menu(
-                    menu.clone(),
-                    "companion-default-model",
-                    |_s: &mut App, picked: Option<&str>, _tx: &mut Tx| {
-                        if let Some(v) = picked {
-                            service::set_default_model((!v.is_empty()).then(|| v.to_string()));
-                        }
-                    },
-                );
-            })
-        }
+            .expanded(c.picker == Some(PickerFor::Settings))
+            .on_press_tx(|s: &mut App, tx: &mut Tx| picker::open(s, PickerFor::Settings, tx))
     };
 
     let agent_menu = row()

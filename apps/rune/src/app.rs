@@ -870,6 +870,10 @@ impl App {
             changed = true;
         }
         if changed {
+            // Left open with nothing to draw, it would go on covering the window.
+            if self.zoomed.is_some_and(|z| !crate::zoom::shows(self, z)) {
+                self.zoomed = None;
+            }
             self.refresh_find();
             tx.set_title(self.window_title());
         }
@@ -1600,6 +1604,11 @@ impl App {
                     Some(f) if f.pane != id => {
                         f.pane = id;
                         self.refresh_find();
+                        self.find_unvisited = true;
+                        let first = self.first_match_from_origin();
+                        if let Some(f) = self.find.as_mut() {
+                            f.current = first;
+                        }
                     }
                     Some(_) => {}
                 }
@@ -1679,6 +1688,7 @@ impl App {
                 let doc = self.tab().pane().path().map(Path::to_path_buf);
                 let folder = self.tab().folder.clone();
                 self.companion.toggle(doc.as_deref(), folder.as_deref());
+                self.folder_search.query.focused &= self.sidebar_shown();
                 if from_keys {
                     tx.instant();
                 } else if !self.companion.open {

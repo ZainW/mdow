@@ -82,9 +82,7 @@ function DownloadPage() {
   return (
     <div className="mx-auto max-w-4xl px-5 pb-24 pt-14 sm:px-6 md:pt-20">
       <header className="text-center">
-        <h1 className="font-display text-[2.5rem] leading-[1.1] sm:text-6xl sm:leading-[1.05]">
-          Get Mdow
-        </h1>
+        <h1 className="font-display title-page-lg">Get Mdow</h1>
         {release ? (
           <>
             <p className="mt-4 text-muted-foreground">

@@ -52,13 +52,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mut layer: Vec<El> = Vec::new();
     if let Some(kind) = s.panel {
         let body = crate::sheets::window_view(s, kind, &p, &k, &mut layer);
-        return rune_kit::root(
-            body.on_window_focus(|s: &mut App, focused, _tx: &mut Tx| {
-                s.focused = focused;
-                crate::windows::set_focused(&s.key, focused);
-            }),
-            layer,
-        );
+        return window_root(body, layer);
     }
 
     let header = header(s, cx, &p, &k, &mut layer);
@@ -78,10 +72,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .fill(p.chrome)
         .child(header)
         .child(body)
-        .on_window_focus(|s: &mut App, focused, _tx: &mut Tx| {
-            s.focused = focused;
-            crate::windows::set_focused(&s.key, focused);
-        })
         .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], tx: &mut Tx| {
             s.open_paths(files, tx);
         });
@@ -99,7 +89,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         layer.extend(above);
     }
     crate::zoom::view(s, cx, &p, &k, &mut layer);
-    rune_kit::root(root, layer)
+    window_root(root, layer)
+}
+
+/// The window's outermost element, the only one Rune tells of the window's focus.
+fn window_root(content: El, layer: Vec<El>) -> El {
+    rune_kit::root(content, layer).on_window_focus(|s: &mut App, focused, _tx: &mut Tx| {
+        s.focused = focused;
+        crate::windows::set_focused(&s.key, focused);
+    })
 }
 
 fn toast(t: &Toast, p: &Palette) -> El {
@@ -376,7 +374,7 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
                 let height = cx.layout_size(&format!("pane-{id}")).map_or(0.0, |z| z[1]);
                 crate::welcome::view(s, p, height)
             }
-            Some(d) if d.error.is_some() => reader::error(d.error.unwrap(), &d.path, p),
+            Some(d) if d.error.is_some() => reader::error(d.error.unwrap(), &d.path, id, p),
             // WebKit draws the page in a native view laid over this one.
             Some(d) if d.html => {
                 let dark = p.dark;
@@ -512,7 +510,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('a') if plain && !s.covered() => s.select_all(tx),
         Key::Command('c') if plain && s.select_all.is_some() && !s.covered() => s.copy_all(tx),
         Key::Escape => {
-            if s.sheet.is_some() {
+            if let Some(z) = s.zoomed.take() {
+                tx.focus_when_shown(z.id(), tx.focus_visible());
+            } else if s.sheet.is_some() {
                 s.sheet = None;
             } else if s.quick_open.is_some() {
                 s.quick_open = None;

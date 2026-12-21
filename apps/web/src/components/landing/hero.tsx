@@ -33,7 +33,7 @@ export function LandingHero({ release, latest }: LandingHeroProps) {
               <ArrowRightIcon className="size-3.5 shrink-0 transition-transform duration-200 ease-out group-hover:translate-x-0.5 motion-reduce:group-hover:translate-x-0" />
             </Link>
           )}
-          <h1 className="font-display text-balance text-[2.75rem] leading-[1.05] sm:text-6xl sm:leading-[1.05] md:text-7xl md:leading-[1.05]">
+          <h1 className="font-display text-balance title-home">
             Your markdown,
             <br />
             <em className="italic">beautifully</em> read.
