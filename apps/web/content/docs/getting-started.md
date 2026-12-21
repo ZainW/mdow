@@ -1,13 +1,13 @@
 ---
-title: Getting Started
-description: Get up and running with Mdow in minutes
+title: Getting started
+description: Install Mdow, open a file and learn the main shortcuts
 category: Basics
 order: 1
 ---
 
-# Getting Started
+# Getting started
 
-Mdow is a native markdown reader for macOS and Linux. Open Markdown or local HTML files in a focused desktop app, then ask about your documents with Claude Code, Codex, Cursor or OpenCode.
+Mdow is a native markdown reader for macOS and Linux. Open markdown or local HTML files, and ask about them with Claude Code, Codex, Cursor or OpenCode.
 
 ## Quick start
 
@@ -15,13 +15,13 @@ Mdow is a native markdown reader for macOS and Linux. Open Markdown or local HTM
 2. Install and launch the app
 3. Open a Markdown or HTML file, open a folder, or drag documents into the window
 
-> **Note:** Mdow is a viewer, not an editor. Pair it with your favorite text editor for the best workflow.
+> **Note:** Mdow is a reader, not an editor. Keep your text editor open beside it: the page updates when you save.
 
 ## AI companion
 
-Open the companion to ask about the focused document or an open folder. Add specific files and folders with `@` tags when you want tighter context. Mdow runs the agent you choose, Claude Code, Codex, Cursor or OpenCode, and its answers include clickable source citations.
+Open the companion to ask about the focused document or an open folder. Add specific files and folders with `@` tags when you want tighter context. Mdow runs the agent you choose, Claude Code, Codex, Cursor or OpenCode, and each answer lists the files it read.
 
-The companion never changes a document without your OK: suggested edits come back as diffs to accept or decline. See the [AI companion guide](/docs/ai-companion) for provider and context details.
+The companion never changes a document without your OK: suggested edits come back as diffs to accept or decline. See the [AI companion guide](/docs/ai-companion) for agents and context.
 
 ## Supported formats
 
@@ -32,7 +32,7 @@ The companion never changes a document without your OK: suggested edits come bac
 
 ## Quick Open
 
-Press `Cmd+K` (or `Ctrl+K`) to jump to a heading in the open document, a file in the open folder or a recent one, or to run a command such as opening a folder, toggling the sidebar or split view, opening settings, or showing keyboard shortcuts.
+Press `⌘K` (`Ctrl+K`) to jump to a heading in the open document, a file in the open folder or a recent one, or to run a command such as opening a folder, toggling the sidebar or split view, opening settings, or showing keyboard shortcuts.
 
 ## Keyboard shortcuts
 
@@ -44,4 +44,4 @@ Press `Cmd+K` (or `Ctrl+K`) to jump to a heading in the open document, a file in
 | Settings         | `⌘,`  | `Ctrl+,` |
 | Close tab        | `⌘W`  | `Ctrl+W` |
 
-Press `⌘/` (or `Ctrl+/`) inside the app to see the full shortcuts list, or read the [keyboard shortcuts guide](/docs/shortcuts).
+Press `⌘/` (`Ctrl+/`) inside the app to see the full shortcuts list, or read the [keyboard shortcuts guide](/docs/shortcuts).

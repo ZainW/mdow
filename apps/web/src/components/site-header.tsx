@@ -16,7 +16,7 @@ export function SiteHeader() {
       className={cn(
         'sticky top-0 z-header pt-[env(safe-area-inset-top)]',
         'border-b bg-background/85 backdrop-blur-lg backdrop-saturate-150',
-        'transition-[border-color] duration-200 ease',
+        'transition-[border-color] duration-200',
         scrolled ? 'border-border-subtle' : 'border-transparent',
       )}
     >
@@ -24,7 +24,7 @@ export function SiteHeader() {
         <div className="flex items-center gap-8">
           <Link
             to="/"
-            className="-m-1 flex items-center gap-2.5 rounded-lg p-1 text-[17px] font-semibold tracking-tight"
+            className="-mx-1 -my-2 flex items-center gap-2.5 rounded-lg px-1 py-2 text-[17px] font-semibold tracking-[-0.01em]"
           >
             <Logo className="size-7" alt="" />
             Mdow
@@ -34,8 +34,9 @@ export function SiteHeader() {
               <Link
                 key={link.to}
                 to={link.to}
-                className="rounded-md px-3 py-1.5 text-muted-foreground transition-colors duration-150 ease hover:text-foreground"
+                className="rounded-md px-3 py-2.5 transition-[color] duration-150 hover:text-foreground"
                 activeProps={{ className: 'text-foreground' }}
+                inactiveProps={{ className: 'text-muted-foreground' }}
               >
                 {link.label}
               </Link>
@@ -47,7 +48,7 @@ export function SiteHeader() {
             href={GITHUB_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="btn btn-ghost hidden size-9 rounded-lg p-0 sm:inline-flex"
+            className="btn btn-ghost hidden size-10 rounded-lg p-0 sm:inline-flex"
             aria-label="Mdow on GitHub"
           >
             <GitHubIcon className="size-[18px]" />

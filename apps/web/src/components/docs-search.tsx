@@ -12,7 +12,7 @@ import { useFocusTrap } from '~/hooks/use-focus-trap'
 import { formatShortcut, useModKey } from '~/hooks/use-mod-key'
 import { buildSearchIndex, search, type SearchEntry } from '~/lib/search-index'
 import { cn } from '~/lib/utils'
-import { FileIcon, SearchIcon } from './icons'
+import { CloseIcon, FileIcon, SearchIcon } from './icons'
 
 export function DocsSearchTrigger({
   onOpen,
@@ -28,7 +28,7 @@ export function DocsSearchTrigger({
       onClick={onOpen}
       className={cn(
         'flex h-10 w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 text-sm text-muted-foreground',
-        'transition-[border-color,color] duration-150 ease hover:border-border-strong hover:text-foreground',
+        'transition-[background-color,border-color,color] duration-150 hover:border-border-strong hover:text-foreground active:bg-muted',
         className,
       )}
     >
@@ -67,7 +67,9 @@ export function DocsSearchDialog({ entries, open, onOpenChange }: DocsSearchDial
     function onKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        onOpenChange(!open)
+        if (!e.repeat) onOpenChange(!open)
+      } else if (open && e.key === 'Escape' && !e.isComposing) {
+        onOpenChange(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -92,10 +94,15 @@ export function DocsSearchDialog({ entries, open, onOpenChange }: DocsSearchDial
   )
 
   useEffect(() => {
-    listRef.current
-      ?.querySelector(`[data-index="${selected}"]`)
-      ?.scrollIntoView({ block: 'nearest' })
-  }, [selected])
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [query])
+
+  function moveSelection(step: number) {
+    if (results.length === 0) return
+    const next = (selected + step + results.length) % results.length
+    setSelected(next)
+    listRef.current?.querySelector(`[data-index="${next}"]`)?.scrollIntoView({ block: 'nearest' })
+  }
 
   const goTo = useCallback(
     (entry: SearchEntry) => {
@@ -110,17 +117,17 @@ export function DocsSearchDialog({ entries, open, onOpenChange }: DocsSearchDial
   )
 
   function onInputKeyDown(e: ReactKeyboardEvent) {
+    // Safari reports the Enter that ends an IME composition as keyCode 229 only.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      setSelected((s) => Math.min(s + 1, results.length - 1))
+      moveSelection(1)
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setSelected((s) => Math.max(s - 1, 0))
+      moveSelection(-1)
     } else if (e.key === 'Enter' && results[selected]) {
       e.preventDefault()
       goTo(results[selected])
-    } else if (e.key === 'Escape') {
-      onOpenChange(false)
     }
   }
 
@@ -129,7 +136,7 @@ export function DocsSearchDialog({ entries, open, onOpenChange }: DocsSearchDial
   return (
     <div className="fixed inset-0 z-modal flex items-start justify-center px-4 pt-[12vh]">
       <div
-        className="animate-overlay-in fixed inset-0 bg-foreground/15 backdrop-blur-[2px] dark:bg-black/50"
+        className="fixed inset-0 bg-foreground/15 backdrop-blur-[2px] dark:bg-black/50"
         onClick={() => onOpenChange(false)}
         aria-hidden
       />
@@ -138,7 +145,7 @@ export function DocsSearchDialog({ entries, open, onOpenChange }: DocsSearchDial
         role="dialog"
         aria-modal="true"
         aria-label="Search documentation"
-        className="animate-pop-in relative w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-popover shadow-[0_24px_64px_-16px_hsl(var(--shadow-color)/0.35)]"
+        className="relative w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-popover shadow-[0_24px_64px_-16px_hsl(var(--shadow-color)/0.35)]"
       >
         <div className="flex items-center gap-3 border-b border-border-subtle px-4">
           <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -152,20 +159,28 @@ export function DocsSearchDialog({ entries, open, onOpenChange }: DocsSearchDial
             onKeyDown={onInputKeyDown}
             placeholder="Search docs…"
             role="combobox"
-            aria-expanded="true"
-            aria-controls={listId}
+            aria-label="Search docs"
+            aria-autocomplete="list"
+            aria-expanded={results.length > 0}
+            aria-controls={results.length > 0 ? listId : undefined}
             aria-activedescendant={results[selected] ? `${listId}-${selected}` : undefined}
-            className="h-14 flex-1 bg-transparent text-base outline-none placeholder:text-faint sm:text-[15px]"
+            className="h-14 flex-1 bg-transparent text-base outline-none placeholder:text-faint pointer-fine:text-[15px]"
           />
           <button
             type="button"
             onClick={() => onOpenChange(false)}
-            className="kbd cursor-pointer hover:text-foreground"
+            className="group -mr-2 flex size-11 cursor-pointer items-center justify-center rounded-lg text-muted-foreground active:text-foreground"
             aria-label="Close search"
           >
-            esc
+            <CloseIcon className="size-5 sm:hidden" />
+            <kbd className="kbd hidden group-hover:text-foreground sm:inline-flex">esc</kbd>
           </button>
         </div>
+        <p role="status" className="sr-only">
+          {results.length > 0
+            ? `${results.length} ${results.length === 1 ? 'result' : 'results'}`
+            : `No results for “${query}”`}
+        </p>
         {results.length > 0 ? (
           <ul
             ref={listRef}
@@ -188,7 +203,7 @@ export function DocsSearchDialog({ entries, open, onOpenChange }: DocsSearchDial
                   onMouseMove={() => setSelected(i)}
                   onClick={() => goTo(r)}
                   className={cn(
-                    'flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left',
+                    'flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left active:bg-muted',
                     i === selected && 'bg-muted',
                   )}
                 >

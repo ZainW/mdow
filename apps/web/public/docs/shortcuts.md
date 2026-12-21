@@ -1,13 +1,13 @@
 ---
-title: Keyboard Shortcuts
+title: Keyboard shortcuts
 description: Every keyboard shortcut in Mdow
 category: Guide
 order: 5
 ---
 
-# Keyboard Shortcuts
+# Keyboard shortcuts
 
-Mdow is built for keyboard-first reading. Press **⌘/** (macOS) or **Ctrl+/** (Linux) for the full list of shortcuts inside the app.
+Press **⌘/** (**Ctrl+/** on Linux) for the full list of shortcuts inside the app.
 
 ![Mdow's Quick Open listing the document's headings and the open folder's files](/screenshots/palette-light.webp)
 
@@ -27,7 +27,7 @@ Mdow is built for keyboard-first reading. Press **⌘/** (macOS) or **Ctrl+/** (
 | Copy path      | ⌥⌘C   | Ctrl+Alt+C       |
 | Print          | ⌘P    | Not on Linux yet |
 
-On Linux, Show in Finder is called Show in Files and opens the folder in your file manager.
+On Linux, Show in Finder is called Show in File Manager. It selects the file in your file manager.
 
 ## Find
 
@@ -84,4 +84,4 @@ On Linux, Show in Finder is called Show in Files and opens the folder in your fi
 
 ## Quick Open
 
-Press **⌘K** or **Ctrl+K** to open Quick Open. It finds headings in the open document, files in the open folder and your recent files, and commands such as Toggle Light/Dark and Clear Recents that have no shortcut of their own. Up and Down move through the results, Return opens one, ⌘Return (Ctrl+Return) opens a file in a new tab, and Escape closes it.
+Press **⌘K** (**Ctrl+K**) to open Quick Open. It finds headings in the open document, files in the open folder and your recent files, and commands such as Toggle Light/Dark and Clear Recents that have no shortcut of their own. Up and Down move through the results, Return opens one, ⌘Return (Ctrl+Return) opens a file in a new tab, and Escape closes it.
