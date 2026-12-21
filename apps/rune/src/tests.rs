@@ -43,11 +43,17 @@ fn fixture() -> TempDir {
 }
 
 fn runtime(paths: Vec<PathBuf>) -> Runtime<App> {
+    runtime_keyed("test", paths)
+}
+
+/// A window of its own key, for a test that sends its window a command: every `"test"` window
+/// reads the same queue.
+fn runtime_keyed(key: &str, paths: Vec<PathBuf>) -> Runtime<App> {
     let env = Env { system_dark: false, scale: 2.0 };
     let init = || App::new("test".into(), Vec::new());
     let spec = rune::AppSpec::new("test", (1100.0, 800.0), init, crate::ui::view);
     let mut rt = crate::ui::draw_menus(rune::App::new(spec)).headless_runtime((1100.0, 800.0), env);
-    rt.state = App::new("test".into(), paths);
+    rt.state = App::new(key.into(), paths);
     rt.poll = Some(|s, now, tx| s.poll(now, tx));
     rt.frame(0.0);
     rt
@@ -619,6 +625,85 @@ fn quick_open_ranks_headings_files_and_commands() {
     assert!(
         matches!(first.action, crate::quick_open::Action::File(p) if p.ends_with("guide/intro.md"))
     );
+}
+
+fn selection(rt: &mut Runtime<App>) -> String {
+    let mut text = String::new();
+    rt.update(|_, tx| text = tx.text_selection().map(|t| t.text().to_string()).unwrap_or_default());
+    text
+}
+
+#[test]
+fn a_selection_inside_one_block_copies_only_itself() {
+    let dir = fixture();
+    std::fs::write(dir.join("list.md"), "- Alpha\n- Bravo\n- Delta\n").unwrap();
+    let mut rt = runtime(vec![dir.join("list.md")]);
+    rt.frame(1.0 / 60.0);
+    let all = rt.elements();
+    let [x, y, w, h] = all.iter().find(|e| e.text.as_deref() == Some("Delta")).unwrap().rect;
+    rt.pointer_down(x - 1.0, y + h / 2.0);
+    rt.pointer_move(x + w + 20.0, y + h / 2.0);
+    rt.pointer_up(x + w + 20.0, y + h / 2.0);
+    rt.frame(2.0 / 60.0);
+    assert_eq!(selection(&mut rt), "Delta");
+}
+
+#[test]
+fn select_all_copies_every_row_when_the_last_block_has_no_text() {
+    let dir = fixture();
+    let long: String = (0..11_000).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    std::fs::write(dir.join("ruled.md"), long + "---\n").unwrap();
+    let mut rt = runtime(vec![dir.join("ruled.md")]);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.update_if(|s, tx| s.select_all(tx)));
+    rt.frame(2.0 / 60.0);
+    let text = selection(&mut rt);
+    assert_eq!(text.matches("Paragraph").count(), 11_000);
+}
+
+#[test]
+fn try_again_reloads_the_pane_it_is_in() {
+    let dir = fixture();
+    let (gone, other) = (dir.join("README.md"), dir.join("guide/intro.md"));
+    let mut rt = runtime_keyed("try-again", vec![gone.clone()]);
+    rt.update(|s, tx| s.run(Cmd::ToggleSplit, tx));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.open_in_front(&other, false, tx));
+    let focused = rt.state.tab().pane().id;
+    let left = rt.state.tab().panes.iter().find(|p| p.id != focused).unwrap().id;
+    let text = std::fs::read_to_string(&gone).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    rt.update(|s, tx| s.run(Cmd::ReloadPane(left), tx));
+    rt.frame(2.0 / 60.0);
+    let error = |rt: &Runtime<App>| rt.state.pane(left).unwrap().doc.as_ref().unwrap().error;
+    assert!(error(&rt).is_some());
+    std::fs::write(&gone, text).unwrap();
+    rt.click("error-retry");
+    rt.frame(3.0 / 60.0);
+    rt.frame(4.0 / 60.0);
+    assert_eq!(error(&rt), None);
+    assert_eq!(rt.state.tab().pane().id, focused, "the keyboard stays where it was");
+}
+
+#[test]
+fn find_next_after_a_folder_result_goes_to_the_one_after() {
+    let dir = fixture();
+    std::fs::write(dir.join("two.md"), "The needle.\n\nAnother needle.\n").unwrap();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    rt.poll = Some(|s, now, tx| s.poll(now, tx));
+    rt.update(|s, tx| {
+        s.run(Cmd::Find, tx);
+        s.close_find();
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    let path = crate::files::normalize(&dir.join("two.md"));
+    rt.update(|s, tx| crate::folder_search::open_hit(s, &path, 0, false, tx));
+    rt.frame(10.0);
+    rt.update(|s, tx| s.run(Cmd::FindNext, tx));
+    assert_eq!(rt.state.find.as_ref().unwrap().current, Some(1));
 }
 
 #[test]
@@ -1314,6 +1399,11 @@ fn a_reload_keeps_the_line_being_read_wherever_it_moves_to() {
         write(&mut rt, text);
         assert_eq!(reading(&rt), before, "{what}");
     }
+    rt.update(|s, tx| s.run(Cmd::Reload, tx));
+    for dt in [0.12, 0.05, 0.05, 0.02] {
+        rt.frame(dt);
+    }
+    assert_eq!(reading(&rt), before, "reloaded by hand");
     let top_of = |rt: &Runtime<App>, n: usize| {
         let name = format!("Paragraph {n}.");
         let all = rt.elements();

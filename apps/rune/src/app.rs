@@ -36,6 +36,8 @@ pub enum Cmd {
     /// Leave the app (Ctrl+Q on Linux; the Mac's menu bar has its own Quit).
     Quit,
     Reload,
+    /// Reload one pane's file, whichever pane has the keyboard.
+    ReloadPane(u64),
     ShowInFinder,
     OpenInEditor,
     CopyPath,
@@ -303,7 +305,7 @@ pub struct App {
     pub folder_search: crate::folder_search::FolderSearch,
     pub find: Option<FindState>,
     find_origin: usize,
-    find_unvisited: bool,
+    pub find_unvisited: bool,
     last_find: String,
     last_match: Option<(u64, u64, usize)>,
     /// Scroll to find's current match once the document's rows are laid out.
@@ -1294,6 +1296,23 @@ impl App {
     }
 
     /// The pane in front shows an HTML page.
+    fn reload_pane(&mut self, id: u64, tx: &mut Tx) {
+        let Some(path) = self.pane(id).and_then(|p| p.path().map(Path::to_path_buf)) else {
+            return;
+        };
+        self.hold_place(id, tx);
+        let version = self.id();
+        let Some(pane) = self.pane_mut(id) else { return };
+        let doc = LoadedDoc::load(&path, version).keeping(pane.doc.take());
+        let html = doc.html && doc.error.is_none();
+        pane.doc = Some(doc);
+        if html {
+            crate::webview::reload(&self.key, id);
+        }
+        self.assets_dirty = true;
+        self.refresh_find();
+    }
+
     pub fn front_is_html(&self) -> bool {
         self.tab().pane().doc.as_ref().is_some_and(|d| d.html && d.error.is_none())
     }
@@ -1552,18 +1571,9 @@ impl App {
             }
             Cmd::Reload => {
                 self.rescan_tab(self.front());
-                let version = self.id();
-                let pane = self.tab_mut().pane_mut();
-                if let Some(path) = pane.path().map(Path::to_path_buf) {
-                    pane.doc = Some(LoadedDoc::load(&path, version));
-                }
-                let id = self.tab().pane().id;
-                if self.front_is_html() {
-                    crate::webview::reload(&self.key, id);
-                }
-                self.assets_dirty = true;
-                self.refresh_find();
+                self.reload_pane(self.tab().pane().id, tx);
             }
+            Cmd::ReloadPane(id) => self.reload_pane(id, tx),
             Cmd::ShowInFinder => {
                 if let Some(p) = self.tab().pane().path() {
                     let _ = tx.reveal_path(p);

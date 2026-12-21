@@ -135,6 +135,22 @@ pub fn prepare_find(doc: &LoadedDoc) {
     });
 }
 
+/// Whether `range` runs from the document's first character to its last. An end in a block of
+/// several texts (a list, a table) doesn't say which one it is in, so those never count.
+fn whole_document(doc: &Doc, range: &rune::VirtualDocumentCopyRange) -> bool {
+    let has_text = |b: &Block| !row_texts(b).is_empty();
+    let (Some(first), Some(last)) =
+        (doc.blocks.iter().position(has_text), doc.blocks.iter().rposition(has_text))
+    else {
+        return false;
+    };
+    let (start, end) = (range.start(), range.end());
+    let (top, bottom) = (row_texts(&doc.blocks[first]), row_texts(&doc.blocks[last]));
+    (start.row_index(), start.byte_offset(), top.len()) == (first, 0, 1)
+        && (end.row_index(), bottom.len()) == (last, 1)
+        && end.byte_offset() == bottom[0].len()
+}
+
 const TOUCHING: f32 = 2.0;
 /// Per-row estimates make Rune visit every key on the first frame.
 const ESTIMATED_ROWS: usize = 4_000;
@@ -312,14 +328,7 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
         .virtual_rows_version((pane_id, doc.version))
         // All of a long document is more rows than Rune builds for a copy.
         .virtual_document_copy(doc.version, move |range| {
-            let (start, end) = (range.start(), range.end());
-            let from_top = (start.row_index(), start.byte_offset()) == (0, 0);
-            if !from_top || end.row_index() + 1 != copied.blocks.len() {
-                return None;
-            }
-            let mut last = Vec::new();
-            blocks::texts(copied.blocks.last()?, &mut last);
-            (end.byte_offset() == last.last()?.len()).then(|| plain_text(&copied))
+            whole_document(&copied, range).then(|| plain_text(&copied))
         })
         // A row that only touches the top edge isn't the one being read: after a jump to a
         // heading, the row above it ends exactly there.
@@ -395,7 +404,9 @@ pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, pane: u64, p
         )
         .child(
             rune_kit::Button::new("Try Again")
-                .on_press(|s: &mut App| crate::windows::send(&s.key, crate::app::Cmd::Reload))
+                .on_press(move |s: &mut App| {
+                    crate::windows::send(&s.key, crate::app::Cmd::ReloadPane(pane))
+                })
                 .build(&p.kit())
                 .key("error-retry")
                 .mt(8.0),

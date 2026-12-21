@@ -67,7 +67,9 @@ export function DocsSearchDialog({ entries, open, onOpenChange }: DocsSearchDial
     function onKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        if (!e.repeat) onOpenChange(!open)
+        // An open drawer holds focus, so search would open behind it and never get the keys.
+        const drawer = document.querySelector('[data-open]:not([aria-hidden])')
+        if (!e.repeat && (open || !drawer)) onOpenChange(!open)
       } else if (open && e.key === 'Escape' && !e.isComposing) {
         onOpenChange(false)
       }

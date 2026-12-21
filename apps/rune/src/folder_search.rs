@@ -340,6 +340,7 @@ pub fn open_hit(s: &mut App, path: &Path, ordinal: usize, new_tab: bool, tx: &mu
     };
     s.open_in_front(path, new_tab, tx);
     let pane = s.tab().pane().id;
+    s.find_unvisited = false;
     s.find = Some(FindState {
         query: TextEdit::new(&query),
         pane,
