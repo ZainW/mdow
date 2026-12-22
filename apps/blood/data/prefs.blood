@@ -288,6 +288,9 @@ priv fn within(v: f32, range: (f32, f32), usual: f32) -> f32 {
     std.num.min(std.num.max(v, range.0), range.1)
 }
 
+/// Takes `path` out of the recent files.
+pub fn Prefs.forget_recent(mut p: Prefs, path: str) { p.recents.retain { r => r != path } }
+
 pub fn Prefs.note_recent(mut p: Prefs, from: str) {
     let path = data.files.normalize(from)
     let recents: Vec<str> = [path.clone()]

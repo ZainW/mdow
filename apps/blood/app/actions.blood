@@ -18,7 +18,7 @@ pub fn steps(raw: str) -> Vec<Step> {
 
 /// Runs one step. Whether there is such a step.
 pub fn run(step: Step, mut g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
-    let arg: view str = step.arg
+    let arg = step.arg.clone()
     match step.name {
         "find" => {
             s.run(mut g, .Find, mut tx)
@@ -55,7 +55,7 @@ pub fn run(step: Step, mut g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> 
         "newtab" => s.run(mut g, .NewTab, mut tx)
         "companion" => s.run(mut g, .ToggleCompanion, mut tx)
         "selectall" => { let _ = s.select_all() }
-        "open" => s.run(mut g, .Open([arg.to_owned()]), mut tx)
+        "open" => s.run(mut g, .Open([arg.clone()]), mut tx)
         "zoom" => s.run(mut g, if arg == "out" { .ZoomOut } else { .ZoomIn }, mut tx)
         "appearance" => {
             let a: data.prefs.Appearance = match arg {

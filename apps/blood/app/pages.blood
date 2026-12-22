@@ -15,13 +15,12 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mu
         .Details(id) => s.toggle_details(pane, id)
         .Picture(row, index) => s.open_picture(reader.Zoomed { pane, row, index }, mut tx)
         .Menu(code, at) => mdow.popups.reader(mut s, code, at)
-        .Slide(what, x) => { let _ = s.pane_mut(pane) { mut p => if p.doc is .Some(d) { d.slide(what, x) } } }
         .TryAgain => s.run(mut g, .ReloadPane(pane), mut tx)
         .ConnectNotion => s.run(mut g, .ConnectNotion, mut tx)
         .OpenInNotion => if s.document(pane) is .Some(d) && g.notion.page_id(d.path) is .Some(id) {
             tx.open_url(notion.page_url(id))
         }
-        .Rows(act) => { let _ = s.pane_mut(pane) { mut p => p.list.apply(act) } }
+        .Rows(act) => if s.place_of(pane) is .Some((ti, pi)) { s.tabs[ti].panes[pi].list.apply(act) }
         .Selection(act) => s.selection.apply(pane, move act)
     }
 }

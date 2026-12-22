@@ -38,14 +38,13 @@ fn start(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake, http.HostLookup.Blocking } {
-        provide { http.ClientFetch(http.ClientFetchConfig {}), notion.ntn.Program.Live } {
-            provide { notion.api.Transport.Live, data.platform.Desktop.Live(std.sys.Env.snapshot()) } {
-                provide { Work.Real } {
-                    try { start(std.os.args())? } catch {
-                        Invalid { message } => { std.sys.Stdio.eprintln(message); 2 }
-                        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("Mdow: $path: $kind"); 1 }
-                    }
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake, http.DnsLookup, dbus.Dial.Live, dbus.Kernel, std.os.Libc } {
+        // `getenv` isn't safe on the workers' threads, so everything reads what was set at the start.
+        provide { std.sys.Env.Snapshot, http.ClientFetch(http.ClientFetchConfig {}) } {
+            provide { notion.api.Transport.Live, notion.ntn.Program.Live, data.platform.Desktop.Live(std.sys.Env.snapshot()), Work.Real } {
+                try { start(std.os.args())? } catch {
+                    Invalid { message } => { std.sys.Stdio.eprintln(message); 2 }
+                    std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("Mdow: $path: $kind"); 1 }
                 }
             }
         }
