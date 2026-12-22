@@ -2,7 +2,7 @@
 /// views. `README.md` says how the window's loop drives it.
 Package {
     name: "companion"
-    deps: [Dep { name: "http", source: .Blood, caps: [.Net, .Clock, .Fs, .Process, .Random, .Scheduler] }]
+    deps: [Dep { name: "data", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }, Dep { name: "http", source: .Blood, caps: [.Net, .Clock, .Fs, .Process, .Random, .Scheduler] }]
     caps: [.Fs, .Env, .Process, .Clock, .Random, .Net, .Scheduler]
     test_caps: [.Fs, .Env, .Process, .Clock, .Random, .Net, .Scheduler]
 }

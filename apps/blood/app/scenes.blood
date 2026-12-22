@@ -9,7 +9,8 @@ pub const NAMES: [str; 28] = [
 ]
 
 priv fn folder_in_front(s: mdow.App) -> Option<str> {
-    if s.here().path() is .Some(path) && std.path.parent(path) is .Some(dir) { .Some(dir.clone()) } else { .None }
+    let .Some(path) = s.here().path() else { return .None }
+    data.paths.parent(path.to_owned())
 }
 
 /// The first page of the Notion workspace the scenes show.
@@ -21,12 +22,12 @@ priv fn notion_on(mut g: mdow.Shared, mut s: mdow.App) needs { std.sys.Fs } {
     g.notion.turn_on()
 }
 
-priv fn notion_settings(mut g: mdow.Shared, mut s: mdow.App) {
+fn notion_settings(mut g: mdow.Shared, mut s: mdow.App) {
     mdow.notion_settings.want(mut g)
     s.sheet = .Some(.Settings)
 }
 
-priv fn sidebar(mut g: mdow.Shared, mut s: mdow.App, mode: data.prefs.SidebarMode) needs { std.sys.Fs } {
+fn sidebar(mut g: mdow.Shared, mut s: mdow.App, mode: data.prefs.SidebarMode) needs { std.sys.Fs } {
     s.prefs = g.prefs.update { mut p =>
         p.sidebar_open = true
         p.sidebar_mode = mode
@@ -41,9 +42,9 @@ pub fn apply(name: str, theme: str, mut g: mdow.Shared, mut s: mdow.App, mut tx:
         "light" => s.prefs = g.prefs.update { mut p => p.appearance = .Light }
         // The document in the theme named by MDOW_THEME: `MDOW_THEME=ink-meridian`.
         "theme" => {
-            let dark = look.options(true).any({ o => o.0 == theme })
+            let dark = look.options(true).any({ o => o.id == theme })
             s.prefs = g.prefs.update { mut p =>
-                p.pick_theme(dark, theme)
+                p.pick_theme(dark, theme, false)
                 p.appearance = if dark { .Dark } else { .Light }
             }
         }
@@ -97,7 +98,7 @@ pub fn apply(name: str, theme: str, mut g: mdow.Shared, mut s: mdow.App, mut tx:
         }
         "no-sidebar" => s.prefs = g.prefs.update { mut p => p.sidebar_open = false }
         "split" => {
-            let path: Option<str> = if s.here().path() is .Some(p) { .Some(p.clone()) } else { .None }
+            let path: Option<str> = if s.here().path() is .Some(p) { .Some(p.to_owned()) } else { .None }
             if path is .Some(path) { s.open_split_of(path) }
         }
         "companion" => s.companion.open = true

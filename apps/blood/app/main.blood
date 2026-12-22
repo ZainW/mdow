@@ -5,7 +5,7 @@ namespace mdow
 pub const APP_ID: str = "com.zain.mdow-blood"
 
 /// Where the app's fonts are: beside the program, or in the source it was built from.
-priv struct Fonts { priv dir: str, priv icons: str }
+struct Fonts { priv dir: str, priv icons: str }
 
 priv fn find_fonts() -> Fonts needs { std.sys.Fs } fails { Invalid } {
     let exe = std.sys.Fs.read_link("/proc/self/exe") ?? ""
@@ -18,15 +18,15 @@ priv fn find_fonts() -> Fonts needs { std.sys.Fs } fails { Invalid } {
 }
 
 /// The folder paths on the command line are from.
-priv fn working_folder() -> str needs { std.sys.Fs } { std.sys.Fs.read_link("/proc/self/cwd") ?? "/" }
+fn working_folder() -> str needs { std.sys.Fs } { std.sys.Fs.read_link("/proc/self/cwd") ?? "/" }
 
-priv fn start(args: Vec<str>) -> u8
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, Work
-            data.platform.Desktop, Wake } fails { Invalid, std.sys.IoError } {
+fn start(args: Vec<str>) -> u8
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net
+            std.sys.Poll, std.tasks.Tasks, ui.WindowHost, Work, data.platform.Desktop, Wake } fails { Invalid, std.sys.IoError } {
     if args.contains("--version") { std.sys.Stdio.write_out("mdow $VERSION\n")?; return 0 }
     if args.contains("--help") { std.sys.Stdio.write_out("$USAGE\n")?; return 0 }
     if args.contains("--list-scenes") {
-        std.sys.Stdio.write_out("${std.text.join(mdow.scenes.NAMES, "\n")}\n")?
+        std.sys.Stdio.write_out("${std.text.join(mdow.scenes.NAMES.to_vec(), "\n")}\n")?
         return 0
     }
     let opt = parse(args)?
@@ -38,12 +38,16 @@ priv fn start(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake } {
-        provide { Work.Real, data.platform.Desktop.Live } {
-        try { start(std.os.args())? } catch {
-            Invalid { message } => { std.sys.Stdio.eprintln(message); 2 }
-            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("Mdow: $path: $kind"); 1 }
-        }
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake, http.HostLookup.Blocking } {
+        provide { http.ClientFetch(http.ClientFetchConfig {}), notion.ntn.Program.Live } {
+            provide { notion.api.Transport.Live, data.platform.Desktop.Live(std.sys.Env.snapshot()) } {
+                provide { Work.Real } {
+                    try { start(std.os.args())? } catch {
+                        Invalid { message } => { std.sys.Stdio.eprintln(message); 2 }
+                        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("Mdow: $path: $kind"); 1 }
+                    }
+                }
+            }
         }
     }
 }

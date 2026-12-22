@@ -1,0 +1,108 @@
+namespace data.platform
+
+test "a window opens within the screen" {
+    let size: (f32, f32) = (1180.0, 800.0)
+    // A big screen, a 1080p laptop at 150%, and a small one, each less its taskbar.
+    assert fit(size, (2560.0, 1392.0)) == (size, false)
+    assert fit(size, (1280.0, 672.0)) == ((1180.0, 640.0), true)
+    assert fit(size, (1024.0, 720.0)) == ((992.0, 688.0), true)
+}
+
+test "migrates mac settings only if the new file is missing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-mac-settings")?
+        let home = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let previous = data.paths.join(home, LEGACY_MAC_SETTINGS)
+        let current = data.paths.join(home, "Library/Application Support/Mdow Blood/settings.json")
+
+        migrate_mac_settings(home)?
+        assert !data.paths.exists(data.paths.join(home, "Library"))
+
+        std.sys.Fs.make_dir_all(data.paths.parent(previous) ?? "")?
+        std.sys.write_text(previous, "{\"textSize\":20}")?
+        migrate_mac_settings(home)?
+        assert std.sys.Fs.read_text(current)? == "{\"textSize\":20}"
+        assert std.sys.Fs.read_text(previous)? == "{\"textSize\":20}"
+        assert std.sys.Fs.list(data.paths.parent(current) ?? "")?.len() == 1
+
+        std.sys.write_text(current, "{\"textSize\":22}")?
+        migrate_mac_settings(home)?
+        assert std.sys.Fs.read_text(current)? == "{\"textSize\":22}"
+    }
+}
+
+test "links to programs are shown and others opened" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-open")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (image, script, bin) = (data.paths.join(root, "a.png"), data.paths.join(root, "run.sh"), data.paths.join(root, "tool"))
+        for f in [image.clone(), script.clone(), bin.clone()] { std.sys.write_text(f, "")? }
+        let _ = std.sys.Process.run(std.sys.Command { args: ["+x", bin.clone()], ..std.sys.command("chmod") })?
+        assert open_with_default_app(image) == .Open(image.clone())
+        assert open_with_default_app(script) == .Reveal(script.clone())
+        assert open_with_default_app(root) == .Reveal(root.clone())
+        assert open_with_default_app(bin) == .Reveal(bin.clone())
+    }
+}
+
+test "shortcuts read as the system writes them" {
+    let cases: [(str, str, str); 10] = [
+        ("mod+o", "⌘O", "Ctrl+O"),
+        ("mod+shift+o", "⇧⌘O", "Ctrl+Shift+O"),
+        ("mod+shift+[ or ctrl+shift+tab", "⇧⌘[ or ⌃⇧⇥", "Ctrl+Shift+[ or Ctrl+Shift+Tab"),
+        ("mod+1–mod+9", "⌘1–⌘9", "Ctrl+1–Ctrl+9"),
+        ("mod+ctrl+s", "⌃⌘S", "Ctrl+B"),
+        ("mod+ctrl+2", "⌃⌘2", "Ctrl+Alt+2"),
+        ("", "", ""),
+        ("mod+plus", "⌘+", "Ctrl++"),
+        ("mod+alt+up", "⌥⌘↑", "Ctrl+Alt+↑"),
+        ("mod+comma", "⌘,", "Ctrl+,"),
+    ]
+    for (spec, mac, linux) in cases {
+        assert keys_on(spec, .Mac) == mac
+        assert keys_on(spec, .Linux) == linux
+    }
+}
+
+test "every shortcut the app lists is one" {
+    let specs: [str; 14] = [
+        "mod+\\", "mod+0", "mod+-", "mod+/", "mod+[", "mod+]", "mod+alt+down", "mod+shift+l", "mod+ctrl+f", "mod+alt+0",
+        "mod+backspace", "mod+enter", "mod+shift+] or ctrl+tab", "mod+q",
+    ]
+    for spec in specs { assert !keys(spec).is_empty() }
+}
+
+test "settings and data have folders of their own" {
+    let env = std.sys.EnvMap.from([("HOME", "/home/me"), ("XDG_CONFIG_HOME", "/cfg"), ("XDG_DATA_HOME", "not/a/full/path")])?
+    provide { std.sys.Env.Fixed(env) } {
+        assert settings_file() == "/cfg/mdow-blood/settings.json"
+        assert data_dir() == "/home/me/.local/share/mdow-blood"
+    }
+}
+
+test "a document isn't edited by opening it in Mdow again" {
+    assert editors("/a.md", .Some("org.gnome.TextEditor.desktop"), .Some("com.zain.mdow.desktop"))
+        == [("gtk-launch", ["org.gnome.TextEditor", "/a.md"])]
+    assert editors("/a.md", .Some("com.zain.mdow-blood.desktop"), .None) == [("xdg-open", ["/a.md"])]
+    assert editors("/a.md", .Some("com.zain.mdow.desktop"), .Some("com.zain.mdow-blood.desktop")).is_empty()
+}
+
+test "a helper is started, or said not to be there, and isn't waited out" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-run")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = data.paths.join(root, "made")
+        assert run("touch", [made.clone()])
+        assert data.paths.exists(made)
+        assert !run("mdow-no-such-program", [])
+        // One that stays, as an editor does, goes on after it's been let go of.
+        let late = data.paths.join(root, "late")
+        assert run("sh", ["-c", "sleep 3; touch \"$0\"", late.clone()])
+        assert !data.paths.exists(late)
+        std.time.sleep(std.time.millis(1500))
+        assert data.paths.exists(late)
+    }
+}

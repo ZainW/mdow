@@ -1,52 +1,154 @@
-/// Draws one document as a pane shows it, to a PNG at twice its size:
+/// Draws one document as a pane shows it, to a PNG at twice its size and a JSON file of what's
+/// where, in points:
 ///
-///     blood build reader.gallery.main -o /tmp/reader-gallery
-///     /tmp/reader-gallery FILE out.png WIDTHxHEIGHT light|dark
+///     BLOOD_CC=$PWD/tools/cc MDOW_RPATH=$PWD/pkg/ui/linux/third_party/wgpu/lib \
+///         blood build reader.gallery.main -o /tmp/reader-gallery
+///     /tmp/reader-gallery FILE OUT.png OUT.json WIDTH HEIGHT light|dark [ROW TOP [X Y [KEY=N ...]]]
 ///
-/// from `apps/blood`. It draws the page from its top: ask for a height that reaches what you want.
+/// from `apps/blood`. Row `ROW` stands `TOP` points down the pane. The pointer is at `X`, `Y`. `KEY=N` is `open=ID` or `find=WORDS`.
+/// `reader/tools/parity.py` runs it for each of Rust's pictures.
 namespace reader.gallery
 
-pub struct State { pub d: reader.LoadedDoc, pub prefs: data.prefs.Prefs, pub none: Vec<reader.Match>, pub w: f32, pub h: f32, pub dark: bool }
+struct State {
+    pub d: reader.LoadedDoc
+    prefs: data.prefs.Prefs
+    pub matches: Vec<reader.Match> = []
+    pub w: f32
+    pub h: f32
+    pub dark: bool = false
+    pub list: kit.Rows = kit.Rows {}
+    pub selection: kit.Selection = kit.Selection {}
+    pub media: media.Media
+}
+
+@derive(std.Json)
+priv struct Element { priv role: str, priv text: str, priv label: str, priv rect: Vec<f64> }
+
+@derive(std.Json)
+priv struct Tree { priv elements: Vec<Element> = [], priv rows: Vec<Vec<f64>> = [] }
+
+priv fn style_of(prefs: data.prefs.Prefs) -> reader.ReadStyle {
+    reader.ReadStyle {
+        size: std.f32.round(prefs.text_size * prefs.zoom), body: prefs.body_font, code: prefs.code_font
+        line: prefs.line_spacing.multiple(), column: 600.0
+    }
+}
 
 priv fn draw(s: State, mut v: ui.View<reader.Msg>) {
     let p = look.Palette.get(s.dark)
     let page = reader.Page {
-        pane: 1, width: s.w, height: s.h, prefs: s.prefs, matches: s.none
-        style: reader.ReadStyle { size: std.f32.round(s.prefs.text_size * s.prefs.zoom), body: s.prefs.body_font, code: s.prefs.code_font, line: s.prefs.line_spacing.multiple(), column: 600.0 }
+        pane: 1, width: s.w, height: s.h, prefs: s.prefs, list: s.list, selection: s.selection, media: s.media
+        matches: s.matches, current: if s.matches.is_empty() { .None } else { .Some(0) }
+        style: style_of(s.prefs)
     }
-    let paper = v.style(ui.Style { bg: .Some(p.paper) })
-    v.col("page", ui.Box { w: .Fill, h: .Fill, style: paper }) { mut v =>
-        let (side, column) = reader.measure(s.prefs, s.w)
-        let st = reader.ReadStyle { column, ..page.style }
-        for i in 0..s.d.doc.blocks.len() { reader.row(s.d, page, i, side, st, p, mut v) }
+    let paper = v.style(ui.Style { bg: .Some(p.paper), clip_children: true })
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, style: paper }) { mut v => reader.document(s.d, page, p, mut v) }
+}
+
+priv fn on(mut s: State, move msg: reader.Msg, move cmds: ui.Cmds<reader.Msg>) -> ui.Cmds<reader.Msg> {
+    match msg {
+        .Rows(act) => s.list.apply(move act)
+        .Selection(act) => s.selection.apply(1, move act)
+        .Details(id) => { if !s.d.toggled.remove(id) { let _ = s.d.toggled.insert(id) } }
+        _ => {}
+    }
+    cmds
+}
+
+priv fn bytes(b: Vec<u8>, at: u32, len: u32) -> str { std.text.from_utf8_lossy(b[at.to_u64()..at.to_u64() + len.to_u64()]) }
+
+priv fn tree(s: State, w: ui.Scene<reader.Msg>) -> Tree {
+    let out = Tree {}
+    let sem = w.a11y.curr
+    for i in 0..w.slab.v.decl.id.len() {
+        let id = w.slab.v.decl.id[i]
+        let r = w.slab.shown.presented[i]
+        let rect: Vec<f64> = [r.x.to_f64(), r.y.to_f64(), r.w.to_f64(), r.h.to_f64()]
+        let .Some(ix) = sem.find(id) else { continue }
+        let node = sem.nodes[ix]
+        let label = bytes(sem.bytes, node.label_at, node.label_len)
+        let value = bytes(sem.bytes, node.value_at, node.value_len)
+        if label.is_empty() && value.is_empty() { continue }
+        out.elements.push(Element { role: if node.role is .Button { "button" } else { "text" }, text: if value.is_empty() { label.clone() } else { value.clone() }, label, rect })
+    }
+    out
+}
+
+/// Asks for the pictures and formulas of the rows near the view, makes them, and hands them to the
+/// window. Whether there was anything new.
+priv fn load(mut s: State, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, media.Works } {
+    let p = look.Palette.get(s.dark)
+    let wanted: Vec<reader.Wanted> = []
+    let (first, end) = s.list.visible()
+    let st = style_of(s.prefs)
+    for i in first..end { reader.wanted(s.d.doc.blocks[i], st, mut wanted) }
+    for w in wanted {
+        match w {
+            .Image(src) => s.media.request_image(src)
+            .Math(tex, size) => s.media.request_math(tex, p, size)
+            .InlineMath(tex, size) => s.media.request_inline_math(tex, p, size)
+        }
+    }
+    let jobs = std.mem.take(mut s.media.jobs)
+    let made: Vec<media.Landed> = []
+    for job in move jobs { media.run(move job, mut made) }
+    for l in move made { s.media.land(move l) }
+    s.media.upload(mut sh, now)
+}
+
+priv fn frame(mut s: State, mut w: ui.Scene<reader.Msg>, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, media.Works } {
+    w.input_with(mut s, .Tick { now_ns: now }, draw, on)
+    let _ = w.step_host_with(s, mut sh, draw)
+    let again = s.list.after_draw(mut w)
+    if load(mut s, mut sh, now) { again = true }
+    w.invalidate()
+    again
+}
+
+/// The page at rest, `now` moved on past what it took.
+priv fn settle(mut s: State, mut w: ui.Scene<reader.Msg>, mut sh: ui.Window, mut now: u64) needs { ui.WindowHost, media.Works } {
+    let still: u64 = 0
+    for _ in 0..200 {
+        now += 16_000_000
+        still = if frame(mut s, mut w, mut sh, now) { 0 } else { still + 1 }
+        if still == 3 { return }
     }
 }
 
-priv fn shot(s: State, out: str) -> u8 needs { ui.WindowHost } {
-    // The whole page is drawn, and cropped by whoever compares it.
+priv fn shot(mut s: State, out: str, json: str, row: u64, top: f32, at: (f32, f32)) -> u8 needs { ui.WindowHost, media.Works } {
     let sh = ui.Window.open(s.w, s.h, "Mdow reader", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
     if !sh.is_open() { return 2 }
     if !kit.register_fonts(mut sh, "../rune/assets/fonts", "kit/assets/mdow-icons.ttf") { return 3 }
     let w = ui.Scene.open<reader.Msg>(65536, s.w, s.h)
     w.prefer(.Instant)
-    // Widths measured in one step are used by the next.
-    for _ in 0..3 {
-        let _ = w.step_host_with(s, mut sh, draw)
-        w.invalidate()
+    let now: u64 = 1_000_000_000
+    settle(mut s, mut w, mut sh, mut now)
+    if row < s.d.rows.len() { s.list.scroll_to(s.d.rows[row], top.to_f64()) }
+    settle(mut s, mut w, mut sh, mut now)
+    if at.0 >= 0.0 {
+        w.input_with(mut s, .Move { x: at.0, y: at.1 }, draw, on)
+        settle(mut s, mut w, mut sh, mut now)
     }
     let kind = w.step_host_with(s, mut sh, draw)
     let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
     let ok = sh.screenshot(out)
+    let kept = try std.sys.write_text(json, std.json.encode(tree(s, w)))
     sh.close()
-    if ok { 0 } else { 5 }
+    if ok && kept.is_ok() { 0 } else { 5 }
 }
 
 pub fn main() -> u8 {
     let a = provide { std.sys.Host } { std.os.args() }
-    if a.len() < 4 { return 1 }
-    let x = (try a[2].find("x")).ok() ?? return 1
-    let w = std.num.parse_u64(a[2][..x]) ?? return 1
-    let h = std.num.parse_u64(a[2][x + 1..]) ?? return 1
-    let d = provide { std.sys.Host } { reader.LoadedDoc.load(a[0], 1) }
-    provide { ui.WindowHost } { shot(State { d, prefs: data.prefs.Prefs {}, none: [], w: w.to_f32(), h: h.to_f32(), dark: a[3] == "dark" }, a[1]) }
+    if a.len() < 6 { return 1 }
+    let n: Vec<f32> = []
+    for i in [3u64, 4, 6, 7, 8, 9] { n.push(if i < a.len() { std.num.parse_f32(a[i]) ?? -1.0 } else if i < 8 { 0.0 } else { -1.0 }) }
+    let s = State {
+        d: provide { std.sys.Host } { reader.LoadedDoc.load(a[0], 1) }
+        prefs: data.prefs.Prefs {}, media: media.Media {}, w: n[0], h: n[1], dark: a[5] == "dark"
+    }
+    for i in 10..a.len() {
+        if a[i].starts_with("open=") { let _ = s.d.toggled.insert(std.num.parse_u64(a[i][5..]) ?? 0) }
+        if a[i].starts_with("find=") { s.matches = reader.find(mut s.d, a[i][5..]) }
+    }
+    provide { ui.WindowHost, std.sys.Host } { shot(mut s, a[1], a[2], n[2].to_u64(), n[3], (n[4], n[5])) }
 }

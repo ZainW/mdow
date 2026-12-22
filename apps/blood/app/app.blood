@@ -33,7 +33,7 @@ priv fn Pane.first_left(p: Pane, place: [kit.Anchor]) -> Option<u64> {
 pub fn Pane.current_heading(p: Pane) -> Option<u64> {
     let .Some(d) = p.doc else { return .None }
     let heads: view Vec<doc.Heading> = d.doc.headings
-    let i = heads.partition_point({ h => h.row <= p.visible.start })
+    let i = heads.find_index({ h => h.row > p.visible.start }) ?? heads.len()
     if i > 0 { return .Some(i - 1) }
     if heads.is_empty() { .None } else { .Some(0) }
 }
@@ -45,17 +45,19 @@ pub struct Tab {
     pub focus: u64 = 0
     pub folder: Option<str> = .None
     pub scan: Option<data.files.Scan> = .None
-    pub files: mdow.sidebar.FilesTree = mdow.sidebar.FilesTree {}
+    pub files: mdow.sidebar.FilesTree = mdow.sidebar.FilesTree.empty()
     /// How much of the width the first pane of a split takes.
     pub split: f32 = 0.5
 }
 
 /// The index of the pane with the keyboard.
-priv fn Tab.focused(t: Tab) -> u64 { std.num.min(t.focus, t.panes.len() - 1) }
+fn Tab.focused(t: Tab) -> u64 { std.num.min(t.focus, t.panes.len() - 1) }
 pub fn Tab.pane(t: Tab) -> view Pane from { t } { t.panes[t.focused()] }
 pub fn Tab.path(t: Tab) -> Option<view str> from { t } { t.panes[t.focused()].path() }
 pub fn Tab.title(t: Tab) -> str {
-    if t.path() is .Some(path) { data.files.display_name(path) } else { "New Tab" }
+    let .Some(path) = t.path() else { return "New Tab" }
+    let path = path.to_owned()
+    data.files.display_name(path)
 }
 
 pub struct FindState {
@@ -73,8 +75,8 @@ pub struct QuickOpen {
     /// Notion's titles as they were when the query last changed, so no result moves by itself.
     pub titles: notion.library.Library
     /// The query changed, and Notion hasn't been asked for it yet.
-    priv asking: bool = false
-    priv ask_at: Option<f64> = .None
+    asking: bool = false
+    ask_at: Option<f64> = .None
 }
 
 /// How long typing pauses before Notion is asked.
@@ -99,7 +101,7 @@ pub fn QuickOpen.query_changed(mut q: QuickOpen, mut n: notion.Notion) {
 /// Whether Notion's own answer for the query is still to come.
 pub fn QuickOpen.waiting(q: QuickOpen) -> bool { q.asking }
 
-priv fn QuickOpen.poll(mut q: QuickOpen, mut n: notion.Notion, now: f64, mut tx: Tx) -> bool {
+fn QuickOpen.poll(mut q: QuickOpen, mut n: notion.Notion, now: f64, mut tx: Tx) -> bool {
     // The first titles arrive while it's open, just after connecting; and Notion may be turned
     // off in another window.
     if q.titles.entries().is_empty() || !n.is_on() { q.titles = n.titles() }
@@ -121,11 +123,11 @@ pub enum Sheet { Settings, Shortcuts }
 priv const TOAST: f64 = 4.0
 priv const TOAST_PROBLEM: f64 = 6.0
 
-priv struct Reload {
-    priv path: str
-    priv due: f64
-    priv since: f64
-    priv doubted: bool = false
+struct Reload {
+    path: str
+    due: f64
+    since: f64
+    doubted: bool = false
 }
 
 priv const RELOAD_WAIT: f64 = 0.1
@@ -136,9 +138,9 @@ priv const RELOAD_DOUBT: f64 = 0.3
 pub struct Shared {
     pub prefs: data.prefs.Store
     pub notion: notion.Notion
-    pub omarchy: data.omarchy.Omarchy = data.omarchy.Omarchy {}
+    pub omarchy: data.omarchy.Omarchy = data.omarchy.Omarchy.new()
     pub omarchy_palette: Option<look.Palette> = .None
-    pub windows: mdow.windows.Table = mdow.windows.Table {}
+    pub windows: mdow.windows.Table = mdow.windows.Table.new()
     /// The system's own light or dark, whatever the windows are drawn in.
     pub system_dark: bool = false
     pub reduced_motion: bool = false
@@ -171,63 +173,63 @@ pub struct App {
     pub panel: Option<Sheet> = .None
     pub tabs: Vec<Tab> = []
     pub active: u64 = 0
-    pub tab_drag: kit.TabDrag = kit.TabDrag {}
+    pub tab_drag: kit.TabDrag = kit.TabDrag.new()
     pub prefs: data.prefs.Prefs
-    priv prefs_revision: u64
-    pub media: media.Media = media.Media {}
+    prefs_revision: u64
+    pub media: media.Media = media.Media.new()
     pub files_filter: kit.TextEdit = kit.TextEdit.new("")
-    pub folder_search: data.search.FolderSearch = data.search.FolderSearch {}
+    pub folder_search: data.search.FolderSearch = data.search.FolderSearch.new()
     pub search_query: kit.TextEdit = kit.TextEdit.new("")
     pub find: Option<FindState> = .None
-    priv find_origin: u64 = 0
+    find_origin: u64 = 0
     pub find_unvisited: bool = false
-    priv last_find: str = ""
+    last_find: str = ""
     /// The pane, version and match find was closed on.
-    priv last_match: Option<(u64, u64, u64)> = .None
+    last_match: Option<(u64, u64, u64)> = .None
     /// Scroll to find's current match once the document's rows are laid out.
     pub reveal_find: bool = false
     /// The tab last scrolled into the tab strip's view.
-    priv shown_tab: Option<u64> = .None
+    shown_tab: Option<u64> = .None
     pub quick_open: Option<QuickOpen> = .None
     pub sheet: Option<Sheet> = .None
     pub themes: Option<mdow.themes.ThemePicker> = .None
     /// The themes unfolded in Settings: the dark ones, or the light.
     pub themes_shown: Option<bool> = .None
-    pub edge_drag: kit.SplitDrag = kit.SplitDrag {}
-    pub toasts: kit.Toasts = kit.Toasts {}
+    pub edge_drag: kit.SplitDrag = kit.SplitDrag.new()
+    pub toasts: kit.Toasts = kit.Toasts.new()
     pub popup: Option<mdow.popups.Popup> = .None
     /// The picture open large, and how far it's zoomed and panned.
     pub zoomed: Option<reader.Zoomed> = .None
     /// The picture ← or → went to, while it loads.
     pub zoom_next: Option<reader.Zoomed> = .None
-    pub picture_zoom: kit.ImageZoom = kit.ImageZoom {}
+    pub picture_zoom: kit.ImageZoom = kit.ImageZoom.new()
     pub companion: companion.Companion = companion.Companion {}
     pub selection: kit.Selection = kit.Selection {}
     pub tips: kit.Tips = kit.Tips {}
     /// The Notion token, as it's typed in Settings.
-    pub notion_token: kit.SecretInput = kit.SecretInput {}
-    priv notion_revision: u64 = 0
+    pub notion_token: kit.SecretInput = kit.SecretInput.empty()
+    notion_revision: u64 = 0
     /// The Notion pages in front, and whether this window was too, when they were last looked at.
-    priv notion_front: (Vec<str>, bool) = ([], false)
+    notion_front: (Vec<str>, bool) = ([], false)
     /// The page whose saved copy the reader was told is out of date.
-    priv notion_told: Option<str> = .None
-    pub watcher: data.watch.Watcher = data.watch.Watcher {}
+    notion_told: Option<str> = .None
+    pub watcher: data.watch.Watcher = data.watch.Watcher.new()
     /// The code block copied last, and until when its button says so.
     pub copied_code: Option<(u64, f64)> = .None
     pub clock: f64 = 0.0
     pub focused: bool = false
     pub window_width: f32 = 1.0e9
     pub window_height: f32 = 800.0
-    priv next_id: u64 = 1
-    priv reloads: Vec<Reload> = []
-    priv watch_dirty: bool = true
+    next_id: u64 = 1
+    reloads: Vec<Reload> = []
+    watch_dirty: bool = true
     pub assets_dirty: bool = true
     /// The theme assets were last requested for.
-    priv assets_palette: Option<u32> = .None
-    priv theme_revision: u64 = 0
-    priv assets_font: f32 = 0.0
-    priv actions_done: u64 = 0
-    priv saved_session: Vec<str> = []
+    assets_palette: Option<u32> = .None
+    theme_revision: u64 = 0
+    assets_font: f32 = 0.0
+    actions_done: u64 = 0
+    saved_session: Vec<str> = []
 }
 
 priv const SQUEEZED_CARD: f32 = 280.0
@@ -245,7 +247,7 @@ pub fn App.id(mut s: App) -> u64 {
 }
 
 /// The index of the tab in front.
-priv fn App.front(s: App) -> u64 { std.num.min(s.active, s.tabs.len() - 1) }
+fn App.front(s: App) -> u64 { std.num.min(s.active, s.tabs.len() - 1) }
 pub fn App.tab(s: App) -> view Tab from { s } { s.tabs[s.front()] }
 /// Changes the tab in front.
 pub fn App.tab_mut<R>(mut s: App, change: |mut Tab| -> R) -> R {
@@ -262,11 +264,6 @@ pub fn App.place_of(s: App, id: u64) -> Option<(u64, u64)> {
         if s.tabs[ti].panes.find_index({ p => p.id == id }) is .Some(pi) { return .Some((ti, pi)) }
     }
     .None
-}
-
-pub fn App.pane(s: App, id: u64) -> Option<view Pane> from { s } {
-    let .Some((ti, pi)) = s.place_of(id) else { return .None }
-    .Some(s.tabs[ti].panes[pi])
 }
 
 /// Changes pane `id`, while it's open. Whether it is.
@@ -305,7 +302,7 @@ pub fn App.sidebar_max_width(s: App) -> f32 {
 
 pub fn App.sidebar_width(s: App) -> f32 { std.num.min(s.prefs.sidebar_width, s.sidebar_max_width()) }
 
-priv fn App.make_room_for_sidebar(mut s: App) -> bool {
+fn App.make_room_for_sidebar(mut s: App) -> bool {
     let hidden = s.prefs.sidebar_open && !s.sidebar_shown()
     if hidden { s.companion.hide() }
     hidden
@@ -450,7 +447,7 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
     // come forward.
     if s.sync_files() { changed = true }
     let tab: view Tab = s.tabs[front]
-    if s.folder_search.poll(tab.folder, data.space.trim(s.search_query.text), g.headless, {
+    if s.folder_search.poll(tab.folder, data.space.trim(s.search_query.text), g.headless, { =>
         let paths: Vec<str> = []
         if tab.scan is .Some(scan) { data.files.flatten_files(scan.tree, mut paths) }
         paths
@@ -461,7 +458,7 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
 
 /// Holds pane `id` at the first row on the page a reload in this handler leaves, if the top one
 /// goes. While it stays, the list holds the page by it.
-priv fn App.hold_place(mut s: App, id: u64) {
+fn App.hold_place(mut s: App, id: u64) {
     let _ = s.pane_mut(id) { mut p =>
         let place = p.list.anchors(PLACE_ROWS)
         if p.first_left(place) is .Some(i) && i > 0 { p.list.scroll_to_anchor(place[i]) }
@@ -470,7 +467,7 @@ priv fn App.hold_place(mut s: App, id: u64) {
 
 priv fn sync_tree(mut t: Tab, filter: str) -> bool {
     let .Some(folder) = t.folder else { return false }
-    let doc: Option<str> = if t.path() is .Some(path) { .Some(path.clone()) } else { .None }
+    let doc: Option<str> = if t.path() is .Some(path) { .Some(path.to_owned()) } else { .None }
     t.files.sync(folder, filter, doc)
 }
 
@@ -478,7 +475,7 @@ pub fn App.sync_files(mut s: App) -> bool {
     sync_tree(mut s.tabs[s.front()], s.files_filter.text)
 }
 
-pub fn App.request_assets(mut s: App, g: Shared) {
+pub fn App.request_assets(mut s: App, g: Shared) needs { std.sys.Fs } {
     let p = s.palette(g)
     let st = s.read_style()
     let wanted: Vec<reader.Wanted> = []
@@ -492,9 +489,8 @@ pub fn App.request_assets(mut s: App, g: Shared) {
     let keys = Set.new<str>()
     for w in wanted {
         match w {
-            // Still on its way from Notion.
-            .Image(.File(path)) if g.notion.awaits(path) => {}
-            .Image(src) => s.media.request_image(src)
+            // Not one still on its way from Notion.
+            .Image(src) => if !(src is .File(path) && g.notion.awaits(path)) { s.media.request_image(src) }
             .Math(tex, size) => s.media.request_math(tex, p, size)
             .InlineMath(tex, size) => s.media.request_inline_math(tex, p, size)
         }
@@ -504,7 +500,7 @@ pub fn App.request_assets(mut s: App, g: Shared) {
     s.media.retain(keys)
 }
 
-priv fn App.update_watches(mut s: App) {
+priv fn App.update_watches(mut s: App) needs { std.sys.Fs } {
     let files = Set.new<str>()
     // inotify needs a watch per folder, and a recursive one would walk all of it, hidden and
     // ignored folders too (all of a home folder, on the main thread): so only the folders the
@@ -512,7 +508,7 @@ priv fn App.update_watches(mut s: App) {
     let dirs = Set.new<str>()
     for t in s.tabs {
         for pane in t.panes {
-            if pane.path() is .Some(path) { let _ = files.insert(path.clone()) }
+            if pane.path() is .Some(path) { let _ = files.insert(path.to_owned()) }
         }
         if t.scan is .Some(scan) {
             for d in scan.dirs { let _ = dirs.insert(d.clone()) }
@@ -532,11 +528,11 @@ pub fn App.handle_changes(mut s: App, changes: [str], mut tx: Tx) -> bool needs 
         let tab: view Tab = s.tabs[ti]
         let .Some(folder) = tab.folder else { continue }
         let .Some(scan) = tab.scan else { continue }
-        let base = data.files.real(folder)
+        let base = data.files.real(folder.clone())
         // The scan lists paths under the folder as it was opened.
         let paths: Vec<str> = []
         for c in real {
-            if data.files.strip_prefix(c, base) is .Some(rel) { paths.push(std.path.join(folder, rel)) }
+            if data.files.strip_prefix(c, base) is .Some(rel) { paths.push("$folder/$rel") }
         }
         if paths.any({ p => scan.changed_by(folder, p) }) { rescans.push(ti) }
         // An edit leaves the listing as it was, but not what search finds.
@@ -550,7 +546,9 @@ pub fn App.handle_changes(mut s: App, changes: [str], mut tx: Tx) -> bool needs 
     let open: Vec<str> = []
     for t in s.tabs {
         for p in t.panes {
-            if p.path() is .Some(path) && !open.contains(path) && real.contains(data.files.real(path)) { open.push(path.clone()) }
+            let .Some(here) = p.path() else { continue }
+            let path = here.to_owned()
+            if !open.contains(path) && real.contains(data.files.real(path)) { open.push(move path) }
         }
     }
     let now = s.clock
@@ -623,7 +621,7 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
 }
 
 /// Scans tab `ti`'s folder again, keeping the Files tree's open folders, and searches it again.
-priv fn App.rescan_tab(mut s: App, ti: u64) needs { std.sys.Fs } {
+fn App.rescan_tab(mut s: App, ti: u64) needs { std.sys.Fs } {
     let folder = s.tabs[ti].folder.clone()
     if folder is .Some(folder) {
         let scan = data.files.scan_folder(folder)
@@ -636,7 +634,7 @@ priv fn App.rescan_tab(mut s: App, ti: u64) needs { std.sys.Fs } {
 }
 
 /// The rows a frame drew. Whether what shows of them elsewhere changed: the outline's place.
-pub fn App.rows_visible(mut s: App, g: Shared, pane: u64, rows: doc.Range) -> bool {
+pub fn App.rows_visible(mut s: App, g: Shared, pane: u64, rows: doc.Range) -> bool needs { std.sys.Fs } {
     let changed = false
     let open = s.pane_mut(pane) { mut p =>
         if p.visible.start == rows.start && p.visible.end == rows.end { return }
@@ -672,7 +670,7 @@ pub fn App.read_style(s: App) -> reader.ReadStyle {
 /// The tabs to restore at the next launch.
 pub fn App.session(s: App) -> Vec<str> {
     let out: Vec<str> = []
-    for t in s.tabs { if t.path() is .Some(path) { out.push(path.clone()) } }
+    for t in s.tabs { if t.path() is .Some(path) { out.push(path.to_owned()) } }
     out
 }
 

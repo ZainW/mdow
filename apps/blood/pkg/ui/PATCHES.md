@@ -151,6 +151,15 @@ It is now, and three faults in it are fixed:
 Checked under a private headless sway with a fake input method (`kit/tools/wayland`): the composing
 text shows underlined in the field and the committed word lands in it.
 
+### File drops (`wayland_linux.c`, `shell_linux.c`, `window/drop.blood`)
+
+The Wayland data device accepts `text/uri-list` with the copy action. Its receive pipe joins
+the display poll with bounded, nonblocking reads; the offer is finished on EOF and released on
+cancellation, failure, timeout or close. `EV_FILE_DROP` wakes the loop. `Window.take_drop()` (or
+`ui.take_drop_at(handle)`) drains decoded local paths in order and ignores comments, remote URIs
+and malformed entries. The text clipboard still uses its own selection and MIME negotiation.
+`ui.app.Shell.on_drop(msg)` routes the notification to the app's handler.
+
 ## The focus ring's look (`slab/slab.blood`, `gpu/encode.blood`, `step.blood`)
 
 The engine draws the keyboard's focus ring itself: the theme's text at 0.8, 1.5 points wide,
@@ -229,6 +238,11 @@ storage still grows only as it is used. Two tests that spelled out the old numbe
 `Style.offset_x` and `offset_y` move a box and its descendants without moving its siblings.
 Mdow uses them to scroll and reorder tabs in a clipped strip, and to pan a zoomed picture
 past the top or leading edge. Layout, pointer hit testing and accessibility all see the shift.
+
+## Unhandled window keys (`view.blood`, `slab/slab.blood`, `step.blood`)
+
+`View.on_window_key` is a single fallback for unhandled presses after focused inputs, scoped
+bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the host repeat bit.
 
 ## Looked at, not patched
 

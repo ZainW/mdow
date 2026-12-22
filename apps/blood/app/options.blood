@@ -1,7 +1,7 @@
 /// The command line.
 namespace mdow
 
-priv const USAGE: str = """
+const USAGE: str = """
     usage: mdow [FILE or FOLDER]...
       --list-scenes       print the scene names and exit
       --scene NAME        start in a named state

@@ -1,0 +1,138 @@
+namespace companion
+
+/// Settings that name `agent`.
+priv fn named(agent: companion.agents.Agent) -> data.prefs.Prefs { data.prefs.Prefs { companion_agent: agent.raw() } }
+
+test "the saved agent reaches empty chats but never drops one" {
+    let prefs = named(.OpenCode)
+    let c = Companion.new(prefs)
+    c.agent = .Claude
+    c.conversation.append_user_message("Hello")
+    c.follow_default(prefs, false)
+    assert c.agent == .Claude && c.conversation.messages.len() == 1
+    c.new_chat(prefs)
+    assert c.agent == .OpenCode
+
+    c.agent = .Claude
+    c.follow_default(prefs, false)
+    assert c.agent == .OpenCode
+
+    c.agent = .Claude
+    c.conversation.append_user_message("Hello")
+    c.shutdown()
+    assert c.conversation.messages.is_empty() && c.agent == .OpenCode
+}
+
+test "opening the panel looks for the agent, once" {
+    let prefs = named(.Codex)
+    let c = Companion.new(prefs)
+    assert c.jobs[0] is .Hello && c.jobs.len() == 1
+    c.jobs.clear()
+    assert !c.poll(1.0) && c.jobs.is_empty()
+    c.toggle(prefs, .Some("/docs/a.md"), .None)
+    assert c.open && c.focus_composer && c.directory == "/docs"
+    let _ = c.poll(1.0)
+    let _ = c.poll(1.0)
+    assert c.jobs.len() == 2 && c.jobs[0] is .Visible(true)
+    assert c.jobs[1] is .Connect { agent: .Codex, directory, .. } && directory == "/docs"
+    // An agent that is there isn't looked for again.
+    c.land(.State(.{ agent: .Codex, status: .Some(.{ availability: .Available }), models: companion.types.ModelState { stale: false } }))
+    assert c.poll(1.0) && c.is_available() && !c.poll(1.0)
+    c.toggle(prefs, .None, .None)
+    let _ = c.poll(1.0)
+    c.jobs.clear()
+    c.toggle(prefs, .None, .Some("/docs"))
+    let _ = c.poll(1.0)
+    assert c.jobs.len() == 1 && c.jobs[0] is .Visible(true)
+}
+
+test "a question carries what the window shows, and a Notion page nothing else" {
+    let prefs = named(.OpenCode)
+    let c = Companion.new(prefs)
+    c.conversation.add_tag(companion.types.ContextTag.new("/docs/b.md"))
+    c.jobs.clear()
+    c.send(prefs, "  ", Context {}, 1.0)
+    assert c.jobs.is_empty()
+    c.send(prefs, " Why? ", Context { path: .Some("/docs/sub/a.md"), folder: .Some("/docs") }, 1.0)
+    assert c.jobs[0] is .Send { text, tags, directory, epoch: 0, .. } && text == "Why?" && tags.len() == 1 && directory == "/docs"
+    assert c.conversation.messages[0].context == .Some("a.md  @b.md") && c.conversation.streaming
+    // One at a time.
+    c.send(prefs, "And?", Context {}, 1.0)
+    assert c.jobs.len() == 1
+
+    c.stop()
+    assert c.jobs[1] is .Stop(1)
+    c.send(prefs, "Summarize", Context { path: .Some("/notion/x/page.md"), name: .Some("Plans"), folder: .Some("/docs"), page: true }, 1.0)
+    assert c.jobs[2] is .Send { tags, directory, epoch: 1, .. } && tags.is_empty() && directory == "/notion/x"
+    assert c.conversation.messages[2].context == .Some("Plans") && c.conversation.tags.len() == 1
+}
+
+test "a screen reader hears of edits, errors and the end of a reply" {
+    let prefs = named(.OpenCode)
+    let c = Companion.new(prefs)
+    c.open = true
+    c.send(prefs, "Fix it", Context {}, 1.0)
+    let _ = c.poll(1.0)
+    assert c.said.is_empty() && c.due(1.0) == .Some(2.01) && c.working_for(3.5) == .Some(2)
+    let file = companion.types.FileChange { path: "/a.md", display_path: "a.md", status: .Modified }
+    c.land(.Update(.Change { tool_call_id: "e", permission_id: .Some("p"), status: .Pending, files: .Some([file]), error: .None }))
+    // Nothing shows until the next turn of the loop.
+    assert c.conversation.pending_change().is_none()
+    assert c.poll(2.0) && c.said == [.{ text: "Suggested edit to a.md, waiting for review", urgent: true }]
+    assert c.pending_review_paths() == ["/a.md"] && !c.escape()
+    assert !c.poll(2.0) && c.said.len() == 1
+    c.review("p", .Approve)
+    assert c.conversation.pending_change().is_none()
+    c.land(.ReviewFailed { tool_call_id: "e", permission_id: .Some("p") })
+    c.land(.Error("No"))
+    let _ = c.poll(2.0)
+    assert c.conversation.pending_change().is_some() && c.said[1] == .{ text: "No", urgent: true }
+    c.review("p", .Reject)
+    c.land(.Update(.Done("t")))
+    let _ = c.poll(3.0)
+    assert c.said[c.said.len() - 1] == .{ text: "Reply finished", urgent: false } && c.due(3.0).is_none()
+}
+
+priv fn offered(id: str) -> companion.types.ModelOption {
+    .{ value: id.clone(), name: id.clone(), provider_id: "Anthropic", provider_name: "Anthropic" }
+}
+
+test "a chat keeps its own model over the shared list" {
+    let prefs = named(.Claude)
+    let c = Companion.new(prefs)
+    let models = companion.types.ModelState { options: [offered("opus"), offered("haiku")], current: .Some("opus"), stale: false }
+    c.land(.Session(.{ agent: .Claude, model: "haiku", effort: .Some("low") }))
+    c.land(.State(.{ agent: .Claude, status: .Some(.{ availability: .Available }), models: models.clone() }))
+    assert c.poll(0.0) && c.models.current == .Some("haiku") && c.models.effort == .Some("low")
+    c.select_model(mut prefs, "gone")
+    assert c.conversation.error == .Some("gone isn’t available any more. Choose another model.") && prefs.companion_agent_models.is_empty()
+    c.jobs.clear()
+    c.select_model(mut prefs, "opus")
+    c.select_effort(mut prefs, "high")
+    assert prefs.companion_agent_models.get_cloned("claude") == .Some("opus") && prefs.companion_efforts.get_cloned("claude/opus") == .Some("high")
+    assert c.jobs[0] is .SwitchModel { value, settings, .. } && value == "opus" && settings.models.get_cloned("claude") == .Some("opus")
+    assert c.jobs[1] is .SwitchEffort { value, .. } && value == "high"
+    // Another agent starts a new chat, and what is known of the old one stays.
+    c.choose_agent(mut prefs, .Codex)
+    assert prefs.companion_agent == "codex" && c.agent == .Codex && c.status.is_none() && c.models.current.is_none()
+    c.choose_agent(mut prefs, .Claude)
+    assert c.is_available() && c.models.current == .Some("opus")
+}
+
+test "the sample is the same whenever the clock starts" {
+    for state in ["", "working", "empty", "missing", "outdated", "failed"] {
+        let c = Companion { sample: .{ state: state.clone() } }
+        c.demo()
+        assert c.poll(5000.0) && !c.poll(5000.0)
+        assert c.jobs.len() == 1 && c.is_available() == !(state is "missing" | "outdated" | "failed")
+        assert c.conversation.messages.len() == if state == "working" { 4 } else if state == "" { 2 } else { 0 }
+        if state == "working" { assert c.working_for(5000.0) == .Some(7) }
+        // Nothing real shows over it.
+        c.land(.State(.{ agent: .OpenCode }))
+        assert !c.poll(5000.0)
+    }
+    let ready = Companion {}
+    ready.demo_ready()
+    let _ = ready.poll(9.0)
+    assert ready.open && ready.conversation.messages.is_empty() && ready.is_available()
+}

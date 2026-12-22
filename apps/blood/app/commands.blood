@@ -105,7 +105,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
                 tx.copy_text(notion.page_url(id))
                 s.show_toast("Link copied")
             } else if s.here().path() is .Some(p) {
-                tx.copy_text(p.clone())
+                tx.copy_text(p.to_owned())
                 s.show_toast("Path copied")
             }
         }
@@ -116,7 +116,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
                 p.sidebar_mode = .Search
             }
             let _ = s.make_room_for_sidebar()
-            let selected = data.space.trim(tx.selected)
+            let selected = data.space.trim(s.selection.text())
             if !selected.is_empty() && !selected.contains("\n") { s.search_query.replace_text(selected) }
             s.focus_folder_search()
         }
@@ -129,7 +129,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             s.find_step(false)
         }
         .UseSelectionForFind => {
-            let selected = data.space.trim(tx.selected)
+            let selected = data.space.trim(s.selection.text())
             if !selected.is_empty() {
                 s.start_find()
                 if s.find is .Some(f) { f.query.replace_text(selected) }
@@ -153,7 +153,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             if mode == .Search && s.prefs.sidebar_open { s.focus_folder_search() }
         }
         .ToggleCompanion => {
-            let path: Option<str> = if s.here().path() is .Some(p) { .Some(p.clone()) } else { .None }
+            let path: Option<str> = if s.here().path() is .Some(p) { .Some(p.to_owned()) } else { .None }
             let folder = s.tab().folder.clone()
             s.companion.toggle(s.prefs, path, folder)
         }
@@ -203,7 +203,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
         .PreviousTab => s.select_tab((s.active + s.tabs.len() - 1) % s.tabs.len())
         // ⌘9 is the last tab, as in browsers.
         .SelectTab(i) => s.select_tab(if i >= 8 { s.tabs.len() - 1 } else { i })
-        .JumpToSelection => if tx.selected_row is .Some((pane, row)) {
+        .JumpToSelection => if s.selection.start() is .Some((pane, row)) {
             let _ = s.pane_mut(pane) { mut p => p.list.scroll_center(row) }
         }
         .ConnectNotion => {
@@ -226,7 +226,7 @@ priv fn App.show_sheet(mut s: App, mut g: Shared, kind: Sheet) {
 priv fn App.start_find(mut s: App) {
     let id = s.here().id
     s.find_origin = s.here().visible.start
-    let there = if s.find is .Some(f) { .Some(f.pane) } else { Option<u64>.None }
+    let there = if s.find is .Some(f) { Option.Some(f.pane) } else { Option<u64>.None }
     match there {
         .None => s.open_find()
         .Some(pane) if pane != id => {
