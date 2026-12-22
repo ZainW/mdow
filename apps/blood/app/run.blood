@@ -87,6 +87,7 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
     for (id, effect) in move effects {
         match move effect {
             .Copy(text) => { let _ = r.with_window(id) { sh => let _ = sh.clipboard_write(text) } }
+            .Announce(text) => { let _ = r.with_window(id) { sh => let _ = sh.a11y_announce(text, true) } }
             .OpenUrl(url) => send(out, .Open(id, move url))
             .RevealPath(path) => send(out, .Reveal(id, move path))
             .Launch(l) => send(out, .Launch(id, move l))
