@@ -1,5 +1,53 @@
 namespace companion.acp
 
+test "diffs a one line fix with context" {
+    let (patch, add, del) = unified_diff("a.md", "# A\n\nTeh fox.\nEnd\n", "# A\n\nThe fox.\nEnd\n")
+    assert add == 1 && del == 1
+    assert patch.ends_with("@@ -1,4 +1,4 @@\n # A\n \n-Teh fox.\n+The fox.\n End\n")
+    assert patch.lines().filter({ s => s.starts_with("@@ ") }).len() == 1
+    assert patch == "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -1,4 +1,4 @@\n # A\n \n-Teh fox.\n+The fox.\n End\n"
+    let (_, more, less) = unified_diff("b.md", "", "new\nfile\n")
+    assert more == 2 && less == 0
+}
+
+test "separated hunks, missing line endings and binary previews" {
+    let same = "Heading\n1\n2\n3\n4\n5\n6\n7\n8\n"
+    let (patch, add, del) = unified_diff("x", "a\n${same}b", "A\n${same}B\n")
+    assert add == 2 && del == 2
+    assert patch.contains("@@ -8,4 +8,4 @@ Heading\n 6\n 7\n 8\n-b\n\\ No newline at end of file\n+B\n")
+    assert unified_diff("x", "a", "a\n").0.ends_with("-a\n\\ No newline at end of file\n+a\n")
+    assert unified_diff("x", "a\0", "").0.ends_with("Binary files a/x and b/x differ\n")
+}
+
+test "translates chunks tools and declines" {
+    let t = Translator.new("/docs")
+    let thought = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Hm"}}"#)?)
+    assert thought == [.Thinking("Hm")]
+    let start = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Read /docs/a.md","kind":"read","status":"pending","rawInput":{"path":"/docs/a.md"}}"#)?)
+    assert start[0] is .ThinkingDone
+    assert start[1] is .Tool(tool) && tool.name == "Read a.md" && tool.kind == .Some("read")
+    let finish = std.json.Value.parse(r#"{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}"#)?
+    let done = t.translate(finish)
+    assert done[0] is .Tool(tool) && tool.state == .Completed && tool.name == "Read a.md"
+    assert done[1] is .Citation(c) && c.path == "/docs/a.md"
+    assert t.translate(finish).len() == 1
+    let denied = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"mdow_declined","toolCall":{"toolCallId":"t2","title":"ls","kind":"execute"}}"#)?)
+    assert denied[0] is .Tool(tool) && tool.kind == .Some("declined") && tool.state == .Cancelled
+}
+
+test "edits become change cards" {
+    let t = Translator.new("/docs")
+    let call = std.json.Value.parse(r#"{"sessionUpdate":"tool_call","toolCallId":"e1","title":"Edit a.md","kind":"edit","status":"pending","content":[{"type":"diff","path":"/docs/a.md","oldText":"teh\n","newText":"the\n"}]}"#)?
+    assert t.translate(call).is_empty()
+    let card = t.permission("acp-1", call)
+    assert card is .Change { permission_id: .Some("acp-1"), status: .Pending, files: .Some(files), .. } && files[0].display_path == "a.md"
+    let done = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"completed"}"#)?)
+    assert done[0] is .Change { status: .Applied, .. }
+    t.declined("e1")
+    let late = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"failed"}"#)?)
+    assert late[0] is .Change { status: .Rejected, .. }
+}
+
 test "paths stay in the folder and errors keep their end" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
