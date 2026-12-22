@@ -31,6 +31,7 @@ fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
     for s in d.windows {
         if s.watcher.fd() is .Some(fd) { sh.fd(fd, Event { window: s.key, msg: .Woken }) }
     }
+    if d.signals is .Some(fd) { sh.fd(fd, Event { window: mdow.windows.MAIN, msg: .Woken }) }
     if d.wake is .Some(at) { sh.at(POLL, at, Event { window: mdow.windows.MAIN, msg: .Woken }) }
 }
 
@@ -69,6 +70,9 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64) needs { ui
             if mdow.pages.pictures(mut d.windows[i], mut sh, now, mut tx) { d.changed = true }
             let dropped = sh.take_drop()
             if !dropped.is_empty() { d.windows[i].open_paths(mut d.shared, dropped); d.changed = true }
+        }
+        for said in std.mem.take(mut d.windows[i].companion.said) {
+            let _ = r.with_window(key) { sh => let _ = sh.a11y_announce(said.text, !said.urgent) }
         }
         if std.mem.take(mut d.changed) { r.invalidate(key) }
         d.keep(key, move tx)
@@ -205,8 +209,8 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
 /// One turn after another until the main window closes.
 priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
               orders: std.sync.Channel<companion.service.Order>
-              replies: std.sync.Channel<Reply>, fonts: Fonts, move steps: Vec<mdow.actions.Step>) -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+              replies: std.sync.Channel<Reply>, fonts: Fonts, move steps: Vec<mdow.actions.Step>, signals: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Signals, ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let dressed = Set.new<u64>()
     let next_step: u64 = 0
     let step_at: u64 = 1_000_000_000
@@ -231,6 +235,11 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
             step_at = now + 1_000_000_000
             r.invalidate_all()
         }
+        if (try std.sys.Signals.try_recv(signals)) is .Ok(.Some(s)) {
+            // Told to end from outside: it quits as it does by itself, so the agents end too.
+            d.code = (128 + std.sys.Signal.number(s)).to_u8()
+            d.quitting = true
+        }
         tend(mut d, mut r, now)
         let asked = d.jobs()
         for j in move asked {
@@ -241,7 +250,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         }
         perform(mut d, mut r, jobs)
         if next_step < steps.len() { d.wake = .Some(std.num.min(d.wake ?? step_at, step_at)) }
-        if d.quitting { return 0 }
+        if d.quitting { return d.code }
         if !turn(mut r, mut d) { return 0 }
         if r.open_error_count() != 0 {
             std.sys.Stdio.eprintln("Couldn’t open a window.")
@@ -252,12 +261,17 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
 
 /// Opens the windows and runs the app until it's closed.
 fn run(move g: Shared, opt: Options, fonts: Fonts) -> u8
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll
-            ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks } {
+    needs { std.sys.Signals, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll
+            ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks } fails { std.sys.IoError } {
+    // Before anything starts a thread: they all have to leave these signals to the loop.
+    let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
+    defer { let _ = try signals.close() }
     let d = Desk { shared: move g }
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) { d.signals = .Some(fd.raw_fd()) }
     d.open(mdow.windows.MAIN, paths_in(opt.rest, working_folder()))
     if !opt.scene.is_empty() {
         let tx = Tx {}
+        d.windows[0].companion.sample = companion.Sample.from_env()
         if !mdow.scenes.apply(opt.scene, std.sys.Env.var("MDOW_THEME") ?? "", mut d.shared, mut d.windows[0], mut tx) {
             std.sys.Stdio.eprintln("Unknown scene: ${opt.scene} (see --list-scenes)")
             return 2
@@ -285,7 +299,7 @@ fn run(move g: Shared, opt: Options, fonts: Fonts) -> u8
         let c = fork { worker(jobs, replies, host) }
         let e = fork { worker(jobs, replies, host) }
         let service = fork { attend(orders, replies, pages, host) }
-        let status = drive(mut d, mut r, jobs, orders, replies, fonts, move steps)
+        let status = drive(mut d, mut r, jobs, orders, replies, fonts, move steps, signals)
         d.stop()
         jobs.close()
         orders.close()
