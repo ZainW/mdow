@@ -9,7 +9,7 @@ priv fn has_extension(path: str, any: [str]) -> bool {
     among(ext.ascii_lower_str(), any)
 }
 
-priv fn among(name: str, any: [str]) -> bool {
+pub fn among(name: str, any: [str]) -> bool {
     for one in any {
         if one == name { return true }
     }
@@ -22,12 +22,9 @@ pub fn is_html(path: str) -> bool { has_extension(path, HTML_EXTENSIONS) }
 
 pub fn is_document(path: str) -> bool { is_markdown(path) || is_html(path) }
 
+/// Why a document couldn’t be read.
 @derive(Copy, Eq, Show)
 pub enum ErrorKind { NotFound, PermissionDenied, Deleted, ReadError, TooLarge }
-
-/// Why a document couldn't be read.
-@derive(Copy, Eq, Show)
-pub struct Unread { pub kind: ErrorKind }
 
 pub fn ErrorKind.title(k: ErrorKind) -> str {
     match k {
@@ -52,20 +49,20 @@ pub fn ErrorKind.body(k: ErrorKind) -> str {
 /// The largest document Mdow reads; past it parsing and drawing would take gigabytes.
 pub const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024
 
-pub fn read_document(path: str) -> str needs { std.sys.Fs } fails { Unread } {
+pub fn read_document(path: str) -> str needs { std.sys.Fs } fails { ErrorKind } {
     let bytes = read_bounded(path, MAX_DOCUMENT_BYTES)?
     std.text.from_utf8_lossy(bytes.view_of())
 }
 
 /// The bytes of the file at `path`, no more than `max` of them. Only regular files: a pipe never
 /// answers and a device never ends.
-pub fn read_bounded(path: str, max: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Unread } {
-    let meta = try { data.paths.metadata(path)? } catch { std.sys.IoError { kind, .. } => fail Unread { kind: error_kind(kind) } }
-    if !(meta.kind is .File) { fail Unread { kind: .ReadError } }
-    if meta.len > max { fail Unread { kind: .TooLarge } }
+pub fn read_bounded(path: str, max: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { ErrorKind } {
+    let meta = try { data.paths.metadata(path)? } catch { std.sys.IoError { kind, .. } => fail error_kind(kind) }
+    if !(meta.kind is .File) { fail ErrorKind.ReadError }
+    if meta.len > max { fail ErrorKind.TooLarge }
     try { std.sys.Fs.read_regular_bounded(path, max)? } catch {
         // It was a file within the limit, so this one has grown past it since.
-        std.sys.IoError { kind, .. } => fail Unread { kind: if kind is .Invalid { .TooLarge } else { error_kind(kind) } }
+        std.sys.IoError { kind, .. } => { if kind is .Invalid { fail ErrorKind.TooLarge }; fail error_kind(kind) }
     }
 }
 
@@ -76,6 +73,15 @@ priv fn error_kind(kind: std.sys.IoKind) -> ErrorKind {
         _ => .ReadError
     }
 }
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { data.paths.exists(path) }
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } { data.paths.is_dir(path) }
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } { data.paths.is_file(path) }
+
+/// `path` from inside `dir`: nothing for `dir` itself, None if it isn't in it.
+pub fn strip_prefix(path: str, dir: str) -> Option<str> { data.paths.strip_prefix(path, dir) }
 
 @derive(Eq)
 pub struct TreeNode {
