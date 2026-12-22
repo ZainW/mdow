@@ -4,6 +4,25 @@
 namespace companion.client
 
 @derive(Eq, Show)
+pub struct ModelRef {
+    pub provider_id: str
+    pub id: str
+}
+
+/// `providerID/modelID`, split on the first slash (model ids may contain slashes).
+pub fn ModelRef.parse(value: str) -> Option<ModelRef> {
+    let at = (try value.find("/")).ok()?
+    if at == 0 || at + 1 == value.len() { return .None }
+    .Some(.{ provider_id: value[..at].clone(), id: value[at + 1..].clone() })
+}
+
+pub fn ModelRef.value(m: ModelRef) -> str { "${m.provider_id}/${m.id}" }
+
+priv fn ModelRef.json(m: ModelRef) -> std.json.Value {
+    companion.json.object([("providerID", .Str(m.provider_id.clone())), ("id", .Str(m.id.clone()))])
+}
+
+@derive(Eq, Show)
 pub struct ModelInfo {
     pub id: str
     pub provider_id: str
@@ -28,4 +47,314 @@ pub struct PermissionRule {
 
 pub fn PermissionRule.new(action: str, resource: str, effect: str) -> PermissionRule {
     PermissionRule { action: action.clone(), resource: resource.clone(), effect: effect.clone() }
+}
+
+@derive(Eq, Show)
+pub struct SessionInfo {
+    pub id: str
+    pub outcome: Option<str> = .None
+    /// When the session last went idle, in milliseconds since 1970.
+    pub idle: Option<f64> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum PermissionReply {
+    Once
+    /// Never sent: it would save the rule in OpenCode's global config.
+    Always
+    Reject
+}
+
+pub fn PermissionReply.as_str(r: PermissionReply) -> str {
+    match r { .Once => "once", .Always => "always", .Reject => "reject" }
+}
+
+@derive(Eq, Show)
+pub struct HttpError {
+    /// 0 when the request never got an answer.
+    pub status: u16
+    pub message: str
+}
+
+pub fn HttpError.new(status: u16, message: str) -> HttpError { HttpError { status, message: message.clone() } }
+
+/// The server's own message when the body is a JSON error, else the start of the body.
+pub fn HttpError.from_body(status: u16, body: [u8]) -> HttpError {
+    if (try std.json.Value.parse_bytes(body)) is .Ok(json) {
+        let nested: Option<str> = if json.get_view("error") is .Some(e) { companion.json.text(e, "message") } else { .None }
+        let message = nested ?? companion.json.word(json, "message")
+        if !message.is_empty() { return .{ status, message } }
+    }
+    let text = companion.outside.trim(std.text.from_utf8_lossy(body))
+    if text.is_empty() { return .{ status, message: "OpenCode returned an error ($status)." } }
+    let end: u64 = 0
+    for _ in 0..200 {
+        if end >= text.len() { break }
+        end += std.text.decode_char(text, end).len
+    }
+    .{ status, message: text[..end].clone() }
+}
+
+/// One request, as the transport sends it.
+@derive(Eq)
+pub struct Request {
+    pub method: http.Method
+    /// The path and query after the server's address.
+    pub path: str
+    pub body: Option<std.json.Value> = .None
+}
+
+/// Sends requests; tests swap in a fake.
+pub shareable service Transport {
+    /// The status and body it answered, or why it didn't.
+    fn send(url: str, authorization: str, request: Request) -> (u16, Vec<u8>) fails { companion.types.Failed };
+}
+
+priv const HEX: str = "0123456789ABCDEF"
+
+/// Escapes one path segment or query value, like `encodeURIComponent`.
+pub fn encode_component(value: str) -> str {
+    let out = ""
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let kept = std.text.is_ascii_alnum(b) || match b {
+            '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')' => true
+            _ => false
+        }
+        if kept {
+            out.push(value[i..i + 1])
+        } else {
+            let high = (b >> 4).to_u64()
+            let low = (b & 15).to_u64()
+            out.push("%")
+            out.push(HEX[high..high + 1])
+            out.push(HEX[low..low + 1])
+        }
+    }
+    out
+}
+
+pub fn location_query(directory: str) -> str { "location%5Bdirectory%5D=${encode_component(directory)}" }
+
+/// HTTP Basic credentials for the private server.
+pub fn basic_auth(password: str) -> str { "Basic ${std.enc.base64_str("opencode:$password", .Standard)}" }
+
+@derive(Eq)
+pub struct Client {
+    pub base: str
+    pub authorization: str
+}
+
+pub fn Client.new(base: str, password: str) -> Client {
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
+    Client { base: base[..end].clone(), authorization: basic_auth(password) }
+}
+
+priv fn Client.send(c: Client, method: http.Method, move path: str, move body: Option<std.json.Value>) -> Vec<u8> needs { Transport } fails { HttpError } {
+    let request = Request { method, path, body }
+    let sent = try Transport.send("${c.base}${request.path}", c.authorization, request)
+    match move sent {
+        .Err(e) => fail HttpError { status: 0, message: e.message }
+        .Ok((status, data)) => {
+            if status < 200 || status >= 300 { fail HttpError.from_body(status, data) }
+            data
+        }
+    }
+}
+
+/// The `data` of a `{ data }` envelope.
+priv fn Client.get(c: Client, move path: str) -> std.json.Value needs { Transport } fails { HttpError } {
+    let data = c.send(.Get, path, .None)?
+    let parsed = try std.json.Value.parse_bytes(data)
+    match move parsed {
+        .Ok(json) => json.get("data") ?? .Null
+        .Err(e) => fail HttpError { status: 200, message: "Unexpected answer from OpenCode: ${e}" }
+    }
+}
+
+pub fn Client.list_models(c: Client, directory: str) -> Vec<ModelInfo> needs { Transport } fails { HttpError } {
+    let data = c.get("/api/model?${location_query(directory)}")?
+    let out: Vec<ModelInfo> = []
+    if !data.is_array() { return out }
+    for i in 0..data.len() {
+        let .Some(m) = data.at_view(i) else { continue }
+        let .Some(id) = companion.json.text(m, "id") else { continue }
+        let .Some(provider_id) = companion.json.text(m, "providerID") else { continue }
+        out.push(.{ id, provider_id, name: companion.json.text(m, "name"), status: companion.json.text(m, "status") })
+    }
+    out
+}
+
+pub fn Client.list_providers(c: Client, directory: str) -> Vec<ProviderInfo> needs { Transport } fails { HttpError } {
+    let data = c.get("/api/provider?${location_query(directory)}")?
+    let out: Vec<ProviderInfo> = []
+    if !data.is_array() { return out }
+    for i in 0..data.len() {
+        let .Some(p) = data.at_view(i) else { continue }
+        let .Some(id) = companion.json.text(p, "id") else { continue }
+        out.push(.{ id, name: companion.json.text(p, "name") })
+    }
+    out
+}
+
+pub fn Client.default_model(c: Client, directory: str) -> Option<ModelRef> needs { Transport } fails { HttpError } {
+    let data = c.get("/api/model/default?${location_query(directory)}")?
+    let .Some(provider_id) = companion.json.text(data, "providerID") else { return .None }
+    let .Some(id) = companion.json.text(data, "id") else { return .None }
+    .Some(.{ provider_id, id })
+}
+
+pub fn Client.session_body(directory: str, model: Option<ModelRef>, permissions: Vec<PermissionRule>) -> std.json.Value {
+    let rules = std.buf.new<std.json.Value>()
+    for p in permissions {
+        rules.push(companion.json.object([
+            ("action", .Str(p.action.clone())),
+            ("resource", .Str(p.resource.clone())),
+            ("effect", .Str(p.effect.clone())),
+        ]))
+    }
+    let members: Vec<(str, std.json.Value)> = [
+        ("location", companion.json.object([("directory", .Str(directory.clone()))])),
+        ("permissions", .List(rules)),
+    ]
+    if model is .Some(m) { members.push(("model", m.json())) }
+    companion.json.object(members)
+}
+
+pub fn Client.create_session(c: Client, directory: str, model: Option<ModelRef>, permissions: Vec<PermissionRule>) -> str needs { Transport } fails { HttpError } {
+    let data = c.send(.Post, "/api/session", .Some(Client.session_body(directory, model, permissions)))?
+    if (try std.json.Value.parse_bytes(data)) is .Ok(json) && json.get_view("data") is .Some(d) {
+        if companion.json.text(d, "id") is .Some(id) { return id }
+    }
+    fail HttpError.new(200, "OpenCode didn’t start a chat.")
+}
+
+pub fn Client.set_instructions(c: Client, session_id: str, key: str, value: str) needs { Transport } fails { HttpError } {
+    let path = "/api/experimental/session/$session_id/instructions/entries/${encode_component(key)}"
+    let _ = c.send(.Put, path, .Some(companion.json.object([("value", .Str(value.clone()))])))?
+}
+
+/// Whether the session has finished its latest run, and how.
+pub fn Client.get_session(c: Client, session_id: str) -> SessionInfo needs { Transport } fails { HttpError } {
+    let data = c.get("/api/session/$session_id")?
+    let idle: Option<f64> = .None
+    if data.get_view("time") is .Some(time) && time.get_view("idle") is .Some(at) { idle = at.as_f64() }
+    .{
+        id: companion.json.text(data, "id") ?? session_id.clone()
+        outcome: companion.json.text(data, "outcome")
+        idle
+    }
+}
+
+pub fn Client.switch_model(c: Client, session_id: str, model: ModelRef) needs { Transport } fails { HttpError } {
+    let _ = c.send(.Post, "/api/session/$session_id/model", .Some(companion.json.object([("model", model.json())])))?
+}
+
+pub fn Client.prompt(c: Client, session_id: str, text: str) needs { Transport } fails { HttpError } {
+    let _ = c.send(.Post, "/api/session/$session_id/prompt", .Some(companion.json.object([("text", .Str(text.clone()))])))?
+}
+
+pub fn Client.interrupt(c: Client, session_id: str) needs { Transport } fails { HttpError } {
+    let _ = c.send(.Post, "/api/session/$session_id/interrupt", .None)?
+}
+
+pub fn Client.reply_permission(c: Client, session_id: str, request_id: str, decision: PermissionReply, message: Option<str>) needs { Transport } fails { HttpError } {
+    let members: Vec<(str, std.json.Value)> = [("decision", .Str(decision.as_str()))]
+    if message is .Some(m) && !m.is_empty() { members.push(("message", .Str(m.clone()))) }
+    let _ = c.send(.Post, "/api/session/$session_id/permission/$request_id/reply", .Some(companion.json.object(members)))?
+}
+
+pub fn Client.event_url(c: Client, directory: str) -> str { "${c.base}/api/event?${location_query(directory)}" }
+
+// MARK: Over loopback HTTP
+
+/// An address is itself. Mdow's server is at one of this computer's, so no name is looked up.
+priv layer NoNames: http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if http.parse_ip(host).is_some() { [host.clone()] } else { [] }
+    }
+}
+
+/// Whether `url` is plain HTTP to this computer: the password and the prompts go nowhere else.
+priv fn is_loopback(url: str) -> bool {
+    let start = "http://"
+    if !url.starts_with(start) { return false }
+    let end = start.len()
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
+    let host = url[start.len()..end].clone()
+    if host.contains("@") { return false }
+    if host.starts_with("[::1]") { return true }
+    let port = (try host.find(":")).ok() ?? host.len()
+    http.parse_ip(host[..port]).is_some() && host.starts_with("127.")
+}
+
+priv fn open(url: str, authorization: str, method: http.Method, accept: str, body: Option<std.json.Value>, timeout: http.ClientTimeout) -> http.HttpStream from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { companion.types.Failed } {
+    if !is_loopback(url) { fail companion.types.Failed { message: "$url isn’t on this computer." } }
+    let request = http.ClientRequest.new(method, url).with_timeout(timeout)
+    if body is .Some(b) { request = request.with_json_body(std.json.encode(b)) }
+    request = try { request.with_header("authorization", authorization)?.with_header("accept", accept)? }
+        catch { _ => fail companion.types.Failed { message: "The password for OpenCode can’t be sent." } }
+    let config = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: if timeout.total_ms > 0 { .Some(MAX_BODY) } else { .None } }
+    provide { http.TlsNone, NoNames } {
+        http.HttpStream.open(request, config) catch { e => fail companion.types.Failed { message: e.describe() } }
+    }
+}
+
+priv const MAX_BODY: u64 = 64 * 1024 * 1024
+
+/// The real transport.
+pub layer Loopback: Transport needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    fn send(url: str, authorization: str, request: Request) -> (u16, Vec<u8>) fails { companion.types.Failed } {
+        let timeout = http.ClientTimeout { connect_ms: 5_000, headers_ms: 0, total_ms: 60_000, idle_ms: 0 }
+        let stream = open(url, authorization, request.method, "application/json", request.body, timeout)?
+        provide { http.TlsNone } {
+            defer http.HttpStream.close(move stream)
+            let body = stream.read_all_bytes() catch { e => fail companion.types.Failed { message: e.describe() } }
+            (stream.status(), body)
+        }
+    }
+}
+
+/// Item from the event stream: it (re)connected, or an event arrived.
+@derive(Eq)
+pub enum StreamItem {
+    /// `reconnected` is false the first time.
+    Opened { reconnected: bool }
+    Event(companion.events.OpencodeEvent)
+}
+
+/// How long to wait before connecting for the `attempt`th time in a row, in ms.
+pub fn backoff(attempt: u64) -> u64 { std.num.min(250u64 << std.num.min(attempt, 5), 5_000) }
+
+/// Streams server events for a folder until the task it runs in is cancelled, reconnecting with
+/// backoff when the connection drops. Fails only for a 401. Blocks; run it in its own task.
+pub fn stream_events(c: Client, directory: str, on: |move StreamItem|) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { HttpError } {
+    let url = c.event_url(directory)
+    let attempt: u64 = 0
+    let opened = false
+    let timeout = http.ClientTimeout { connect_ms: 5_000, headers_ms: 0, total_ms: 0, idle_ms: 0 }
+    while !std.tasks.scope_cancelled() {
+        if (move try open(url, c.authorization, .Get, "text/event-stream", .None, timeout)) is .Ok(stream) {
+            provide { http.TlsNone } {
+                defer http.HttpStream.close(move stream)
+                if stream.status() == 401 {
+                    fail HttpError.new(401, "OpenCode refused Mdow’s connection. Check again to restart it.")
+                }
+                if stream.status() == 200 {
+                    attempt = 0
+                    on(.Opened { reconnected: opened })
+                    opened = true
+                    let parser = companion.events.SseParser.new()
+                    while (try stream.next_chunk()) is .Ok(.Some(chunk)) {
+                        for payload in parser.feed(chunk) {
+                            if companion.events.OpencodeEvent.parse(payload) is .Some(event) { on(.Event(event)) }
+                        }
+                    }
+                }
+            }
+        }
+        attempt += 1
+        std.tasks.sleep(std.time.millis(backoff(attempt).to_i64())) catch { std.tasks.Cancelled { .. } => return }
+    }
 }
