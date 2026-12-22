@@ -6,7 +6,11 @@ cd "$(git rev-parse --show-toplevel)"
 [ $# -gt 0 ] || set -- doc data companion agents notion media reader controls document
 for b in "$@"; do
   n=$(git rev-list --count "HEAD..blood/$b"); [ "$n" -gt 0 ] || continue
-  if ! git merge -q --no-edit "blood/$b" >/dev/null 2>&1; then
+  if ! said=$(git merge -q --no-edit "blood/$b" 2>&1); then
+    # Not a clash: another worktree had the repository locked.
+    if [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ]; then
+      echo "$said"; sleep 1; git merge -q --no-edit "blood/$b"; echo "$b: $n commits"; continue
+    fi
     left=$(git diff --name-only --diff-filter=U | grep -v 'workspace.blood$\|package.lock$' || true)
     if [ -n "$left" ]; then echo "$b: clashes in $left"; exit 1; fi
     python3 - <<'PY'
