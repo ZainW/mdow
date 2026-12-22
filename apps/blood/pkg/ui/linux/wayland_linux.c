@@ -372,7 +372,6 @@ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_
     cs->sel_offer = NULL;
     cs->sel_mime[0] = '\0';
     cs->sel_rank = 0;
-    wl_clip_clear_pend(cs);
     if (id) {
         cs->sel_offer = id;
         (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank, NULL);

@@ -202,6 +202,9 @@ past the top or leading edge. Layout, pointer hit testing and accessibility all 
 `View.on_window_key` is a single fallback for unhandled presses after focused inputs, scoped
 bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the host repeat bit.
 
+`View.edit_cursor` marks a custom `on_input` editor as a text field and gives the window the
+caret's local rectangle for input methods. Only the currently focused mark enables composition.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't
