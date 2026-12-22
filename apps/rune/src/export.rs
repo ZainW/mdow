@@ -206,13 +206,17 @@ impl Out<'_> {
                     self.blocks(c);
                     self.html.push_str("</blockquote>");
                 }
-                Block::Alert(kind, c) => {
+                Block::Alert(kind, title, c) => {
                     let (color, label) = self.p.alert(*kind);
                     let _ = write!(
                         self.html,
                         "<div class=\"alert\" style=\"border-color:{0}\"><div class=\"alert-title\" style=\"color:{0}\">{1}</div>",
                         hex(color),
-                        label
+                        match title.as_deref() {
+                            Some("•") => String::new(),
+                            Some(title) if !title.is_empty() => esc(title),
+                            _ => label.to_string(),
+                        }
                     );
                     self.blocks(c);
                     self.html.push_str("</div>");

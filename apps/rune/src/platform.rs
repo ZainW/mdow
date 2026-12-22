@@ -179,6 +179,26 @@ pub fn settings_file() -> PathBuf {
         .join("mdow/settings.json")
 }
 
+/// Where what Mdow saves for itself is kept: beside the settings on macOS, the part of AppData
+/// that stays on this computer on Windows, the XDG data folder elsewhere.
+#[cfg_attr(test, allow(dead_code))]
+pub fn data_dir() -> PathBuf {
+    let home = home();
+    if MAC {
+        return home.join("Library/Application Support/Mdow");
+    }
+    if WINDOWS {
+        return std::env::var_os("LOCALAPPDATA")
+            .map_or_else(|| home.join("AppData/Local"), PathBuf::from)
+            .join("Mdow");
+    }
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"))
+        .join("mdow")
+}
+
 const LEGACY_MAC_SETTINGS: &str = "Library/Application Support/Mdow Rune/settings.json";
 
 fn mac_settings_file(home: &Path) -> PathBuf {

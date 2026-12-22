@@ -91,7 +91,7 @@ pub(super) fn html_title(html: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
-pub(super) fn decode_entities(text: &str) -> String {
+pub(crate) fn decode_entities(text: &str) -> String {
     text.replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")

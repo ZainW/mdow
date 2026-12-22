@@ -347,21 +347,38 @@ impl Ctx<'_> {
                     .child(el().w(3.0).radius(p.r(1.5)).fill(p.quote_bar))
                     .child(inner.pl(15.0).grow(1.0).min_w(0.0).py(2.0))
             }
-            Block::Alert(kind, blocks) => {
+            Block::Alert(kind, title, blocks) => {
                 let (tint, label) = p.alert(*kind);
+                let icon_only = title.as_deref().filter(|t| crate::doc::is_icon(t));
+                let named = title.as_deref().filter(|t| !t.is_empty() && icon_only.is_none());
+                let shown = named.map_or_else(|| label.to_uppercase(), str::to_string);
                 let title = row()
                     .gap(6.0)
                     .center_y()
                     .child(icon(alert_icon(*kind), (st.size * 0.95).round()).color(tint))
                     .child(
-                        text(label.to_uppercase())
+                        text(shown)
                             .font(TextStyle {
                                 tracking: 0.6,
                                 ..theme::ui((st.size * 0.72).round().max(11.0), 600.0)
                             })
                             .color(tint),
                     );
-                let inner = self.blocks(blocks, width - 37.0, color, list_depth);
+                let line = (st.size * st.line).round();
+                let emoji = icon_only.filter(|t| *t != "•");
+                let gutter = if emoji.is_some() { (st.size * 1.75).round() } else { 0.0 };
+                let inner = self.blocks(blocks, width - 37.0 - gutter, color, list_depth);
+                let inner =
+                    match emoji {
+                        Some(emoji) => row()
+                            .w_full()
+                            .items_start()
+                            .child(row().w(gutter).h(line).center_y().child(
+                                text(emoji.to_string()).font(theme::ui(st.size * 1.1, 400.0)),
+                            ))
+                            .child(inner.grow(1.0).min_w(0.0)),
+                        None => inner,
+                    };
                 row()
                     .role("note")
                     .label(label)
@@ -378,7 +395,7 @@ impl Ctx<'_> {
                             .pr(16.0)
                             .py(12.0)
                             .gap(6.0)
-                            .child(title)
+                            .children(icon_only.is_none().then_some(title))
                             .child(inner),
                     )
             }

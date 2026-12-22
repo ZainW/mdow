@@ -178,6 +178,9 @@ fn outline(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         return empty("Open a document to see its outline.", p);
     };
     if doc.error.is_some() {
+        if s.notion_page().is_some_and(|id| crate::notion::reading(&id).is_under_way()) {
+            return empty("The outline appears with the page.", p);
+        }
         return empty("No outline: this document couldn’t be opened.", p);
     }
     if doc.html {
@@ -505,9 +508,14 @@ fn recents(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     }
     let mut c = col().w_full().px(8.0).role("list").label("Recents").focus_group();
     for (i, path) in recents.iter().enumerate() {
-        let dir = path.is_dir();
+        let glyph = files::glyph(path);
         let label = files::display_name(path);
         let detail = files::display_dir(path);
+        let help = if crate::notion::page_id(path).is_some() {
+            label.clone()
+        } else {
+            path.display().to_string()
+        };
         let path = path.clone();
         c = c.child(
             col()
@@ -520,25 +528,18 @@ fn recents(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
                 .press(p.selected)
                 .role("button")
                 .label(label.clone())
-                .help(path.display().to_string())
+                .help(help)
                 .focusable(true)
                 .focus_ring(2.0, -2.0, p.accent)
                 .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(
-                            icon(if dir { &icons::FOLDER } else { &icons::DOC }, 13.0)
-                                .color(p.tertiary),
-                        )
-                        .child(
-                            text(label)
-                                .font(theme::ui(12.5, 500.0))
-                                .color(p.text)
-                                .truncate()
-                                .grow(1.0)
-                                .min_w(0.0),
-                        ),
+                    row().gap(6.0).center_y().child(icon(glyph, 13.0).color(p.tertiary)).child(
+                        text(label)
+                            .font(theme::ui(12.5, 500.0))
+                            .color(p.text)
+                            .truncate()
+                            .grow(1.0)
+                            .min_w(0.0),
+                    ),
                 )
                 .child(
                     text(detail)

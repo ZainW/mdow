@@ -363,6 +363,9 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
 }
 
 pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, pane: u64, p: &Palette) -> El {
+    if let Some(id) = crate::notion::page_id(path) {
+        return unread(&id, &crate::files::display_name(path), pane, p);
+    }
     let sep = std::path::MAIN_SEPARATOR_STR;
     let full = crate::files::display_dir(path) + sep + &crate::files::display_name(path);
     col()
@@ -412,6 +415,76 @@ pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, pane: u64, p
                 .key("error-retry")
                 .mt(8.0),
         )
+}
+
+/// A Notion page that isn't saved here: on its way, or why it isn't.
+fn unread(id: &str, title: &str, pane: u64, p: &Palette) -> El {
+    use crate::app::Cmd;
+    use crate::notion::{Reading, page_url, reading};
+    let state = reading(id);
+    let (body, action) = match &state {
+        Reading::Loading | Reading::Done => ("Opening from Notion…".to_string(), None),
+        Reading::Disconnected => (
+            "Connect Notion to read this page here.".to_string(),
+            Some(("Connect Notion…", Cmd::ConnectNotion)),
+        ),
+        Reading::Failed(why) => (why.to_string(), Some(("Try Again", Cmd::ReloadPane(pane)))),
+    };
+    let mut view = col()
+        .key(scroll_key(pane))
+        .role("document")
+        .label(format!("{title}. {body}"))
+        .focusable(true)
+        .no_focus_ring()
+        .tab_index(-1)
+        .w_full()
+        .grow(1.0)
+        .center()
+        .gap(8.0)
+        .px(40.0)
+        .child(
+            text(title.to_string())
+                .font(rune::TextStyle {
+                    family: rune::Family::Named("Charter"),
+                    ..rune::TextStyle::new(19.0, 600.0)
+                })
+                .color(p.text)
+                .wrap()
+                .max_w(520.0)
+                .align(rune::Align::Center),
+        )
+        .child(
+            text(body)
+                .font(theme::ui(13.0, 400.0).lh(19.0))
+                .color(p.secondary)
+                .wrap()
+                .max_w(420.0)
+                .align(rune::Align::Center),
+        );
+    if let Some((label, cmd)) = action {
+        let url = page_url(id);
+        view = view.child(
+            row()
+                .gap(8.0)
+                .pt(8.0)
+                .child(
+                    rune_kit::Button::new(label)
+                        .on_press(move |s: &mut App| crate::windows::send(&s.key, cmd.clone()))
+                        .build(&p.kit())
+                        .key("error-retry"),
+                )
+                .child(
+                    rune_kit::Button::new("Open in Notion")
+                        .variant(rune_kit::ButtonVariant::Ghost)
+                        .on_press(move |_: &mut App, tx: &mut rune::Tx| {
+                            let _ = tx.open_url(&url);
+                        })
+                        .build(&p.kit())
+                        .key("open-in-notion"),
+                ),
+        );
+    }
+    view
 }
 
 /// The document as plain text, as copying all of it gives: each text on its own line.

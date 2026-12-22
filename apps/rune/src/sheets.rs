@@ -436,6 +436,7 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
                 .child(row().w_full().justify_end().child(reset)),
         )
         .child(group("Documents", p, documents))
+        .child(crate::notion::settings::section(s, p, k))
         .child(crate::companion::settings_group_layered(s, p, k, above))
 }
 
@@ -465,6 +466,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Find Previous", "mod+shift+g"),
             ("Use Selection for Find", "mod+e"),
             ("Quick Open…", "mod+k"),
+            ("Open from Notion…", "mod+shift+k"),
         ],
     ),
     (

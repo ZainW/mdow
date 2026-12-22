@@ -39,6 +39,7 @@ Show in Finder is called Show in File Explorer on Windows and Show in File Manag
 | Search in folder       | ⇧⌘F   | Ctrl+Shift+F      |
 | Use selection for find | ⌘E    | Ctrl+E            |
 | Quick Open             | ⌘K    | Ctrl+K            |
+| Open from Notion       | ⇧⌘K   | Ctrl+Shift+K      |
 
 ## View
 
@@ -85,3 +86,5 @@ Show in Finder is called Show in File Explorer on Windows and Show in File Manag
 ## Quick Open
 
 Press **⌘K** (**Ctrl+K**) to open Quick Open. It finds headings in the open document, files in the open folder and your recent files, and commands such as Toggle Light/Dark and Clear Recents that have no shortcut of their own. Up and Down move through the results, Return opens one, ⌘Return (Ctrl+Return) opens a file in a new tab, and Escape closes it.
+
+With [Notion connected](/docs/features#notion), it finds your Notion pages too, and opens a Notion link you paste into it. **⇧⌘K** (**Ctrl+Shift+K**) searches Notion alone.

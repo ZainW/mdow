@@ -315,8 +315,7 @@ impl Companion {
         let directory = logic::session_directory(doc, folder, &logic::home());
         self.directory = Some(directory.clone());
         self.conversation.append_user_message(trimmed);
-        let mut carried: Vec<String> =
-            doc.map(|d| events::basename(&d.to_string_lossy())).into_iter().collect();
+        let mut carried: Vec<String> = doc.map(crate::files::display_name).into_iter().collect();
         carried.extend(
             self.conversation.tags.iter().map(|t| format!("@{}", events::basename(&t.path))),
         );
@@ -628,7 +627,9 @@ impl Companion {
 /// The window's document and folder, the companion's context.
 fn context(s: &crate::app::App) -> (Option<PathBuf>, Option<PathBuf>) {
     let tab = s.tab();
-    (tab.pane().path().map(Path::to_path_buf), tab.folder.clone())
+    // A Notion page is asked about by itself: the open folder has nothing to do with it.
+    let folder = tab.folder.clone().filter(|_| s.notion_page().is_none());
+    (tab.pane().path().map(Path::to_path_buf), folder)
 }
 
 /// The panel's width: 300 to 560 points, 380 by default.

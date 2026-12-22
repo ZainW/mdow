@@ -1,9 +1,11 @@
-//! Quick Open (⌘K): headings of the open document, files in the folder and recents, and
-//! commands, ranked by fuzzy match. Up and Down move, Return opens, Escape closes.
+//! Quick Open (⌘K): headings of the open document, files in the folder and recents, Notion's
+//! pages, and commands, ranked by fuzzy match. Up and Down move, Return opens, Escape closes.
+//! ⇧⌘K has Notion's pages alone.
 
 use crate::app::{App, Cmd, QuickOpen};
 use crate::files;
 use crate::icons;
+use crate::notion::{self, Status, library::Entry};
 use crate::platform::SHOW_IN_FILES;
 use crate::theme::{self, Palette};
 use rune::{El, Icon, Key, KeyEvent, Tx, col, el, icon, row, text};
@@ -15,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub enum Action {
     Heading(u64, usize),
     File(PathBuf),
+    /// A Notion page, by its id.
+    Notion(String),
     Command(Cmd),
 }
 
@@ -30,6 +34,10 @@ pub struct Item {
 /// A command's title, shortcut and what it runs.
 type Command = (&'static str, &'static str, fn() -> Cmd);
 
+const OPEN_IN_EDITOR: &str = "Open in Editor";
+const COPY_PATH: &str = "Copy Path";
+const OPEN_FROM_NOTION: &str = "Open from Notion…";
+
 const COMMANDS: &[Command] = &[
     ("Open…", "mod+o", || Cmd::OpenDialog),
     ("Open Folder…", "mod+shift+o", || Cmd::OpenFolderDialog),
@@ -37,6 +45,7 @@ const COMMANDS: &[Command] = &[
     ("New Window", "mod+n", || Cmd::NewWindow),
     ("Find in Document…", "mod+f", || Cmd::Find),
     ("Find in Folder…", "mod+shift+f", || Cmd::FindInFolder),
+    (OPEN_FROM_NOTION, "mod+shift+k", || Cmd::OpenFromNotion),
     ("Toggle Sidebar", "mod+ctrl+s", || Cmd::ToggleSidebar),
     ("Show Outline", "mod+ctrl+1", || Cmd::Sidebar(crate::prefs::SidebarMode::Outline)),
     ("Show Files", "mod+ctrl+2", || Cmd::Sidebar(crate::prefs::SidebarMode::Files)),
@@ -50,8 +59,8 @@ const COMMANDS: &[Command] = &[
     ("Toggle Light and Dark", "", || Cmd::ToggleAppearance),
     ("Reload", "mod+r", || Cmd::Reload),
     (SHOW_IN_FILES, "mod+alt+r", || Cmd::ShowInFinder),
-    ("Open in Editor", "mod+shift+e", || Cmd::OpenInEditor),
-    ("Copy Path", "mod+alt+c", || Cmd::CopyPath),
+    (OPEN_IN_EDITOR, "mod+shift+e", || Cmd::OpenInEditor),
+    (COPY_PATH, "mod+alt+c", || Cmd::CopyPath),
     ("Clear Recents", "", || Cmd::ClearRecents),
     ("Settings…", "mod+comma", || Cmd::Settings),
     ("Keyboard Shortcuts", "mod+/", || Cmd::Shortcuts),
@@ -62,8 +71,91 @@ const COMMANDS: &[Command] = &[
 enum Pick<'a> {
     Heading(usize),
     File(&'a Path),
+    Notion(&'a Entry),
     Command(usize),
 }
+
+/// How well a Notion page answers a search for `words`: each has to be somewhere in its title, or
+/// in where it lives. A workspace has too many titles for letters that are merely in order. On the
+/// scale of `score_combobox_match`.
+fn score_words(words: &[&str], title: &str, place: impl Fn() -> String) -> Option<f64> {
+    let title = title.to_lowercase();
+    let mut above: Option<String> = None;
+    let mut score = 0.0;
+    let mut covered = 0;
+    for word in words {
+        let run = (word.chars().count() * 22) as f64;
+        let starts =
+            |at: usize| title[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        // A match where a word starts beats one inside another word.
+        let mut at = None;
+        for (i, _) in title.match_indices(word) {
+            at = at.or(Some(false));
+            if starts(i) {
+                at = Some(true);
+                break;
+            }
+        }
+        match at {
+            Some(start) => {
+                score += run + if start { 0.0 } else { -12.0 };
+                covered += word.chars().count();
+            }
+            None => {
+                let above = above.get_or_insert_with(|| place().to_lowercase());
+                if !above.contains(word) {
+                    return None;
+                }
+                score += run * 0.3;
+            }
+        }
+    }
+    let rest = title.chars().count().saturating_sub(covered) as f64;
+    Some(score - rest.min(40.0) * 0.5)
+}
+
+fn notion_item(e: &Entry, place: String, now: i64) -> Item {
+    Item {
+        title: e.title.clone(),
+        detail: place,
+        glyph: &icons::NOTION,
+        hint: notion::library::ago(e.edited, now),
+        action: Action::Notion(e.id.clone()),
+    }
+}
+
+/// What a pasted address of a Notion page offers: that page alone.
+fn linked(query: &str) -> Option<Item> {
+    let link = notion::Link::parse(query)?;
+    if !matches!(notion::status(), Status::On | Status::Connecting) {
+        return Some(connect_item("Connect Notion to read this page…"));
+    }
+    let library = notion::library();
+    let known = library.get(&link.id).filter(|e| !e.title.is_empty());
+    Some(match known {
+        Some(e) => notion_item(e, library.place(e), notion::library::now()),
+        None => Item {
+            title: "Open this Notion page".into(),
+            detail: String::new(),
+            glyph: &icons::NOTION,
+            hint: String::new(),
+            action: Action::Notion(link.id),
+        },
+    })
+}
+
+fn connect_item(title: &str) -> Item {
+    Item {
+        title: title.into(),
+        detail: String::new(),
+        glyph: &icons::NOTION,
+        hint: String::new(),
+        action: Action::Command(Cmd::ConnectNotion),
+    }
+}
+
+/// How many Notion pages are offered before anything is typed.
+const RECENT_PAGES: usize = 40;
 
 /// The files of a scanned folder, in the tree's order.
 fn tree_files<'a>(nodes: &'a [files::TreeNode], out: &mut Vec<&'a Path>) {
@@ -78,7 +170,15 @@ fn tree_files<'a>(nodes: &'a [files::TreeNode], out: &mut Vec<&'a Path>) {
 /// The ranked results for the current query. Everything is scored first and only the results
 /// shown become items: a folder can hold thousands of files, scored on every keystroke.
 pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
+    if let Some(item) = linked(query) {
+        return vec![item];
+    }
     let q = query.trim().to_lowercase();
+    let notion_only = s.quick_open.as_ref().is_some_and(|q| q.notion_only);
+    if notion_only && matches!(notion::status(), Status::Off | Status::Expired) {
+        return vec![connect_item("Connect Notion…")];
+    }
+    let titles = s.quick_open.as_ref().map(|q| &*q.titles);
     let score = |text: &str, weight: f64| {
         score_combobox_match(&q, text).map(|score| f64::from(score) * weight)
     };
@@ -87,7 +187,8 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
         scored.extend(score.map(|score| (score, order, pick)));
     };
     let pane = s.tab().pane();
-    let headings = pane.doc.as_ref().map(|d| &d.doc.headings[..]).unwrap_or_default();
+    let headings = pane.doc.as_ref().filter(|_| !notion_only);
+    let headings = headings.map(|d| &d.doc.headings[..]).unwrap_or_default();
     for (i, h) in headings.iter().enumerate() {
         push(score(&h.text, 1.2), Pick::Heading(i), i);
     }
@@ -96,12 +197,22 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
     let above = s.tab().folder.as_deref().and_then(Path::parent);
     let mut seen = std::collections::HashSet::new();
     let mut paths: Vec<&Path> = Vec::new();
-    if let Some(scan) = s.tab().scan.as_ref() {
-        tree_files(&scan.tree, &mut paths);
+    if !notion_only {
+        if let Some(scan) = s.tab().scan.as_ref() {
+            tree_files(&scan.tree, &mut paths);
+        }
+        paths.extend(s.prefs.recents.iter().filter(|p| p.is_file()).map(PathBuf::as_path));
     }
-    paths.extend(s.prefs.recents.iter().filter(|p| p.is_file()).map(PathBuf::as_path));
+    let known = |path: &Path| titles?.get(&notion::page_id(path)?);
     for (i, path) in paths.into_iter().enumerate() {
         if !seen.insert(path) {
+            continue;
+        }
+        if let Some(page) = known(path) {
+            // Searched with the rest of Notion's.
+            if q.is_empty() {
+                push(Some(0.0), Pick::Notion(page), 1000 + i);
+            }
             continue;
         }
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
@@ -114,8 +225,30 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
         let best = scores.into_iter().flatten().reduce(f64::max);
         push(best, Pick::File(path), 1000 + i);
     }
+    if let Some(titles) = titles {
+        if q.is_empty() && notion_only {
+            for (i, page) in titles.recent(RECENT_PAGES).into_iter().enumerate() {
+                push(Some(0.0), Pick::Notion(page), 1000 + i);
+            }
+        } else if !q.is_empty() {
+            let words: Vec<&str> = q.split_whitespace().collect();
+            for (i, page) in titles.pages().enumerate() {
+                let score = score_words(&words, &page.title, || titles.place(page));
+                // One opened before is likelier meant, and a task less so than a document.
+                let weight = match () {
+                    _ if page.opened > 0 => 1.5,
+                    _ if titles.is_tracked(page) => 0.9,
+                    _ => 1.35,
+                };
+                push(score.map(|s| s * weight), Pick::Notion(page), 50_000 + i);
+            }
+        }
+    }
+    let page_open = s.notion_page().is_some();
     for (i, (title, _, _)) in COMMANDS.iter().enumerate() {
-        push(score(title, 1.0), Pick::Command(i), 100_000 + i);
+        if !notion_only && let Some(title) = command_title(title, page_open) {
+            push(score(title, 1.0), Pick::Command(i), 100_000 + i);
+        }
     }
     if q.is_empty() {
         // With nothing typed: the outline first, then files, then commands, as listed.
@@ -125,7 +258,8 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
             b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1))
         });
     }
-    scored
+    let now = notion::library::now();
+    let mut items: Vec<Item> = scored
         .into_iter()
         .take(60)
         .map(|(_, _, pick)| match pick {
@@ -146,10 +280,14 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
                 hint: String::new(),
                 action: Action::File(path.to_path_buf()),
             },
+            Pick::Notion(page) => {
+                let place = titles.map(|t| t.place(page)).unwrap_or_default();
+                notion_item(page, place, now)
+            }
             Pick::Command(i) => {
                 let (title, hint, cmd) = COMMANDS[i];
                 Item {
-                    title: title.to_string(),
+                    title: command_title(title, page_open).unwrap_or(title).to_string(),
                     detail: String::new(),
                     glyph: &icons::COMMAND,
                     hint: crate::platform::keys(hint),
@@ -157,7 +295,33 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
                 }
             }
         })
-        .collect()
+        .collect();
+    // What Notion itself found and the titles here didn't, last: they come while the list is
+    // being read, and nothing in it should move.
+    if titles.is_some()
+        && !q.is_empty()
+        && let Some(found) = notion::found(query.trim())
+    {
+        let library = notion::library();
+        for page in found {
+            let listed = |i: &Item| matches!(&i.action, Action::Notion(id) if *id == page.id);
+            if !items.iter().any(listed) {
+                items.push(notion_item(&page, library.place(&page), now));
+            }
+        }
+    }
+    items
+}
+
+/// What command `title` is called while a Notion page is in front, or `None` if it does nothing
+/// for one that another command doesn't.
+fn command_title(title: &'static str, page_open: bool) -> Option<&'static str> {
+    match title {
+        SHOW_IN_FILES if page_open => Some("Open in Notion"),
+        COPY_PATH if page_open => Some("Copy Link"),
+        OPEN_IN_EDITOR if page_open => None,
+        _ => Some(title),
+    }
 }
 
 /// Runs the selected item; a file opens in a new tab with `new_tab` (⌘ held).
@@ -170,6 +334,7 @@ fn choose(s: &mut App, new_tab: bool, tx: &mut Tx) {
     match item.action {
         Action::Heading(pane, row) => s.scroll_to_row(pane, row, tx),
         Action::File(path) => s.open_in_front(&path, new_tab, tx),
+        Action::Notion(id) => s.open_in_front(&notion::page_path(&id), new_tab, tx),
         Action::Command(cmd) => s.run(cmd, tx),
     }
 }
@@ -191,9 +356,14 @@ pub fn view(
 ) {
     let list = items(s, &q.query.text);
     let selected = q.selected.min(list.len().saturating_sub(1));
-    let field = rune_kit::TextInput::new(&q.query)
-        .placeholder("Search headings, documents and commands")
-        .label("Quick Open")
+    let connected = notion::status() == Status::On;
+    let mut field = rune_kit::TextInput::new(&q.query)
+        .placeholder(match (q.notion_only, connected) {
+            (true, _) => "Search Notion or paste a link",
+            (false, true) => "Search documents, headings, Notion and commands",
+            (false, false) => "Search headings, documents and commands",
+        })
+        .label(if q.notion_only { "Open from Notion" } else { "Quick Open" })
         .active_descendant((!list.is_empty()).then(|| format!("qo-{selected}")))
         .leading_icon(&icons::SEARCH)
         .plain()
@@ -201,7 +371,7 @@ pub fn view(
         .on_edit(|s: &mut App| &mut s.quick_open.as_mut().expect("quick open is open").query)
         .on_change(|s: &mut App, _tx: &mut Tx| {
             if let Some(q) = s.quick_open.as_mut() {
-                q.selected = 0;
+                q.query_changed();
             }
         })
         .on_key(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
@@ -236,14 +406,26 @@ pub fn view(
                 }
                 _ => false,
             }
-        })
-        .build(k)
-        .key("quick-open-field");
+        });
+    if q.waiting() {
+        field = field.trailing(
+            text("Searching Notion…").font(theme::ui(11.5, 400.0)).color(p.tertiary).pr(6.0),
+        );
+    }
+    let field = field.build(k).key("quick-open-field");
 
     let mut rows = col().w_full().px(6.0).py(6.0).role("listbox").label("Results");
     if list.is_empty() {
         rows = rows.child(
-            text("No matches").font(theme::ui(13.0, 400.0)).color(p.tertiary).px(12.0).py(10.0),
+            text(if q.waiting() || (q.notion_only && notion::account().listing) {
+                "Looking in Notion…"
+            } else {
+                "No matches"
+            })
+            .font(theme::ui(13.0, 400.0))
+            .color(p.tertiary)
+            .px(12.0)
+            .py(10.0),
         );
     }
     for (i, item) in list.iter().enumerate() {

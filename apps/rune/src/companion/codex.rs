@@ -294,7 +294,11 @@ fn new_thread(directory: &str, instructions: &str) -> Result<Value, String> {
         "thread/start",
         json!({
             "cwd": directory,
-            "sandbox": "workspace-write",
+            "sandbox": if super::logic::about_notion(directory) {
+                "read-only"
+            } else {
+                "workspace-write"
+            },
             "approvalPolicy": "untrusted",
             "ephemeral": true,
             "developerInstructions": instructions,
