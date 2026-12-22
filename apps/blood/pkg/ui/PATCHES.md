@@ -224,6 +224,12 @@ prose word by word, and a page of it with the rows built beyond each edge is mor
 lines broke at guessed widths. It holds 16,384 strings (1 MB) and takes 4,096 a draw now; its
 storage still grows only as it is used. Two tests that spelled out the old numbers spell out these.
 
+## Signed layout offsets (`slab/slab.blood`, `slab/layout.blood`)
+
+`Style.offset_x` and `offset_y` move a box and its descendants without moving its siblings.
+Mdow uses them to scroll and reorder tabs in a clipped strip, and to pan a zoomed picture
+past the top or leading edge. Layout, pointer hit testing and accessibility all see the shift.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't

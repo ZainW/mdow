@@ -43,10 +43,9 @@ fn floats(mut v: ui.View<Msg>, p: kit.Pal) {
     let hover = kit.Hover { target: ui.key("x"), anchor: ui.Rect.new(PAD, top + 362.0, 110.0, 18.0), what: 1 }
     hover_demo(mut v, p, hover)
     // Messages.
-    let t = kit.Toasts {}
-    let _ = t.show("Link copied", false, 0)
-    let _ = t.show("Snoozed fieldnotes/ledger!214 until tomorrow", true, 0)
-    kit.toasts(mut v, p, t) { a => Msg.Nop }
+    let t = kit.Toasts.new()
+    t.show("Link copied", 2.5, 0)
+    kit.toasts(mut v, p, t)
     // The tip, last and over everything.
     let keys: Vec<str> = ["Ctrl", "R"]
     let tips = kit.Tips { target: 1, anchor: ui.Rect.new(PAD, top, 28.0, 28.0), text: "Refresh", keys: move keys, at_once: true }
