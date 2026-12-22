@@ -627,7 +627,12 @@ priv fn Converter.mention(c: Converter, tag: Tag, label: str) -> str {
 }
 
 priv fn inline_html(markdown: str) -> str {
-    let options = if markdown.contains("~") { md.Options.gfm() } else { md.Options.commonmark() }
+    // Comrak enables strike but leaves bare URLs alone. The document
+    // dialect does both for paired tildes; single tildes need GFM.
+    let options = md.Options.commonmark()
+    if markdown.contains("~") {
+        options.flavor = if markdown.replace("~~", "").contains("~") { .Gfm } else { .Document }
+    }
     options.unsafe_html = true
     let rendered = md.to_html_with(markdown, options)
     let html = notion.trim(rendered).to_owned()
