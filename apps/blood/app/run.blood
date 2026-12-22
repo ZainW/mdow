@@ -55,9 +55,9 @@ priv fn Desk.keep(mut d: Desk, window: u64, move tx: Tx) {
 }
 
 /// Polls every window, opens and closes the ones asked for, and redraws those that changed.
-priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64) needs { ui.WindowHost, std.sys.Fs } {
+priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
     if d.wake is .Some(at) && at <= now { d.wake = .None }
-    d.shared.notion.tick(now.to_f64() / 1.0e9, std.time.unix_ns() / 1_000_000_000)
+    d.shared.notion.tick(now.to_f64() / 1.0e9, std.time.wall_ns() / 1_000_000_000)
     for i in 0..d.windows.len() {
         let key = d.windows[i].key
         let tx = Tx { now: now.to_f64() / 1.0e9 }
@@ -184,7 +184,7 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
 /// One turn after another until the main window closes.
 priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
               replies: std.sync.Channel<Reply>, fonts: Fonts, move steps: Vec<mdow.actions.Step>) -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let dressed = Set.new<u64>()
     let next_step: u64 = 0
     let step_at: u64 = 1_000_000_000
@@ -224,7 +224,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
 
 /// Opens the windows and runs the app until it's closed.
 priv fn run(move g: Shared, opt: Options, fonts: Fonts) -> u8
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks } {
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks } {
     let d = Desk { shared: move g }
     d.open(mdow.windows.MAIN, paths_in(opt.rest, working_folder()))
     if !opt.scene.is_empty() {
