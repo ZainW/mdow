@@ -200,6 +200,8 @@ pub struct App {
     /// The themes unfolded in Settings: the dark ones, or the light.
     pub themes_shown: Option<bool> = .None
     pub edge_drag: kit.SplitDrag = kit.SplitDrag.new()
+    /// The line between the panes of a split, while it's dragged.
+    pub split_drag: kit.SplitDrag = kit.SplitDrag.new()
     pub toasts: kit.Toasts = kit.Toasts.new()
     pub popup: Option<mdow.popups.Popup> = .None
     /// The picture open large, and how far it's zoomed and panned.
@@ -276,6 +278,12 @@ pub fn App.pane_mut(mut s: App, id: u64, change: |mut Pane| -> ()) -> bool {
     let .Some((ti, pi)) = s.place_of(id) else { return false }
     change(mut s.tabs[ti].panes[pi])
     true
+}
+
+/// Gives pane `id` of the tab in front the commands.
+pub fn App.focus_pane(mut s: App, id: u64) {
+    let ti = s.front()
+    if s.tabs[ti].panes.find_index({ p => p.id == id }) is .Some(pi) { s.tabs[ti].focus = pi }
 }
 
 /// The document in pane `id`.
