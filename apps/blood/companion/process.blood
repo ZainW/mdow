@@ -294,7 +294,7 @@ priv fn drain(mut child: std.sys.IoChild, mut said: str, open: bool) -> bool {
 }
 
 priv fn last_lines(said: str) -> str {
-    let lines = companion.outside.trim(said).split("\n")
+    let lines = data.space.trim(said).split("\n")
     let out: Vec<str> = []
     for i in lines.len().saturating_sub(3)..lines.len() {
         let end = if lines[i].ends_with("\r") { lines[i].len() - 1 } else { lines[i].len() }
@@ -341,7 +341,7 @@ priv fn pid_file() -> str needs { std.sys.Env } {
 
 /// The server's pid and the pid of the Mdow that started it.
 priv fn recorded() -> Option<(i64, Option<i64>)> needs { std.sys.Fs, std.sys.Env } {
-    let words = companion.outside.split_whitespace((try std.sys.Fs.read_text(pid_file())).ok()?)
+    let words = data.space.split_whitespace((try std.sys.Fs.read_text(pid_file())).ok()?)
     if words.is_empty() { return .None }
     let pid = number(words[0])?
     .Some((pid, if words.len() > 1 { number(words[1]) } else { .None }))
@@ -351,7 +351,7 @@ priv fn number(word: str) -> Option<i64> { let n: Option<i64> = try std.num.pars
 
 priv fn record(pid: u32) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let file = pid_file()
-    if companion.outside.parent(file) is .Some(dir) { let _ = try std.sys.Fs.make_dir_all(dir) }
+    if data.paths.parent(file) is .Some(dir) { let _ = try std.sys.Fs.make_dir_all(dir) }
     let _ = try std.sys.write_text(file, "$pid ${std.sys.Process.pid()}")
 }
 
@@ -363,8 +363,8 @@ priv fn clear(pid: u32) needs { std.sys.Fs, std.sys.Env } {
 /// started it: it has another parent now (launchd on the Mac, the user's systemd or pid 1 on
 /// Linux) and is still `opencode serve` as Mdow runs it, so it can't be anything else.
 priv fn is_orphan(ps: str, owner: Option<i64>) -> bool {
-    let line = companion.outside.trim(ps)
-    let words = companion.outside.split_whitespace(line)
+    let line = data.space.trim(ps)
+    let words = data.space.split_whitespace(line)
     if words.len() < 2 { return false }
     let .Some(ppid) = number(words[0]) else { return false }
     let args = line[words[0].len()..].clone()

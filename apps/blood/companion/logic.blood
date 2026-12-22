@@ -14,7 +14,7 @@ pub const INSTRUCTIONS: str = """
 /// Whether a chat in `directory` is about a Notion page: Mdow only reads those, so it can't be
 /// edited. `notion` is the folder Mdow saves pages in.
 pub fn about_notion(directory: str, notion: str) -> bool {
-    companion.outside.starts_with(directory, notion)
+    data.paths.starts_with(directory, notion)
 }
 
 pub const NOTION_INSTRUCTIONS: str = """
@@ -70,19 +70,19 @@ pub fn session_permissions(directory: str, notion: str) -> Vec<companion.client.
 pub const MINIMUM_MAJOR_VERSION: u64 = 2
 
 pub fn home() -> str needs { std.sys.Env } {
-    let home = companion.outside.home()
+    let home = data.platform.home()
     if home.is_empty() { "/" } else { home }
 }
 
 /// The open folder, else the document's folder, else home.
 pub fn session_directory(document: Option<str>, folder: Option<str>, home: str) -> str {
     if folder is .Some(f) { return f.clone() }
-    if document is .Some(d) && companion.outside.parent(d) is .Some(p) { return p }
+    if document is .Some(d) && data.paths.parent(d) is .Some(p) { return p }
     home.clone()
 }
 
 pub fn display_path(path: str, directory: str) -> str {
-    if companion.outside.strip_prefix(path, directory) is .Some(rest) && !rest.is_empty() { return rest }
+    if data.paths.strip_prefix(path, directory) is .Some(rest) && !rest.is_empty() { return rest }
     path.clone()
 }
 
@@ -118,8 +118,8 @@ pub fn model_options(models: Vec<companion.client.ModelInfo>, providers: Vec<com
         })
     }
     options.sort_by { a, b =>
-        let by_provider = companion.outside.compare_names(a.provider_name, b.provider_name)
-        if by_provider != .Equal { by_provider } else { companion.outside.compare_names(a.name, b.name) }
+        let by_provider = data.files.compare_names(a.provider_name, b.provider_name)
+        if by_provider != .Equal { by_provider } else { data.files.compare_names(a.name, b.name) }
     }
     options
 }
@@ -209,7 +209,7 @@ pub const PATH_MARKER: str = "__MDOW_PATH__"
 pub fn parse_shell_path(output: str) -> Option<str> {
     let parts = output.split(PATH_MARKER)
     if parts.len() < 3 { return .None }
-    let path = companion.outside.trim(parts[1])
+    let path = data.space.trim(parts[1])
     if path.is_empty() { .None } else { .Some(path) }
 }
 

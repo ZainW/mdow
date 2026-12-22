@@ -996,7 +996,7 @@ priv fn Actor.switch_model(mut a: Actor, w: World, ears: Ears, value: str)
 
 /// "Anthropic", "OpenAI"…: how a model list groups an agent's models.
 priv fn maker(model: str) -> str {
-    let id = companion.outside.lower(model)
+    let id = data.space.lowercase(model)
     if id.starts_with("auto") || id.starts_with("composer") { return "Cursor" }
     if names(id, ["claude", "anthropic", "opus", "sonnet", "haiku", "fable"]) { "Anthropic" }
     else if names(id, ["gpt", "openai", "codex", "o3", "o4"]) { "OpenAI" }
