@@ -670,7 +670,8 @@ priv fn record_batch(batch: Batch, mut inlines: Inlines, mut out: std.bytes.Byte
         match batch.events[i] {
             .Quote { count: n } => out.push_str("  Q(${n})\n"),
             .EndQuote { count: n } => out.push_str("  /Q(${n})\n"),
-            .Item { kind, position, task } => {
+            .Note { .. } | .EndNote | .Alert { .. } => { assert false }
+            .Item { kind, position, task, .. } => {
                 let ks = match kind { .Bullet => "B", .Ordered { start } => "O(${start})" }
                 let ps = match position {
                     .First { fit } => if fit is .Tight { "first:tight" } else { "first:loose" }
@@ -702,7 +703,7 @@ priv fn record_batch(batch: Batch, mut inlines: Inlines, mut out: std.bytes.Byte
                 out.push_str("\n")
             }
             .Rule => out.push_str("  HR\n"),
-            .Code { info, text, .. } => {
+            .Code { info, text } => {
                 let is_ = check_utf8_span(info, batch.text)
                 let ts = check_utf8_span(text, batch.text)
                 out.push_str("  CODE[${info.start}..${info.end}|${text.start}..${text.end}]=")
@@ -988,6 +989,7 @@ priv fn record_source_batch(batch: Batch, raw: [u8], mut out: std.bytes.Bytes) {
         match batch.events[i] {
             .Quote { count } => out.push_str("Q(${count})"),
             .EndQuote { count } => out.push_str("/Q(${count})"),
+            .Note { .. } | .EndNote | .Alert { .. } => { assert false }
             .Item { .. } => out.push_str("LI"),
             .EndItem => out.push_str("/LI"),
             .EndList { count, .. } => out.push_str("/L(${count})"),
@@ -1002,7 +1004,7 @@ priv fn record_source_batch(batch: Batch, raw: [u8], mut out: std.bytes.Bytes) {
                 assert ts.start <= ts.end && ts.end <= raw.len
                 out.push_str("P[${ts.start}..${ts.end}]")
             }
-            .Code { info, text, .. } => {
+            .Code { info, text } => {
                 let is_: Span = batch.source_span(info)
                 let ts: Span = batch.source_span(text)
                 assert is_.start <= is_.end && is_.end <= raw.len
@@ -1159,7 +1161,7 @@ test "Batch source offsets match original bytes across LF, CRLF, CR, BOM, prefix
                         saw.push("PL2")
                     }
                 }
-                .Code { info, text, .. } => {
+                .Code { info, text } => {
                     let is_s = batch.source_span(info)
                     let ts_s = batch.source_span(text)
                     let ib = info.slice(batch.text)
@@ -1229,7 +1231,7 @@ test "Batch source offsets match original bytes across LF, CRLF, CR, BOM, prefix
                     assert_src_slice(mb, batch.source_span(text), "Sub")
                     mcount += 1u64
                 }
-                .Code { info, text, .. } => {
+                .Code { info, text } => {
                     assert_src_slice(mb, es, "```a\rhi\r```")
                     assert_src_slice(mb, batch.source_span(info), "a")
                     assert_src_slice(mb, batch.source_span(text), "hi\r")

@@ -14,10 +14,10 @@ pub struct Rig {
     /// What handlers asked of the system, which a rig never touches.
     pub asked: Vec<Effect> = []
     /// Focus and scrolling wait for the frame that shows what they name.
-    priv later: Vec<Effect> = []
-    priv wake: Option<u64> = .None
-    priv x: f32 = 0.0
-    priv y: f32 = 0.0
+    later: Vec<Effect> = []
+    wake: Option<u64> = .None
+    x: f32 = 0.0
+    y: f32 = 0.0
 }
 
 priv const FRAME: u64 = 16_666_667
@@ -45,12 +45,12 @@ pub fn Rig.close(mut r: Rig) needs { ui.WindowHost } {
 /// The window's own state.
 pub fn Rig.state(r: Rig) -> view App from { r } { r.desk.windows[r.desk.find(r.id) ?? 0] }
 
-priv fn Rig.tx(r: Rig) -> Tx {
+fn Rig.tx(r: Rig) -> Tx {
     Tx { now: r.now.to_f64() / 1.0e9, mods: r.mods, focus_visible: r.scene.focus_visible() }
 }
 
 /// Does what a handler asked of this window, and keeps the rest for `asked`.
-priv fn Rig.settle(mut r: Rig, move tx: Tx) {
+fn Rig.settle(mut r: Rig, move tx: Tx) {
     for e in move tx.effects {
         match move e {
             .WakeAt(at) => {
@@ -77,7 +77,7 @@ pub fn Rig.update<R>(mut r: Rig, change: |mut Shared, mut App, mut Tx| -> R) -> 
     out
 }
 
-priv fn Rig.step(mut r: Rig) needs { ui.WindowHost, std.sys.Fs } {
+fn Rig.step(mut r: Rig) needs { ui.WindowHost, std.sys.Fs } {
     let id = r.id
     let kind = r.scene.step_host_with(r.desk, mut r.sh) { d, v => draw(id, d, mut v) }
     if !(kind is .Idle) { let _ = r.sh.present_offscreen(mut r.scene, kind, false) }
@@ -90,9 +90,10 @@ pub fn Rig.frame(mut r: Rig, secs: f64) needs { ui.WindowHost, std.sys.Fs, Work 
     let tx = r.tx()
     r.wake = .None
     if r.desk.find(r.id) is .Some(i) && r.desk.windows[i].poll(mut r.desk.shared, tx.now, mut tx) { r.scene.invalidate() }
+    work(mut r.desk)
+    if r.desk.find(r.id) is .Some(i) && mdow.pages.pictures(mut r.desk.windows[i], mut r.sh, r.now, mut tx) { r.scene.invalidate() }
     let changed = !tx.effects.is_empty()
     r.settle(move tx)
-    work(mut r.desk)
     r.input(.Tick { now_ns: r.now })
     r.step()
     // What waits for an element to be there may move or focus it, which takes another pass.
@@ -114,7 +115,7 @@ pub fn Rig.due(r: Rig) -> Option<u64> {
 
 /// Routes one input through the window.
 pub fn Rig.input(mut r: Rig, move ev: ui.Input) needs { std.sys.Fs } {
-    let (router, next) = r.scene.begin_routing(move ev)
+    let (router, next) = r.scene.begin_routing(ev)
     loop {
         match move next {
             .Done => break
@@ -192,7 +193,7 @@ pub fn element<M>(w: ui.Scene<M>, key: str) -> Option<ui.Id> {
     .None
 }
 
-priv fn under<M>(w: ui.Scene<M>, start: ui.Id, parts: [str]) -> Option<ui.Id> {
+fn under<M>(w: ui.Scene<M>, start: ui.Id, parts: [str]) -> Option<ui.Id> {
     let id = start
     for part in parts[1..] {
         id = id.child(part)
@@ -202,7 +203,7 @@ priv fn under<M>(w: ui.Scene<M>, start: ui.Id, parts: [str]) -> Option<ui.Id> {
 }
 
 /// Does what waited for an element to be on screen.
-priv fn reach<M: std.Clone>(mut w: ui.Scene<M>, e: Effect) {
+fn reach<M: std.Clone>(mut w: ui.Scene<M>, e: Effect) {
     match e {
         .Focus(key, ring) | .FocusWhenShown(key, ring) => if element(w, key) is .Some(id) {
             focus(mut w, id)
@@ -215,14 +216,14 @@ priv fn reach<M: std.Clone>(mut w: ui.Scene<M>, e: Effect) {
     }
 }
 
-priv fn focus<M: std.Clone>(mut w: ui.Scene<M>, id: ui.Id) {
+fn focus<M: std.Clone>(mut w: ui.Scene<M>, id: ui.Id) {
     let cmds = w.begin_handling()
     cmds.focus(id)
     w.end_handling(move cmds)
 }
 
 /// Scrolls the nearest scroll view round `id` just far enough to show it.
-priv fn reveal<M: std.Clone>(mut w: ui.Scene<M>, id: ui.Id) {
+fn reveal<M: std.Clone>(mut w: ui.Scene<M>, id: ui.Id) {
     let d = w.slab.v.decl
     let .Some(at) = d.id.find_index({ x => x == id }) else { return }
     let rect = w.slab.shown.presented[at]

@@ -245,3 +245,48 @@ test "html_documents_keep_their_title" {
     assert d.headings[0].text == "Top"
     assert !all_text(d.blocks).contains("alert(1)")
 }
+
+test "parse_big_file" {
+    let d = read("# Title\n\n```text\n${"123456789\n".repeat(100_000)}```\n\n# End\n")
+    assert d.blocks.len() == 1669
+    assert d.headings[1].row == 1668
+    assert d.blocks[1667] is .Code(c) && c.part == .Last && c.range.end == 999_999
+}
+
+test "references_in_notes_share_the_document_and_keep_reading_order" {
+    let d = read("See [^a].\n\n> [^b]: [source][r]\n\n[^a]: first\n    and [^b]\n\n[^a]: ignored\n\n[r]: /url")
+    assert d.blocks[1] is .Quote(bs) && bs.is_empty()
+    assert d.blocks[2] is .Footnotes(ns) && ns.len() == 2 && ns[0].label == "1" && ns[1].label == "2"
+    assert d.blocks[2] is .Footnotes(ns) && ns[0].blocks[0] is .Paragraph(xs) && inline_text(xs) == "first and 2"
+    assert d.blocks[2] is .Footnotes(ns) && ns[1].blocks[0] is .Paragraph(xs) && xs[0] is .Link { url, .. } && url == "/url"
+}
+
+test "loose_details_own_indented_blocks" {
+    let d = read("A\n\n: one\n\n  > quote\n\n: two\n\nB\n: - next\n\nlast")
+    assert d.blocks.len() == 2
+    assert d.blocks[0] is .Definitions(ds) && ds.len() == 2 && ds[0].details.len() == 2
+    assert d.blocks[0] is .Definitions(ds) && ds[0].details[0][1] is .Quote(_)
+    assert d.blocks[0] is .Definitions(ds) && ds[1].details[0][0] is .List(l) && l.depth == 0
+}
+
+test "long_fence_markers_are_available_from_every_row" {
+    let lang = "a".repeat(100_000)
+    let d = read("```$lang\n${"line\n".repeat(60_000)}```")
+    assert d.blocks.len() == 1000
+    assert d.blocks[999] is .Code(c) && c.part == .Last
+    if d.blocks[999] is .Code(c) {
+        d.code_source(c) { src => assert src.lang == lang && src.text.len() == 299_999 }
+    }
+}
+
+test "alerts_start_before_their_body_blocks" {
+    let d = read("> [!note] A &amp; B\n> ---\n> # Hello\n\n> # [!tip] header")
+    assert d.blocks[0] is .Alert(.Note, .Some("A & B"), bs) && bs[0] is .Rule && bs[1] is .Heading { .. }
+    assert d.blocks[1] is .Quote(bs) && bs[0] is .Heading { .. }
+}
+
+test "sparse_tables_stop_padding_missing_cells" {
+    let d = read("${"|a".repeat(1001)}|\n${"|-".repeat(1001)}|\n${"x\n".repeat(510)}")
+    assert d.blocks[0] is .Table(t) && t.rows.len() == 501 && t.rows[500].len() == 1001
+    assert d.blocks[1] is .Paragraph(xs) && inline_text(xs) == "x x x x x x x x x"
+}

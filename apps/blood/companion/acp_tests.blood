@@ -59,8 +59,30 @@ test "stderr survives early exit before initialization" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
         provide { std.sys.Env.Fixed(move env) } {
-            let events = scripted(.Codex, "echo 'missing fixture' >&2\nexit 1", dir.path(), false, [], 1)
-            assert events.len() == 1 && events[0] is .Reply { key: 1, ticket: 1, result: .Err("Codex stopped. missing fixture") }
+            let events = scripted(.Codex, "printf '%0250000d' 0 >&2\necho 'missing fixture' >&2\nexit 1", dir.path(), false, [], 1)
+            assert events.len() == 1 && events[0] is .Reply { key: 1, ticket: 1, result: .Err(e) } &&
+                e == "Codex stopped. ${"0".repeat(285)}missing fixture"
+        }
+    }
+}
+
+test "shutdown interrupts a prompt even when the child never reads it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = scripted(.Cursor, """
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                exec sleep 30
+                """, dir.path(), false, [
+                    .Request { key: 1, ticket: 2, method: "session/prompt", params: .Str("x".repeat(1_000_000)) },
+                    .StopAll
+                ], 3)
+            assert events.len() == 3 && events[1] is .Reply { ticket: 2, result: .Err(_), .. } && events[2] is .Exited(1)
         }
     }
 }
@@ -105,6 +127,22 @@ test "the line reader accepts every byte split including inside UTF-8" {
         records.append_move(drain(mut lines, true))
         assert records.len() == 3 && records[0].to_str()? == "one" && records[1].to_str()? == "é雪" && records[2].to_str()? == "last"
     }
+}
+
+test "Cursor recovers invalid UTF-8 while native protocols discard the line" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(r#"{"method":"session/update","params":{"sessionId":"s","update":{"text":""#)
+    bytes.push_byte(0xff)
+    bytes.push_str(r#""}}}"#)
+    let c = Client { agent: .Cursor }
+    c.sessions.insert(9, "s")
+    assert c.line(bytes).landed[0] is .Event { key: 9, event: .Update(v) } && string(v, "text") == "�"
+    let native = Client { agent: .Claude }
+    bytes.clear()
+    bytes.push_str(r#"{"type":"assistant","message":{"content":[{"type":"text","text":""#)
+    bytes.push_byte(0xff)
+    bytes.push_str(r#""}]}}"#)
+    assert native.line(bytes).landed.is_empty()
 }
 
 priv fn open_request(key: u64) -> Request {
@@ -168,6 +206,16 @@ test "separated hunks, missing line endings and binary previews" {
     assert unified_diff("x", "a\0", "").0.ends_with("Binary files a/x and b/x differ\n")
 }
 
+test "adjacent replacements line up with the most similar lines" {
+    let old = "let value = alpha + beta + gamma;\n"
+    let new = "// one 雪\n// two\n  let\tvalue = alpha + beta + delta;\n// four\n"
+    let (patch, add, del) = unified_diff("note.md", old, new)
+    assert add == 4 && del == 1
+    assert patch.ends_with("+// one 雪\n+// two\n-${old}+  let\tvalue = alpha + beta + delta;\n+// four\n")
+    assert unified_diff("note.md", new, old).0.ends_with("-// one 雪\n-// two\n-  let\tvalue = alpha + beta + delta;\n+${old}-// four\n")
+    assert unified_diff("note.md", "a\nb\n", "c\nd\n").0.ends_with("-a\n-b\n+c\n+d\n")
+}
+
 test "translates chunks tools and declines" {
     let t = Translator.new("/docs")
     let thought = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Hm"}}"#)?)
@@ -223,6 +271,8 @@ test "path components, new children and symlinks stay inside the open folder" {
         std.sys.Fs.make_dir_all("$d/sub")?
         std.sys.Fs.make_dir_all(other)?
         std.sys.write_text("$other/note.md", "private")?
+        std.sys.write_text(dir.join("note.md")?, "private")?
+        std.sys.write_text("$d/sub/note.md", "inside")?
         std.sys.Fs.symlink(other, "$d/escape")?
         std.sys.Fs.symlink("$other/note.md", "$d/link.md")?
         std.sys.Fs.symlink("$d/sub", "$d/local")?
@@ -231,6 +281,9 @@ test "path components, new children and symlinks stay inside the open folder" {
             assert !within(path, d)
         }
         assert within("local/new.md", d) && within("sub/../file.md", d) && within(".", d)
+        assert preview("local/note.md", d) == .Some("inside")
+        assert preview("escape/../note.md", d).is_none()
+        assert preview("link.md", d).is_none()
     }
 }
 

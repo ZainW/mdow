@@ -346,12 +346,11 @@ priv fn begin(mut t: Thread, to: companion.acp.Waiter, mut out: companion.acp.Ou
 
 pub fn request(mut c: companion.acp.Client, move req: companion.acp.Request, mut out: companion.acp.Output) {
     if req.method == "session/new" {
-        if c.codex.models.is_empty() || !c.queued.is_empty() {
+        if c.pending("model/list") { c.queued.push(req) }
+        else if c.codex.models.is_empty() {
             c.queued.push(req)
-            if c.queued.len() == 1 {
-                c.send("model/list", companion.json.object([("cursor", .Null)]),
-                    .{ to: .{ key: 0, ticket: 0 }, method: "model/list", params: .Null }, mut out)
-            }
+            c.send("model/list", companion.json.object([("cursor", .Null)]),
+                .{ to: .{ key: 0, ticket: 0 }, method: "model/list", params: .Null }, mut out)
         } else { new_thread(mut c, move req, mut out) }
         return
     }

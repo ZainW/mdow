@@ -70,7 +70,7 @@ pub fn run(executable: str, args: Vec<str>, timeout_ns: u64, path: Option<str>) 
     command.stderr = .Null
     if path is .Some(p) { command.env = .Some(environment([("PATH", p.clone())])) }
     let deadline = std.sys.Clock.now() + timeout_ns
-    let ended = (try output(command, .None, std.u64.MAX, { => std.sys.Clock.now() < deadline })).ok()?
+    let ended = (try output(command, .None, std.u64.MAX, { => std.sys.Clock.now() < deadline && !std.tasks.scope_cancelled() })).ok()?
     let .Some(done) = ended else { return .None }
     if done.success { .Some(std.text.from_utf8_lossy(done.stdout)) } else { .None }
 }
