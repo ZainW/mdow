@@ -211,3 +211,5 @@ and says so where it was changed:
 `pkg/ui/linux_shell_tests.blood` compiles the Linux host with `-Wall -Wextra -Wshadow -Werror` and
 links it with a fixed list of files; it passes (26 of 26), which is why new protocol code is
 included from `wayland_linux.c`.
+- `pump.blood` (new): `Scene.input_with` in steps (`begin_routing`, `Router.drawn`, `begin_handling`,
+  `end_handling`), so a caller's handlers may touch the outside world. The closures `input_with` takes can't.

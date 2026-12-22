@@ -1,0 +1,210 @@
+/// One window with no screen under it: what a capture draws with and a test drives. Rune's
+/// headless `Runtime`, by its names. Its clock moves only when it's told to.
+namespace mdow
+
+pub struct Rig {
+    pub desk: Desk
+    /// The window in it.
+    pub id: u64
+    pub scene: ui.Scene<Event>
+    pub sh: ui.Window
+    /// Nanoseconds since it opened.
+    pub now: u64 = 0
+    pub mods: ui.Mods = ui.Mods {}
+    /// What handlers asked of the system, which a rig never touches.
+    pub asked: Vec<Effect> = []
+    /// Focus and scrolling wait for the frame that shows what they name.
+    priv later: Vec<Effect> = []
+    priv wake: Option<u64> = .None
+    priv x: f32 = 0.0
+    priv y: f32 = 0.0
+}
+
+priv const FRAME: u64 = 16_666_667
+
+pub fn Rig.open(move desk: Desk, id: u64, w: f32, h: f32, dark: bool, scale: ui.BackingScale) -> Rig needs { ui.WindowHost, std.sys.Fs } {
+    let sh = ui.Window.open(w, h, "Mdow", if dark { .Dark } else { .Light }, ui.SurfaceMode.Headless { scale })
+    let _ = register_fonts(mut sh)
+    let r = Rig { desk: move desk, id, scene: ui.Scene.open<Event>(1024, w, h), sh }
+    r.desk.news(id, .Size(w, h))
+    r
+}
+
+pub fn Rig.close(mut r: Rig) needs { ui.WindowHost } {
+    r.scene.close()
+    r.sh.close()
+}
+
+/// The window's own state.
+pub fn Rig.state(r: Rig) -> view App from { r } { r.desk.windows[r.desk.find(r.id) ?? 0] }
+
+priv fn Rig.tx(r: Rig) -> Tx {
+    Tx { now: r.now.to_f64() / 1.0e9, mods: r.mods, focus_visible: r.scene.focus_visible() }
+}
+
+/// Does what a handler asked of this window, and keeps the rest for `asked`.
+priv fn Rig.settle(mut r: Rig, move tx: Tx) {
+    for e in move tx.effects {
+        match move e {
+            .WakeAt(at) => {
+                let due = (at * 1.0e9).to_u64()
+                if r.wake.is_none() || due < (r.wake ?? 0) { r.wake = .Some(due) }
+            }
+            .Focus(key, ring) => r.later.push(.Focus(move key, ring))
+            .FocusWhenShown(key, ring) => r.later.push(.FocusWhenShown(move key, ring))
+            .Blur => r.later.push(.Blur)
+            .ScrollIntoView(key) => r.later.push(.ScrollIntoView(move key))
+            .ScrollIntoViewIn(view_key, key) => r.later.push(.ScrollIntoViewIn(move view_key, move key))
+            other => r.asked.push(move other)
+        }
+    }
+    r.scene.invalidate()
+}
+
+/// Changes the state as a handler would.
+pub fn Rig.update<R>(mut r: Rig, change: |mut Shared, mut App, mut Tx| -> R) -> R {
+    let tx = r.tx()
+    let i = r.desk.find(r.id) ?? 0
+    let out = change(mut r.desk.shared, mut r.desk.windows[i], mut tx)
+    r.settle(move tx)
+    out
+}
+
+priv fn Rig.step(mut r: Rig) needs { ui.WindowHost, std.sys.Fs } {
+    let id = r.id
+    let kind = r.scene.step_host_with(r.desk, mut r.sh) { d, v => draw(id, d, mut v) }
+    if !(kind is .Idle) { let _ = r.sh.present_offscreen(mut r.scene, kind, false) }
+    if r.desk.find(id) is .Some(i) && mdow.pages.drawn(mut r.desk.shared, mut r.desk.windows[i], mut r.scene) { r.scene.invalidate() }
+}
+
+/// Draws the frame `secs` after the last.
+pub fn Rig.frame(mut r: Rig, secs: f64) needs { ui.WindowHost, std.sys.Fs } {
+    r.now += (secs * 1.0e9).to_u64()
+    let tx = r.tx()
+    r.wake = .None
+    if r.desk.find(r.id) is .Some(i) && r.desk.windows[i].poll(mut r.desk.shared, tx.now, mut tx) { r.scene.invalidate() }
+    let changed = !tx.effects.is_empty()
+    r.settle(move tx)
+    work(mut r.desk)
+    r.input(.Tick { now_ns: r.now })
+    r.step()
+    // What waits for an element to be there may move or focus it, which takes another pass.
+    let later = std.mem.take(mut r.later)
+    if !later.is_empty() || changed {
+        for e in move later { reach(mut r.scene, r.now, e) }
+        r.scene.invalidate()
+        r.step()
+    }
+}
+
+/// When something wants the next frame.
+pub fn Rig.due(r: Rig) -> Option<u64> {
+    let due = r.scene.next_deadline_ns()
+    if r.scene.wants_frame_now() { due = .Some(r.now + FRAME) }
+    if r.wake is .Some(at) && (due.is_none() || at < (due ?? 0)) { due = .Some(at) }
+    due
+}
+
+/// Routes one input through the window.
+pub fn Rig.input(mut r: Rig, move ev: ui.Input) needs { std.sys.Fs } {
+    let (router, next) = r.scene.begin_routing(move ev)
+    loop {
+        match move next {
+            .Done => break
+            .Draw => {
+                draw(r.id, r.desk, mut r.scene.draft)
+                next = router.drawn(mut r.scene)
+            }
+            .On { msg } => {
+                let cmds = r.scene.begin_handling()
+                let tx = r.tx()
+                tx.pressed = true
+                r.desk.on(move msg, mut tx)
+                r.settle(move tx)
+                r.scene.end_handling(move cmds)
+                next = .Draw
+            }
+        }
+    }
+}
+
+pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs } {
+    r.mods = mods
+    r.input(.Key { key, mods })
+    r.mods = ui.Mods {}
+}
+
+pub fn Rig.write(mut r: Rig, text: str) needs { std.sys.Fs } { r.input(.Commit { text: text.clone() }) }
+
+pub fn Rig.pointer_move(mut r: Rig, x: f32, y: f32) needs { std.sys.Fs } {
+    r.x = x
+    r.y = y
+    r.input(.Move { x, y })
+}
+pub fn Rig.pointer_down(mut r: Rig, x: f32, y: f32) needs { std.sys.Fs } {
+    r.pointer_move(x, y)
+    r.input(.Down { x, y })
+}
+pub fn Rig.pointer_up(mut r: Rig, x: f32, y: f32) needs { std.sys.Fs } { r.input(.Up { x, y }) }
+pub fn Rig.wheel(mut r: Rig, x: f32, y: f32, dx: f32, dy: f32) needs { std.sys.Fs } {
+    r.pointer_move(x, y)
+    r.input(.Wheel { x, y, dx, dy })
+}
+
+/// Where the element with this key was drawn.
+pub fn Rig.presented(r: Rig, key: str) -> Option<ui.Rect> {
+    if element(r.scene, key) is .Some(id) { r.scene.rect_of(id) } else { .None }
+}
+
+/// Presses the middle of the element with this key. Whether there is one.
+pub fn Rig.click(mut r: Rig, key: str) -> bool needs { std.sys.Fs } {
+    let .Some(at) = r.presented(key) else { return false }
+    let x = at.x + at.w * 0.5
+    let y = at.y + at.h * 0.5
+    r.pointer_down(x, y)
+    r.pointer_up(x, y)
+    true
+}
+
+/// Whether the element with this key has the keyboard.
+pub fn Rig.has_focus(r: Rig, key: str) -> bool {
+    if element(r.scene, key) is .Some(id) { r.scene.focused() == id } else { false }
+}
+
+/// The element drawn last with this key: keys are only told apart from their siblings', so a path
+/// (`sidebar/filter`) says which where two share one.
+pub fn element<M>(w: ui.Scene<M>, key: str) -> Option<ui.Id> {
+    let parts = key.split("/")
+    let start = parts[0]
+    let root = ui.Id.root().child(start)
+    if w.rect_of(root).is_some() { return under(w, root, parts) }
+    for parent in w.slab.v.decl.id {
+        let id = parent.child(start)
+        if w.rect_of(id).is_some() { return under(w, id, parts) }
+    }
+    .None
+}
+
+priv fn under<M>(w: ui.Scene<M>, start: ui.Id, parts: [str]) -> Option<ui.Id> {
+    let id = start
+    for part in parts[1..] {
+        id = id.child(part)
+        if w.rect_of(id).is_none() { return .None }
+    }
+    .Some(id)
+}
+
+/// Does what waited for an element to be on screen.
+priv fn reach<M>(mut w: ui.Scene<M>, now: u64, e: Effect) {
+    match e {
+        .Focus(key, ring) | .FocusWhenShown(key, ring) => {
+            if element(w, key) is .Some(id) {
+                w.focus_to(id, ring)
+            }
+        }
+        .Blur => w.focus_to(ui.Id.none(), false)
+        .ScrollIntoView(key) => if element(w, key) is .Some(id) { w.reveal(id, now) }
+        .ScrollIntoViewIn(_, key) => if element(w, key) is .Some(id) { w.reveal(id, now) }
+        _ => {}
+    }
+}

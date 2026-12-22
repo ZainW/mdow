@@ -1,0 +1,87 @@
+/// Every window and what they share.
+namespace mdow
+
+pub struct Desk {
+    pub shared: Shared
+    pub windows: Vec<App> = []
+    /// The program is on its way out.
+    pub quitting: bool = false
+}
+
+/// A document window's size, where the screen has room.
+pub const WINDOW: (f32, f32) = (1180.0, 800.0)
+
+pub fn Desk.find(d: Desk, id: u64) -> Option<u64> { d.windows.find_index({ w => w.key == id }) }
+
+/// Opens a document window with `paths` in it.
+pub fn Desk.open(mut d: Desk, id: u64, paths: [str]) needs { std.sys.Fs } {
+    d.shared.windows.register(id)
+    d.windows.push(App.new(mut d.shared, id, paths))
+}
+
+/// Handles one message.
+pub fn Desk.on(mut d: Desk, move e: Event, mut tx: Tx) needs { std.sys.Fs } {
+    if d.find(e.window) is .Some(i) { on(mut d.shared, mut d.windows[i], move e.msg, mut tx) }
+}
+
+/// Opens the windows handlers asked for. The ids of those that were open already and are wanted in
+/// front.
+pub fn Desk.open_asked(mut d: Desk) -> Vec<u64> needs { std.sys.Fs } {
+    let raise: Vec<u64> = []
+    for (id, paths) in d.shared.windows.take_pending() { d.open(id, paths) }
+    for kind in d.shared.windows.take_panels() {
+        let id = mdow.windows.panel_id(kind)
+        if d.find(id).is_some() { raise.push(id); continue }
+        d.open(id, [])
+        d.windows[d.windows.len() - 1].panel = .Some(kind)
+    }
+    raise
+}
+
+/// Closes window `id` for good: commands stop going to it. Closing the main one ends the app.
+pub fn Desk.close(mut d: Desk, id: u64) needs { std.sys.Fs } {
+    let .Some(i) = d.find(id) else { return }
+    if id == mdow.windows.MAIN { d.quitting = true; d.windows[i].save_session(mut d.shared) }
+    d.windows[i].companion.shutdown()
+    d.shared.windows.unregister(id)
+    // The main window's state stays to be read as the app ends.
+    if id != mdow.windows.MAIN { let _ = d.windows.remove(i) }
+}
+
+pub fn Desk.news(mut d: Desk, id: u64, move n: News) needs { std.sys.Fs } {
+    let .Some(i) = d.find(id) else { return }
+    match move n {
+        .Focused(yes) => {
+            d.windows[i].focused = yes
+            d.shared.windows.set_focused(id, yes)
+        }
+        .Size(w, h) => {
+            d.windows[i].window_width = w
+            d.windows[i].window_height = h
+        }
+        .Dropped(paths) => d.windows[i].open_paths(mut d.shared, paths)
+    }
+}
+
+/// Files given from outside: another launch, or the file manager.
+pub fn Desk.open_from_outside(mut d: Desk, move paths: Vec<str>) -> u64 {
+    let target = d.shared.windows.document_target()
+    if !paths.is_empty() { d.shared.windows.send(target, .Open(move paths)) }
+    target
+}
+
+/// Draws window `id`.
+priv fn draw(id: u64, d: Desk, mut v: ui.View<Event>) {
+    let .Some(i) = d.find(id) else { return }
+    v.scope("w", |move msg: Msg| -> Event { Event { window: id, msg: move msg } }) { mut v => mdow.frame.view(d.shared, d.windows[i], mut v) }
+}
+
+/// The arguments that name something that exists, as paths from `cwd`.
+pub fn paths_in(args: [str], cwd: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for arg in args {
+        let path = std.path.join(cwd, arg)
+        if !arg.starts_with("--") && data.files.exists(path) { out.push(move path) }
+    }
+    out
+}

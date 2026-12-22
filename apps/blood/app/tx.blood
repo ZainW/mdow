@@ -43,7 +43,7 @@ pub struct Tx {
 pub fn Tx.push(mut tx: Tx, move e: Effect) { tx.effects.push(move e) }
 pub fn Tx.open_url(mut tx: Tx, url: str) { tx.push(.OpenUrl(url.clone())) }
 pub fn Tx.reveal_path(mut tx: Tx, path: str) { tx.push(.RevealPath(path.clone())) }
-pub fn Tx.copy(mut tx: Tx, move text: str) { tx.push(.Copy(move text)) }
+pub fn Tx.copy_text(mut tx: Tx, move text: str) { tx.push(.Copy(move text)) }
 pub fn Tx.focus(mut tx: Tx, key: str, ring: bool) { tx.push(.Focus(key.clone(), ring)) }
 pub fn Tx.focus_when_shown(mut tx: Tx, key: str, ring: bool) { tx.push(.FocusWhenShown(key.clone(), ring)) }
 pub fn Tx.blur(mut tx: Tx) { tx.push(.Blur) }

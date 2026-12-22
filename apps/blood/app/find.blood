@@ -29,7 +29,7 @@ pub fn App.open_find(mut s: App) {
     }
     s.find_unvisited = left.is_none()
     let first = s.first_match_from_origin()
-    if s.find is .Some(mut f) {
+    if s.find is .Some(f) {
         f.current = if left is .Some(c) && c < f.matches.len() { left } else { first }
     }
 }
@@ -45,9 +45,9 @@ pub fn App.refresh_find(mut s: App) {
     let pane = f.pane
     let query = f.query.text.clone()
     let matches: Vec<reader.Match> = []
-    let open = s.pane_mut(pane) { mut p => if p.doc is .Some(mut d) { matches = reader.find(mut d, query) } }
+    let open = s.pane_mut(pane) { mut p => if p.doc is .Some(d) { matches = reader.find(mut d, query) } }
     if !open { return }
-    if s.find is .Some(mut f) {
+    if s.find is .Some(f) {
         f.current = if matches.is_empty() { .None } else { .Some(std.num.min(f.current ?? 0, matches.len() - 1)) }
         f.matches = move matches
     }
@@ -57,13 +57,13 @@ pub fn App.find_changed(mut s: App) {
     s.find_unvisited = false
     s.refresh_find()
     let first = s.first_match_from_origin()
-    if s.find is .Some(mut f) { f.current = first }
+    if s.find is .Some(f) { f.current = first }
     s.reveal_match()
 }
 
 pub fn App.find_step(mut s: App, forward: bool) {
     let unvisited = std.mem.replace(mut s.find_unvisited, false)
-    let .Some(mut f) = s.find else { return }
+    let .Some(f) = s.find else { return }
     let n = f.matches.len()
     if n == 0 { return }
     let next: u64 = match f.current {
