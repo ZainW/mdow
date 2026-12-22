@@ -274,6 +274,8 @@ impl Notion {
             st.revision += 1;
             st.status = Status::Connecting;
             st.problem = None;
+            // Work begun for the last connection no longer reports back.
+            (st.listing, st.searching) = (false, None);
             (st.epoch, before)
         };
         crate::windows::wake_all();

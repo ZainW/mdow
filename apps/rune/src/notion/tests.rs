@@ -210,6 +210,22 @@ fn a_wrong_token_says_so_and_saves_nothing() {
 }
 
 #[test]
+fn connecting_again_starts_over_what_was_under_way() {
+    let dir = crate::tests::TempDir::new("notion-again");
+    let _server = serve(&dir);
+    {
+        // The token stopped working while the titles were listed and a search was out.
+        let n = shared();
+        let mut st = n.lock();
+        (st.status, st.epoch) = (Status::Expired, 1);
+        (st.listing, st.searching) = (true, Some("plan".into()));
+    }
+    connect_and_list();
+    search("plan");
+    wait("found", || found("plan").is_some());
+}
+
+#[test]
 fn a_connection_outlives_the_app_until_it_is_ended() {
     let dir = crate::tests::TempDir::new("notion-restart");
     let _server = serve(&dir);
