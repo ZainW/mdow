@@ -7,42 +7,42 @@ order: 5
 
 # Keyboard shortcuts
 
-Press **⌘/** (**Ctrl+/** on Linux) for the full list of shortcuts inside the app.
+Press **⌘/** (**Ctrl+/** on Windows and Linux) for the full list of shortcuts inside the app.
 
 ![Mdow's Quick Open listing the document's headings and the open folder's files](/screenshots/palette-light.webp)
 
 ## File
 
-| Action         | macOS | Linux            |
-| -------------- | ----- | ---------------- |
-| New window     | ⌘N    | Ctrl+N           |
-| New tab        | ⌘T    | Ctrl+T           |
-| Open file      | ⌘O    | Ctrl+O           |
-| Open folder    | ⇧⌘O   | Ctrl+Shift+O     |
-| Close tab      | ⌘W    | Ctrl+W           |
-| Close window   | ⇧⌘W   | Ctrl+Shift+W     |
-| Reload         | ⌘R    | Ctrl+R or F5     |
-| Show in Finder | ⌥⌘R   | Ctrl+Alt+R       |
-| Open in editor | ⇧⌘E   | Ctrl+Shift+E     |
-| Copy path      | ⌥⌘C   | Ctrl+Alt+C       |
-| Print          | ⌘P    | Not on Linux yet |
+| Action         | macOS | Windows and Linux |
+| -------------- | ----- | ----------------- |
+| New window     | ⌘N    | Ctrl+N            |
+| New tab        | ⌘T    | Ctrl+T            |
+| Open file      | ⌘O    | Ctrl+O            |
+| Open folder    | ⇧⌘O   | Ctrl+Shift+O      |
+| Close tab      | ⌘W    | Ctrl+W            |
+| Close window   | ⇧⌘W   | Ctrl+Shift+W      |
+| Reload         | ⌘R    | Ctrl+R or F5      |
+| Show in Finder | ⌥⌘R   | Ctrl+Alt+R        |
+| Open in editor | ⇧⌘E   | Ctrl+Shift+E      |
+| Copy path      | ⌥⌘C   | Ctrl+Alt+C        |
+| Print          | ⌘P    | Not yet           |
 
-On Linux, Show in Finder is called Show in File Manager. It selects the file in your file manager.
+Show in Finder is called Show in File Explorer on Windows and Show in File Manager on Linux. It selects the file there.
 
 ## Find
 
-| Action                 | macOS | Linux        |
-| ---------------------- | ----- | ------------ |
-| Find in document       | ⌘F    | Ctrl+F       |
-| Find next              | ⌘G    | Ctrl+G       |
-| Find previous          | ⇧⌘G   | Ctrl+Shift+G |
-| Search in folder       | ⇧⌘F   | Ctrl+Shift+F |
-| Use selection for find | ⌘E    | Ctrl+E       |
-| Quick Open             | ⌘K    | Ctrl+K       |
+| Action                 | macOS | Windows and Linux |
+| ---------------------- | ----- | ----------------- |
+| Find in document       | ⌘F    | Ctrl+F            |
+| Find next              | ⌘G    | Ctrl+G            |
+| Find previous          | ⇧⌘G   | Ctrl+Shift+G      |
+| Search in folder       | ⇧⌘F   | Ctrl+Shift+F      |
+| Use selection for find | ⌘E    | Ctrl+E            |
+| Quick Open             | ⌘K    | Ctrl+K            |
 
 ## View
 
-| Action            | macOS | Linux              |
+| Action            | macOS | Windows and Linux  |
 | ----------------- | ----- | ------------------ |
 | Show sidebar      | ⌃⌘S   | Ctrl+B             |
 | Outline           | ⌃⌘1   | Ctrl+Alt+1         |
@@ -58,16 +58,16 @@ On Linux, Show in Finder is called Show in File Manager. It selects the file in 
 
 ## Go
 
-| Action           | macOS | Linux           |
-| ---------------- | ----- | --------------- |
-| Back             | ⌘[    | Ctrl+[ or Alt+← |
-| Forward          | ⌘]    | Ctrl+] or Alt+→ |
-| Previous heading | ⌥⌘↑   | Ctrl+Alt+↑      |
-| Next heading     | ⌥⌘↓   | Ctrl+Alt+↓      |
+| Action           | macOS | Windows and Linux |
+| ---------------- | ----- | ----------------- |
+| Back             | ⌘[    | Ctrl+[ or Alt+←   |
+| Forward          | ⌘]    | Ctrl+] or Alt+→   |
+| Previous heading | ⌥⌘↑   | Ctrl+Alt+↑        |
+| Next heading     | ⌥⌘↓   | Ctrl+Alt+↓        |
 
 ## Tabs
 
-| Action       | macOS      | Linux                                      |
+| Action       | macOS      | Windows and Linux                          |
 | ------------ | ---------- | ------------------------------------------ |
 | Next tab     | ⇧⌘] or ⌃⇥  | Ctrl+Shift+], Ctrl+Tab or Ctrl+Alt+→       |
 | Previous tab | ⇧⌘[ or ⌃⇧⇥ | Ctrl+Shift+[, Ctrl+Shift+Tab or Ctrl+Alt+← |
@@ -76,11 +76,11 @@ On Linux, Show in Finder is called Show in File Manager. It selects the file in 
 
 ## App
 
-| Action             | macOS | Linux  |
-| ------------------ | ----- | ------ |
-| Settings           | ⌘,    | Ctrl+, |
-| Keyboard shortcuts | ⌘/    | Ctrl+/ |
-| Quit               | ⌘Q    | Ctrl+Q |
+| Action             | macOS | Windows and Linux |
+| ------------------ | ----- | ----------------- |
+| Settings           | ⌘,    | Ctrl+,            |
+| Keyboard shortcuts | ⌘/    | Ctrl+/            |
+| Quit               | ⌘Q    | Ctrl+Q            |
 
 ## Quick Open
 

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -83,36 +83,13 @@ pub(super) fn wait(
     }
 }
 
-/// Whether `path`, absolute or relative to `directory`, is inside `directory`.
+/// Whether `path`, absolute or relative to `directory`, is inside `directory`: a file not made yet
+/// too, and `../../.zshrc` never. A path on another server is turned away unread.
 pub(super) fn within(path: &str, directory: &str) -> bool {
-    resolve(&Path::new(directory).join(path)).starts_with(resolve(Path::new(directory)))
-}
-
-/// A path with `..` and `.` gone and links followed as far as it exists, so a file not made
-/// yet resolves too (`../../.zshrc` mustn't pass as inside).
-fn resolve(path: &Path) -> std::path::PathBuf {
-    use std::path::Component;
-    let mut plain = std::path::PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                plain.pop();
-            }
-            Component::CurDir => {}
-            other => plain.push(other),
-        }
-    }
-    let mut existing = plain.as_path();
-    let mut rest = Vec::new();
-    while !existing.exists()
-        && let (Some(name), Some(parent)) = (existing.file_name(), existing.parent())
-    {
-        rest.push(name);
-        existing = parent;
-    }
-    let mut real = existing.canonicalize().unwrap_or_else(|_| existing.to_path_buf());
-    real.extend(rest.iter().rev());
-    real
+    use crate::files::{reaches_out, real};
+    let directory = Path::new(directory);
+    let path = directory.join(path);
+    !reaches_out(&path, directory) && real(&path).starts_with(real(directory))
 }
 
 /// Reads an agent's stderr on its own thread, handing each part to `keep`.
@@ -274,8 +251,7 @@ impl Client {
         let mut s = self.lock();
         s.stdin = None;
         if let Some(mut child) = s.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            super::process::end(&mut child);
         }
     }
 
@@ -362,15 +338,16 @@ impl Client {
     fn launch(self: &Arc<Self>) -> Result<(), String> {
         let command = self.agent.command()?;
         let name = self.agent.process();
-        let mut child = Command::new(&command[0])
+        let mut process = super::process::command(&command[0]);
+        process
             .args(&command[1..])
             .current_dir(super::logic::home())
             .env("PATH", super::process::environment_path())
             .env("NO_COLOR", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        let mut child = super::process::spawn(&mut process)
             .map_err(|e| format!("Couldn’t start {name} at {}: {e}", command[0]))?;
         let stdout = child.stdout.take().ok_or_else(|| format!("No output from {name}."))?;
         let stderr = child.stderr.take().ok_or_else(|| format!("No output from {name}."))?;
@@ -411,7 +388,7 @@ impl Client {
             }
             s.stdin = None;
             if let Some(mut child) = s.child.take() {
-                let _ = child.wait();
+                let _ = super::process::wait(&mut child);
             }
             (std::mem::take(&mut s.waiting), std::mem::take(&mut s.errors))
         };
@@ -864,8 +841,7 @@ impl Translator {
         else {
             return Vec::new();
         };
-        let absolute =
-            if path.starts_with('/') { path } else { format!("{}/{path}", self.directory) };
+        let absolute = super::events::resolve(&path, &self.directory);
         if !crate::files::is_document(std::path::Path::new(&absolute))
             || !self.cited.insert(absolute.clone())
         {
@@ -906,9 +882,11 @@ impl Translator {
 
 /// "Read /Users/me/notes/a.md" → "Read a.md": paths in the folder are shortened.
 fn short_title(title: &str, directory: &str) -> String {
-    let base =
-        if directory.ends_with('/') { directory.to_string() } else { format!("{directory}/") };
-    let title = title.replace(&base, "");
+    let bare = directory.trim_end_matches(std::path::is_separator);
+    let mut title = title.replace(&format!("{bare}/"), "");
+    if cfg!(windows) {
+        title = title.replace(&format!("{bare}\\"), "");
+    }
     title.replace('`', "")
 }
 
@@ -982,7 +960,14 @@ mod tests {
     /// Cursor's agent keeps running when its stdin closes, so quitting has to stop it.
     #[test]
     fn quitting_stops_the_agents() {
-        let mut child = Command::new("sleep").arg("30").stdin(Stdio::piped()).spawn().unwrap();
+        let wait: &[&str] =
+            if cfg!(windows) { &["ping", "-n", "30", "127.0.0.1"] } else { &["sleep", "30"] };
+        let mut child = super::super::process::command(wait[0])
+            .args(&wait[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
         let c = client(Agent::Cursor);
         {
             let mut s = c.lock();

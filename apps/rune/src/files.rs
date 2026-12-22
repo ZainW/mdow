@@ -307,12 +307,19 @@ pub fn tree_model(nodes: &[TreeNode]) -> rune_kit::TreeModel<FileEntry> {
     m
 }
 
+/// `path` with forward slashes, for searches: people type `docs/a` on Windows too.
+pub fn slashed(path: &Path) -> std::borrow::Cow<'_, str> {
+    let path = path.to_string_lossy();
+    if cfg!(windows) { path.replace('\\', "/").into() } else { path }
+}
+
 /// Whether the Files filter keeps `entry`: a file whose path relative to the root, or name,
 /// contains `query` (lowercase).
 pub fn filter_keeps(entry: &FileEntry, root: &Path, query: &str) -> bool {
     let rel = entry.path.strip_prefix(root).unwrap_or(&entry.path);
     !entry.dir
-        && (rel.to_string_lossy().to_lowercase().contains(query)
+        && (slashed(rel).to_lowercase().contains(query)
+            || cfg!(windows) && rel.to_string_lossy().to_lowercase().contains(query)
             || entry.name.to_lowercase().contains(query))
 }
 
@@ -355,6 +362,67 @@ fn has_scheme(href: &str) -> bool {
     false
 }
 
+/// The path in a `file:` URL, given what follows `file://`: `/tmp/a.md`, or on Windows
+/// `/C:/docs/a.md`, whose drive the URL puts after a slash.
+pub fn file_url_path(rest: &str) -> &str {
+    match rest.strip_prefix('/') {
+        Some(path) if cfg!(windows) && starts_with_drive(path) => path,
+        _ => rest,
+    }
+}
+
+/// Whether `path` begins with a drive, like `C:`.
+fn starts_with_drive(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// The server and share a Windows path names (`\\server\share\…`), in lowercase; `?` for a device or
+/// anything else that isn't a file on a drive.
+fn share(path: &str) -> Option<String> {
+    let path = path.replace('/', r"\").to_lowercase();
+    if path.starts_with(r"\??\") {
+        return Some("?".into());
+    }
+    let rest = path.strip_prefix(r"\\")?;
+    let rest = match rest.strip_prefix(r"?\") {
+        Some(local) if starts_with_drive(local) => return None,
+        Some(long) => long.strip_prefix(r"unc\").unwrap_or("?"),
+        None => rest,
+    };
+    if rest.starts_with(['?', '.']) {
+        return Some("?".into());
+    }
+    Some(rest.split('\\').take(2).collect::<Vec<_>>().join(r"\"))
+}
+
+/// Whether reading `path` would reach a server that `from` isn't on already. Windows signs in to a
+/// server just to see whether a file is there, which tells the server who is reading.
+pub fn reaches_out(path: &Path, from: &Path) -> bool {
+    cfg!(windows) && leaves_share(&path.to_string_lossy(), &from.to_string_lossy())
+}
+
+fn leaves_share(path: &str, from: &str) -> bool {
+    share(path).is_some_and(|to| to == "?" || share(from) != Some(to))
+}
+
+/// A path with `..` and `.` gone and links followed as far as it exists, so one that isn't there
+/// (not made yet, or just deleted) still compares with a folder that is.
+pub fn real(path: &Path) -> PathBuf {
+    let plain = normalize(path);
+    let mut existing = plain.as_path();
+    let mut rest = Vec::new();
+    while !existing.exists()
+        && let (Some(name), Some(parent)) = (existing.file_name(), existing.parent())
+    {
+        rest.push(name);
+        existing = parent;
+    }
+    let mut real = existing.canonicalize().unwrap_or_else(|_| existing.to_path_buf());
+    real.extend(rest.iter().rev());
+    real
+}
+
 /// What clicking `href` inside the document at `doc_path` should do.
 pub fn resolve_link(href: &str, doc_path: &Path) -> LinkTarget {
     let href = href.trim();
@@ -362,8 +430,8 @@ pub fn resolve_link(href: &str, doc_path: &Path) -> LinkTarget {
         return LinkTarget::Anchor(crate::doc::percent_decode(anchor));
     }
     let local = if let Some(rest) = href.strip_prefix("file://") {
-        rest.to_string()
-    } else if has_scheme(href) {
+        file_url_path(rest).to_string()
+    } else if has_scheme(href) && !(cfg!(windows) && starts_with_drive(href)) {
         return LinkTarget::External(href.to_string());
     } else {
         href.to_string()
@@ -412,10 +480,10 @@ pub fn display_name(path: &Path) -> String {
 /// The parent folder for display, with the home directory as `~`.
 pub fn display_dir(path: &Path) -> String {
     let Some(parent) = path.parent() else { return String::new() };
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    match parent.strip_prefix(&home) {
+    let sep = std::path::MAIN_SEPARATOR;
+    match parent.strip_prefix(crate::platform::home()) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-        Ok(rest) => format!("~/{}", rest.display()),
+        Ok(rest) => format!("~{sep}{}", rest.display()),
         Err(_) => parent.display().to_string(),
     }
 }
@@ -473,6 +541,40 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn links_name_drives_and_servers_as_windows_does() {
+        let doc = Path::new(r"C:\docs\guide\intro.md");
+        let api = LinkTarget::Document(PathBuf::from(r"C:\docs\api.md"), None);
+        for href in ["../api.md", r"..\api.md", r"C:\docs\api.md", "file:///C:/docs/api.md"] {
+            assert_eq!(resolve_link(href, doc), api, "{href}");
+        }
+    }
+
+    #[test]
+    fn only_the_share_a_document_is_on_is_near() {
+        for there in [
+            r"\\server\share\a.png",
+            "//server/share/a.png",
+            r"/\server\share\a.png",
+            r"\\server",
+            r"\\?\UNC\server\share\a",
+            r"\\.\pipe\a",
+            r"\\?\GLOBALROOT\a",
+            r"\??\UNC\server\share\a",
+        ] {
+            assert!(leaves_share(there, r"C:\docs"), "{there}");
+            assert!(leaves_share(there, r"\\other\share\docs"), "{there}");
+        }
+        for here in [r"C:\a.png", r"\\?\C:\a.png", "a.png", "/a.png"] {
+            assert!(!leaves_share(here, r"C:\docs"), "{here}");
+        }
+        assert!(!leaves_share(r"\\Server\Share\a.png", r"\\server\share\docs"));
+        assert!(!leaves_share(r"\\?\UNC\server\share\a.png", r"\\server\share\docs"));
+        assert!(leaves_share(r"\\server\private\a.png", r"\\server\share\docs"));
+        assert!(leaves_share(r"\\.\pipe\a", r"\\.\pipe\b"));
+    }
+
     #[test]
     fn scans_documents_only() {
         let root = TempDir::new("scan");
@@ -490,10 +592,12 @@ mod tests {
         assert_eq!(count_files(&scan.tree), 3);
         let mut tree = tree_model(&scan.tree);
         assert_eq!(tree.visible_len(), 3, "folders start closed");
-        tree.filter(|e| filter_keeps(e, &root, "deep/p"));
-        let rows: Vec<_> =
-            (0..tree.visible_len()).map(|i| tree.row(i).unwrap().0.name.clone()).collect();
-        assert_eq!(rows, ["b", "deep", "page.html"], "the folders above a match open");
+        for query in ["deep/p", &format!("deep{}p", std::path::MAIN_SEPARATOR)] {
+            tree.filter(|e| filter_keeps(e, &root, query));
+            let rows: Vec<_> =
+                (0..tree.visible_len()).map(|i| tree.row(i).unwrap().0.name.clone()).collect();
+            assert_eq!(rows, ["b", "deep", "page.html"], "the folders above a match open");
+        }
     }
 
     #[cfg(unix)]

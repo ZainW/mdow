@@ -1,7 +1,7 @@
 export const SITE_URL = 'https://mdow.wania.app'
-export const SITE_TITLE = 'Mdow: a native markdown reader for Mac and Linux'
+export const SITE_TITLE = 'Mdow: a native markdown reader for Mac, Windows and Linux'
 export const SITE_DESCRIPTION =
-  'Read markdown in a native app for Mac and Linux. Mermaid, math and code drawn on the GPU, with no Electron. Free and open source.'
+  'Read markdown in a native app for Mac, Windows and Linux. Mermaid, math and code drawn on the GPU, with no Electron. Free and open source.'
 
 export function absoluteUrl(path: string) {
   return new URL(path, SITE_URL).toString()

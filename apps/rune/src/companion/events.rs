@@ -3,7 +3,7 @@
 use super::types::*;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 pub const UNFINISHED: &str = "OpenCode couldn’t finish this reply. Try again.";
 
@@ -126,20 +126,11 @@ pub fn basename(path: &str) -> String {
 
 /// `path` made absolute against `directory`, with `.` and `..` resolved.
 pub fn resolve(path: &str, directory: &str) -> String {
-    if path.starts_with('/') {
+    if path.starts_with('/') || Path::new(path).is_absolute() {
         return path.to_string();
     }
-    let mut out = PathBuf::from("/");
-    for c in Path::new(directory).join(path).components() {
-        match c {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(n) => out.push(n),
-            _ => {}
-        }
-    }
-    out.to_string_lossy().into_owned()
+    let full = Path::new(directory).join(path);
+    crate::files::normalize(&full).to_string_lossy().into_owned()
 }
 
 const MAX_DETAIL_CHARS: usize = 4_000;
@@ -532,6 +523,11 @@ mod tests {
 
     const SESSION: &str = "ses_test";
     const DIR: &str = "/docs";
+
+    /// The path with the system's separators.
+    fn native(path: &str) -> String {
+        path.replace('/', std::path::MAIN_SEPARATOR_STR)
+    }
     const PATCH: &str = "--- notes.md\n+++ notes.md\n@@ -1 +1 @@\n-teh\n+the\n";
 
     fn event(kind: &str, data: Value) -> OpencodeEvent {
@@ -616,7 +612,7 @@ mod tests {
         ));
         assert_eq!(first.updates.len(), 2);
         assert!(
-            matches!(&first.updates[1], Update::Citation(c) if c.path == "/docs/guide/intro.md")
+            matches!(&first.updates[1], Update::Citation(c) if c.path == native("/docs/guide/intro.md"))
         );
         t.translate(&event("session.tool.input.started", json!({ "id": "b", "name": "read" })));
         let second = t.translate(&event(
@@ -652,7 +648,7 @@ mod tests {
                 permission_id: Some("per_1".into()),
                 status: ChangeStatus::Pending,
                 files: Some(vec![FileChange {
-                    path: "/docs/notes.md".into(),
+                    path: native("/docs/notes.md"),
                     display_path: "notes.md".into(),
                     patch: PATCH.into(),
                     additions: 1,
@@ -788,7 +784,7 @@ mod tests {
                 DIR
             ),
             vec![FileChange {
-                path: "/docs/a.md".into(),
+                path: native("/docs/a.md"),
                 display_path: "a.md".into(),
                 patch: String::new(),
                 additions: 0,
@@ -797,7 +793,7 @@ mod tests {
             }]
         );
         assert!(file_changes(None, DIR).is_empty());
-        assert_eq!(resolve("../b/./c.md", "/docs/x"), "/docs/b/c.md");
+        assert_eq!(resolve("../b/./c.md", "/docs/x"), native("/docs/b/c.md"));
     }
 
     #[test]

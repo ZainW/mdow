@@ -44,20 +44,16 @@ git push origin vX.Y.Z
 
 Do not force-push. Do not skip hooks.
 
-## 5. GitHub Release notes
+## 5. GitHub Release
 
-Pushing the tag starts `.github/workflows/release.yml`. It creates a draft named after the tag and uploads the signed and notarized `Mdow-X.Y.Z.zip` for Mac, the `Mdow-X.Y.Z-x86_64.AppImage` built by `linux.yml`, and `Mdow-X.Y.Z-linux-SHA256SUMS`. Once all assets are attached, the workflow publishes the release with `--latest`.
+Pushing the tag starts `.github/workflows/release.yml`. It builds all three apps, and only then makes and publishes the release, marked latest, with the version's changelog section as its notes:
 
-As soon as the draft exists, set notes from the changelog bullets (no `Latest release.` line):
+- `Mdow-X.Y.Z-macOS-Apple-Silicon.zip`, signed and notarized
+- `Mdow-X.Y.Z-Windows-x64-Setup.exe`, built and checked by `windows.yml` (not signed: there is no Windows certificate)
+- `Mdow-X.Y.Z-Linux-x64.AppImage`, built by `linux.yml`
+- `SHA256SUMS.txt`, covering all three
 
-```bash
-gh release edit vX.Y.Z --title vX.Y.Z --notes "$(cat <<'EOF'
-- bullet
-EOF
-)"
-```
-
-If the draft is not there yet, wait and retry. Do not `gh release create` a published release before CI finishes; the workflow publishes the draft only once the Mac and Linux apps are on it.
+The download page finds the files by these names, so change `apps/web/src/lib/github-releases.ts` with them. Do not `gh release create` by hand.
 
 ## 6. Website
 
@@ -78,7 +74,7 @@ Poll `gh run list --workflow=release.yml --branch vX.Y.Z` until the run succeeds
 gh release view vX.Y.Z
 ```
 
-The release must be published (not draft), marked latest, and include `Mdow-X.Y.Z.zip` and `Mdow-X.Y.Z-x86_64.AppImage`.
+The release must be published (not draft), marked latest, and include the four files above.
 
 ## 8. If something is already tagged
 

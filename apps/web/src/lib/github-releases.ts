@@ -3,9 +3,11 @@ export interface ReleaseInfo {
   publishedAt: string
   htmlUrl: string
   assets: {
-    /** The Mac app's zip. */
+    /** `Mdow-<version>-macOS-Apple-Silicon.zip` */
     mac: string | null
-    /** Mdow for Linux, the same app: `Mdow-<version>-x86_64.AppImage`. */
+    /** `Mdow-<version>-Windows-x64-Setup.exe` */
+    windows: string | null
+    /** `Mdow-<version>-Linux-x64.AppImage` */
     appImage: string | null
   }
 }
@@ -24,21 +26,30 @@ interface GhRelease {
 }
 
 const REPO = 'ZainW/mdow'
-const MAC_ZIP = /^mdow-\d+\.\d+\.\d+(-[0-9a-z.]+)?\.zip$/
-const MAC_ZIP_BEFORE_2_0 = /^mdow-rune-\d+\.\d+\.\d+(-[0-9a-z.]+)?\.zip$/
-const LINUX_APPIMAGE = /^mdow-\d+\.\d+\.\d+(-[0-9a-z.]+)?-x86_64\.appimage$/
+// The names in release.yml come first, then the ones before 2.1.
+const MAC = [
+  /^mdow-\d+\.\d+\.\d+-macos-apple-silicon\.zip$/,
+  /^mdow-\d+\.\d+\.\d+\.zip$/,
+  /^mdow-rune-\d+\.\d+\.\d+\.zip$/,
+]
+const WINDOWS = [/^mdow-\d+\.\d+\.\d+-windows-x64-setup\.exe$/]
+const LINUX = [/^mdow-\d+\.\d+\.\d+-linux-x64\.appimage$/, /^mdow-\d+\.\d+\.\d+-x86_64\.appimage$/]
 
 export function parseRelease(release: GhRelease): ReleaseInfo | null {
   if (!release?.assets?.length) return null
 
-  const url = (name: RegExp) =>
-    release.assets.find((asset) => name.test(asset.name.toLowerCase()))?.browser_download_url ??
-    null
+  const url = (names: RegExp[]) => {
+    for (const name of names) {
+      const asset = release.assets.find((a) => name.test(a.name.toLowerCase()))
+      if (asset) return asset.browser_download_url
+    }
+    return null
+  }
   return {
     version: release.tag_name.replace(/^v/, ''),
     publishedAt: release.published_at,
     htmlUrl: release.html_url,
-    assets: { mac: url(MAC_ZIP) ?? url(MAC_ZIP_BEFORE_2_0), appImage: url(LINUX_APPIMAGE) },
+    assets: { mac: url(MAC), windows: url(WINDOWS), appImage: url(LINUX) },
   }
 }
 

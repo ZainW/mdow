@@ -19,7 +19,7 @@ use super::agents::Agent;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -156,8 +156,7 @@ pub fn stop_all() {
     let Some(mut child) = st.child.take() else { return };
     st.stdin = None;
     st.threads.clear();
-    let _ = child.kill();
-    let _ = child.wait();
+    super::process::end(&mut child);
 }
 
 fn write(message: &Value) {
@@ -205,15 +204,16 @@ fn start() -> Result<(), String> {
         return Ok(());
     }
     let program = Agent::Codex.command()?;
-    let mut child = Command::new(&program[0])
+    let mut command = super::process::command(&program[0]);
+    command
         .args(&program[1..])
         .current_dir(super::logic::home())
         .env("PATH", super::process::environment_path())
         .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = super::process::spawn(&mut command)
         .map_err(|e| format!("Couldn’t start Codex at {}: {e}", program[0]))?;
     let stdout = child.stdout.take().ok_or("No output from Codex.")?;
     let stderr = child.stderr.take().ok_or("No output from Codex.")?;
@@ -263,7 +263,7 @@ fn exited(generation: u64) {
         }
         st.stdin = None;
         if let Some(mut child) = st.child.take() {
-            let _ = child.wait();
+            let _ = super::process::wait(&mut child);
         }
         // Its threads went with it.
         let done: Vec<_> = st.threads.drain().filter_map(|(_, mut t)| t.done.take()).collect();
@@ -674,14 +674,20 @@ fn change_call(id: &str, changes: &Value, directory: &str) -> Value {
         let moved = c.pointer("/kind/move_path").is_some_and(|m| !m.is_null());
         let diff = c.get("diff").and_then(Value::as_str).unwrap_or("");
         paths.push(path.to_string());
-        if change == "delete" {
+        if !acp::within(path, directory) {
+            kind = "other";
+        } else if kind == "other" {
+            // One file outside the folder is enough.
+        } else if change == "delete" {
             kind = "delete";
         } else if moved {
             kind = "move";
-        } else if !acp::within(path, directory) {
-            kind = "other";
         }
-        let old = if change == "add" { None } else { std::fs::read_to_string(path).ok() };
+        let old = if change == "add" || kind == "other" {
+            None
+        } else {
+            std::fs::read_to_string(path).ok()
+        };
         let new = match (&old, diff.contains("@@")) {
             (Some(old), true) => apply(old, diff),
             (None, true) => apply("", diff),
@@ -699,7 +705,7 @@ fn change_call(id: &str, changes: &Value, directory: &str) -> Value {
 /// redirection, substitution or chaining, no flag that writes or runs something, and no path
 /// outside the folder. Anything it can't be sure of is false.
 fn reads_only(command: &str, directory: &str) -> bool {
-    let Some(segments) = words(command) else { return false };
+    let Some(segments) = words(command, false) else { return false };
     // Codex runs commands through a login shell: `/usr/bin/bash -lc 'cat notes.md'`.
     if let [only] = segments.as_slice()
         && let [shell, flag, inner] = only.as_slice()
@@ -708,16 +714,74 @@ fn reads_only(command: &str, directory: &str) -> bool {
     {
         return reads_only(inner, directory);
     }
+    // And through PowerShell on Windows: `powershell.exe -NoProfile -Command 'cat notes.md'`.
+    if let [only] = segments.as_slice()
+        && let [shell, flags @ .., inner] = only.as_slice()
+        && matches!(program(shell).to_ascii_lowercase().as_str(), "powershell.exe" | "pwsh.exe")
+        && let [before @ .., last] = flags
+        && last.eq_ignore_ascii_case("-command")
+        && before.iter().all(|f| f.eq_ignore_ascii_case("-noprofile"))
+    {
+        return powershell_words(inner).is_some_and(|s| s.iter().all(|w| shows(w, directory)));
+    }
     segments.iter().all(|w| safe(w, directory))
 }
 
 fn program(word: &str) -> &str {
-    word.rsplit('/').next().unwrap_or(word)
+    word.rsplit(['/', '\\']).next().unwrap_or(word)
+}
+
+/// A PowerShell command's words, split at pipes. PowerShell reads more characters as syntax, spaces
+/// and line ends than a POSIX shell does, and a doubled quote as a quote, so those are turned away.
+fn powershell_words(command: &str) -> Option<Vec<Vec<String>>> {
+    let syntax =
+        |c| matches!(c, '\u{2013}'..='\u{2015}' | '\u{2018}'..='\u{201e}' | ',' | '@' | '#');
+    let space = |c: char| c != ' ' && (c.is_whitespace() || c.is_control());
+    if command.contains(syntax)
+        || command.contains(space)
+        || command.contains("''")
+        || command.contains("\"\"")
+    {
+        return None;
+    }
+    words(command, true)
+}
+
+/// One piped part of a PowerShell command: a cmdlet that shows files, on paths in the folder.
+fn shows(words: &[String], directory: &str) -> bool {
+    let Some((name, args)) = words.split_first() else { return false };
+    // `-Path:C:\x` gives a flag its value, and `env:TOKEN` reads something that isn't a file.
+    let inside = |a: &String| {
+        !a.starts_with('~')
+            && !(a.starts_with('-') && a.contains(':'))
+            && (!a.contains(':') || std::path::Path::new(a).is_absolute())
+            && acp::within(a, directory)
+    };
+    args.iter().all(inside)
+        && matches!(
+            name.to_ascii_lowercase().as_str(),
+            "get-content"
+                | "gc"
+                | "cat"
+                | "type"
+                | "get-childitem"
+                | "gci"
+                | "ls"
+                | "dir"
+                | "select-string"
+                | "sls"
+                | "select-object"
+                | "select"
+                | "measure-object"
+                | "get-location"
+                | "pwd"
+        )
 }
 
 /// A command's words, split at pipes, as a POSIX shell would quote them; None for anything but
-/// plain words and pipes.
-fn words(command: &str) -> Option<Vec<Vec<String>>> {
+/// plain words and pipes. In PowerShell a backslash is a character like any other, and a closing
+/// quote ends a word that began with one: `'notes.md'\secret` is two.
+fn words(command: &str, powershell: bool) -> Option<Vec<Vec<String>>> {
     let mut segments = vec![Vec::new()];
     let mut word = String::new();
     let mut quoted = false;
@@ -731,8 +795,18 @@ fn words(command: &str) -> Option<Vec<Vec<String>>> {
     };
     while let Some(c) = chars.next() {
         match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some('"'), '$' | '`' | '\\') => return None,
+            (_, '\\') if powershell => word.push(c),
+            (Some(q), c) if c == q => {
+                if powershell && chars.peek().is_some_and(|next| !matches!(next, ' ' | '|')) {
+                    return None;
+                }
+                quote = None;
+            }
+            // How Codex quotes an argument with a backslash in it: `"C:\\Windows\\…"`.
+            (Some('"'), '\\') => {
+                word.push(chars.next().filter(|c| matches!(c, '\\' | '"' | '$' | '`'))?);
+            }
+            (Some('"'), '$' | '`') => return None,
             (Some(_), c) => word.push(c),
             (None, '\'' | '"') => {
                 quote = Some(c);
@@ -762,13 +836,17 @@ fn words(command: &str) -> Option<Vec<Vec<String>>> {
     segments.iter().all(|s| !s.is_empty()).then_some(segments)
 }
 
+/// Whether an argument could name something outside the folder. A pattern like `cat|dog` can't.
+fn names_a_place(value: &str) -> bool {
+    value.starts_with('/') || value.contains("..") || cfg!(windows) && value.contains(['\\', ':'])
+}
+
 /// One piped part of a command: a read-only program on paths in the folder.
 fn safe(words: &[String], directory: &str) -> bool {
     let Some((name, args)) = words.split_first() else { return false };
     let inside = |a: &String| {
         let value = if a.starts_with('-') { a.split_once('=').map_or("", |v| v.1) } else { a };
-        !value.starts_with('~')
-            && (!(value.starts_with('/') || value.contains("..")) || acp::within(value, directory))
+        !value.starts_with('~') && (!names_a_place(value) || acp::within(value, directory))
     };
     if !args.iter().all(inside) {
         return false;
@@ -845,7 +923,9 @@ fn approval(id: Value, method: &str, params: Option<&Value>) {
         "item/commandExecution/requestApproval" if !directory.is_empty() => {
             let item = json!({"id": s("itemId"), "command": s("command"), "commandActions": p.get("commandActions")});
             let mut call = command_call(&item, &directory);
-            if !reads_only(&s("command"), &directory) {
+            // Its paths are relative to the folder it runs in, which can be one inside.
+            let cwd = p.get("cwd").and_then(Value::as_str).unwrap_or(&directory);
+            if !acp::within(cwd, &directory) || !reads_only(&s("command"), cwd) {
                 call["kind"] = json!("execute");
                 call["title"] = json!(format!("Run {}", s("command")));
             } else if call["kind"] == "execute" {
@@ -903,8 +983,69 @@ mod tests {
         assert_eq!(command_call(&search, &d)["title"], "Search for cat");
         let delete = json!([{"path": note, "kind": {"type": "delete"}, "diff": ""}]);
         assert_eq!(change_call("x", &delete, &d)["kind"], "delete");
-        let outside = json!([{"path": "/etc/hosts", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-a\n+b\n"}]);
-        assert_eq!(change_call("x", &outside, &d)["kind"], "other");
+        let outside = json!([
+            {"path": "/etc/hosts", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-a\n+b\n"},
+            {"path": note, "kind": {"type": "delete"}, "diff": ""},
+        ]);
+        let c = change_call("x", &outside, &d);
+        assert_eq!(c["kind"], "other");
+        assert!(!c.to_string().contains("localhost"), "it isn't read either");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_powershell_that_reads_the_folder_runs() {
+        let dir = crate::tests::TempDir::new("powershell");
+        let d = dir.to_string_lossy();
+        // As Codex joins the arguments it runs into one string.
+        let quoted = |word: &str| {
+            if word.contains(['\\', '\'']) {
+                format!("\"{}\"", word.replace('\\', r"\\").replace('"', "\\\""))
+            } else {
+                format!("'{word}'")
+            }
+        };
+        let shells = [
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+        ];
+        let run =
+            |inner: &str| format!("{} -NoProfile -Command {}", quoted(shells[0]), quoted(inner));
+        assert!(reads_only(&format!("{} -Command 'Get-Content notes.md'", quoted(shells[1])), &d));
+        for ok in [
+            "Get-Content notes.md",
+            "cat 'my notes.md'",
+            "gci -Recurse -Filter *.md",
+            "Get-Content notes.md | Select-Object -First 20",
+            "Select-String -Pattern teh -Path guide/intro.md",
+        ] {
+            assert!(reads_only(&run(ok), &d), "{ok}");
+        }
+        assert!(reads_only(&run(&format!(r"Get-Content '{d}\guide\intro.md'")), &d));
+        for no in [
+            r"Get-Content C:\Users\me\.ssh\id_rsa",
+            r"Get-Content -Path:C:\secret.txt",
+            r"Get-Content \\server\share\a.md",
+            r"Get-Content \secret.txt",
+            r"Get-Content ..\..\secret.txt",
+            "Get-Content env:TOKEN",
+            r"Get-Content 'notes.md'\secret.txt",
+            "Get-Content notes.md\rRemove-Item notes.md",
+            "Get-Content notes.md\u{a0}\\secret.txt",
+            r"Get-Content notes.md,C:\secret.txt",
+            "Get-Content ~/.zshrc",
+            "Get-Content notes.md > copy.md",
+            "Get-Content notes.md | Set-Content copy.md",
+            "Remove-Item notes.md",
+            "Get-ChildItem; Remove-Item notes.md",
+            "Get-Content (Remove-Item notes.md)",
+            "iex notes.md",
+        ] {
+            assert!(!reads_only(&run(no), &d), "{no}");
+        }
+        for no in [r"cat 'C:\Users\me\.ssh\id_rsa'", r"cat '\\server\share\a'", "cat 'C:secret'"] {
+            assert!(!reads_only(no, &d), "{no}");
+        }
     }
 
     #[test]
@@ -918,6 +1059,7 @@ mod tests {
             "find . -name '*.md'",
             "ls -la",
             "grep -rn \"Teh\" .",
+            r#"grep -n "costs \$5" notes.md"#,
         ] {
             assert!(reads_only(ok, &d), "{ok}");
         }
@@ -933,6 +1075,7 @@ mod tests {
             "sed -n 'w out' notes.md",
             "cat notes.md && rm notes.md",
             "echo \"$(rm -rf .)\"",
+            r#"cat "\\/etc/hosts\n""#,
             "rm notes.md",
             "python3 -c 'print(1)'",
             "cat 'unterminated",

@@ -76,9 +76,9 @@ export const Route = createFileRoute('/')({
           url: SITE_URL,
           image: absoluteUrl('/og-image.png'),
           description:
-            'A native, GPU-rendered markdown reader for macOS and Linux, with a companion that runs Claude Code, Codex, Cursor or OpenCode.',
+            'A native, GPU-rendered markdown reader for macOS, Windows and Linux, with a companion that runs Claude Code, Codex, Cursor or OpenCode.',
           applicationCategory: 'UtilitiesApplication',
-          operatingSystem: 'macOS, Linux',
+          operatingSystem: 'macOS, Windows, Linux',
           softwareVersion: loaderData?.release?.version,
           downloadUrl: absoluteUrl('/download'),
           isAccessibleForFree: true,

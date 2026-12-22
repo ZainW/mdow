@@ -608,10 +608,13 @@
     animation: none;
   }
 
-  html:is([data-platform='linux'], [data-platform='mobile']) [data-for='mac'],
+  html:is([data-platform='windows'], [data-platform='linux'], [data-platform='mobile'])
+    [data-for='mac'],
+  html:not([data-platform='windows']) [data-for='windows'],
   html:not([data-platform='linux']) [data-for='linux'],
   html:not([data-platform='mobile']) [data-for='mobile'],
   html:not([data-platform='mac']) [data-your-system='mac'],
+  html:not([data-platform='windows']) [data-your-system='windows'],
   html:not([data-platform='linux']) [data-your-system='linux'] {
     display: none;
   }

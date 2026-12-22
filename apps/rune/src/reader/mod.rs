@@ -363,7 +363,8 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
 }
 
 pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, pane: u64, p: &Palette) -> El {
-    let full = crate::files::display_dir(path) + "/" + &crate::files::display_name(path);
+    let sep = std::path::MAIN_SEPARATOR_STR;
+    let full = crate::files::display_dir(path) + sep + &crate::files::display_name(path);
     col()
         .key(scroll_key(pane))
         .role("document")

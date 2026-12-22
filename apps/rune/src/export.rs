@@ -350,6 +350,8 @@ mod tests {
         assert!(page.contains(">kanban</span>"), "{page}");
     }
 
+    // Only the Mac prints. On Windows a file URL needs a drive.
+    #[cfg(unix)]
     #[test]
     fn relative_images_resolve_against_the_document() {
         let doc =

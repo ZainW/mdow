@@ -736,10 +736,10 @@ impl App {
                     files.insert(p.to_path_buf());
                 }
             }
-            // FSEvents watches a whole tree at once. inotify needs a watch per folder, and a
+            // FSEvents and Windows watch a whole tree at once. inotify needs a watch per folder, and a
             // recursive one would walk all of it, hidden and ignored folders too (all of a home
             // folder, on the main thread): so only the folders the scan read.
-            if crate::platform::MAC {
+            if crate::platform::MAC || crate::platform::WINDOWS {
                 folders.extend(tab.folder.clone());
             } else if let Some(scan) = &tab.scan {
                 dirs.extend(scan.dirs.iter().cloned());
@@ -752,7 +752,7 @@ impl App {
         let mut changed = false;
         let reload = self.prefs.reload_on_change;
         // FSEvents reports resolved paths (/private/tmp, not /tmp), so compare those.
-        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let real = files::real;
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
         let mut rescans = Vec::new();
         let front = self.front();
@@ -1974,7 +1974,7 @@ impl App {
             Some((p, a)) => (p, Some(doc::percent_decode(a))),
             None => (path, None),
         };
-        let path = PathBuf::from(doc::percent_decode(path));
+        let path = PathBuf::from(doc::percent_decode(files::file_url_path(path)));
         if !files::is_document(&path) {
             if path.exists() {
                 crate::platform::open_with_default_app(&path, tx);

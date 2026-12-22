@@ -29,6 +29,14 @@ export function AppleIcon(props: IconProps) {
   )
 }
 
+export function WindowsIcon(props: IconProps) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden {...props}>
+      <path d="M2.5 2.5h9v9h-9zM12.5 2.5h9v9h-9zM2.5 12.5h9v9h-9zM12.5 12.5h9v9h-9z" />
+    </svg>
+  )
+}
+
 export function LinuxIcon(props: IconProps) {
   // Tux, from Simple Icons (CC0)
   return (

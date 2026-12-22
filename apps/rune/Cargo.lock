@@ -535,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "mdow"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "block2",
  "comrak",
@@ -555,10 +555,12 @@ dependencies = [
  "rune-mermaid",
  "rune-rand",
  "rune-speech",
+ "rune-update",
  "rune-url",
  "serde",
  "serde_json",
  "ureq",
+ "windows-sys",
 ]
 
 [[package]]
@@ -1777,6 +1779,11 @@ source = "git+https://github.com/anomalyco/rune?rev=ad90f01bed9ef3112c4e4ac1d74d
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "rune-update"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db#ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db"
 
 [[package]]
 name = "rune-url"

@@ -7,6 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const MAC: bool = cfg!(target_os = "macos");
+pub const WINDOWS: bool = cfg!(windows);
+
+/// The user's home folder.
+pub fn home() -> PathBuf {
+    std::env::home_dir().unwrap_or_default()
+}
 
 /// Runs a helper and forgets it: nothing to read back, and a failure leaves things as they were.
 fn run(program: &str, args: &[&std::ffi::OsStr]) -> bool {
@@ -46,6 +52,13 @@ pub fn open_in_editor(path: &Path, tx: &mut Tx) {
         );
         return;
     }
+    if WINDOWS {
+        // Windows has no default editor to ask for, and the app for .md may be Mdow itself.
+        let notepad = std::env::var_os("SystemRoot")
+            .map_or_else(|| "notepad.exe".into(), |root| Path::new(&root).join("notepad.exe"));
+        run(&notepad.to_string_lossy(), &[path.as_os_str()]);
+        return;
+    }
     // Omarchy knows the editor.
     let fallback = path.to_path_buf();
     let _ =
@@ -71,33 +84,93 @@ fn open_in_desktop_editor(path: &Path) {
     }
 }
 
-/// Opens a linked file in its app, but only shows apps, folders, scripts and other executables in
-/// Finder: a link in a document should never run something.
-pub fn open_with_default_app(path: &Path, tx: &mut Tx) {
+/// Whether opening the file could run it.
+#[cfg(unix)]
+fn runs(path: &Path, ext: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     const RUNNABLE: [&str; 12] = [
         "app", "command", "sh", "zsh", "bash", "tool", "pkg", "mpkg", "terminal", "scpt",
         "workflow", "action",
     ];
+    RUNNABLE.contains(&ext)
+        || std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Whether opening the file could run it. Windows goes by the extension, and too many of them run
+/// something to list, so this lists the ones that only show something.
+#[cfg(windows)]
+fn runs(_: &Path, ext: &str) -> bool {
+    const SHOWN: [&str; 48] = [
+        "txt", "text", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "pdf", "rtf",
+        "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "png", "jpg",
+        "jpeg", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff", "heic", "svg", "mp3", "m4a",
+        "wav", "flac", "ogg", "opus", "mp4", "m4v", "mov", "mkv", "webm", "avi", "zip", "7z",
+    ];
+    !SHOWN.contains(&ext)
+}
+
+/// Opens a linked file in its app, but only shows apps, folders, scripts and other executables in
+/// the file manager: a link in a document should never run something.
+pub fn open_with_default_app(path: &Path, tx: &mut Tx) {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
-    let executable =
-        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if path.is_dir() || RUNNABLE.contains(&ext.as_str()) || executable {
+    if path.is_dir() || runs(path, &ext) {
         let _ = tx.reveal_path(path);
         return;
     }
     let _ = tx.open_path(path);
 }
 
-/// Where settings are kept: Application Support on macOS, the XDG config folder elsewhere.
+/// The size to open a window at, and whether to centre it. Windows opens one at the size asked for
+/// however small the screen, with the close button past its edge.
+pub fn window_fit(size: (f32, f32)) -> ((f32, f32), bool) {
+    #[cfg(windows)]
+    if let Some(screen) = work_area() {
+        return fit(size, screen);
+    }
+    (size, false)
+}
+
+/// `size` within `screen`, and whether it's too tight to leave the place to Windows, which steps
+/// each window down and right of the last.
+#[cfg(any(windows, test))]
+fn fit(size: (f32, f32), screen: (f32, f32)) -> ((f32, f32), bool) {
+    const MARGIN: f32 = 32.0;
+    const STEPS: f32 = 240.0;
+    let fitted = (size.0.min(screen.0 - MARGIN), size.1.min(screen.1 - MARGIN));
+    (fitted, size.0 + STEPS > screen.0 || size.1 + STEPS > screen.1)
+}
+
+/// The main screen less its taskbar, in points.
+#[cfg(windows)]
+fn work_area() -> Option<(f32, f32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: SPI_GETWORKAREA writes one RECT, which `r` is.
+    let (ok, dpi) = unsafe {
+        (SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut r).cast(), 0), GetDpiForSystem())
+    };
+    let points = |pixels: i32| pixels as f32 * 96.0 / dpi as f32;
+    (ok != 0 && dpi != 0).then(|| (points(r.right - r.left), points(r.bottom - r.top)))
+}
+
+/// Where settings are kept: Application Support on macOS, AppData on Windows, the XDG config
+/// folder elsewhere.
 pub fn settings_file() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = home();
     if MAC {
         return mac_settings_file(&home);
+    }
+    if WINDOWS {
+        return std::env::var_os("APPDATA")
+            .map_or_else(|| home.join("AppData/Roaming"), PathBuf::from)
+            .join("Mdow")
+            .join("settings.json");
     }
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -137,7 +210,13 @@ fn publish_new(src: &Path, dst: &Path) -> std::io::Result<()> {
     result
 }
 
-pub const SHOW_IN_FILES: &str = if MAC { "Show in Finder" } else { "Show in File Manager" };
+pub const SHOW_IN_FILES: &str = if MAC {
+    "Show in Finder"
+} else if WINDOWS {
+    "Show in File Explorer"
+} else {
+    "Show in File Manager"
+};
 
 pub fn keys(specs: &str) -> String {
     keys_on(specs, KeyPlatform::current())
@@ -177,8 +256,8 @@ pub fn keeps_windows() -> bool {
         let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
         defaults.boolForKey(&objc2_foundation::NSString::from_str("NSQuitAlwaysKeepsWindows"))
     }
-    // Linux desktops have no such setting; the last session's tabs come back, as in the
-    // Linux app before this one.
+    // Windows and Linux desktops have no such setting; the last session's tabs come back, as in
+    // the Linux app before this one.
     #[cfg(not(target_os = "macos"))]
     {
         true
@@ -188,6 +267,15 @@ pub fn keeps_windows() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_opens_within_the_screen() {
+        let size = (1180.0, 800.0);
+        // A big screen, a 1080p laptop at 150%, and a small one, each less its taskbar.
+        assert_eq!(fit(size, (2560.0, 1392.0)), (size, false));
+        assert_eq!(fit(size, (1280.0, 672.0)), ((1180.0, 640.0), true));
+        assert_eq!(fit(size, (1024.0, 720.0)), ((992.0, 688.0), true));
+    }
 
     #[test]
     fn the_website_lists_every_shortcut_as_the_app_spells_it() {
@@ -246,7 +334,8 @@ mod tests {
     #[test]
     fn links_to_programs_are_shown_and_others_opened() {
         let dir = crate::tests::TempDir::new("open");
-        let (image, script) = (dir.join("a.png"), dir.join("run.sh"));
+        let script = if WINDOWS { "run.lnk" } else { "run.sh" };
+        let (image, script) = (dir.join("a.png"), dir.join(script));
         std::fs::write(&image, "").unwrap();
         std::fs::write(&script, "").unwrap();
         let env = rune::Env { system_dark: false, scale: 2.0 };

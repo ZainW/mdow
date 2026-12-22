@@ -44,7 +44,8 @@ pub fn session_permissions() -> Vec<PermissionRule> {
 pub const MINIMUM_MAJOR_VERSION: u32 = 2;
 
 pub fn home() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/".into())
+    let home = crate::platform::home();
+    if home.as_os_str().is_empty() { "/".into() } else { home.to_string_lossy().into_owned() }
 }
 
 /// The open folder, else the document's folder, else home.
@@ -59,10 +60,8 @@ pub fn session_directory(document: Option<&Path>, folder: Option<&Path>, home: &
 }
 
 pub fn display_path(path: &str, directory: &str) -> String {
-    let base =
-        if directory.ends_with('/') { directory.to_string() } else { format!("{directory}/") };
-    match path.strip_prefix(&base) {
-        Some(rest) if !rest.is_empty() => rest.to_string(),
+    match Path::new(path).strip_prefix(directory) {
+        Ok(rest) if !rest.as_os_str().is_empty() => rest.to_string_lossy().into_owned(),
         _ => path.to_string(),
     }
 }
@@ -116,14 +115,10 @@ pub fn model_options(models: &[ModelInfo], providers: &[ProviderInfo]) -> Vec<Mo
 
 // MARK: Binary and server
 
-/// Apps launched from Finder get a minimal PATH, so the usual install locations are searched
-/// as well as whatever PATH the app inherited (and the login shell's, when known).
-pub fn search_directories(
-    path: Option<&str>,
-    home: &str,
-    login_shell_path: Option<&str>,
-) -> Vec<String> {
-    let well_known = [
+/// Where the agents' own installers put them, when that isn't on the PATH.
+#[cfg(unix)]
+fn well_known(home: &str) -> Vec<String> {
+    vec![
         format!("{home}/.opencode/bin"),
         format!("{home}/.local/bin"),
         format!("{home}/.bun/bin"),
@@ -131,14 +126,35 @@ pub fn search_directories(
         "/opt/homebrew/bin".to_string(),
         "/usr/local/bin".to_string(),
         "/usr/bin".to_string(),
-    ];
+    ]
+}
+
+/// Where the agents' own installers put them: a PATH changed since Mdow started doesn't reach it.
+#[cfg(windows)]
+fn well_known(home: &str) -> Vec<String> {
+    let mut out: Vec<String> = [r".opencode\bin", r".local\bin", r".bun\bin", r"scoop\shims"]
+        .map(|dir| format!(r"{home}\{dir}"))
+        .into();
+    let in_folder = |var: &str, dir: &str| std::env::var(var).ok().map(|v| format!(r"{v}\{dir}"));
+    out.extend(in_folder("APPDATA", "npm"));
+    out.extend(in_folder("LOCALAPPDATA", "cursor-agent"));
+    out
+}
+
+/// Apps launched from Finder get a minimal PATH, so the usual install locations are searched
+/// as well as whatever PATH the app inherited (and the login shell's, when known).
+pub fn search_directories(
+    path: Option<&str>,
+    home: &str,
+    login_shell_path: Option<&str>,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let all = path
-        .unwrap_or("")
-        .split(':')
-        .chain(login_shell_path.unwrap_or("").split(':'))
-        .map(str::to_string)
-        .chain(well_known);
+    let all = [path, login_shell_path]
+        .into_iter()
+        .flatten()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .chain(well_known(home));
     for dir in all {
         if !dir.is_empty() && !out.contains(&dir) {
             out.push(dir);
@@ -207,8 +223,10 @@ pub fn parse_listening_url(output: &str) -> Option<String> {
 }
 
 /// A login shell prints its PATH between these markers, so rc-file output can't confuse it.
+#[cfg(unix)]
 pub const PATH_MARKER: &str = "__MDOW_PATH__";
 
+#[cfg(unix)]
 pub fn parse_shell_path(output: &str) -> Option<String> {
     let parts: Vec<&str> = output.split(PATH_MARKER).collect();
     if parts.len() < 3 {
@@ -289,6 +307,17 @@ mod tests {
         assert!(!is_supported_version("1.18.34"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn searches_the_install_folders_on_windows() {
+        let dirs =
+            search_directories(Some(r"C:\Windows;C:\Tools;C:\Windows"), r"C:\Users\me", None);
+        assert_eq!(dirs[..2], [r"C:\Windows", r"C:\Tools"]);
+        assert!(dirs.contains(&r"C:\Users\me\.local\bin".to_string()));
+        assert_eq!(dirs.iter().filter(|d| *d == r"C:\Windows").count(), 1);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn searches_the_install_folder_even_when_path_is_minimal() {
         let dirs = search_directories(Some("/usr/bin"), "/Users/me", Some("/opt/x/bin:/usr/bin"));
@@ -302,22 +331,27 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_listening_url_and_the_shell_path() {
+    fn finds_the_listening_url() {
         assert_eq!(
             parse_listening_url("boot\nServer listening on http://127.0.0.1:4096\n").as_deref(),
             Some("http://127.0.0.1:4096")
         );
         assert_eq!(parse_listening_url("starting…"), None);
-        assert_eq!(
-            parse_shell_path("motd\n__MDOW_PATH__/a:/b__MDOW_PATH__").as_deref(),
-            Some("/a:/b")
-        );
-        assert_eq!(parse_shell_path("nothing"), None);
         // Lowercasing "İ" adds a byte, which mustn't shift where the address is read from.
         assert_eq!(
             parse_listening_url("İstanbul\nListening on http://127.0.0.1:4096\n").as_deref(),
             Some("http://127.0.0.1:4096")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_the_shell_path() {
+        assert_eq!(
+            parse_shell_path("motd\n__MDOW_PATH__/a:/b__MDOW_PATH__").as_deref(),
+            Some("/a:/b")
+        );
+        assert_eq!(parse_shell_path("nothing"), None);
     }
 
     #[test]

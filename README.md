@@ -2,7 +2,7 @@
 
 _A quiet place to read markdown._
 
-Mdow is a fast markdown viewer for macOS and Linux. Open files, browse folders, and read rendered markdown with syntax highlighting, Mermaid diagrams, and a local AI companion.
+Mdow is a fast markdown viewer for macOS, Windows and Linux. Open files, browse folders, and read rendered markdown with syntax highlighting, Mermaid diagrams, and a local AI companion.
 
 ## Features
 
@@ -10,7 +10,7 @@ Mdow is a fast markdown viewer for macOS and Linux. Open files, browse folders, 
 - **Folder browsing** — sidebar with full directory tree
 - **Syntax highlighting** — for about 80 languages, with Rune's own lexers
 - **Mermaid diagrams and math** — drawn natively, inline
-- **Quick Open** — jump to headings, files and commands with `⌘K` (`Ctrl+K` on Linux)
+- **Quick Open** — jump to headings, files and commands with `⌘K` (`Ctrl+K` on Windows and Linux)
 - **Find in document** — highlight and step through matches with `⌘F` (`Ctrl+F`)
 - **Search in folder** — find text across every document in the open folder with `⇧⌘F` (`Ctrl+Shift+F`)
 - **Dark & light themes** — follows your system preference
@@ -24,11 +24,12 @@ Download the latest release from the [Releases](https://github.com/ZainW/mdow/re
 
 | Platform | Format                           |
 | -------- | -------------------------------- |
-| macOS    | `Mdow-<version>.zip`             |
-| Linux    | `Mdow-<version>-x86_64.AppImage` |
+| macOS    | `Mdow-<version>-macOS-Apple-Silicon.zip` |
+| Windows  | `Mdow-<version>-Windows-x64-Setup.exe` |
+| Linux    | `Mdow-<version>-Linux-x64.AppImage` |
 
-Mdow is one app on both (`apps/rune`): Rust on [Rune](https://github.com/anomalyco/rune), drawn
-by its own GPU renderer, for Apple Silicon Macs on macOS 15 or newer and for x64 Linux. On
+Mdow is one app on all three (`apps/rune`): Rust on [Rune](https://github.com/anomalyco/rune), drawn
+by its own GPU renderer, for Apple Silicon Macs on macOS 15 or newer, 64-bit Windows 10 and 11, and x64 Linux. On
 Omarchy it takes its colours from the current theme.
 
 ## Development
@@ -47,7 +48,7 @@ pnpm run lint
 pnpm run fmt
 pnpm run test
 
-# The app (Linux or Mac): run, test, install
+# The app: on Windows use cargo in apps/rune, as the scripts need bash: run, test, install
 pnpm run dev:rune README.md
 pnpm run test:rune
 pnpm run install:rune

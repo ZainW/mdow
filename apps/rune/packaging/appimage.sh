@@ -6,7 +6,7 @@
 # X11 and Vulkan or GL libraries at run time, so there is nothing else to bundle.
 #
 # Needs: cargo, a C compiler, curl, file.
-# Output: $DIST_DIR/Mdow-<version>-x86_64.AppImage (default <repo>/dist/linux).
+# Output: $DIST_DIR/Mdow-<version>-Linux-x64.AppImage (default <repo>/dist/linux).
 set -euo pipefail
 
 APP_ID="com.zain.mdow"
@@ -38,7 +38,7 @@ install -Dm644 "$APP_DIR/data/$APP_ID.metainfo.xml" "$APPDIR/usr/share/metainfo/
 install -Dm644 "$APP_DIR/assets/icons/mdow-logo.svg" \
   "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
 
-OUTPUT="$DIST_DIR/Mdow-$VERSION-x86_64.AppImage"
+OUTPUT="$DIST_DIR/Mdow-$VERSION-Linux-x64.AppImage"
 rm -f "$OUTPUT"
 (cd "$WORK" && LDAI_OUTPUT="$OUTPUT" ARCH=x86_64 "$TOOLS/linuxdeploy-x86_64.AppImage" \
   --appdir "$APPDIR" \

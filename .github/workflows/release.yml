@@ -13,30 +13,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # One draft for both apps to attach to: two jobs each making "the" draft would make two.
-  draft:
-    runs-on: boat-small
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - name: Ensure draft GitHub release exists
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" --draft --title "$TAG" --notes ""
-
-  # Mdow for Mac: the Rune app in apps/rune, the same code as Mdow for Linux. It has no updater yet.
+  # Mdow for Mac: the Rune app in apps/rune, the same code as on Windows and Linux. It has no updater yet.
   rune-mac:
-    needs: draft
     runs-on: macos-26
     timeout-minutes: 60
     defaults:
       run:
         working-directory: apps/rune
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -129,30 +112,31 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist/release
-          ditto -c -k --keepParent "dist/Mdow.app" "dist/release/Mdow-$VERSION.zip"
+          ditto -c -k --keepParent "dist/Mdow.app" "dist/release/Mdow-$VERSION-macOS-Apple-Silicon.zip"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: mdow-mac
+          name: mac
           path: apps/rune/dist/release/
           if-no-files-found: error
           compression-level: 0
-
-      - name: Upload Mdow for Mac
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: gh release upload "$GITHUB_REF_NAME" "dist/release/Mdow-$VERSION.zip" --clobber
 
       - name: Clean up keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/rune-mac-signing.keychain-db" 2>/dev/null || true
 
-  # Mdow for Linux: the same Rune app, built and tested by linux.yml as an AppImage.
-  linux-build:
+  # The same Rune app as an AppImage and a Windows installer, each built and checked by its own
+  # workflow.
+  linux:
     uses: ./.github/workflows/linux.yml
 
-  linux:
-    needs: [draft, linux-build]
+  windows:
+    uses: ./.github/workflows/windows.yml
+
+  # Makes the release only once all three apps are built, so it never has some systems and not
+  # others, and a failed run doesn't leave a draft behind.
+  publish:
+    needs: [rune-mac, linux, windows]
     runs-on: boat-small
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -160,51 +144,34 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Check the tag matches the app version
-        id: version
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          ROOT="$(jq -r .version package.json)"
-          if [[ "$ROOT" != "$VERSION" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match package.json ($ROOT)"
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
       - uses: actions/download-artifact@v8
         with:
-          name: appimage
-          path: linux
-
-      - name: Upload Mdow for Linux
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          cd linux
-          test -f "Mdow-$VERSION-x86_64.AppImage"
-          sha256sum "Mdow-$VERSION-x86_64.AppImage" > "Mdow-$VERSION-linux-SHA256SUMS"
-          gh release upload "$GITHUB_REF_NAME" \
-            "Mdow-$VERSION-x86_64.AppImage" \
-            "Mdow-$VERSION-linux-SHA256SUMS" \
-            --clobber
-
-  publish:
-    needs:
-      - rune-mac
-      - linux
-    runs-on: boat-small
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
+          pattern: '{mac,appimage,windows-installer}'
+          merge-multiple: true
+          path: release
 
       - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          # Keep the release in draft until the Mac app and the AppImage are both on it.
-          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fx "Mdow-${TAG#v}.zip"
-          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -E '^Mdow-.*-x86_64\.AppImage$'
-          gh release edit "$TAG" --draft=false --latest
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          VERSION="${TAG#v}"
+          cd release
+          # The download page finds them by these names (apps/web/src/lib/github-releases.ts).
+          FILES=(
+            "Mdow-$VERSION-macOS-Apple-Silicon.zip"
+            "Mdow-$VERSION-Windows-x64-Setup.exe"
+            "Mdow-$VERSION-Linux-x64.AppImage"
+          )
+          # Fails if one is missing, as it would be when the tag and package.json disagree.
+          sha256sum "${FILES[@]}" | tee SHA256SUMS.txt
+          # The notes are the version's section of the changelog.
+          awk -v v="## $TAG" '$0 == v {on = 1; next} /^## /{on = 0} on && !/^Latest release\.$/' \
+            ../apps/web/content/changelog.md | sed '/./,$!d' > ../notes.md
+          grep -q . ../notes.md || { echo "::error::No changelog for $TAG"; exit 1; }
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --notes-file ../notes.md --draft=false --latest
+          else
+            gh release create "$TAG" "${FILES[@]}" SHA256SUMS.txt \
+              --verify-tag --title "$TAG" --notes-file ../notes.md --latest
+          fi

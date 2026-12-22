@@ -1670,7 +1670,9 @@ fn mention_results(s: &App) -> Vec<PathBuf> {
     let mut scored: Vec<_> = candidates
         .into_iter()
         .filter_map(|p| {
-            let best = score(&file_name(&p)).max(score(&relative(&p, folder.as_deref())))?;
+            let rel = relative(&p, folder.as_deref());
+            let typed = crate::files::slashed(Path::new(&rel));
+            let best = score(&file_name(&p)).max(score(&rel)).max(score(&typed))?;
             Some((best, p))
         })
         .collect();
