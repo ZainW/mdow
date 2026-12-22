@@ -153,7 +153,11 @@ priv const NEWS: u64 = 0x4002
 /// Tells the windows what the companion's service says, as it says it.
 fn attend(orders: std.sync.Channel<companion.service.Order>, replies: std.sync.Channel<Reply>, pages: str, host: u64)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, Wake } {
-    companion.service.serve(orders, pages) { window, move l =>
+    provide { Telling(replies, host) } { companion.service.serve(orders, pages) }
+}
+
+priv layer Telling(replies: std.sync.Channel<Reply>, host: u64): companion.service.Teller needs { Wake } {
+    fn tell(window: u64, move l: companion.Landed) {
         let _ = replies.send(.Landed(.Companion(window, move l)))
         let _ = Wake.post(host, NEWS, 0, 0, 0)
     }
