@@ -182,6 +182,13 @@ pub fn Rig.has_focus(r: Rig, key: str) -> bool {
 /// The element drawn last with this key: keys are only told apart from their siblings', so a path
 /// (`sidebar/filter`) says which where two share one.
 pub fn element<M>(w: ui.Scene<M>, key: str) -> Option<ui.Id> {
+    // A tree row's key is a path in its own right, including its slashes.
+    if key.contains("/") {
+        for parent in w.slab.v.decl.id {
+            let id = parent.child(key)
+            if w.rect_of(id).is_some() { return .Some(id) }
+        }
+    }
     let parts = key.split("/")
     let start = parts[0]
     let root = ui.Id.root().child(start)
