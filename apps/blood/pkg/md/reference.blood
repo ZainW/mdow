@@ -151,7 +151,7 @@ priv fn definition_tail(s: [u8], after: u64) -> Option<(Option<Span>, u64)> {
 
 /// The block reader supplies a deindented, LF-normalized paragraph. Consume
 /// definitions only at its start. Recording is idempotent across replay.
-priv fn ref_prefix(s: [u8], mut refs: RefBook) -> u64 {
+priv fn ref_prefix(s: [u8], mut refs: RefBook, unterminated: bool = false) -> u64 {
     let i: u64 = 0
     while i < s.len && s[i] == '[' {
         let .Some(close) = label_end(s, i) else { break }
@@ -160,6 +160,7 @@ priv fn ref_prefix(s: [u8], mut refs: RefBook) -> u64 {
         let at = raw_skip_ws(s, close + 2)
         let .Some(dst) = destination(s, at) else { break }
         let (span, after) = dst
+        if unterminated && after + 1 == s.len && s[at] == '<' { break }
         if at == after { break }
         let .Some(tail) = definition_tail(s, after) else { break }
         let (title, end) = tail

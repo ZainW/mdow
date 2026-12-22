@@ -32,7 +32,7 @@ pub enum Block {
     Heading { level: u64, text: Span }
     Para { text: Span, parent: Option<u64> }
     Rule
-    Code { info: Span, text: Span }
+    Code { info: Span, text: Span, indented: bool = false }
     Raw { text: Span }
     Table { text: Span, layout: TableLayout }
 }
@@ -81,6 +81,7 @@ priv fn col_src_start(p: Blocks, pos: Column) -> u64 {
 }
 
 priv struct Blocks {
+    priv reader: bool = false
     priv path: Vec<Frame>
     priv events: Vec<Block>
     priv columns: Vec<TableColumn>
@@ -305,7 +306,7 @@ priv enum Position {
 /// Classify once, after matching container prefixes. A paragraph ignores
 /// indented code, empty list markers, non-1 ordered markers and type 7 HTML.
 @inline @overflow(wrap)
-priv fn opening(s: [u8], pos: Column, first: Column, context: Position, mut ruled_out: u64) -> Opening {
+priv fn opening(s: [u8], pos: Column, first: Column, context: Position, mut ruled_out: u64, reader: bool) -> Opening {
     if first.col - pos.col >= 4 {
         return if context is .Block { .Indented } else { .Text }
     }
@@ -319,6 +320,10 @@ priv fn opening(s: [u8], pos: Column, first: Column, context: Position, mut rule
             return .Fence { fence: f }
         }
     } else if b == '<' {
+        if reader && at + 1 < s.len && std.text.is_ascii_alpha(s[at + 1]) {
+            let end = raw_name_end(s, at + 1)
+            if end < s.len && s[end] == 12 && raw_is_type1(s[at + 1..end]) { return .Raw { kind: .UntilEndTag } }
+        }
         if raw_block_start(s[at..s.len], !(context is .Block)) is .Some(kind) { return .Raw { kind } }
     } else if b == '*' || b == '-' || b == '_' || b == '+' || std.text.is_ascii_digit(b) {
         if (b == '*' || b == '-' || b == '_') && thematic(s, at, mut ruled_out) { return .Rule }
@@ -497,7 +502,10 @@ priv fn finish_para(mut p: Blocks, end: u64, level: u64, mut refs: RefBook) -> b
         let tv = out_view_range(p.text, st, end)
         let cb: u64 = std.bytes.find_byte(tv, 1u64, tv.len, ']')
         if cb + 1u64 < tv.len && (tv[cb + 1u64] == ':' || tv[cb - 1u64] == '\\') {
-            st += ref_prefix(tv, mut refs)
+            let n = p.runs.len()
+            let eof = p.reader && n > 0 && p.runs[n - 1].norm_end == end
+                && p.runs[n - 1].orig_start == p.runs[n - 1].orig_end
+            st += ref_prefix(tv, mut refs, eof)
         }
     }
     let en = end
@@ -517,6 +525,13 @@ priv fn finish_para(mut p: Blocks, end: u64, level: u64, mut refs: RefBook) -> b
         let last = p.events.len() - 1
         if p.events[last] is .Item { kind, position, .. } {
             let (task, start) = strip_task_b(p.text.view_of(), st, en)
+            if p.reader && en - st == 3 && out_byte_at(p.text, st + 2) == ']' {
+                let symbol = out_byte_at(p.text, st + 1)
+                if symbol is 'x' | 'X' | ' ' {
+                    task = if symbol == ' ' { .Unchecked } else { .Checked }
+                    start = en
+                }
+            }
             p.events[last] = .Item { kind, position, task }
             st = start
         }
@@ -534,7 +549,7 @@ priv fn close_leaf(mut p: Blocks, mut refs: RefBook) {
     match p.leaf {
         .Idle => (),
         .Para { .. } => { let _ = finish_para(mut p, text.end, 0, mut refs) }
-        .Indented { end } => push_event_src(mut p, .Code { info: Span { start: 0, end: 0 }, text: Span { start: p.start, end } }, p.leaf_src_start, p.leaf_src_end),
+        .Indented { end } => push_event_src(mut p, .Code { info: Span { start: 0, end: 0 }, text: Span { start: p.start, end }, indented: true }, p.leaf_src_start, p.leaf_src_end),
         .Fence { info, .. } => push_event_src(mut p, .Code { text, info }, p.leaf_src_start, p.leaf_src_end),
         .Raw { .. } => push_event_src(mut p, .Raw { text }, p.leaf_src_start, p.leaf_src_end),
         .Table { layout } => push_event_src(mut p, .Table { text, layout }, p.leaf_src_start, p.leaf_src_end),
@@ -672,7 +687,7 @@ priv fn begin_blocks(mut p: Blocks, s: [u8], start: Column, mark: Column, initia
         which = if first.col - pos.col < 4u64 && PLAIN_LINE_START[s[first.at].to_u64()] != 0u8 {
             .Text
         } else {
-            opening(s, pos, first, .Block, mut ruled_out)
+            opening(s, pos, first, .Block, mut ruled_out, p.reader)
         }
     }
     p.separated = false
@@ -735,9 +750,14 @@ priv fn may_table(mut p: Blocks, last: u64, line: [u8], line_off: u64, mut sc: I
     if p.flavor is .CommonMark || (last != p.start && !(p.flavor is .Gfm)) { return false }
     if line[0] != '|' && line[0] != '-' && line[0] != ':' { return false }
     let header = out_view_range(p.text, last, out_len(p.text) - 1)
-    if std.bytes.find_byte(header, 0, header.len, '|') == header.len { return false }
-    split_row_spans(header, 0, header.len, mut sc.rspans)
-    if sc.rspans.len() == 1 && !has_unescaped_pipe_b(header, 0, header.len) { return false }
+    if p.reader {
+        if line[0] == '-' && (line.len == 1 || is_space(line[1]) || setext_level_b(line, 0) != 0) { return false }
+        reader_cells(header, mut sc.rspans)
+    } else {
+        if std.bytes.find_byte(header, 0, header.len, '|') == header.len { return false }
+        split_row_spans(header, 0, header.len, mut sc.rspans)
+        if sc.rspans.len() == 1 && !has_unescaped_pipe_b(header, 0, header.len) { return false }
+    }
     split_row_spans(line, 0, line.len, mut sc.dspans)
     if sc.rspans.len() != sc.dspans.len() { return false }
     let start = p.columns.len()
@@ -826,7 +846,7 @@ priv fn scan_line(mut p: Blocks, s: [u8], mut sc: Inlines) -> Option<Root> {
         .List { marker: Marker { kind: .Bullet, delim: s[at], width: 1u64 } }
     } else {
         let context: Position = if !para { .Block } else if full { .Continuation } else { .Lazy }
-        opening(s, pos, first, context, mut ruled_out)
+        opening(s, pos, first, context, mut ruled_out, p.reader)
     }
     if para && open is .Text {
         let last = out_len(p.text)
