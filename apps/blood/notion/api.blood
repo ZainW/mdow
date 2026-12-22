@@ -1,5 +1,41 @@
 namespace notion.api
 
+pub const VERSION: str = "2026-12-01"
+pub const MAX_BYTES: u64 = 32 * 1024 * 1024
+priv const NOBODY: str = "Notion wouldn’t say whose account this is. Your workspace may not let Mdow read it: ask its admin."
+
+@derive(Eq)
+pub enum Error { Token, Missing, Offline, Changed, Other(str) }
+
+pub fn Error.to_string(e: Error) -> str {
+    match e {
+        .Token => "Notion didn’t accept this token. Check that you copied all of it.",
+        .Missing => "Notion couldn’t find that page.",
+        .Changed => "ntn is logged in as someone else now. Connect again to read their pages.",
+        .Offline => "Couldn’t reach Notion. Check your connection.",
+        .Other(why) => why.clone(),
+    }
+}
+
+pub enum Way { Token(str), Ntn(notion.ntn.Ntn) }
+
+pub struct Reply {
+    pub status: u16
+    pub wait: Option<u64> = .None
+    pub json: std.json.Value = .Null
+}
+
+pub struct Found {
+    pub entries: Vec<notion.library.Entry> = []
+    pub next: Option<str> = .None
+}
+
+pub service Transport {
+    fn send(token: str, path: str, body: Option<str>) -> Reply fails { Error }
+    fn picture(url: str) -> Option<Vec<u8>>
+    fn pause(seconds: u64)
+}
+
 @derive(Eq)
 pub struct Identity {
     pub workspace: str
