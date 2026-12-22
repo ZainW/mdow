@@ -40,6 +40,9 @@ impl std::fmt::Display for Error {
     }
 }
 
+/// What Notion not saying whose login it is means.
+const NOBODY: &str = "Notion wouldn’t say whose account this is. Your workspace may not let Mdow read it: ask its admin.";
+
 /// How Notion is asked.
 pub enum Way {
     /// With a token pasted in Settings.
@@ -147,7 +150,11 @@ impl Api {
     }
 
     pub fn identity(&self, way: &Way) -> Result<Identity, Error> {
-        let me = self.call(way, "/v1/users/me", None)?;
+        let me = self.call(way, "/v1/users/me", None).map_err(|e| match e {
+            // No page was asked for, so none is missing.
+            Error::Missing => Error::Other(NOBODY.into()),
+            e => e,
+        })?;
         let text = |k: &str| {
             me.pointer(&format!("/bot/{k}")).and_then(Value::as_str).unwrap_or("").to_string()
         };

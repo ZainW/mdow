@@ -379,6 +379,8 @@ echo "$NOTION_WORKSPACE_ID $2 $(cat)" >> asked
 [ -f offline ] && { echo "error: Failed to execute public API request" >&2; exit 5; }
 [ -f unpinnable ] && [ -n "$NOTION_WORKSPACE_ID" ] && {
   cat unpinnable >&2; [ -s unpinnable ] && exit 5; exit 4; }
+[ -f refused ] && [ "$2" = /v1/users/me ] && {
+  echo "error: Public API request failed (403 Forbidden restricted_resource): No" >&2; exit 5; }
 [ -f me ] || { echo "error: No workspace selected." >&2; exit 4; }
 case "$2" in
   /v1/users/me) cat me;;
@@ -604,6 +606,24 @@ esac
             let ids: Vec<_> = library.entries().iter().map(|e| e.id.as_str()).collect();
             assert_eq!(ids, [PROPOSAL], "{name}");
         }
+    }
+
+    #[test]
+    fn a_page_is_not_missing_because_its_reader_is_unknown() {
+        let fake = Fake::new("ntn-refused");
+        fake.put("me", &Fake::me("u1"));
+        fake.put("refused", "");
+        connect_ntn();
+        wait("refused", || account().problem.is_some());
+        assert!(account().problem.unwrap().contains("ask its admin"));
+        std::fs::remove_file(fake.dir.join("refused")).unwrap();
+
+        connect_ntn();
+        wait("listed", || account().listed);
+        fake.put("refused", "");
+        read_now(PROPOSAL);
+        assert!(matches!(reading(PROPOSAL), Reading::Failed(Error::Other(_))));
+        assert_eq!(account().pages, 1, "it's still listed");
     }
 
     #[test]
