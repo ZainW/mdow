@@ -1,0 +1,157 @@
+namespace data.files
+
+/// A scratch folder with what `make` puts in it.
+priv fn write(root: str, name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(data.paths.join(root, name), body)?
+}
+
+priv fn link(target: str, at: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.symlink(target, at)?
+}
+
+test "document types" {
+    assert is_document("/a/B.MD")
+    assert is_document("x.mdx")
+    assert is_html("index.htm")
+    assert !is_document("notes.txt")
+    // A name that's only an extension.
+    assert !is_document("/a/.md")
+}
+
+test "resolves links like the desktop" {
+    let doc = "/docs/guide/intro.md"
+    assert resolve_link("#set-up", doc) == .Anchor("set-up")
+    assert resolve_link("https://example.com", doc) == .External("https://example.com")
+    assert resolve_link("mailto:a@b.c", doc) == .External("mailto:a@b.c")
+    assert resolve_link("../api/My%20Doc.md#usage", doc) == .Document("/docs/api/My Doc.md", .Some("usage"))
+    assert resolve_link("./img.png", doc) == .File("/docs/guide/img.png")
+    assert resolve_link("file:///tmp/x.markdown", doc) == .Document("/tmp/x.markdown", .None)
+}
+
+test "only the share a document is on is near" {
+    let there: [str; 8] = [
+        "\\\\server\\share\\a.png", "//server/share/a.png", "/\\server\\share\\a.png", "\\\\server",
+        "\\\\?\\UNC\\server\\share\\a", "\\\\.\\pipe\\a", "\\\\?\\GLOBALROOT\\a", "\\??\\UNC\\server\\share\\a",
+    ]
+    for path in there {
+        assert leaves_share(path, "C:\\docs")
+        assert leaves_share(path, "\\\\other\\share\\docs")
+    }
+    for here in ["C:\\a.png", "\\\\?\\C:\\a.png", "a.png", "/a.png"] { assert !leaves_share(here, "C:\\docs") }
+    assert !leaves_share("\\\\Server\\Share\\a.png", "\\\\server\\share\\docs")
+    assert !leaves_share("\\\\?\\UNC\\server\\share\\a.png", "\\\\server\\share\\docs")
+    assert leaves_share("\\\\server\\private\\a.png", "\\\\server\\share\\docs")
+    assert leaves_share("\\\\.\\pipe\\a", "\\\\.\\pipe\\b")
+}
+
+test "scans documents only" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-scan")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for d in ["b/deep", "empty", "node_modules/x"] { std.sys.Fs.make_dir_all(data.paths.join(root, d))? }
+        for f in ["Zed.md", "alpha.md", "skip.txt", "b/deep/page.html", "node_modules/x/readme.md"] { write(root, f, "")? }
+        let scan = scan_folder(root)
+        let names: Vec<str> = []
+        for n in scan.tree { names.push(n.name.clone()) }
+        assert names == ["b", "alpha.md", "Zed.md"]
+        assert count_files(scan.tree) == 3
+        let page = data.paths.join(root, "b/deep/page.html")
+        assert filter_keeps(FileEntry { name: "page.html", path: page, dir: false }, root, "deep/p")
+        assert !filter_keeps(FileEntry { name: "deep", path: data.paths.join(root, "b/deep"), dir: true }, root, "deep")
+        assert !filter_keeps(FileEntry { name: "Zed.md", path: data.paths.join(root, "Zed.md"), dir: false }, root, "deep/p")
+    }
+}
+
+test "symlink loops are scanned once" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-loops")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all(data.paths.join(root, "docs"))?
+        write(root, "docs/a.md", "")?
+        write(root, "top.md", "")?
+        // Ten links to itself would be 10⁸ folders deep down to MAX_DEPTH.
+        for i in 0..10 { link(".", data.paths.join(root, "self${i}"))? }
+        link("..", data.paths.join(root, "docs/up"))?
+        let scan = scan_folder(root)
+        let files: Vec<str> = []
+        flatten_files(scan.tree, mut files)
+        assert files == [data.paths.join(root, "docs/a.md"), data.paths.join(root, "top.md")]
+        assert !scan.truncated
+    }
+}
+
+test "only added or removed paths change a scan" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-changes")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all(data.paths.join(root, "docs"))?
+        write(root, "docs/a.md", "")?
+        write(root, "gone.md", "")?
+        let scan = scan_folder(root)
+        std.sys.Fs.remove(data.paths.join(root, "gone.md"))?
+        write(root, "new.md", "")?
+        for d in ["fresh", "v1.2", ".git"] { std.sys.Fs.make_dir_all(data.paths.join(root, d))? }
+        write(root, ".git/index", "")?
+        write(root, "docs/a.md", "edited")?
+        // An edit.
+        assert !scan.changed_by(root, data.paths.join(root, "docs/a.md"))
+        for rel in ["gone.md", "new.md", "fresh"] { assert scan.changed_by(root, data.paths.join(root, rel)) }
+        // A folder with a dot in its name.
+        assert scan.changed_by(root, data.paths.join(root, "v1.2"))
+        for rel in [".git/index", "notes.txt"] { assert !scan.changed_by(root, data.paths.join(root, rel)) }
+    }
+}
+
+test "only regular files of a sane size are read" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-read")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // A device never ends; a pipe blocks the reader forever.
+        link("/dev/zero", data.paths.join(root, "zero.md"))?
+        assert why_unread(data.paths.join(root, "zero.md")) == .Some(.ReadError)
+        let pipe = data.paths.join(root, "pipe.md")
+        let _ = std.sys.Process.run(std.sys.Command { args: [pipe.clone()], ..std.sys.command("mkfifo") })?
+        assert why_unread(pipe) == .Some(.ReadError)
+        std.sys.Fs.make_dir_all(data.paths.join(root, "folder.md"))?
+        assert why_unread(data.paths.join(root, "folder.md")) == .Some(.ReadError)
+        let big = data.paths.join(root, "big.md")
+        let _ = std.sys.Process.run(std.sys.Command { args: ["-s", "${MAX_DOCUMENT_BYTES + 1}", big.clone()], ..std.sys.command("truncate") })?
+        assert why_unread(big) == .Some(.TooLarge)
+        std.sys.Fs.write(data.paths.join(root, "ok.md"), [35, 32, 104, 105, 32, 255])?
+        assert read_document(data.paths.join(root, "ok.md"))? == "# hi \u{fffd}"
+        assert why_unread(data.paths.join(root, "none.md")) == .Some(.NotFound)
+    }
+}
+
+priv fn why_unread(path: str) -> Option<ErrorKind> needs { std.sys.Fs } {
+    try { let _ = read_document(path)?; .None } catch { Unread { kind } => .Some(kind) }
+}
+
+test "names sort digit runs by value" {
+    assert compare_names("file2.md", "file10.md") == .Less
+    assert compare_names("alpha.md", "Zed.md") == .Less
+}
+
+test "breadcrumbs anchor at the open folder" {
+    let file = "/home/me/notes/proj/docs/a.md"
+    assert names_of(breadcrumb_segments(file, .None)) == ["notes", "proj", "docs"]
+    assert names_of(breadcrumb_segments(file, .Some("/home/me/notes/proj"))) == ["proj", "docs"]
+    assert names_of(breadcrumb_segments(file, .Some("/home/me"))) == ["me", "notes", "proj", "docs"]
+}
+
+priv fn names_of(segments: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in segments { out.push(s.0.clone()) }
+    out
+}
+
+test "a folder is shown from home" {
+    assert display_dir("/home/me/a.md", "/home/me") == "~"
+    assert display_dir("/home/me/notes/a.md", "/home/me") == "~/notes"
+    assert display_dir("/home/men/a.md", "/home/me") == "/home/men"
+    assert display_dir("/", "/home/me") == ""
+}
