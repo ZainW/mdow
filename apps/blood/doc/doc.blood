@@ -43,11 +43,12 @@ pub enum Inline {
     FootnoteRef(str)
 }
 
-pub fn Inline.children(i: Inline) -> [Inline] {
+@inline(always)
+pub fn Inline.children(i: Inline, visit: [Inline] -> ()) {
     match i {
         .Strong(c) | .Emph(c) | .Strike(c) | .Underline(c) | .Mark(c) | .Sup(c) | .Sub(c)
-        | .Link { children: c, .. } => c.view_of()
-        _ => []
+        | .Link { children: c, .. } => visit(c)
+        _ => ()
     }
 }
 
@@ -76,11 +77,12 @@ pub fn CodeChunk.text(chunk: CodeChunk) -> view str {
 }
 
 /// Only the first row holds the entire source. Other rows hold just their own text.
-pub fn Doc.code_source(d: Doc, chunk: CodeChunk) -> view CodeSource from { d, chunk } {
+pub fn Doc.code_source(d: Doc, chunk: CodeChunk, visit: CodeSource -> ()) {
     if chunk.part is .Middle | .Last && d.blocks[chunk.rows.start] is .Code(first) {
-        return first.source
+        visit(first.source)
+    } else {
+        visit(chunk.source)
     }
-    chunk.source
 }
 
 pub struct List {
@@ -151,29 +153,57 @@ pub struct Doc {
     pub blocks: Vec<Block> = []
     pub headings: Vec<Heading> = []
     pub title: Option<str> = .None
-    pub anchors: Map<str, u64> = []
+    pub anchors: Map<str, u64> = Map.new<str, u64>()
     pub details: u64 = 0
 }
 
+@inline(always)
 pub fn Block.children(b: Block, visit: [Block] -> ()) {
-    match b {
-        .Quote(bs) | .Alert(_, _, bs) | .Details { blocks: bs, .. } => visit(bs)
-        .List(l) => { for item in l.items { visit(item.blocks) } }
-        .Footnotes(notes) => { for n in notes { visit(n.blocks) } }
-        .Definitions(defs) => { for d in defs { for detail in d.details { visit(detail) } } }
-        _ => ()
+    let i: u64 = 0
+    let group: u64 = 0
+    loop {
+        let run: [Block] = match b {
+            .Quote(bs) | .Alert(_, _, bs) | .Details { blocks: bs, .. } if i == 0 => bs.view_of()
+            .List(l) if i < l.items.len() => l.items[i].blocks.view_of()
+            .Footnotes(notes) if i < notes.len() => notes[i].blocks.view_of()
+            .Definitions(defs) => {
+                while group < defs.len() && i >= defs[group].details.len() {
+                    group += 1
+                    i = 0
+                }
+                if group == defs.len() { break }
+                defs[group].details[i].view_of()
+            }
+            _ => break
+        }
+        visit(run)
+        i += 1
+        continue
     }
 }
 
+@inline(always)
 pub fn Block.inlines(b: Block, visit: [Inline] -> ()) {
-    match b {
-        .Heading { inlines: xs, .. } | .Paragraph(xs) | .Details { summary: xs, .. } => visit(xs)
-        .Definitions(defs) => { for d in defs { visit(d.term) } }
-        .Table(t) => {
-            for cell in t.head { visit(cell) }
-            for row in t.rows { for cell in row { visit(cell) } }
+    let i: u64 = 0
+    let row: u64 = 0
+    loop {
+        let run: [Inline] = match b {
+            .Heading { inlines: xs, .. } | .Paragraph(xs) | .Details { summary: xs, .. } if i == 0 => xs.view_of()
+            .Definitions(defs) if i < defs.len() => defs[i].term.view_of()
+            .Table(t) if row == 0 && i < t.head.len() => t.head[i].view_of()
+            .Table(t) => {
+                while row <= t.rows.len() && (row == 0 || i >= t.rows[row - 1].len()) {
+                    row += 1
+                    i = 0
+                }
+                if row > t.rows.len() { break }
+                t.rows[row - 1][i].view_of()
+            }
+            _ => break
         }
-        _ => ()
+        visit(run)
+        i += 1
+        continue
     }
 }
 
@@ -226,7 +256,7 @@ priv fn walk(xs: [Inline], alt: bool, mut out: str) {
             .Text(t) | .Code(t) | .Math(t) | .FootnoteRef(t) => out.push(t)
             .Break => out.push(" ")
             .Image { alt: text, .. } => { if alt { out.push(text) } }
-            _ => walk(x.children(), alt, mut out)
+            _ => x.children { children => walk(children, alt, mut out) }
         }
     }
 }
@@ -302,7 +332,8 @@ pub fn file_name(src: str) -> str {
     while end > 0 && clean.byte(end - 1) == '/' { end -= 1 }
     let start = end
     while start > 0 && !(clean.byte(start - 1) is '/' | '\\') { start -= 1 }
-    percent_decode(clean[start..end])
+    let name: view str = clean[start..end]
+    percent_decode(name.to_owned())
 }
 
 priv fn drive(path: str) -> bool {
@@ -324,20 +355,25 @@ priv fn share(path: str) -> Option<str> {
     if name.starts_with("?") || name.starts_with(".") { return .Some("?") }
     let sep = name.find("\\") ?? name.len()
     let end = if sep < name.len() { name.find_from("\\", sep + 1) ?? name.len() } else { sep }
-    .Some(name[..end])
+    let prefix: view str = name[..end]
+    .Some(prefix.to_owned())
 }
 
 pub fn resolve_image(src: str, base_dir: str) -> ImageSrc {
+    resolve_image_on(src, base_dir, std.os.target() is .Windows)
+}
+
+priv fn resolve_image_on(src: str, base_dir: str, windows: bool) -> ImageSrc {
     let s = trim(src)
     if s.is_empty() { return .Missing }
-    if s.starts_with("http://") || s.starts_with("https://") { return .Remote(s.clone()) }
-    let windows = std.os.target() is .Windows
+    if s.starts_with("http://") || s.starts_with("https://") { return .Remote(s.to_owned()) }
     let path = if s.starts_with("file://") {
         let start: u64 = if windows && s.starts_with("file:///") && drive(s[8..]) { 8 } else { 7 }
-        percent_decode(s[start..])
+        let rest: view str = s[start..]
+        percent_decode(rest.to_owned())
     } else {
         if s.contains("://") || s.starts_with("data:") { return .Missing }
-        let local = percent_decode(clean_path(s))
+        let local = percent_decode(clean_path(s).to_owned())
         if local.starts_with("/") || base_dir.is_empty() || (windows && (drive(local) || local.starts_with("\\"))) {
             local
         } else if windows && !base_dir.ends_with("\\") {
@@ -349,7 +385,7 @@ pub fn resolve_image(src: str, base_dir: str) -> ImageSrc {
     if windows && share(path) is .Some(to) && (to == "?" || share(base_dir) != .Some(to.clone())) {
         return .Missing
     }
-    .File(path)
+    if windows { .File(path.replace("/", "\\")) } else { .File(path) }
 }
 
 pub fn parse(text: str, path: str) -> Doc {
@@ -366,4 +402,84 @@ pub fn parse_html(html: str, path: str) -> Doc {
 pub fn parse_markdown(text: str, path: str) -> Doc {
     let base = std.path.parent(path) ?? ""
     parse_document(text, base)
+}
+
+priv fn heading_text(xs: [Inline]) -> str {
+    let out = ""
+    walk(xs, false, mut out)
+    if trim(out).is_empty() { return trim(inline_text(xs)).to_owned() }
+    trim(out).to_owned()
+}
+
+priv fn finish(move blocks: Vec<Block>, move title: Option<str>, details: u64) -> Doc {
+    let d = Doc { title, details, blocks: Vec.with_capacity(blocks.len()) }
+    let seen: Map<str, u64> = []
+    for b in move blocks {
+        match move b {
+            .Code(chunk) => split_code(move chunk, mut d.blocks)
+            .List(l) => split_list(move l, mut d.blocks)
+            .Heading { level, inlines: xs, .. } => {
+                let row = d.blocks.len()
+                let text = heading_text(xs)
+                let base = slugify(text)
+                let n = seen.get(base) ?? 0
+                let slug = if n == 0 { base.clone() } else { "$base-$n" }
+                seen.insert(move base, n + 1)
+                d.anchors.insert(slug.clone(), row)
+                d.headings.push(Heading { level, text, slug: slug.clone(), row })
+                d.blocks.push(.Heading { level, inlines: xs, slug })
+            }
+            other => d.blocks.push(move other)
+        }
+    }
+    d
+}
+
+priv fn split_code(move chunk: CodeChunk, mut out: Vec<Block>) {
+    let s: view str = chunk.source.text
+    let starts: Vec<u64> = [0]
+    let lines: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == '\n' {
+            lines += 1
+            if lines % CODE_CHUNK_LINES == 0 && i + 1 < s.len() { starts.push(i + 1) }
+        }
+    }
+    let rows = Range { start: out.len(), end: out.len() + starts.len() }
+    let tail: Vec<Block> = []
+    for i in 1..starts.len() {
+        let start = starts[i]
+        let last = i + 1 == starts.len()
+        let end = if last { s.len() } else { starts[i + 1] - 1 }
+        let text: view str = s[start..end]
+        let source = CodeSource { id: chunk.source.id, lang: chunk.source.lang.clone(), text: text.to_owned() }
+        let part: Part = if last { .Last } else { .Middle }
+        tail.push(.Code(CodeChunk { source, range: Range { start, end }, part, rows }))
+    }
+    if starts.len() > 1 {
+        chunk.part = .First
+        chunk.range.end = starts[1] - 1
+    }
+    chunk.rows = rows
+    out.push(.Code(chunk))
+    out.append_move(move tail)
+}
+
+priv fn split_list(move l: List, mut out: Vec<Block>) {
+    let total = l.items.len()
+    if total <= LIST_CHUNK_ITEMS {
+        out.push(.List(l))
+        return
+    }
+    let at: u64 = 0
+    while at < total {
+        let end = std.num.min(total, at + LIST_CHUNK_ITEMS)
+        let items: Vec<Item> = Vec.with_capacity(end - at)
+        for i in at..end { items.push(std.mem.replace(mut l.items[i], Item {})) }
+        out.push(.List(List {
+            start: l.start + at, ordered: l.ordered, tight: l.tight, depth: l.depth,
+            cont_before: at != 0, cont_after: end < total, items
+        }))
+        at = end
+    }
 }
