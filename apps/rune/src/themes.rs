@@ -78,9 +78,12 @@ fn side(dark: bool) -> &'static str {
 
 pub struct ThemePicker {
     pub query: TextEdit,
+    /// The choice Return keeps.
     highlighted: Choice,
+    /// The theme the pointer is on, until it has rested there long enough to be chosen.
+    hovered: Option<Choice>,
     worn: Choice,
-    /// When `highlighted` is to be worn, once the pointer has rested on it.
+    /// When what's lit is to be worn, once the pointer has rested on it or typing has paused.
     wear_at: Option<f64>,
     /// The side listed first: the one that was on when this opened, so that trying a theme from
     /// the other doesn't turn the list over.
@@ -92,7 +95,32 @@ impl ThemePicker {
         let mut query = TextEdit::new("");
         query.focused = true;
         let saved = Choice::saved(prefs, system_dark);
-        ThemePicker { query, highlighted: saved, worn: saved, wear_at: None, dark_first: dark }
+        ThemePicker {
+            query,
+            highlighted: saved,
+            hovered: None,
+            worn: saved,
+            wear_at: None,
+            dark_first: dark,
+        }
+    }
+
+    /// The choice whose row is lit.
+    fn lit(&self) -> Choice {
+        self.hovered.unwrap_or(self.highlighted)
+    }
+
+    fn hover(&mut self, choice: Choice) {
+        self.hovered = Some(choice).filter(|c| *c != self.highlighted);
+        self.wear_at = None;
+    }
+
+    /// The pointer left `choice`'s row: if it was only passing, that comes to nothing.
+    fn unhover(&mut self, choice: Choice) {
+        if self.hovered == Some(choice) {
+            self.hovered = None;
+            self.wear_at = None;
+        }
     }
 
     /// The key of the highlighted theme's row.
@@ -117,7 +145,7 @@ impl ThemePicker {
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        if self.highlighted == self.worn {
+        if self.hovered.is_none() && self.highlighted == self.worn {
             self.wear_at = None;
             return false;
         }
@@ -131,6 +159,8 @@ impl ThemePicker {
     }
 
     fn wear(&mut self, tx: &mut Tx) {
+        self.highlighted = self.lit();
+        self.hovered = None;
         self.worn = self.highlighted;
         self.wear_at = None;
         tx.color_motion(rune::Spring::NONE);
@@ -142,11 +172,12 @@ impl ThemePicker {
             return;
         }
         let n = choices.len() as isize;
-        let at = choices.iter().position(|c| *c == self.highlighted).map_or(-by.min(0), |i| {
+        let at = choices.iter().position(|c| *c == self.lit()).map_or(-by.min(0), |i| {
             // The arrows wrap at the ends; a page stops there.
             let next = i as isize + by;
             if by.abs() == 1 { next.rem_euclid(n) } else { next.clamp(0, n - 1) }
         });
+        self.hovered = None;
         self.highlighted = choices[at.clamp(0, n - 1) as usize];
         self.wear(tx);
         tx.scroll_into_view(self.highlighted.key());
@@ -155,6 +186,7 @@ impl ThemePicker {
     /// Keeps the highlight while it still matches, else moves it to the first that does.
     fn query_changed(&mut self, tx: &mut Tx) {
         let choices = self.choices();
+        self.hovered = None;
         self.wear_at = None;
         if let Some(first) = choices.first().filter(|_| !choices.contains(&self.highlighted)) {
             self.highlighted = *first;
@@ -237,7 +269,7 @@ pub fn view(s: &App, picker: &ThemePicker, p: &Palette, k: &rune_kit::Kit, heigh
                     .pb(4.0),
             );
         }
-        list = list.child(option(choice, Some(choice) == highlighted, choice == saved, s, p));
+        list = list.child(option(choice, choice == picker.lit(), choice == saved, s, p));
     }
     if choices.is_empty() {
         list = list.child(
@@ -331,19 +363,18 @@ fn list_is_first(choice: Choice, choices: &[Choice]) -> bool {
     choices.first() == Some(&choice)
 }
 
-/// What keeping a theme does beyond its colours, or how to go about it.
+/// What keeping a theme does beyond its colours, or how to go about it. Short enough for one line
+/// of the narrowest sidebar.
 fn consequence(s: &App, choice: Option<Choice>) -> &'static str {
     let automatic = s.prefs.appearance == Appearance::System;
     match choice {
         None => "",
-        Some(Choice::Automatic) if crate::omarchy::palette().is_some() => {
-            "Follows your Omarchy theme"
-        }
-        Some(Choice::Automatic) => "Follows your system’s light and dark",
+        Some(Choice::Automatic) if crate::omarchy::palette().is_some() => "Follows Omarchy",
+        Some(Choice::Automatic) => "Follows your system",
         Some(Choice::Theme { dark, .. })
             if automatic && !prefs::shows_in_automatic(dark, s.system_dark()) =>
         {
-            "Keeping it turns Automatic off"
+            "Turns Automatic off"
         }
         _ => "↑ ↓ to try, Return to keep",
     }
@@ -367,11 +398,13 @@ fn option(choice: Choice, on: bool, saved: bool, s: &App, p: &Palette) -> El {
         .press(p.selected)
         .motion(rune::Spring::NONE)
         .on_pointer_move_local(move |s: &mut App, _, tx: &mut Tx| match s.themes.as_mut() {
-            Some(picker) if picker.highlighted != choice => {
-                picker.highlighted = choice;
-                picker.wear_at = None;
-            }
+            Some(picker) if picker.lit() != choice => picker.hover(choice),
             _ => tx.live_only(),
+        })
+        .on_hover_change(move |s: &mut App, over, _: &mut Tx| {
+            if let Some(picker) = s.themes.as_mut().filter(|_| !over) {
+                picker.unhover(choice);
+            }
         })
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if let Some(picker) = s.themes.as_mut() {
@@ -482,10 +515,16 @@ fn swatches(dark: bool, picked: &str, p: &Palette) -> El {
         .on_select_tx(move |s: &mut App, _: usize, id: &str, tx: &mut Tx| {
             s.prefs = prefs::update(|pr| pr.pick_theme(dark, id));
             tx.color_motion(rune::Spring::NONE);
+            // The arrows choose as they go, on past the edge of what's in view.
+            tx.scroll_into_view(swatch_key(dark, id));
         })
         .build()
         // The pictures line up under the row's title, not the cards around them.
         .ml(-SWATCH_PAD)
+}
+
+fn swatch_key(dark: bool, id: &str) -> String {
+    format!("theme-{id}-{}", side(dark))
 }
 
 /// A theme in little: its sidebar, and a page with a heading, a link and a block of code.
@@ -557,7 +596,7 @@ fn swatch(dark: bool, id: &str, name: &str, chosen: bool, p: &Palette) -> El {
             .help_when_truncated(name),
     );
     let card = col()
-        .key(format!("theme-{id}-{}", side(dark)))
+        .key(swatch_key(dark, id))
         .w(SWATCH_WIDTH)
         .p_all(SWATCH_PAD)
         .gap(5.0)
@@ -613,7 +652,7 @@ mod tests {
     }
 
     fn highlighted(rt: &Runtime<App>) -> &'static str {
-        rt.state.themes.as_ref().unwrap().highlighted.name()
+        rt.state.themes.as_ref().unwrap().lit().name()
     }
 
     #[test]
@@ -699,6 +738,54 @@ mod tests {
             assert!(rt.state.themes.is_none());
             assert_eq!(rt.state.sidebar_shown(), !sidebar);
         }
+    }
+
+    #[test]
+    fn a_theme_only_passed_over_is_neither_worn_nor_kept() {
+        let mut rt = runtime(false, Vec::new());
+        open(&mut rt);
+        press(&mut rt, Key::Down);
+        let chosen = rt.state.palette();
+        let pass = |rt: &mut Runtime<App>| {
+            let (x, y) = rt.find("try-coastal-linen-light").unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(highlighted(rt), "Coastal Linen");
+        };
+        pass(&mut rt);
+        rt.pointer_move(800.0, 400.0);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.palette(), chosen, "off it before it was worn");
+        pass(&mut rt);
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.themes.is_none());
+        assert_eq!(rt.state.palette(), chosen, "Return keeps the one on the page");
+    }
+
+    #[test]
+    fn the_arrows_bring_the_swatch_they_choose_into_view() {
+        let app = App::new("test".into(), Vec::new());
+        let env = Env { system_dark: true, scale: 1.0 };
+        let mut rt = Runtime::new(app, crate::ui::view, (560.0, 680.0), env);
+        rt.update(|s, _| {
+            s.sheet = Some(crate::app::Sheet::Settings);
+            s.themes_shown = Some(true);
+        });
+        rt.frame(0.0);
+        rt.frame(1.0);
+        rt.click("theme-mdow-dark");
+        rt.frame(1.0);
+        for _ in 0..20 {
+            press(&mut rt, Key::Right);
+            rt.frame(1.0);
+            let key = swatch_key(true, &prefs::get().dark_theme);
+            let (swatch, body) =
+                (rt.presented(&key).unwrap().0, rt.presented("sheet-body").unwrap().0);
+            assert!(swatch[1] >= body[1] && swatch[1] + swatch[3] <= body[1] + body[3], "{key}");
+        }
+        assert_eq!(prefs::get().dark_theme, theme::options(true).nth(20).unwrap().0);
     }
 
     #[test]
