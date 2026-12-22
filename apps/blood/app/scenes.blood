@@ -48,7 +48,7 @@ pub fn apply(name: str, theme: str, mut g: mdow.Shared, mut s: mdow.App, mut tx:
                 p.appearance = if dark { .Dark } else { .Light }
             }
         }
-        "themes" => s.themes = .Some(mdow.themes.ThemePicker.new(g, s.prefs, g.system_dark))
+        "themes" => s.run(mut g, .Themes, mut tx)
         "quick-open" => s.quick_open = .Some(mdow.QuickOpen.new(mut g.notion, "", false))
         "notion" => { notion_on(mut g, mut s); g.notion.demo() }
         "notion-open" => {
