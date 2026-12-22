@@ -68,7 +68,7 @@ pub fn joined(v: std.json.Value, key: str, separator: str) -> str {
 }
 
 pub fn explain(agent: companion.agents.Agent, message: str) -> str {
-    let lower = message.lower()
+    let lower = data.space.lowercase(message)
     for word in ["auth", "log in", "login", "unauthori", "sign in"] {
         if lower.contains(word) { return agent.sign_in() }
     }
@@ -83,45 +83,19 @@ pub fn effort_name(level: str) -> str {
     "${level[..end].upper()}${level[end..]}"
 }
 
-priv fn share(path: str) -> Option<str> {
-    let p = path.replace("/", "\\").lower()
-    if p.starts_with("\\??\\") { return .Some("?") }
-    if !p.starts_with("\\\\") { return .None }
-    let rest = p[2..].clone()
-    if rest.starts_with("?\\") {
-        if rest.len() >= 4 && std.text.is_ascii_alpha(rest.byte(2)) && rest.byte(3) == ':' { return .None }
-        if !rest.starts_with("?\\unc\\") { return .Some("?") }
-        rest = rest[6..].clone()
-    }
-    if rest.starts_with("?") || rest.starts_with(".") { return .Some("?") }
-    let parts = rest.split("\\")
-    if parts.len() < 2 { .Some(rest) } else { .Some("${parts[0]}\\${parts[1]}") }
-}
-
-// As in files::real, resolve links up to the last existing component, including
-// when the agent is proposing a file that doesn't exist yet.
-priv fn real(path: str) -> str needs { std.sys.Fs } {
-    let plain = std.path.normalize_in(std.path.host_flavor(), path)
-    let existing = plain.clone()
-    while (try std.sys.Fs.stat(existing)).is_err() {
-        let .Ok(parent) = try std.path.parent(existing) else { break }
-        if parent == existing { break }
-        existing = parent
-    }
-    let root = std.path.resolve(existing) ?? existing.clone()
-    std.path.join(root, companion.outside.strip_prefix(plain, existing) ?? "")
-}
-
+/// A new file counts too. Check the server before looking up even one component.
 pub fn within(path: str, directory: str) -> bool needs { std.sys.Fs } {
-    let joined = std.path.join_in(std.path.host_flavor(), directory, path)
-    if std.os.windows() && share(joined) is .Some(to) && (to == "?" || share(directory) != .Some(to)) { return false }
-    companion.outside.starts_with(real(joined), real(directory))
+    let joined = data.paths.join(directory, path)
+    !data.files.reaches_out(joined, directory) && data.paths.starts_with(data.files.real(joined), data.files.real(directory))
 }
 
+// A relative name belongs to the chat's folder. Resolve the actual file before
+// reading it: a link followed by `..` can differ from the normalized name.
 pub fn preview(path: str, directory: str) -> Option<str> needs { std.sys.Fs } {
-    let file = std.path.join_in(std.path.host_flavor(), directory, path)
-    let .Ok(meta) = try std.sys.Fs.stat(file) else { return .None }
-    if meta.kind != .File { return .None }
+    let joined = data.paths.join(directory, path)
+    if data.files.reaches_out(joined, directory) { return .None }
+    let file = data.paths.canonicalize(joined)?
+    if !data.paths.starts_with(file, data.files.real(directory)) || !data.paths.is_file(file) { return .None }
     (try std.sys.Fs.read_text(file)).ok()
 }
 
@@ -140,7 +114,7 @@ priv fn keep_errors(mut errors: str, part: str) {
 }
 
 pub fn stopped(agent: companion.agents.Agent, errors: str) -> str {
-    let detail = companion.outside.trim(errors)
+    let detail = data.space.trim(errors)
     let name = agent.process()
     if detail.is_empty() { return "$name stopped." }
     let cut = detail.len()
@@ -403,7 +377,7 @@ priv fn Translator.emit(mut t: Translator, id: str, c: Call, mut out: Vec<compan
     for key in ["path", "file_path", "filePath", "target_file"] {
         let .Some(path) = text(v, key) else { continue }
         let absolute = companion.events.resolve(path, t.directory)
-        if companion.outside.is_document(absolute) && t.cited.insert(absolute.clone()) {
+        if data.files.is_document(absolute) && t.cited.insert(absolute.clone()) {
             out.push(.Citation(.{ source_id: "read:$absolute", label: companion.events.basename(absolute), path: absolute }))
         }
         return
@@ -534,7 +508,7 @@ priv fn changes(a: [str], b: [str]) -> Vec<Range> {
 }
 
 priv fn patch_name(prefix: str, path: str) -> str {
-    let quote = companion.outside.trim(path) != path
+    let quote = data.space.trim_view(path) != path
     let s = prefix.clone()
     for c in path.chars() {
         if c < 32 || c == 127 || c is '\\' | '"' { quote = true }
@@ -559,7 +533,7 @@ priv fn section(lines: [str], before: u64) -> str {
         let first = std.text.decode_char(lines[i], 0).c
         if !std.text.is_alphabetic(first) && !(lines[i].byte(0) is '_' | '$') { continue }
         let name = ""
-        for c in companion.outside.trim(lines[i]).chars() {
+        for c in data.space.trim_end(lines[i]).chars() {
             if name.char_count() == 80 { break }
             name.push_scalar(c)
         }

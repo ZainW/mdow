@@ -233,6 +233,8 @@ test "path components, new children and symlinks stay inside the open folder" {
         std.sys.Fs.make_dir_all("$d/sub")?
         std.sys.Fs.make_dir_all(other)?
         std.sys.write_text("$other/note.md", "private")?
+        std.sys.write_text(dir.join("note.md")?, "private")?
+        std.sys.write_text("$d/sub/note.md", "inside")?
         std.sys.Fs.symlink(other, "$d/escape")?
         std.sys.Fs.symlink("$other/note.md", "$d/link.md")?
         std.sys.Fs.symlink("$d/sub", "$d/local")?
@@ -241,6 +243,9 @@ test "path components, new children and symlinks stay inside the open folder" {
             assert !within(path, d)
         }
         assert within("local/new.md", d) && within("sub/../file.md", d) && within(".", d)
+        assert preview("local/note.md", d) == .Some("inside")
+        assert preview("escape/../note.md", d).is_none()
+        assert preview("link.md", d).is_none()
     }
 }
 
