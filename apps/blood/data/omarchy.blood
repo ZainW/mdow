@@ -1,0 +1,113 @@
+/// Mdow on Omarchy: the current theme, as its files say it. `look.omarchy` makes the palette.
+///
+/// Omarchy keeps the applied theme in `~/.local/state/omarchy/current/theme`. Its `colors.toml`
+/// holds the palette, and `omarchy theme set` swaps the folder, which recolours open windows.
+/// Settings › Appearance › Light or Dark goes back to Mdow's own colours, `MDOW_OMARCHY=off`
+/// turns this off, and `MDOW_OMARCHY_THEME=<dir>` reads a theme from somewhere else.
+namespace data.omarchy
+
+/// What a theme's palette is made from.
+@derive(Eq)
+pub struct Theme {
+    /// `colors.toml`, as it stands.
+    pub colors: str
+    /// The theme has a `light.mode` file.
+    pub light: bool = false
+    /// Hyprland's `decoration:rounding`, which Omarchy's own surfaces mirror.
+    pub rounding: f32 = 0.0
+}
+
+/// The theme the app wears, for the app to own.
+pub struct Omarchy {
+    /// The Omarchy theme, when there is one.
+    pub theme: Option<Theme> = .None
+    /// Bumped each time the theme changes.
+    pub revision: u64 = 0
+    /// The folder to watch for the theme being swapped, or None where nothing has to be:
+    /// not a recursive watch. When it changes, wait until it has been quiet for `SETTLE_MS`
+    /// (the swap, and Hyprland's reload), then `reload`.
+    pub watched: Option<str> = .None
+}
+
+pub const SETTLE_MS: u64 = 350
+
+priv fn state_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) { .Some(std.path.join(home, ".local/state/omarchy/current")) } else { .None }
+}
+
+priv fn theme_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("MDOW_OMARCHY_THEME") is .Some(dir) { return .Some(dir) }
+    if state_dir() is .Some(dir) { .Some(std.path.join(dir, "theme")) } else { .None }
+}
+
+/// The theme that's applied, read from its folder.
+pub fn load() -> Option<Theme> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let dir = theme_dir() ?? return .None
+    let colors = try { std.sys.Fs.read_text(std.path.join(dir, "colors.toml"))? } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    .Some(Theme { colors, light: std.sys.Fs.exists(std.path.join(dir, "light.mode")) ?? false, rounding: hyprland_rounding() })
+}
+
+/// The theme at launch, and what to watch for the next. A `headless` run only wears one it was
+/// given by `MDOW_OMARCHY_THEME`.
+pub fn start(headless: bool) -> Omarchy needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let pinned = std.sys.Env.var("MDOW_OMARCHY_THEME").is_some()
+    if !(std.os.target() is .Linux) || (headless && !pinned) || std.sys.Env.var("MDOW_OMARCHY") == .Some("off") {
+        return Omarchy {}
+    }
+    let theme = load()
+    let watched: Option<str> = if theme.is_none() || pinned { .None } else { state_dir() }
+    Omarchy { theme, watched }
+}
+
+/// Reads the theme again. True when it's another one, which bumps `revision`.
+pub fn Omarchy.reload(mut o: Omarchy) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let next = load()
+    if o.theme == next { return false }
+    o.theme = next
+    o.revision += 1
+    true
+}
+
+priv fn hyprland_rounding() -> f32 needs { std.sys.Process } {
+    let out = try {
+        let command = std.sys.Command { args: ["getoption", "decoration:rounding", "-j"], ..std.sys.command("hyprctl") }
+        std.sys.Process.run(command)?.stdout
+    } catch {
+        std.sys.IoError { .. } => return 0.0
+        std.sys.Nonzero { .. } => return 0.0
+    }
+    rounding_of(out)
+}
+
+/// The rounding in what `hyprctl getoption decoration:rounding -j` says; 0 for anything else.
+priv fn rounding_of(json: str) -> f32 {
+    let value = try { std.json.Value.parse(json)?.get("int")? } catch {
+        std.json.Bad { .. } => return 0.0
+        NotFound => return 0.0
+    }
+    (value.as_f64() ?? 0.0).to_f32()
+}
+
+/// `key = value` pairs from a flat TOML file, ignoring comments and sections.
+pub fn parse_pairs(text: str) -> Map<str, str> {
+    let pairs = Map.new<str, str>()
+    for raw in text.split("\n") {
+        let line = data.space.trim(raw)
+        if line.is_empty() || line.starts_with("#") || line.starts_with("[") { continue }
+        let at = line.find("=") ?? continue
+        let key = data.space.trim(line[..at])
+        let from: u64 = 0
+        let to = key.len()
+        while from < to && key.byte(from) is '"' | '\'' { from += 1 }
+        while to > from && key.byte(to - 1) is '"' | '\'' { to -= 1 }
+        let value = data.space.trim(line[at + 1..])
+        let quote = if value.starts_with("\"") { "\"" } else if value.starts_with("'") { "'" } else { "" }
+        let start: u64 = quote.len()
+        let end = value.find_from(if quote.is_empty() { "#" } else { quote }, start) ?? value.len()
+        pairs.insert(key[from..to].clone(), if quote.is_empty() { data.space.trim(value[..end]) } else { value[start..end].clone() })
+    }
+    pairs
+}
