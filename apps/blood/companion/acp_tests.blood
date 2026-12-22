@@ -1,5 +1,112 @@
 namespace companion.acp
 
+priv layer Quiet: Wake {
+    fn notify() {}
+}
+
+priv fn fixture(agent: companion.agents.Agent, script: str, directory: str, page: bool) -> Job needs { std.sys.Env } {
+    let launch = Launch.new(agent, ["/bin/sh", "-c", script.clone(), "fixture"], "/bin:/usr/bin", page)
+    .Open { key: 1, ticket: 1, launch, params: session_params(agent, directory, if page { directory.clone() } else { "" }) }
+}
+
+pub fn scripted(agent: companion.agents.Agent, script: str, directory: str, page: bool, move jobs: Vec<Job>, count: u64) -> Vec<Landed>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.tasks.Tasks, Wake } {
+    let input = std.sync.Channel.unbounded<Job>()
+    let output = std.sync.Channel.unbounded<Landed>()
+    let env = std.sys.Env.snapshot()
+    let events: Vec<Landed> = []
+    scope {
+        let worker = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(input, output) } }
+        let _ = input.send(fixture(agent, script, directory, page))
+        if output.recv_timeout(4_000_000_000) is .Ok(first) {
+            events.push(first)
+            for job in move jobs { let _ = input.send(move job) }
+            while events.len() < count {
+                let .Ok(event) = output.recv_timeout(4_000_000_000) else { break }
+                events.push(event)
+            }
+        }
+        input.close()
+        std.tasks.Task.join_ok(move worker)
+    }
+    input.release()
+    output.release()
+    events
+}
+
+test "quitting stops the agents" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = scripted(.Cursor, """
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                exec sleep 30
+                """, dir.path(), false, [.StopAll], 2)
+            assert events.len() == 2
+            assert events[0] is .Reply { key: 1, result: .Ok(_), .. } && events[1] is .Exited(1)
+        }
+    }
+}
+
+test "stderr survives early exit before initialization" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = scripted(.Codex, "echo 'missing fixture' >&2\nexit 1", dir.path(), false, [], 1)
+            assert events.len() == 1 && events[0] is .Reply { key: 1, ticket: 1, result: .Err("Codex stopped. missing fixture") }
+        }
+    }
+}
+
+test "a fake agent writes a long line and an unterminated final answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let log = dir.join("wire")?
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?.set("MDOW_ACP_LOG", log)?
+        provide { std.sys.Env.Fixed(move env) } {
+            let prompt = obj([("sessionId", .Str("s")), ("prompt", list([obj([("text", .Str("x".repeat(250000)))])]))])
+            let events = scripted(.Cursor, """
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                read -r prompt
+                echo 'not JSON'
+                printf '%s' '{"method":"session/update","params":{"sessionId":"s","update":{"content":{"text":"'
+                printf '%0250000d' 0
+                echo '雪"}}}}'
+                printf '%s' '{"id":3,"result":{"stopReason":"end_turn"}}'
+                """, dir.path(), false, [.Request { key: 1, ticket: 2, method: "session/prompt", params: prompt }], 4)
+            assert events.len() == 4
+            assert events[1] is .Event { key: 1, event: .Update(v) } && string(field(v, "content"), "text") == "${"0".repeat(250000)}雪"
+            assert events[2] is .Reply { key: 1, ticket: 2, result: .Ok(r) } && string(r, "stopReason") == "end_turn"
+            assert events[3] is .Exited(1)
+            let trace = std.sys.Fs.read_text(log)?
+            assert trace.starts_with(">> ") && trace.contains("session/prompt") && trace.contains("<< not JSON")
+        }
+    }
+}
+
+test "the line reader accepts every byte split including inside UTF-8" {
+    let data: [u8] = "one\n\né雪\nlast"
+    for i in 0..=data.len() {
+        let lines = Lines {}
+        lines.bytes.push_bytes(data[..i])
+        let records = drain(mut lines, false)
+        lines.bytes.push_bytes(data[i..])
+        records.append_move(drain(mut lines, true))
+        assert records.len() == 3 && records[0].to_str()? == "one" && records[1].to_str()? == "é雪" && records[2].to_str()? == "last"
+    }
+}
+
 priv fn open_request(key: u64) -> Request {
     .{ to: .{ key, ticket: 1 }, method: "session/new", params: session_params(.Cursor, "/docs", "") }
 }

@@ -1,5 +1,33 @@
 namespace companion.codex
 
+priv layer Quiet: companion.acp.Wake {
+    fn notify() {}
+}
+
+// The live Rust test starts installed Codex. This server takes up the profile
+// only if it receives the restricted filesystem and no overriding sandbox.
+test "live page permissions" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = companion.acp.scripted(.Codex, """
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r initialized
+                read -r models
+                echo '{"id":2,"result":{"data":[]}}'
+                read -r thread
+                case "$$thread" in *sandbox*) exit 1 ;; esac
+                case "$$thread" in *thread/start*'"default_permissions":"mdow-page"'*'":minimal":"read"'*'":workspace_roots":{".":"read"}'*) ;; *) exit 2 ;; esac
+                echo '{"id":3,"result":{"thread":{"id":"page"},"activePermissionProfile":{"id":"mdow-page"}}}'
+                """, dir.path(), true, [], 1)
+            assert events.len() == 1 && events[0] is .Reply { result: .Ok(v), .. } && companion.json.word(v, "sessionId") == "page"
+        }
+    }
+}
+
 test "models paginate before opening threads and page permissions fail closed" {
     let c = companion.acp.Client { agent: .Codex }
     let out = companion.acp.Output {}
