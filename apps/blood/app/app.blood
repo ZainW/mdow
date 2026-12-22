@@ -136,6 +136,7 @@ priv const RELOAD_DOUBT: f64 = 0.3
 
 /// What Rust Mdow keeps in statics: every window shares it.
 pub struct Shared {
+    pub home: str = ""
     pub prefs: data.prefs.Store
     pub notion: notion.Notion
     pub omarchy: data.omarchy.Omarchy = data.omarchy.Omarchy.new()
@@ -154,6 +155,7 @@ pub struct Shared {
 pub fn Shared.open(headless: bool, system_dark: bool) -> Shared needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let prefs = data.prefs.Store.open(headless)
     let g = Shared { notion: notion.Notion.new(headless), omarchy: data.omarchy.start(headless), prefs: move prefs, system_dark, headless }
+    g.home = data.platform.home()
     g.dress()
     g
 }
