@@ -1,9 +1,21 @@
 namespace md
 
+/// A colon opens a detail after a term or alongside another detail.
+/// A blank line can drain the batch containing the term.
+priv fn description_allowed(p: Blocks, matched: u64) -> bool {
+    if matched < p.path.len() { return p.path[matched] is .Item { delim: ':', .. } }
+    if p.leaf is .Para { .. } { return true }
+    if !(p.leaf is .Idle) { return false }
+    if p.events.is_empty() { return p.previous_para }
+    p.events[p.events.len() - 1] is .Para { .. }
+}
+
 pub fn parse_reader(src: str, on_batch: (Batch, mut Inlines) -> ()) {
     let stream = EventStream.new(.Gfm)
     stream.inner.doc.blocks.reader = true
     stream.inner.doc.scratch.blk.inl.reader = true
+    stream.inner.doc.scratch.blk.inl.ref_budget = std.num.max(src.len(), 100_000)
+    if src.contains("[^") && src.contains("]:") { stream.inner.doc.pass = .Deferred }
     stream.feed(src, on_batch)
     stream.finish(on_batch)
 }
