@@ -1,0 +1,59 @@
+namespace notion
+
+pub const TOKENS_URL: str = "https://www.notion.so/developers/tokens"
+
+@derive(Eq)
+pub struct Link { pub id: str }
+
+pub fn trim(s: str) -> view str {
+    let lo: u64 = 0
+    let hi = s.len()
+    while lo < hi {
+        let d = std.text.decode_char(s, lo)
+        if !std.text.is_whitespace(d.c) { break }
+        lo += d.len
+    }
+    while hi > lo {
+        let i = s.floor_char_boundary(hi - 1)
+        if !std.text.is_whitespace(std.text.decode_char(s, i).c) { break }
+        hi = i
+    }
+    s[lo..hi]
+}
+
+priv fn page_link(s: str) -> Option<Link> {
+    let plain = notion.library.plain_id(s)
+    if plain.len() < 32 { return .None }
+    let first = plain.len() - 32
+    for i in first..plain.len() {
+        if !std.text.is_ascii_hexdigit(plain.byte(i)) { return .None }
+    }
+    .Some(Link { id: plain[first..].clone() })
+}
+
+pub fn Link.parse(url: str) -> Option<Link> {
+    let scheme = (try trim(url).split_once("://")).ok()?
+    if !(scheme.before is "http" | "https" | "notion") { return .None }
+    let host = (try scheme.after.split_once("/")).ok()?
+    if !(host.before is "notion.so" | "www.notion.so" | "app.notion.com" | "notion.com") { return .None }
+    let rest = host.after[..host.after.find("#") ?? host.after.len()]
+    let path = rest[..rest.find("?") ?? rest.len()]
+    if path.len() < rest.len() {
+        let seen = false
+        let database = false
+        for kv in rest[path.len() + 1..].clone().split("&") {
+            if kv.starts_with("p=") && !seen {
+                if page_link(kv[2..].clone()) is .Some(link) { return .Some(link) }
+                seen = true
+            }
+            if kv.starts_with("v=") { database = true }
+        }
+        if database { return .None }
+    }
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    let start = if (try path[..end].rfind("/")).ok() is .Some(i) { i + 1 } else { 0 }
+    page_link(path[start..end].clone())
+}
+
+pub fn page_url(id: str) -> str { "https://www.notion.so/$id" }
