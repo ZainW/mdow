@@ -34,11 +34,16 @@ fn start(args: Vec<str>) -> u8
     let fonts = find_fonts()?
     let g = Shared.open(headless, opt.dark ?? false)
     if headless { return capture(move g, opt, fonts, std.sys.Env.var("MDOW_THEME") ?? "")? }
+    if opt.scene.starts_with("notion") {
+        g.notion = notion.Notion.new(true)
+    } else {
+        g.notion.start(g.prefs.get().experimental_notion)
+    }
     run(move g, opt, fonts)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake, http.HostLookup.Blocking } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake, http.DnsLookup } {
         provide { http.ClientFetch(http.ClientFetchConfig {}), notion.ntn.Program.Live } {
             provide { notion.api.Transport.Live, data.platform.Desktop.Live(std.sys.Env.snapshot()) } {
                 provide { Work.Real } {

@@ -59,6 +59,7 @@ pub fn Desk.close(mut d: Desk, id: u64) needs { std.sys.Fs } {
 
 /// Ends what every window has running, before the program does.
 fn Desk.stop(mut d: Desk) needs { std.sys.Fs } {
+    d.shared.notion.cancel()
     for s in mut d.windows {
         s.save_session(mut d.shared)
         s.companion.shutdown()

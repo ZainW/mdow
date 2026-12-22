@@ -277,7 +277,7 @@ fn run(move g: Shared, opt: Options, fonts: Fonts) -> u8
     let jobs = std.sync.Channel.unbounded<Errand>()
     let replies = std.sync.Channel.unbounded<Reply>()
     let orders = std.sync.Channel.unbounded<companion.service.Order>()
-    let pages = d.shared.notion.root.clone()
+    let pages = d.shared.notion.root().to_owned()
     let steps = mdow.actions.steps(std.sys.Env.var("MDOW_ACTIONS") ?? "")
     let code = scope(max_concurrency = 5) {
         let a = fork { worker(jobs, replies, host) }

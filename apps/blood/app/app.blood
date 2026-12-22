@@ -317,6 +317,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         s.run(mut g, move cmd, mut tx)
         changed = true
     }
+    g.notion.sync_recents(mut g.prefs)
     if g.prefs.revision() != s.prefs_revision {
         s.prefs_revision = g.prefs.revision()
         s.prefs = g.prefs.get()
