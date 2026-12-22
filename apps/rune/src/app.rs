@@ -300,8 +300,10 @@ impl QuickOpen {
         self.selected = 0;
         self.titles = notion::library();
         self.ask_at = None;
+        // Only a search of Notion's own goes to Notion: this one may be for a private file.
         // One letter finds too much to be worth asking.
-        self.asking = notion::status() == notion::Status::On
+        self.asking = self.notion_only
+            && notion::status() == notion::Status::On
             && self.query.text.trim().chars().count() > 1
             && notion::Link::parse(&self.query.text).is_none();
     }
@@ -739,7 +741,8 @@ impl App {
                 self.notion_told = Some(id);
             }
         }
-        // Pictures land after the text.
+        // Pictures land after the text, and one that failed may have come this time.
+        self.media.retry(notion::arrived);
         self.assets_dirty = true;
         true
     }
@@ -1215,8 +1218,10 @@ impl App {
         match files::resolve_link(href, &path) {
             LinkTarget::Anchor(anchor) => self.scroll_to_anchor(pane, &anchor, tx),
             LinkTarget::External(url) => {
+                // A page's link to itself is to what only Notion shows of it.
                 if notion::status() == notion::Status::On
                     && let Some(link) = notion::Link::parse(&url)
+                    && notion::page_id(&path).as_ref() != Some(&link.id)
                 {
                     let new_tab = tx.mods().cmd;
                     self.open_document(pane, &notion::page_path(&link.id), None, new_tab, tx);
@@ -1657,6 +1662,13 @@ impl App {
     /// The Notion page in front.
     pub fn notion_page(&self) -> Option<String> {
         notion::page_id(self.tab().pane().path()?)
+    }
+
+    /// Asks Notion for `query`, as Quick Open offers to.
+    pub fn search_notion(&mut self, query: &str) {
+        let mut q = QuickOpen::new(query, true);
+        q.query_changed();
+        self.quick_open = Some(q);
     }
 
     fn toggle_quick_open(&mut self, notion_only: bool) {

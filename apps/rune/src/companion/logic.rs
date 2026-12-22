@@ -58,11 +58,17 @@ pub fn instructions(agent: super::Agent, directory: &str) -> String {
 /// Shell commands and other folders are off limits; edits always come back for review, except to a
 /// Notion page, which has none.
 pub fn session_permissions(directory: &str) -> Vec<PermissionRule> {
-    vec![
+    let page = about_notion(directory);
+    let mut rules = vec![
         PermissionRule::new("shell", "*", "deny"),
         PermissionRule::new("bash", "*", "deny"),
-        PermissionRule::new("edit", "*", if about_notion(directory) { "deny" } else { "ask" }),
-    ]
+        PermissionRule::new("edit", "*", if page { "deny" } else { "ask" }),
+    ];
+    if page {
+        // The user's own settings may allow it, and the other saved pages are next door.
+        rules.push(PermissionRule::new("external_directory", "*", "deny"));
+    }
+    rules
 }
 
 /// Mdow talks to the v2 HTTP API (`opencode serve`), which shipped in OpenCode 2.0.

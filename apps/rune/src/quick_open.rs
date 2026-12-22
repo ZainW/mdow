@@ -19,6 +19,8 @@ pub enum Action {
     File(PathBuf),
     /// A Notion page, by its id.
     Notion(String),
+    /// Asks Notion for what's typed.
+    SearchNotion,
     Command(Cmd),
 }
 
@@ -296,9 +298,18 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
             }
         })
         .collect();
+    if !notion_only && !q.is_empty() && notion::status() == Status::On {
+        items.push(Item {
+            title: format!("Search Notion for “{}”", query.trim()),
+            detail: String::new(),
+            glyph: &icons::NOTION,
+            hint: String::new(),
+            action: Action::SearchNotion,
+        });
+    }
     // What Notion itself found and the titles here didn't, last: they come while the list is
     // being read, and nothing in it should move.
-    if titles.is_some()
+    if notion_only
         && !q.is_empty()
         && let Some(found) = notion::found(query.trim())
     {
@@ -335,6 +346,7 @@ fn choose(s: &mut App, new_tab: bool, tx: &mut Tx) {
         Action::Heading(pane, row) => s.scroll_to_row(pane, row, tx),
         Action::File(path) => s.open_in_front(&path, new_tab, tx),
         Action::Notion(id) => s.open_in_front(&notion::page_path(&id), new_tab, tx),
+        Action::SearchNotion => s.search_notion(&query),
         Action::Command(cmd) => s.run(cmd, tx),
     }
 }

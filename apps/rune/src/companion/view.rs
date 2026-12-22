@@ -1904,9 +1904,10 @@ fn composer(s: &App, p: &Palette, k: &Kit, centered: bool) -> El {
         // A press anywhere on the card puts the caret in the message field.
         .on_press(|s: &mut App| s.companion.composer.focused = true);
 
-    if !c.conversation.tags.is_empty() {
+    let tags = c.tags(s.tab().pane().path());
+    if !tags.is_empty() {
         let mut chips = row().gap(4.0).center_y();
-        for tag in &c.conversation.tags {
+        for tag in tags {
             let id = tag.source_id.clone();
             chips = chips.child(
                 chip(

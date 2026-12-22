@@ -38,6 +38,15 @@ pub struct Api {
     agent: ureq::Agent,
 }
 
+/// Whose pages a token reads.
+#[derive(Debug)]
+pub struct Identity {
+    pub workspace: String,
+    pub name: String,
+    /// The member who made the token: it sees what they can. Empty when Notion doesn't say.
+    pub owner: String,
+}
+
 /// A page of search results, and where the next one starts.
 pub struct Found {
     pub entries: Vec<Entry>,
@@ -110,13 +119,14 @@ impl Api {
         }
     }
 
-    /// The id and name of the workspace `token` is for.
-    pub fn workspace(&self, token: &str) -> Result<(String, String), Error> {
+    pub fn identity(&self, token: &str) -> Result<Identity, Error> {
         let me = self.call(token, "/v1/users/me", None)?;
         let text = |k: &str| {
             me.pointer(&format!("/bot/{k}")).and_then(Value::as_str).unwrap_or("").to_string()
         };
-        Ok((text("workspace_id"), text("workspace_name")))
+        let (id, name) = (text("workspace_id"), text("workspace_name"));
+        let workspace = if id.is_empty() { name.clone() } else { id };
+        Ok(Identity { workspace, name, owner: text("owner/user/id") })
     }
 
     /// Pages and databases by title, or with no `query`, all of them, the latest edited first.

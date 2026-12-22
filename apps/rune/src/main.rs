@@ -151,9 +151,14 @@ const SCENES: &[Scene] = &[
     ("notion-companion", |s| {
         notion::demo();
         s.show(&notion::page_path(&"1".repeat(32)));
-        s.companion.open = true;
+        s.companion.demo_ready();
     }),
     ("notion-connect", |s| {
+        notion::settings::want();
+        s.sheet = Some(app::Sheet::Settings);
+    }),
+    ("notion-expired", |s| {
+        notion::demo_expired();
         notion::settings::want();
         s.sheet = Some(app::Sheet::Settings);
     }),

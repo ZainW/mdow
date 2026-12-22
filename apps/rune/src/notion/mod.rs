@@ -281,8 +281,8 @@ impl Notion {
         crate::windows::wake_all();
         self.spawn(move |n| {
             let token = SecretString::from(token.expose_secret(|t| t.trim().to_string()));
-            let (id, name) = match token.expose_secret(|t| n.api.workspace(t)) {
-                Ok(workspace) => workspace,
+            let who = match token.expose_secret(|t| n.api.identity(t)) {
+                Ok(who) => who,
                 Err(e) => {
                     n.commit(epoch, |st| {
                         st.status = before;
@@ -291,19 +291,33 @@ impl Notion {
                     return;
                 }
             };
-            let id = if id.is_empty() { name.clone() } else { id };
-            // Another workspace's pages aren't this one's.
-            if n.lock().library.workspace != id {
-                n.commit(epoch, |st| {
+            // Another member's pages, or another workspace's, aren't this one's to read.
+            if !n.lock().library.belongs_to(&who) {
+                let cleared = n.commit(epoch, |st| {
                     st.library = Arc::default();
                     st.pages.clear();
-                    let _ = std::fs::remove_dir_all(&n.root);
+                    match std::fs::remove_dir_all(&n.root) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                            st.status = before;
+                            st.problem = Some(
+                                "Mdow couldn’t delete the pages saved for the last account.".into(),
+                            );
+                            false
+                        }
+                        _ => true,
+                    }
                 });
+                if cleared != Some(true) {
+                    return;
+                }
+                n.forget_recents();
             }
-            let kept = token.expose_secret(|t| n.credentials.write(SERVICE, &name, t.as_bytes()));
+            let kept =
+                token.expose_secret(|t| n.credentials.write(SERVICE, &who.name, t.as_bytes()));
             n.commit(epoch, |st| {
                 let library = Arc::make_mut(&mut st.library);
-                (library.workspace, library.name) = (id, name);
+                (library.workspace, library.name) = (who.workspace, who.name);
+                library.owner = who.owner;
                 st.status = Status::On;
                 st.kept = kept.is_ok();
                 st.token = Some(Arc::new(token));
@@ -317,6 +331,10 @@ impl Notion {
         });
     }
 
+    fn forget_recents(&self) {
+        crate::prefs::update(|p| p.recents.retain(|r| self.id_of(r).is_none()));
+    }
+
     /// Forgets the token, the titles and the saved pages.
     fn disconnect(self: &Arc<Self>) {
         let epoch = {
@@ -325,7 +343,7 @@ impl Notion {
             *st = State { revision: st.revision + 1, epoch: st.epoch + 1, ..State::default() };
             st.epoch
         };
-        crate::prefs::update(|p| p.recents.retain(|r| self.id_of(r).is_none()));
+        self.forget_recents();
         crate::windows::wake_all();
         self.spawn(move |n| {
             // A save under way when the folder went would have made it again.
@@ -580,6 +598,15 @@ pub fn demo() {
     library.listed = now();
     (st.status, st.kept) = (Status::On, true);
     st.revision += 1;
+    let page = n.page_file(&"1".repeat(32));
+    let _ = std::fs::create_dir_all(page.parent().unwrap_or(&n.root));
+    let _ = std::fs::write(page, include_str!("demo.md"));
+}
+
+/// The same workspace, once its token has stopped working.
+pub fn demo_expired() {
+    demo();
+    shared().lock().status = Status::Expired;
 }
 
 // MARK: For the windows
@@ -689,6 +716,11 @@ pub fn awaits(path: &Path) -> bool {
     let id = rest.iter().next().unwrap_or_default().to_string_lossy();
     let busy = n.lock().pages.get(&*id).is_some_and(|p| p.busy);
     busy && !path.is_file()
+}
+
+/// Whether `path` is a page's picture that has been fetched.
+pub fn arrived(path: &Path) -> bool {
+    holds(path) && path.is_file()
 }
 
 /// Whether `path` is among the saved pages.

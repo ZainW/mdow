@@ -94,6 +94,8 @@ pub struct Library {
     /// The workspace's id: another one's pages don't mix with these.
     pub workspace: String,
     pub name: String,
+    /// The member whose token listed them: another one may not see the same pages.
+    pub owner: String,
     /// The newest edit first.
     entries: Vec<Entry>,
     /// When every page was last listed, in seconds since 1970.
@@ -103,6 +105,11 @@ pub struct Library {
 }
 
 impl Library {
+    /// Whether these are the pages `who` reads. Someone Notion doesn't name could be anyone.
+    pub fn belongs_to(&self, who: &super::api::Identity) -> bool {
+        self.workspace == who.workspace && self.owner == who.owner && !who.owner.is_empty()
+    }
+
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }

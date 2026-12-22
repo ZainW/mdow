@@ -67,7 +67,7 @@ Press `⌘K` (`Ctrl+K`) to open Quick Open. Jump to a heading in the open docume
 
 Read your Notion pages in Mdow, and ask the companion about them. In Settings, under Notion, choose **Get a Token…**, make a personal access token with the Notion API capability, and paste it in. If Notion won't let you make one, ask your workspace's admin.
 
-- **Find a page** by its title in Quick Open, next to your files, or press `⇧⌘K` (`Ctrl+Shift+K`) to search Notion alone. Pasting a Notion link opens that page.
+- **Find a page** by its title in Quick Open, next to your files, or press `⇧⌘K` (`Ctrl+Shift+K`) to search Notion alone. Pasting a Notion link opens that page. Quick Open searches the titles on your computer; only the Notion search sends what you type to Notion.
 - **Read it** like any other document, with an outline, find, tabs and split view. Links to other Notion pages open in Mdow. Databases open in Notion.
 - **Ask about it** in the companion, which reads the page but can't change it. Asking sends the page to the AI you've chosen.
 

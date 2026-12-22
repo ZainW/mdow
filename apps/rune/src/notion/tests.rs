@@ -15,6 +15,10 @@ pub struct Server {
     pub text: Mutex<String>,
     pub down: std::sync::atomic::AtomicBool,
     pub asked: Mutex<Vec<String>>,
+    /// What it was asked to search for.
+    pub queries: Mutex<Vec<String>>,
+    /// The member whose token it is.
+    pub owner: Mutex<&'static str>,
 }
 
 fn page(id: &str, title: &str, parent: Value, edited: &str) -> Value {
@@ -41,7 +45,9 @@ impl Server {
         let path = request.split(' ').nth(1).unwrap_or("");
         match path {
             "/v1/users/me" => {
-                (200, json!({"bot": {"workspace_name": "Acme", "workspace_id": "w1"}}))
+                let owner = json!({"type": "user", "user": {"id": *self.owner.lock().unwrap()}});
+                let bot = json!({"workspace_name": "Acme", "workspace_id": "w1", "owner": owner});
+                (200, json!({"bot": bot}))
             }
             "/v1/search" => {
                 let body: Value = serde_json::from_str(body).unwrap();
@@ -50,7 +56,8 @@ impl Server {
                         proposal,
                         page(TEAM, "Engineering", json!({}), "2026-12-01T10:00:00.000Z"),
                     ],
-                    Some(_) => {
+                    Some(query) => {
+                        self.queries.lock().unwrap().push(query.into());
                         vec![page(HIDDEN, "Quarterly plan", json!({}), "2026-01-01T10:00:00.000Z")]
                     }
                 };
@@ -106,6 +113,8 @@ pub fn serve(root: &Path) -> Arc<Server> {
         text: Mutex::new("## Why\n\nPolling is **slow**.\n".into()),
         down: Default::default(),
         asked: Mutex::default(),
+        queries: Mutex::default(),
+        owner: Mutex::new("u1"),
     });
     let serving = server.clone();
     std::thread::spawn(move || {
@@ -225,6 +234,48 @@ fn connecting_again_starts_over_what_was_under_way() {
     wait("found", || found("plan").is_some());
 }
 
+/// The token stops working.
+pub fn expire() {
+    let epoch = shared().lock().epoch;
+    shared().failed(epoch, &Error::Token);
+    assert_eq!(status(), Status::Expired);
+}
+
+/// The token stops working, and another is pasted: by `owner`.
+fn connect_again(server: &Server, owner: &'static str) {
+    expire();
+    *server.owner.lock().unwrap() = owner;
+    connect(TOKEN.into());
+    wait("connected", || status() == Status::On);
+}
+
+#[test]
+fn saved_pages_are_only_for_the_member_who_saved_them() {
+    let dir = crate::tests::TempDir::new("notion-member");
+    let server = serve(&dir);
+    connect_and_list();
+    opened(PROPOSAL);
+    read_now(PROPOSAL);
+    let path = page_path(PROPOSAL);
+
+    connect_again(&server, "u1");
+    assert!(path.is_file(), "the same member keeps theirs");
+    assert!(library().get(PROPOSAL).is_some_and(|e| e.opened > 0));
+
+    connect_again(&server, "u2");
+    assert!(!path.exists());
+    assert!(library().get(PROPOSAL).is_none_or(|e| e.opened == 0));
+
+    wait("listed", || account().listed);
+    read_now(PROPOSAL);
+    connect_again(&server, "");
+    assert!(!path.exists(), "someone Notion doesn't name isn't taken for the last one");
+    wait("listed", || account().listed);
+    read_now(PROPOSAL);
+    connect_again(&server, "");
+    assert!(!path.exists(), "nor for each other");
+}
+
 #[test]
 fn a_connection_outlives_the_app_until_it_is_ended() {
     let dir = crate::tests::TempDir::new("notion-restart");
@@ -317,6 +368,10 @@ mod in_a_window {
     fn search_for(rt: &mut Runtime<App>, query: &str) {
         rt.update(|s, tx| s.run(Cmd::QuickOpen, tx));
         rt.frame(0.05);
+        type_in(rt, query);
+    }
+
+    fn type_in(rt: &mut Runtime<App>, query: &str) {
         for c in query.chars() {
             rt.key(KeyEvent { key: Key::Text(c.to_string()), mods: Mods::default() });
         }
@@ -356,8 +411,7 @@ mod in_a_window {
         assert!(rt.state.toasts.entries().iter().any(|t| t.options == "Link copied"));
 
         // A token that stops working leaves the saved copy, and says so.
-        let epoch = shared().lock().epoch;
-        shared().failed(epoch, &Error::Token);
+        expire();
         run(&mut rt, "told", |s| {
             s.toasts.entries().iter().any(|t| t.options.contains("Connect again in Settings"))
         });
@@ -413,7 +467,9 @@ mod in_a_window {
         let _server = serve(&dir);
         connect_and_list();
         let mut rt = runtime();
-        search_for(&mut rt, "engineering");
+        rt.update(|s, tx| s.run(Cmd::OpenFromNotion, tx));
+        rt.frame(0.05);
+        type_in(&mut rt, "engineering");
         let titles = |s: &App| -> Vec<String> {
             let query = &s.quick_open.as_ref().unwrap().query.text;
             crate::quick_open::items(s, query).into_iter().map(|i| i.title).collect()
@@ -425,6 +481,86 @@ mod in_a_window {
         let after = titles(&rt.state);
         assert_eq!(after[..before.len()], before);
         assert_eq!(after[before.len()..], ["Quarterly plan"]);
+    }
+
+    #[test]
+    fn quick_open_tells_notion_nothing_until_it_is_asked_to() {
+        let dir = crate::tests::TempDir::new("notion-private");
+        let server = serve(&dir);
+        connect_and_list();
+        let mut rt = runtime();
+        search_for(&mut rt, "engin");
+        let until = rt.state.clock + 2.0;
+        run(&mut rt, "typing has long paused", |s| s.clock > until);
+        assert!(!rt.state.quick_open.as_ref().unwrap().waiting());
+        assert!(server.queries.lock().unwrap().is_empty());
+        let items = crate::quick_open::items(&rt.state, "engin");
+        assert_eq!(items[0].title, "Engineering", "titles here are still searched");
+        assert_eq!(items.last().unwrap().title, "Search Notion for “engin”");
+
+        rt.key(KeyEvent { key: Key::Up, mods: Mods::default() });
+        rt.frame(0.05);
+        enter(&mut rt);
+        let q = rt.state.quick_open.as_ref().unwrap();
+        assert_eq!((q.notion_only, q.query.text.as_str()), (true, "engin"));
+        run(&mut rt, "Notion answers", |s| !s.quick_open.as_ref().unwrap().waiting());
+        assert_eq!(*server.queries.lock().unwrap(), ["engin"]);
+    }
+
+    #[test]
+    fn a_page_links_out_to_what_only_notion_shows_of_it() {
+        let dir = crate::tests::TempDir::new("notion-out");
+        let _server = serve(&dir);
+        connect_and_list();
+        let mut rt = runtime();
+        rt.update(|s, _| s.show(&page_path(PROPOSAL)));
+        run(&mut rt, "it arrives", shown);
+        let pane = rt.state.tab().pane().id;
+        let url = page_url(PROPOSAL);
+        rt.update(|s, tx| s.open_link(pane, &url, tx));
+        assert_eq!(rt.take_url_requests(), [url]);
+        rt.update(|s, tx| s.open_link(pane, &page_url(TEAM), tx));
+        assert!(rt.take_url_requests().is_empty(), "another page opens here");
+        assert_eq!(rt.state.notion_page().as_deref(), Some(TEAM));
+    }
+
+    #[test]
+    fn a_picture_that_comes_late_replaces_the_one_that_failed() {
+        use crate::media::{Asset, image_key};
+        let dir = crate::tests::TempDir::new("notion-picture");
+        let _server = serve(&dir);
+        connect_and_list();
+        let mut rt = runtime();
+        let picture = page_path(PROPOSAL).with_file_name("image-1.svg");
+        let src = crate::doc::ImageSrc::File(picture.clone());
+        rt.state.media.request_image(&src);
+        run(&mut rt, "it fails", |s| {
+            matches!(s.media.get(&image_key(&src)), Some(Asset::Failed(_)))
+        });
+        rt.state.media.retry(arrived);
+        assert!(rt.state.media.get(&image_key(&src)).is_some(), "it hasn't come yet");
+        std::fs::create_dir_all(picture.parent().unwrap()).unwrap();
+        std::fs::write(&picture, "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+        read(PROPOSAL, true);
+        run(&mut rt, "it's let go", |s| s.media.get(&image_key(&src)).is_none());
+    }
+
+    #[test]
+    fn attached_documents_stay_out_of_a_pages_chat() {
+        let dir = crate::tests::TempDir::new("notion-tags");
+        let _server = serve(&dir);
+        connect_and_list();
+        let mut rt = runtime();
+        rt.update(|s, _| {
+            s.companion.demo_ready();
+            s.companion.attach_for_test("/docs/private.md");
+        });
+        rt.frame(0.05);
+        assert!(text(&rt).contains("private.md"));
+        rt.update(|s, _| s.show(&page_path(PROPOSAL)));
+        run(&mut rt, "it arrives", shown);
+        rt.frame(0.05);
+        assert!(!text(&rt).contains("private.md"));
     }
 
     #[test]

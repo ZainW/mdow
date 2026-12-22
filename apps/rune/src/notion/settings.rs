@@ -51,6 +51,9 @@ pub fn section(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let account = super::account();
     let (rows, note) = match account.status {
         Status::On => connected(&account, p, k),
+        Status::Expired => {
+            (vec![token_row(s, &account, p, k), saved_row(&account, p, k)], HOW.to_string())
+        }
         _ => (vec![token_row(s, &account, p, k)], HOW.to_string()),
     };
     group("Notion", p, rows).key(KEY).child(
@@ -73,7 +76,7 @@ fn connected(account: &Account, p: &Palette, k: &rune_kit::Kit) -> (Vec<El>, Str
         .build(k)
         .key("notion-disconnect");
     let name = if account.workspace.is_empty() { "Notion" } else { &account.workspace };
-    let mut note = "Titles, and the pages you open, are saved on this computer. Disconnecting deletes them. Asking the companion about a page sends it to the AI you’ve chosen there.".to_string();
+    let mut note = "Quick Open searches the titles on this computer. Open from Notion sends what you type to Notion. Titles, and the pages you open, are saved on this computer. Disconnecting deletes them. Asking the companion about a page sends it to the AI you’ve chosen there.".to_string();
     if !account.kept {
         note = format!(
             "This computer has no keychain Mdow can use, so you’ll need the token again next time. {note}"
@@ -82,10 +85,26 @@ fn connected(account: &Account, p: &Palette, k: &rune_kit::Kit) -> (Vec<El>, Str
     (vec![setting(&format!("Connected to {name}"), Some(&detail), end, p)], note)
 }
 
+/// What's left of a workspace whose token is gone, to delete without a new one.
+fn saved_row(account: &Account, p: &Palette, k: &rune_kit::Kit) -> El {
+    let delete = rune_kit::Button::new("Delete")
+        .variant(rune_kit::ButtonVariant::Outline)
+        .on_press(|_: &mut App| super::disconnect())
+        .build(k)
+        .key("notion-delete");
+    let label = if account.workspace.is_empty() {
+        "Saved pages".to_string()
+    } else {
+        format!("Pages from {}", account.workspace)
+    };
+    let detail = "Titles, and the pages you opened, are still on this computer.";
+    setting(&label, Some(detail), delete, p)
+}
+
 fn token_row(s: &App, account: &Account, p: &Palette, k: &rune_kit::Kit) -> El {
     let connecting = account.status == Status::Connecting;
     let (label, detail) = if account.status == Status::Expired {
-        ("Connect again", "The token expired or was removed. Pages you’ve saved are still here.")
+        ("Connect again", "The token expired or was removed.")
     } else {
         (
             "Connect your workspace",
@@ -178,8 +197,16 @@ mod tests {
         assert!(rt.find(FIELD).is_none());
         rt.update(|_, tx| tx.scroll_into_view(KEY));
         look(&mut rt);
-        rt.click("notion-disconnect");
+        assert!(rt.find("notion-delete").is_none());
+        crate::notion::tests::expire();
         look(&mut rt);
+        rt.update(|_, tx| tx.scroll_into_view(KEY));
+        look(&mut rt);
+        assert!(rt.find(FIELD).is_some());
+        rt.click("notion-delete");
+        look(&mut rt);
+        assert_eq!(crate::notion::account(), Account::default(), "nothing is left");
+        assert!(rt.find("notion-delete").is_none());
         assert!(rt.find(FIELD).is_some());
     }
 }

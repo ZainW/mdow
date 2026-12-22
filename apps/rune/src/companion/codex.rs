@@ -275,6 +275,37 @@ fn exited(generation: u64) {
     }
 }
 
+/// The permissions Codex has on a Notion page: to read the page's folder, and what the commands it
+/// reads with need to run. Its own `read-only` lets those read the whole disk unasked.
+const PAGE_PROFILE: &str = "mdow-page";
+
+/// How a chat starts, about a Notion `page` or about the user's own documents.
+fn thread_params(directory: &str, instructions: &str, page: bool) -> Value {
+    // The user's MCP servers stay out: faster to start, and nothing to approve.
+    let mut config = json!({"mcp_servers": {}});
+    let mut params = json!({
+        "cwd": directory,
+        "approvalPolicy": "untrusted",
+        "ephemeral": true,
+        "developerInstructions": instructions,
+    });
+    if page {
+        config["default_permissions"] = json!(PAGE_PROFILE);
+        config["permissions"] = json!({
+            PAGE_PROFILE: {"filesystem": {":minimal": "read", ":workspace_roots": {".": "read"}}},
+        });
+    } else {
+        params["sandbox"] = json!("workspace-write");
+    }
+    params["config"] = config;
+    params
+}
+
+/// Whether Codex took the page's permissions up: one too old to know them starts without.
+fn keeps_to_page(reply: &Value) -> bool {
+    reply.pointer("/activePermissionProfile/id").and_then(Value::as_str) == Some(PAGE_PROFILE)
+}
+
 fn new_thread(directory: &str, instructions: &str) -> Result<Value, String> {
     start()?;
     if lock().models.is_empty() {
@@ -290,23 +321,12 @@ fn new_thread(directory: &str, instructions: &str) -> Result<Value, String> {
         }
         lock().models = models;
     }
-    let reply = call(
-        "thread/start",
-        json!({
-            "cwd": directory,
-            "sandbox": if super::logic::about_notion(directory) {
-                "read-only"
-            } else {
-                "workspace-write"
-            },
-            "approvalPolicy": "untrusted",
-            "ephemeral": true,
-            "developerInstructions": instructions,
-            // The user's MCP servers stay out: faster to start, and nothing to approve.
-            "config": {"mcp_servers": {}},
-        }),
-    )
-    .map_err(|e| acp::explain(Agent::Codex, &e))?;
+    let page = super::logic::about_notion(directory);
+    let reply = call("thread/start", thread_params(directory, instructions, page))
+        .map_err(|e| acp::explain(Agent::Codex, &e))?;
+    if page && !keeps_to_page(&reply) {
+        return Err("This version of Codex can’t be kept to one page. Update Codex to ask about Notion pages with it.".into());
+    }
     let id = reply
         .pointer("/thread/id")
         .and_then(Value::as_str)
@@ -957,6 +977,37 @@ fn approval(id: Value, method: &str, params: Option<&Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_is_read_with_permissions_of_its_own() {
+        let page = thread_params("/n/a", "", true);
+        assert!(page.get("sandbox").is_none(), "it would replace the permissions");
+        assert_eq!(page["config"]["default_permissions"], PAGE_PROFILE);
+        assert_eq!(
+            page["config"]["permissions"][PAGE_PROFILE]["filesystem"],
+            json!({":minimal": "read", ":workspace_roots": {".": "read"}})
+        );
+        let document = thread_params("/docs", "", false);
+        assert_eq!(document["sandbox"], "workspace-write");
+        assert_eq!(document["config"], json!({"mcp_servers": {}}));
+
+        assert!(keeps_to_page(&json!({"activePermissionProfile": {"id": PAGE_PROFILE}})));
+        for reply in [json!({}), json!({"activePermissionProfile": {"id": ":workspace"}})] {
+            assert!(!keeps_to_page(&reply), "{reply}");
+        }
+    }
+
+    /// Asks the installed Codex to take the page's permissions up; no model is asked anything.
+    /// `cargo test live_page_permissions -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_page_permissions() {
+        let dir = crate::tests::TempDir::new("codex-page");
+        start().unwrap();
+        let params = thread_params(&dir.to_string_lossy(), "", true);
+        let reply = call("thread/start", params).unwrap();
+        assert!(keeps_to_page(&reply), "{reply}");
+    }
 
     #[test]
     fn hunks_apply() {
