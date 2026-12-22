@@ -168,7 +168,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
                 s.tabs[ti].panes.truncate(1)
                 s.tabs[ti].focus = 0
             } else {
-                let pane = Pane { id }
+                let pane = Pane { id, notion_title: s.here().notion_title.clone() }
                 let path = ""
                 if s.here().path() is .Some(p) { path = p.to_owned() }
                 if !path.is_empty() { pane.doc = .Some(reader.LoadedDoc.load(path, id)) }
@@ -199,8 +199,8 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             s.prefs = g.prefs.update { mut p => p.appearance = if dark { .Light } else { .Dark } }
         }
         .FullScreen => {}
-        .Back => s.history(false, mut tx)
-        .Forward => s.history(true, mut tx)
+        .Back => s.history(g, false, mut tx)
+        .Forward => s.history(g, true, mut tx)
         .PreviousHeading => s.heading_step(false)
         .NextHeading => s.heading_step(true)
         .QuickOpen => s.toggle_quick_open(mut g, false)
