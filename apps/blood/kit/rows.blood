@@ -1,0 +1,579 @@
+/// A long page as a list that builds only the rows in view: Rune's `virtual_rows` in a scroll view.
+///
+/// The app keeps one `kit.Rows` for each page and changes it in its handlers; `kit.rows` draws it.
+/// Heights start as estimates and become what layout gave. The page is held by the row at its top
+/// and how far that row has gone past it, so rows above may turn out taller, or grow when a
+/// picture arrives, and nothing on screen moves.
+namespace kit
+
+/// A row by its name, and where its top stands under the top of the view: below zero once it has
+/// started to leave.
+@derive(Copy, Eq)
+pub struct Anchor { pub name: u32, pub offset: f64 = 0.0 }
+
+/// Where a handler asked the page to go. It is carried out in the next draws, once the row is
+/// built and measured, and a later ask takes its place.
+@derive(Copy, Eq)
+priv enum Ask {
+    None
+    Top
+    End
+    To(kit.Anchor)
+    Center(u32)
+    Highlight(u32)
+    Show(u32)
+}
+
+/// A scroll on its way: how far in all, how much of it is done, and Chromium's curve for it.
+@derive(Copy)
+priv struct Ease {
+    far: f64
+    done: f64 = 0.0
+    /// When it began on the scene's clock, or 0 for the next frame.
+    began: u64 = 0
+    secs: f64
+    /// The speed it starts with, against its mean speed.
+    slope: f64 = 0.0
+    linear: bool = false
+}
+
+/// The thumb, under the pointer or held.
+@derive(Copy)
+priv struct Bar {
+    over: bool = false
+    held: bool = false
+    /// Where on the thumb it is held.
+    grip: f32 = 0.0
+    /// The way a press on the track pages, and when it next does.
+    paging: f32 = 0.0
+    y: f32 = 0.0
+    next: u64 = 0
+}
+
+/// A part of a row that scrolls sideways by itself: how far it has, and how far it can.
+@derive(Copy)
+pub struct Across {
+    name: u32
+    index: u32
+    id: ui.Id
+    x: f32 = 0.0
+    most: f32 = 0.0
+    at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// A list of rows, where it is scrolled, and what the last frame drew of it. See the file's top.
+pub struct Rows {
+    names: Vec<u32> = []
+    heights: ui.engine.Fenwick = ui.engine.Fenwick.from(1, 0, [])
+    /// Which rows have been measured.
+    known: Vec<bool> = []
+    /// `RowsLook.version` and `sizing` when the rows were named, or none yet.
+    version: Option<(u64, u64)> = .None
+    /// The row at the top of the view, and how much of it is above.
+    row: u64 = 0
+    within: i64 = 0
+    /// The view's height, as last drawn.
+    view: f32 = 0.0
+    ask: kit.Ask = .None
+    /// Frames an ask has waited for its rows to be measured.
+    tries: u32 = 0u32
+    ease: Option<kit.Ease> = .None
+    bar: kit.Bar = kit.Bar {}
+    /// The node the rows are in.
+    node: ui.Id = ui.Id.none()
+    /// The texts on screen as they were set: what a press is matched against.
+    texts: Vec<kit.RowText> = []
+    across: Vec<kit.Across> = []
+    /// Where find's current match stands in its text: row, text, top, height.
+    current: Option<(u32, u32, f32, f32)> = .None
+    under: kit.Under = kit.Under.Page
+    /// How far past an edge a drag is, and when it last scrolled the page.
+    pull: f32 = 0.0
+    pulled: u64 = 0
+}
+
+/// What the pointer is over: a link by its row, its text there and its place among its links.
+@derive(Copy, Eq)
+pub enum Under { Page, Text, Link(u32, u32, u32) }
+
+/// What the pointer, a key or a frame has to say to the list. Hand each to `Rows.apply`.
+pub enum RowsAct {
+    /// The wheel. `precise` moves at once, as a touchpad does. `now` is in nanoseconds.
+    Wheel { dy: f32, precise: bool, now: u64 }
+    /// A key, by how much of the view and how many points it scrolls.
+    Key { views: f32, points: f32, now: u64 }
+    Top
+    End
+    /// What a frame drew that the list doesn't have yet.
+    Drawn { rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, current: Option<(u32, u32, f32, f32)> }
+    Pull { far: f32 }
+    Bar { y: f32, press: bool, now: u64 }
+    BarOver { over: bool }
+    BarRelease
+    Across { name: u32, index: u32, dx: f32 }
+    Under { what: kit.Under }
+}
+
+/// Where rows that only touch the view's top edge stop counting as read.
+priv const TOUCHING: f32 = 2.0
+/// How much of the view a Page Down moves.
+priv const PAGE: f32 = 0.875
+priv const LINE: f32 = 40.0
+/// Rune's notch of a wheel on Linux is 120 points; the host's is 36.
+priv const NOTCH: f32 = 120.0 / 36.0
+priv const STRIP: f32 = 14.0
+priv const THUMB_LEAST: f32 = 24.0
+priv const BAR_EDGE: f32 = 2.0
+/// How far past each edge of the view rows are built.
+priv const OVER: f32 = 300.0
+/// The most frames an ask waits.
+priv const TRIES: u32 = 12u32
+
+fn pt(units: i64) -> f32 { ui.engine.points(units) }
+fn units(pt: f32) -> i64 { ui.engine.units(pt) }
+
+pub fn Rows.len(l: kit.Rows) -> u64 { l.names.len() }
+/// How far the page is scrolled, in points.
+pub fn Rows.offset(l: kit.Rows) -> f32 { pt(l.at()) }
+/// How tall all the rows are together, as far as they are known.
+pub fn Rows.total(l: kit.Rows) -> f32 { pt(l.heights.total()) }
+pub fn Rows.height(l: kit.Rows, row: u64) -> f32 { if row < l.len() { pt(l.heights.height(row)) } else { 0.0 } }
+/// The view's height, as last drawn.
+pub fn Rows.view_height(l: kit.Rows) -> f32 { l.view }
+
+fn Rows.at(l: kit.Rows) -> i64 { if l.len() == 0 { 0 } else { l.heights.top(l.row) + l.within } }
+
+/// The row and the depth in it that offset `y` falls in, kept within the page.
+fn Rows.seek(l: kit.Rows, y: i64, view: f32) -> (u64, i64) {
+    if l.len() == 0 { return (0, 0) }
+    let most = std.num.max<i64>(l.heights.total() - units(view), 0)
+    let to = std.num.min<i64>(std.num.max<i64>(y, 0), most)
+    let s = l.heights.seek(to)
+    (s.row, to - s.top)
+}
+
+fn Rows.index_of(l: kit.Rows, name: u32) -> Option<u64> { l.names.find_index({ n => n == name }) }
+
+/// Up to `n` rows on screen, from the first one down, and where each stands: a place to come back to.
+pub fn Rows.anchors(l: kit.Rows, n: u64) -> Vec<kit.Anchor> {
+    let out: Vec<kit.Anchor> = []
+    let y = pt(-l.within).to_f64()
+    let i = l.row
+    while i < l.len() && out.len() < n && (y < l.view.to_f64() || out.is_empty()) {
+        out.push(kit.Anchor { name: l.names[i], offset: y })
+        y = y + l.height(i).to_f64()
+        i += 1
+    }
+    out
+}
+
+/// The rows overlapping the view, first and one past the last, leaving out one that only touches
+/// its top edge: after a jump to a heading, the row above it ends exactly there.
+pub fn Rows.visible(l: kit.Rows) -> (u64, u64) {
+    if l.len() == 0 || !(l.view > 0.0) { return (0, 0) }
+    let off = l.at()
+    let first = l.heights.seek(off + units(TOUCHING)).row
+    let end = first + 1
+    while end < l.len() && l.heights.top(end) < off + units(l.view) { end += 1 }
+    (first, end)
+}
+
+/// The row at the top of the view.
+pub fn Rows.top_row(l: kit.Rows) -> u64 { l.visible().0 }
+
+fn Rows.want(mut l: kit.Rows, ask: kit.Ask) {
+    l.ask = ask
+    l.tries = 0u32
+    l.ease = .None
+}
+
+/// Moves the page to offset `y`, now.
+fn Rows.put(mut l: kit.Rows, y: i64) {
+    let (row, within) = l.seek(y, l.view)
+    l.row = row
+    l.within = within
+}
+
+/// Holds the page where `a` says.
+pub fn Rows.scroll_to_anchor(mut l: kit.Rows, a: kit.Anchor) { l.want(.To(a)) }
+/// Puts row `name`'s top `offset` points under the top of the view.
+pub fn Rows.scroll_to(mut l: kit.Rows, name: u32, offset: f64) { l.want(.To(kit.Anchor { name, offset })) }
+/// Puts row `name` in the middle of the view.
+pub fn Rows.scroll_center(mut l: kit.Rows, name: u32) { l.want(.Center(name)) }
+/// Puts the current find match in row `name` in the middle of the view.
+pub fn Rows.scroll_center_highlight(mut l: kit.Rows, name: u32) {
+    l.current = .None
+    l.want(.Highlight(name))
+}
+/// Scrolls the least that brings row `name` whole into the view.
+pub fn Rows.scroll_into_view(mut l: kit.Rows, name: u32) { l.want(.Show(name)) }
+pub fn Rows.scroll_top(mut l: kit.Rows) { l.want(.Top) }
+pub fn Rows.scroll_end(mut l: kit.Rows) { l.want(.End) }
+
+/// Another document: forgets the rows, their heights and the place.
+pub fn Rows.reset(mut l: kit.Rows) {
+    let (view, node) = (l.view, l.node)
+    l = kit.Rows { view, node }
+}
+
+/// Eases the page `points` down (up below zero), as a key or a notch of the wheel does. Another
+/// before it's done adds to it. False when the page is at that end. `now` is the window's clock in
+/// seconds.
+pub fn Rows.scroll_by(mut l: kit.Rows, points: f32, now: f64) -> bool {
+    let left = if l.ease is .Some(e) { e.far - e.done } else { 0.0 }
+    let from = l.at()
+    let most = std.num.max<f64>((l.total() - l.view).to_f64(), 0.0)
+    let here = pt(from).to_f64()
+    let to = std.num.min<f64>(std.num.max<f64>(here + left + points.to_f64(), 0.0), most)
+    let far = to - here
+    l.ask = .None
+    if std.f64.abs(far) < 0.01 {
+        l.ease = .None
+        return false
+    }
+    // Chromium's: twelve sixtieths of a second for a notch, fewer the further it goes.
+    let ticks = std.num.min<f64>(std.num.max<f64>(12.0 - (std.f64.abs(far) - 120.0) / 60.0, 6.0), 12.0)
+    let secs = ticks / 60.0
+    let slope: f64 = if l.ease is .Some(e) { e.speed() * secs / far } else { 0.0 }
+    l.ease = .Some(kit.Ease { far, secs, began: nanos(now), slope: std.num.min<f64>(std.num.max<f64>(slope, 0.0), 4.0) })
+    true
+}
+
+/// Scrolls `distance` points at an even speed over `seconds`: how a script times the frames of a
+/// long scroll.
+pub fn Rows.glide(mut l: kit.Rows, distance: f32, seconds: f64, now: f64) {
+    l.ask = .None
+    l.ease = .Some(kit.Ease { far: distance.to_f64(), secs: std.num.max<f64>(seconds, 0.001), began: nanos(now), linear: true })
+}
+
+priv fn nanos(secs: f64) -> u64 { if secs > 0.0 { (secs * 1.0e9).to_u64() } else { 0 } }
+
+/// Whether the page is moving by itself.
+pub fn Rows.moving(l: kit.Rows) -> bool { l.ease is .Some(_) }
+
+/// How much of a cubic Bezier from (0, 0) to (1, 1) is done at `x` of its time.
+fn bezier(x: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    let t = x
+    for _ in 0..24 {
+        let at = 3.0 * (1.0 - t) * (1.0 - t) * t * x1 + 3.0 * (1.0 - t) * t * t * x2 + t * t * t
+        if at < x { lo = t } else { hi = t }
+        t = (lo + hi) / 2.0
+    }
+    3.0 * (1.0 - t) * (1.0 - t) * t * y1 + 3.0 * (1.0 - t) * t * t * y2 + t * t * t
+}
+
+fn Ease.part(e: kit.Ease, x: f64) -> f64 {
+    if x >= 1.0 { return 1.0 }
+    if x <= 0.0 { return 0.0 }
+    if e.linear { x } else { bezier(x, 0.42, 0.42 * e.slope, 0.58, 1.0) }
+}
+
+/// How far of it is done by `now`, and whether that is all.
+fn Ease.reach(e: kit.Ease, now: u64) -> (f64, bool) {
+    if e.began == 0 || now <= e.began { return (e.done, false) }
+    let x = (now - e.began).to_f64() / 1.0e9 / e.secs
+    (e.far * e.part(x), x >= 1.0)
+}
+
+/// Points a second, about where it is.
+fn Ease.speed(e: kit.Ease) -> f64 {
+    if e.far == 0.0 { return 0.0 }
+    // Where in time it is, from how far it has gone.
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    for _ in 0..16 {
+        let mid = (lo + hi) / 2.0
+        if e.part(mid) < e.done / e.far { lo = mid } else { hi = mid }
+    }
+    let a = std.num.max<f64>(lo - 0.02, 0.0)
+    let b = std.num.min<f64>(lo + 0.02, 1.0)
+    (e.part(b) - e.part(a)) / (b - a) * e.far / e.secs
+}
+
+/// The list with its rows named again. Heights stay with their names, and so does the place: by
+/// the row at the top, or the first one after it that is still there. Rows are measured again as
+/// they are drawn; other sizes (`sizing`) make even the heights guesses again.
+fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u64| -> f32) -> kit.Rows {
+    let same = if l.version is .Some((_, s)) { s == sizing } else { false }
+    let was = Map.new<u32, u64>()
+    for i in 0..l.len() { was.insert(l.names[i], i) }
+    let n = names.len()
+    let heights: Vec<i64> = Vec.with_capacity(n)
+    let known: Vec<bool> = Vec.with_capacity(n)
+    let own: Vec<u32> = Vec.with_capacity(n)
+    let now = Map.new<u32, u64>()
+    for i in 0..n {
+        own.push(names[i])
+        now.insert(names[i], i)
+        let kept: i64 = -1
+        if same && was.get_cloned(names[i]) is .Some(k) && l.known[k] { kept = l.heights.height(k) }
+        heights.push(if kept >= 0 { kept } else { ui.engine.height_units(estimate(i)) })
+        known.push(kept >= 0)
+    }
+    let out = kit.Rows {
+        names: move own, heights: ui.engine.Fenwick.from(std.num.max<u64>(n, 1), 0, heights), known: move known
+        version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, bar: l.bar
+        node: l.node, texts: l.texts.clone(), across: l.across.clone(), current: l.current
+        under: l.under, pull: l.pull, pulled: l.pulled
+    }
+    let i = l.row
+    while i < l.len() {
+        if now.get_cloned(l.names[i]) is .Some(k) {
+            if i == l.row && l.within > 0 {
+                // As far into the row as before, whatever height it has now.
+                let was_h = l.heights.height(i)
+                let h = out.heights.height(k)
+                out.within = if h == was_h || was_h <= 0 { l.within } else { (l.within.to_f64() * h.to_f64() / was_h.to_f64()).to_i64() }
+            }
+            out.row = k
+            return out
+        }
+        i += 1
+    }
+    if l.len() > 0 { out.put(l.at()) }
+    out
+}
+
+/// Where the page belongs: the row at its top and how much of that row is above.
+fn Rows.spot(l: kit.Rows, view: f32) -> (u64, i64) {
+    if l.len() == 0 { return (0, 0) }
+    let name: u32 = match l.ask {
+        .None => {
+            // Rows that shrank may leave the page past its end.
+            let (row, within) = l.seek(l.at(), view)
+            return if l.within >= 0 && l.within < l.heights.height(l.row) && l.heights.top(row) + within == l.at() { (l.row, l.within) } else { (row, within) }
+        }
+        .Top => return (0, 0)
+        .End => return l.seek(l.heights.total(), view)
+        .To(a) => a.name
+        .Center(n) | .Highlight(n) | .Show(n) => n
+    }
+    let .Some(i) = l.index_of(name) else { return l.seek(l.at(), view) }
+    let top = l.heights.top(i)
+    let h = l.height(i)
+    match l.ask {
+        .To(a) => l.seek(top - units(a.offset.to_f32()), view)
+        // A row taller than the view shows its start.
+        .Center(_) => l.seek(top - units(std.num.max<f32>((view - h) / 2.0, 0.0)), view)
+        .Highlight(_) => {
+            let (y, tall) = l.highlight_in(name) ?? (0.0, h)
+            l.seek(top + units(y - std.num.max<f32>((view - tall) / 2.0, 0.0)), view)
+        }
+        .Show(_) => {
+            let (at, foot) = (l.at(), top + units(h))
+            l.seek(if top < at || h > view { top } else if foot > at + units(view) { foot - units(view) } else { at }, view)
+        }
+        _ => l.seek(l.at(), view)
+    }
+}
+
+/// The rows built for a page that stands at `(row, within)`: those in the view and near it.
+fn Rows.built(l: kit.Rows, row: u64, within: i64, view: f32) -> (u64, u64) {
+    let n = l.len()
+    if n == 0 { return (0, 0) }
+    let at = l.heights.top(row) + within
+    let first = row
+    while first > 0 && l.heights.top(first) > at - units(OVER) { first -= 1 }
+    let end = row + 1
+    while end < n && l.heights.top(end) < at + units(view + OVER) { end += 1 }
+    (first, end)
+}
+
+/// Where find's current match in row `name` is, from the row's top, and its height.
+fn Rows.highlight_in(l: kit.Rows, name: u32) -> Option<(f32, f32)> {
+    let .Some((row, text, y, h)) = l.current else { return .None }
+    if row != name { return .None }
+    let .Some(i) = l.texts.find_index({ t => t.name == name && t.index == text && t.placed }) else { return .None }
+    .Some((l.texts[i].y + y, h))
+}
+
+/// Carries out what the pointer, a key or a frame sent.
+pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
+    match move act {
+        .Wheel { dy, precise, now } => if precise {
+            l.ask = .None
+            l.ease = .None
+            l.put(l.at() + units(dy))
+        } else { let _ = l.scroll_by(dy * NOTCH, now.to_f64() / 1.0e9) }
+        .Key { views, points, now } => { let _ = l.scroll_by(views * l.view + points, now.to_f64() / 1.0e9) }
+        .Top => l.scroll_top()
+        .End => l.scroll_end()
+        .Drawn { rows, node, texts, across, current } => {
+            if move rows is .Some(named) {
+                // What handlers and frames did since that draw stands.
+                named.bar = l.bar
+                named.pull = l.pull
+                named.under = l.under
+                l = move named
+            }
+            l.node = node
+            if current.is_some() { l.current = current }
+            for t in move texts {
+                if l.texts.find_index({ o => o.name == t.name && o.index == t.index }) is .Some(i) { l.texts[i] = move t } else { l.texts.push(move t) }
+            }
+            for a in across {
+                if l.across.find_index({ o => o.name == a.name && o.index == a.index }) is .Some(i) {
+                    let x = std.num.min<f32>(l.across[i].x, a.most)
+                    l.across[i] = kit.Across { x, ..a }
+                } else { l.across.push(a) }
+            }
+        }
+        .Pull { far } => {
+            l.pull = far
+            if far == 0.0 { l.pulled = 0 }
+        }
+        .Bar { y, press, now } => l.drag_bar(y, press, now)
+        .BarOver { over } => l.bar.over = over
+        .BarRelease => l.bar = kit.Bar { over: l.bar.over }
+        .Across { name, index, dx } => if l.across.find_index({ o => o.name == name && o.index == index }) is .Some(i) {
+            l.across[i].x = std.num.min<f32>(std.num.max<f32>(l.across[i].x + dx, 0.0), l.across[i].most)
+        }
+        .Under { what } => l.under = what
+    }
+}
+
+/// Call once after each frame: reads back what it drew and moves the page on. True when another
+/// frame is wanted, because the page is moving or an ask isn't carried out yet.
+pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
+    if l.node.is_none() || l.len() == 0 { return false }
+    let .Some(box) = w.rect_of(l.node) else { return false }
+    let drawn = l.spot(if l.view > 0.0 { l.view } else { w.vp().h })
+    let resized = box.h > 0.0 && std.f32.abs(box.h - l.view) > 0.01
+    let (first, end) = l.built(drawn.0, drawn.1, if l.view > 0.0 { l.view } else { w.vp().h })
+    if resized { l.view = box.h }
+    let tops: Vec<(u32, f32)> = []
+    for i in first..end {
+        let .Some(at) = w.rect_of(l.node.index(l.names[i].to_u64())) else { continue }
+        l.known[i] = true
+        let _ = l.heights.set(i, ui.engine.height_units(at.h))
+        tops.push((l.names[i], at.y))
+    }
+    if l.texts.len() > 0 { l.place_texts(w, box, tops) }
+    l.row = drawn.0
+    l.within = drawn.1
+    let again = resized
+    if !(l.ask is .None) {
+        l.tries += 1u32
+        let (row, within) = l.spot(l.view)
+        let moved = l.heights.top(row) + within != l.at()
+        let (a, b) = l.built(row, within, l.view)
+        let ready = true
+        for i in a..b { if !l.known[i] { ready = false } }
+        if l.ask is .Highlight(name) && l.highlight_in(name).is_none() { ready = false }
+        l.row = row
+        l.within = within
+        if ready || l.tries > TRIES { l.ask = .None }
+        if moved || !ready { again = true }
+    } else {
+        let (row, within) = l.spot(l.view)
+        if l.heights.top(row) + within != l.at() { again = true }
+        l.row = row
+        l.within = within
+    }
+    if l.move_on(w.now_ns) { again = true }
+    again
+}
+
+/// Notes where the texts on screen stand, and forgets those of rows no longer built.
+fn Rows.place_texts<M>(mut l: kit.Rows, w: ui.Scene<M>, box: ui.Rect, tops: [(u32, f32)]) {
+    let k: u64 = 0
+    l.texts.retain { t => tops.any({ o => o.0 == t.name }) }
+    l.across.retain { t => t.x > 0.0 || tops.any({ o => o.0 == t.name }) }
+    for t in mut l.texts {
+        if k >= tops.len() || tops[k].0 != t.name { k = tops.find_index({ o => o.0 == t.name }) ?? 0 }
+        let .Some(at) = w.rect_of(t.id) else {
+            t.placed = false
+            continue
+        }
+        t.placed = true
+        t.x = at.x - box.x
+        t.y = at.y - tops[k].1
+    }
+    for a in mut l.across {
+        let top = tops.find_index({ o => o.0 == a.name })
+        a.at = if top is .Some(i) && w.rect_of(a.id) is .Some(at) { ui.Rect.new(at.x - box.x, at.y - tops[i].1, at.w, at.h) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    }
+}
+
+/// Whatever scrolls by itself scrolls on to `now`: an ease, a held track, a drag past an edge.
+fn Rows.move_on(mut l: kit.Rows, now: u64) -> bool {
+    let again = false
+    if l.bar.paging != 0.0 {
+        again = true
+        let (top, th) = l.thumb()
+        let there = if l.bar.paging > 0.0 { l.bar.y < top + th } else { l.bar.y > top }
+        if there { l.bar.paging = 0.0 } else if now >= l.bar.next {
+            l.bar.next = now + 60_000_000
+            let _ = l.scroll_by(l.bar.paging * l.view * PAGE, now.to_f64() / 1.0e9)
+        }
+    }
+    if l.pull != 0.0 {
+        let gone = if l.pulled == 0 || now <= l.pulled { 0.0 } else { std.num.min<f64>((now - l.pulled).to_f64() / 1.0e9, 0.1) }
+        l.pulled = now
+        // Ten points a second for each point past the edge.
+        let speed = std.num.min<f32>(std.num.max<f32>(std.f32.abs(l.pull), 8.0) * 10.0, 4000.0) * (if l.pull < 0.0 { -1.0 } else { 1.0 })
+        let was = l.at()
+        l.ask = .None
+        l.ease = .None
+        l.put(was + units(speed * gone.to_f32()))
+        if gone == 0.0 || l.at() != was { again = true }
+    }
+    if l.ease is .Some(e) {
+        // A clock that isn't this scene's, or a first frame that came late, starts it here.
+        let e = if e.began == 0 || e.began > now || (e.done == 0.0 && now - e.began > 50_000_000) { kit.Ease { began: std.num.max<u64>(now, 1), ..e } } else { e }
+        let (reach, over) = e.reach(now)
+        let was = l.at()
+        l.put(was + units((reach - e.done).to_f32()))
+        // At an end of the page there is nowhere left to go.
+        let stuck = reach != e.done && l.at() == was && (was == 0 || was >= l.heights.total() - units(l.view))
+        l.ease = if over || stuck { .None } else { .Some(kit.Ease { done: reach, ..e }) }
+        again = true
+    }
+    again
+}
+
+/// Where the thumb is: its top and its height, or none when everything fits.
+fn Rows.thumb(l: kit.Rows) -> (f32, f32) {
+    let total = l.total()
+    let track = l.view - BAR_EDGE * 2.0
+    if total <= l.view + 0.5 || track <= THUMB_LEAST { return (0.0, 0.0) }
+    let h = std.num.max<f32>(track * l.view / total, THUMB_LEAST)
+    (BAR_EDGE + (track - h) * std.num.min<f32>(l.offset() / (total - l.view), 1.0), h)
+}
+
+fn Rows.drag_bar(mut l: kit.Rows, y: f32, press: bool, now: u64) {
+    let (top, h) = l.thumb()
+    if h == 0.0 { return }
+    l.bar.y = y
+    if press {
+        if y < top || y > top + h {
+            // On the track: a page towards the press now, and more while it's held.
+            l.bar.paging = if y < top { -1.0 } else { 1.0 }
+            l.bar.next = now + 300_000_000
+            let _ = l.scroll_by(l.bar.paging * l.view * PAGE, now.to_f64() / 1.0e9)
+            return
+        }
+        l.bar.held = true
+        l.bar.grip = y - top
+    }
+    if !l.bar.held { return }
+    let track = l.view - BAR_EDGE * 2.0
+    let part = std.num.min<f32>(std.num.max<f32>((y - l.bar.grip - BAR_EDGE) / (track - h), 0.0), 1.0)
+    l.ask = .None
+    l.ease = .None
+    l.put(units(part * (l.total() - l.view)))
+}
+
+/// The cursor the pointer should have over the page.
+pub fn Rows.cursor(l: kit.Rows) -> ui.PointerCursor {
+    match l.under { .Page => ui.PointerCursor.Default, .Text => ui.PointerCursor.Text, .Link(_, _, _) => ui.PointerCursor.Pointer }
+}
+
+/// Where the link under the pointer goes, for a tip.
+pub fn Rows.link_under(l: kit.Rows) -> Option<str> {
+    let .Link(name, index, link) = l.under else { return .None }
+    let .Some(i) = l.texts.find_index({ t => t.name == name && t.index == index }) else { return .None }
+    if link.to_u64() < l.texts[i].links.len() { .Some(l.texts[i].links[link.to_u64()].to.clone()) } else { .None }
+}
