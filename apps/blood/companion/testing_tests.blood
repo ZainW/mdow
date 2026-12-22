@@ -11,3 +11,55 @@ pub fn program(path: str, script: str) needs { std.sys.Fs } fails { std.sys.IoEr
 
 /// An environment of just these variables.
 pub fn env(pairs: [(str, str)]) -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from(pairs)? }
+
+// MARK: A server on this computer
+
+pub fn listen() -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+}
+
+/// The next connection to `listener` and the request it sent, head and body.
+pub fn accept(listener: std.os.Fd) -> (std.os.Fd, str) from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept(listener)?
+    let got = std.bytes.Bytes.new()
+    loop {
+        if whole(std.text.from_utf8_lossy(got.view_of())) { break }
+        if (try std.sys.Net.recv(fd, mut got)) is .Ok(n) && n > 0 { continue }
+        break
+    }
+    (fd, std.text.from_utf8_lossy(got.view_of()))
+}
+
+priv fn whole(request: str) -> bool {
+    let .Ok(head) = try request.find("\r\n\r\n") else { return false }
+    let lines = request[..head].clone().split("\r\n")
+    for line in lines {
+        let words = line.split(": ")
+        if words.len() == 2 && std.text.eq_ignore_ascii_case(words[0], "content-length") {
+            return request.len() - head - 4 >= (std.num.parse_u64(words[1]) ?? 0)
+        }
+    }
+    true
+}
+
+pub fn reply(fd: std.os.Fd, status: str, body: str) needs { std.sys.Net } {
+    // An answer with no content says nothing of its length.
+    let length = if status.starts_with("204") { "" } else { "content-length: ${body.len()}\r\n" }
+    let _ = try std.sys.Net.send(fd, "HTTP/1.1 $status\r\ncontent-type: application/json\r\n${length}connection: close\r\n\r\n$body")
+}
+
+/// Starts an event stream; `send` what it says as chunks.
+pub fn begin_events(fd: std.os.Fd) needs { std.sys.Net } {
+    let _ = try std.sys.Net.send(fd, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+}
+
+pub fn chunk(fd: std.os.Fd, text: str) needs { std.sys.Net } {
+    let _ = try std.sys.Net.send(fd, "${hex(text.len())}\r\n$text\r\n")
+}
+
+/// A chunk's length as HTTP writes it.
+pub fn hex(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let digit = digits[n % 16..n % 16 + 1].clone()
+    if n < 16 { digit } else { "${hex(n / 16)}$digit" }
+}

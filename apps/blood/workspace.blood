@@ -18,4 +18,10 @@ Workspace {
         "app",
     ]
     default: ["app"]
+    // For `http`, which `companion` talks to its server on this computer with.
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }
