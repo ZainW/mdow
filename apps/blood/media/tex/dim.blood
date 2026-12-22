@@ -256,6 +256,10 @@ pub fn Dim.cmp(a: Dim, b: Dim) -> Option<Ordering> {
 /// Finite equality. NaN is never equal.
 pub fn Dim.eq_dim(a: Dim, b: Dim) -> bool { a.cmp(b) is .Some(.Equal) }
 
+impl std.Eq for Dim {
+    fn eq(a: Dim, b: Dim) -> bool { a.eq_dim(b) }
+}
+
 pub fn Dim.lt(a: Dim, b: Dim) -> bool { a.cmp(b) is .Some(.Less) }
 pub fn Dim.gt(a: Dim, b: Dim) -> bool { a.cmp(b) is .Some(.Greater) }
 pub fn Dim.le(a: Dim, b: Dim) -> bool { a.cmp(b) is .Some(.Less) | .Some(.Equal) }
