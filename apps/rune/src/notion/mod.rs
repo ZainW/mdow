@@ -140,6 +140,8 @@ struct State {
     /// The search under way, and the last one's query and results.
     searching: Option<String>,
     found: Option<(String, Vec<String>)>,
+    /// The last search got no answer, so it's worth asking again.
+    search_failed: bool,
 }
 
 pub struct Notion {
@@ -275,7 +277,7 @@ impl Notion {
             st.status = Status::Connecting;
             st.problem = None;
             // Work begun for the last connection no longer reports back.
-            (st.listing, st.searching) = (false, None);
+            (st.listing, st.searching, st.found) = (false, None, None);
             (st.epoch, before)
         };
         crate::windows::wake_all();
@@ -448,6 +450,7 @@ impl Notion {
                 if st.searching.as_ref() == Some(&query) {
                     st.searching = None;
                     st.found = Some((query, ids));
+                    st.search_failed = found.is_err();
                 }
             });
             if let Err(e) = &found {
@@ -657,6 +660,20 @@ pub fn library() -> Arc<Library> {
 /// Brings the titles up to date, if that wasn't done just now.
 pub fn list() {
     shared().list();
+}
+
+/// Whether `query` is enough to ask Notion for: one letter finds too much.
+pub fn searchable(query: &str) -> bool {
+    status() == Status::On && query.trim().chars().count() > 1 && Link::parse(query).is_none()
+}
+
+/// Lets go of a search that failed, as someone types it again.
+pub fn search_again() {
+    let n = shared();
+    let mut st = n.lock();
+    if std::mem::take(&mut st.search_failed) {
+        st.found = None;
+    }
 }
 
 /// Asks Notion itself for `query`; [`found`] has the answer.

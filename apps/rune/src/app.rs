@@ -301,11 +301,10 @@ impl QuickOpen {
         self.titles = notion::library();
         self.ask_at = None;
         // Only a search of Notion's own goes to Notion: this one may be for a private file.
-        // One letter finds too much to be worth asking.
-        self.asking = self.notion_only
-            && notion::status() == notion::Status::On
-            && self.query.text.trim().chars().count() > 1
-            && notion::Link::parse(&self.query.text).is_none();
+        self.asking = self.notion_only && notion::searchable(&self.query.text);
+        if self.asking {
+            notion::search_again();
+        }
     }
 
     /// Whether Notion's own answer for the query is still to come.

@@ -322,6 +322,27 @@ fn notion_is_asked_for_what_the_list_lacks() {
     assert!(library().get(HIDDEN).is_some(), "and it's known from then on");
 }
 
+#[test]
+fn a_search_that_failed_is_no_answer_the_next_time() {
+    let dir = crate::tests::TempDir::new("notion-search-again");
+    let server = serve(&dir);
+    connect_and_list();
+    let ask = || {
+        search_again();
+        search("plan");
+        wait("answered", || found("plan").is_some());
+        found("plan").unwrap().len()
+    };
+    server.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(ask(), 0);
+    server.down.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(ask(), 1);
+    assert_eq!(ask(), 1);
+    assert_eq!(server.queries.lock().unwrap().len(), 1, "an answer is kept");
+    connect_again(&server, "u1");
+    assert_eq!(found("plan"), None, "though not for the next connection");
+}
+
 /// Converts `MDOW_NOTION_IN` to `MDOW_NOTION_OUT`, to look at a real page's text by hand.
 #[test]
 #[ignore]
@@ -489,7 +510,14 @@ mod in_a_window {
         let server = serve(&dir);
         connect_and_list();
         let mut rt = runtime();
-        search_for(&mut rt, "engin");
+        search_for(&mut rt, "e");
+        let offered = |s: &App, query: &str| {
+            let items = crate::quick_open::items(s, query);
+            items.iter().any(|i| i.title.starts_with("Search Notion"))
+        };
+        assert!(!offered(&rt.state, "e"), "one letter isn't searched for");
+        type_in(&mut rt, "ngin");
+        assert!(offered(&rt.state, "engin"));
         let until = rt.state.clock + 2.0;
         run(&mut rt, "typing has long paused", |s| s.clock > until);
         assert!(!rt.state.quick_open.as_ref().unwrap().waiting());

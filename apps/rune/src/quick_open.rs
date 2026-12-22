@@ -298,7 +298,7 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
             }
         })
         .collect();
-    if !notion_only && !q.is_empty() && notion::status() == Status::On {
+    if !notion_only && notion::searchable(query) {
         items.push(Item {
             title: format!("Search Notion for “{}”", query.trim()),
             detail: String::new(),
