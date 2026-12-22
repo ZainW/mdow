@@ -30,7 +30,7 @@ pub enum Msg {
 /// A message and the window it came from.
 pub struct Event { pub window: u64, pub msg: Msg }
 
-priv fn on(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs } {
+fn handle(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs } {
     match move m {
         .Run(cmd) => s.run(mut g, move cmd, mut tx)
         .Key(key, mods, repeat) => {
@@ -50,13 +50,14 @@ priv fn on(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.F
         .Zoom(m) => mdow.zoom.on(mut g, mut s, move m, mut tx)
         .NotionSettings(m) => mdow.notion_settings.on(mut g, mut s, move m, mut tx)
         .Companion(m) => mdow.companion_view.on(mut g, mut s, move m, mut tx)
-        .Popup(act) => match s.popup {
-            .Some(popup) => match popup.menu.apply(act) {
+        .Popup(act) => {
+            let done = kit.PopupDone.Nothing
+            if s.popup is .Some(popup) { done = popup.menu.apply(act) }
+            match move done {
                 .Nothing => {}
                 .Closed => mdow.popups.picked(mut g, mut s, .None, mut tx)
-                .Picked(id) => mdow.popups.picked(mut g, mut s, .Some(id), mut tx)
+                .Picked(id) => mdow.popups.picked(mut g, mut s, .Some(move id), mut tx)
             }
-            .None => {}
         }
         .Tip(act) => s.tips.apply(move act)
         .Close => tx.close_window()

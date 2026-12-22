@@ -10,15 +10,15 @@ pub fn steps(raw: str) -> Vec<Step> {
     let out: Vec<Step> = []
     for s in raw.split(";") {
         if data.space.trim(s).is_empty() { continue }
-        if s.split_once("=") is .Some((k, v)) { out.push(Step { name: data.space.trim(k).clone(), arg: data.space.trim(v).clone() }) }
-        else { out.push(Step { name: data.space.trim(s).clone(), arg: "" }) }
+        let (name, arg) = if (try s.split_once("=")) is .Ok(pair) { (pair.before.clone(), pair.after.clone()) } else { (s.clone(), "") }
+        out.push(Step { name: data.space.trim(name), arg: data.space.trim(arg) })
     }
     out
 }
 
 /// Runs one step. Whether there is such a step.
 pub fn run(step: Step, mut g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
-    let arg: view str = step.arg
+    let arg = step.arg.clone()
     match step.name {
         "find" => {
             s.run(mut g, .Find, mut tx)

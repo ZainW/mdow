@@ -1,0 +1,56 @@
+namespace media
+
+priv fn src(i: u64) -> doc.ImageSrc { .File("/nonexistent/$i.png") }
+
+/// A pass as the app makes one: request everything open documents show, then retain it.
+priv fn pass(mut m: Media, n: u64) {
+    let keys = Set.new<str>()
+    for i in 0..n {
+        m.request_image(src(i))
+        let _ = keys.insert(image_key(src(i)))
+    }
+    m.retain(keys)
+}
+
+/// Does what was asked for, as a worker would, and lands it.
+priv fn work(mut m: Media) needs { Works } {
+    let jobs = std.mem.take(mut m.jobs)
+    for job in move jobs {
+        let out: Vec<Landed> = []
+        run(move job, mut out)
+        for l in move out { m.land(move l) }
+    }
+}
+
+priv fn pending(m: Media) -> bool {
+    for a in m.assets.values_view() {
+        if a is .Pending { return true }
+    }
+    false
+}
+
+test "a full cache keeps what is still wanted" {
+    provide { std.sys.Host } {
+        let m = Media {}
+        let n = CACHE_LIMIT + 10
+        pass(mut m, n)
+        work(mut m)
+        assert !pending(m)
+        // The document gains a picture: the ones it had stay.
+        pass(mut m, n + 1)
+        for i in 0..n + 1 { assert m.get(image_key(src(i))).is_some() }
+        // It loses most of them: the cache lets go of those.
+        pass(mut m, 5)
+        assert m.assets.len() < CACHE_LIMIT
+    }
+}
+
+test "a formula's key is the one the Rust app gives it" {
+    assert math_key("x", 1, 16.0) == "math:1:16:735b2f4734cda621"
+    assert inline_math_key("x^2", 7, 15.4) == "imath:7:15:c10e34e978425a33"
+    assert math_key("", 1, 14.5) == "math:1:15:30406ea523c53def"
+    assert math_key("abcdefg", 1, 13.5) == "math:1:14:2295ef44bd078ae9"
+    assert math_key("abcdefgh", 1, 20.0) == "math:1:20:5cd7657fa7f96c16"
+    assert math_key("\\frac{a}{b} + \\sqrt{2}", 1, 17.6) == "math:1:18:657f9fc94a5ca3e6"
+    assert inline_math_key("αβγ ∑", 7, 12.0) == "imath:7:12:5301ef15a9eb387f"
+}

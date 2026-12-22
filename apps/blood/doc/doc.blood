@@ -278,7 +278,7 @@ pub fn slugify(text: str) -> str {
 
 pub fn decode_entities(text: str) -> str { doc.html.decode_entities(text) }
 
-priv fn trim(s: str) -> view str {
+pub fn trim(s: str) -> view str {
     let lo: u64 = 0
     let hi: u64 = 0
     let at: u64 = 0
@@ -378,6 +378,8 @@ priv fn resolve_image_on(src: str, base_dir: str, windows: bool) -> ImageSrc {
             local
         } else if windows && !base_dir.ends_with("\\") {
             "$base_dir\\$local"
+        } else if local.is_empty() && !base_dir.ends_with("/") && !windows {
+            "$base_dir/"
         } else {
             std.path.join(base_dir, local)
         }
@@ -452,7 +454,9 @@ priv fn split_code(move chunk: CodeChunk, mut out: Vec<Block>) {
         let last = i + 1 == starts.len()
         let end = if last { s.len() } else { starts[i + 1] - 1 }
         let text: view str = s[start..end]
-        let source = CodeSource { id: chunk.source.id, lang: chunk.source.lang.clone(), text: text.to_owned() }
+        // A marker as large as the body mustn't be copied into every row.
+        let lang = if chunk.source.lang.len() <= 256 { chunk.source.lang.clone() } else { "" }
+        let source = CodeSource { id: chunk.source.id, lang, text: text.to_owned() }
         let part: Part = if last { .Last } else { .Middle }
         tail.push(.Code(CodeChunk { source, range: Range { start, end }, part, rows }))
     }

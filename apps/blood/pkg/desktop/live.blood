@@ -42,6 +42,18 @@ pub fn Station.open(app: App) -> Station
     Station { brain: move brain, client: move client, link: dbus.Link.open()?, places: dbus.session(), lock: .None }
 }
 
+/// `Some(station)` owns the name; start its `serve` on a worker. `None` means the process
+/// should exit, since its launch has been sent to the running copy.
+pub fn single_instance(app: App, args: [str], cwd: str) -> Option<Station>
+    needs { dbus.Dial, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let station = Station.open(app)?
+    station.brain.launch = .Some(Launch { args: args.to_vec(), cwd: cwd.clone(), token: station.brain.token.clone() })
+    if station.claim() { return .Some(move station) }
+    station.close()
+    .None
+}
+
 /// Tries the session bus once, without waiting for it to say anything.
 priv fn dial(mut s: Station) -> bool
     needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
@@ -90,8 +102,10 @@ pub fn Station.claim(mut s: Station) -> bool
         let end: Option<u64> = if s.brain.is_handing_over() { .None } else { .Some(until) }
         if (try s.link.turn(mut s.client, end)).is_err() { break }
     }
-    s.brain.go_first()
-    true
+    if s.brain.is_handing_over() { return false }
+    let free = lock(mut s)
+    if free { s.brain.go_first() }
+    free
 }
 
 /// Without a bus the one copy is the one that has a lock.

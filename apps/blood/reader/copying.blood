@@ -1,0 +1,52 @@
+/// What copying takes from a document's rows, whether or not they're on screen.
+namespace reader
+
+/// The texts of row `i` as the list copies them, in the order the row draws them. A diagram and
+/// a typeset formula are drawn without text, and what's in a closed `<details>` isn't drawn.
+pub fn pieces(d: LoadedDoc, made: media.Media, st: ReadStyle, palette: u32, i: u64) -> Vec<kit.Piece> {
+    let out: Vec<kit.Piece> = []
+    if i < d.doc.blocks.len() { walk_pieces(d, made, st, palette, d.doc.blocks[i], false, mut out) }
+    out
+}
+
+priv fn piece_of(inlines: [doc.Inline], beside: bool, hidden: bool) -> kit.Piece {
+    let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size: 16.0 })
+    kit.Piece { uncopied: [kit.Range { from: r.start, to: r.end } for r in flat.uncopied], beside, hidden, text: move flat.text }
+}
+
+priv fn walk_pieces(d: LoadedDoc, made: media.Media, st: ReadStyle, palette: u32, b: doc.Block, hidden: bool, mut out: Vec<kit.Piece>) {
+    match b {
+        .Heading { inlines, .. } | .Paragraph(inlines) => out.push(piece_of(inlines, false, hidden))
+        .Code(chunk) => out.push(kit.Piece { text: chunk.text().to_owned(), hidden })
+        .Mermaid(code) => out.push(kit.Piece { text: code.clone(), hidden: hidden || reader.diagram.draws(code) })
+        .Math(tex) => {
+            let ready = made.get(media.math_key(tex, palette, st.math_size())) is .Some(.Ready(_, _))
+            out.push(kit.Piece { text: reader.inline.trim(tex).to_owned(), hidden: hidden || ready })
+        }
+        .Quote(_) | .Alert(_, _, _) | .List(_) | .Footnotes(_) => {
+            b.children { list => for inner in list { walk_pieces(d, made, st, palette, inner, hidden, mut out) } }
+        }
+        .Table(table) => {
+            let columns = reader.table.columns(table)
+            for r in 0..table.rows.len() + 1 {
+                let cells: view Vec<Vec<doc.Inline>> = if r == 0 { table.head } else { table.rows[r - 1] }
+                if r == 0 && cells.is_empty() { continue }
+                for i in 0..columns {
+                    out.push(if i < cells.len() { piece_of(cells[i], i > 0, hidden) } else { kit.Piece { text: "", beside: i > 0, hidden } })
+                }
+            }
+        }
+        .Definitions(defs) => {
+            for def in defs {
+                out.push(piece_of(def.term, false, hidden))
+                for detail in def.details { for inner in detail { walk_pieces(d, made, st, palette, inner, hidden, mut out) } }
+            }
+        }
+        .Details { id, open, summary, blocks } => {
+            out.push(piece_of(summary, false, hidden))
+            let shut = hidden || open == d.toggled.contains(id)
+            for inner in blocks { walk_pieces(d, made, st, palette, inner, shut, mut out) }
+        }
+        .Images(_) | .Rule => {}
+    }
+}

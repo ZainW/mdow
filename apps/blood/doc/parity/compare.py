@@ -134,6 +134,51 @@ def samples():
     for n in [59, 60, 61, 119, 120, 121, 200]:
         text = "# Top\n\n```python\n" + "π = 1\n" * n + "```\n\n" + "1. item\n" * n + "\n# Top"
         yield "chunks", n, text.encode(), "md"
+    yield "chunks", "long-info", b"```" + b"a" * 500 + b"\n" + b"x\n" * 200 + b"```", "md"
+    for i, text in enumerate([
+        "a\n: b\n\n: c", "a\n: b\n\n  more", "a\n: b\n  - nested\n  - list",
+        "Term\n:  one\n:   two", "a\n: b\n\n    more\n    next", "x\n: y\n\n    # head",
+        "a\n\n: b\n\nc\n\n: d", "a\n: b\nc\n: d", "a\n: b\n\n  > quote",
+        "a\n:", "a\n:\n  b", "a\n:     b", "a\n: # hi", "a\n: [x] text",
+        "a\n: b\n\n```\ncode\n```", "a\n: term\n  : def", "a\n: - one\n  - two",
+        "x [^a]\n\n[^a]: [^a]", "a[^x] b[^y]\n\n[^x]: one\n[^y]: two [^x]",
+        "a[^x] b[^x]\n\n[^x]: one\n\n[^x]: two", "a[^x]\n\n[^x]: first\nnext",
+        "a[^x]\n\n[^x]: one\n    indented\n\n    next",
+        "[^a] [^b]\n\n[^a]: a[^b]\n[^b]: b[^c]\n[^c]: c",
+        "> [!NOTE] title &amp; foo\n> hi", "> [!tip]hello\n> t",
+        "<details open><summary>Hi</summary>inside</details>",
+        "> " * 5000 + "deep", "<details>\n" * 300 + "deep\n",
+        "- [ ]\n- [X]", "a\n---\n\nb\n:---\nx", "foo \0 hi",
+        "[a] " * 30 + "\n\n[a]: /" + "a" * 6000,
+        "> [!note] yes\n> a\n> ---", "> [!NOTE]\n> a\n> ===",
+        "[^ab cd]\n\n[^ab cd]: text", "x [^a]\n\n> [^a]: note",
+        "a [^1]\n\n[^1]: foo [r]\n\n[r]: /url",
+        "[^a]\n\n[^a]: one\n    [^b]: two\n\nagain [^b]",
+        "![a](#foo)", "![A](a.png)\n: b", "Name\n~ description",
+        "x [^a]\n\n- [^a]: note", "x [^a]\n\n[^a]:x",
+        "a [^x]\n\n[^x]: # hi", "intro\n[^a]: note\n\nend [^a]",
+        "[^x]: hello\n\n[^x]", "[^x]\n\n[^x]:\n\nAfter",
+        "a\n: b\n  [^f]: note\n\n[^f]", "a [^one]\n\n[^one]: hello\n\n  next",
+        "x [^a]\n\n[^a]:\n        pre", "[^a]\n\n[^a]: x\n\n    ```js\n    x\n    ```",
+        "> # [!NOTE] heading\n> text", "> [!note]\n> ---", "> [!note]\nplain",
+        "> [!note]\n> a | b\n> ---|---\n> x|y", "> > [!note] nested\n> > hi",
+        "a [^a] [^**hi**]\n\n[^a]: test", "A [^a] [^b c]\n\n[^a]: test\n\n[^b c]: url",
+        "a[^x] [^n](url)\n\n[^x]: one", "a [^x](url)\n\n[^x]: note",
+    ]):
+        yield "extensions", i, text.encode(), "md"
+    for i, text in enumerate([
+        "<details open><summary>Hi</summary>inside</details>",
+        "<ul><li>a<ul><li>b</li></ul></li></ul>", "<pre>abc\nxyz</pre>",
+        '<ol start="4"><li>one</li><li>two</li></ol>',
+        "<p>hello <del>gone</del> <u>go</u> <mark>a</mark></p>",
+        "<h1>Top</h1>" + "<div><blockquote>" * 2000 + "<p>inside</p><script>hidden()</script>" + "</blockquote></div>" * 2000,
+        "<ol><li>one<li>two</ol>", "<ul><li><p>a</p></li><li><p>b</p></li></ul>",
+        "<title>\u2002Name\u2002</title><p>abc</p>", "<p><code>x`y</code> end</p>",
+        "<p><b>One</b><b>Two</b></p>",
+        "<p><b>One</b><strong>Two</strong></p>", "<em>1</em><i>2</i>",
+        "<pre><code>abc\n```\nfoo</code></pre>",
+    ]):
+        yield "html", i, text.encode(), "html"
 
 
 def first_diff(a, b):
@@ -179,16 +224,21 @@ def parse_big_file():
         path = SCRATCH / "bench.md"
         data = (section * (size // len(section) + 1))[:size]
         path.write_bytes(data.decode(errors="ignore").encode().ljust(size))
+        expected, actual = [subprocess.check_output([exe, "dump", path], timeout=45) for exe in (RUST, PORT)]
+        assert expected == actual or json.loads(expected) == json.loads(actual), size
         totals = {RUST: [], PORT: []}
         counts = set()
         for i in range(8):
             for exe in ([RUST, PORT] if i % 2 else [PORT, RUST]):
-                ns, rows = map(int, subprocess.check_output([exe, "bench", path]).split())
+                ns, rows = map(int, subprocess.check_output([exe, "bench", path], timeout=45).split())
                 counts.add(rows)
                 if i:
                     totals[exe].append(ns / 1_000_000)
         assert len(counts) == 1, counts
-        print(size, counts.pop(), "rows", *(f"{exe.name} {statistics.median(values):.2f} ms" for exe, values in totals.items()))
+        print(size, counts.pop(), "rows", *(
+            f"{exe.name} {statistics.median(values):.2f} ms ({min(values):.2f}–{max(values):.2f})"
+            for exe, values in totals.items()
+        ))
 
 
 if __name__ == "__main__":

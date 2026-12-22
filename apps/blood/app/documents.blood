@@ -100,14 +100,14 @@ priv fn Pane.location(p: Pane) -> Option<Location> {
 }
 
 /// Shows another document, at its top.
-priv fn Pane.show(mut p: Pane, move d: reader.LoadedDoc) {
+fn Pane.show(mut p: Pane, move d: reader.LoadedDoc) {
     p.doc = .Some(move d)
     p.visible = doc.Range {}
     p.list.reset()
 }
 
 /// Goes on to another document, keeping the way back.
-priv fn Pane.go(mut p: Pane, move d: reader.LoadedDoc) {
+fn Pane.go(mut p: Pane, move d: reader.LoadedDoc) {
     if p.location() is .Some(here) {
         p.back.push(move here)
         p.forward = []
@@ -117,7 +117,7 @@ priv fn Pane.go(mut p: Pane, move d: reader.LoadedDoc) {
 
 /// The place back or forward would go to, with this one kept for the way there again.
 priv fn Pane.retrace(mut p: Pane, forward: bool) -> Option<Location> {
-    let .Some(to) = (if forward { p.forward.pop() } else { p.back.pop() }) else { return .None }
+    let .Ok(to) = (if forward { try p.forward.pop() } else { try p.back.pop() }) else { return .None }
     if p.location() is .Some(here) {
         if forward { p.back.push(move here) } else { p.forward.push(move here) }
     }
@@ -217,7 +217,7 @@ pub fn App.close_tab(mut s: App, i: u64, mut tx: Tx) {
         s.tabs = []
         let _ = s.add_tab()
     } else {
-        let _ = s.tabs.remove(i)
+        let _ = try s.tabs.remove(i)
         if s.active > i || s.active >= s.tabs.len() { s.active = if s.active > 0 { s.active - 1 } else { 0 } }
     }
     s.close_find()
@@ -228,14 +228,14 @@ pub fn App.close_tab(mut s: App, i: u64, mut tx: Tx) {
 pub fn App.move_tab(mut s: App, from: u64, to: u64) {
     if from >= s.tabs.len() || to >= s.tabs.len() { return }
     let active = s.tab().id
-    let t = s.tabs.remove(from)
-    s.tabs.insert(to, move t)
+    let .Ok(t) = try s.tabs.remove(from) else { return }
+    let _ = try s.tabs.insert(to, move t)
     s.active = s.tabs.find_index({ t => t.id == active }) ?? 0
 }
 
 // MARK: Headings
 
-priv fn App.heading_step(mut s: App, forward: bool) {
+fn App.heading_step(mut s: App, forward: bool) {
     let pane = s.here()
     let id = pane.id
     let .Some(d) = pane.doc else { return }
@@ -250,7 +250,7 @@ priv fn App.heading_step(mut s: App, forward: bool) {
 
 // MARK: History
 
-priv fn App.history(mut s: App, forward: bool, mut tx: Tx) needs { std.sys.Fs } {
+fn App.history(mut s: App, forward: bool, mut tx: Tx) needs { std.sys.Fs } {
     let version = s.id()
     let ti = s.front()
     let pi = s.tabs[ti].focused()
@@ -275,7 +275,9 @@ pub fn App.scroll_document(mut s: App, by: f32) -> bool {
     if d.error.is_some() { return false }
     let id = s.here().id
     let now = s.clock
-    s.pane_mut(id) { mut p => p.list.scroll_by(by, now) }
+    let moved = false
+    let _ = s.pane_mut(id) { mut p => moved = p.list.scroll_by(by, now) }
+    moved
 }
 
 /// Splits the current tab with `path` in the second pane (the `split` scene).
@@ -319,7 +321,9 @@ priv fn first_in(nodes: [data.files.TreeNode]) -> Option<str> {
 priv fn inlines_refer(list: [doc.Inline], label: str) -> bool {
     for i in list {
         if i is .FootnoteRef(l) && l == label { return true }
-        if inlines_refer(i.children(), label) { return true }
+        let inside = false
+        i.children { inner => inside = inlines_refer(inner, label) }
+        if inside { return true }
     }
     false
 }

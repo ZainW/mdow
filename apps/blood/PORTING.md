@@ -54,6 +54,22 @@ agents: read them, never write to them.
 - **Errors for a person** are `str`, word for word Rust's. Failures are typed, never swallowed.
 - **Text** a person or screen reader gets is copied exactly, curly quotes and all. Paths are `str`.
 
+## Writing a view
+
+- A module in `app/` has `Msg`, `on(mut g, mut s, move m, mut tx)` and `view(g, s, p, …, mut v: ui.View<mdow.Msg>)`. Inside,
+  draw with `v.scope("name", |move m: Msg| -> mdow.Msg { .Sidebar(move m) }) { mut v => … }`, or send `mdow.Msg` straight.
+  `app/msg.blood` hands each module its messages. A button that runs a command sends `.Run(cmd)`.
+- Keys are Rust's, word for word (`sidebar-toggle`, `t-2`, `outline-0`): scripts, tests, focus and scrolling find elements by them.
+- `p: look.Palette` has Rust's colours; `p.kit()` and `p.controls()` give `kit` its own. Sizes, gaps and radii are the numbers
+  in the Rust source; where Rust gets them from Rune Kit (a control's height), read them off the reference's tree.
+- Handlers change state and ask for the rest through `tx` (`tx.focus(key, ring)`, `tx.scroll_into_view(key)`, `tx.copy_text`).
+  A text field's state is a `kit.TextEdit` in the app; `apply` its `EditAct` in `on`.
+- Draw one scene and look at it: `blood build mdow.main --dev -o bin/mdow`, then from `parity/docs`:
+  `LD_LIBRARY_PATH=$B/bin/lib $B/bin/mdow --snap out.png --tree out.json --theme dark --settle --scene settings README.md`
+  (`B` is `apps/blood`). `tools/parity.py settings` scores it. Put the two pictures side by side, crop, and look:
+  a score doesn't see a wrong icon. Both themes, and hover, focus and pressed where Rust has them.
+- Tests: `app/rig.blood` is Rune's headless `Runtime` (`Rig.click("sidebar-toggle")`, `Rig.key`, `Rig.presented`, `Rig.update`).
+
 ## What isn't Blood
 
 Use as much Blood as possible: look in `/tmp/opencode/blood/pkg` for a package, then write it. Compiling
