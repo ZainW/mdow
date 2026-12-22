@@ -1,6 +1,34 @@
 /// Settings (⌘,) and Keyboard Shortcuts (⌘/): windows of their own, or sheets over a capture’s one window.
 namespace mdow.sheets
 
+@derive(Copy, Eq)
+pub enum Variant { Ghost, Outline, Submit }
+
+pub fn button_width(mut v: ui.View<mdow.Msg>, title: str) -> f32 {
+    kit.width_of(mut v, title, kit.sans(13.0, kit.MEDIUM)) + 24.0
+}
+
+pub fn button(mut v: ui.View<mdow.Msg>, p: look.Palette, key: str, title: str, kind: Variant, enabled: bool, move msg: mdow.Msg) {
+    let c = p.controls()
+    let ink = if kind == .Submit { c.on_submit } else { p.text }
+    let skin = kit.Skin {
+        fill: if kind == .Submit { c.submit } else { ui.Color.clear() }
+        hover: if kind == .Submit { c.submit_hover } else { c.hover }
+        press: c.pressed, ink, border: if kind == .Outline { p.line } else { ui.Color.clear() }
+    }
+    let st = v.style(ui.Style { opacity: if enabled { 1.0 } else { 0.45 }, ..skin.style(p.r(6.0), enabled) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        kit.press(mut v, msg.clone(), title, if enabled { 0 } else { ui.DISABLED }, "")
+        kit.label(mut v, "label", title, kit.sans(13.0, kit.MEDIUM).lh_pt(20.0), ink)
+    }
+}
+
+pub fn rule(mut v: ui.View<mdow.Msg>, key: str, p: look.Palette, width: f32) {
+    v.row(key, ui.Box { h: .Fixed(0.0) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, -0.5, width, 0.5), fill: p.line })
+    }
+}
+
 pub enum Msg { None }
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
