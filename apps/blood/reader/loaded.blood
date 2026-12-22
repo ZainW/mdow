@@ -1,0 +1,49 @@
+/// A document as a pane holds it.
+namespace reader
+
+pub struct LoadedDoc {
+    pub path: str
+    pub doc: doc.Doc = doc.Doc {}
+    /// Gaps above each row, in units of the body size.
+    pub gaps: Vec<f64> = []
+    pub error: Option<data.files.ErrorKind> = .None
+    /// Bumped on every reload, so rows rebuild.
+    pub version: u64
+    pub modified: Option<i64> = .None
+    /// The `<details>` the reader opened or closed, by id: the rest are as the document has them.
+    pub toggled: Set<u64> = Set.new<u64>()
+    /// Names each row to the list, which keeps the place in the page by them. A reload keeps the
+    /// names of the rows it leaves alone or edits, wherever they move to.
+    pub rows: Vec<u32> = []
+    /// Each row's texts as find searches them, made once the find bar first opens on it.
+    pub find_texts: Option<Vec<Vec<str>>> = .None
+}
+
+/// When the file was last written, or none if it can’t be read.
+pub fn modified(path: str) -> Option<i64> needs { std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.metadata(path) else { return .None }
+    .Some(info.modified_ns)
+}
+
+pub fn LoadedDoc.load(path: str, version: u64) -> LoadedDoc needs { std.sys.Fs } {
+    let path = data.files.normalize(path)
+    let d = LoadedDoc { modified: modified(path), path, version }
+    match (try data.files.read_document(d.path)) {
+        .Ok(text) => {
+            d.doc = doc.parse(text, d.path)
+            d.gaps = doc.gaps(d.doc.blocks)
+            for i in 0..d.doc.blocks.len() { d.rows.push(i.to_u32()) }
+        }
+        .Err(e) => d.error = .Some(e)
+    }
+    d
+}
+
+pub fn LoadedDoc.title(d: LoadedDoc) -> str { d.doc.title.clone() ?? data.files.display_name(d.path) }
+
+pub fn LoadedDoc.keeping(move d: LoadedDoc, move old: Option<LoadedDoc>) -> LoadedDoc {
+    let .Some(old) = move old else { return d }
+    d.rows = kept_rows(old, d)
+    if old.doc.details == d.doc.details { d.toggled = move old.toggled }
+    d
+}

@@ -1,0 +1,33 @@
+namespace kit
+
+/// `text` with a `|` wherever a line may break.
+fn marked(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for b in line_breaks(text) {
+        let piece: view str = text[from..b]
+        out = "${out}${piece}|"
+        from = b
+    }
+    let rest: view str = text[from..text.len()]
+    "${out}${rest}"
+}
+
+test "ascii breaks where Chromium breaks it" {
+    assert marked("one two  three") == "one |two  |three"
+    assert marked("well-known a-1 -1 (see) x") == "well-|known |a-|1 |-1 |(see) |x"
+    assert marked("https://a.b/c?d=e&f") == "https://a.b/c?|d=e&f"
+    assert marked("fn(a)[0]{b}") == "fn(a)|[0]|{b}"
+    assert marked("a\nb c") == "a\nb |c"
+}
+
+test "the rest breaks by Unicode's rules" {
+    assert marked("a — b—c") == "a |— |b|—|c"
+    assert marked("“quoted” words") == "“quoted” |words"
+    assert marked("10–20") == "10–|20"
+    assert marked("wait… then") == "wait… |then"
+    assert marked("日本語、です。") == "日|本|語、|で|す。"
+    assert marked("a\u{00A0}b c") == "a\u{00A0}b |c"
+    assert marked("👩‍👩‍👧 👍🏽x") == "👩‍👩‍👧 |👍🏽|x"
+    assert marked("use \u{2009}code\u{2009} here") == "use |\u{2009}|code\u{2009} |here"
+}

@@ -628,6 +628,7 @@ priv fn record_inlines(text: [u8], mut inlines: Inlines, mut out: std.bytes.Byte
             .Text { text: t } => { out.push_str("T:"); push_quoted(mut out, t) }
             .Code { text: t } => { out.push_str("C:"); push_quoted(mut out, t) }
             .Html { text: t } => { out.push_str("H:"); push_quoted(mut out, t) }
+            .Math(t) => { out.push_str("M:"); push_quoted(mut out, t) }
             .Autolink { kind, text: t, safe } => {
                 let k = match kind { .Uri => "u", .Email => "e", .Address => "a", .Www => "w" }
                 let sf = if safe { "1" } else { "0" }

@@ -1,0 +1,401 @@
+/// Layout dimension: exact rational (`num / den`).
+///
+/// TeX layout is ratios of integers (font units, mu = 1/18 em, style scales). Floats never appear
+/// as calculation terminals.
+namespace media.tex
+
+/// TeX-style dimension: width, height, depth, italic correction, mu.
+///
+/// One unit is one em at the current math style unless a function says otherwise.
+pub struct Dim {
+    priv r: rational.Rational
+    priv nan: bool
+}
+
+/// The dimension units the reader accepts, with how many of each make one em (`pt` is a tenth of
+/// an em here, `mu` is 1/18). `bp` reads as `pt` and no unit as `em`, see `Dim.in_em`.
+priv const UNITS: [(str, i64); 3] = [("em", 1), ("mu", 18), ("pt", 10)]
+
+/// What latex-rust's 128-bit integers hold: past it, a result is not a number.
+priv const WIDE_BITS: u64 = 127
+
+priv fn fits(x: std.bigint.BigInt) -> bool { x.bit_len() <= WIDE_BITS }
+
+priv fn big(n: i64) -> std.bigint.BigInt { std.bigint.BigInt.from_i64(n) }
+
+priv fn raw(num: std.bigint.BigInt, den: std.bigint.BigInt) -> Dim {
+    if den.is_zero() { return Dim.nan() }
+    if num.is_zero() { return Dim.zero() }
+    let (n, d) = if den.is_neg() { (num.neg(), den.neg()) } else { (num.clone(), den.clone()) }
+    match (try rational.Rational.from_bigint_ratio(n, d)) {
+        .Ok(r) => Dim { r, nan: false }
+        .Err(_) => Dim.nan()
+    }
+}
+
+/// Both parts in 63 bits, where no step of latex-rust's arithmetic can pass 127.
+priv fn small(d: Dim) -> bool {
+    match (try d.r.to_ratio_i64()) {
+        .Ok(pair) => pair.1 < 9_223_372_036_854_775_808 && pair.0 != std.i64.MIN
+        .Err(_) => false
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Op { Add, Sub, Mul, Div }
+
+priv fn binop(a: Dim, b: Dim, op: Op) -> Dim {
+    if a.nan || b.nan { return Dim.nan() }
+    if small(a) && small(b) {
+        let r = match op {
+            .Add => a.r.add(b.r)
+            .Sub => a.r.sub(b.r)
+            .Mul => a.r.mul(b.r)
+            .Div => {
+                if b.r.is_zero() { return Dim.nan() }
+                match (try a.r.div(b.r)) {
+                    .Ok(q) => q
+                    .Err(_) => return Dim.nan()
+                }
+            }
+        }
+        return Dim { r, nan: false }
+    }
+    let an = a.r.num()
+    let ad = a.r.den()
+    let bn = b.r.num()
+    let bd = b.r.den()
+    match op {
+        .Add | .Sub => {
+            let left = an.mul(bd)
+            let right = bn.mul(ad)
+            let n = if op is .Add { left.add(right) } else { left.sub(right) }
+            let den = ad.mul(bd)
+            if !fits(left) || !fits(right) || !fits(n) || !fits(den) { return Dim.nan() }
+            raw(n, den)
+        }
+        .Mul => {
+            let n = an.mul(bn)
+            let den = ad.mul(bd)
+            if !fits(n) || !fits(den) { return Dim.nan() }
+            raw(n, den)
+        }
+        .Div => {
+            if bn.is_zero() { return Dim.nan() }
+            let n = an.mul(bd)
+            let den = ad.mul(bn)
+            if !fits(n) || !fits(den) { return Dim.nan() }
+            raw(n, den)
+        }
+    }
+}
+
+priv fn Dim.nan() -> Dim { Dim { r: rational.Rational.zero(), nan: true } }
+
+/// Zero em.
+pub fn Dim.zero() -> Dim { Dim { r: rational.Rational.zero(), nan: false } }
+
+/// One em.
+pub fn Dim.one() -> Dim { Dim { r: rational.Rational.one(), nan: false } }
+
+/// Integer em count.
+pub fn Dim.from_i64(v: i64) -> Dim { Dim { r: rational.Rational.from_i64(v), nan: false } }
+
+/// Exact rational `num / den` em. `den == 0` yields NaN.
+pub fn Dim.ratio(num: i64, den: i64) -> Dim {
+    if den == 0 { return Dim.nan() }
+    match (try rational.Rational.from_ratio(num, den)) {
+        .Ok(r) => Dim { r, nan: false }
+        .Err(_) => Dim.nan()
+    }
+}
+
+priv fn all_digits(s: str) -> bool {
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+/// Parse a decimal string (optional sign, fraction, `e` exponent).
+pub fn Dim.parse(s: str) -> Dim {
+    let t = s.trim()
+    if t.is_empty() || std.text.eq_ignore_ascii_case(t, "nan") { return Dim.nan() }
+    let rest: view str = t
+    let neg = false
+    if rest.starts_with("-") {
+        rest = rest[1..]
+        neg = true
+    } else if rest.starts_with("+") {
+        rest = rest[1..]
+    }
+    let mant: view str = rest
+    let exp_s: Option<view str> = .None
+    for i in 0..rest.len() {
+        if rest.byte(i) is 'e' | 'E' {
+            mant = rest[..i]
+            exp_s = .Some(rest[i + 1..])
+            break
+        }
+    }
+    let ip: view str = mant
+    let fp: view str = ""
+    for i in 0..mant.len() {
+        if mant.byte(i) == '.' {
+            ip = mant[..i]
+            fp = mant[i + 1..]
+            break
+        }
+    }
+    if ip.is_empty() && fp.is_empty() { return Dim.nan() }
+    if !all_digits(ip) || !all_digits(fp) { return Dim.nan() }
+    let ten = big(10)
+    let num = std.bigint.BigInt.zero()
+    for i in 0..ip.len() + fp.len() {
+        let c = if i < ip.len() { ip.byte(i) } else { fp.byte(i - ip.len()) }
+        num = num.mul(ten).add(big((c - '0').to_i64()))
+        if !fits(num) { return Dim.nan() }
+    }
+    let den = std.bigint.BigInt.one()
+    for _ in 0..fp.len() {
+        den = den.mul(ten)
+        if !fits(den) { return Dim.nan() }
+    }
+    if exp_s is .Some(es) {
+        let e = parse_i32(es)
+        let .Some(e) = e else { return Dim.nan() }
+        if e > 0 {
+            for _ in 0..e {
+                num = num.mul(ten)
+                if !fits(num) { return Dim.nan() }
+            }
+        } else {
+            for _ in 0..(0 - e) {
+                den = den.mul(ten)
+                if !fits(den) { return Dim.nan() }
+            }
+        }
+    }
+    if neg { num = num.neg() }
+    raw(num, den)
+}
+
+/// Rust's `str::parse::<i32>`: an optional sign and digits, in range.
+priv fn parse_i32(s: str) -> Option<i64> {
+    let digits: view str = s
+    let neg = false
+    if s.starts_with("-") {
+        digits = s[1..]
+        neg = true
+    } else if s.starts_with("+") {
+        digits = s[1..]
+    }
+    if digits.is_empty() || !all_digits(digits) { return .None }
+    let v: i64 = 0
+    for i in 0..digits.len() {
+        v = v * 10 + (digits.byte(i) - '0').to_i64()
+        if v > 2_147_483_648 { return .None }
+    }
+    if neg { return .Some(0 - v) }
+    if v > 2_147_483_647 { return .None }
+    .Some(v)
+}
+
+/// Font design units → em.
+pub fn Dim.from_font_units(units: i64, units_per_em: u16) -> Dim { Dim.ratio(units, units_per_em.to_i64()) }
+
+/// One mu = 1/18 em.
+pub fn Dim.mu() -> Dim { Dim.ratio(1, 18) }
+
+/// em → mu.
+pub fn Dim.to_mu(d: Dim) -> Dim { d.mul(Dim.from_i64(18)) }
+
+/// mu → em.
+pub fn Dim.from_mu(mu: Dim) -> Dim { mu.div(Dim.from_i64(18)) }
+
+pub fn Dim.add(a: Dim, b: Dim) -> Dim { binop(a, b, .Add) }
+pub fn Dim.sub(a: Dim, b: Dim) -> Dim { binop(a, b, .Sub) }
+pub fn Dim.mul(a: Dim, b: Dim) -> Dim { binop(a, b, .Mul) }
+pub fn Dim.div(a: Dim, b: Dim) -> Dim { binop(a, b, .Div) }
+
+pub fn Dim.neg(d: Dim) -> Dim {
+    if d.nan { return Dim.nan() }
+    Dim { r: d.r.neg(), nan: false }
+}
+
+/// Absolute value. NaN stays NaN.
+pub fn Dim.abs(d: Dim) -> Dim {
+    if d.nan { return Dim.nan() }
+    Dim { r: d.r.abs(), nan: false }
+}
+
+/// Larger of two dimensions. If either is NaN, returns the first.
+pub fn Dim.max(a: Dim, b: Dim) -> Dim {
+    if a.cmp(b) is .Some(.Less) { b.clone() } else { a.clone() }
+}
+
+/// Smaller of two dimensions. If either is NaN, returns the first.
+pub fn Dim.min(a: Dim, b: Dim) -> Dim {
+    if a.cmp(b) is .Some(.Greater) { b.clone() } else { a.clone() }
+}
+
+/// `max(self, 0)`.
+pub fn Dim.clamp_nonneg(d: Dim) -> Dim { d.max(Dim.zero()) }
+
+pub fn Dim.is_nan(d: Dim) -> bool { d.nan }
+
+/// True only for a finite zero.
+pub fn Dim.is_zero(d: Dim) -> bool { !d.nan && d.r.is_zero() }
+
+/// Total order on finite values. `None` if either is NaN.
+pub fn Dim.cmp(a: Dim, b: Dim) -> Option<Ordering> {
+    if a.nan || b.nan { return .None }
+    .Some(a.r.cmp(b.r))
+}
+
+/// Finite equality. NaN is never equal.
+pub fn Dim.eq_dim(a: Dim, b: Dim) -> bool { a.cmp(b) is .Some(.Equal) }
+
+pub fn Dim.lt(a: Dim, b: Dim) -> bool { a.cmp(b) is .Some(.Less) }
+pub fn Dim.gt(a: Dim, b: Dim) -> bool { a.cmp(b) is .Some(.Greater) }
+pub fn Dim.le(a: Dim, b: Dim) -> bool { a.cmp(b) is .Some(.Less) | .Some(.Equal) }
+pub fn Dim.ge(a: Dim, b: Dim) -> bool { a.cmp(b) is .Some(.Greater) | .Some(.Equal) }
+
+/// Whether the value is below zero. False for NaN.
+pub fn Dim.is_neg(d: Dim) -> bool { !d.nan && d.r.is_neg() }
+
+/// Whether the value is above zero. False for NaN.
+pub fn Dim.is_pos(d: Dim) -> bool { !d.nan && d.r.is_pos() }
+
+/// The decimal expansion of `num / den` to `cap` places, cut not rounded, and whether it's whole.
+priv fn expand_decimal(num: std.bigint.BigInt, den: std.bigint.BigInt, cap: u64) -> (str, bool) {
+    if num.is_zero() { return ("0.0", true) }
+    let s = ""
+    if num.is_neg() { s.push("-") }
+    let d = den.abs()
+    let split = (try num.abs().div_rem(d))
+    let .Ok(parts) = split else { return ("0.0", true) }
+    let n = parts.1.clone()
+    s.push(parts.0.to_str())
+    if n.is_zero() {
+        s.push(".0")
+        return (s, true)
+    }
+    s.push(".")
+    let ten = big(10)
+    let digits: u64 = 0
+    // Long division, cap at `cap` digits.
+    while digits < cap && !n.is_zero() {
+        let step = (try n.mul(ten).div_rem(d))
+        let .Ok(qr) = step else { break }
+        s.push(qr.0.to_str())
+        n = qr.1.clone()
+        digits += 1
+    }
+    // Trim trailing zeros but keep one fractional digit.
+    while s.ends_with("0") && !s.ends_with(".0") { s = s[..s.len() - 1].clone() }
+    (s, n.is_zero())
+}
+
+/// Decimal string for tests and debug. Finite values are exact up to 24 fractional digits.
+pub fn Dim.to_dec_string(d: Dim) -> str {
+    if d.nan { return "NaN" }
+    expand_decimal(d.r.num(), d.r.den(), 24).0
+}
+
+/// `d` read in `unit`, as ems. `None` for a unit the reader does not accept.
+pub fn Dim.in_em(d: Dim, unit: str) -> Option<Dim> {
+    let name = if unit == "" { "em" } else if unit == "bp" { "pt" } else { unit }
+    for u in UNITS {
+        if u.0 == name { return .Some(d.div(Dim.from_i64(u.1))) }
+    }
+    .None
+}
+
+/// Shortest decimal form for SVG attributes.
+pub fn Dim.to_svg_string(d: Dim) -> str { d.to_dec_string() }
+
+priv fn pow2(bits: u64) -> std.bigint.BigInt { std.bigint.BigInt.one().shl(bits) }
+
+/// Decode IEEE-754 binary32 bits into an exact rational.
+pub fn Dim.from_ieee32_bits(bits: u32) -> Dim {
+    let sign = (bits >> 31) != 0
+    let exp = ((bits >> 23) & 0xff).to_i64()
+    let frac = (bits & 0x7f_ffff).to_i64()
+    if exp == 255 { return Dim.nan() }
+    let num: i64 = 0
+    let sh: i64 = 0
+    if exp == 0 {
+        if frac == 0 { return Dim.zero() }
+        num = frac
+        sh = 149
+    } else {
+        num = frac + 8_388_608
+        sh = 150 - exp
+    }
+    let n = big(num)
+    let d = std.bigint.BigInt.one()
+    if sh >= 0 {
+        if sh >= 127 { return Dim.nan() }
+        d = pow2(sh.to_u64())
+    } else {
+        n = n.shl((0 - sh).to_u64())
+        if !fits(n) { return Dim.nan() }
+    }
+    if sign { n = n.neg() }
+    raw(n, d)
+}
+
+/// Encode as IEEE-754 binary32 bits (round-to-nearest-even).
+pub fn Dim.to_ieee32_bits(x: Dim) -> u32 {
+    if x.nan { return 0x7fc0_0000 }
+    if x.r.is_zero() { return 0 }
+    let sign: u32 = if x.r.is_neg() { 0x8000_0000 } else { 0 }
+    let n = x.r.num().abs()
+    let d = x.r.den()
+    let two = big(2)
+    // Find e such that 2^e <= n/d < 2^{e+1}.
+    let e: i64 = 0
+    if n < d {
+        let t = n.clone()
+        while t < d {
+            t = t.mul(two)
+            e -= 1
+            if e < -149 { return sign }
+        }
+    } else {
+        let t = d.clone()
+        let half = n.shr(1)
+        while t <= half {
+            t = t.mul(two)
+            e += 1
+            if e > 127 { return sign | 0x7f80_0000 }
+        }
+    }
+    // mantissa: floor((n/d) / 2^(e-23)) = floor(n * 2^(23-e) / d)
+    let shift = 23 - e
+    let scaled = if shift > 0 { n.shl(shift.to_u64()) } else { n.shr((0 - shift).to_u64()) }
+    let split = (try scaled.div_rem(d))
+    let .Ok(parts) = split else { return 0x7fc0_0000 }
+    let mant = parts.0.to_u64_wrapping()
+    let twice = parts.1.mul(two)
+    // round to nearest even
+    if twice > d || (twice == d && mant & 1 == 1) { mant += 1 }
+    if mant >= 16_777_216 {
+        mant = mant >> 1
+        e += 1
+    }
+    if e > 127 { return sign | 0x7f80_0000 }
+    if e < -126 {
+        // subnormal
+        let sub_shift = -126 - e
+        if sub_shift >= 24 { return sign }
+        mant = mant >> sub_shift.to_u64()
+        return sign | (mant.to_u32() & 0x7f_ffff)
+    }
+    let biased = (e + 127).to_u32()
+    sign | (biased << 23) | (mant.to_u32() & 0x7f_ffff)
+}
+
+/// The value as a float, for the host's own sums (never for layout).
+pub fn Dim.to_f32(x: Dim) -> f32 { std.f32.from_bits(x.to_ieee32_bits()) }

@@ -1,0 +1,254 @@
+namespace companion.client
+
+/// What a request came with.
+priv struct Sent {
+    url: str
+    authorization: str
+    request: Request
+}
+
+/// Records requests and answers with a canned response.
+priv layer Fake(sent: std.sync.Channel<Sent>, status: u16, body: str): Transport {
+    fn send(url: str, authorization: str, request: Request) -> (u16, Vec<u8>) fails { companion.types.Failed } {
+        let _ = sent.try_send(.{ url: url.clone(), authorization: authorization.clone(), request: .{ method: request.method, path: request.path.clone(), body: request.body.clone() } })
+        let bytes: [u8] = body
+        (status, bytes.to_vec())
+    }
+}
+
+/// What was sent last.
+priv fn last(sent: std.sync.Channel<Sent>) -> Sent fails { std.NotFound } {
+    let found: Option<Sent> = .None
+    while sent.try_recv() is .Ok(s) { found = .Some(s) }
+    if move found is .Some(s) { return s }
+    fail std.NotFound {}
+}
+
+priv fn json(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
+
+test "sends basic auth and scopes requests to a folder" {
+    let sent = std.sync.Channel.unbounded<Sent>()
+    defer sent.release()
+    provide { Fake(sent, 200, "{\"data\":[]}") } {
+        assert Client.new("http://127.0.0.1:9", "secret").list_models("/my docs")?.is_empty()
+    }
+    let s = last(sent)?
+    assert s.url == "http://127.0.0.1:9/api/model?location%5Bdirectory%5D=%2Fmy%20docs"
+    assert s.authorization == "Basic b3BlbmNvZGU6c2VjcmV0"
+}
+
+test "surfaces the server error message" {
+    let sent = std.sync.Channel.unbounded<Sent>()
+    defer sent.release()
+    provide { Fake(sent, 400, "{\"error\":{\"message\":\"Unknown model\"}}") } {
+        assert (try Client.new("http://x", "p").prompt("ses_1", "hi")) is .Err(e) && e == HttpError.new(400, "Unknown model")
+    }
+    assert last(sent)?.request.body == .Some(json("{\"text\":\"hi\"}")?)
+    assert HttpError.from_body(500, "").message == "OpenCode returned an error (500)."
+    assert HttpError.from_body(500, "{\"message\":\"Plain\"}").message == "Plain"
+    assert HttpError.from_body(502, " Bad gateway\n").message == "Bad gateway"
+    assert HttpError.from_body(502, std.text.repeat("é", 300)).message == std.text.repeat("é", 200)
+}
+
+test "replies to permissions with the decision and an optional message" {
+    let sent = std.sync.Channel.unbounded<Sent>()
+    defer sent.release()
+    let c = Client.new("http://x", "p")
+    provide { Fake(sent, 204, "") } {
+        c.reply_permission("ses_1", "per_1", .Reject, .Some("No thanks"))?
+        let s = last(sent)?
+        assert s.url == "http://x/api/session/ses_1/permission/per_1/reply"
+        assert s.request.method == .Post
+        assert s.request.body == .Some(json("{\"decision\":\"reject\",\"message\":\"No thanks\"}")?)
+        c.reply_permission("ses_1", "per_2", .Once, .None)?
+        assert last(sent)?.request.body == .Some(json("{\"decision\":\"once\"}")?)
+    }
+}
+
+test "creates a locked-down session in the folder" {
+    let sent = std.sync.Channel.unbounded<Sent>()
+    defer sent.release()
+    let c = Client.new("http://x", "p")
+    provide { Fake(sent, 200, "{\"data\":{\"id\":\"ses_9\"}}") } {
+        let id = c.create_session("/docs", ModelRef.parse("openrouter/inclusionai/ling"), companion.logic.session_permissions("/docs", "/notion"))?
+        assert id == "ses_9"
+        let .Some(body) = last(sent)?.request.body else { fail std.NotFound {} }
+        assert body.get("location")? == json("{\"directory\":\"/docs\"}")?
+        assert body.get("model")? == json("{\"providerID\":\"openrouter\",\"id\":\"inclusionai/ling\"}")?
+        assert body.get("permissions")? == json("[{\"action\":\"shell\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"bash\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"edit\",\"resource\":\"*\",\"effect\":\"ask\"}]")?
+        let _ = c.create_session("/docs", .None, [])?
+        assert last(sent)?.request.body is .Some(plain) && plain.get_view("model").is_none()
+    }
+}
+
+test "builds the other endpoints" {
+    let sent = std.sync.Channel.unbounded<Sent>()
+    defer sent.release()
+    let c = Client.new("http://x", "p")
+    provide { Fake(sent, 204, "") } {
+        c.set_instructions("ses_1", "mdow", "Be brief.")?
+        let s = last(sent)?
+        assert s.request.method == .Put
+        assert s.url == "http://x/api/experimental/session/ses_1/instructions/entries/mdow"
+        c.interrupt("ses_1")?
+        assert last(sent)?.request.path == "/api/session/ses_1/interrupt"
+        c.switch_model("ses_1", .{ provider_id: "opencode", id: "m" })?
+        assert last(sent)?.request.body == .Some(json("{\"model\":{\"providerID\":\"opencode\",\"id\":\"m\"}}")?)
+    }
+    assert c.event_url("/docs") == "http://x/api/event?location%5Bdirectory%5D=%2Fdocs"
+}
+
+test "decodes models and the default" {
+    let sent = std.sync.Channel.unbounded<Sent>()
+    defer sent.release()
+    let c = Client.new("http://x", "p")
+    provide { Fake(sent, 200, "{\"data\":[{\"id\":\"a\",\"providerID\":\"p\",\"name\":\"A\",\"status\":\"active\",\"cost\":[]},{\"id\":\"b\"}]}") } {
+        assert c.list_models("/")? == [.{ id: "a", provider_id: "p", name: .Some("A"), status: .Some("active") }]
+    }
+    provide { Fake(sent, 200, "{\"data\":null}") } { assert c.default_model("/")? == .None }
+    provide { Fake(sent, 200, "{\"data\":{\"id\":\"s\",\"outcome\":\"succeeded\",\"time\":{\"created\":1,\"updated\":2,\"idle\":3}}}") } {
+        assert c.get_session("s")? == .{ id: "s", outcome: .Some("succeeded"), idle: .Some(3.0) }
+    }
+}
+
+test "splits model values on the first slash" {
+    assert ModelRef.parse("openrouter/inclusionai/ling") == .Some(.{ provider_id: "openrouter", id: "inclusionai/ling" })
+    assert ModelRef.parse("no-slash") == .None
+    assert ModelRef.parse("/x") == .None
+    assert ModelRef.parse("x/") == .None
+}
+
+test "signs in to the private server" {
+    assert basic_auth("pw") == "Basic b3BlbmNvZGU6cHc="
+}
+
+test "a value is escaped as encodeURIComponent escapes it" {
+    assert encode_component("a-_.!~*'()/é ?&=") == "a-_.!~*'()%2F%C3%A9%20%3F%26%3D"
+}
+
+test "nothing is sent to another computer" {
+    for url in ["http://127.0.0.1:4096/api", "http://127.1.2.3", "http://[::1]:80/x"] { assert is_loopback(url) }
+    for url in [
+        "http://192.168.1.4:4096/", "http://127.0.0.1.example.com/", "http://127.0.0.1@example.com/", "https://127.0.0.1/",
+        "http://example.com/127.0.0.1", "http://localhost.example.com", "127.0.0.1:4096", "",
+    ] { assert !is_loopback(url) }
+}
+
+test "talks HTTP to a server on this computer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = companion.testing.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let c = Client.new("http://127.0.0.1:$port/", "secret")
+        let first = scope {
+            let server = fork {
+                let requests: Vec<str> = []
+                for answer in [("200 OK", "{\"data\":{\"id\":\"ses_é\"}}"), ("404 Not Found", "{\"message\":\"No such chat\"}"), ("204 No Content", "")] {
+                    let (fd, request) = companion.testing.accept(listener)?
+                    companion.testing.reply(fd, answer.0, answer.1)
+                    std.sys.Net.close_quiet(move fd)
+                    requests.push(request)
+                }
+                requests
+            }
+            provide { Loopback } {
+                let made = try c.create_session("/my docs", .None, [])
+                assert made == .Ok("ses_é")
+                let said = try c.prompt("ses_1", "“hi”")
+                assert said is .Err(e) && e == HttpError.new(404, "No such chat")
+                assert (try c.interrupt("ses_1")).is_ok()
+            }
+            std.tasks.Task.join(move server)?
+        }
+        assert first[0].starts_with("POST /api/session HTTP/1.1\r\n")
+        assert first[0].lower().contains("\r\nauthorization: basic b3blbmnvzgu6c2vjcmv0\r\n")
+        assert first[0].lower().contains("\r\ncontent-type: application/json")
+        assert first[0].ends_with("{\"location\":{\"directory\":\"/my docs\"},\"permissions\":[]}")
+        assert first[1].ends_with("{\"text\":\"“hi”\"}")
+        assert first[2].starts_with("POST /api/session/ses_1/interrupt HTTP/1.1\r\n")
+    }
+}
+
+test "a server that isn't there is an error with no status" {
+    provide { std.sys.Host } {
+        let listener = companion.testing.listen()?
+        let found = try std.sys.Net.local_port(listener)
+        std.sys.Net.close_quiet(move listener)
+        let port = found?
+        provide { Loopback } {
+            let .Err(e) = try Client.new("http://127.0.0.1:$port", "p").interrupt("s") else { fail std.NotFound {} }
+            assert e.status == 0 && !e.message.is_empty()
+            let .Err(away) = try Client.new("http://192.0.2.1:80", "p").interrupt("s") else { fail std.NotFound {} }
+            assert away.status == 0 && away.message.contains("isn’t on this computer")
+        }
+    }
+}
+
+test "the event stream reconnects, says so, and ends with its task" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = companion.testing.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let c = Client.new("http://127.0.0.1:$port", "secret")
+        let items = std.sync.Channel.unbounded<StreamItem>()
+        defer items.release()
+        let stopped = std.sync.Channel.unbounded<bool>()
+        defer stopped.release()
+        scope {
+            let server = fork {
+                let (first, request) = companion.testing.accept(listener)?
+                assert request.starts_with("GET /api/event?location%5Bdirectory%5D=%2Fdocs HTTP/1.1\r\n")
+                assert request.lower().contains("accept: text/event-stream")
+                companion.testing.begin_events(first)
+                // An event cut mid-character, and one that isn't JSON.
+                let event: [u8] = "data: {\"type\":\"é\"}\n\n"
+                let _ = try std.sys.Net.send(first, "F\r\n")
+                let _ = try std.sys.Net.send(first, event[..15])
+                let _ = try std.sys.Net.send(first, "\r\n${companion.testing.hex(event.len - 15)}\r\n")
+                let _ = try std.sys.Net.send(first, event[15..])
+                let _ = try std.sys.Net.send(first, "\r\n")
+                companion.testing.chunk(first, ": heartbeat\n\ndata: nonsense\n\n")
+                std.sys.Net.close_quiet(move first)
+                let (second, _) = companion.testing.accept(listener)?
+                companion.testing.begin_events(second)
+                companion.testing.chunk(second, "data: {\"id\":\"2\",\"type\":\"b\"}\n\n")
+                // The stream stays open and says nothing: only its task ending ends it.
+                let _ = stopped.recv_timeout(20_000_000_000)
+                std.sys.Net.close_quiet(move second)
+            }
+            let stream = fork { try stream_events(c, "/docs", { move item => let _ = items.send(item) }) }
+            let seen: Vec<StreamItem> = []
+            while seen.len() < 4 && (move items.recv_timeout(10_000_000_000)) is .Ok(item) { seen.push(item) }
+            std.tasks.Task.cancel(move stream)
+            let _ = stopped.send(true)
+            std.tasks.Task.join(move server)?
+            assert seen.len() == 4
+            assert seen[0] == .Opened { reconnected: false }
+            assert seen[1] is .Event(a) && a.kind == "é"
+            assert seen[2] == .Opened { reconnected: true }
+            assert seen[3] is .Event(b) && b.kind == "b" && b.id == .Some("2")
+        }
+    }
+}
+
+test "a refused event stream isn't tried again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = companion.testing.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let c = Client.new("http://127.0.0.1:${std.sys.Net.local_port(listener)?}", "wrong")
+        scope {
+            let server = fork {
+                let (fd, _) = companion.testing.accept(listener)?
+                companion.testing.reply(fd, "401 Unauthorized", "")
+                std.sys.Net.close_quiet(move fd)
+            }
+            let ended = try stream_events(c, "/docs", { move _ => () })
+            assert ended is .Err(e) && e == HttpError.new(401, "OpenCode refused Mdow’s connection. Check again to restart it.")
+            std.tasks.Task.join(move server)?
+        }
+    }
+}
+
+test "connects again sooner at first" {
+    assert backoff(1) == 500 && backoff(2) == 1_000 && backoff(4) == 4_000 && backoff(5) == 5_000 && backoff(60) == 5_000
+}

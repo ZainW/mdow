@@ -335,7 +335,7 @@ pub fn checkbox<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, desc
                 border_w: 1.0, border: .Some(if checked { p.accent } else { p.strong_line })
             })
             v.row("b", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: st, align: .Center, justify: .Center }) { mut v =>
-                if checked { kit.icon(mut v, "c", kit.icons.SMALL_CHECK, 10.0, p.paper) }
+                if checked { kit.icon(mut v, "c", kit.icons.CHECK, 10.0, p.paper) }
             }
         }
         v.col("words", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>

@@ -1,0 +1,110 @@
+namespace companion.codex
+
+test "a page is read with permissions of its own" {
+    let page = thread_params("/n/a", "", true)
+    assert page.get_view("sandbox").is_none()
+    let config = page.get("config")?
+    assert companion.acp.string(config, "default_permissions") == PAGE_PROFILE
+    assert config.get("permissions")?.get(PAGE_PROFILE)?.get("filesystem")? ==
+        std.json.Value.parse(r#"{":minimal":"read",":workspace_roots":{".":"read"}}"#)?
+    let document = thread_params("/docs", "", false)
+    assert companion.acp.string(document, "sandbox") == "workspace-write"
+    assert document.get("config")? == std.json.Value.parse(r#"{"mcp_servers":{}}"#)?
+    assert keeps_to_page(std.json.Value.parse(r#"{"activePermissionProfile":{"id":"mdow-page"}}"#)?)
+    assert !keeps_to_page(std.json.Value.parse("{}")?)
+    assert !keeps_to_page(std.json.Value.parse(r#"{"activePermissionProfile":{"id":":workspace"}}"#)?)
+}
+
+test "hunks apply" {
+    let old = "# Note\n\nTeh cat sat on the mat.\n"
+    let diff = "@@ -2,2 +2,2 @@\n \n-Teh cat sat on the mat.\n+The cat sat on the mat.\n"
+    assert apply(old, diff) == .Some("# Note\n\nThe cat sat on the mat.\n")
+    let two = "a\nb\nc\nd\ne\n"
+    let more = "@@ -1,2 +1,2 @@\n-a\n+A\n b\n@@ -4,2 +4,3 @@\n d\n-e\n+E\n+F\n"
+    assert apply(two, more) == .Some("A\nb\nc\nd\nE\nF\n")
+    assert apply("", "@@ -0,0 +1,2 @@\n+hi\n+there\n") == .Some("hi\nthere\n")
+    assert apply("a\n", "@@ -9 +9 @@\n-b\n").is_none()
+}
+
+test "commands read only inside the folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path()
+        let note = "$d/note.md"
+        let read = std.json.Value.parse("""
+            {"id":"x","command":"cat note.md","commandActions":[{"type":"read","command":"cat note.md","name":"note.md","path":${std.json.encode(note)}}]}
+            """)?
+        let c = command_call(read, d)
+        assert companion.acp.string(c, "kind") == "read"
+        assert companion.acp.string(c.get("rawInput")?, "path") == note
+        let other = std.json.Value.parse(r#"{"id":"x","commandActions":[{"type":"read","command":"cat /etc/hosts","name":"hosts","path":"/etc/hosts"}]}"#)?
+        assert companion.acp.string(command_call(other, d), "kind") == "execute"
+        let write = std.json.Value.parse(r#"{"id":"x","commandActions":[{"type":"unknown","command":"rm note.md"}]}"#)?
+        assert companion.acp.string(command_call(write, d), "kind") == "execute"
+        let search = std.json.Value.parse(r#"{"id":"x","commandActions":[{"type":"search","command":"rg cat","query":"cat","path":null}]}"#)?
+        assert companion.acp.string(command_call(search, d), "title") == "Search for cat"
+        let delete = "{\"path\":${std.json.encode(note)},\"kind\":{\"type\":\"delete\"},\"diff\":\"\"}"
+        assert companion.acp.string(change_call("x", std.json.Value.parse("[$delete]")?, d), "kind") == "delete"
+        let outside = std.json.Value.parse("""
+            [{"path":"/etc/hosts","kind":{"type":"update"},"diff":"@@ -1 +1 @@\\n-a\\n+b\\n"},$delete]
+            """)?
+        let denied = change_call("x", outside, d)
+        assert companion.acp.string(denied, "kind") == "other" && !denied.encode().contains("localhost")
+    }
+}
+
+priv fn quoted(word: str) -> str {
+    if word.contains("\\") || word.contains("'") {
+        return "\"${word.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+    }
+    "'$word'"
+}
+
+test "only powershell that reads the folder runs" {
+    if std.os.windows() {
+        provide { std.sys.Host } {
+            let dir = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let d = dir.path()
+            let ps = quoted(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+            let pwsh = quoted(r"C:\Program Files\PowerShell\7\pwsh.exe")
+            assert reads_only("$pwsh -Command 'Get-Content notes.md'", d)
+            for ok in ["Get-Content notes.md", "cat 'my notes.md'", "gci -Recurse -Filter *.md",
+                "Get-Content notes.md | Select-Object -First 20", "Select-String -Pattern teh -Path guide/intro.md",
+                "Get-Content '$d\\guide\\intro.md'"] {
+                assert reads_only("$ps -NoProfile -Command ${quoted(ok)}", d)
+            }
+            for no in [r"Get-Content C:\Users\me\.ssh\id_rsa", r"Get-Content -Path:C:\secret.txt",
+                r"Get-Content \\server\share\a.md", r"Get-Content \secret.txt", r"Get-Content ..\..\secret.txt",
+                "Get-Content env:TOKEN", r"Get-Content 'notes.md'\secret.txt", "Get-Content notes.md\rRemove-Item notes.md",
+                "Get-Content notes.md \\secret.txt", r"Get-Content notes.md,C:\secret.txt", "Get-Content ~/.zshrc",
+                "Get-Content notes.md > copy.md", "Get-Content notes.md | Set-Content copy.md", "Remove-Item notes.md",
+                "Get-ChildItem; Remove-Item notes.md", "Get-Content (Remove-Item notes.md)", "iex notes.md"] {
+                assert !reads_only("$ps -NoProfile -Command ${quoted(no)}", d)
+            }
+            for no in [r"cat 'C:\Users\me\.ssh\id_rsa'", r"cat '\\server\share\a'", "cat 'C:secret'"] {
+                assert !reads_only(no, d)
+            }
+        }
+    }
+}
+
+test "only commands that read the folder run" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path()
+        for ok in ["/usr/bin/bash -lc 'cat notes.md'", "rg -n 'cat|dog' . | head -20",
+            "sed -n '1,80p' notes.md", "find . -name '*.md'", "ls -la", "grep -rn \"Teh\" .",
+            r#"grep -n "costs \$5" notes.md"#] {
+            assert reads_only(ok, d)
+        }
+        for no in ["find . -name '*.md' -delete", "find . -exec rm {} ;", "bash -lc 'cat notes.md > copy.md'",
+            "cat /etc/hosts", "cat ../../.zshrc", "cat ~/.zshrc", "rg --pre=sh x .", "sed -i 's/a/b/' notes.md",
+            "sed -n 'w out' notes.md", "cat notes.md && rm notes.md", "echo \"$(rm -rf .)\"",
+            r#"cat "\\/etc/hosts\n""#, "rm notes.md", "python3 -c 'print(1)'", "cat 'unterminated"] {
+            assert !reads_only(no, d)
+        }
+    }
+}

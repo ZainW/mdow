@@ -1,0 +1,98 @@
+/// Find in the document in front.
+namespace mdow
+
+/// Selects every text of the pane in front's document (⌘A).
+pub fn App.select_all(mut s: App) -> bool {
+    let .Some(d) = s.here().doc else { return false }
+    if d.error.is_some() { return false }
+    let id = s.here().id
+    s.selection.select_all(id)
+    true
+}
+
+pub fn App.close_find(mut s: App) {
+    let .Some(f) = std.mem.take(mut s.find) else { return }
+    s.last_match = .None
+    if !s.find_unvisited && f.current is .Some(current) && s.document(f.pane) is .Some(d) {
+        s.last_match = .Some((f.pane, d.version, current))
+    }
+    s.last_find = f.query.text.clone()
+}
+
+pub fn App.open_find(mut s: App) {
+    let id = s.here().id
+    s.find = .Some(FindState { query: kit.TextEdit.new(s.last_find), pane: id })
+    s.refresh_find()
+    let left: Option<u64> = .None
+    if s.last_match is .Some((pane, version, current)) && pane == id && s.document(id) is .Some(d) && d.version == version {
+        left = .Some(current)
+    }
+    s.find_unvisited = left.is_none()
+    let first = s.first_match_from_origin()
+    if s.find is .Some(f) {
+        f.current = if left is .Some(c) && c < f.matches.len() { left } else { first }
+    }
+}
+
+priv fn App.first_match_from_origin(s: App) -> Option<u64> {
+    let .Some(f) = s.find else { return .None }
+    if f.matches.is_empty() { return .None }
+    .Some(f.matches.find_index({ m => m.row >= s.find_origin }) ?? 0)
+}
+
+pub fn App.refresh_find(mut s: App) {
+    let .Some(f) = s.find else { return }
+    let pane = f.pane
+    let query = f.query.text.clone()
+    let matches: Vec<reader.Match> = []
+    let open = s.pane_mut(pane) { mut p => if p.doc is .Some(d) { matches = reader.find(mut d, query) } }
+    if !open { return }
+    if s.find is .Some(f) {
+        f.current = if matches.is_empty() { .None } else { .Some(std.num.min(f.current ?? 0, matches.len() - 1)) }
+        f.matches = move matches
+    }
+}
+
+pub fn App.find_changed(mut s: App) {
+    s.find_unvisited = false
+    s.refresh_find()
+    let first = s.first_match_from_origin()
+    if s.find is .Some(f) { f.current = first }
+    s.reveal_match()
+}
+
+pub fn App.find_step(mut s: App, forward: bool) {
+    let unvisited = std.mem.replace(mut s.find_unvisited, false)
+    let .Some(f) = s.find else { return }
+    let n = f.matches.len()
+    if n == 0 { return }
+    let next: u64 = match f.current {
+        .None => 0
+        .Some(c) if forward && unvisited => c
+        .Some(c) if forward => (c + 1) % n
+        .Some(c) => (c + n - 1) % n
+    }
+    f.current = .Some(next)
+    s.find_origin = f.matches[next].row
+    s.reveal_match()
+}
+
+/// Scrolls to find's current match, opening what it's folded away in.
+priv fn App.reveal_match(mut s: App) {
+    let .Some(f) = s.find else { return }
+    let .Some(current) = f.current else { return }
+    let pane = f.pane
+    let row = f.matches[current].row
+    let text = f.matches[current].text
+    // A match inside closed details opens them.
+    let closed: Vec<u64> = []
+    if s.document(pane) is .Some(d) && row < d.doc.blocks.len() {
+        for (id, open) in reader.details_around(d.doc.blocks[row], text) {
+            if open == d.toggled.contains(id) { closed.push(id) }
+        }
+    }
+    for id in closed { s.toggle_details(pane, id) }
+    let _ = s.pane_mut(pane) { mut p =>
+        if p.doc is .Some(d) && row < d.rows.len() { p.list.scroll_center_highlight(d.rows[row]) }
+    }
+}

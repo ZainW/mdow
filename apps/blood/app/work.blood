@@ -1,0 +1,64 @@
+/// Work off the window's thread: each package says what it wants done as a value, a worker does
+/// it, and what came of it goes back to the package that asked.
+namespace mdow
+
+pub enum Job {
+    /// Work for one window.
+    Media(u64, media.Job)
+    Search(u64, data.search.Job)
+    Companion(u64, companion.Job)
+    /// Work every window shares.
+    Notion(notion.Job)
+}
+
+pub enum Landed {
+    Media(u64, media.Landed)
+    Search(u64, data.search.Landed)
+    Companion(u64, companion.Landed)
+    Notion(notion.Landed)
+}
+
+/// Takes what the desk's windows have asked for since the last call.
+priv fn Desk.jobs(mut d: Desk) -> Vec<Job> {
+    let out: Vec<Job> = []
+    for s in mut d.windows {
+        let key = s.key
+        for j in std.mem.take(mut s.media.jobs) { out.push(.Media(key, move j)) }
+        for j in std.mem.take(mut s.folder_search.jobs) { out.push(.Search(key, move j)) }
+        for j in std.mem.take(mut s.companion.jobs) { out.push(.Companion(key, move j)) }
+    }
+    for j in std.mem.take(mut d.shared.notion.jobs) { out.push(.Notion(move j)) }
+    out
+}
+
+/// Hands back what came of a job. Its window may have closed since.
+priv fn Desk.land(mut d: Desk, move l: Landed) {
+    match move l {
+        .Media(id, l) => if d.find(id) is .Some(i) {
+            d.windows[i].media.land(move l)
+            d.windows[i].assets_dirty = true
+        }
+        .Search(id, l) => if d.find(id) is .Some(i) { d.windows[i].folder_search.land(move l) }
+        .Companion(id, l) => if d.find(id) is .Some(i) { d.windows[i].companion.land(move l) }
+        .Notion(l) => d.shared.notion.land(move l)
+    }
+}
+
+/// How jobs are done: on workers in the app, at once in a capture, by a fake in a test.
+pub service Work {
+    /// Does `job` and gives each thing that comes of it to `land`.
+    fn run(move job: Job, mut out: Vec<Landed>)
+}
+
+/// Does everything asked for, and what that asks for in turn, before returning.
+priv fn work(mut d: Desk) needs { Work } {
+    loop {
+        let jobs = d.jobs()
+        if jobs.is_empty() { return }
+        for j in move jobs {
+            let out: Vec<Landed> = []
+            Work.run(move j, mut out)
+            for l in move out { d.land(move l) }
+        }
+    }
+}

@@ -39,6 +39,7 @@ pub enum BreakKind {
 pub enum Inline {
     Text { text: [u8] }
     Code { text: [u8] }
+    Math { text: [u8] }
     Html { text: [u8] }
     Autolink { kind: AutoKind, text: [u8], safe: bool }
     Open { tag: Tag }
@@ -172,6 +173,7 @@ priv fn link_dest(s: [u8], sc: InlScratch, t: Target) -> [u8] {
 
 /// Reusable inline scratch arenas shared across an entire document render.
 priv struct InlScratch {
+    priv dollars: bool = false
     priv flavor: Flavor
     priv refs: RefBook
     priv brackets: Vec<Bracket>
@@ -221,6 +223,7 @@ priv fn angle_at(s: [u8], at: u64, flavor: Flavor) -> AutoHit {
 priv fn inl_parse_into(sb: [u8], mut sc: InlScratch) -> bool {
     let bare: AutoHit = if sc.flavor is .Gfm { bare_next(sb, 0) } else { AUTO_NONE }
     let first_hit = inl_special_at_b(sb, 0, auto_start(bare, sb.len))
+    if sc.dollars { first_hit = std.bytes.find_byte(sb, 0, first_hit, '$') }
     if first_hit == sb.len { return false }
     inl_parse_rest(sb, 0, first_hit, bare, mut sc)
     true
@@ -256,6 +259,7 @@ priv fn inl_parse_rest_ex(sb: [u8], from: u64, first_hit: u64, initial: AutoHit,
             else { probe = INL_NONE; bare = bare_next(sb, i); stop = auto_start(bare, slen) }
         }
         let hit = if i == first_hit { i } else { inl_next_special(sb, i, stop, mut mbase, mut mmask) }
+        if sc.dollars { hit = std.bytes.find_byte(sb, i, hit, '$') }
         if hit > i { tr_push_src(mut tr, mut sc.pool, sb, i, hit); i = hit }
         if i >= slen { break }
         if i == stop && probe < slen { bare = bare_next_from(sb, probe_from, probe); probe = INL_NONE; stop = auto_start(bare, slen); if i != stop { continue } }
@@ -274,7 +278,19 @@ priv fn inl_parse_rest_ex(sb: [u8], from: u64, first_hit: u64, initial: AutoHit,
             continue
         }
         let b: u8 = sb[i]
-        if b == '\\' {
+        if b == '$' && sc.dollars {
+            let n = run_len_b(sb, i, slen, b)
+            let end = math_end(sb, i + n, n)
+            if end > 0 {
+                tr_flush(mut tr, mut sc.toks)
+                // Both HTML and formulas are opaque spans. Keep the markers to distinguish them.
+                sc.toks.push(.Html { st: i, en: end })
+                i = end
+            } else {
+                tr_push_src(mut tr, mut sc.pool, sb, i, i + n)
+                i += n
+            }
+        } else if b == '\\' {
             if i + 1u64 >= slen {
                 tr_push_src(mut tr, mut sc.pool, sb, i, i + 1u64); i = i + 1u64
             } else {
@@ -353,6 +369,7 @@ priv fn inl_parse_rest_ex(sb: [u8], from: u64, first_hit: u64, initial: AutoHit,
             } else {
                 // Not a reference: the `&` and the plain run after it stay one text run.
                 let nx: u64 = inl_next_special(sb, i + 1u64, stop, mut mbase, mut mmask)
+                if sc.dollars { nx = std.bytes.find_byte(sb, i + 1, nx, '$') }
                 tr_push_src(mut tr, mut sc.pool, sb, i, nx)
                 i = nx
             }
@@ -402,7 +419,12 @@ priv fn parse_inlines_with(mut inl: InlScratch, mut scratch: Out, text: [u8], em
             .TextSrc { st, en } => if en > st { emit(.Text { text: text[st..en] }) },
             .TextPool { st, en } => if en > st { emit(.Text { text: out_view_range(inl.pool, st, en) }) },
             .Code { st, en } => emit_inline_code(text[st..en], mut scratch, emit),
-            .Html { st, en } => emit(.Html { text: text[st..en] }),
+            .Html { st, en } => {
+                if text[st] == '$' {
+                    let n: u64 = if text[st + 1] == '$' { 2 } else { 1 }
+                    emit(.Math(text[st + n..en - n]))
+                } else { emit(.Html(text[st..en])) }
+            },
             .AutoUri { st, en } => {
                 let url = text[st..en]
                 emit(.Autolink { kind: .Uri, text: url, safe: safe_url_bytes(url) })

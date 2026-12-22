@@ -1,0 +1,13 @@
+/// The companion: a chat beside the document, its edits for review, and what it may do.
+namespace mdow.companion_view
+
+pub enum Msg { None }
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match m { .None => {} }
+}
+
+/// Keys the panel answers to anywhere in the window, while it's open. Whether it used this one.
+pub fn window_key(mut g: mdow.Shared, mut s: mdow.App, key: ui.KeyIn, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } { false }
+
+pub fn panel(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {}
