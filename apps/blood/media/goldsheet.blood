@@ -1,0 +1,52 @@
+/// What `media.tex.parse` makes of each formula of a corpus, written out to compare with what
+/// latex-rust makes of it: the `ok` and `err` lines of the `gold.tsv` that `media-ref formulas` writes.
+///
+///     goldsheet CORPUS OUT     for line n of CORPUS, from 0: `n\tok\t<gold>` or `n\terr\t<message>`
+///
+/// Blood wires services only for the `main` the package's manifest names, which is `media.sheet.main`,
+/// so `sheet gold CORPUS OUT` runs the same thing.
+namespace media.goldsheet
+
+pub bundle Tools = { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+
+/// Rust's `str::lines`: split at each `\n`, one `\r` before it dropped, and no empty last line.
+priv fn lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let end = text.find_from("\n", from) ?? text.len()
+        let cut = if end > from && end < text.len() && text.byte(end - 1) == '\r' { end - 1 } else { end }
+        let line: view str = text[from..cut]
+        out.push(line.to_owned())
+        from = end + 1
+    }
+    out
+}
+
+/// Writes the sheet for `corpus` to `out`. False when either file can't be read or written.
+pub fn sheet(corpus: str, out: str) -> bool needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(corpus)
+    let .Some(text) = read else { return false }
+    let golds = std.bytes.Bytes.new()
+    let n: u64 = 0
+    for tex in lines(text) {
+        let parsed = (try media.tex.parse(media.tex.trim(tex)))
+        match parsed {
+            .Ok(ast) => golds.push_str("$n\tok\t${ast.gold()}\n")
+            .Err(e) => golds.push_str("$n\terr\t${e.to_str()}\n")
+        }
+        n += 1
+    }
+    (try std.sys.Fs.write(out, golds.into_vec())) is .Ok(_)
+}
+
+pub fn main() -> u8 needs { Tools } {
+    let args = std.os.args()
+    let done = if args.len() == 2 {
+        sheet(args[0], args[1])
+    } else {
+        std.sys.Stdio.eprintln("goldsheet CORPUS OUT")
+        false
+    }
+    if done { 0 } else { 1 }
+}
