@@ -160,7 +160,9 @@ pub fn Shared.open(headless: bool, system_dark: bool) -> Shared needs { std.sys.
 
 /// Takes up Omarchy's theme as it is now.
 pub fn Shared.dress(mut g: Shared) {
-    g.omarchy_palette = if g.omarchy.theme is .Some(t) { .Some(look.omarchy.palette(t)) } else { .None }
+    let worn = Option<look.Palette>.None
+    if g.omarchy.theme is .Some(t) { worn = .Some(look.omarchy(t)) }
+    g.omarchy_palette = move worn
 }
 
 /// The palette the settings ask for.
@@ -210,7 +212,8 @@ pub struct App {
     pub notion_token: kit.SecretInput = kit.SecretInput.empty()
     notion_revision: u64 = 0
     /// The Notion pages in front, and whether this window was too, when they were last looked at.
-    notion_front: (Vec<str>, bool) = ([], false)
+    notion_front: Vec<str> = []
+    notion_seen: bool = false
     /// The page whose saved copy the reader was told is out of date.
     notion_told: Option<str> = .None
     pub watcher: data.watch.Watcher = data.watch.Watcher.new()
@@ -313,7 +316,8 @@ fn App.make_room_for_sidebar(mut s: App) -> bool {
 pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs { std.sys.Fs } {
     s.clock = now
     let changed = false
-    for cmd in g.windows.take(s.key) {
+    let told = g.windows.take(s.key)
+    for cmd in move told {
         s.run(mut g, move cmd, mut tx)
         changed = true
     }
@@ -390,15 +394,16 @@ priv fn App.sync_notion(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { s
     }
     let revision = g.notion.revision()
     let news = revision != s.notion_revision
-    if news || ids != s.notion_front.0 || s.focused != s.notion_front.1 {
+    if news || ids != s.notion_front || s.focused != s.notion_seen {
         for id in ids {
-            if !s.notion_front.0.contains(id) {
+            if !s.notion_front.contains(id) {
                 g.notion.opened(id)
                 s.notion_told = .None
             }
             g.notion.read(id, false)
         }
-        s.notion_front = (ids.clone(), s.focused)
+        s.notion_front = ids.clone()
+        s.notion_seen = s.focused
     }
     if !news { return changed }
     s.notion_revision = revision
@@ -568,7 +573,8 @@ pub fn App.handle_changes(mut s: App, changes: [str], mut tx: Tx) -> bool needs 
 priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { std.sys.Fs } {
     let now = s.clock
     let changed = false
-    for r in std.mem.take(mut s.reloads) {
+    let reloads = std.mem.take(mut s.reloads)
+    for r in move reloads {
         if now < r.due {
             tx.wake_at(r.due)
             s.reloads.push(move r)
@@ -602,9 +608,10 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
             // A Notion page, opened before it was saved here.
             let arrived = false
             let reads = fresh.error.is_none()
-            let _ = s.pane_mut(id) { mut p =>
-                arrived = reads && p.doc is .Some(d) && d.error.is_some()
-                p.doc = .Some(fresh.keeping(std.mem.take(mut p.doc)))
+            if s.place_of(id) is .Some((ti, pi)) {
+                let old = std.mem.take(mut s.tabs[ti].panes[pi].doc)
+                arrived = reads && old is .Some(d) && d.error.is_some()
+                s.tabs[ti].panes[pi].doc = .Some(fresh.keeping(move old))
             }
             if arrived && g.notion.page_id(r.path).is_some() {
                 s.prefs = g.prefs.update { mut p => p.note_recent(r.path) }

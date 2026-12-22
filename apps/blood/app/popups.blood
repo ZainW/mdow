@@ -105,7 +105,7 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
             "tab" => s.open_in_front(mut g, path, true)
             "finder" => if page is .Some(url) { tx.open_url(url) } else { tx.reveal_path(path) }
             "path" => tx.copy_text(if page is .Some(url) { url.clone() } else { path.clone() })
-            "remove" => s.prefs = g.prefs.update { mut p => p.recents.retain { r => r != path } }
+            "remove" => s.prefs = g.prefs.update { mut p => p.forget_recent(path) }
             "clear" => s.clear_recents(mut g)
             _ => {}
         }
