@@ -1,12 +1,12 @@
-"""Mrow's icons as a font.
+"""Mdow's icons as a font.
 
 Blood's Linux host draws no vector paths, but it draws text well: antialiased, tinted, any size,
-cached in the glyph atlas. So every icon of `apps/desktop/src/ui/icons.rs` becomes one glyph here,
+cached in the glyph atlas. So every icon in Mdow's two `icons.rs` files becomes a glyph here,
 its strokes turned to outlines, and `kit.icon` draws it as a one-letter run.
 
     uv run --no-project --with fonttools --with skia-pathops python3 kit/tools/icon_font.py
 
-from `apps/blood`. Writes `kit/assets/mrow-icons.ttf` and `kit/icons.blood`; commit both. Run it
+from `apps/blood`. Writes `kit/assets/mdow-icons.ttf` and `kit/icons.blood`; commit both. Run it
 again whenever `icons.rs` changes.
 """
 
@@ -23,7 +23,8 @@ from fontTools.svgLib.path import parse_path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
-SOURCE = os.path.join(KIT, "..", "..", "desktop", "src", "ui", "icons.rs")
+SOURCE = os.path.join(KIT, "..", "..", "rune", "src")
+SOURCES = [("icons.rs", "kit.icons"), ("companion/icons.rs", "kit.companion.icons")]
 UPM = 2048
 FIRST = 0xE000
 KAPPA = 0.5522847498307936
@@ -80,17 +81,16 @@ def shape(tag, a):
     return p
 
 
-def outline(body):
+def outline(elements):
     """The union of everything the body inks, in the icon's own units, y down."""
     parts = []
-    for tag, attrs in ELEMENT.findall(body):
-        a = dict(ATTR.findall(attrs))
+    for tag, a in elements:
         for k in a:
             if k not in ("d", "cx", "cy", "r", "x", "y", "width", "height", "rx", "fill", "stroke", "stroke-width",
-                         "stroke-linecap", "stroke-linejoin", "stroke-dasharray"):
+                         "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "opacity"):
                 sys.exit(f"icon_font: an attribute this script doesn't draw: {k}")
-        # SVG fills by default; a body that wants none says fill="none".
-        if a.get("fill", "currentColor") != "none":
+        # Rune's icon fragments fill by default only if they don't name a stroke.
+        if a.get("fill", "none" if "stroke" in a else "currentColor") != "none":
             filled = shape(tag, a)
             filled.simplify(fix_winding=True)
             parts.append(filled)
@@ -110,65 +110,93 @@ def outline(body):
 
 
 def main():
-    src = open(SOURCE).read()
-    icons = [(m.group(1), m.group(2), float(m.group(3) or 16.0), m.group(4)) for m in ICON.finditer(src)]
-    declared = len(re.findall(r"^icon!\(", src, re.M))
-    if len(icons) != declared:
-        sys.exit(f"icon_font: read {len(icons)} icons of {declared}")
+    icons = []
+    for path, namespace in SOURCES:
+        with open(os.path.join(SOURCE, path), encoding="utf-8") as source:
+            src = source.read()
+        entries = ICON.findall(src)
+        declared = len(re.findall(r"^icon!\(", src, re.M))
+        if len(entries) != declared:
+            sys.exit(f"icon_font: read {len(entries)} icons of {declared} in {path}")
+        for name, ident, view, body in entries:
+            icons.append((namespace, name, ident, float(view or 20), body))
 
     order = [".notdef"]
     glyphs = {".notdef": TTGlyphPen(None).glyph()}
     cmap = {}
-    for i, (name, ident, view, body) in enumerate(icons):
-        gname = "mrow." + ident
+    extra = {}
+
+    def add_glyph(cp, gname, view, elements):
         pen = TTGlyphPen(None)
         scale = UPM / view
         # SVG's y runs down from the top of the box; a font's runs up from the baseline.
         flip = TransformPen(Cu2QuPen(pen, max_err=0.6, reverse_direction=True), (scale, 0, 0, -scale, 0, UPM))
-        outline(body).draw(flip)
+        outline(elements).draw(flip)
         glyphs[gname] = pen.glyph()
         order.append(gname)
-        cmap[FIRST + i] = gname
+        cmap[cp] = gname
+
+    for i, (_, _, ident, view, body) in enumerate(icons):
+        elements = [(tag, dict(ATTR.findall(attrs))) for tag, attrs in ELEMENT.findall(body)]
+        solid = [(tag, a) for tag, a in elements if "opacity" not in a]
+        faded = [(tag, a) for tag, a in elements if "opacity" in a]
+        if faded:
+            if elements != faded + solid or len({a["opacity"] for _, a in faded}) != 1:
+                sys.exit(f"icon_font: {ident} has more than one background opacity")
+            cp = FIRST + len(icons) + len(extra)
+            extra[ident] = (cp, float(faded[0][1]["opacity"]))
+            add_glyph(cp, ident + ".back", view, faded)
+        add_glyph(FIRST + i, ident, view, solid)
 
     fb = FontBuilder(UPM, isTTF=True)
     fb.setupGlyphOrder(order)
     fb.setupCharacterMap(cmap)
     fb.setupGlyf(glyphs)
-    fb.setupHorizontalMetrics({g: (UPM, 0) for g in order})
+    fb.setupHorizontalMetrics({g: (UPM, getattr(glyphs[g], "xMin", 0)) for g in order})
     # The em box is the icon's box: a run as tall as the font size holds the glyph exactly.
     fb.setupHorizontalHeader(ascent=UPM, descent=0, lineGap=0)
-    fb.setupOS2(sTypoAscender=UPM, sTypoDescender=0, sTypoLineGap=0, usWinAscent=UPM, usWinDescent=0,
+    fb.setupOS2(version=4, sTypoAscender=UPM, sTypoDescender=0, sTypoLineGap=0, usWinAscent=UPM, usWinDescent=0,
                 sxHeight=UPM // 2, sCapHeight=UPM, fsSelection=0x40 | 0x80)
-    fb.setupNameTable({"familyName": "Mrow Icons", "styleName": "Regular"})
+    fb.setupNameTable({"familyName": "Mdow Icons", "styleName": "Regular"})
     fb.setupPost()
+    fb.font.recalcTimestamp = False
+    fb.font["head"].created = fb.font["head"].modified = 2082844800
     os.makedirs(os.path.join(KIT, "assets"), exist_ok=True)
-    fb.save(os.path.join(KIT, "assets", "mrow-icons.ttf"))
+    fb.save(os.path.join(KIT, "assets", "mdow-icons.ttf"))
 
     out = [
-        "/// Mrow's icons, one glyph each of `assets/mrow-icons.ttf`. Generated by `tools/icon_font.py`",
-        "/// from `apps/desktop/src/ui/icons.rs`: don't edit by hand.",
+        "/// Mdow's icon glyphs in `assets/mdow-icons.ttf`. Generated by `tools/icon_font.py`",
+        "/// from `apps/rune/src/icons.rs` and `apps/rune/src/companion/icons.rs`: don't edit by hand.",
         "namespace kit.icons",
         "",
         f"pub const COUNT: u64 = {len(icons)}",
         "",
     ]
-    for i, (name, ident, view, body) in enumerate(icons):
-        out.append(f"pub const {name}: kit.Icon = kit.Icon {{ cp: 0x{FIRST + i:04X}u32, view: {view} }}")
     out.append("")
-    out.append("/// Every icon in the order of `icons.rs`, for the gallery.")
+    out.append("/// Both sets in source order, for the gallery.")
     out.append(f"pub const ALL: [kit.Icon; {len(icons)}] = [")
-    for i in range(0, len(icons), 6):
-        out.append("    " + ", ".join(n for n, _, _, _ in icons[i:i + 6]) + ",")
+    for ns, name, _, _, _ in icons:
+        out.append(f"    {ns}.{name},")
     out.append("]")
     out.append("")
-    out.append("/// An icon's name in `icons.rs`, without its `mrow-`.")
+    out.append("/// An icon's Rune name.")
     out.append("pub fn name(i: u64) -> str {")
     out.append("    match i {")
-    for i, (name, ident, view, body) in enumerate(icons):
+    for i, (_, _, ident, _, _) in enumerate(icons):
         out.append(f'        {i} => "{ident}"')
     out.append('        _ => ""')
     out.append("    }")
     out.append("}")
+    for _, namespace in SOURCES:
+        out.extend(["", f"namespace {namespace}", ""])
+        for i, (ns, name, ident, view, _) in enumerate(icons):
+            if namespace != ns:
+                continue
+            layer = ""
+            if ident in extra:
+                cp, opacity = extra[ident]
+                layer = f", back: 0x{cp:04X}u32, back_alpha: {opacity}"
+            out.append(f"pub const {name}: kit.Icon = kit.Icon {{ cp: 0x{FIRST + i:04X}u32, view: {view}{layer} }}")
     open(os.path.join(KIT, "icons.blood"), "w", encoding="utf-8").write("\n".join(out) + "\n")
     print(f"icon_font: {len(icons)} icons")
 

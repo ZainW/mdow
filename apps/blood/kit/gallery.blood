@@ -1,7 +1,7 @@
 /// Every piece of the kit on one sheet, light beside dark, drawn headless to a PNG:
 ///
 ///     blood build kit.gallery.main -o /tmp/kit-gallery
-///     /tmp/kit-gallery out.png ../desktop/assets/fonts kit/assets/mrow-icons.ttf [sheet]
+///     /tmp/kit-gallery out.png ../rune/assets/fonts kit/assets/mdow-icons.ttf [sheet]
 ///
 /// from `apps/blood`. `sheet` is one of `page_name`'s (text, controls, ...); text when left out. The PNG is 2x: measure it against the Rune references.
 namespace kit.gallery
@@ -89,7 +89,7 @@ fn icon_sheet<Msg>(mut v: ui.View<Msg>, p: kit.Pal) {
         kit.icon(mut v, "d", kit.icons.SEARCH, 24.0, p.accent)
         kit.icon(mut v, "e", kit.icons.SEARCH, 32.0, p.green)
         kit.icon(mut v, "f", kit.icons.SIDEBAR, 15.0, p.secondary)
-        kit.icon(mut v, "g", kit.icons.REFRESH, 14.0, p.secondary)
+        kit.icon(mut v, "g", kit.icons.BACK, 14.0, p.secondary)
         kit.icon(mut v, "h", kit.icons.CLOSE, 14.0, p.red)
     }
 }

@@ -71,7 +71,7 @@ pub fn text_input_with<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Fi
             let x = v.style(ui.Style { hover_bg: .Some(p.hover), radius: RADIUS_SM })
             v.row("x", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: x, align: .Center, justify: .Center }) { mut v =>
                 kit.press(mut v, move empty, "Clear", 0u8, "")
-                kit.icon_lit(mut v, "i", kit.icons.SMALL_X, 12.0, p.tertiary, p.text)
+                kit.icon_lit(mut v, "i", kit.icons.CLOSE, 12.0, p.tertiary, p.text)
             }
         }
     }
