@@ -105,8 +105,8 @@ impl ThemePicker {
         }
     }
 
-    /// The choice whose row is lit.
-    fn lit(&self) -> Choice {
+    /// The choice under the pointer, else the one Return keeps: what the window is to wear next.
+    fn next(&self) -> Choice {
         self.hovered.unwrap_or(self.highlighted)
     }
 
@@ -159,7 +159,7 @@ impl ThemePicker {
     }
 
     fn wear(&mut self, tx: &mut Tx) {
-        self.highlighted = self.lit();
+        self.highlighted = self.next();
         self.hovered = None;
         self.worn = self.highlighted;
         self.wear_at = None;
@@ -172,7 +172,7 @@ impl ThemePicker {
             return;
         }
         let n = choices.len() as isize;
-        let at = choices.iter().position(|c| *c == self.lit()).map_or(-by.min(0), |i| {
+        let at = choices.iter().position(|c| *c == self.highlighted).map_or(-by.min(0), |i| {
             // The arrows wrap at the ends; a page stops there.
             let next = i as isize + by;
             if by.abs() == 1 { next.rem_euclid(n) } else { next.clamp(0, n - 1) }
@@ -269,7 +269,14 @@ pub fn view(s: &App, picker: &ThemePicker, p: &Palette, k: &rune_kit::Kit, heigh
                     .pb(4.0),
             );
         }
-        list = list.child(option(choice, choice == picker.lit(), choice == saved, s, p));
+        list = list.child(option(
+            choice,
+            Some(choice) == highlighted,
+            picker.hovered == Some(choice),
+            choice == saved,
+            s,
+            p,
+        ));
     }
     if choices.is_empty() {
         list = list.child(
@@ -380,7 +387,8 @@ fn consequence(s: &App, choice: Option<Choice>) -> &'static str {
     }
 }
 
-fn option(choice: Choice, on: bool, saved: bool, s: &App, p: &Palette) -> El {
+/// `on` is the choice Return keeps; `hovered` has the pointer on it but isn't chosen yet.
+fn option(choice: Choice, on: bool, hovered: bool, saved: bool, s: &App, p: &Palette) -> El {
     let t = choice.palette(&s.prefs, s.system_dark());
     let name = choice.name();
     let mut option = row()
@@ -394,11 +402,15 @@ fn option(choice: Choice, on: bool, saved: bool, s: &App, p: &Palette) -> El {
         .role("option")
         .label(name)
         .checked(on)
-        .fill(if on { p.accent_soft } else { rune::Color::TRANSPARENT })
+        .fill(match (on, hovered) {
+            (true, _) => p.accent_soft,
+            (_, true) => p.hover,
+            _ => rune::Color::TRANSPARENT,
+        })
         .press(p.selected)
         .motion(rune::Spring::NONE)
         .on_pointer_move_local(move |s: &mut App, _, tx: &mut Tx| match s.themes.as_mut() {
-            Some(picker) if picker.lit() != choice => picker.hover(choice),
+            Some(picker) if picker.next() != choice => picker.hover(choice),
             _ => tx.live_only(),
         })
         .on_hover_change(move |s: &mut App, over, _: &mut Tx| {
@@ -652,7 +664,7 @@ mod tests {
     }
 
     fn highlighted(rt: &Runtime<App>) -> &'static str {
-        rt.state.themes.as_ref().unwrap().lit().name()
+        rt.state.themes.as_ref().unwrap().next().name()
     }
 
     #[test]
