@@ -343,6 +343,8 @@ fn choose(s: &mut App, new_tab: bool, tx: &mut Tx) {
     let query = s.quick_open.as_ref().map(|q| q.query.text.clone()).unwrap_or_default();
     let selected = s.quick_open.as_ref().map_or(0, |q| q.selected);
     let list = items(s, &query);
+    // The one that's highlighted: the list may have become shorter since it was chosen.
+    let selected = selected.min(list.len().saturating_sub(1));
     let Some(item) = list.get(selected).cloned() else { return };
     s.quick_open = None;
     match item.action {

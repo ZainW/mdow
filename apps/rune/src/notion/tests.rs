@@ -1093,8 +1093,17 @@ mod in_a_window {
         assert!(text(&rt).contains("Move ingest"));
         set(false);
         run(&mut rt, "gone", |s| !is_on() && s.clock > 0.2);
-        assert!(rt.state.quick_open.is_some());
         assert!(!text(&rt).contains("Move ingest"));
+        // Return takes the row that's highlighted, though a later one was before.
+        rt.update(|s, _| {
+            let q = s.quick_open.as_mut().unwrap();
+            q.query = rune::TextEdit::new("Keyboard Shortcuts");
+            q.query.focused = true;
+            q.selected = 50;
+        });
+        rt.frame(0.05);
+        enter(&mut rt);
+        assert!(rt.state.quick_open.is_none());
         set(true);
         run(&mut rt, "on", |_| status() == Status::On);
         rt.update(|s, tx| s.run(Cmd::OpenFromNotion, tx));
