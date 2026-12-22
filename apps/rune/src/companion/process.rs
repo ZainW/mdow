@@ -4,73 +4,57 @@
 //! well as the usual install folders. Mdow owns its server instead of borrowing the user's
 //! background service, so it controls the credentials and the server's lifetime matches the
 //! app's: it is stopped on quit (`stop_server_process`, from Rune's fast exit), on SIGTERM, SIGINT
-//! and SIGHUP, and an orphan left by a crash is stopped the next time one starts.
+//! and SIGHUP, and an orphan left by a crash is stopped the next time one starts. On Windows the
+//! system ends it with Mdow (`windows.rs`).
 
 use super::logic;
 use super::types::{Availability, RuntimeStatus};
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-unsafe extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-    fn signal(sig: i32, handler: usize) -> usize;
-    fn raise(sig: i32) -> i32;
-    fn atexit(cb: extern "C" fn()) -> i32;
-    fn setsid() -> i32;
-}
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use unix as sys;
+#[cfg(windows)]
+use windows as sys;
 
-const SIGHUP: i32 = 1;
-const SIGINT: i32 = 2;
-const SIGTERM: i32 = 15;
-const SIG_DFL: usize = 0;
+pub use sys::install_cleanup;
+pub(super) use sys::{adopt, command, end, is_executable, program_in};
 
 pub struct Resolved {
     pub path: String,
     pub version: String,
 }
 
-/// The user's login shell PATH, read once (in a few hundred milliseconds) and cached.
-pub fn login_shell_path() -> Option<String> {
-    static PATH: OnceLock<Option<String>> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let marker = logic::PATH_MARKER;
-        let script = format!("printf '{marker}%s{marker}' \"$PATH\"");
-        run(&shell, &["-l", "-i", "-c", &script], Duration::from_secs(4), None)
-            .and_then(|out| logic::parse_shell_path(&out))
-    })
-    .clone()
-}
-
 pub fn search_directories() -> Vec<String> {
     logic::search_directories(
         std::env::var("PATH").ok().as_deref(),
         &logic::home(),
-        login_shell_path().as_deref(),
+        sys::login_shell_path().as_deref(),
     )
 }
 
 /// PATH for the server process, so OpenCode can find git and its own helpers.
 pub fn environment_path() -> String {
-    search_directories().join(":")
-}
-
-pub(super) fn is_executable(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    std::env::join_paths(search_directories())
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 pub fn find() -> Option<String> {
     search_directories()
         .into_iter()
-        .map(|d| Path::new(&d).join("opencode"))
-        .find(|p| is_executable(p))
+        .find_map(|d| program_in(Path::new(&d), "opencode"))
         .map(|p| p.to_string_lossy().into_owned())
 }
 
@@ -119,19 +103,14 @@ pub fn run(
     timeout: Duration,
     path: Option<&str>,
 ) -> Option<String> {
-    let mut command = Command::new(executable);
+    let mut command = command(executable);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(path) = path {
         command.env("PATH", path);
     }
-    // A session of its own, so an interactive login shell can't take over Mdow's terminal.
-    unsafe {
-        command.pre_exec(|| {
-            setsid();
-            Ok(())
-        });
-    }
+    sys::detach(&mut command);
     let mut child = command.spawn().ok()?;
+    adopt(&child);
     let mut stdout = child.stdout.take()?;
     // The output arrives on a channel rather than through `join`: a background process the
     // shell started can hold the pipe open long after the shell is gone.
@@ -147,10 +126,7 @@ pub fn run(
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
-                // The child leads its own session (setsid), so this stops what it started too.
-                unsafe { kill(-(child.id() as i32), 9) };
-                let _ = child.kill();
-                let _ = child.wait();
+                sys::end_group(&mut child);
                 break None;
             }
         }
@@ -182,7 +158,7 @@ impl Server {
 
     pub fn stop(&self) {
         if self.is_running() {
-            unsafe { kill(self.pid, SIGTERM) };
+            sys::terminate(self.pid);
         }
     }
 
@@ -193,9 +169,9 @@ impl Server {
         binary: &str,
         on_exit: impl FnOnce(u64) + Send + 'static,
     ) -> Result<Server, String> {
-        stop_orphan();
+        sys::stop_orphan();
         let password = logic::make_password().map_err(|e| e.to_string())?;
-        let mut child = Command::new(binary)
+        let mut child = command(binary)
             .args(["serve", "--hostname=127.0.0.1", "--port=0"])
             .env("PATH", environment_path())
             .env("OPENCODE_SERVER_PASSWORD", &password)
@@ -207,7 +183,8 @@ impl Server {
             .map_err(|e| format!("Couldn’t start OpenCode: {e}"))?;
         let pid = child.id() as i32;
         SERVER_PID.store(pid, Ordering::SeqCst);
-        record(pid);
+        adopt(&child);
+        sys::record(pid);
 
         let output = Arc::new(Mutex::new(String::new()));
         let (tx, rx) = mpsc::channel::<Result<String, String>>();
@@ -233,7 +210,7 @@ impl Server {
                 let status = child.wait();
                 exited.store(true, Ordering::SeqCst);
                 let _ = SERVER_PID.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
-                clear(pid);
+                sys::clear(pid);
                 // Let the pipes deliver the last words.
                 let until = Instant::now() + Duration::from_millis(300);
                 while Instant::now() < until && drains.iter().any(|d| !d.is_finished()) {
@@ -256,7 +233,7 @@ impl Server {
             Ok(Err(e)) => Err(e),
             Err(_) => {
                 if !exited.load(Ordering::SeqCst) {
-                    unsafe { kill(pid, SIGTERM) };
+                    sys::terminate(pid);
                 }
                 Err("OpenCode took longer than 20 seconds to start.".into())
             }
@@ -295,7 +272,8 @@ fn drain(
 
 // MARK: Cleanup
 
-/// Caches on the Mac, the XDG cache folder elsewhere.
+/// Caches on the Mac, the XDG cache folder on Linux.
+#[cfg(unix)]
 fn pid_file() -> PathBuf {
     let home = PathBuf::from(logic::home());
     let dir = if crate::platform::MAC {
@@ -310,104 +288,10 @@ fn pid_file() -> PathBuf {
     dir.join("opencode-server.pid")
 }
 
-/// The server's pid and the pid of the Mdow that started it (absent in older files).
-fn recorded() -> Option<(i32, Option<i32>)> {
-    let text = std::fs::read_to_string(pid_file()).ok()?;
-    let mut pids = text.split_whitespace().map(|p| p.parse::<i32>().ok());
-    Some((pids.next()??, pids.next().flatten()))
-}
-
-fn record(pid: i32) {
-    let file = pid_file();
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(file, format!("{pid} {}", std::process::id()));
-}
-
-fn clear(pid: i32) {
-    if recorded().is_some_and(|r| r.0 == pid) {
-        let _ = std::fs::remove_file(pid_file());
-    }
-}
-
-/// Whether `ps -o ppid=,args=` shows Mdow's server living on without the Mdow (`owner`) that
-/// started it: it has another parent now (launchd on the Mac, the user's systemd or pid 1 on
-/// Linux) and is still `opencode serve` as Mdow runs it, so it can't be anything else.
-fn is_orphan(ps: &str, owner: Option<i32>) -> bool {
-    let Some((ppid, args)) = ps.trim().split_once(char::is_whitespace) else { return false };
-    let Ok(ppid) = ppid.parse::<i32>() else { return false };
-    let ours = args.contains("opencode") && args.contains(" serve --hostname=127.0.0.1 --port=0");
-    ours && owner.map_or(ppid == 1, |owner| ppid != owner)
-}
-
-/// Stops a server recorded by an earlier Mdow that is still running without it.
-fn stop_orphan() {
-    let Some((pid, owner)) = recorded().filter(|r| r.0 > 1) else { return };
-    let _ = std::fs::remove_file(pid_file());
-    let Some(out) = run(
-        "/bin/ps",
-        &["-o", "ppid=,args=", "-p", &pid.to_string()],
-        Duration::from_secs(2),
-        None,
-    ) else {
-        return;
-    };
-    if is_orphan(&out, owner) {
-        unsafe { kill(pid, SIGTERM) };
-    }
-}
-
-/// Sends the server SIGTERM, whether it is running or still starting.
+/// Ends the server, whether it is running or still starting.
 pub fn stop_server_process() {
     let pid = SERVER_PID.load(Ordering::SeqCst);
     if pid > 0 {
-        unsafe { kill(pid, SIGTERM) };
-    }
-}
-
-extern "C" fn stop_at_exit() {
-    stop_server_process();
-}
-
-extern "C" fn stop_on_signal(sig: i32) {
-    stop_at_exit();
-    unsafe {
-        signal(sig, SIG_DFL);
-        raise(sig);
-    }
-}
-
-/// Stops the server when Mdow is told to end (SIGTERM, SIGINT, SIGHUP), then lets the signal end
-/// Mdow as before. The `atexit` hook covers an orderly exit; a quit ends through Rune's fast exit,
-/// which skips it, so `companion::stop_server` stops the server there.
-pub fn install_cleanup() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| unsafe {
-        atexit(stop_at_exit);
-        for sig in [SIGTERM, SIGINT, SIGHUP] {
-            signal(sig, stop_on_signal as extern "C" fn(i32) as usize);
-        }
-    });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_orphan_is_a_server_whose_mdow_is_gone() {
-        let npm =
-            "/h/.mise/@opencode+cli@2.5.1/bin/opencode.exe serve --hostname=127.0.0.1 --port=0";
-        // Linux hands an orphan to the user's systemd, not to pid 1.
-        assert!(is_orphan(&format!("  1379 {npm}\n"), Some(4242)));
-        assert!(!is_orphan(&format!("4242 {npm}"), Some(4242)));
-        assert!(is_orphan("1 /usr/local/bin/opencode serve --hostname=127.0.0.1 --port=0", None));
-        assert!(!is_orphan("1 /usr/local/bin/opencode", Some(4242)));
-        assert!(!is_orphan("1379 /usr/bin/vim notes.md", Some(4242)));
-        assert!(!is_orphan("", Some(4242)));
-        if !crate::platform::MAC {
-            assert!(!pid_file().starts_with(PathBuf::from(logic::home()).join("Library")));
-        }
+        sys::terminate(pid);
     }
 }

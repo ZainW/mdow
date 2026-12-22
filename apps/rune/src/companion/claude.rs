@@ -23,7 +23,7 @@ use super::agents::Agent;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -154,7 +154,7 @@ pub fn stop_all() {
 fn start(directory: &str, instructions: &str) -> Result<Value, String> {
     let program = Agent::Claude.command()?;
     let id = rune_rand::Uuid::new_v4().map_err(|e| e.to_string())?.to_string();
-    let mut command = Command::new(&program[0]);
+    let mut command = super::process::command(&program[0]);
     command
         .args(&program[1..])
         .args(["--output-format", "stream-json", "--input-format", "stream-json", "--verbose"])
@@ -165,7 +165,11 @@ fn start(directory: &str, instructions: &str) -> Result<Value, String> {
         .args(["--thinking-display", "summarized"])
         .arg(format!("--session-id={id}"));
     if !instructions.is_empty() {
-        command.args(["--append-system-prompt", instructions]);
+        // npm's `claude.cmd` can't be given an argument with a line break in it.
+        let wrapped = cfg!(windows) && !program[0].to_ascii_lowercase().ends_with(".exe");
+        let instructions =
+            if wrapped { instructions.replace('\n', " ") } else { instructions.to_string() };
+        command.arg("--append-system-prompt").arg(instructions);
     }
     let mut child = command
         .current_dir(directory)
@@ -179,6 +183,7 @@ fn start(directory: &str, instructions: &str) -> Result<Value, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Couldn’t start Claude Code at {}: {e}", program[0]))?;
+    super::process::adopt(&child);
     let stdout = child.stdout.take().ok_or("No output from Claude Code.")?;
     let stderr = child.stderr.take().ok_or("No output from Claude Code.")?;
     let s = Arc::new(Session {
@@ -368,8 +373,7 @@ impl Session {
         let mut st = self.lock();
         st.stdin = None;
         if let Some(mut child) = st.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            super::process::end(&mut child);
         }
     }
 

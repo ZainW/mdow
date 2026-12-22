@@ -362,6 +362,7 @@ fn fontdb() -> Arc<usvg::fontdb::Database> {
 
 fn raster(key: String, data: &[u8], dir: Option<std::path::PathBuf>) -> Done {
     let select = usvg::FontResolver::default_font_selector();
+    let linked = usvg::ImageHrefResolver::default_string_resolver();
     let options = usvg::Options {
         font_resolver: usvg::FontResolver {
             select_font: Box::new(move |font, db| {
@@ -369,6 +370,14 @@ fn raster(key: String, data: &[u8], dir: Option<std::path::PathBuf>) -> Done {
                     *db = fontdb();
                 }
                 select(font, db)
+            }),
+            ..Default::default()
+        },
+        image_href_resolver: usvg::ImageHrefResolver {
+            // As for a document's own pictures, a drawing mustn't make Windows contact a server.
+            resolve_string: Box::new(move |href, options| {
+                let path = options.get_abs_path(std::path::Path::new(href));
+                if crate::files::is_network(&path) { None } else { linked(href, options) }
             }),
             ..Default::default()
         },

@@ -1,1 +1,3 @@
-pnpm-lock.yaml text eol=lf
+# The same bytes on Windows: tests and the app's bundled text read these files as they are.
+* text=auto eol=lf
+apps/rune/assets/fonts/licenses/Charis-OFL.txt -text

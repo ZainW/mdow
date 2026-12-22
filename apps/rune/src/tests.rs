@@ -63,6 +63,27 @@ fn current(rt: &Runtime<App>) -> Option<PathBuf> {
     rt.state.tab().pane().path().map(Path::to_path_buf)
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_header_stays_clear_of_the_windows_own_buttons() {
+    let dir = fixture();
+    let mut rt = runtime(vec![dir.join("README.md")]);
+    let ends = |rt: &Runtime<App>| {
+        let rect =
+            |key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+        (rect("sidebar-toggle")[0], rect("more")[0] + rect("more")[2])
+    };
+    let (left, right) = ends(&rt);
+    // Three caption buttons, 46 points each, as Windows has them.
+    rt.set_chrome_insets(rune::ChromeInsets::new(0.0, 138.0, 40.0));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(ends(&rt), (left, right - 138.0));
+    assert!(ends(&rt).1 <= 1100.0 - 138.0);
+    rt.set_chrome_insets(rune::ChromeInsets::new(90.0, 0.0, 40.0));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(ends(&rt), (left + 90.0, right));
+}
+
 #[test]
 fn links_open_documents_in_place_and_back_returns() {
     let dir = fixture();
@@ -1370,6 +1391,19 @@ fn tall(from: usize, to: usize) -> String {
         .collect()
 }
 
+/// Scrolls to about `y`, and on until that's partway into a paragraph: the system's text decides
+/// where they start.
+fn read_into(rt: &mut Runtime<App>, y: f32) -> (String, f32) {
+    let places = (0..10).map(|i| y + i as f32 * 15.0);
+    for y in places {
+        scroll_to(rt, y);
+        if reading(rt).1 < -20.0 {
+            break;
+        }
+    }
+    reading(rt)
+}
+
 #[test]
 fn a_reload_keeps_the_line_being_read_wherever_it_moves_to() {
     let dir = fixture();
@@ -1384,8 +1418,7 @@ fn a_reload_keeps_the_line_being_read_wherever_it_moves_to() {
         }
     };
     write(&mut rt, tall(0, 200));
-    scroll_to(&mut rt, 6130.0);
-    let before = reading(&rt);
+    let before = read_into(&mut rt, 6130.0);
     assert!(before.1 < -20.0, "partway into a paragraph: {before:?}");
     let n: usize = before.0["Paragraph ".len()..].parse().unwrap();
     let edited = tall(n, n + 1).replacen("tide", "slow tide", 1);
@@ -1428,8 +1461,7 @@ fn tabs_history_and_a_split_come_back_to_the_line_being_read() {
     rt.frame(0.02);
     rt.update(|s, tx| s.run(Cmd::Back, tx));
     rt.frame(0.02);
-    scroll_to(&mut rt, 6130.0);
-    let before = reading(&rt);
+    let before = read_into(&mut rt, 6130.0);
     assert!(before.1 < -20.0, "partway into a paragraph: {before:?}");
     let settle = |rt: &mut Runtime<App>| {
         for _ in 0..30 {

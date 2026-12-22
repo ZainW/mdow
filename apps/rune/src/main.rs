@@ -1,8 +1,11 @@
-//! Mdow on Rune: the reader, its chrome and behaviour, drawn by Rune's GPU renderer on Linux
-//! and the Mac.
+//! Mdow on Rune: the reader, its chrome and behaviour, drawn by Rune's GPU renderer on Linux,
+//! the Mac and Windows.
 //!
 //! `cargo run -- README.md docs/` opens a window. Rune's headless tools work too:
 //! `cargo run -- --snap out.png --size 1200x800 README.md` renders the window without one.
+
+// Without this Windows opens a console beside the window.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
 mod app;
@@ -171,7 +174,8 @@ const SCENES: &[Scene] = &[
     ("image-zoom", |s| s.zoomed = zoom::first(s, s.tab().pane().id)),
 ];
 
-/// The Mac's window buttons sit in the header. Linux keeps the frame its desktop draws.
+/// The Mac's window buttons sit in the header, and so do the ones Rune draws on Windows. Linux
+/// keeps the frame its desktop draws.
 const CHROME: Chrome = Chrome {
     full_size_content: true,
     traffic_lights: if platform::MAC { Some((16.0, 13.0)) } else { None },

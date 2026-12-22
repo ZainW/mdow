@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -274,8 +274,7 @@ impl Client {
         let mut s = self.lock();
         s.stdin = None;
         if let Some(mut child) = s.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            super::process::end(&mut child);
         }
     }
 
@@ -362,7 +361,7 @@ impl Client {
     fn launch(self: &Arc<Self>) -> Result<(), String> {
         let command = self.agent.command()?;
         let name = self.agent.process();
-        let mut child = Command::new(&command[0])
+        let mut child = super::process::command(&command[0])
             .args(&command[1..])
             .current_dir(super::logic::home())
             .env("PATH", super::process::environment_path())
@@ -372,6 +371,7 @@ impl Client {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Couldn’t start {name} at {}: {e}", command[0]))?;
+        super::process::adopt(&child);
         let stdout = child.stdout.take().ok_or_else(|| format!("No output from {name}."))?;
         let stderr = child.stderr.take().ok_or_else(|| format!("No output from {name}."))?;
         let generation = {
@@ -864,8 +864,7 @@ impl Translator {
         else {
             return Vec::new();
         };
-        let absolute =
-            if path.starts_with('/') { path } else { format!("{}/{path}", self.directory) };
+        let absolute = super::events::resolve(&path, &self.directory);
         if !crate::files::is_document(std::path::Path::new(&absolute))
             || !self.cited.insert(absolute.clone())
         {
@@ -906,9 +905,11 @@ impl Translator {
 
 /// "Read /Users/me/notes/a.md" → "Read a.md": paths in the folder are shortened.
 fn short_title(title: &str, directory: &str) -> String {
-    let base =
-        if directory.ends_with('/') { directory.to_string() } else { format!("{directory}/") };
-    let title = title.replace(&base, "");
+    let bare = directory.trim_end_matches(std::path::is_separator);
+    let mut title = title.replace(&format!("{bare}/"), "");
+    if cfg!(windows) {
+        title = title.replace(&format!("{bare}\\"), "");
+    }
     title.replace('`', "")
 }
 
@@ -982,7 +983,14 @@ mod tests {
     /// Cursor's agent keeps running when its stdin closes, so quitting has to stop it.
     #[test]
     fn quitting_stops_the_agents() {
-        let mut child = Command::new("sleep").arg("30").stdin(Stdio::piped()).spawn().unwrap();
+        let wait: &[&str] =
+            if cfg!(windows) { &["ping", "-n", "30", "127.0.0.1"] } else { &["sleep", "30"] };
+        let mut child = super::super::process::command(wait[0])
+            .args(&wait[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
         let c = client(Agent::Cursor);
         {
             let mut s = c.lock();

@@ -103,7 +103,9 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
         }
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         let full = path.to_string_lossy();
-        let best = [score(&name, 1.5), score(&full, 1.0)].into_iter().flatten().reduce(f64::max);
+        let typed = if cfg!(windows) { score(&files::slashed(path), 1.0) } else { None };
+        let scores = [score(&name, 1.5), score(&full, 1.0), typed];
+        let best = scores.into_iter().flatten().reduce(f64::max);
         push(best, Pick::File(path), 1000 + i);
     }
     for (i, (title, _, _)) in COMMANDS.iter().enumerate() {

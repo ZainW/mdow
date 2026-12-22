@@ -713,8 +713,16 @@ pub fn resolve_image(src: &str, base_dir: &Path) -> ImageSrc {
     if src.starts_with("http://") || src.starts_with("https://") {
         return ImageSrc::Remote(src.to_string());
     }
+    // Opening a document mustn't contact a server it names, unless the document is on one too.
+    let local = |path: PathBuf| {
+        if crate::files::is_network(&path) && !crate::files::is_network(base_dir) {
+            ImageSrc::Missing
+        } else {
+            ImageSrc::File(path)
+        }
+    };
     if let Some(rest) = src.strip_prefix("file://") {
-        return ImageSrc::File(PathBuf::from(percent_decode(rest)));
+        return local(PathBuf::from(percent_decode(crate::files::file_url_path(rest))));
     }
     if src.contains("://") || src.starts_with("data:") {
         return ImageSrc::Missing;
@@ -722,7 +730,7 @@ pub fn resolve_image(src: &str, base_dir: &Path) -> ImageSrc {
     let clean = src.split(['?', '#']).next().unwrap_or(src);
     let decoded = percent_decode(clean);
     let path = Path::new(&decoded);
-    ImageSrc::File(if path.is_absolute() { path.to_path_buf() } else { base_dir.join(path) })
+    local(if path.is_absolute() { path.to_path_buf() } else { base_dir.join(path) })
 }
 
 /// Inline HTML tags rendered as formatting; the rest are dropped and their text kept.
@@ -999,6 +1007,27 @@ fn split_list(list: List, rows: &mut Vec<Block>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_document_cannot_reach_a_server_through_its_pictures() {
+        let here = Path::new(r"C:\docs");
+        for src in [
+            r"\\server\share\a.png",
+            "//server/share/a.png",
+            r"/\server\share\a.png",
+            "%5C%5Cserver%5Cshare%5Ca.png",
+            "file:////server/share/a.png",
+            r"file://\\server\share\a.png",
+        ] {
+            assert_eq!(resolve_image(src, here), ImageSrc::Missing, "{src}");
+        }
+        let share = Path::new(r"\\server\share");
+        assert_eq!(resolve_image("a.png", share), ImageSrc::File(share.join("a.png")));
+        let local = ImageSrc::File(PathBuf::from(r"C:\docs\a.png"));
+        assert_eq!(resolve_image("file:///C:/docs/a.png", here), local);
+        assert_eq!(resolve_image("a.png", here), local);
+    }
 
     fn parse(text: &str) -> Doc {
         parse_markdown(text, Path::new("/docs/readme.md"))

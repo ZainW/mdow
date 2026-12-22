@@ -153,10 +153,13 @@ pub fn chrome_button(glyph: &'static Icon, label: &str) -> IconButton {
 }
 
 fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
+    // Where Rune draws the window's own buttons: always on Windows, and on a Linux desktop that
+    // leaves them to the app.
+    let insets = cx.chrome_insets();
     let leading = row()
         .gap(2.0)
         .center_y()
-        .pl(if platform::MAC { TRAFFIC_LIGHTS_WIDTH } else { GUTTER })
+        .pl(if platform::MAC { TRAFFIC_LIGHTS_WIDTH } else { GUTTER + insets.leading })
         .child(
             chrome_button(
                 &icons::SIDEBAR,
@@ -248,7 +251,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
     let trailing = row()
         .gap(2.0)
         .center_y()
-        .pr(GUTTER)
+        .pr(GUTTER + insets.trailing)
         .child(
             chrome_button(&icons::SEARCH, "Quick Open")
                 .shortcut(keys("mod+k"))

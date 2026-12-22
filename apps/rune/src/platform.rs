@@ -7,6 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const MAC: bool = cfg!(target_os = "macos");
+pub const WINDOWS: bool = cfg!(windows);
+
+/// The user's home folder.
+pub fn home() -> PathBuf {
+    std::env::home_dir().unwrap_or_default()
+}
 
 /// Runs a helper and forgets it: nothing to read back, and a failure leaves things as they were.
 fn run(program: &str, args: &[&std::ffi::OsStr]) -> bool {
@@ -46,6 +52,13 @@ pub fn open_in_editor(path: &Path, tx: &mut Tx) {
         );
         return;
     }
+    if WINDOWS {
+        // Windows has no default editor to ask for, and the app for .md may be Mdow itself.
+        let notepad = std::env::var_os("SystemRoot")
+            .map_or_else(|| "notepad.exe".into(), |root| Path::new(&root).join("notepad.exe"));
+        run(&notepad.to_string_lossy(), &[path.as_os_str()]);
+        return;
+    }
     // Omarchy knows the editor.
     let fallback = path.to_path_buf();
     let _ =
@@ -71,33 +84,58 @@ fn open_in_desktop_editor(path: &Path) {
     }
 }
 
-/// Opens a linked file in its app, but only shows apps, folders, scripts and other executables in
-/// Finder: a link in a document should never run something.
-pub fn open_with_default_app(path: &Path, tx: &mut Tx) {
+/// Whether opening the file could run it.
+#[cfg(unix)]
+fn runs(path: &Path, ext: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     const RUNNABLE: [&str; 12] = [
         "app", "command", "sh", "zsh", "bash", "tool", "pkg", "mpkg", "terminal", "scpt",
         "workflow", "action",
     ];
+    RUNNABLE.contains(&ext)
+        || std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Whether opening the file could run it. Windows goes by the extension, and too many of them run
+/// something to list, so this lists the ones that only show something.
+#[cfg(windows)]
+fn runs(_: &Path, ext: &str) -> bool {
+    const SHOWN: [&str; 48] = [
+        "txt", "text", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "pdf", "rtf",
+        "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "png", "jpg",
+        "jpeg", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff", "heic", "svg", "mp3", "m4a",
+        "wav", "flac", "ogg", "opus", "mp4", "m4v", "mov", "mkv", "webm", "avi", "zip", "7z",
+    ];
+    !SHOWN.contains(&ext)
+}
+
+/// Opens a linked file in its app, but only shows apps, folders, scripts and other executables in
+/// the file manager: a link in a document should never run something.
+pub fn open_with_default_app(path: &Path, tx: &mut Tx) {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
-    let executable =
-        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if path.is_dir() || RUNNABLE.contains(&ext.as_str()) || executable {
+    if path.is_dir() || runs(path, &ext) {
         let _ = tx.reveal_path(path);
         return;
     }
     let _ = tx.open_path(path);
 }
 
-/// Where settings are kept: Application Support on macOS, the XDG config folder elsewhere.
+/// Where settings are kept: Application Support on macOS, AppData on Windows, the XDG config
+/// folder elsewhere.
 pub fn settings_file() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = home();
     if MAC {
         return mac_settings_file(&home);
+    }
+    if WINDOWS {
+        return std::env::var_os("APPDATA")
+            .map_or_else(|| home.join("AppData/Roaming"), PathBuf::from)
+            .join("Mdow")
+            .join("settings.json");
     }
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -137,7 +175,13 @@ fn publish_new(src: &Path, dst: &Path) -> std::io::Result<()> {
     result
 }
 
-pub const SHOW_IN_FILES: &str = if MAC { "Show in Finder" } else { "Show in File Manager" };
+pub const SHOW_IN_FILES: &str = if MAC {
+    "Show in Finder"
+} else if WINDOWS {
+    "Show in File Explorer"
+} else {
+    "Show in File Manager"
+};
 
 pub fn keys(specs: &str) -> String {
     keys_on(specs, KeyPlatform::current())
@@ -177,8 +221,8 @@ pub fn keeps_windows() -> bool {
         let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
         defaults.boolForKey(&objc2_foundation::NSString::from_str("NSQuitAlwaysKeepsWindows"))
     }
-    // Linux desktops have no such setting; the last session's tabs come back, as in the
-    // Linux app before this one.
+    // Windows and Linux desktops have no such setting; the last session's tabs come back, as in
+    // the Linux app before this one.
     #[cfg(not(target_os = "macos"))]
     {
         true
@@ -246,7 +290,8 @@ mod tests {
     #[test]
     fn links_to_programs_are_shown_and_others_opened() {
         let dir = crate::tests::TempDir::new("open");
-        let (image, script) = (dir.join("a.png"), dir.join("run.sh"));
+        let script = if WINDOWS { "run.lnk" } else { "run.sh" };
+        let (image, script) = (dir.join("a.png"), dir.join(script));
         std::fs::write(&image, "").unwrap();
         std::fs::write(&script, "").unwrap();
         let env = rune::Env { system_dark: false, scale: 2.0 };

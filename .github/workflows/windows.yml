@@ -1,0 +1,80 @@
+name: Windows
+
+# Builds and tests Mdow for Windows (the Rune app in apps/rune) as an installer, and uploads it as
+# an artifact. Releases are built by release.yml, which calls this workflow from the same
+# `vX.Y.Z` tags as the Mac app and attaches it to the release.
+'on':
+  pull_request:
+    paths:
+      - 'apps/rune/**'
+      - '.github/workflows/windows.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/rune/**'
+      - 'package.json'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      # Rune pins its toolchain in apps/rune/rust-toolchain.toml.
+      - name: Install Rust
+        working-directory: apps/rune
+        shell: bash
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
+            --profile minimal --component clippy
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/rune
+          save-if: ${{ github.ref_type != 'tag' }}
+
+      - name: Lint
+        working-directory: apps/rune
+        run: cargo clippy --locked --release --config ci.toml --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: apps/rune
+        run: cargo test --locked --release --config ci.toml
+
+      - name: Build installer
+        run: ./apps/rune/packaging/windows/installer.ps1
+
+      - name: Check installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          gh release download v1.16.3 --pattern Mdow-Setup-1.16.3.exe --dir $env:RUNNER_TEMP
+          ./apps/rune/packaging/windows/check-installer.ps1 `
+            -Setup "dist/windows/Mdow-$version-Windows-x64-Setup.exe" -Version $version `
+            -Electron "$env:RUNNER_TEMP\Mdow-Setup-1.16.3.exe" -Shots "$env:RUNNER_TEMP\shots"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-check
+          path: ${{ runner.temp }}/shots
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: dist/windows/*.exe
+          if-no-files-found: error
+          compression-level: 0

@@ -16,7 +16,7 @@ fn settings() -> String {
     let file = crate::platform::settings_file();
     let home = super::logic::home();
     match file.strip_prefix(&home) {
-        Ok(rest) => format!("~/{}", rest.display()),
+        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         Err(_) => file.display().to_string(),
     }
 }
@@ -134,6 +134,20 @@ impl Agent {
     }
 
     /// How to install it and sign in, for the setup screen.
+    #[cfg(windows)]
+    pub fn setup_commands(self) -> &'static [&'static str] {
+        match self {
+            Agent::OpenCode => &["npm install -g @opencode/cli", "opencode auth login"],
+            Agent::Claude => &["irm https://claude.ai/install.ps1 | iex", "claude"],
+            Agent::Codex => &["npm install -g @openai/codex", "codex login"],
+            Agent::Cursor => {
+                &["irm 'https://cursor.com/install?win32=true' | iex", "cursor-agent login"]
+            }
+        }
+    }
+
+    /// How to install it and sign in, for the setup screen.
+    #[cfg(not(windows))]
     pub fn setup_commands(self) -> &'static [&'static str] {
         match self {
             Agent::OpenCode => {
@@ -203,13 +217,12 @@ impl Agent {
 
 /// A program by name on the companion's PATH, or a path as it is.
 pub fn find(name: &str) -> Option<String> {
-    if name.contains('/') {
+    if name.contains(std::path::is_separator) {
         return super::process::is_executable(Path::new(name)).then(|| name.to_string());
     }
     super::process::search_directories()
         .into_iter()
-        .map(|d| Path::new(&d).join(name))
-        .find(|p| super::process::is_executable(p))
+        .find_map(|d| super::process::program_in(Path::new(&d), name))
         .map(|p| p.to_string_lossy().into_owned())
 }
 
