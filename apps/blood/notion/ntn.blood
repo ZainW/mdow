@@ -1,0 +1,15 @@
+namespace notion.ntn
+
+@derive(Eq)
+pub struct Ntn {
+    pub program: Vec<str>
+    pub workspace: Option<str> = .None
+    pub env: Vec<(str, str)> = []
+}
+
+@derive(Eq)
+pub struct Login { pub url: str, pub code: str }
+
+pub fn Ntn.new(move program: Vec<str>, move workspace: Option<str>) -> Ntn {
+    Ntn { program, workspace }
+}
