@@ -16,6 +16,8 @@ Workspace {
         "pkg/desktop",
         "kit",
         "doc",
+        "data",
+        "look",
         "app",
     ]
     default: ["app"]
