@@ -973,7 +973,7 @@ priv fn htm_blocks(mut o: Out, events: [Block], s: [u8], columns: [TableColumn],
             .EndItem => out_bytes(mut o, b"</li>\n"),
             .Heading { level, text } => htm_emit_heading(mut o, level, s[text.start..text.end], opts, mut sc),
             .Rule => if opts.flavor is .Document { out_bytes(mut o, b"<hr>\n") } else { out_bytes(mut o, b"<hr />\n") },
-            .Code { info, text } => html_code(mut o, s[info.start..info.end], s[text.start..text.end], opts, mut sc.blk),
+            .Code { info, text, .. } => html_code(mut o, s[info.start..info.end], s[text.start..text.end], opts, mut sc.blk),
             .Raw { text } => {
                 if !opts.unsafe_html {
                     out_bytes(mut o, b"<p>")

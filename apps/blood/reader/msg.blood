@@ -1,0 +1,56 @@
+/// What the reader asks of the app, and what it needs to draw. It never sees the app.
+namespace reader
+
+/// What a press in a document asks for. The app knows which pane it came from: it wraps these
+/// with `v.scope`.
+pub enum Msg {
+    /// A link, by its target as the document has it.
+    Link(str)
+    /// The Copy button of code block `id`, with all of its code.
+    CopyCode(u64, str)
+    /// `<details>` number `id` was opened or closed.
+    Details(u64)
+    /// The picture at this row, and its place among the row's.
+    Picture(u64, u64)
+    /// A secondary press, with the code block under it, and where.
+    Menu(Option<str>, ui.Rect)
+    TryAgain
+    ConnectNotion
+    OpenInNotion
+    /// For the pane's list.
+    Rows(RowsAct)
+    /// For the window's selection.
+    Selection(SelectionAct)
+}
+
+/// Stands in for what `kit.Rows` takes until the kit has it. Nothing sends it.
+@derive(Copy)
+pub enum RowsAct { None }
+/// Stands in for what `kit.Selection` takes until the kit has it. Nothing sends it.
+@derive(Copy)
+pub enum SelectionAct { None }
+
+/// A pane as the reader draws a document in it.
+pub struct Page {
+    pub pane: u64
+    /// The pane's size in points.
+    pub width: f32
+    pub height: f32
+    pub prefs: view data.prefs.Prefs
+    /// How the document is set. `document` works out the column itself.
+    pub style: ReadStyle
+    /// Find's matches in this pane, none while it's closed or on another, and the current one.
+    pub matches: view Vec<Match>
+    pub current: Option<u64> = .None
+    /// The code block whose Copy button says it was copied.
+    pub copied: Option<u64> = .None
+    /// The picture open large, by row and index: its place in the page stays empty.
+    pub zoomed: Option<(u64, u64)> = .None
+}
+
+/// Why a Notion page isn't here to read.
+pub enum Unread {
+    Loading
+    Disconnected
+    Failed(str)
+}

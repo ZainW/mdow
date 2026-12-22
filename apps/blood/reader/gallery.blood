@@ -1,0 +1,52 @@
+/// Draws one document as a pane shows it, to a PNG at twice its size:
+///
+///     blood build reader.gallery.main -o /tmp/reader-gallery
+///     /tmp/reader-gallery FILE out.png WIDTHxHEIGHT light|dark
+///
+/// from `apps/blood`. It draws the page from its top: ask for a height that reaches what you want.
+namespace reader.gallery
+
+pub struct State { pub d: reader.LoadedDoc, pub prefs: data.prefs.Prefs, pub none: Vec<reader.Match>, pub w: f32, pub h: f32, pub dark: bool }
+
+priv fn draw(s: State, mut v: ui.View<reader.Msg>) {
+    let p = look.Palette.get(s.dark)
+    let page = reader.Page {
+        pane: 1, width: s.w, height: s.h, prefs: s.prefs, matches: s.none
+        style: reader.ReadStyle { size: std.f32.round(s.prefs.text_size * s.prefs.zoom), body: s.prefs.body_font, code: s.prefs.code_font, line: s.prefs.line_spacing.multiple(), column: 600.0 }
+    }
+    let paper = v.style(ui.Style { bg: .Some(p.paper) })
+    v.col("page", ui.Box { w: .Fill, h: .Fill, style: paper }) { mut v =>
+        let (side, column) = reader.measure(s.prefs, s.w)
+        let st = reader.ReadStyle { column, ..page.style }
+        for i in 0..s.d.doc.blocks.len() { reader.row(s.d, page, i, side, st, p, mut v) }
+    }
+}
+
+priv fn shot(s: State, out: str) -> u8 needs { ui.WindowHost } {
+    // The whole page is drawn, and cropped by whoever compares it.
+    let sh = ui.Window.open(s.w, s.h, "Mdow reader", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
+    if !sh.is_open() { return 2 }
+    if !kit.register_fonts(mut sh, "../rune/assets/fonts", "kit/assets/mdow-icons.ttf") { return 3 }
+    let w = ui.Scene.open<reader.Msg>(65536, s.w, s.h)
+    w.prefer(.Instant)
+    // Widths measured in one step are used by the next.
+    for _ in 0..3 {
+        let _ = w.step_host_with(s, mut sh, draw)
+        w.invalidate()
+    }
+    let kind = w.step_host_with(s, mut sh, draw)
+    let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
+    let ok = sh.screenshot(out)
+    sh.close()
+    if ok { 0 } else { 5 }
+}
+
+pub fn main() -> u8 {
+    let a = provide { std.sys.Host } { std.os.args() }
+    if a.len() < 4 { return 1 }
+    let x = (try a[2].find("x")).ok() ?? return 1
+    let w = std.num.parse_u64(a[2][..x]) ?? return 1
+    let h = std.num.parse_u64(a[2][x + 1..]) ?? return 1
+    let d = provide { std.sys.Host } { reader.LoadedDoc.load(a[0], 1) }
+    provide { ui.WindowHost } { shot(State { d, prefs: data.prefs.Prefs {}, none: [], w: w.to_f32(), h: h.to_f32(), dark: a[3] == "dark" }, a[1]) }
+}

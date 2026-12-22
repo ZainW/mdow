@@ -1,0 +1,88 @@
+/// The document in a pane, and what stands there when it can't be read.
+namespace reader
+
+/// Draws row `i` of `d`, with the room around it, in a column `st.column` wide between margins of
+/// `side`.
+pub fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.Palette, mut v: ui.View<Msg>) {
+    if i >= d.doc.blocks.len() { return }
+    let hits: Vec<Hit> = []
+    for k in 0..page.matches.len() {
+        let m = page.matches[k]
+        if m.row == i { hits.push(Hit { text: m.text, range: m.range, current: page.current == .Some(k) }) }
+    }
+    let zoomed: Option<u64> = if page.zoomed is .Some(z) && z.0 == i { .Some(z.1) } else { .None }
+    let c = reader.blocks.Ctx {
+        p, st, pane: page.pane, row: i, hits: hits, copied: page.copied, toggled: d.toggled, zoomed
+    }
+    let n = reader.blocks.Count {}
+    let (top, bottom) = around(d, i, st)
+    v.row(row_key(page.pane, d.rows[i]), ui.Box { justify: .Center, pad: ui.Insets { left: side, right: side, top, bottom } }) { mut v =>
+        v.col("block", ui.Box { w: .Fixed(st.column) }) { mut v =>
+            reader.blocks.block(c, mut n, d.doc.blocks[i], st.column, p.text, 0, mut v)
+        }
+    }
+}
+
+/// Draws `d` in a list that scrolls. Every row is built until the kit has its virtual list.
+pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) {
+    let (side, column) = measure(page.prefs, page.width)
+    let st = ReadStyle { column, ..page.style }
+    v.scroll(scroll_key(page.pane), ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for i in 0..d.doc.blocks.len() { row(d, page, i, side, st, p, mut v) }
+    }
+    v.name(d.title())
+}
+
+/// Draws why the document at `path` couldn't be read. `home` is the reader's folder, shown as `~`.
+pub fn error(kind: data.files.ErrorKind, path: str, home: str, page: Page, p: look.Palette, mut v: ui.View<Msg>) {
+    let full = "${data.files.display_dir(path, home)}/${data.files.display_name(path)}"
+    let room = std.num.max(page.width - 80.0, 40.0)
+    v.col(scroll_key(page.pane), ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: ui.Insets.xy(40.0, 0.0) }) { mut v =>
+        v.name(kind.title())
+        kit.label(mut v, "title", kind.title(), kit.serif(19.0, kit.SEMIBOLD), p.text)
+        said(mut v, "body", kind.body(), kit.sans(13.0, kit.REGULAR).lh_pt(19.0), p.secondary, std.num.min(room, 420.0))
+        v.row("path", ui.Box { w: .Hug, pad: ui.Insets { top: 6.0 } }) { mut v =>
+            let ty = kit.mono(11.0, kit.REGULAR)
+            let wide = std.f32.ceil(kit.width_of(mut v, full, ty)) + 2.0
+            kit.line_middle(mut v, "p", full, ty, p.tertiary, std.num.min(wide, std.num.min(room, 520.0)))
+        }
+        v.row("act", ui.Box { w: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v => action(mut v, "error-retry", "Try Again", true, .TryAgain, p) }
+    }
+}
+
+/// Draws a Notion page called `title` that isn't saved here: on its way, or why it isn't.
+pub fn unread(title: str, why: Unread, page: Page, p: look.Palette, mut v: ui.View<Msg>) {
+    let room = std.num.max(page.width - 80.0, 40.0)
+    let body: str = match why {
+        .Loading => "Opening from Notion…"
+        .Disconnected => "Connect Notion to read this page here."
+        .Failed(reason) => reason.clone()
+    }
+    v.col(scroll_key(page.pane), ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: ui.Insets.xy(40.0, 0.0) }) { mut v =>
+        v.name("$title. $body")
+        said(mut v, "title", title, kit.serif(19.0, kit.SEMIBOLD), p.text, std.num.min(room, 520.0))
+        said(mut v, "body", body, kit.sans(13.0, kit.REGULAR).lh_pt(19.0), p.secondary, std.num.min(room, 420.0))
+        if !(why is .Loading) {
+            v.row("act", ui.Box { w: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                if why is .Disconnected { action(mut v, "error-retry", "Connect Notion…", true, .ConnectNotion, p) }
+                else { action(mut v, "error-retry", "Try Again", true, .TryAgain, p) }
+                action(mut v, "open-in-notion", "Open in Notion", false, .OpenInNotion, p)
+            }
+        }
+    }
+}
+
+/// Centred words that wrap.
+priv fn said(mut v: ui.View<Msg>, key: str, words: str, ty: kit.Type, ink: ui.Color, width: f32) {
+    let _ = kit.para_with(mut v, key, words, [], ty, ink, kit.Wrap { width, align: .Center })
+}
+
+priv fn action(mut v: ui.View<Msg>, key: str, label: str, filled: bool, move msg: Msg, p: look.Palette) {
+    let none = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    let skin = kit.Skin { fill: if filled { p.elevated } else { none }, hover: p.hover, press: p.selected, ink: p.text, border: if filled { p.line } else { none } }
+    let st = v.style(skin.style(p.r(6.0), true))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        kit.press(mut v, move msg, label, 0u8, "")
+        kit.face(mut v, "label", label, kit.sans(13.0, kit.MEDIUM), p.text, p.text)
+    }
+}

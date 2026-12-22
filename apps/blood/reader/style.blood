@@ -1,0 +1,149 @@
+/// How a document is set, what it draws from `media`, and its texts in the order they're drawn,
+/// which is how find names a match: row, text, range.
+namespace reader
+
+pub const CODE_STRIP: f32 = 32.0
+pub const COPY_HEIGHT: f32 = 24.0
+pub const BLOCK_GAP: f32 = 0.8
+
+/// How a document is set: sizes in points, at the current zoom.
+@derive(Copy, Eq)
+pub struct ReadStyle {
+    pub size: f32
+    pub body: data.prefs.BodyFont = .Charter
+    pub code: data.prefs.CodeFont = .GeistMono
+    pub line: f32
+    /// The text column's width.
+    pub column: f32
+}
+
+pub fn ReadStyle.code_size(st: ReadStyle) -> f32 { std.f32.round(st.size * 0.86) }
+pub fn ReadStyle.block_spacing(st: ReadStyle) -> f32 { std.f32.round(st.size * BLOCK_GAP) }
+/// The height of a line of body text.
+pub fn ReadStyle.body_line(st: ReadStyle) -> f32 { std.f32.round(st.size * st.line) }
+
+pub fn ReadStyle.body_type(st: ReadStyle, weight: f32) -> kit.Type { kit.reading(st.size, weight).lh_pt(st.body_line()) }
+
+pub fn ReadStyle.code_type(_st: ReadStyle, size: f32) -> kit.Type { kit.code(size).lh_pt(std.f32.round(size * 1.18 * 1.2)) }
+
+pub fn ReadStyle.heading_size(st: ReadStyle, level: u8) -> f32 {
+    let scale: f32 = match level {
+        1 => 2.0
+        2 => 1.45
+        3 => 1.2
+        4 => 1.06
+        _ => 1.0
+    }
+    std.f32.round(st.size * scale)
+}
+
+pub fn ReadStyle.heading_line(st: ReadStyle, level: u8) -> f32 {
+    let leading: f32 = match level {
+        1 => 1.18
+        2 => 1.28
+        _ => 1.344
+    }
+    std.f32.round(st.fitted_heading_size(level) * leading)
+}
+
+pub fn ReadStyle.table_line(st: ReadStyle) -> f32 { std.f32.round(st.size * std.num.max<f32>(st.line - 0.12, 1.1 * 1.2)) }
+
+pub fn ReadStyle.fitted_heading_size(st: ReadStyle, level: u8) -> f32 {
+    std.num.max(std.num.min(st.heading_size(level), std.f32.round(st.column / 7.0)), st.size)
+}
+
+/// The size display math is typeset at.
+pub fn ReadStyle.math_size(st: ReadStyle) -> f32 { st.size * 1.1 }
+
+/// How footnotes are set: smaller than the body.
+pub fn ReadStyle.footnotes(st: ReadStyle) -> ReadStyle { ReadStyle { size: std.f32.round(st.size * 0.86), ..st } }
+
+/// Something the reader draws from `media`: a picture, or a formula at the size it's set at.
+@derive(Eq)
+pub enum Wanted {
+    Image(doc.ImageSrc)
+    Math(str, f32)
+    InlineMath(str, f32)
+}
+
+/// Everything `b` draws from `media`, at the sizes the reader draws it. What's inside a closed
+/// `<details>` counts too, so it's ready when it opens.
+pub fn wanted(b: doc.Block, st: ReadStyle, mut out: Vec<Wanted>) {
+    match b {
+        .Heading { level, inlines, .. } => wanted_inline(inlines, st.heading_size(level), mut out)
+        .Math(tex) => out.push(.Math(tex.clone(), st.math_size()))
+        .Images(images) => { for i in images { out.push(.Image(i.src.clone())) } }
+        _ => {
+            let set = if b is .Footnotes(_) { st.footnotes() } else { st }
+            b.inlines { list => wanted_inline(list, st.size, mut out) }
+            b.children { list => for inner in list { wanted(inner, set, mut out) } }
+        }
+    }
+}
+
+priv fn wanted_inline(list: [doc.Inline], size: f32, mut out: Vec<Wanted>) {
+    for i in list {
+        match i {
+            .Math(tex) => out.push(.InlineMath(tex.clone(), size))
+            .Image { src, .. } => out.push(.Image(src.clone()))
+            _ => i.children { inner => wanted_inline(inner, size, mut out) }
+        }
+    }
+}
+
+/// A find match inside one row: which of its texts, the byte range, and whether it's current.
+@derive(Copy, Eq)
+pub struct Hit { pub text: u64, pub range: doc.Range, pub current: bool }
+
+/// The texts of a block in the order the reader draws them, for find. Closed details count
+/// theirs too, so find reaches them.
+pub fn texts(b: doc.Block, mut out: Vec<str>) {
+    let details: Vec<(u64, bool, doc.Range)> = []
+    walk_texts(b, mut out, mut details)
+}
+
+/// The `<details>` in `b` around its text number `text`, each with whether the document has it
+/// open: the ones to open to show a find match there.
+pub fn details_around(b: doc.Block, text: u64) -> Vec<(u64, bool)> {
+    let all: Vec<str> = []
+    let details: Vec<(u64, bool, doc.Range)> = []
+    walk_texts(b, mut all, mut details)
+    let out: Vec<(u64, bool)> = []
+    for d in details { if text >= d.2.start && text < d.2.end { out.push((d.0, d.1)) } }
+    out
+}
+
+/// `texts`, noting each `<details>`'s id, starting state and the texts inside it.
+priv fn walk_texts(b: doc.Block, mut out: Vec<str>, mut details: Vec<(u64, bool, doc.Range)>) {
+    match b {
+        .Heading { inlines, .. } | .Paragraph(inlines) => out.push(reader.inline.plain(inlines))
+        .Code(chunk) => out.push(chunk.text().to_owned())
+        .Mermaid(code) => out.push(code.clone())
+        .Math(tex) => out.push(reader.inline.trim(tex).to_owned())
+        .Quote(_) | .Alert(_, _, _) | .List(_) | .Footnotes(_) => {
+            b.children { list => for inner in list { walk_texts(inner, mut out, mut details) } }
+        }
+        .Table(table) => {
+            let columns = reader.table.columns(table)
+            if !table.head.is_empty() { row_texts_of(table.head, columns, mut out) }
+            for r in table.rows { row_texts_of(r, columns, mut out) }
+        }
+        .Definitions(defs) => {
+            for def in defs {
+                out.push(reader.inline.plain(def.term))
+                for detail in def.details { for inner in detail { walk_texts(inner, mut out, mut details) } }
+            }
+        }
+        .Details { id, open, summary, blocks } => {
+            out.push(reader.inline.plain(summary))
+            let start = out.len()
+            for inner in blocks { walk_texts(inner, mut out, mut details) }
+            details.push((id, open, doc.Range { start, end: out.len() }))
+        }
+        .Images(_) | .Rule => {}
+    }
+}
+
+priv fn row_texts_of(cells: [Vec<doc.Inline>], columns: u64, mut out: Vec<str>) {
+    for i in 0..columns { out.push(if i < cells.len() { reader.inline.plain(cells[i]) } else { "" }) }
+}
