@@ -17,7 +17,7 @@ fn board_draw(s: Board, mut v: ui.View<BoardMsg>) {
     let p = kit.Pal.new(false)
     v.col("root", ui.Box { pad: ui.Insets.all(10.0), gap: 10.0 }) { mut v =>
         let keys: Vec<str> = ["Ctrl", "R"]
-        kit.chrome_button(mut v, p, "refresh", kit.ChromeButton { title: "Refresh", style: kit.Chrome.Text, icon: .Some(kit.icons.REFRESH), keys, keys_said: "Ctrl+R" }, BoardMsg.Press)
+        kit.chrome_button(mut v, p, "refresh", kit.ChromeButton { title: "Refresh", style: kit.Chrome.Text, icon: .Some(kit.icons.BACK), keys, keys_said: "Ctrl+R" }, BoardMsg.Press)
         kit.chrome_button(mut v, p, "gone", kit.ChromeButton { title: "Gone", enabled: false }, BoardMsg.Press)
         kit.action_button(mut v, p, "approve", kit.ActionButton { title: "Approve", prominent: true }, BoardMsg.Press)
         kit.action_button(mut v, p, "waits", kit.ActionButton { title: "Approve", why: "The changes are still loading." }, BoardMsg.Never)

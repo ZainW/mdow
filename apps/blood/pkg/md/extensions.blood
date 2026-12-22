@@ -1,0 +1,30 @@
+namespace md
+
+pub fn Inlines.math_dollars(mut sc: Inlines, enabled: bool) {
+    sc.inl.dollars = enabled
+}
+
+priv fn math_end(s: [u8], from: u64, width: u64) -> u64 {
+    if width > 2 || from == s.len() || (width == 1 && md_is_ascii_space(s[from])) { return 0 }
+    let at = from
+    while at < s.len() {
+        let hit = std.bytes.find_byte(s, at, s.len(), '$')
+        if hit == s.len() || (width == 1 && md_is_ascii_space(s[hit - 1])) { return 0 }
+        let start = hit
+        while start > from && s[start - 1] == '\\' { start -= 1 }
+        at = hit + 1
+        if (hit - start) % 2 != 0 { continue }
+        if width == 1 {
+            if at < s.len() && s[at] >= '0' && s[at] <= '9' { return 0 }
+            return at
+        }
+        if at < s.len() && s[at] == '$' { return at + 1 }
+    }
+    0
+}
+
+pub fn unescape(s: [u8]) -> str {
+    let out = Out.new(s.len())
+    inl_unescape_into(mut out, s, 0, s.len())
+    Out.finish(move out)
+}

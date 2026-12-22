@@ -1,0 +1,55 @@
+namespace look
+
+fn tok_at(lang: str, code: str, needle: str) -> Option<Tok> {
+    let at = (code.find(needle) ?? return .None).to_u32()
+    for s in highlight(lang, code) {
+        if s.start <= at && at < s.end { return .Some(s.tok) }
+    }
+    .None
+}
+
+test "classifies rust tokens" {
+    let code = "// hi\nfn main() { let x = \"s\"; 42 }\n"
+    assert tok_at("rust", code, "// hi") == .Some(.Comment)
+    assert tok_at("rust", code, "fn") == .Some(.Keyword)
+    assert tok_at("rust", code, "\"s\"") == .Some(.String)
+    assert tok_at("rust", code, "main") == .Some(.Entity)
+    assert tok_at("rust", code, "42") == .Some(.Constant)
+}
+
+test "knows common aliases" {
+    for lang in ["ts", "tsx", "js", "sh", "shell", "py", "yml", "go", "c++", "cs", "dockerfile", "console", "sh-session", "fish", "node", "python3", "xhtml"] {
+        assert known(stand_in(lang))
+    }
+    assert tok_at("RS", "let x = \"s\";", "\"s\"") == .Some(.String)
+    assert highlight("text", "let x = \"s\";").is_empty()
+    assert highlight("prompt", "Wait for it, if you like").is_empty()
+}
+
+test "colours diffs" {
+    let code = "-old\n+new\n"
+    assert tok_at("diff", code, "old") == .Some(.Keyword)
+    assert tok_at("diff", code, "new") == .Some(.String)
+}
+
+test "fence language takes the first word" {
+    assert fence_language("TypeScript title=\"a.ts\"") == "typescript"
+    assert fence_language("js{1,3}") == "js"
+    assert fence_language("") == ""
+}
+
+test "a label is the language's usual name, or the fence's own" {
+    for (lang, label) in [("zsh", "Shell"), ("sh", "sh"), (" RS ", "Rust"), ("hcl", "Terraform"), ("prompt", "prompt"), ("GleaM", "gleam")] {
+        assert display_name(lang) == .Some(label.clone())
+    }
+    assert display_name("  ").is_none()
+}
+
+test "spans count bytes, whatever the characters" {
+    // Each of these is one to four bytes and one or two of the lexer's units.
+    let code = "// é 語 😀\nlet x = \"é😀\"; // ß"
+    assert highlight("rust", code)[0] == Span { start: 0, end: 14, tok: .Comment }
+    assert tok_at("rust", code, "\"é😀\"") == .Some(.String)
+    let last = highlight("rust", code)
+    assert last[last.len() - 1].end.to_u64() == code.len()
+}

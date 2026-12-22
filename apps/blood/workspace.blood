@@ -1,6 +1,7 @@
 Workspace {
     members: [
         "pkg/abi",
+        "pkg/md",
         "pkg/ui",
         "pkg/ui/app",
         "pkg/ui/authority",
@@ -15,6 +16,12 @@ Workspace {
         "pkg/desktop",
         "companion",
         "kit",
+        "doc",
+        "data",
+        "look",
+        "notion",
+        "media",
+        "reader",
         "app",
     ]
     default: ["app"]

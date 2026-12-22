@@ -1,0 +1,83 @@
+/// The Omarchy theme's palette, resolved from its colours with the same fallbacks as
+/// `omarchy-theme-color`, so any theme works, stock or third-party.
+namespace look
+
+pub fn omarchy(theme: data.omarchy.Theme) -> Palette {
+    painted(build_omarchy(theme.colors, theme.light, theme.rounding))
+}
+
+priv fn parse_color(value: str) -> Option<ui.Color> {
+    if hex(data.space.trim(value)) is .Some(c) { .Some(kit.alpha(c, 1.0)) } else { .None }
+}
+
+/// The first of `keys` that's there and is a colour.
+priv fn first(raw: Map<str, str>, keys: [str]) -> Option<ui.Color> {
+    for key in keys {
+        if raw.get_view(key) is .Some(v) && parse_color(v) is .Some(c) { return .Some(c) }
+    }
+    .None
+}
+
+/// `omarchy::build`, as the Rust writes it: before `painted`.
+priv fn build_omarchy(colors: str, light_file: bool, rounding: f32) -> Palette {
+    let raw = data.omarchy.parse_pairs(colors)
+
+    // The cascade from `omarchy-theme-color`: legacy short names, then ANSI `colorN` names,
+    // then shades derived from the base colours.
+    let bg = first(raw, ["background", "bg", "color0"]) ?? kit.hex(0x1A1B26)
+    let fg = first(raw, ["foreground", "fg", "color7"]) ?? kit.hex(0xC0CAF5)
+    let red = first(raw, ["red", "color1"]) ?? fg
+    let green = first(raw, ["green", "color2"]) ?? fg
+    let yellow = first(raw, ["yellow", "color3"]) ?? fg
+    let blue = first(raw, ["blue", "color4"]) ?? fg
+    let magenta = first(raw, ["magenta", "purple", "color5"]) ?? fg
+    let orange = first(raw, ["orange"]) ?? yellow
+    let dark_fg = first(raw, ["dark_foreground", "dark_fg", "color8"]) ?? fg
+    let muted = first(raw, ["muted", "color8"]) ?? dark_fg
+    let accent = first(raw, ["accent"]) ?? blue
+    let selection = first(raw, ["selection", "selection_background", "color8"]) ?? bg
+    let chrome = first(raw, ["dark_background", "dark_bg"]) ?? kit.mix(bg, BLACK, 0.25)
+    let bright_magenta = first(raw, ["bright_magenta", "bright_purple", "color13"]) ?? kit.mix(magenta, WHITE, 0.2)
+
+    // Theme mode, in `omarchy-theme-color`'s order: `mode`, legacy `theme_type`, a `light.mode`
+    // file, then the background's brightness.
+    let mode = raw.get_cloned("mode") ?? raw.get_cloned("theme_type") ?? ""
+    let brightness = byte_of(srgb_encode(bg.r)) + byte_of(srgb_encode(bg.g)) + byte_of(srgb_encode(bg.b))
+    let dark = if mode == "light" { false } else if mode == "dark" { true } else { !light_file && brightness.to_f64() <= 1.5 * 255.0 }
+
+    // Several themes make dark_background the same as background, which would lose code blocks
+    // and table headers against the page.
+    let well = if contrast(chrome, bg) < 1.04 { kit.mix(bg, fg, 0.05) } else { chrome }
+    let hover = kit.alpha(fg, 0.08)
+    let on = [bg, chrome, over(hover, bg), over(hover, chrome)]
+    let least = std.f64.INFINITY
+    for s in on { least = std.f64.min(least, contrast(fg, s)) }
+
+    legible(Palette {
+        id: 0, dark
+        // Omarchy's surfaces are flat and square, or as round as Hyprland's windows.
+        radius: std.f32.clamp(rounding, 0.0, 16.0)
+        chrome, paper: bg, elevated: bg, well, track: over(kit.alpha(fg, 0.14), bg)
+        text: fg
+        secondary: quiet(fg, bg, on, 0.3, std.f64.clamp(std.f64.sqrt(4.5 * least), 4.5, 6.0))
+        tertiary: quiet(fg, bg, on, 0.45, 4.5)
+        line: kit.mix(muted, bg, 0.45), strong_line: muted, hover, selected: kit.alpha(fg, 0.18)
+        accent, accent_text: accent, on_accent: WHITE, accent_soft: kit.alpha(accent, 0.14)
+        selection: kit.alpha(selection, 0.6), inline_code_bg: kit.alpha(fg, 0.08), quote_bar: kit.alpha(fg, 0.25)
+        mark: kit.alpha(yellow, 0.4), find_match: yellow, find_current: accent, on_find_current: WHITE
+        added: green, removed: red, shadow: TRANSPARENT
+        syntax: [dark_fg, bright_magenta, green, blue, orange]
+        alerts: [blue, green, magenta, yellow, red]
+    })
+}
+
+/// The text faded toward the background by up to `faded`, as far as it still reads at `target`.
+priv fn quiet(fg: ui.Color, bg: ui.Color, on: [ui.Color], faded: f32, target: f64) -> ui.Color {
+    for step in 0..=100 {
+        let c = kit.mix(fg, bg, faded * (1.0 - step.to_f32() / 100.0))
+        let reads = true
+        for s in on { reads = reads && contrast(c, s) >= target }
+        if reads { return c }
+    }
+    legible_on_all(fg, on, target.to_f32())
+}

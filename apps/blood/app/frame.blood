@@ -1,0 +1,11 @@
+/// The window: a header with tabs and actions, the sidebar, and the document on a card of paper, with find floating over it.
+namespace mdow.frame
+
+pub enum Msg { None }
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match m { .None => {} }
+}
+
+/// Everything in the window `s`: its panel, or its header, sidebar, card and what floats over them.
+pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {}

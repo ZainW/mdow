@@ -1,0 +1,213 @@
+/// Syntax highlighting with the lexers of `pkg/highlights`, which are the ones Rune has.
+///
+/// Tokens are classified into six roles rather than coloured directly, so one highlight pass
+/// serves both the light and the dark palette.
+namespace look
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Tok { Plain, Comment, Keyword, String, Entity, Constant }
+
+/// A highlighted byte range of a code block.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u32, pub end: u32, pub tok: Tok }
+
+/// A fence's language under its usual name, for the code block's label, as in the desktop's
+/// `normalizeLanguage`.
+priv fn alias(lang: str) -> str {
+    match lang {
+        "shell" | "console" | "shellscript" | "sh-session" | "zsh" | "fish" => "bash"
+        "js" | "mjs" | "cjs" | "node" => "javascript"
+        "ts" | "mts" | "cts" => "typescript"
+        "jsx" => "javascript"
+        "tsx" => "tsx"
+        "py" | "python3" => "python"
+        "rb" => "ruby"
+        "rs" => "rust"
+        "golang" => "go"
+        "yml" => "yaml"
+        "jsonc" | "json5" => "json"
+        "c++" | "cxx" | "hpp" => "cpp"
+        "cs" | "csharp" => "c#"
+        "kt" => "kotlin"
+        "objc" | "objective-c" => "objective-c"
+        "ps" | "ps1" | "pwsh" => "powershell"
+        "dockerfile" | "docker" => "dockerfile"
+        "md" | "mdx" => "markdown"
+        "htm" | "xhtml" | "vue" | "svelte" => "html"
+        "tf" | "hcl" => "terraform"
+        "conf" | "ini" | "cfg" => "ini"
+        _ => lang.clone()
+    }
+}
+
+/// Fence names the lexers don't know, read by the lexer that reads them best.
+priv fn stand_in(lang: str) -> str {
+    match lang {
+        "sh-session" => "bash"
+        "node" => "javascript"
+        "python3" => "python"
+        "xhtml" => "html"
+        _ => lang.clone()
+    }
+}
+
+/// Whether there is a lexer for `lang`. Rune reads any other name with a general one, which finds
+/// keywords in the prose of a `prompt` or a `tree`.
+priv fn known(lang: str) -> bool { !lang.is_empty() && !plain(lang) && language_id(lang) != 255 }
+
+/// The language label for a fence's info string: its first word.
+pub fn fence_language(info: str) -> str {
+    let end: u64 = 0
+    while end < info.len() {
+        let c = info.decode_char(end)
+        if std.text.is_whitespace(c.c) || c.c == '{' || c.c == ',' { break }
+        end += c.len
+    }
+    let word = info[..end].clone()
+    word.ascii_lower_str()
+}
+
+/// The most code that's coloured, and the most tokens, as Rune's `Highlighter` has them.
+priv const MAX_CODE: u64 = 131072
+priv const MAX_TOKENS: u64 = 32768
+
+/// A code block's highlighted ranges. Rust keeps these per language and code; here they're worked
+/// out each time, so keep them with the block rather than asking again for each frame.
+pub fn highlight(lang: str, code: str) -> Vec<Span> {
+    let lexer = highlights.Lexer.new()
+    highlight_with(mut lexer, lang, code)
+}
+
+/// `highlight` with a lexer of the caller's, for a document's many blocks: setting a lexer up
+/// costs more than colouring a few lines.
+pub fn highlight_with(mut lexer: highlights.Lexer, lang: str, code: str) -> Vec<Span> {
+    let name = stand_in(data.space.trim(lang).ascii_lower_str())
+    let spans: Vec<Span> = []
+    if code.is_empty() || !known(name) { return spans }
+    let len = code.len()
+    if len > MAX_CODE {
+        len = MAX_CODE
+        while len > 0 && code.byte(len - 1) != '\n' { len -= 1 }
+        if len == 0 { return spans }
+        len -= 1
+    }
+    let source: view str = code[..len]
+    // A lexer that fails on some text leaves it plain.
+    if !lexer.lex(language_id(name), source) { return spans }
+    let bytes: [u8] = source
+    let paint = Paint {}
+    let ascii = bytes.is_ascii()
+    let byte: u64 = 0
+    let unit: u64 = 0
+    for i in 0..lexer.len() {
+        // A lexer counts in UTF-16 units.
+        let (stop, ty) = lexer.run(i)
+        let start = byte
+        if ascii {
+            byte = std.num.max(byte, std.num.min(stop.to_u64(), len))
+        } else {
+            while unit < stop.to_u64() && byte < len {
+                let size = std.text.scalar_len(bytes[byte])
+                unit += if size == 4 { 2 } else { 1 }
+                byte += size
+            }
+        }
+        if capture(ty) is .Some(kind) {
+            // A line's end is never coloured.
+            let from = start
+            for at in start..byte {
+                if bytes[at] is '\n' | '\r' {
+                    paint.add(from, at, kind, mut spans)
+                    from = at + 1
+                }
+            }
+            paint.add(from, byte, kind, mut spans)
+        }
+    }
+    spans
+}
+
+/// The last token, for joining the next one to it.
+@derive(Copy)
+priv struct Paint { count: u64 = 0, end: u64 = 0, kind: Syntax = .Variable }
+
+priv fn Paint.add(mut p: Paint, start: u64, end: u64, kind: Syntax, mut out: Vec<Span>) {
+    if end <= start { return }
+    if p.count == 0 || p.end != start || p.kind != kind {
+        if p.count == MAX_TOKENS { return }
+        p.count += 1
+    }
+    p.end = end
+    p.kind = kind
+    let tok = role(kind)
+    if tok == .Plain { return }
+    let n = out.len()
+    if n > 0 && out[n - 1].tok == tok && out[n - 1].end.to_u64() == start {
+        out[n - 1].end = end.to_u32()
+    } else {
+        out.push(Span { start: start.to_u32(), end: end.to_u32(), tok })
+    }
+}
+
+/// The role a kind of token is drawn in.
+priv fn role(kind: Syntax) -> Tok {
+    match kind {
+        .Comment => .Comment
+        .Keyword | .Operator | .Deleted => .Keyword
+        .String | .Regex | .Inserted => .String
+        .Type | .Function | .Heading => .Entity
+        .Number | .Property | .Attribute | .Link => .Constant
+        .Punctuation | .Parameter | .Variable => .Plain
+    }
+}
+
+/// The language's name for a code block's label.
+pub fn display_name(lang: str) -> Option<str> {
+    let name = data.space.trim(lang)
+    if name.is_empty() { return .None }
+    let usual = alias(name.ascii_lower_str())
+    .Some(match usual {
+        "bash" => "Shell"
+        "javascript" => "JavaScript"
+        "typescript" => "TypeScript"
+        "tsx" => "TSX"
+        "python" => "Python"
+        "ruby" => "Ruby"
+        "rust" => "Rust"
+        "go" => "Go"
+        "yaml" => "YAML"
+        "json" => "JSON"
+        "cpp" => "C++"
+        "c#" => "C#"
+        "c" => "C"
+        "kotlin" => "Kotlin"
+        "swift" => "Swift"
+        "java" => "Java"
+        "html" => "HTML"
+        "css" => "CSS"
+        "scss" => "SCSS"
+        "sql" => "SQL"
+        "markdown" => "Markdown"
+        "toml" => "TOML"
+        "dockerfile" => "Dockerfile"
+        "powershell" => "PowerShell"
+        "objective-c" => "Objective-C"
+        "php" => "PHP"
+        "lua" => "Lua"
+        "diff" => "Diff"
+        "xml" => "XML"
+        "graphql" => "GraphQL"
+        "latex" => "LaTeX"
+        "terraform" => "Terraform"
+        "ini" => "INI"
+        "makefile" | "make" => "Makefile"
+        "zig" => "Zig"
+        "elixir" => "Elixir"
+        "haskell" => "Haskell"
+        "scala" => "Scala"
+        "dart" => "Dart"
+        "r" => "R"
+        "nix" => "Nix"
+        _ => usual.clone()
+    })
+}

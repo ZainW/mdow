@@ -182,15 +182,54 @@ in place of the chord's `Key`. The host is asked for the clipboard at the same p
 field; with no host (a headless scene) the text is the scene's own `clipboard`, as it is for a
 field. All of it is on the Blood side.
 
+## What layout made of a node, back in `draw` (`view.blood`, `step.blood`)
+
+A draw could not learn where layout put anything, so nothing drawn could be sized or placed by
+another node, and a virtual list could not correct an estimated row height (`VList.measured`
+wants the scene's own tables, which only the loop that owns the scene has). Four calls, all in
+Blood:
+
+- `View.rect_of(id)` answers with the rect the last layout gave node `id`, if the draw before
+  asked too. The first ask answers `.None`; the scene then draws once more, and again whenever an
+  answer turns out wrong, four times in a row at most.
+- `View.size_of(id)` is the same for the size alone: the node moving asks for no further draw.
+  A list's rows are asked this way, so scrolling costs one draw.
+- `View.last_rect(id)` answers like `rect_of` and never asks for a draw: `kit.rows` notes with it
+  where each row's texts stand, for finding the letter under the pointer.
+- `View.tell(msg)` sends `msg` to `on` once the frame is laid out, by the queue `Cmds.after` uses
+  with no delay. A draw run to look something up (an input probe) tells nothing.
+
+`kit.rows` uses the last three: it asks each built row's size, and tells its `Rows` when one differs
+from the index.
+
+## A wheel passed on reaches the node under it (`step.blood`)
+
+The wheel was offered to the topmost `on_input` node under the pointer and, when that node
+answered `.Pass`, went straight to the toolkit's own scrolling. A node that only watches the
+pointer (a button with a tip, a tab) therefore swallowed the wheel for anything it stood in: a
+list `kit.rows` scrolls from an `on_input` of its own, and would not scroll with the pointer on
+such a button. A passed wheel is now offered to the next `on_input` node under the pointer, and
+so on down, before the toolkit scrolls. In Blood.
+
+## A list's view and group heads (`slab/fenwick.blood`)
+
+`VList.set_view(view, over)` changes the viewport's height without rebuilding the index (the
+fields are the package's own), and `VList.head_of(row)` is the group header a row stands under,
+which scrolling a row into view under a pinned header needs.
+
+## Enough widths for a page of prose (`text/measure_cache.blood`)
+
+The measure cache held 1,024 strings a window and took 256 new ones a draw. The reader measures
+prose word by word, and a page of it with the rows built beyond each edge is more than that, so
+lines broke at guessed widths. It holds 16,384 strings (1 MB) and takes 4,096 a draw now; its
+storage still grows only as it is used. Two tests that spelled out the old numbers spell out these.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't
   draw icons on a canvas: they are glyphs of an icon font, so they are antialiased and cost one
   glyph each. Charts stay well under the caps.
 - **Custom SVG path icons.** Same answer: `kit/tools/icon_font.py` turns `icons.rs` into a font.
-- **The text measure cache (1,024 strings a window).** `kit` measures a wrapped paragraph word by
-  word. Raising the cap breaks two vendored tests that assert it, so it stays; see `kit/README.md`
-  for what a person would notice.
 - **AT-SPI.** See `kit/README.md`, "Accessibility".
 
 ## The tests
@@ -211,3 +250,7 @@ and says so where it was changed:
 `pkg/ui/linux_shell_tests.blood` compiles the Linux host with `-Wall -Wextra -Wshadow -Werror` and
 links it with a fixed list of files; it passes (26 of 26), which is why new protocol code is
 included from `wayland_linux.c`.
+- `pump.blood` (new): `Scene.input_with` in steps (`begin_routing`, `Router.drawn`, `begin_handling`,
+  `end_handling`), so a caller's handlers may touch the outside world. The closures `input_with` takes can't.
+- `Scene.input_mods` (`step.blood`): the modifiers held with the input being routed. A plain press sends its
+  message with no word of them, and Mdow opens a link pressed with Control held in a new tab.

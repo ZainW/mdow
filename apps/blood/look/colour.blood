@@ -1,0 +1,304 @@
+/// The colour maths Rust gets from Rune: blending in sRGB, OKLCH mapped into sRGB, and moving a
+/// colour until it reads (`legible_on_all`). Colours are linear, as `ui.Color` is.
+namespace look
+
+pub const WHITE: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+pub const BLACK: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+pub const TRANSPARENT: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+
+pub fn srgb_decode(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+pub fn srgb_encode(c: f32) -> f32 {
+    if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }
+}
+
+/// `#rgb`, `#rrggbb` or `#rrggbbaa` (sRGB) as a colour: Rune's `color::hex`.
+pub fn hex(s: str) -> Option<ui.Color> {
+    if !s.starts_with("#") { return .None }
+    let v: u32 = 0
+    for i in 1..s.len() {
+        let b = std.text.ascii_lower(s.byte(i))
+        let digit = if std.text.is_ascii_digit(b) { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return .None }
+        if i > 8 { return .None }
+        v = (v << 4) | digit.to_u32()
+    }
+    match s.len() {
+        4 => .Some(kit.hex(((v >> 8) * 17 << 16) | (((v >> 4) & 15) * 17 << 8) | (v & 15) * 17))
+        7 => .Some(kit.hex(v))
+        9 => .Some(ui.Color.from_rgb(v >> 8, (v & 255).to_f32() / 255.0))
+        _ => .None
+    }
+}
+
+/// `#rrggbbaa` in sRGB: Rune's `Color::hex`.
+pub fn to_hex(c: ui.Color) -> str {
+    let out = std.text.Builder.from_str("#")
+    for part in [srgb_encode(c.r), srgb_encode(c.g), srgb_encode(c.b), c.a] {
+        out.push_hex(byte_of(part).to_u64(), 2, .Lower)
+    }
+    out.finish()
+}
+
+priv fn byte_of(v: f32) -> u32 { std.f32.round(ui.clamp01(v) * 255.0).to_u32() }
+
+/// `top` laid over `bottom` in sRGB, as Rune and CSS blend: rune-kit's `over`. `kit.over` is the
+/// same in linear light, which is how Blood paints.
+pub fn over(top: ui.Color, bottom: ui.Color) -> ui.Color {
+    let a = top.a + bottom.a * (1.0 - top.a)
+    if a <= 0.0 { return TRANSPARENT }
+    ui.Color { r: laid(top.r, top.a, bottom.r, bottom.a, a), g: laid(top.g, top.a, bottom.g, bottom.a, a), b: laid(top.b, top.a, bottom.b, bottom.a, a), a }
+}
+
+priv fn laid(t: f32, ta: f32, b: f32, ba: f32, a: f32) -> f32 {
+    srgb_decode((srgb_encode(t) * ta + srgb_encode(b) * ba * (1.0 - ta)) / a)
+}
+
+/// WCAG contrast: 1 for none, 21 for black on white.
+pub fn contrast(a: ui.Color, b: ui.Color) -> f64 {
+    let la = kit.luminance(a).to_f64()
+    let lb = kit.luminance(b).to_f64()
+    (std.f64.max(la, lb) + 0.05) / (std.f64.min(la, lb) + 0.05)
+}
+
+priv fn to_oklab(c: ui.Color) -> [f32; 3] {
+    let l = std.f32.cbrt(0.41222147 * c.r + 0.53633255 * c.g + 0.051445995 * c.b)
+    let m = std.f32.cbrt(0.2119035 * c.r + 0.6806995 * c.g + 0.10739696 * c.b)
+    let s = std.f32.cbrt(0.08830246 * c.r + 0.28171885 * c.g + 0.6299787 * c.b)
+    [0.21045426 * l + 0.7936178 * m - 0.004072047 * s,
+     1.9779985 * l - 2.4285922 * m + 0.4505937 * s,
+     0.025904037 * l + 0.78277177 * m - 0.80867577 * s]
+}
+
+/// Not clamped: what's out of the gamut is out of 0 to 1.
+priv fn from_oklab(l0: f32, a: f32, b: f32) -> [f32; 3] {
+    if a == 0.0 && b == 0.0 {
+        let y = l0 * l0 * l0
+        return [y, y, y]
+    }
+    let lc = l0 + 0.39633778 * a + 0.21580376 * b
+    let mc = l0 - 0.105561346 * a - 0.06385417 * b
+    let sc = l0 - 0.08948418 * a - 1.2914855 * b
+    let l = lc * lc * lc
+    let m = mc * mc * mc
+    let s = sc * sc * sc
+    [4.0767417 * l - 3.3077116 * m + 0.23096994 * s,
+     -1.268438 * l + 2.6097574 * m - 0.34131938 * s,
+     -0.0041960863 * l - 0.7034186 * m + 1.7076147 * s]
+}
+
+priv fn clipped(v: [f32; 3]) -> ui.Color {
+    ui.Color { r: ui.clamp01(v[0]), g: ui.clamp01(v[1]), b: ui.clamp01(v[2]), a: 1.0 }
+}
+
+priv fn in_gamut(v: [f32; 3], slack: f32) -> bool {
+    for c in v {
+        if !(c >= -slack && c <= 1.0 + slack) { return false }
+    }
+    true
+}
+
+priv fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let l = a[0] - b[0]
+    let x = a[1] - b[1]
+    let y = a[2] - b[2]
+    std.f32.sqrt(l * l + x * x + y * y)
+}
+
+/// A colour's lightness, chroma and hue, in OKLCH.
+pub fn lch(color: ui.Color) -> (f32, f32, f32) {
+    let lab = to_oklab(color)
+    let turn = std.f32.atan2(lab[2], lab[1]) * (180.0 / std.f32.PI)
+    (lab[0], std.f32.hypot(lab[1], lab[2]), std.f32.rem_euclid(turn, 360.0))
+}
+
+priv const JND: f32 = 0.02
+priv const EPSILON: f32 = 0.0001
+
+/// OKLCH to a colour, giving up chroma until it is one sRGB has: CSS Color 4's gamut mapping, as
+/// Rune's `oklch_mapped`.
+pub fn oklch_mapped(l: f32, c: f32, h: f32) -> ui.Color {
+    if l >= 1.0 { return WHITE }
+    if !(l > 0.0) { return BLACK }
+    let grey = clipped(from_oklab(l, 0.0, 0.0))
+    if !(c > 0.0) { return grey }
+    let chroma = std.f32.min(c, 1.0)
+    let (sin, cos) = std.f32.sin_cos(h * (std.f32.PI / 180.0))
+    let whole = from_oklab(l, chroma * cos, chroma * sin)
+    if in_gamut(whole, 0.0) { return clipped(whole) }
+    let near = clipped(whole)
+    if distance(to_oklab(near), [l, chroma * cos, chroma * sin]) < JND { return near }
+    let low: f32 = 0.0
+    let high = chroma
+    let low_in_gamut = true
+    let best = grey
+    while high - low > EPSILON {
+        let mid = (low + high) * 0.5
+        let rgb = from_oklab(l, mid * cos, mid * sin)
+        if low_in_gamut && in_gamut(rgb, 0.0) {
+            low = mid
+            best = clipped(rgb)
+            continue
+        }
+        let clip = clipped(rgb)
+        let e = distance(to_oklab(clip), [l, mid * cos, mid * sin])
+        if e < JND {
+            best = clip
+            if JND - e < EPSILON { return clip }
+            low_in_gamut = false
+            low = mid
+        } else {
+            high = mid
+        }
+    }
+    best
+}
+
+/// `fg` laid over the opaque `fill` in linear light.
+priv fn opaque_over(fg: ui.Color, fill: ui.Color) -> ui.Color {
+    if fg.a < 1.0 { kit.over(fg, fill) } else { kit.alpha(fg, 1.0) }
+}
+
+priv fn worst_contrast(fg: ui.Color, fills: [ui.Color]) -> f32 {
+    let least = std.f32.INFINITY
+    let base = kit.alpha(fills[0], 1.0)
+    for fill in fills {
+        let under = opaque_over(fill, base)
+        least = std.f32.min(least, kit.contrast(opaque_over(fg, under), under))
+    }
+    least
+}
+
+priv fn least_contrast(fg: ui.Color, resolved: [ui.Color]) -> f32 {
+    let least = std.f32.INFINITY
+    for fill in resolved { least = std.f32.min(least, kit.contrast(fg, fill)) }
+    least
+}
+
+priv fn light_of(c: ui.Color) -> f64 { std.f64.clamp(kit.luminance(c).to_f64(), 0.0, 1.0) }
+
+/// The luminances, as ranges, a colour can have and keep `least` contrast with every one of
+/// `lights`, which are sorted.
+priv fn windows(lights: [f64], least: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let lo: f64 = 0.0
+    for y in lights {
+        let hi = std.f64.min((y + 0.05) / least - 0.05, 1.0)
+        if lo <= hi { out.push((lo, hi)) }
+        lo = std.f64.max(lo, (y + 0.05) * least - 0.05)
+    }
+    if lo <= 1.0 { out.push((lo, 1.0)) }
+    out
+}
+
+/// The most contrast some colour can have with all of `lights`.
+priv fn highest_reach(lights: [f64], cap: f64) -> f64 {
+    let low: f64 = 1.0
+    let high = std.f64.max(cap, 1.0)
+    for _ in 0..36 {
+        let mid = (low + high) * 0.5
+        if windows(lights, mid).is_empty() { high = mid } else { low = mid }
+    }
+    low
+}
+
+priv fn is_open(open: [(f64, f64)], y: f64) -> bool {
+    for (lo, hi) in open {
+        if y >= lo && y <= hi { return true }
+    }
+    false
+}
+
+/// `t` of the way from `a` to `b` in OKLab, giving up chroma rather than hue where sRGB has no
+/// such colour.
+priv fn mix_in_gamut(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    let oa = to_oklab(a)
+    let ob = to_oklab(b)
+    let l = ui.clamp01(oa[0] + (ob[0] - oa[0]) * t)
+    let ca = oa[1] + (ob[1] - oa[1]) * t
+    let cb = oa[2] + (ob[2] - oa[2]) * t
+    let whole = from_oklab(l, ca, cb)
+    if in_gamut(whole, 0.00001) { return clipped(whole) }
+    let best = clipped(from_oklab(l, 0.0, 0.0))
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5
+        let c = from_oklab(l, ca * mid, cb * mid)
+        if in_gamut(c, 0.0) {
+            lo = mid
+            best = clipped(c)
+        } else {
+            hi = mid
+        }
+    }
+    best
+}
+
+/// `from` moved toward black or white only as far as it takes to come past the luminance `edge`.
+priv fn toward(from: ui.Color, dark: bool, edge: f64, resolved: [ui.Color], tight: bool) -> ui.Color {
+    let end = if dark { BLACK } else { WHITE }
+    let low: f32 = 0.0
+    let high: f32 = 1.0
+    for _ in 0..24 {
+        let mid = (low + high) * 0.5
+        let y = light_of(mix_in_gamut(from, end, mid))
+        if (if dark { y <= edge } else { y >= edge }) { high = mid } else { low = mid }
+    }
+    let past = mix_in_gamut(from, end, high)
+    if tight {
+        let short = mix_in_gamut(from, end, low)
+        if least_contrast(short, resolved) > least_contrast(past, resolved) { return short }
+    }
+    past
+}
+
+priv fn step_once(cur: ui.Color, open: [(f64, f64)], resolved: [ui.Color], tight: bool) -> ui.Color {
+    let y = light_of(cur)
+    if is_open(open, y) { return cur }
+    let below: Option<f64> = .None
+    let above: Option<f64> = .None
+    for (lo, hi) in open {
+        if hi < y { below = .Some(std.f64.max(below ?? hi, hi)) }
+        if lo > y { above = .Some(std.f64.min(above ?? lo, lo)) }
+    }
+    let darker: Option<ui.Color> = if below is .Some(edge) { .Some(toward(cur, true, edge, resolved, tight)) } else { .None }
+    let lighter: Option<ui.Color> = if above is .Some(edge) { .Some(toward(cur, false, edge, resolved, tight)) } else { .None }
+    match (darker, lighter) {
+        (.Some(d), .Some(l)) => {
+            let at = to_oklab(cur)
+            if distance(at, to_oklab(d)) <= distance(at, to_oklab(l)) { d } else { l }
+        }
+        (.Some(c), .None) => c
+        (.None, .Some(c)) => c
+        (.None, .None) => cur
+    }
+}
+
+/// `fg` as text that reads at no less than `least`:1 on every one of `fills` at once: rune-kit's
+/// `legible_on_all`. A colour that already does comes back as it is. One that falls short moves
+/// in OKLab toward black or white, whichever is nearer, and where no colour reads on all of them,
+/// comes back as the one that reads best on the worst.
+pub fn legible_on_all(fg: ui.Color, fills: [ui.Color], least: f32) -> ui.Color {
+    if fills.len() == 0 || !(least > 1.0) || worst_contrast(fg, fills) >= least { return fg }
+    let base = kit.alpha(fills[0], 1.0)
+    let resolved = [opaque_over(fill, base) for fill in fills]
+    let lights = [light_of(fill) for fill in resolved]
+    lights.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let goal = std.f64.min(least.to_f64() * 1.01, 21.0 * 1.01)
+    let start = opaque_over(fg, base)
+    let open = windows(lights, goal)
+    if !open.is_empty() { return step_once(start, open, resolved, false) }
+    let best_open = windows(lights, highest_reach(lights, goal))
+    let cur = start
+    let reads = least_contrast(cur, resolved)
+    while !is_open(best_open, light_of(cur)) {
+        let next = step_once(cur, best_open, resolved, true)
+        let next_reads = least_contrast(next, resolved)
+        if next == cur || next_reads <= reads { break }
+        cur = next
+        reads = next_reads
+    }
+    cur
+}

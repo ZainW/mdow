@@ -1,0 +1,30 @@
+/// Choosing a theme: the picker (⇧⌘L), which tries each one on the open document, and the galleries in Settings.
+namespace mdow.themes
+
+pub enum Msg { None }
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match m { .None => {} }
+}
+
+pub struct ThemePicker {
+    pub query: kit.TextEdit
+    priv dark_first: bool
+}
+
+pub fn ThemePicker.new(g: mdow.Shared, prefs: data.prefs.Prefs, dark: bool) -> ThemePicker {
+    let query = kit.TextEdit.new("")
+    query.focused = true
+    ThemePicker { query: move query, dark_first: dark }
+}
+
+/// The key of the highlighted theme's row.
+pub fn ThemePicker.shown_key(t: ThemePicker) -> str { "" }
+
+/// The palette of the theme being tried.
+pub fn ThemePicker.palette(t: ThemePicker, g: mdow.Shared, prefs: data.prefs.Prefs) -> look.Palette { g.worn(prefs) }
+
+/// Wears what the pointer has rested on, or typing has settled on. Whether that changed anything.
+pub fn ThemePicker.poll(mut t: ThemePicker, now: f64, mut tx: mdow.Tx) -> bool { false }
+
+pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {}

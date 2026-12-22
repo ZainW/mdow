@@ -1,0 +1,7 @@
+/// Mdow's data layer: settings, the folder scan and search, watching files, and what this machine
+/// opens them with. No views. See README.md.
+Package {
+    name: "data"
+    caps: [.Env, .Fs, .Process]
+    deps: [Dep { name: "doc" }]
+}

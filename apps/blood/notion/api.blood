@@ -1,0 +1,8 @@
+namespace notion.api
+
+@derive(Eq)
+pub struct Identity {
+    pub workspace: str
+    pub name: str
+    pub owner: str
+}

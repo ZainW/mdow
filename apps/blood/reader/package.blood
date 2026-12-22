@@ -1,0 +1,9 @@
+/// Mdow's document view: a document's texts, find, and its blocks drawn. See README.md.
+Package {
+    name: "reader"
+    test_caps: [.Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "data", caps: [.Env, .Fs, .Process] }
+        Dep { name: "doc" }
+    ]
+}
