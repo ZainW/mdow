@@ -23,7 +23,7 @@ priv fn item(id: str, title: str) -> kit.PopupItem { kit.PopupItem.new(id, title
 /// The document's context menu, at the pointer: copying the selection or the code block under it.
 pub fn reader(mut s: mdow.App, code: Option<str>, at: ui.Rect, tx: mdow.Tx) {
     let selected: Option<str> = if data.space.trim(tx.selected).is_empty() { .None } else { .Some(tx.selected.clone()) }
-    let menu = kit.PopupMenu.at(at)
+    let menu = kit.PopupMenu.at(at.x, at.y)
     if code.is_some() { menu.push(item("code", "Copy Code Block")) }
     if selected.is_some() {
         menu.push(item("copy", "Copy"))
@@ -36,19 +36,19 @@ pub fn reader(mut s: mdow.App, code: Option<str>, at: ui.Rect, tx: mdow.Tx) {
 /// A file's context menu in the sidebar; `recent` adds the Recents items.
 pub fn file(g: mdow.Shared, mut s: mdow.App, path: str, recent: bool, at: ui.Rect) needs { std.sys.Fs } {
     let page: Option<str> = if g.notion.page_id(path) is .Some(id) { .Some(notion.page_url(id)) } else { .None }
-    let menu = kit.PopupMenu.at(at)
+    let menu = kit.PopupMenu.at(at.x, at.y)
     if !data.files.is_dir(path) {
         menu.push(item("open", "Open"))
         menu.push(item("tab", "Open in New Tab"))
-        menu.push(kit.PopupItem.separator())
+        menu.push(kit.PopupItem.line())
     } else if recent {
         menu.push(item("open", "Open"))
-        menu.push(kit.PopupItem.separator())
+        menu.push(kit.PopupItem.line())
     }
     menu.push(item("finder", if page.is_some() { "Open in Notion" } else { data.platform.SHOW_IN_FILES }))
     menu.push(item("path", if page.is_some() { "Copy Link" } else { "Copy Path" }))
     if recent {
-        menu.push(kit.PopupItem.separator())
+        menu.push(kit.PopupItem.line())
         menu.push(item("remove", "Remove from Recents"))
         menu.push(item("clear", "Clear Recents"))
     }
@@ -65,7 +65,7 @@ pub fn more(g: mdow.Shared, mut s: mdow.App, at: ui.Rect) {
         menu.push(item("finder", data.platform.SHOW_IN_FILES))
         menu.push(item("copy", "Copy Path"))
     }
-    menu.push(kit.PopupItem.separator())
+    menu.push(kit.PopupItem.line())
     menu.push(item("split", if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" }))
     menu.push(item("reload", "Reload"))
     s.popup = .Some(Popup { menu: move menu, about: .More })
