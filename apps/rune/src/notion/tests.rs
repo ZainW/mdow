@@ -377,12 +377,15 @@ esac
 [ -n "$NOTION_API_TOKEN" ] && echo "a stray token" >> asked
 echo "$NOTION_WORKSPACE_ID $2 $(cat)" >> asked
 [ -f offline ] && { echo "error: Failed to execute public API request" >&2; exit 5; }
+[ -f unpinnable ] && [ -n "$NOTION_WORKSPACE_ID" ] && {
+  cat unpinnable >&2; [ -s unpinnable ] && exit 5; exit 4; }
 [ -f me ] || { echo "error: No workspace selected." >&2; exit 4; }
 case "$2" in
   /v1/users/me) cat me;;
   /v1/search) cat search;;
   */markdown*) cat markdown;;
-  /v1/pages/aaaa*) cat page;;
+  /v1/pages/aaaa*) [ -f page ] && cat page && exit 0
+    echo "error: Public API request failed (404 Not Found object_not_found): No" >&2; exit 5;;
   *) echo "error: Public API request failed (404 Not Found object_not_found): No" >&2; exit 5;;
 esac
 "#;
@@ -431,13 +434,6 @@ esac
         fn asked(&self) -> String {
             std::fs::read_to_string(self.dir.join("asked")).unwrap_or_default()
         }
-    }
-
-    /// Its member is looked at again on the next request.
-    fn later() {
-        let n = shared();
-        let mut st = n.lock();
-        (st.checked, st.listed) = (None, None);
     }
 
     #[test]
@@ -502,7 +498,6 @@ esac
         read_now(PROPOSAL);
 
         fake.put("offline", "");
-        later();
         read_now(PROPOSAL);
         assert_eq!(reading(PROPOSAL), Reading::Failed(Error::Offline));
         assert_eq!(status(), Status::On, "being offline says nothing of who it is");
@@ -510,18 +505,17 @@ esac
 
         fake.put("me", &Fake::me("u2"));
         fake.put("markdown", &json!({"markdown": "Theirs.\n"}).to_string());
-        later();
         read(PROPOSAL, true);
         wait("noticed", || status() == Status::Expired);
         assert_eq!(account().problem, Some(Error::Changed.to_string()));
         let text = || std::fs::read_to_string(page_path(PROPOSAL)).unwrap_or_default();
         assert!(text().contains("By **ntn**"));
+        assert_eq!(account().pages, 1);
         connect_ntn();
         wait("connected", || status() == Status::On);
         assert!(!text().contains("By **ntn**"), "the last member's pages go");
 
         std::fs::remove_file(fake.dir.join("me")).unwrap();
-        later();
         read(PROPOSAL, true);
         wait("logged out", || status() == Status::Expired);
         assert_eq!(account().problem.as_deref(), Some(TURNED_DOWN));
@@ -577,6 +571,58 @@ esac
         wait("listed", || account().listed);
         look(&mut rt);
         assert!(rt.accessibility_json().to_string().contains("Connected to Acme"));
+    }
+
+    /// `ntn` is logged in as someone else, who sees a page of their own but not this one.
+    fn switch(fake: &Fake) {
+        fake.put("me", &Fake::me("u2"));
+        let theirs = page(HIDDEN, "Theirs", json!({}), "2026-12-21T10:00:00.000Z");
+        fake.put("search", &json!({"results": [theirs], "has_more": false}).to_string());
+        std::fs::remove_file(fake.dir.join("page")).unwrap();
+    }
+
+    #[test]
+    fn nothing_someone_else_is_shown_is_kept() {
+        let look: [(&str, fn()); 3] = [
+            ("search", || search("theirs")),
+            ("list", || {
+                shared().lock().listed = None;
+                shared().list();
+            }),
+            // Not there for them, which doesn't mean it's gone.
+            ("read", || read(PROPOSAL, true)),
+        ];
+        for (name, look) in look {
+            let fake = Fake::new(&format!("ntn-switch-{name}"));
+            fake.put("me", &Fake::me("u1"));
+            connect_ntn();
+            wait("listed", || account().listed);
+            switch(&fake);
+            look();
+            wait("noticed", || status() == Status::Expired);
+            let library = shared().lock().library.clone();
+            let ids: Vec<_> = library.entries().iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(ids, [PROPOSAL], "{name}");
+        }
+    }
+
+    #[test]
+    fn the_workspace_is_asked_for_by_name_unless_ntn_does_not_know_it() {
+        let fake = Fake::new("ntn-pin");
+        fake.put("me", &Fake::me("u1"));
+        fake.put("unpinnable", "error: Failed to execute public API request");
+        connect_ntn();
+        wait("failed", || account().problem == Some(Error::Offline.to_string()));
+        assert_eq!(status(), Status::Off, "not connected to whichever workspace comes");
+
+        fake.put("unpinnable", "");
+        connect_ntn();
+        wait("listed", || account().listed);
+        assert!(!shared().lock().library.pinned);
+
+        std::fs::remove_file(fake.dir.join("unpinnable")).unwrap();
+        connect_ntn();
+        wait("pinned", || status() == Status::On && shared().lock().library.pinned);
     }
 
     #[test]

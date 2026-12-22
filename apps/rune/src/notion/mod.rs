@@ -38,8 +38,6 @@ const FRESH: Duration = Duration::from_secs(30);
 const RELIST: i64 = 24 * 60 * 60;
 /// Requests for one listing, of 100 titles each.
 const MAX_LISTED: usize = 100;
-/// How long `ntn` is taken to be logged in as the same member: it may be changed in a terminal.
-const SAME_MEMBER: Duration = Duration::from_secs(60);
 /// How long before `ntn` is looked for again.
 const LOOKED: Duration = Duration::from_secs(10);
 const PAGE_FILE: &str = "page.md";
@@ -149,8 +147,6 @@ struct State {
     /// What the status was before connecting.
     before: Status,
     way: Option<Arc<Way>>,
-    /// When `ntn` was last seen to be logged in as the member the pages are of.
-    checked: Option<Instant>,
     has_ntn: bool,
     looked: Option<Instant>,
     /// The login to approve, and whether the browser was sent to it.
@@ -344,8 +340,14 @@ impl Notion {
             let done = n.log_in(epoch).and_then(|(ntn, who)| {
                 // Asked for by name, the workspace stays the same when `ntn` is set to another.
                 let pinned = Ntn { workspace: Some(who.workspace.clone()), ..ntn.clone() };
-                let same = n.api.identity(&Way::Ntn(pinned.clone())).is_ok_and(|w| w == who);
-                n.adopt(epoch, Way::Ntn(if same { pinned } else { ntn }), who)
+                let ntn = match n.api.identity(&Way::Ntn(pinned.clone())) {
+                    Ok(same) if same == who => pinned,
+                    Ok(_) => return Err(Error::Changed),
+                    // It doesn't know the workspace by the name Notion gives it.
+                    Err(Error::Token) => ntn,
+                    Err(e) => return Err(e),
+                };
+                n.adopt(epoch, Way::Ntn(ntn), who)
             });
             n.connected(epoch, done);
         });
@@ -443,7 +445,6 @@ impl Notion {
             st.status = Status::On;
             st.kept = kept;
             st.way = Some(Arc::new(way));
-            st.checked = Some(Instant::now());
             st.listed = None;
             // What failed for want of a connection can be read now.
             st.pages.retain(|_, p| p.busy);
@@ -487,21 +488,15 @@ impl Notion {
         crate::windows::wake_all();
     }
 
-    /// Whether `way` still reads as the member the pages here are of. A token always does.
-    fn check(&self, epoch: u64, way: &Way) -> Result<(), Error> {
-        let known = self.lock().checked.is_some_and(|at| at.elapsed() < SAME_MEMBER);
-        if known || matches!(way, Way::Token(_)) {
-            return Ok(());
+    /// `got`, if it's the connected member's. Each run of `ntn` may have another login, so whose it
+    /// is is asked after it came, and before any of it is kept. A token is always the same member's.
+    fn ours<T>(&self, way: &Way, got: Result<T, Error>) -> Result<T, Error> {
+        // That a page is missing counts too: another member may just not see it.
+        if matches!(way, Way::Token(_)) || !matches!(got, Ok(_) | Err(Error::Missing)) {
+            return got;
         }
         let who = self.api.identity(way)?;
-        let mut st = self.lock();
-        if st.epoch == epoch {
-            if !st.library.belongs_to(&who) {
-                return Err(Error::Changed);
-            }
-            st.checked = Some(Instant::now());
-        }
-        Ok(())
+        if self.lock().library.belongs_to(&who) { got } else { Err(Error::Changed) }
     }
 
     fn forget_recents(&self) {
@@ -567,8 +562,7 @@ impl Notion {
             let mut whole = false;
             let mut error = None;
             for _ in 0..MAX_LISTED {
-                let found = n.check(epoch, &way);
-                let found = match found.and_then(|_| n.api.search(&way, "", from.as_deref())) {
+                let found = match n.ours(&way, n.api.search(&way, "", from.as_deref())) {
                     Ok(found) => found,
                     Err(e) => {
                         error = Some(e);
@@ -621,7 +615,7 @@ impl Notion {
             (st.epoch, way)
         };
         self.spawn(move |n| {
-            let found = n.check(epoch, &way).and_then(|_| n.api.search(&way, &query, None));
+            let found = n.ours(&way, n.api.search(&way, &query, None));
             n.commit(epoch, |st| {
                 let entries = found.as_ref().map(|f| f.entries.clone()).unwrap_or_default();
                 let ids = entries.iter().map(|e| e.id.clone()).collect();
@@ -657,7 +651,7 @@ impl Notion {
         };
         crate::windows::wake_all();
         self.spawn(move |n| {
-            let result = n.check(epoch, &way).and_then(|_| n.download(epoch, &way, &id));
+            let result = n.download(epoch, &way, &id);
             n.commit(epoch, |st| {
                 if result == Err(Error::Missing) && !n.page_file(&id).is_file() {
                     Arc::make_mut(&mut st.library).retain(|e| e.id != id);
@@ -680,7 +674,7 @@ impl Notion {
             let text = self.api.markdown(way, id);
             (page.join().unwrap_or(Err(Error::Offline)), text)
         });
-        let (page, text) = (page?, text?);
+        let (page, text) = self.ours(way, page.and_then(|page| Ok((page, text?))))?;
         let library = self.lock().library.clone();
         let title_of =
             |id: &str| library.get(id).map(|e| e.title.clone()).filter(|title| !title.is_empty());
