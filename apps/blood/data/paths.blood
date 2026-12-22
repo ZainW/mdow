@@ -29,7 +29,7 @@ priv fn trimmed(path: str) -> u64 {
     let end = path.len()
     loop {
         while end > 1 && is_sep(path.byte(end - 1)) { end -= 1 }
-        if end > 2 && path.byte(end - 1) == '.' && is_sep(path.byte(end - 2)) { end -= 1 } else { return end }
+        if end > 1 && path.byte(end - 1) == '.' && is_sep(path.byte(end - 2)) { end -= 1 } else { return end }
     }
 }
 
