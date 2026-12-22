@@ -29,7 +29,7 @@ use unix as sys;
 use windows as sys;
 
 pub use sys::install_cleanup;
-pub(super) use sys::{adopt, command, end, is_executable, program_in};
+pub(super) use sys::{command, end, is_executable, program_in, spawn, wait};
 
 pub struct Resolved {
     pub path: String,
@@ -109,8 +109,7 @@ pub fn run(
         command.env("PATH", path);
     }
     sys::detach(&mut command);
-    let mut child = command.spawn().ok()?;
-    adopt(&child);
+    let mut child = spawn(&mut command).ok()?;
     let mut stdout = child.stdout.take()?;
     // The output arrives on a channel rather than through `join`: a background process the
     // shell started can hold the pipe open long after the shell is gone.
@@ -123,7 +122,7 @@ pub fn run(
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
+            Ok(Some(_)) => break wait(&mut child).ok(),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 sys::end_group(&mut child);
@@ -171,19 +170,18 @@ impl Server {
     ) -> Result<Server, String> {
         sys::stop_orphan();
         let password = logic::make_password().map_err(|e| e.to_string())?;
-        let mut child = command(binary)
+        let mut command = command(binary);
+        command
             .args(["serve", "--hostname=127.0.0.1", "--port=0"])
             .env("PATH", environment_path())
             .env("OPENCODE_SERVER_PASSWORD", &password)
             .current_dir(logic::home())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Couldn’t start OpenCode: {e}"))?;
+            .stderr(Stdio::piped());
+        let mut child = spawn(&mut command).map_err(|e| format!("Couldn’t start OpenCode: {e}"))?;
         let pid = child.id() as i32;
         SERVER_PID.store(pid, Ordering::SeqCst);
-        adopt(&child);
         sys::record(pid);
 
         let output = Arc::new(Mutex::new(String::new()));
@@ -207,7 +205,7 @@ impl Server {
             let exited = exited.clone();
             let output = output.clone();
             std::thread::spawn(move || {
-                let status = child.wait();
+                let status = wait(&mut child);
                 exited.store(true, Ordering::SeqCst);
                 let _ = SERVER_PID.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
                 sys::clear(pid);

@@ -713,9 +713,9 @@ pub fn resolve_image(src: &str, base_dir: &Path) -> ImageSrc {
     if src.starts_with("http://") || src.starts_with("https://") {
         return ImageSrc::Remote(src.to_string());
     }
-    // Opening a document mustn't contact a server it names, unless the document is on one too.
+    // Opening a document mustn't contact a server it names, unless that's where the document is.
     let local = |path: PathBuf| {
-        if crate::files::is_network(&path) && !crate::files::is_network(base_dir) {
+        if crate::files::reaches_out(&path, base_dir) {
             ImageSrc::Missing
         } else {
             ImageSrc::File(path)
@@ -1024,6 +1024,7 @@ mod tests {
         }
         let share = Path::new(r"\\server\share");
         assert_eq!(resolve_image("a.png", share), ImageSrc::File(share.join("a.png")));
+        assert_eq!(resolve_image(r"\\other\share\a.png", share), ImageSrc::Missing);
         let local = ImageSrc::File(PathBuf::from(r"C:\docs\a.png"));
         assert_eq!(resolve_image("file:///C:/docs/a.png", here), local);
         assert_eq!(resolve_image("a.png", here), local);

@@ -377,20 +377,50 @@ fn starts_with_drive(path: &str) -> bool {
     b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
 
-/// Whether `path` is on another computer (`\\server\share`) or a device. Windows signs in to a
-/// server just to see whether a file is there, which tells the server who is reading.
-#[cfg(windows)]
-pub fn is_network(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(p)) if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-    )
+/// The server and share a Windows path names (`\\server\share\…`), in lowercase; `?` for a device or
+/// anything else that isn't a file on a drive.
+fn share(path: &str) -> Option<String> {
+    let path = path.replace('/', r"\").to_lowercase();
+    if path.starts_with(r"\??\") {
+        return Some("?".into());
+    }
+    let rest = path.strip_prefix(r"\\")?;
+    let rest = match rest.strip_prefix(r"?\") {
+        Some(local) if starts_with_drive(local) => return None,
+        Some(long) => long.strip_prefix(r"unc\").unwrap_or("?"),
+        None => rest,
+    };
+    if rest.starts_with(['?', '.']) {
+        return Some("?".into());
+    }
+    Some(rest.split('\\').take(2).collect::<Vec<_>>().join(r"\"))
 }
 
-#[cfg(not(windows))]
-pub fn is_network(_: &Path) -> bool {
-    false
+/// Whether reading `path` would reach a server that `from` isn't on already. Windows signs in to a
+/// server just to see whether a file is there, which tells the server who is reading.
+pub fn reaches_out(path: &Path, from: &Path) -> bool {
+    cfg!(windows) && leaves_share(&path.to_string_lossy(), &from.to_string_lossy())
+}
+
+fn leaves_share(path: &str, from: &str) -> bool {
+    share(path).is_some_and(|to| to == "?" || share(from) != Some(to))
+}
+
+/// A path with `..` and `.` gone and links followed as far as it exists, so one that isn't there
+/// (not made yet, or just deleted) still compares with a folder that is.
+pub fn real(path: &Path) -> PathBuf {
+    let plain = normalize(path);
+    let mut existing = plain.as_path();
+    let mut rest = Vec::new();
+    while !existing.exists()
+        && let (Some(name), Some(parent)) = (existing.file_name(), existing.parent())
+    {
+        rest.push(name);
+        existing = parent;
+    }
+    let mut real = existing.canonicalize().unwrap_or_else(|_| existing.to_path_buf());
+    real.extend(rest.iter().rev());
+    real
 }
 
 /// What clicking `href` inside the document at `doc_path` should do.
@@ -519,12 +549,30 @@ mod tests {
         for href in ["../api.md", r"..\api.md", r"C:\docs\api.md", "file:///C:/docs/api.md"] {
             assert_eq!(resolve_link(href, doc), api, "{href}");
         }
-        for there in [r"\\server\share\a.png", "//server/share/a.png", r"\\?\UNC\server\share\a"] {
-            assert!(is_network(Path::new(there)), "{there}");
+    }
+
+    #[test]
+    fn only_the_share_a_document_is_on_is_near() {
+        for there in [
+            r"\\server\share\a.png",
+            "//server/share/a.png",
+            r"/\server\share\a.png",
+            r"\\server",
+            r"\\?\UNC\server\share\a",
+            r"\\.\pipe\a",
+            r"\\?\GLOBALROOT\a",
+            r"\??\UNC\server\share\a",
+        ] {
+            assert!(leaves_share(there, r"C:\docs"), "{there}");
+            assert!(leaves_share(there, r"\\other\share\docs"), "{there}");
         }
         for here in [r"C:\a.png", r"\\?\C:\a.png", "a.png", "/a.png"] {
-            assert!(!is_network(Path::new(here)), "{here}");
+            assert!(!leaves_share(here, r"C:\docs"), "{here}");
         }
+        assert!(!leaves_share(r"\\Server\Share\a.png", r"\\server\share\docs"));
+        assert!(!leaves_share(r"\\?\UNC\server\share\a.png", r"\\server\share\docs"));
+        assert!(leaves_share(r"\\server\private\a.png", r"\\server\share\docs"));
+        assert!(leaves_share(r"\\.\pipe\a", r"\\.\pipe\b"));
     }
 
     #[test]

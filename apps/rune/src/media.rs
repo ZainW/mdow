@@ -377,7 +377,8 @@ fn raster(key: String, data: &[u8], dir: Option<std::path::PathBuf>) -> Done {
             // As for a document's own pictures, a drawing mustn't make Windows contact a server.
             resolve_string: Box::new(move |href, options| {
                 let path = options.get_abs_path(std::path::Path::new(href));
-                if crate::files::is_network(&path) { None } else { linked(href, options) }
+                let from = options.resources_dir.as_deref().unwrap_or(std::path::Path::new(""));
+                if crate::files::reaches_out(&path, from) { None } else { linked(href, options) }
             }),
             ..Default::default()
         },

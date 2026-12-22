@@ -4,7 +4,7 @@ use super::{SERVER_PID, logic, pid_file, run};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::Ordering;
 use std::sync::{Once, OnceLock};
 use std::time::Duration;
@@ -36,8 +36,15 @@ pub fn detach(command: &mut Command) {
     }
 }
 
-/// Nothing to do: a server left by a crash is found by its pid (`stop_orphan`).
-pub fn adopt(_: &Child) {}
+/// Starts a process. A server left by a crash is found by its pid (`stop_orphan`).
+pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    command.spawn()
+}
+
+/// Waits for a process to end by itself.
+pub fn wait(child: &mut Child) -> std::io::Result<ExitStatus> {
+    child.wait()
+}
 
 /// Ends an agent and waits for it.
 pub fn end(child: &mut Child) {

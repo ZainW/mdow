@@ -81,12 +81,14 @@ Filename: "{app}\mdow.exe"; Description: "{cm:LaunchProgram,Mdow}"; Flags: nowai
 
 [Code]
 { The Electron app (1.16.3 and before) has the same Start menu shortcut, so it goes first: removing
-  it later would take ours. Its uninstaller keeps the user's settings. }
-procedure RemoveElectronApp;
+  it later would take ours. Its uninstaller keeps the user's settings. If it fails it is left as it
+  was, to be tried again. }
+function RemoveElectronApp: Boolean;
 var
   Uninstaller, Dir: String;
   Code: Integer;
 begin
+  Result := True;
   if not RegQueryStringValue(HKCU,
     'Software\Microsoft\Windows\CurrentVersion\Uninstall\587c24db-0e64-52f4-8dff-df28e5659a39',
     'UninstallString', Uninstaller) then
@@ -99,15 +101,19 @@ begin
   Dir := ExtractFileDir(Uninstaller);
   Log('Removing the Electron app in ' + Dir);
   { With _?= it runs in place, so this waits for it; it then can't delete itself. }
-  if Exec(Uninstaller, '/currentuser /S _?=' + Dir, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  Result := Exec(Uninstaller, '/currentuser /S _?=' + Dir, '', SW_HIDE, ewWaitUntilTerminated, Code)
+    and (Code = 0);
+  if Result then
   begin
     DeleteFile(Uninstaller);
     RemoveDir(Dir);
-  end;
+  end
+  else
+    Log('Its uninstaller ended with ' + IntToStr(Code));
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  if CurStep = ssInstall then
-    RemoveElectronApp;
+  if not RemoveElectronApp then
+    Result := 'Setup couldn''t remove the earlier version of Mdow. Close it, then run Setup again.';
 end;

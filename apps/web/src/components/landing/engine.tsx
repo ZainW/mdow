@@ -8,7 +8,7 @@ const FACTS = [
     body: 'Mdow builds only the part of a document near the screen, so a book-length file doesn’t have to be laid out before you can read it.',
   },
   {
-    title: 'One app, two systems',
+    title: 'One app, three systems',
     body: 'The same reader on macOS, Windows and Linux, with ⌘ and the menu bar on the Mac, and Ctrl and your own file manager on the others.',
   },
 ]

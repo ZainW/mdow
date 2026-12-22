@@ -171,7 +171,7 @@ fn start(directory: &str, instructions: &str) -> Result<Value, String> {
             if wrapped { instructions.replace('\n', " ") } else { instructions.to_string() };
         command.arg("--append-system-prompt").arg(instructions);
     }
-    let mut child = command
+    command
         .current_dir(directory)
         .env("PATH", super::process::environment_path())
         // Set when Mdow itself runs inside Claude Code; the child would think it's nested.
@@ -180,10 +180,9 @@ fn start(directory: &str, instructions: &str) -> Result<Value, String> {
         .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = super::process::spawn(&mut command)
         .map_err(|e| format!("Couldn’t start Claude Code at {}: {e}", program[0]))?;
-    super::process::adopt(&child);
     let stdout = child.stdout.take().ok_or("No output from Claude Code.")?;
     let stderr = child.stderr.take().ok_or("No output from Claude Code.")?;
     let s = Arc::new(Session {
@@ -382,7 +381,7 @@ impl Session {
             let mut st = self.lock();
             st.stdin = None;
             if let Some(mut child) = st.child.take() {
-                let _ = child.wait();
+                let _ = super::process::wait(&mut child);
             }
             st.stale = 0;
             (std::mem::take(&mut st.waiting), st.turn.take(), std::mem::take(&mut st.errors))

@@ -752,7 +752,7 @@ impl App {
         let mut changed = false;
         let reload = self.prefs.reload_on_change;
         // FSEvents reports resolved paths (/private/tmp, not /tmp), so compare those.
-        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let real = files::real;
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
         let mut rescans = Vec::new();
         let front = self.front();

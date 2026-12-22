@@ -387,6 +387,28 @@ fn editing_a_document_searches_the_folder_again() {
     assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 2);
 }
 
+/// The watcher names a deleted file as the folder was opened, which can't be resolved any more:
+/// through a link, or on Windows always.
+#[test]
+fn a_deleted_file_leaves_the_folder() {
+    let dir = fixture();
+    let folder = dir.join("guide");
+    #[cfg(unix)]
+    let folder = {
+        std::os::unix::fs::symlink(&folder, dir.join("link")).unwrap();
+        dir.join("link")
+    };
+    let gone = folder.join("gone.md");
+    std::fs::write(&gone, "").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.set_folder(&folder));
+    assert!(rt.state.tab().scan.as_ref().unwrap().lists_document(&gone));
+    std::fs::remove_file(&gone).unwrap();
+    let mut changed = false;
+    rt.update(|s, tx| changed = s.handle_changes(std::slice::from_ref(&gone), tx));
+    assert!(changed);
+}
+
 #[test]
 fn folder_search_opens_no_match_of_a_query_it_has_replaced() {
     let dir = fixture();

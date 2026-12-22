@@ -83,36 +83,13 @@ pub(super) fn wait(
     }
 }
 
-/// Whether `path`, absolute or relative to `directory`, is inside `directory`.
+/// Whether `path`, absolute or relative to `directory`, is inside `directory`: a file not made yet
+/// too, and `../../.zshrc` never. A path on another server is turned away unread.
 pub(super) fn within(path: &str, directory: &str) -> bool {
-    resolve(&Path::new(directory).join(path)).starts_with(resolve(Path::new(directory)))
-}
-
-/// A path with `..` and `.` gone and links followed as far as it exists, so a file not made
-/// yet resolves too (`../../.zshrc` mustn't pass as inside).
-fn resolve(path: &Path) -> std::path::PathBuf {
-    use std::path::Component;
-    let mut plain = std::path::PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                plain.pop();
-            }
-            Component::CurDir => {}
-            other => plain.push(other),
-        }
-    }
-    let mut existing = plain.as_path();
-    let mut rest = Vec::new();
-    while !existing.exists()
-        && let (Some(name), Some(parent)) = (existing.file_name(), existing.parent())
-    {
-        rest.push(name);
-        existing = parent;
-    }
-    let mut real = existing.canonicalize().unwrap_or_else(|_| existing.to_path_buf());
-    real.extend(rest.iter().rev());
-    real
+    use crate::files::{reaches_out, real};
+    let directory = Path::new(directory);
+    let path = directory.join(path);
+    !reaches_out(&path, directory) && real(&path).starts_with(real(directory))
 }
 
 /// Reads an agent's stderr on its own thread, handing each part to `keep`.
@@ -361,17 +338,17 @@ impl Client {
     fn launch(self: &Arc<Self>) -> Result<(), String> {
         let command = self.agent.command()?;
         let name = self.agent.process();
-        let mut child = super::process::command(&command[0])
+        let mut process = super::process::command(&command[0]);
+        process
             .args(&command[1..])
             .current_dir(super::logic::home())
             .env("PATH", super::process::environment_path())
             .env("NO_COLOR", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        let mut child = super::process::spawn(&mut process)
             .map_err(|e| format!("Couldn’t start {name} at {}: {e}", command[0]))?;
-        super::process::adopt(&child);
         let stdout = child.stdout.take().ok_or_else(|| format!("No output from {name}."))?;
         let stderr = child.stderr.take().ok_or_else(|| format!("No output from {name}."))?;
         let generation = {
@@ -411,7 +388,7 @@ impl Client {
             }
             s.stdin = None;
             if let Some(mut child) = s.child.take() {
-                let _ = child.wait();
+                let _ = super::process::wait(&mut child);
             }
             (std::mem::take(&mut s.waiting), std::mem::take(&mut s.errors))
         };
