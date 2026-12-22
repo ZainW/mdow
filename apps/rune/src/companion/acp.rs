@@ -501,7 +501,7 @@ pub(super) fn log(direction: &str, line: &str) {
 /// their system prompt (an ACP agent gets them with the first message).
 pub fn session_params(agent: Agent, directory: &str) -> Value {
     if agent.native() {
-        let instructions = super::logic::instructions(agent);
+        let instructions = super::logic::instructions(agent, directory);
         return json!({"cwd": directory, "_meta": {"systemPrompt": {"append": instructions}}});
     }
     json!({"cwd": directory, "mcpServers": []})

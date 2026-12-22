@@ -124,6 +124,7 @@ fn items(recents: &[PathBuf], width: ReadingWidth) -> Vec<MenuItem<App>> {
         item("Go", "Next Heading", Some("cmd+alt+down"), Cmd::NextHeading),
         MenuItem::separator().menu("Go"),
         item("Go", "Quick Open…", Some("cmd+k"), Cmd::QuickOpen),
+        item("Go", "Open from Notion…", Some("cmd+shift+k"), Cmd::OpenFromNotion),
         // Window
         MenuItem::separator().menu("Window"),
         item("Window", "Previous Tab", Some("cmd+shift+["), Cmd::PreviousTab),
@@ -239,6 +240,7 @@ pub fn fallback_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             ('g', false, false, false) => Cmd::FindNext,
             ('g', true, _, _) => Cmd::FindPrevious,
             ('k', false, false, false) => Cmd::QuickOpen,
+            ('k' | 'K', true, false, false) => Cmd::OpenFromNotion,
             ('s', false, false, true) => Cmd::ToggleSidebar,
             ('\\', false, false, false) => Cmd::ToggleSplit,
             ('0', false, false, false) => Cmd::ActualSize,

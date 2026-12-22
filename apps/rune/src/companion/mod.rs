@@ -306,6 +306,12 @@ impl Companion {
         self.send_cmd(Cmd::Connect { agent: self.agent, directory });
     }
 
+    /// The documents attached with @. None go along to a chat about a Notion page, which reads
+    /// that page alone; they're back with the document they were attached to.
+    fn tags(&self, doc: Option<&Path>) -> &[ContextTag] {
+        if doc.is_some_and(crate::notion::holds) { &[] } else { &self.conversation.tags }
+    }
+
     /// Sends `text` with what the window shows as context.
     fn send(&mut self, text: &str, doc: Option<&Path>, folder: Option<&Path>) {
         let trimmed = text.trim();
@@ -315,11 +321,9 @@ impl Companion {
         let directory = logic::session_directory(doc, folder, &logic::home());
         self.directory = Some(directory.clone());
         self.conversation.append_user_message(trimmed);
-        let mut carried: Vec<String> =
-            doc.map(|d| events::basename(&d.to_string_lossy())).into_iter().collect();
-        carried.extend(
-            self.conversation.tags.iter().map(|t| format!("@{}", events::basename(&t.path))),
-        );
+        let mut carried: Vec<String> = doc.map(crate::files::display_name).into_iter().collect();
+        let tags = self.tags(doc).to_vec();
+        carried.extend(tags.iter().map(|t| format!("@{}", events::basename(&t.path))));
         if let Some(m) = self.conversation.messages.last_mut() {
             m.context = (!carried.is_empty()).then(|| carried.join("  "));
         }
@@ -330,7 +334,7 @@ impl Companion {
             agent: self.agent,
             text: trimmed.to_string(),
             active_path: doc.map(|d| d.to_string_lossy().into_owned()),
-            tags: self.conversation.tags.clone(),
+            tags,
             directory,
             epoch,
         });
@@ -455,6 +459,12 @@ impl Companion {
         self.demo = true;
         self.demo_filled = true;
         self.fill_demo();
+    }
+
+    /// Opens the panel ready for a first question (the `notion-companion` scene).
+    pub fn demo_ready(&mut self) {
+        self.demo();
+        self.conversation = Conversation::default();
     }
 
     fn fill_demo(&mut self) {
@@ -606,6 +616,10 @@ impl Companion {
 
 #[cfg(test)]
 impl Companion {
+    pub fn attach_for_test(&mut self, path: &str) {
+        self.conversation.add_tag(ContextTag::new(path));
+    }
+
     /// A long chat for benchmarks: `turns` finished turns, then one streaming in.
     pub fn bench_transcript(&mut self, turns: usize) {
         self.open = true;
@@ -628,7 +642,9 @@ impl Companion {
 /// The window's document and folder, the companion's context.
 fn context(s: &crate::app::App) -> (Option<PathBuf>, Option<PathBuf>) {
     let tab = s.tab();
-    (tab.pane().path().map(Path::to_path_buf), tab.folder.clone())
+    // A Notion page is asked about by itself: the open folder has nothing to do with it.
+    let folder = tab.folder.clone().filter(|_| s.notion_page().is_none());
+    (tab.pane().path().map(Path::to_path_buf), folder)
 }
 
 /// The panel's width: 300 to 560 points, 380 by default.

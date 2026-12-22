@@ -605,6 +605,28 @@ struct Suggestion {
     prompt: String,
 }
 
+/// What to ask about a Notion page, which is read here and not edited.
+fn page_suggestions(title: &str) -> Vec<Suggestion> {
+    let suggest = |label, prompt| Suggestion { label, prompt };
+    vec![
+        suggest("Summarize", format!("Summarize “{title}” in a few bullet points.")),
+        suggest(
+            "Explain key ideas",
+            format!("Explain the key ideas in “{title}” as if I’m new to the topic."),
+        ),
+        suggest(
+            "What’s still open?",
+            format!("What does “{title}” decide, and what does it leave open?"),
+        ),
+        suggest(
+            "Questions to ask",
+            format!(
+                "What should I ask the author of “{title}”? Look for gaps, risks and claims without support."
+            ),
+        ),
+    ]
+}
+
 fn suggestions(document: Option<&str>) -> Vec<Suggestion> {
     let suggest = |label, prompt| Suggestion { label, prompt };
     match document {
@@ -641,7 +663,7 @@ fn suggestions(document: Option<&str>) -> Vec<Suggestion> {
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    crate::files::display_name(path)
 }
 
 /// Before the first question: a greeting and the composer in the middle, suggestions under it.
@@ -660,7 +682,11 @@ fn empty_state(s: &App, p: &Palette, k: &Kit) -> El {
         .gap(6.0)
         .flex_wrap()
         .justify_center();
-    for (i, sug) in suggestions(doc_name.as_deref()).into_iter().enumerate() {
+    let offered = match doc_name.as_deref().filter(|_| s.notion_page().is_some()) {
+        Some(title) => page_suggestions(title),
+        None => suggestions(doc_name.as_deref()),
+    };
+    for (i, sug) in offered.into_iter().enumerate() {
         let prompt = sug.prompt.clone();
         chips = chips.child(
             pill(sug.label, Pill::Secondary, p)
@@ -699,7 +725,14 @@ fn empty_state(s: &App, p: &Palette, k: &Kit) -> El {
             .max_w(shown_width(s) - 40.0),
         )
         .child(
-            text(format!("{} {}", agent.name(), agent.reach()))
+            text(if s.notion_page().is_some() {
+                format!(
+                    "{} reads the copy saved on this computer. Asking sends it to the model you’ve chosen.",
+                    agent.name()
+                )
+            } else {
+                format!("{} {}", agent.name(), agent.reach())
+            })
                 .font(theme::ui(12.5, 400.0).lh(18.0))
                 .color(p.secondary)
                 .wrap()
@@ -1643,7 +1676,9 @@ fn review_bar(s: &App, change: &ChangePart, p: &Palette, k: &Kit) -> El {
 
 /// Documents the user can attach with @: the sidebar's folder.
 fn folder_documents(s: &App) -> Vec<PathBuf> {
-    let Some(scan) = &s.tab().scan else { return Vec::new() };
+    let Some(scan) = s.tab().scan.as_ref().filter(|_| s.notion_page().is_none()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     crate::files::flatten_files(&scan.tree, &mut out);
     out.retain(|p| crate::files::is_document(p));
@@ -1869,9 +1904,10 @@ fn composer(s: &App, p: &Palette, k: &Kit, centered: bool) -> El {
         // A press anywhere on the card puts the caret in the message field.
         .on_press(|s: &mut App| s.companion.composer.focused = true);
 
-    if !c.conversation.tags.is_empty() {
+    let tags = c.tags(s.tab().pane().path());
+    if !tags.is_empty() {
         let mut chips = row().gap(4.0).center_y();
-        for tag in &c.conversation.tags {
+        for tag in tags {
             let id = tag.source_id.clone();
             chips = chips.child(
                 chip(
@@ -1896,7 +1932,7 @@ fn composer(s: &App, p: &Palette, k: &Kit, centered: bool) -> El {
         "Write your next message…"
     } else if has_question {
         "Reply…"
-    } else if c.agent.edits() {
+    } else if c.agent.edits() && s.notion_page().is_none() {
         "Ask a question or request an edit…"
     } else {
         "Ask a question…"

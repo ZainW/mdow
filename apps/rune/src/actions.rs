@@ -6,7 +6,7 @@
 
 use crate::app::{App, Cmd, QuickOpen};
 use crate::prefs::{self, Appearance};
-use rune::{TextEdit, Tx};
+use rune::Tx;
 
 pub fn steps() -> Vec<(String, String)> {
     let Ok(raw) = std::env::var("MDOW_ACTIONS") else { return Vec::new() };
@@ -41,9 +41,9 @@ pub fn run(s: &mut App, step: &str, arg: &str, tx: &mut Tx) {
             s.find_changed(tx);
         }
         "palette" => {
-            let mut query = TextEdit::new(arg);
-            query.focused = true;
-            s.quick_open = Some(QuickOpen { query, selected: 0 });
+            let mut q = QuickOpen::new(arg, false);
+            q.query_changed();
+            s.quick_open = Some(q);
         }
         "settings" => s.run(Cmd::Settings, tx),
         "sidebar" => {

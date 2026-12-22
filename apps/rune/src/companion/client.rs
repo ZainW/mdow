@@ -567,7 +567,8 @@ mod tests {
         let fake = Fake::new(200, "{\"data\":{\"id\":\"ses_9\"}}");
         let c = client(&fake, "http://x", "p");
         let model = ModelRef::parse("openrouter/inclusionai/ling").unwrap();
-        let id = c.create_session("/docs", Some(&model), &logic::session_permissions()).unwrap();
+        let id =
+            c.create_session("/docs", Some(&model), &logic::session_permissions("/docs")).unwrap();
         assert_eq!(id, "ses_9");
         let body = fake.last().2.body.unwrap();
         assert_eq!(body["location"], json!({ "directory": "/docs" }));

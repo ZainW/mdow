@@ -10,9 +10,8 @@ mod html;
 
 use comrak::nodes::{AlertType, ListType, Node, NodeValue, TableAlignment};
 use comrak::{Arena, Options};
-use html::{
-    Disclosures, decode_entities, has_details_tag, html_blocks, html_title, html_to_markdown,
-};
+pub(crate) use html::decode_entities;
+use html::{Disclosures, has_details_tag, html_blocks, html_title, html_to_markdown};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -34,6 +33,11 @@ pub enum AlertKind {
     Important,
     Warning,
     Caution,
+}
+
+/// Whether an alert is headed by an icon, beside its text, and not by words: `•` is none at all.
+pub fn is_icon(title: &str) -> bool {
+    !title.is_empty() && !title.contains(char::is_alphanumeric)
 }
 
 impl AlertKind {
@@ -201,7 +205,8 @@ pub enum Block {
     Code(CodeChunk),
     Mermaid(Arc<str>),
     Quote(Vec<Block>),
-    Alert(AlertKind, Vec<Block>),
+    /// With what it's headed by, if that isn't its kind: a title, or a Notion callout's icon.
+    Alert(AlertKind, Option<String>, Vec<Block>),
     List(List),
     Table(Table),
     Images(Vec<Image>),
@@ -275,7 +280,7 @@ impl Block {
     /// The runs of blocks directly inside this one, in reading order.
     pub fn children(&self) -> Box<dyn Iterator<Item = &[Block]> + '_> {
         match self {
-            Block::Quote(blocks) | Block::Alert(_, blocks) | Block::Details { blocks, .. } => {
+            Block::Quote(blocks) | Block::Alert(_, _, blocks) | Block::Details { blocks, .. } => {
                 Box::new(std::iter::once(&blocks[..]))
             }
             Block::List(list) => Box::new(list.items.iter().map(|i| &i.blocks[..])),
@@ -554,7 +559,9 @@ fn convert_block<'a>(node: Node<'a>, ctx: &mut Ctx, depth: usize, out: &mut Vec<
             out.push(Block::Quote(children_blocks(node, ctx, depth)));
         }
         NodeValue::Alert(alert) => {
-            out.push(Block::Alert(alert_kind(alert.alert_type), children_blocks(node, ctx, depth)));
+            let title = alert.title.as_ref().map(|t| t.trim().to_string());
+            let blocks = children_blocks(node, ctx, depth);
+            out.push(Block::Alert(alert_kind(alert.alert_type), title, blocks));
         }
         NodeValue::List(list) => {
             let mut items = Vec::new();
@@ -1094,7 +1101,7 @@ mod tests {
         let doc = parse(
             "> [!WARNING]\n> careful\n\n- [x] done\n- [ ] todo\n\n| a | b |\n|:-|-:|\n| 1 | 2 |\n\n---\n\n```mermaid\ngraph TD; A-->B\n```\n",
         );
-        assert!(matches!(doc.blocks[0], Block::Alert(AlertKind::Warning, _)));
+        assert!(matches!(doc.blocks[0], Block::Alert(AlertKind::Warning, None, _)));
         let Block::List(list) = &doc.blocks[1] else { panic!("list") };
         assert_eq!(
             list.items.iter().map(|i| i.task).collect::<Vec<_>>(),

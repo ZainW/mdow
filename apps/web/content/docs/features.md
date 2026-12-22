@@ -63,6 +63,16 @@ Open a folder and browse its contents in a collapsible tree view. Click any Mark
 
 Press `⌘K` (`Ctrl+K`) to open Quick Open. Jump to a heading in the open document, a file in the open folder or a recent one, or run a command: open a folder, toggle the sidebar or split view, switch between light and dark, open settings, and more without leaving the keyboard. See the [shortcuts page](/docs/shortcuts) for the full list.
 
+## Notion
+
+Read your Notion pages in Mdow, and ask the companion about them. In Settings, under Notion, choose **Get a Token…**, make a personal access token with the Notion API capability, and paste it in. If Notion won't let you make one, ask your workspace's admin.
+
+- **Find a page** by its title in Quick Open, next to your files, or press `⇧⌘K` (`Ctrl+Shift+K`) to search Notion alone. Pasting a Notion link opens that page. Quick Open searches the titles on your computer; only the Notion search sends what you type to Notion.
+- **Read it** like any other document, with an outline, find, tabs and split view. Links to other Notion pages open in Mdow. Databases open in Notion.
+- **Ask about it** in the companion, which reads the page but can't change it. Asking sends the page to the AI you've chosen.
+
+Mdow only reads from Notion. The token is kept in your computer's keychain. Page titles and the pages you open are saved on your computer, so they open at once and without a connection, and are brought up to date as you read. Disconnect in Settings to delete them.
+
 ## Find in document
 
 Press `⌘F` (`Ctrl+F`) to search within the current document. Matches are highlighted and counted as you type; `⌘G` and `⇧⌘G` (`Ctrl+G` and `Ctrl+Shift+G`) step between them.

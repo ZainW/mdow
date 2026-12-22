@@ -472,13 +472,31 @@ pub fn normalize(path: &Path) -> PathBuf {
 }
 
 pub fn display_name(path: &Path) -> String {
+    if let Some(title) = crate::notion::title(path) {
+        return title;
+    }
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// The parent folder for display, with the home directory as `~`.
+/// The icon a folder or document is listed with.
+pub fn glyph(path: &Path) -> &'static rune::Icon {
+    if crate::notion::page_id(path).is_some() {
+        &crate::icons::NOTION
+    } else if path.is_dir() {
+        &crate::icons::FOLDER
+    } else {
+        &crate::icons::DOC
+    }
+}
+
+/// The parent folder for display, with the home directory as `~`; for a Notion page, where it is
+/// in Notion.
 pub fn display_dir(path: &Path) -> String {
+    if let Some(place) = crate::notion::place(path) {
+        return place;
+    }
     let Some(parent) = path.parent() else { return String::new() };
     let sep = std::path::MAIN_SEPARATOR;
     match parent.strip_prefix(crate::platform::home()) {

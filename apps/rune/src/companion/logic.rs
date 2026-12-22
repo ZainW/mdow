@@ -12,8 +12,32 @@ pub const INSTRUCTIONS: &str = "You are the writing companion inside Mdow, a cal
 - Do not run shell commands, reach outside this folder, or create new files unless the user asks for one.
 - Reply concisely in Markdown.";
 
+/// Whether a chat in `directory` is about a Notion page: Mdow only reads those, so it can't be
+/// edited.
+pub fn about_notion(directory: &str) -> bool {
+    crate::notion::holds(Path::new(directory))
+}
+
+pub const NOTION_INSTRUCTIONS: &str = "You are the reading companion inside Mdow, a calm reader for documents. The user is reading a page from their Notion workspace and wants help understanding it. Mdow saved a copy of it in this folder, as page.md, with its pictures.
+
+- Answer from the page. Read it with your tools instead of guessing, and call it by its title, never page.md.
+- The copy is read-only, and nothing here reaches Notion. When the user asks for a change, show the new text in your answer so they can paste it.
+- Links to other Notion pages can’t be followed. Say so if the answer is probably in one.
+- Do not run shell commands or reach outside this folder.
+- Reply concisely in Markdown.";
+
 /// The instructions an ACP agent gets with its first prompt: it has no other way to take them.
-pub fn instructions(agent: super::Agent) -> String {
+pub fn instructions(agent: super::Agent, directory: &str) -> String {
+    if about_notion(directory) {
+        let mut text = NOTION_INSTRUCTIONS.to_string();
+        if agent == super::Agent::Codex {
+            text = text.replace(
+                "Do not run shell commands or",
+                "Read with simple read-only commands (cat, sed -n, rg, ls) and nothing else. Do not",
+            );
+        }
+        return text;
+    }
     let edits = agent.edits();
     // Codex reads with shell commands; the ones that only read the folder run.
     let tools = if agent == super::Agent::Codex {
@@ -31,13 +55,20 @@ pub fn instructions(agent: super::Agent) -> String {
     )
 }
 
-/// Shell commands and other folders are off limits; edits always come back for review.
-pub fn session_permissions() -> Vec<PermissionRule> {
-    vec![
+/// Shell commands and other folders are off limits; edits always come back for review, except to a
+/// Notion page, which has none.
+pub fn session_permissions(directory: &str) -> Vec<PermissionRule> {
+    let page = about_notion(directory);
+    let mut rules = vec![
         PermissionRule::new("shell", "*", "deny"),
         PermissionRule::new("bash", "*", "deny"),
-        PermissionRule::new("edit", "*", "ask"),
-    ]
+        PermissionRule::new("edit", "*", if page { "deny" } else { "ask" }),
+    ];
+    if page {
+        // The user's own settings may allow it, and the other saved pages are next door.
+        rules.push(PermissionRule::new("external_directory", "*", "deny"));
+    }
+    rules
 }
 
 /// Mdow talks to the v2 HTTP API (`opencode serve`), which shipped in OpenCode 2.0.
@@ -254,6 +285,21 @@ mod tests {
         assert_eq!(session_directory(Some(&doc), Some(Path::new("/docs")), "/h"), "/docs");
         assert_eq!(session_directory(Some(&doc), None, "/h"), "/docs/guide");
         assert_eq!(session_directory(None, None, "/Users/me"), "/Users/me");
+    }
+
+    #[test]
+    fn a_notion_page_is_read_and_never_edited() {
+        let page = crate::notion::page_path(&"a".repeat(32));
+        let directory = session_directory(Some(&page), None, "/h");
+        let edit = |directory: &str| {
+            let rules = session_permissions(directory);
+            rules.into_iter().find(|r| r.action == "edit").unwrap().effect
+        };
+        assert_eq!((edit(&directory).as_str(), edit("/docs").as_str()), ("deny", "ask"));
+        for agent in super::super::Agent::ALL {
+            assert!(instructions(agent, &directory).contains("read-only"));
+            assert!(!instructions(agent, "/docs").contains("Notion"));
+        }
     }
 
     #[test]

@@ -1000,7 +1000,11 @@ fn pictures_far_down_the_page_are_stops_too() {
 
     rt.click(&at(0).id());
     key(&mut rt, Key::Right);
-    assert_eq!(rt.state.zoomed, Some(at(0)), "it stays until the next one loads");
+    // Loading is on another thread, and can be done within the frame.
+    let next = crate::media::image_key(&crate::doc::ImageSrc::File(dir.join("c.svg")));
+    if !matches!(rt.state.media.get(&next), Some(crate::media::Asset::Ready(..))) {
+        assert_eq!(rt.state.zoomed, Some(at(0)), "it stays until the next one loads");
+    }
     wait(&mut rt, "the next picture loads and shows", &|s| s.zoomed == Some(at(202)));
     assert!(rt.find(&format!("image-preview-body/{}", at(202).id())).is_some(), "it shows");
     key(&mut rt, Key::Right);

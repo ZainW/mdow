@@ -190,7 +190,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
 
     // A tab whose document has a companion edit waiting for review gets a dot.
     let pending = s.companion.pending_review_paths();
-    let titles: Vec<(String, String, bool)> = s
+    let titles: Vec<(String, String, &'static rune::Icon, bool)> = s
         .tabs
         .iter()
         .map(|t| {
@@ -198,13 +198,15 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
                 .pane()
                 .path()
                 .is_some_and(|p| pending.iter().any(|q| std::path::Path::new(q) == p));
-            (t.id.to_string(), t.title(), waiting)
+            let page = t.pane().path().is_some_and(|p| crate::notion::page_id(p).is_some());
+            let glyph = if page { &icons::NOTION } else { &icons::DOC };
+            (t.id.to_string(), t.title(), glyph, waiting)
         })
         .collect();
     let active = s.tab().id.to_string();
-    let items = titles.iter().map(|(id, title, waiting)| {
+    let items = titles.iter().map(|(id, title, glyph, waiting)| {
         TabItem::new(id.as_str(), title.as_str())
-            .icon(&icons::DOC)
+            .icon(glyph)
             .status(waiting.then_some(rune_kit::shell::TabItemStatus::Attention))
     });
     let strip = TabStrip::new("tabs", TabOrientation::Horizontal)
@@ -280,13 +282,21 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
                 .on_press(|s: &mut App, tx: &mut Tx| {
                     let split =
                         if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" };
-                    let mut menu = rune::PopupMenu::new()
-                        .item(
+                    let mut menu = rune::PopupMenu::new();
+                    menu = if s.notion_page().is_some() {
+                        menu.item(
+                            rune::PopupItem::new("finder", "Open in Notion")
+                                .symbol("arrow.up.right.square"),
+                        )
+                        .item(rune::PopupItem::new("copy", "Copy Link").symbol("link"))
+                    } else {
+                        menu.item(
                             rune::PopupItem::new("editor", "Open in Editor")
                                 .symbol("square.and.pencil"),
                         )
                         .item(rune::PopupItem::new("finder", SHOW_IN_FILES).symbol("folder"))
-                        .item(rune::PopupItem::new("copy", "Copy Path").symbol("doc.on.clipboard"));
+                        .item(rune::PopupItem::new("copy", "Copy Path").symbol("doc.on.clipboard"))
+                    };
                     if platform::MAC {
                         menu = menu.item(
                             rune::PopupItem::new("share", "Share…").symbol("square.and.arrow.up"),

@@ -50,7 +50,7 @@ pub fn view(s: &App, p: &Palette, height: f32) -> El {
         );
         let mut grid = row().w_full().flex_wrap().gap(8.0);
         for (i, path) in items.into_iter().enumerate() {
-            let dir = path.is_dir();
+            let glyph = files::glyph(&path);
             let name = files::display_name(&path);
             let detail = files::display_dir(&path);
             grid = grid.child(
@@ -73,21 +73,14 @@ pub fn view(s: &App, p: &Palette, height: f32) -> El {
                     .focusable(true)
                     .help(path.display().to_string())
                     .child(
-                        row()
-                            .gap(8.0)
-                            .center_y()
-                            .child(
-                                icon(if dir { &icons::FOLDER } else { &icons::DOC }, 14.0)
-                                    .color(p.tertiary),
-                            )
-                            .child(
-                                text(name)
-                                    .font(theme::ui(13.0, 500.0))
-                                    .color(p.text)
-                                    .truncate()
-                                    .min_w(0.0)
-                                    .grow(1.0),
-                            ),
+                        row().gap(8.0).center_y().child(icon(glyph, 14.0).color(p.tertiary)).child(
+                            text(name)
+                                .font(theme::ui(13.0, 500.0))
+                                .color(p.text)
+                                .truncate()
+                                .min_w(0.0)
+                                .grow(1.0),
+                        ),
                     )
                     .child(
                         text(detail)

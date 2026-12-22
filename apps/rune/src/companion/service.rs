@@ -739,10 +739,15 @@ impl Actor {
         self.close_session();
         let model = session_model(directory);
         let id = client
-            .create_session(directory, model.as_ref(), &logic::session_permissions())
+            .create_session(directory, model.as_ref(), &logic::session_permissions(directory))
             .map_err(|e| e.message)?;
         // Older 2.x servers may lack session instructions; the permission rules still apply.
-        let _ = client.set_instructions(&id, "mdow", logic::INSTRUCTIONS);
+        let instructions = if logic::about_notion(directory) {
+            logic::NOTION_INSTRUCTIONS
+        } else {
+            logic::INSTRUCTIONS
+        };
+        let _ = client.set_instructions(&id, "mdow", instructions);
 
         let generation = self.next_generation;
         self.next_generation += 1;
@@ -1147,7 +1152,7 @@ impl Actor {
             session.instructed = true;
             prompt = format!(
                 "<mdow-instructions>\n{}\n</mdow-instructions>\n\n{prompt}",
-                super::logic::instructions(agent)
+                super::logic::instructions(agent, directory)
             );
         }
         self.acp_turns += 1;
@@ -1184,7 +1189,8 @@ impl Actor {
                 }
             }
             acp::Event::Permission { id, call, options } => {
-                if self.turn.is_none() {
+                // Nothing Mdow saved from Notion is edited.
+                if self.turn.is_none() || logic::about_notion(&session.directory) {
                     acp::client(session.agent).respond(id, &options, false);
                     return;
                 }

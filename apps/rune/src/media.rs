@@ -174,6 +174,14 @@ impl Media {
         true
     }
 
+    /// Forgets the files that failed to load and `arrived` since, so they're loaded again.
+    pub fn retry(&mut self, arrived: impl Fn(&std::path::Path) -> bool) {
+        self.assets.retain(|key, asset| {
+            let file = key.strip_prefix("file:").filter(|_| matches!(asset, Asset::Failed(_)));
+            !file.is_some_and(|file| arrived(std::path::Path::new(file)))
+        });
+    }
+
     /// Once the cache holds more than `CACHE_LIMIT`, forgets what isn't in `wanted` and has
     /// finished loading.
     pub fn retain(&mut self, wanted: &HashSet<String>) {

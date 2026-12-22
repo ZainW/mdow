@@ -18,6 +18,7 @@ mod highlight;
 mod icons;
 mod media;
 mod menu;
+mod notion;
 mod omarchy;
 mod perf;
 mod platform;
@@ -129,9 +130,42 @@ const SCENES: &[Scene] = &[
     ("dark", |s| s.prefs = prefs::update(|p| p.appearance = prefs::Appearance::Dark)),
     ("light", |s| s.prefs = prefs::update(|p| p.appearance = prefs::Appearance::Light)),
     ("quick-open", |s| {
-        let mut q = rune::TextEdit::new("");
-        q.focused = true;
-        s.quick_open = Some(app::QuickOpen { query: q, selected: 0 });
+        s.quick_open = Some(app::QuickOpen::new("", false));
+    }),
+    ("notion", |_| notion::demo()),
+    ("notion-open", |s| {
+        notion::demo();
+        let mut q = app::QuickOpen::new("ingest", false);
+        q.query_changed();
+        s.quick_open = Some(q);
+    }),
+    ("notion-pages", |s| {
+        notion::demo();
+        s.quick_open = Some(app::QuickOpen::new("", true));
+    }),
+    ("notion-page", |s| {
+        notion::demo();
+        s.add_tab();
+        s.show(&notion::page_path(&"1".repeat(32)));
+    }),
+    ("notion-companion", |s| {
+        notion::demo();
+        s.show(&notion::page_path(&"1".repeat(32)));
+        s.companion.demo_ready();
+    }),
+    ("notion-connect", |s| {
+        notion::settings::want();
+        s.sheet = Some(app::Sheet::Settings);
+    }),
+    ("notion-expired", |s| {
+        notion::demo_expired();
+        notion::settings::want();
+        s.sheet = Some(app::Sheet::Settings);
+    }),
+    ("notion-connected", |s| {
+        notion::demo();
+        notion::settings::want();
+        s.sheet = Some(app::Sheet::Settings);
     }),
     ("settings", |s| s.sheet = Some(app::Sheet::Settings)),
     ("shortcuts", |s| s.sheet = Some(app::Sheet::Shortcuts)),

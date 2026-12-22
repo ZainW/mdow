@@ -35,7 +35,10 @@ pub fn height(b: &Block, width: f32, st: &ReadStyle) -> Option<f32> {
             top + count * st.code(st.code_size()).line_height + if last { 12.0 } else { 0.0 }
         }
         Block::Quote(blocks) => stack(blocks, width - 18.0, st, BLOCK_GAP) + 4.0,
-        Block::Alert(_, blocks) => stack(blocks, width - 37.0, st, BLOCK_GAP) + 30.0 + st.size,
+        Block::Alert(_, Some(title), blocks) if crate::doc::is_icon(title) => {
+            stack(blocks, width - 37.0, st, BLOCK_GAP) + 24.0
+        }
+        Block::Alert(_, _, blocks) => stack(blocks, width - 37.0, st, BLOCK_GAP) + 30.0 + st.size,
         Block::List(list) => {
             let (gap, scale) = if list.tight {
                 ((st.size * 0.25).round(), 0.25)

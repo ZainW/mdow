@@ -4,6 +4,7 @@
 use crate::doc::{self, Block, Doc};
 use crate::files::{self, ErrorKind, LinkTarget, Scan};
 use crate::media::Media;
+use crate::notion;
 use crate::prefs::{self, Appearance, Prefs, ReadingWidth, SidebarMode};
 use crate::reader::{self, Match};
 use crate::sidebar::FilesTree;
@@ -62,6 +63,10 @@ pub enum Cmd {
     PreviousHeading,
     NextHeading,
     QuickOpen,
+    /// Quick Open, for Notion's pages only.
+    OpenFromNotion,
+    /// Settings, where Notion is connected.
+    ConnectNotion,
     NextTab,
     PreviousTab,
     SelectTab(usize),
@@ -85,11 +90,13 @@ impl Cmd {
             Cmd::Open(_)
                 | Cmd::OpenUrl(..)
                 | Cmd::QuickOpen
+                | Cmd::OpenFromNotion
                 | Cmd::CloseTab
                 | Cmd::CloseWindow
                 | Cmd::NewWindow
                 | Cmd::Quit
                 | Cmd::Settings
+                | Cmd::ConnectNotion
                 | Cmd::Shortcuts
         )
     }
@@ -268,6 +275,64 @@ pub struct FindState {
 pub struct QuickOpen {
     pub query: TextEdit,
     pub selected: usize,
+    /// Only Notion's pages.
+    pub notion_only: bool,
+    /// Notion's titles as they were when the query last changed, so no result moves by itself.
+    pub titles: Arc<notion::library::Library>,
+    /// The query changed, and Notion hasn't been asked for it yet.
+    asking: bool,
+    ask_at: Option<f64>,
+}
+
+/// How long typing pauses before Notion is asked.
+const ASK_WAIT: f64 = 0.25;
+
+impl QuickOpen {
+    pub fn new(query: &str, notion_only: bool) -> QuickOpen {
+        let mut query = TextEdit::new(query);
+        query.focused = true;
+        notion::list();
+        let titles = notion::library();
+        QuickOpen { query, selected: 0, notion_only, titles, asking: false, ask_at: None }
+    }
+
+    pub fn query_changed(&mut self) {
+        self.selected = 0;
+        self.titles = notion::library();
+        self.ask_at = None;
+        // Only a search of Notion's own goes to Notion: this one may be for a private file.
+        self.asking = self.notion_only && notion::searchable(&self.query.text);
+        if self.asking {
+            notion::search_again();
+        }
+    }
+
+    /// Whether Notion's own answer for the query is still to come.
+    pub fn waiting(&self) -> bool {
+        self.asking
+    }
+
+    fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        // The first titles arrive while it's open, just after connecting.
+        if self.titles.entries().is_empty() {
+            self.titles = notion::library();
+        }
+        if !self.asking {
+            return false;
+        }
+        let query = self.query.text.trim();
+        if notion::found(query).is_some() || notion::status() != notion::Status::On {
+            self.asking = false;
+            return true;
+        }
+        let due = *self.ask_at.get_or_insert(now + ASK_WAIT);
+        if now >= due {
+            notion::search(query);
+        } else {
+            tx.wake_at(due);
+        }
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,6 +391,13 @@ pub struct App {
     pub zoom_next: Option<crate::zoom::Zoomed>,
     pub picture_zoom: rune_kit::ImageZoom,
     pub companion: crate::companion::Companion,
+    /// The Notion token, as it's typed in Settings.
+    pub notion_token: rune::SecretInput,
+    notion_revision: u64,
+    /// The Notion pages in front, and whether this window was too, when they were last looked at.
+    notion_front: (Vec<String>, bool),
+    /// The page whose saved copy the reader was told is out of date.
+    notion_told: Option<String>,
     pub watcher: Watcher,
     pub copied_code: usize,
     pub copy: CopyButtonState,
@@ -390,6 +462,10 @@ impl App {
             zoom_next: None,
             picture_zoom: rune_kit::ImageZoom::new(),
             companion: Default::default(),
+            notion_token: rune::SecretInput::empty(),
+            notion_revision: 0,
+            notion_front: Default::default(),
+            notion_told: None,
             watcher: Watcher::default(),
             copied_code: 0,
             copy: CopyButtonState::new(),
@@ -483,6 +559,7 @@ impl App {
         self.media.setup(waker.clone());
         self.watcher.setup(waker.clone());
         self.companion.setup(waker);
+        notion::start();
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
@@ -525,6 +602,7 @@ impl App {
             if self.key == windows::MAIN
                 && let Some(newest) = self.prefs.recents.first()
                 && recents_before.first() != Some(newest)
+                && notion::page_id(newest).is_none()
             {
                 crate::platform::note_recent(newest);
             }
@@ -561,6 +639,9 @@ impl App {
         }
         let changes = self.watcher.changes();
         if !changes.is_empty() && self.handle_changes(&changes, tx) {
+            changed = true;
+        }
+        if self.sync_notion(tx) {
             changed = true;
         }
         if !self.reloads.is_empty() && self.reload_changed(tx) {
@@ -602,6 +683,67 @@ impl App {
             changed = true;
         }
         changed
+    }
+
+    /// Keeps the Notion pages in front current, and shows what was read of them.
+    fn sync_notion(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if self.panel.or(self.sheet) == Some(Sheet::Settings) {
+            changed = notion::settings::come_up(self, tx);
+        }
+        if let Some(q) = self.quick_open.as_mut() {
+            changed = q.poll(self.clock, tx);
+        }
+        let ids = self.tab().panes.iter().filter_map(|p| notion::page_id(p.path()?));
+        let front = (ids.collect::<Vec<_>>(), self.focused);
+        let revision = notion::revision();
+        let news = revision != self.notion_revision;
+        if front != self.notion_front || news {
+            for id in &front.0 {
+                if !self.notion_front.0.contains(id) {
+                    notion::opened(id);
+                    self.notion_told = None;
+                }
+                notion::read(id, false);
+            }
+            self.notion_front = front;
+        }
+        if !news {
+            return changed;
+        }
+        self.notion_revision = revision;
+        let now = self.clock;
+        for doc in self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| p.doc.as_ref()) {
+            let modified = || std::fs::metadata(&doc.path).and_then(|m| m.modified()).ok();
+            if notion::page_id(&doc.path).is_some()
+                && modified() != doc.modified
+                && self.reloads.iter().all(|r| r.path != doc.path)
+            {
+                self.reloads.push(Reload {
+                    path: doc.path.clone(),
+                    due: now,
+                    since: now,
+                    doubted: false,
+                });
+            }
+        }
+        for id in self.notion_front.0.clone() {
+            let why = match notion::reading(&id) {
+                notion::Reading::Failed(why) => why.to_string(),
+                notion::Reading::Disconnected if notion::status() == notion::Status::Expired => {
+                    "Notion’s token stopped working. Connect again in Settings.".into()
+                }
+                _ => continue,
+            };
+            if notion::page_path(&id).is_file() && self.notion_told.as_ref() != Some(&id) {
+                self.toast_for(format!("This is the saved copy. {why}"), TOAST_PROBLEM);
+                self.notion_told = Some(id);
+            }
+        }
+        // Pictures land after the text, and one that failed may have come this time.
+        self.media.retry(notion::arrived);
+        self.assets_dirty = true;
+        true
     }
 
     fn poll_toast(&mut self, tx: &mut Tx) -> bool {
@@ -718,6 +860,8 @@ impl App {
         }
         for w in &wanted {
             match w {
+                // Still on its way from Notion.
+                Wanted::Image(doc::ImageSrc::File(path)) if notion::awaits(path) => {}
                 Wanted::Image(src) => self.media.request_image(src),
                 Wanted::Math(tex, size) => self.media.request_math(tex, &p, *size),
                 Wanted::InlineMath(tex, size) => self.media.request_inline_math(tex, &p, *size),
@@ -850,7 +994,15 @@ impl App {
                 self.hold_place(id, tx);
                 let version = self.id();
                 if let Some(p) = self.pane_mut(id) {
-                    p.doc = Some(LoadedDoc::load(&r.path, version).keeping(p.doc.take()));
+                    let doc = LoadedDoc::load(&r.path, version);
+                    // A Notion page, opened before it was saved here.
+                    let arrived =
+                        doc.error.is_none() && p.doc.as_ref().is_some_and(|d| d.error.is_some());
+                    p.doc = Some(doc.keeping(p.doc.take()));
+                    if arrived && notion::page_id(&r.path).is_some() {
+                        self.prefs = prefs::update(|p| p.note_recent(&r.path));
+                        self.watch_dirty = true;
+                    }
                 }
             }
             self.assets_dirty = true;
@@ -995,6 +1147,12 @@ impl App {
         self.watch_dirty = true;
     }
 
+    /// Shows `path` in the pane in front (the `notion-page` scene).
+    pub fn show(&mut self, path: &Path) {
+        let id = self.tab().pane().id;
+        self.navigate(id, path);
+    }
+
     /// Shows `path` in pane `id`, keeping history.
     fn navigate(&mut self, id: u64, path: &Path) {
         crate::perf::mark(format!("open {}", files::display_name(path)));
@@ -1059,6 +1217,16 @@ impl App {
         match files::resolve_link(href, &path) {
             LinkTarget::Anchor(anchor) => self.scroll_to_anchor(pane, &anchor, tx),
             LinkTarget::External(url) => {
+                // A page's link to itself is to what only Notion shows of it.
+                if notion::status() == notion::Status::On
+                    && let Some(link) = notion::Link::parse(&url)
+                    && notion::page_id(&path).as_ref() != Some(&link.id)
+                {
+                    let new_tab = tx.mods().cmd;
+                    self.open_document(pane, &notion::page_path(&link.id), None, new_tab, tx);
+                    tx.focus(reader::scroll_key(self.tab().pane().id), false);
+                    return;
+                }
                 let _ = tx.open_url(&url);
             }
             LinkTarget::Document(target, anchor) => {
@@ -1300,6 +1468,10 @@ impl App {
         let Some(path) = self.pane(id).and_then(|p| p.path().map(Path::to_path_buf)) else {
             return;
         };
+        if let Some(page) = notion::page_id(&path) {
+            self.notion_told = None;
+            notion::read(&page, true);
+        }
         self.hold_place(id, tx);
         let version = self.id();
         let Some(pane) = self.pane_mut(id) else { return };
@@ -1486,6 +1658,32 @@ impl App {
         self.quick_open.is_some() || self.sheet.is_some() || self.zoomed.is_some()
     }
 
+    /// The Notion page in front.
+    pub fn notion_page(&self) -> Option<String> {
+        notion::page_id(self.tab().pane().path()?)
+    }
+
+    /// Asks Notion for `query`, as Quick Open offers to.
+    pub fn search_notion(&mut self, query: &str) {
+        let mut q = QuickOpen::new(query, true);
+        q.query_changed();
+        self.quick_open = Some(q);
+    }
+
+    fn toggle_quick_open(&mut self, notion_only: bool) {
+        self.quick_open = match self.quick_open.take() {
+            Some(q) if q.notion_only == notion_only => None,
+            // What's typed stays when the other one's keys are pressed.
+            q => {
+                let query = q.map(|q| q.query.text.clone()).unwrap_or_default();
+                let mut q = QuickOpen::new(&query, notion_only);
+                q.query_changed();
+                Some(q)
+            }
+        };
+        self.zoomed = None;
+    }
+
     fn focus_folder_search(&mut self) {
         let q = &mut self.folder_search.query;
         q.focused = true;
@@ -1574,6 +1772,13 @@ impl App {
                 self.reload_pane(self.tab().pane().id, tx);
             }
             Cmd::ReloadPane(id) => self.reload_pane(id, tx),
+            Cmd::ShowInFinder | Cmd::OpenInEditor if self.notion_page().is_some() => {
+                let _ = tx.open_url(&notion::page_url(&self.notion_page().unwrap_or_default()));
+            }
+            Cmd::CopyPath if self.notion_page().is_some() => {
+                tx.copy(notion::page_url(&self.notion_page().unwrap_or_default()));
+                self.show_toast("Link copied".into());
+            }
             Cmd::ShowInFinder => {
                 if let Some(p) = self.tab().pane().path() {
                     let _ = tx.reveal_path(p);
@@ -1736,15 +1941,9 @@ impl App {
             Cmd::PreviousHeading => self.heading_step(false, tx),
             Cmd::NextHeading => self.heading_step(true, tx),
             Cmd::QuickOpen => {
-                if self.quick_open.is_some() {
-                    self.quick_open = None;
-                } else {
-                    let mut query = TextEdit::new("");
-                    query.focused = true;
-                    self.quick_open = Some(QuickOpen { query, selected: 0 });
-                    self.zoomed = None;
-                }
+                self.toggle_quick_open(false);
             }
+            Cmd::OpenFromNotion => self.toggle_quick_open(true),
             Cmd::NextTab => {
                 let i = (self.active + 1) % self.tabs.len();
                 self.select_tab(i, tx);
@@ -1769,14 +1968,14 @@ impl App {
                 let Some(d) = self.tab().pane().doc.as_ref().filter(|d| d.error.is_none()) else {
                     return;
                 };
-                let stem = d
-                    .path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
+                let page = notion::title(&d.path).map(|t| t.replace(['/', '\\', ':'], "-"));
+                let stem = page
+                    .clone()
+                    .or_else(|| Some(d.path.file_stem()?.to_string_lossy().into_owned()))
                     .unwrap_or("Document".into());
                 let options = rune::FileDialogOptions {
                     title: "Export as PDF".into(),
-                    directory: d.path.parent().map(Path::to_path_buf),
+                    directory: d.path.parent().filter(|_| page.is_none()).map(Path::to_path_buf),
                     file_name: Some(format!("{stem}.pdf")),
                     ..Default::default()
                 }
@@ -1792,7 +1991,11 @@ impl App {
             Cmd::PageSetup => crate::webview::page_setup(),
             Cmd::Share => {
                 if let Some(p) = self.tab().pane().path() {
-                    tx.share(rune::Share::new().file(p), "more", |_: &mut App, _, _| {});
+                    let share = match self.notion_page() {
+                        Some(id) => rune::Share::new().url(notion::page_url(&id)),
+                        None => rune::Share::new().file(p),
+                    };
+                    tx.share(share, "more", |_: &mut App, _, _| {});
                 }
             }
             Cmd::StartSpeaking => {
@@ -1830,6 +2033,13 @@ impl App {
                 }
             }
             Cmd::OpenUrl(pane, url, new_tab) => self.open_url_from_page(pane, &url, new_tab, tx),
+            Cmd::ConnectNotion => {
+                notion::settings::want();
+                self.quick_open = None;
+                if self.sheet != Some(Sheet::Settings) {
+                    self.run(Cmd::Settings, tx);
+                }
+            }
             Cmd::Settings | Cmd::Shortcuts => {
                 let kind = if cmd == Cmd::Settings { Sheet::Settings } else { Sheet::Shortcuts };
                 if rune::is_headless() {
@@ -1924,6 +2134,7 @@ impl App {
         tx: &mut Tx,
     ) {
         let mut menu = rune::PopupMenu::new();
+        let page = notion::page_id(&path).map(|id| notion::page_url(&id));
         if !path.is_dir() {
             menu = menu
                 .item(rune::PopupItem::new("open", "Open"))
@@ -1933,8 +2144,14 @@ impl App {
             menu = menu.item(rune::PopupItem::new("open", "Open")).separator();
         }
         menu = menu
-            .item(rune::PopupItem::new("finder", crate::platform::SHOW_IN_FILES))
-            .item(rune::PopupItem::new("path", "Copy Path"));
+            .item(rune::PopupItem::new(
+                "finder",
+                if page.is_some() { "Open in Notion" } else { crate::platform::SHOW_IN_FILES },
+            ))
+            .item(rune::PopupItem::new(
+                "path",
+                if page.is_some() { "Copy Link" } else { "Copy Path" },
+            ));
         if recent {
             menu = menu
                 .separator()
@@ -1945,10 +2162,15 @@ impl App {
             match picked {
                 Some("open") => s.open_paths(std::slice::from_ref(&path), tx),
                 Some("tab") => s.open_in_front(&path, true, tx),
-                Some("finder") => {
-                    let _ = tx.reveal_path(&path);
-                }
-                Some("path") => tx.copy(path.display().to_string()),
+                Some("finder") => match &page {
+                    Some(url) => {
+                        let _ = tx.open_url(url);
+                    }
+                    None => {
+                        let _ = tx.reveal_path(&path);
+                    }
+                },
+                Some("path") => tx.copy(page.clone().unwrap_or(path.display().to_string())),
                 Some("remove") => {
                     let p = path.clone();
                     s.prefs = prefs::update(|pr| pr.recents.retain(|r| *r != p));
