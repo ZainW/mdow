@@ -1,7 +1,41 @@
 namespace md
 
+pub fn parse_reader(src: str, on_batch: (Batch, mut Inlines) -> ()) {
+    let stream = EventStream.new(.Gfm)
+    stream.inner.doc.blocks.reader = true
+    stream.inner.doc.scratch.blk.inl.reader = true
+    stream.feed(src, on_batch)
+    stream.finish(on_batch)
+}
+
+/// Comrak splits before parsing code spans. Only a backslash quotes a pipe.
+pub fn reader_cells(s: [u8], mut cells: Vec<Span>) {
+    cells.clear()
+    let start: u64 = 0
+    let end = s.len()
+    while start < end && is_space(s[start]) { start += 1 }
+    while end > start && is_space(s[end - 1]) { end -= 1 }
+    if start < end && s[start] == '|' { start += 1 }
+    if end > start && s[end - 1] == '|' && !escaped_at_b(s, end - 1) { end -= 1 }
+    let i = start
+    while i < end {
+        let pos = std.bytes.find_byte(s, i, end, '|')
+        if pos == end { break }
+        if !escaped_at_b(s, pos) {
+            push_trimmed_span(s, start, pos, mut cells)
+            start = pos + 1
+        }
+        i = pos + 1
+    }
+    push_trimmed_span(s, start, end, mut cells)
+}
+
 pub fn Inlines.math_dollars(mut sc: Inlines, enabled: bool) {
     sc.inl.dollars = enabled
+}
+
+pub fn Inlines.footnotes(mut sc: Inlines, enabled: bool) {
+    sc.inl.footnotes = enabled
 }
 
 priv fn math_end(s: [u8], from: u64, width: u64) -> u64 {

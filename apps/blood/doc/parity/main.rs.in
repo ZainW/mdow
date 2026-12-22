@@ -1,0 +1,121 @@
+use std::{fmt::Debug, path::Path};
+extern crate self as rune_url;
+pub mod percent {
+    pub struct Decoded(Vec<u8>);
+    pub fn percent_decode_str(s: &str) -> Decoded {
+        let mut v = Vec::new();
+        let mut b = s.as_bytes();
+        while !b.is_empty() {
+            if b[0] == b'%' && b.len() >= 3 && b[1..3].iter().all(u8::is_ascii_hexdigit) {
+                v.push(u8::from_str_radix(std::str::from_utf8(&b[1..3]).unwrap(), 16).unwrap());
+                b = &b[3..];
+            } else {
+                v.push(b[0]);
+                b = &b[1..];
+            }
+        }
+        Decoded(v)
+    }
+    impl Decoded {
+        pub fn decode_utf8_lossy(&self) -> std::borrow::Cow<'_, str> { String::from_utf8_lossy(&self.0) }
+    }
+}
+mod files {
+    use std::path::Path;
+    pub fn reaches_out(_: &Path, _: &Path) -> bool { false }
+    pub fn file_url_path(s: &str) -> &str { s }
+    pub fn is_html(p: &Path) -> bool {
+        matches!(p.extension().unwrap_or_default().to_ascii_lowercase().to_str(), Some("html" | "htm"))
+    }
+}
+mod highlight {
+    pub fn fence_language(s: &str) -> String {
+        s.split(|c: char| c.is_whitespace() || c == '{' || c == ',').next().unwrap().trim().to_ascii_lowercase()
+    }
+}
+#[path = "doc.rs"]
+mod doc;
+use doc::*;
+
+fn q(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' | '"' => {out.push('\\'); out.push(c);}
+            '\0'..='\x1f' => out.push_str(&format!("\\u{:04x}",c as u32)),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+fn tag(v: impl Debug) -> String { q(&format!("{v:?}")) }
+fn opt(s: &Option<String>) -> String { s.as_deref().map(q).unwrap_or("null".into()) }
+fn array<T>(xs: &[T], f: impl Fn(&T)->String) -> String {
+    format!("[{}]",xs.iter().map(f).collect::<Vec<_>>().join(","))
+}
+fn src(s: &ImageSrc) -> String {
+    match s {
+        ImageSrc::File(p) => format!("[\"File\",{}]",q(p.to_str().unwrap())),
+        ImageSrc::Remote(u) => format!("[\"Remote\",{}]",q(u)),
+        ImageSrc::Missing => "null".into(),
+    }
+}
+fn inl(xs: &[Inline]) -> String {
+    use Inline::*;
+    array(xs, |i| match i {
+        Text(s) => q(s),
+        Code(s) => format!("[\"Code\",{}]",q(s)),
+        Math(s) => format!("[\"Math\",{}]",q(s)),
+        FootnoteRef(s) => format!("[\"FootnoteRef\",{}]",q(s)),
+        Break => "[\"Break\"]".into(),
+        Link{url,children} => format!("[\"Link\",{},{}]",q(url),inl(children)),
+        Image{src:s,alt} => format!("[\"Image\",{},{}]",src(s),q(alt)),
+        _ => {
+            let name = match i {Strong(_)=>"Strong",Emph(_)=>"Emph",Strike(_)=>"Strike",Mark(_)=>"Mark",
+                Underline(_)=>"Underline",Sup(_)=>"Sup",Sub(_)=>"Sub",_=>unreachable!()};
+            format!("[\"{name}\",{}]",inl(i.children()))
+        }
+    })
+}
+fn cells(cs: &[Vec<Inline>]) -> String { array(cs,|c| inl(c)) }
+fn blocks(bs: &[Block]) -> String {
+    use Block::*;
+    array(bs, |b| match b {
+        Heading{level,inlines,slug}=>format!("[\"Heading\",{level},{},{}]",inl(inlines),q(slug)),
+        Paragraph(i)=>format!("[\"Paragraph\",{}]",inl(i)),
+        Code(c)=>format!("[\"Code\",{},{},{},{},{},{},{}]",q(&c.source.lang),q(c.text()),tag(c.part),
+            c.range.start,c.range.end,c.rows.start,c.rows.end),
+        Mermaid(t)=>format!("[\"Mermaid\",{}]",q(t)),
+        Math(t)=>format!("[\"Math\",{}]",q(t)),
+        Quote(bs)=>format!("[\"Quote\",{}]",blocks(bs)),
+        Alert(k,t,bs)=>format!("[\"Alert\",{},{},{}]",tag(k),opt(t),blocks(bs)),
+        List(l)=>format!("[\"List\",{},{},{},{},{},{},{}]",l.ordered,l.start,l.tight,l.depth,l.cont_before,l.cont_after,
+            array(&l.items, |i|format!("[{},{}]",i.task.map(|t|t.to_string()).unwrap_or("null".into()),blocks(&i.blocks)))),
+        Table(t)=>format!("[\"Table\",{},{},{}]",array(&t.aligns, |a|tag(a)),cells(&t.head),array(&t.rows, |r|cells(r))),
+        Images(imgs)=>format!("[\"Images\",{}]",array(imgs, |i|format!("[{},{},{}]",src(&i.src),q(&i.alt),opt(&i.link)))),
+        Rule=>"[\"Rule\"]".into(),
+        Footnotes(ns)=>format!("[\"Footnotes\",{}]",array(ns,|n|format!("[{},{}]",q(&n.label),blocks(&n.blocks)))),
+        Definitions(ds)=>format!("[\"Definitions\",{}]",array(ds,|d|format!("[{},{}]",inl(&d.term),array(&d.details,|bs|blocks(bs))))),
+        Details{id,open,summary,blocks:bs}=>format!("[\"Details\",{id},{open},{},{}]",inl(summary),blocks(bs)),
+    })
+}
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mode = args.next().unwrap();
+    for file in args {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let path = if file.ends_with(".html") { "/docs/page.html" } else { "/docs/readme.md" };
+        let now = std::time::Instant::now();
+        let d = parse(&text,Path::new(path));
+        if mode == "bench" {
+            println!("{} {}",now.elapsed().as_nanos(),d.blocks.len());
+        } else {
+            let mut keys: Vec<_> = d.anchors.keys().collect();
+            keys.sort();
+            println!("[{},{},{},{},{}]",opt(&d.title),d.details,blocks(&d.blocks),
+                array(&d.headings, |h| format!("[{},{},{},{}]",h.level,q(&h.text),q(&h.slug),h.row)),
+                array(&keys, |key|format!("[{},{}]",q(key),d.anchors[*key])));
+        }
+    }
+}
