@@ -6,16 +6,27 @@
     <description>What's new in Mdow</description>
     <language>en-us</language>
     <item>
+      <title>v2.2.0</title>
+      <link>https://mdow.wania.app/changelog#v2-2-0</link>
+      <guid isPermaLink="false">v2.2.0</guid>
+      <pubDate>Tue, 22 Dec 2026 15:21:42 GMT</pubDate>
+      <description>Latest release.
+
+- Experimental: read your Notion pages in Mdow. It's off until you turn it on in Settings, under Experimental
+- Connect with `ntn`, Notion's CLI, if you have it, or with a token you make in Notion
+- Find Notion pages by title in Quick Open, or press ⇧⌘K (Ctrl+Shift+K) to search Notion alone. Pasting a Notion link opens that page
+- Notion pages open like any other document, with an outline, find, tabs and split view, and stay readable without a connection
+- Ask the companion</description>
+    </item>
+    <item>
       <title>v2.1.0</title>
       <link>https://mdow.wania.app/changelog#v2-1-0</link>
       <guid isPermaLink="false">v2.1.0</guid>
       <pubDate>Tue, 22 Dec 2026 03:25:03 GMT</pubDate>
-      <description>Latest release.
-
-- Mdow for Windows: the same native app as on Mac and Linux, for Windows 10 and 11 on x64. The installer needs no administrator, adds Mdow to the Start menu and &quot;Open with&quot;, and replaces the earlier Electron app
+      <description>- Mdow for Windows: the same native app as on Mac and Linux, for Windows 10 and 11 on x64. The installer needs no administrator, adds Mdow to the Start menu and &quot;Open with&quot;, and replaces the earlier Electron app
 - The Windows installer isn't signed yet, so Windows may warn you the first time: choose More info, then Run anyway
 - On Windows, a document can't make your computer contact a network share through its pictures
-- Quick Open no longer lists files whose only match is in</description>
+- Quick Open no longer lists files whose only match is in the folders above</description>
     </item>
     <item>
       <title>v2.0.0</title>

@@ -5,9 +5,17 @@ description: What's new in Mdow
 
 # Changelog
 
-## v2.1.0
+## v2.2.0
 
 Latest release.
+
+- Experimental: read your Notion pages in Mdow. It's off until you turn it on in Settings, under Experimental
+- Connect with `ntn`, Notion's CLI, if you have it, or with a token you make in Notion
+- Find Notion pages by title in Quick Open, or press ⇧⌘K (Ctrl+Shift+K) to search Notion alone. Pasting a Notion link opens that page
+- Notion pages open like any other document, with an outline, find, tabs and split view, and stay readable without a connection
+- Ask the companion about a Notion page. Mdow only reads from Notion and never changes anything there
+
+## v2.1.0
 
 - Mdow for Windows: the same native app as on Mac and Linux, for Windows 10 and 11 on x64. The installer needs no administrator, adds Mdow to the Start menu and "Open with", and replaces the earlier Electron app
 - The Windows installer isn't signed yet, so Windows may warn you the first time: choose More info, then Run anyway

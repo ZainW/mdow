@@ -535,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "mdow"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "block2",
  "comrak",
