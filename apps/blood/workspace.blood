@@ -21,6 +21,7 @@ Workspace {
         "look",
         "notion",
         "media",
+        "reader",
         "app",
     ]
     default: ["app"]
