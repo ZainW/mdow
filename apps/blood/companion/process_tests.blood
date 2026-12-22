@@ -1,0 +1,180 @@
+namespace companion.process
+
+test "an orphan is a server whose Mdow is gone" {
+    let npm = "/h/.mise/@opencode+cli@2.5.1/bin/opencode.exe serve --hostname=127.0.0.1 --port=0"
+    // Linux hands an orphan to the user's systemd, not to pid 1.
+    assert is_orphan("  1379 $npm\n", .Some(4242))
+    assert !is_orphan("4242 $npm", .Some(4242))
+    assert is_orphan("1 /usr/local/bin/opencode serve --hostname=127.0.0.1 --port=0", .None)
+    assert !is_orphan("1379 $npm", .None)
+    assert !is_orphan("1 /usr/local/bin/opencode", .Some(4242))
+    assert !is_orphan("1379 /usr/bin/vim notes.md", .Some(4242))
+    assert !is_orphan("", .Some(4242))
+    if !(std.os.target() is .MacOs) {
+        provide { std.sys.Env.Fixed(companion.testing.env([("HOME", "/h")])?) } {
+            assert pid_file() == "/h/.cache/mdow-blood/opencode-server.pid"
+        }
+        provide { std.sys.Env.Fixed(companion.testing.env([("HOME", "/h"), ("XDG_CACHE_HOME", "/c")])?) } {
+            assert pid_file() == "/c/mdow-blood/opencode-server.pid"
+        }
+    }
+}
+
+/// An environment whose home and cache are `home`, with programs in `home`/bin first.
+priv fn at_home(home: str) -> std.sys.EnvMap fails { std.Malformed } {
+    companion.testing.env([("HOME", home.clone()), ("XDG_CACHE_HOME", "$home/cache"), ("PATH", "$home/bin:/usr/bin:/bin"), ("SHELL", "/bin/sh")])?
+}
+
+test "a program is run with its input, and ended when it isn't wanted" {
+    provide { std.sys.Host } {
+        let cat = std.sys.command("/bin/sh")
+        cat.args = ["-c", "cat; echo oops >&2; exit 3"]
+        let long: [u8] = std.text.repeat("0123456789", 30_000)
+        let .Some(done) = output(cat, .Some(long.to_vec()), std.u64.MAX, { => true })? else { fail std.NotFound {} }
+        assert !done.success && done.code == .Some(3) && done.stdout.len() == 300_000
+        assert std.text.from_utf8_lossy(done.stderr) == "oops\n"
+        let .Some(cut) = output(cat, .Some(long.to_vec()), 10, { => true })? else { fail std.NotFound {} }
+        assert cut.stdout.len() == 10
+
+        let sleep = std.sys.command("/bin/sleep")
+        sleep.args = ["30"]
+        let began = std.sys.Clock.now()
+        assert output(sleep, .None, 10, { => false })?.is_none()
+        assert run("/bin/sleep", ["30"], 100_000_000, .None) == .None
+        // What it leaves running holds its output open.
+        assert run("/bin/sh", ["-c", "sleep 30 & echo hi"], 5_000_000_000, .None) == .None
+        assert std.sys.Clock.now() - began < 10_000_000_000
+        assert run("/bin/sh", ["-c", "printf \"%s\" \"$$PATH\""], 5_000_000_000, .Some("/only/here")) == .Some("/only/here")
+        assert run("/nowhere/program", [], 5_000_000_000, .None) == .None
+    }
+}
+
+test "OpenCode is found, and its version checked" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("mdow-detect")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let bin = "${temp.path()}/bin"
+        std.sys.Fs.make_dir_all(bin)?
+        provide { std.sys.Env.Fixed(at_home(temp.path())?) } {
+            let dirs: Vec<str> = [bin.clone()]
+            assert detect(dirs).0.availability == .Missing
+            companion.testing.program("$bin/opencode", "echo opencode v2.1.0")?
+            let (status, found) = detect(dirs)
+            assert status.availability == .Available && status.version == .Some("2.1.0")
+            assert found == .Some(.{ path: "$bin/opencode", version: "2.1.0" })
+            companion.testing.program("$bin/opencode", "echo 1.18.34")?
+            assert detect(dirs).0 == companion.types.RuntimeStatus.new(.Outdated, .Some("1.18.34"), .Some("Mdow needs OpenCode 2 or newer. Run `opencode upgrade`."))
+            companion.testing.program("$bin/opencode", "exit 1")?
+            assert detect(dirs).0 == companion.types.RuntimeStatus.new(.Failed, .None, .Some("Couldn’t check the OpenCode version at $bin/opencode."))
+        }
+    }
+}
+
+test "the login shell's PATH is searched too" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("mdow-shell")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let shell = "${temp.path()}/shell"
+        // It answers as a login shell does, after what its profile prints.
+        companion.testing.program(shell, "echo welcome; [ \"$$1 $$2 $$3\" = \"-l -i -c\" ] && PATH=/from/profile:/usr/bin eval \"$$4\"")?
+        provide { std.sys.Env.Fixed(companion.testing.env([("HOME", "/h"), ("PATH", "/usr/bin"), ("SHELL", shell)])?) } {
+            assert login_shell_path() == .Some("/from/profile:/usr/bin")
+            let dirs = search_directories()
+            assert dirs[0] == "/usr/bin" && dirs[1] == "/from/profile" && dirs.contains("/h/.opencode/bin")
+        }
+    }
+}
+
+test "this app's variables reach a program, set once" {
+    provide { std.sys.Env.Fixed(companion.testing.env([("PATH", "/a"), ("KEEP", "b=c")])?) } {
+        let set = environment([("PATH", "/z"), ("NEW", "1")])
+        assert set.len() == 3 && set.contains("KEEP=b=c") && set.contains("PATH=/z") && set.contains("NEW=1")
+    }
+    assert environment_path(["/a", "/b"]) == "/a:/b" && environment_path(["/a:b"]) == ""
+}
+
+priv const SERVES: str = "echo \"$$@\" > \"$$HOME/args\"; echo \"$$OPENCODE_SERVER_PASSWORD\" > \"$$HOME/password\"; echo starting >&2; echo 'opencode server listening on http://127.0.0.1:4096'; exec sleep 60"
+
+test "the server says where it listens, and ends when it's stopped" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("mdow-server")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let home = temp.path().clone()
+        let binary = "$home/opencode"
+        companion.testing.program(binary, SERVES)?
+        let env = at_home(home)?
+        let running = Running.new()
+        let reports = std.sync.Channel.unbounded<Report>()
+        let seen: Vec<Report> = []
+        scope {
+            let server = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(7, binary, ["/usr/bin"], running, { move r => let _ = reports.send(r) }) } }
+            if (move reports.recv_timeout(10_000_000_000)) is .Ok(r) { seen.push(r) }
+            let recorded = std.sys.Fs.read_text("$home/cache/mdow-blood/opencode-server.pid") ?? ""
+            assert recorded.ends_with(" ${std.sys.Process.pid()}")
+            running.stop()
+            if (move reports.recv_timeout(10_000_000_000)) is .Ok(r) { seen.push(r) }
+            std.tasks.Task.join_ok(move server)
+        }
+        reports.release()
+        running.release()
+        assert seen.len() == 2
+        assert seen[0] is .Started(s) && s.id == 7 && s.url == "http://127.0.0.1:4096" && s.password.len() == 48
+        assert seen[1] == .Exited(7)
+        assert std.sys.Fs.read_text("$home/args")? == "serve --hostname=127.0.0.1 --port=0\n"
+        assert seen[0] is .Started(started) && std.sys.Fs.read_text("$home/password")? == "${started.password}\n"
+        assert !std.sys.Fs.exists("$home/cache/mdow-blood/opencode-server.pid")?
+    }
+}
+
+test "a server that stops before it listens says why" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("mdow-server")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let home = temp.path().clone()
+        companion.testing.program("$home/opencode", "for i in 1 2 3 4; do echo line $$i; done >&2; exit 9")?
+        provide { std.sys.Env.Fixed(at_home(home)?) } {
+            let running = Running.new()
+            let seen: Vec<Report> = []
+            serve(1, "$home/opencode", [], running, { move r => seen.push(r) })
+            assert seen == [.Failed("OpenCode stopped (code 9): line 2\nline 3\nline 4"), .Exited(1)]
+            seen.clear()
+            serve(2, "$home/missing", [], running, { move r => seen.push(r) })
+            assert seen.len() == 1 && seen[0] is .Failed(why) && why.starts_with("Couldn’t start OpenCode: ")
+            running.release()
+        }
+    }
+}
+
+test "only a server of Mdow's own is stopped as an orphan" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("mdow-orphan")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let home = temp.path().clone()
+        companion.testing.program("$home/opencode", "sleep 60 & wait")?
+        companion.testing.program("$home/other", "sleep 60 & wait")?
+        std.sys.Fs.make_dir_all("$home/cache/mdow-blood")?
+        let file = "$home/cache/mdow-blood/opencode-server.pid"
+        provide { std.sys.Env.Fixed(at_home(home)?) } {
+            for (name, args, stopped) in [("other", "serve --hostname=127.0.0.1 --port=0", false), ("opencode", "serve --port=0", false), ("opencode", "serve --hostname=127.0.0.1 --port=0", true)] {
+                let command = std.sys.command("$home/$name")
+                command.args = args.split(" ")
+                let options = std.sys.SpawnOptions.piped()
+                let child = std.sys.spawn_io(command, options)?
+                // Owned by a Mdow that isn't its parent, as one left by a crash is.
+                let wrote = try std.sys.write_text(file, "${child.pid()} 999999999")
+                stop_orphan()
+                let exit = (try child.wait_within(if stopped { 5_000_000_000 } else { 300_000_000 })).ok() ?? .None
+                child.abort()
+                wrote?
+                assert exit.is_some() == stopped
+                assert !std.sys.Fs.exists(file)?
+            }
+            // Nothing recorded, or nonsense: nothing happens.
+            stop_orphan()
+            std.sys.write_text(file, "nonsense")?
+            stop_orphan()
+            std.sys.write_text(file, "1 5")?
+            stop_orphan()
+        }
+    }
+}
