@@ -52,3 +52,68 @@ priv fn sum(xs: [f32]) -> f32 {
     for x in xs { n += x }
     n
 }
+
+/// Draws `t`. One whose columns can't narrow enough is wider than `width`.
+pub fn draw(c: reader.blocks.Ctx, mut n: reader.blocks.Count, t: doc.Table, width: f32, ink: ui.Color, mut v: ui.View<reader.Msg>) {
+    let p = c.p
+    let st = c.st
+    let count = columns(t)
+    // Each column's min- and max-content width, as a browser's automatic table layout reads them.
+    // A long unbreakable run (a URL) counts for at most `min_cap` and breaks anywhere.
+    let min_cap = std.f32.round(st.size * 12.0)
+    let lo: Vec<f32> = Vec.filled(count, 0.0f32)
+    let hi: Vec<f32> = Vec.filled(count, 0.0f32)
+    for r in 0..t.rows.len() + 1 {
+        let cells: view Vec<Vec<doc.Inline>> = if r == 0 { t.head } else { t.rows[r - 1] }
+        let weight: f32 = if r == 0 { 600.0 } else { 400.0 }
+        for i in 0..std.num.min(cells.len(), count) {
+            let flat = reader.inline.flatten(cells[i], reader.inline.InlineStyle { size: st.size, base_weight: weight })
+            let ty = cell_type(st, weight)
+            let looks = reader.blocks.spans(c, flat, ty, ink)
+            let (a, b) = kit.content_widths(mut v, flat.text, looks, ty)
+            lo[i] = std.num.max(lo[i], std.f32.ceil(std.num.min(a, min_cap)))
+            hi[i] = std.num.max(hi[i], std.f32.ceil(b))
+        }
+    }
+    for i in 0..count {
+        let pad = side(i > 0) + side(i + 1 < count)
+        hi[i] = std.num.max(hi[i], lo[i]) + pad
+        lo[i] += pad
+    }
+    let widths = column_widths(lo, hi, width)
+    let total = sum(widths)
+    let strong = v.style(ui.Style { bg: .Some(p.strong_line) })
+    let faint = v.style(ui.Style { bg: .Some(p.line) })
+    v.col("table", ui.Box { w: .Fixed(total) }) { mut v =>
+        for r in 0..t.rows.len() + 1 {
+            if r == 0 && t.head.is_empty() { continue }
+            v.col_ix(r, ui.Box {}) { mut v =>
+                v.row("cells", ui.Box {}) { mut v =>
+                    for i in 0..count {
+                        v.col_ix(i, ui.Box { w: .Fixed(widths[i]), pad: ui.Insets { left: side(i > 0), right: side(i + 1 < count), top: 7.0, bottom: 7.0 } }) { mut v =>
+                            let weight: f32 = if r == 0 { 600.0 } else { 400.0 }
+                            let cells: view Vec<Vec<doc.Inline>> = if r == 0 { t.head } else { t.rows[r - 1] }
+                            let flat = if i < cells.len() {
+                                reader.inline.flatten(cells[i], reader.inline.InlineStyle { size: st.size, base_weight: weight })
+                            } else { reader.inline.Flat {} }
+                            let align: ui.TextAlign = if i >= t.aligns.len() { .Left } else {
+                                match t.aligns[i] { .Center => .Center, .Right => .Right, _ => .Left }
+                            }
+                            reader.blocks.text(c, mut n, flat, reader.blocks.Setting {
+                                ty: cell_type(st, weight), ink, align, anywhere: true
+                                width: widths[i] - side(i > 0) - side(i + 1 < count)
+                            }, mut v)
+                        }
+                    }
+                }
+                if r == 0 { reader.blocks.slab(mut v, "edge", .Fill, .Fixed(1.0), strong) }
+                else if r < t.rows.len() { reader.blocks.slab(mut v, "edge", .Fill, .Fixed(0.5), faint) }
+            }
+        }
+    }
+}
+
+/// A cell's padding beside another column.
+priv fn side(inner: bool) -> f32 { if inner { 10.0 } else { 0.0 } }
+
+priv fn cell_type(st: reader.ReadStyle, weight: f32) -> kit.Type { kit.reading(st.size, weight).lh_pt(st.table_line()).tabular() }
