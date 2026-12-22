@@ -1,0 +1,1123 @@
+/// Heap stack for parser nesting.
+///
+/// Each recursive descent step is a frame on `Vec`, so the native stack stays
+/// one frame deep. Acceptance is `max_depth` and the tokens, on every thread
+/// stack and in every build profile.
+///
+/// latex-rust changes a frame where it lies. Here a step takes its frame's state and hands it
+/// back in the `ParseStep` it answers with, because a Blood `match` can't lend an enum's payload
+/// for writing.
+namespace media.tex
+
+/// Run the parser from the current token position.
+///
+/// Nesting counts toward the configured maximum. The native stack does not.
+priv fn parse_top(mut parser: Parser) -> MathNode fails { ParseError } {
+    let frames: Vec<ParseFrame> = []
+    push_frame(mut frames, mut parser, FrameKind.list(Stop.eof()), true)?
+    drive(mut parser, mut frames)?
+}
+
+priv struct ParseFrame {
+    counts: bool
+    kind: FrameKind
+}
+
+priv enum FrameKind {
+    List(ListState)
+    Group(GroupPhase)
+    Arg(ArgPhase)
+    Atom(AtomPhase)
+    Nucleus(NuclPhase)
+    Paren(ParenState)
+    Scripts(ScriptState)
+    Cmd(Cmd)
+}
+
+@derive(Copy, Eq)
+priv enum GroupPhase {
+    Open
+    /// A group that is itself a command argument: the argument frame
+    /// already counts one level, so the group's list does not (spec 5, Q2).
+    ArgOpen
+    Wait
+}
+
+@derive(Copy, Eq)
+priv enum ArgPhase { Dispatch, Wait }
+
+@derive(Copy, Eq)
+priv enum AtomPhase { Start, GotNucleus, GotScripts }
+
+@derive(Copy, Eq)
+priv enum NuclPhase { Dispatch, Wait }
+
+@derive(Copy, Eq)
+priv enum ListPhase { Scan, WaitAtom, WaitRest }
+
+@derive(Copy, Eq)
+priv enum ParenPhase { Scan, WaitAtom }
+
+@derive(Copy, Eq)
+priv enum ScriptPhase { Scan, WaitSub, WaitSup }
+
+@derive(Copy, Eq)
+priv enum Seq { First, Second, Finish }
+
+@derive(Copy, Eq)
+priv enum One { Need, Got }
+
+@derive(Copy, Eq)
+priv enum OptSeq { Bracket, AfterBracket, Body, Finish }
+
+@derive(Copy, Eq)
+priv enum Paint { Text, Box, Fbox }
+
+@derive(Copy, Eq)
+priv enum SubPhase { Open, Scan, WaitLine }
+
+@derive(Copy, Eq)
+priv enum BeginPhase { Row, Cell }
+
+priv struct ListState {
+    stop: Stop
+    items: Vec<MathNode>
+    phase: ListPhase
+    color: Option<Color>
+}
+
+priv struct ParenState {
+    items: Vec<MathNode>
+    depth: i32
+    started: bool
+    phase: ParenPhase
+}
+
+priv struct ScriptState {
+    nucleus: Option<MathNode>
+    sub: Option<MathNode>
+    sup: Option<MathNode>
+    sup_from_prime: bool
+    phase: ScriptPhase
+}
+
+priv struct SubstackState {
+    lines: Vec<MathNode>
+    phase: SubPhase
+}
+
+priv struct BeginState {
+    name: str
+    style: MatrixStyle
+    colspec: Vec<ColSpec>
+    rows: Vec<EnvRow>
+    cells: Vec<MathNode>
+    number: EqNumber
+    labels: Vec<str>
+    phase: BeginPhase
+}
+
+priv enum Cmd {
+    Frac { style: FracStyle, num: Option<MathNode>, phase: Seq }
+    Binom { num: Option<MathNode>, phase: Seq }
+    Genfrac { left: str, right: str, num: Option<MathNode>, phase: Seq }
+    Accent { kind: AccentKind, phase: One }
+    CancelTo { value: Option<MathNode>, phase: Seq }
+    Not { phase: One }
+    Stack { over: bool, first: Option<MathNode>, phase: Seq }
+    Font { style: TextStyle, phase: One }
+    Phantom { kind: PhantomKind, phase: One }
+    Paint { which: Paint, a: Color, b: Color, phase: One }
+    Tag { star: bool, phase: One }
+    Sqrt { index: Option<MathNode>, phase: OptSeq }
+    Xarrow { arrow: str, under: Option<MathNode>, phase: OptSeq }
+    Delim { open: Delimiter, phase: One }
+    Tail { phase: One }
+    Substack(SubstackState)
+    Begin(BeginState)
+}
+
+/// What a frame's step asks of the driver.
+priv enum ParseStep {
+    /// The frame as it now is, the frame to run above it, and whether that one counts a level.
+    Call(FrameKind, FrameKind, bool)
+    /// The frame as it now is, to be stepped again.
+    Again(FrameKind)
+    Done(MathNode)
+}
+
+priv enum Classified {
+    Node(MathNode)
+    Cmd(Cmd)
+}
+
+/// Where a two-argument command has got to.
+priv enum Pair {
+    /// The first argument, once read, and the phase to wait in while the next argument is read.
+    Step(Option<MathNode>, Seq)
+    Both(MathNode, MathNode)
+}
+
+priv fn FrameKind.list(stop: Stop) -> FrameKind {
+    .List(ListState { stop, items: [], phase: .Scan, color: .None })
+}
+
+priv fn FrameKind.group() -> FrameKind { .Group(.Open) }
+
+priv fn FrameKind.arg_group() -> FrameKind { .Group(.ArgOpen) }
+
+priv fn FrameKind.arg() -> FrameKind { .Arg(.Dispatch) }
+
+priv fn FrameKind.atom() -> FrameKind { .Atom(.Start) }
+
+priv fn FrameKind.nucleus() -> FrameKind { .Nucleus(.Dispatch) }
+
+priv fn FrameKind.paren() -> FrameKind {
+    .Paren(ParenState { items: [], depth: 0, started: false, phase: .Scan })
+}
+
+priv fn FrameKind.scripts(move nucleus: MathNode) -> FrameKind {
+    .Scripts(ScriptState { nucleus: .Some(nucleus), sub: .None, sup: .None, sup_from_prime: false, phase: .Scan })
+}
+
+priv fn internal(what: str) -> ParseError { .Malformed("internal: $what") }
+
+priv fn take_node(mut ready: Option<MathNode>) -> MathNode fails { ParseError } {
+    let .Some(node) = std.mem.take(mut ready) else { fail internal("missing child value") }
+    node
+}
+
+priv fn push_frame(mut frames: Vec<ParseFrame>, mut parser: Parser, move kind: FrameKind, counts: bool) fails { ParseError } {
+    if counts && parser.depth >= parser.max_depth {
+        fail ParseError.Malformed("input nests deeper than ${parser.max_depth} levels")
+    }
+    if counts { parser.depth += 1 }
+    frames.push(ParseFrame { counts, kind })
+}
+
+priv fn drive(mut parser: Parser, mut frames: Vec<ParseFrame>) -> MathNode fails { ParseError } {
+    let ready: Option<MathNode> = .None
+    loop {
+        let .Some(frame) = frames.try_pop() else { fail internal("empty parse stack") }
+        let counts = frame.counts
+        let action = step(mut parser, move frame.kind, mut ready)?
+        match move action {
+            .Call(kept, kind, child_counts) => {
+                frames.push(ParseFrame { counts, kind: kept })
+                push_frame(mut frames, mut parser, move kind, child_counts)?
+                ready = .None
+            }
+            .Again(kept) => frames.push(ParseFrame { counts, kind: kept })
+            .Done(node) => {
+                if counts { parser.depth -= 1 }
+                if frames.is_empty() { return node }
+                ready = .Some(node)
+            }
+        }
+    }
+}
+
+priv fn step(mut parser: Parser, move kind: FrameKind, mut ready: Option<MathNode>) -> ParseStep fails { ParseError } {
+    match move kind {
+        .List(st) => step_list(mut parser, move st, mut ready)?
+        .Group(phase) => step_group(mut parser, phase, mut ready)?
+        .Arg(phase) => step_arg(mut parser, phase, mut ready)?
+        .Atom(phase) => step_atom(mut parser, phase, mut ready)?
+        .Nucleus(phase) => step_nucleus(mut parser, phase, mut ready)?
+        .Paren(st) => step_paren(mut parser, move st, mut ready)?
+        .Scripts(st) => step_scripts(mut parser, move st, mut ready)?
+        .Cmd(cmd) => step_cmd(mut parser, move cmd, mut ready)?
+    }
+}
+
+priv fn step_list(mut parser: Parser, move st: ListState, mut ready: Option<MathNode>) -> ParseStep fails { ParseError } {
+    if st.phase is .WaitAtom {
+        st.items.push(take_node(mut ready)?)
+        st.phase = .Scan
+        return .Again(.List(st))
+    }
+    if st.phase is .WaitRest {
+        let rest = take_node(mut ready)?
+        let .Some(c) = st.color else { fail internal("color") }
+        st.items.push(.Color(c, rest))
+        return .Done(wrap_row(std.mem.take(mut st.items)))
+    }
+    parser.skip_ws()
+    let look: u8 = if parser.peek() is .Some(tok) {
+        if st.stop.hits(tok) {
+            0
+        } else if tok is .MathShift | .DisplayShift {
+            1
+        } else if tok is .Command(n) && n == "color" {
+            2
+        } else if tok is .Command(n) && n == "definecolor" {
+            3
+        } else {
+            4
+        }
+    } else {
+        0
+    }
+    if look == 0 { return .Done(wrap_row(std.mem.take(mut st.items))) }
+    if look == 1 { fail ParseError.Malformed("unexpected math shift") }
+    if look == 2 {
+        parser.bump()
+        let c = parser.parse_color_from_cmd()?
+        st.color = .Some(c)
+        st.phase = .WaitRest
+        let stop = st.stop
+        return .Call(.List(st), FrameKind.list(stop), true)
+    }
+    if look == 3 {
+        parser.bump()
+        parser.parse_definecolor()?
+        return .Again(.List(st))
+    }
+    parser.stop = st.stop
+    st.phase = .WaitAtom
+    .Call(.List(st), FrameKind.atom(), false)
+}
+
+priv fn step_group(mut parser: Parser, phase: GroupPhase, mut ready: Option<MathNode>) -> ParseStep fails { ParseError } {
+    if phase is .Wait {
+        let got = parser.bump()
+        if !(got is .Some(tok) && tok is .EndGroup) { fail ParseError.Malformed("unmatched '{'") }
+        return .Done(take_node(mut ready)?)
+    }
+    let counts = phase is .Open
+    let got = parser.bump()
+    if !(got is .Some(tok) && tok is .BeginGroup) { fail ParseError.Malformed("expected '{'") }
+    .Call(.Group(.Wait), FrameKind.list(Stop.group()), counts)
+}
+
+priv fn step_arg(mut parser: Parser, phase: ArgPhase, mut ready: Option<MathNode>) -> ParseStep fails { ParseError } {
+    if phase is .Wait { return .Done(take_node(mut ready)?) }
+    parser.skip_ws()
+    let look: u8 = if parser.peek() is .Some(tok) {
+        if tok is .BeginGroup {
+            1
+        } else if tok is .Char(c) && c == '(' {
+            2
+        } else {
+            3
+        }
+    } else {
+        0
+    }
+    if look == 1 { return .Call(.Arg(.Wait), FrameKind.arg_group(), false) }
+    if look == 2 { return .Call(.Arg(.Wait), FrameKind.paren(), false) }
+    if look == 3 { return .Call(.Arg(.Wait), FrameKind.nucleus(), false) }
+    fail ParseError.Malformed("missing argument")
+}
+
+priv fn step_atom(mut parser: Parser, phase: AtomPhase, mut ready: Option<MathNode>) -> ParseStep fails { ParseError } {
+    match phase {
+        .Start => {
+            parser.skip_ws()
+            if parser.at_char('(') && parser.script_follows_parens() {
+                .Call(.Atom(.GotNucleus), FrameKind.paren(), true)
+            } else {
+                .Call(.Atom(.GotNucleus), FrameKind.nucleus(), false)
+            }
+        }
+        .GotNucleus => {
+            let nucleus = take_node(mut ready)?
+            let limits: Option<bool> = .None
+            loop {
+                parser.skip_ws()
+                if parser.at_command("limits") {
+                    parser.bump()
+                    limits = .Some(true)
+                } else if parser.at_command("nolimits") {
+                    parser.bump()
+                    limits = .Some(false)
+                } else {
+                    break
+                }
+            }
+            let nucleus = match move nucleus {
+                .Operator(name, slot) => MathNode.Operator(name, limits ?? slot)
+                other => other
+            }
+            .Call(.Atom(.GotScripts), FrameKind.scripts(move nucleus), false)
+        }
+        .GotScripts => .Done(take_node(mut ready)?)
+    }
+}
+
+priv fn step_nucleus(mut parser: Parser, phase: NuclPhase, mut ready: Option<MathNode>) -> ParseStep fails { ParseError } {
+    if phase is .Wait { return .Done(take_node(mut ready)?) }
+    parser.skip_ws()
+    let .Some(tok) = parser.tokens.get_cloned(parser.pos) else {
+        fail ParseError.Malformed("unexpected end of input")
+    }
+    match tok {
+        .Superscript | .Subscript => fail ParseError.Malformed("script has no base")
+        .BeginGroup => .Call(.Nucleus(.Wait), FrameKind.group(), false)
+        .Char(c) => {
+            if c == '\'' { fail ParseError.Malformed("script has no base") }
+            let read = nucleus_char(mut parser, c)?
+            match move read {
+                .Node(node) => .Done(node)
+                .Sqrt => .Call(.Nucleus(.Wait), .Cmd(.Sqrt { index: .None, phase: .Body }), false)
+            }
+        }
+        .Command(name) => {
+            parser.bump()
+            let classified = classify(mut parser, name)?
+            match move classified {
+                .Node(node) => .Done(node)
+                .Cmd(cmd) => .Call(.Nucleus(.Wait), .Cmd(cmd), false)
+            }
+        }
+        _ => fail ParseError.Malformed("unexpected token ${tok.to_str()}")
+    }
+}
+
+priv enum CharNucleus {
+    Node(MathNode)
+    Sqrt
+}
+
+priv fn nucleus_char(mut parser: Parser, c: u32) -> CharNucleus fails { ParseError } {
+    if is_superscript_char(c) { fail ParseError.Malformed("script has no base") }
+    // √
+    if c == 0x221A {
+        parser.bump()
+        return .Sqrt
+    }
+    // U+2212, the minus sign
+    if c == 0x2212 {
+        parser.bump()
+        return .Node(.Atom('-', atom_kind('-')))
+    }
+    if parser.bare_operators && is_ascii_letter(c) && take_bare_word(mut parser) is .Some(node) { return .Node(node) }
+    if ascii_relation(mut parser, c) is .Some(name) { return .Node(.Symbol(name)) }
+    if parser.unicode_symbols && unicode_symbol(c) is .Some(name) {
+        parser.bump()
+        return .Node(.Symbol(name))
+    }
+    parser.bump()
+    .Node(.Atom(c, atom_kind(c)))
+}
+
+priv fn take_bare_word(mut parser: Parser) -> Option<MathNode> {
+    if parser.pos < parser.plain_letters_until { return .None }
+    let run = ascii_letter_run(parser)
+    if bare_identifier(run.1, parser.cases_depth > 0) is .Some(node) {
+        parser.pos = run.0
+        .Some(node)
+    } else {
+        parser.plain_letters_until = run.0
+        .None
+    }
+}
+
+priv fn ascii_letter_run(parser: Parser) -> (u64, str) {
+    let end = parser.pos
+    let word = ""
+    while end < parser.tokens.len() && parser.tokens[end] is .Char(c) && is_ascii_letter(c) {
+        word.push_scalar(c)
+        end += 1
+    }
+    (end, word)
+}
+
+/// Adjacent `<=`, `>=`, and `!=` when `ascii_relations` is on. A space between
+/// the two characters is not a match.
+priv fn ascii_relation(mut parser: Parser, c: u32) -> Option<str> {
+    if !parser.ascii_relations { return .None }
+    let name = if c == '<' {
+        "leq"
+    } else if c == '>' {
+        "geq"
+    } else if c == '!' {
+        "neq"
+    } else {
+        return .None
+    }
+    if parser.pos + 1 < parser.tokens.len() && parser.tokens[parser.pos + 1] is .Char(next) && next == '=' {
+        parser.pos += 2
+        .Some(name)
+    } else {
+        .None
+    }
+}
+
+priv fn peek_superscript_base(parser: Parser) -> Option<u32> {
+    if parser.peek() is .Some(tok) && tok is .Char(c) { superscript_base(c) } else { .None }
+}
+
+priv fn take_superscript_run(mut parser: Parser) -> MathNode fails { ParseError } {
+    parser.skip_ws()
+    let items: Vec<MathNode> = []
+    while peek_superscript_base(parser) is .Some(base) {
+        parser.pos += 1
+        items.push(.Atom(base, atom_kind(base)))
+    }
+    if items.is_empty() { fail internal("superscript run") }
+    wrap_row(move items)
+}
+
+priv fn step_paren(mut parser: Parser, move st: ParenState, mut ready: Option<MathNode>) -> ParseStep fails { ParseError } {
+    if st.phase is .WaitAtom {
+        st.items.push(take_node(mut ready)?)
+        st.phase = .Scan
+        return .Again(.Paren(st))
+    }
+    if !st.started {
+        let got = parser.bump()
+        if !(got is .Some(tok) && tok is .Char(c) && c == '(') { fail ParseError.Malformed("expected '('") }
+        st.items.push(.Atom('(', .Open))
+        st.depth = 1
+        st.started = true
+    }
+    parser.skip_ws()
+    let look: u8 = if parser.peek() is .Some(tok) {
+        if tok is .Char(c) && c == ')' {
+            1
+        } else if tok is .Char(c) && c == '(' {
+            2
+        } else {
+            3
+        }
+    } else {
+        0
+    }
+    if look == 0 { fail ParseError.Malformed("unmatched '('") }
+    if look == 1 {
+        parser.bump()
+        st.items.push(.Atom(')', .Close))
+        st.depth -= 1
+        if st.depth == 0 { return .Done(wrap_row(std.mem.take(mut st.items))) }
+        return .Again(.Paren(st))
+    }
+    if look == 2 && !parser.script_follows_parens() {
+        parser.bump()
+        st.items.push(.Atom('(', .Open))
+        st.depth += 1
+        return .Again(.Paren(st))
+    }
+    st.phase = .WaitAtom
+    .Call(.Paren(st), FrameKind.atom(), false)
+}
+
+/// The nucleus with the scripts read so far, as the base of the scripts still to come.
+priv fn fold_scripts(mut st: ScriptState) fails { ParseError } {
+    let nucleus = unbox(std.mem.take(mut st.nucleus), "script nucleus")?
+    st.nucleus = .Some(apply_scripts(move nucleus, std.mem.take(mut st.sub), std.mem.take(mut st.sup)))
+}
+
+priv fn step_scripts(mut parser: Parser, move st: ScriptState, mut ready: Option<MathNode>) -> ParseStep fails { ParseError } {
+    if st.phase is .WaitSub {
+        st.sub = .Some(take_node(mut ready)?)
+        st.phase = .Scan
+        return .Again(.Scripts(st))
+    }
+    if st.phase is .WaitSup {
+        st.sup = .Some(take_node(mut ready)?)
+        st.phase = .Scan
+        return .Again(.Scripts(st))
+    }
+    parser.skip_ws()
+    let sig: u8 = if parser.peek() is .Some(tok) {
+        if tok is .Subscript {
+            1
+        } else if tok is .Superscript {
+            2
+        } else if tok is .Char(c) && c == '\'' {
+            3
+        } else if tok is .Char(c) && is_superscript_char(c) {
+            4
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+    if sig == 1 {
+        parser.bump()
+        if st.sub is .Some(_) { fail ParseError.Malformed("double subscript") }
+        st.phase = .WaitSub
+        return .Call(.Scripts(st), FrameKind.arg(), true)
+    }
+    if sig == 2 {
+        parser.bump()
+        if st.sup_from_prime {
+            fold_scripts(mut st)?
+            st.sup_from_prime = false
+        } else if st.sup is .Some(_) {
+            fail ParseError.Malformed("double superscript")
+        }
+        st.phase = .WaitSup
+        return .Call(.Scripts(st), FrameKind.arg(), true)
+    }
+    if sig == 3 {
+        parser.bump()
+        // ′
+        let prime: MathNode = if parser.prime_symbol { .Symbol("prime") } else { .Atom(0x2032, .Ord) }
+        let sup = if std.mem.take(mut st.sup) is .Some(prev) { push_prime(prev, move prime, st.sup_from_prime) } else { prime }
+        st.sup = .Some(sup)
+        st.sup_from_prime = true
+        return .Again(.Scripts(st))
+    }
+    if sig == 4 {
+        let body = take_superscript_run(mut parser)?
+        if st.sup_from_prime {
+            fold_scripts(mut st)?
+            st.sup_from_prime = false
+        } else if st.sup is .Some(_) {
+            fail ParseError.Malformed("double superscript")
+        }
+        st.sup = .Some(body)
+        return .Again(.Scripts(st))
+    }
+    let nucleus = unbox(std.mem.take(mut st.nucleus), "script nucleus")?
+    .Done(apply_scripts(move nucleus, std.mem.take(mut st.sub), std.mem.take(mut st.sup)))
+}
+
+priv fn unbox(move node: Option<MathNode>, what: str) -> MathNode fails { ParseError } {
+    let .Some(node) = node else { fail internal(what) }
+    node
+}
+
+/// Append one prime to a superscript. When the previous token was also a
+/// prime, `prev` is the run so far, so the run stays one flat row and the
+/// printer never nests deeper than the source.
+priv fn push_prime(move prev: MathNode, move prime: MathNode, run: bool) -> MathNode {
+    if !run { return .Row([prev, prime]) }
+    match move prev {
+        .Row(items) => {
+            items.push(prime)
+            .Row(items)
+        }
+        other => .Row([other, prime])
+    }
+}
+
+priv fn pair(move num: Option<MathNode>, phase: Seq, mut ready: Option<MathNode>) -> Pair fails { ParseError } {
+    match phase {
+        .First => .Step(num, .Second)
+        .Second => .Step(.Some(take_node(mut ready)?), .Finish)
+        .Finish => {
+            let second = take_node(mut ready)?
+            let first = unbox(move num, "pair")?
+            .Both(first, second)
+        }
+    }
+}
+
+/// The argument a one-argument command was waiting for, or `None` when it has still to be read.
+priv fn one_call(phase: One, mut ready: Option<MathNode>) -> Option<MathNode> fails { ParseError } {
+    match phase {
+        .Need => .None
+        .Got => .Some(take_node(mut ready)?)
+    }
+}
+
+/// A command frame calling for one argument.
+priv fn call_arg(move cmd: Cmd) -> ParseStep { .Call(.Cmd(cmd), FrameKind.arg(), true) }
+
+priv fn step_cmd(mut parser: Parser, move cmd: Cmd, mut ready: Option<MathNode>) -> ParseStep fails { ParseError } {
+    match move cmd {
+        .Frac { style, num, phase } => {
+            let got = pair(move num, phase, mut ready)?
+            match move got {
+                .Step(num, phase) => call_arg(.Frac { style, num, phase })
+                .Both(n, d) => {
+                    if is_empty_node(n) && is_empty_node(d) { fail ParseError.Malformed("empty fraction") }
+                    .Done(.Fraction(style, n, d))
+                }
+            }
+        }
+        .Binom { num, phase } => {
+            let got = pair(move num, phase, mut ready)?
+            match move got {
+                .Step(num, phase) => call_arg(.Binom { num, phase })
+                .Both(n, k) => {
+                    if is_empty_node(n) && is_empty_node(k) { fail ParseError.Malformed("empty binomial") }
+                    .Done(.Delimited(.Char('('), .Fraction(.Frac, n, k), .Char(')')))
+                }
+            }
+        }
+        .Genfrac { left, right, num, phase } => {
+            let got = pair(move num, phase, mut ready)?
+            match move got {
+                .Step(num, phase) => call_arg(.Genfrac { left, right, num, phase })
+                .Both(n, d) => {
+                    let frac = MathNode.Fraction(.Frac, n, d)
+                    if left.is_empty() && right.is_empty() { return .Done(frac) }
+                    let open = delim_from_text(left)?
+                    let close = delim_from_text(right)?
+                    .Done(.Delimited(open, frac, close))
+                }
+            }
+        }
+        .CancelTo { value, phase } => {
+            let got = pair(move value, phase, mut ready)?
+            match move got {
+                .Step(value, phase) => call_arg(.CancelTo { value, phase })
+                .Both(value, expr) => {
+                    if is_empty_node(expr) { fail ParseError.Malformed("empty accent base") }
+                    .Done(.CancelTo(value, expr))
+                }
+            }
+        }
+        .Stack { over, first, phase } => {
+            let got = pair(move first, phase, mut ready)?
+            match move got {
+                .Step(first, phase) => call_arg(.Stack { over, first, phase })
+                .Both(extra, base) => {
+                    if over { .Done(.OverUnder(base, .Some(extra), .None)) } else { .Done(.OverUnder(base, .None, .Some(extra))) }
+                }
+            }
+        }
+        .Accent { kind, phase } => {
+            let .Some(body) = one_call(phase, mut ready)? else { return call_arg(.Accent { kind, phase: .Got }) }
+            if is_empty_node(body) { fail ParseError.Malformed("empty accent base") }
+            .Done(.Accent(body, kind))
+        }
+        .Not { phase } => {
+            let .Some(body) = one_call(phase, mut ready)? else {
+                return .Call(.Cmd(.Not { phase: .Got }), FrameKind.nucleus(), false)
+            }
+            .Done(.Accent(body, .Not))
+        }
+        .Tail { phase } => {
+            let .Some(body) = one_call(phase, mut ready)? else {
+                return .Call(.Cmd(.Tail { phase: .Got }), FrameKind.nucleus(), false)
+            }
+            .Done(body)
+        }
+        .Font { style, phase } => {
+            let .Some(inner) = one_call(phase, mut ready)? else { return call_arg(.Font { style, phase: .Got }) }
+            .Done(collapse_text(apply_text_style(move inner, style)))
+        }
+        .Phantom { kind, phase } => {
+            let .Some(body) = one_call(phase, mut ready)? else { return call_arg(.Phantom { kind, phase: .Got }) }
+            .Done(.Phantom(kind, body))
+        }
+        .Paint { which, a, b, phase } => {
+            let .Some(body) = one_call(phase, mut ready)? else { return call_arg(.Paint { which, a, b, phase: .Got }) }
+            match which {
+                .Text => .Done(.TextColor(a, body))
+                .Box => .Done(.ColorBox(a, body))
+                .Fbox => .Done(.FColorBox(a, b, body))
+            }
+        }
+        .Tag { star, phase } => {
+            let .Some(body) = one_call(phase, mut ready)? else { return call_arg(.Tag { star, phase: .Got }) }
+            .Done(.Tag { star, body })
+        }
+        .Sqrt { index, phase } => step_sqrt(mut parser, move index, phase, mut ready)?
+        .Xarrow { arrow, under, phase } => step_xarrow(mut parser, move arrow, move under, phase, mut ready)?
+        .Delim { open, phase } => step_delim(mut parser, move open, phase, mut ready)?
+        .Substack(st) => step_substack(mut parser, move st, mut ready)?
+        .Begin(st) => step_begin(mut parser, move st, mut ready)?
+    }
+}
+
+/// True when the token just read is the `]` that closes an option.
+priv fn closes_option(got: Option<Token>) -> bool { got is .Some(tok) && tok is .Char(c) && c == ']' }
+
+priv fn step_sqrt(
+    mut parser: Parser,
+    move index: Option<MathNode>,
+    phase: OptSeq,
+    mut ready: Option<MathNode>,
+) -> ParseStep fails { ParseError } {
+    match phase {
+        .Bracket => .Call(.Cmd(.Sqrt { index, phase: .AfterBracket }), FrameKind.list(Stop.index()), true)
+        .AfterBracket => {
+            let index = take_node(mut ready)?
+            if !closes_option(parser.bump()) { fail ParseError.Malformed("expected ']' after \\sqrt index") }
+            call_arg(.Sqrt { index: .Some(index), phase: .Finish })
+        }
+        .Body => call_arg(.Sqrt { index, phase: .Finish })
+        .Finish => {
+            let body = take_node(mut ready)?
+            .Done(.Radical(index, body))
+        }
+    }
+}
+
+priv fn step_xarrow(
+    mut parser: Parser,
+    move arrow: str,
+    move under: Option<MathNode>,
+    phase: OptSeq,
+    mut ready: Option<MathNode>,
+) -> ParseStep fails { ParseError } {
+    match phase {
+        .Bracket => .Call(.Cmd(.Xarrow { arrow, under, phase: .AfterBracket }), FrameKind.list(Stop.index()), true)
+        .AfterBracket => {
+            let under = take_node(mut ready)?
+            if !closes_option(parser.bump()) {
+                fail ParseError.Malformed("expected ']' after x-arrow optional argument")
+            }
+            call_arg(.Xarrow { arrow, under: .Some(under), phase: .Finish })
+        }
+        .Body => call_arg(.Xarrow { arrow, under, phase: .Finish })
+        .Finish => {
+            let over = take_node(mut ready)?
+            .Done(.OverUnder(.Symbol(arrow), .Some(over), under))
+        }
+    }
+}
+
+priv fn step_delim(
+    mut parser: Parser,
+    move open: Delimiter,
+    phase: One,
+    mut ready: Option<MathNode>,
+) -> ParseStep fails { ParseError } {
+    let .Some(body) = one_call(phase, mut ready)? else {
+        return .Call(.Cmd(.Delim { open, phase: .Got }), FrameKind.list(Stop.delim()), true)
+    }
+    let got = parser.bump()
+    if !(got is .Some(tok) && tok is .Command(n) && n == "right") { fail ParseError.UnmatchedDelimiter }
+    let close = parser.parse_delimiter()?
+    .Done(.Delimited(open, body, close))
+}
+
+priv fn step_substack(
+    mut parser: Parser,
+    move st: SubstackState,
+    mut ready: Option<MathNode>,
+) -> ParseStep fails { ParseError } {
+    match st.phase {
+        .Open => {
+            let got = parser.bump()
+            if !(got is .Some(tok) && tok is .BeginGroup) { fail ParseError.Malformed("expected '{' after \\substack") }
+            st.phase = .Scan
+            .Again(.Cmd(.Substack(st)))
+        }
+        .Scan => {
+            parser.skip_ws()
+            if parser.peek() is .Some(tok) && tok is .EndGroup {
+                parser.bump()
+                return finish_substack(move st)?
+            }
+            st.phase = .WaitLine
+            .Call(.Cmd(.Substack(st)), FrameKind.list(Stop.substack_line()), true)
+        }
+        .WaitLine => {
+            st.lines.push(take_node(mut ready)?)
+            parser.skip_ws()
+            let .Some(tok) = parser.tokens.get_cloned(parser.pos) else {
+                fail ParseError.Malformed("unmatched '{' in \\substack")
+            }
+            if tok is .Command(n) && (n == "\\" || n == "cr") {
+                parser.bump()
+                st.phase = .Scan
+                return .Again(.Cmd(.Substack(st)))
+            }
+            if tok is .EndGroup {
+                parser.bump()
+                return finish_substack(move st)?
+            }
+            fail ParseError.Malformed("unexpected token ${tok.to_str()} in \\substack")
+        }
+    }
+}
+
+priv fn finish_substack(move st: SubstackState) -> ParseStep fails { ParseError } {
+    if st.lines.is_empty() { fail ParseError.Malformed("empty \\substack") }
+    .Done(.Substack(st.lines))
+}
+
+priv fn step_begin(mut parser: Parser, move st: BeginState, mut ready: Option<MathNode>) -> ParseStep fails { ParseError } {
+    if st.phase is .Cell {
+        let cell = take_node(mut ready)?
+        let number = std.mem.replace(mut st.number, EqNumber.Default)
+        let labels = std.mem.take(mut st.labels)
+        let cell = peel_row_meta(move cell, mut number, mut labels)
+        st.number = number
+        st.labels = labels
+        st.cells.push(cell)
+        parser.skip_ws()
+        let .Some(tok) = parser.tokens.get_cloned(parser.pos) else {
+            fail ParseError.Malformed("unmatched \\begin (missing \\end)")
+        }
+        if tok is .AlignmentTab {
+            parser.bump()
+            return .Call(.Cmd(.Begin(st)), FrameKind.list(Stop.cell()), true)
+        }
+        if tok is .Command(n) && (n == "\\" || n == "cr") {
+            parser.bump()
+            push_row(mut st)
+            parser.skip_ws()
+            if parser.at_command("end") { return finish_begin(mut parser, move st)? }
+            st.phase = .Row
+            return .Again(.Cmd(.Begin(st)))
+        }
+        if tok is .Command(n) && n == "end" {
+            push_row(mut st)
+            return finish_begin(mut parser, move st)?
+        }
+        fail ParseError.Malformed("unexpected token ${tok.to_str()} in environment body")
+    }
+    parser.skip_ws()
+    if parser.at_command("end") { return finish_begin(mut parser, move st)? }
+    if parser.at_command("hline") {
+        parser.bump()
+        st.rows.push(.Hline)
+        return .Again(.Cmd(.Begin(st)))
+    }
+    if parser.at_command("intertext") {
+        parser.bump()
+        let run = parser.text_run()?
+        st.rows.push(.Intertext(.Text(run, .Text)))
+        return .Again(.Cmd(.Begin(st)))
+    }
+    st.phase = .Cell
+    .Call(.Cmd(.Begin(st)), FrameKind.list(Stop.cell()), true)
+}
+
+priv fn push_row(mut st: BeginState) {
+    let cells = std.mem.take(mut st.cells)
+    let number = std.mem.replace(mut st.number, EqNumber.Default)
+    let labels = std.mem.take(mut st.labels)
+    st.rows.push(finish_env_row(move cells, move number, move labels))
+}
+
+priv fn finish_begin(mut parser: Parser, move st: BeginState) -> ParseStep fails { ParseError } {
+    parser.expect_end(st.name)?
+    if st.style is .Cases && parser.cases_depth > 0 { parser.cases_depth -= 1 }
+    .Done(.Matrix(st.style, st.colspec, st.rows))
+}
+
+priv fn node(move n: MathNode) -> Classified { .Node(n) }
+
+priv fn classify(mut parser: Parser, name: str) -> Classified fails { ParseError } {
+    match name {
+        "frac" | "dfrac" | "tfrac" | "cfrac" => {
+            let style: FracStyle = match name {
+                "dfrac" => .Dfrac
+                "tfrac" => .Tfrac
+                "cfrac" => .Cfrac
+                _ => .Frac
+            }
+            .Cmd(.Frac { style, num: .None, phase: .First })
+        }
+        "\\" | "cr" => fail ParseError.RowBreakOutside
+        "binom" | "dbinom" | "tbinom" => .Cmd(.Binom { num: .None, phase: .First })
+        "genfrac" => {
+            let left = parser.collect_group_text()?
+            let right = parser.collect_group_text()?
+            // The thickness and the style are read and not used.
+            parser.collect_group_text()?
+            parser.collect_group_text()?
+            .Cmd(.Genfrac { left, right, num: .None, phase: .First })
+        }
+        "sqrt" => {
+            parser.skip_ws()
+            let phase: OptSeq = if parser.at_char('[') {
+                parser.bump()
+                .Bracket
+            } else {
+                .Body
+            }
+            .Cmd(.Sqrt { index: .None, phase })
+        }
+        "left" => {
+            let open = parser.parse_delimiter()?
+            .Cmd(.Delim { open, phase: .Need })
+        }
+        "right" => fail ParseError.UnmatchedDelimiter
+        "begin" => start_begin(mut parser)?
+        "end" => fail ParseError.Malformed("unexpected \\end")
+        "over" => fail ParseError.Malformed("\\over outside a group")
+        "choose" => fail ParseError.Malformed("\\choose outside a group")
+        "hat" => accent_cmd(.Hat)
+        "check" => accent_cmd(.Check)
+        "breve" => accent_cmd(.Breve)
+        "acute" => accent_cmd(.Acute)
+        "grave" => accent_cmd(.Grave)
+        "tilde" => accent_cmd(.Tilde)
+        "bar" => accent_cmd(.Bar)
+        "vec" => accent_cmd(.Vec)
+        "dot" => accent_cmd(.Dot)
+        "ddot" => accent_cmd(.Ddot)
+        "dddot" => accent_cmd(.Dddot)
+        "ddddot" => accent_cmd(.Ddddot)
+        "widehat" => accent_cmd(.WideHat)
+        "widetilde" => accent_cmd(.WideTilde)
+        "overline" => accent_cmd(.Overline)
+        "underline" => accent_cmd(.Underline)
+        "overbrace" => accent_cmd(.Overbrace)
+        "underbrace" => accent_cmd(.Underbrace)
+        "overleftarrow" => accent_cmd(.Overleftarrow)
+        "overrightarrow" => accent_cmd(.Overrightarrow)
+        "overleftrightarrow" => accent_cmd(.Overleftrightarrow)
+        "underleftarrow" => accent_cmd(.Underleftarrow)
+        "underrightarrow" => accent_cmd(.Underrightarrow)
+        "underleftrightarrow" => accent_cmd(.Underleftrightarrow)
+        "cancel" => accent_cmd(.Cancel)
+        "bcancel" => accent_cmd(.BCancel)
+        "xcancel" => accent_cmd(.XCancel)
+        "boxed" | "fbox" => accent_cmd(.Boxed)
+        "mathring" => accent_cmd(.Ring)
+        "cancelto" => .Cmd(.CancelTo { value: .None, phase: .First })
+        "not" => .Cmd(.Not { phase: .Need })
+        "overset" | "stackrel" => .Cmd(.Stack { over: true, first: .None, phase: .First })
+        "underset" => .Cmd(.Stack { over: false, first: .None, phase: .First })
+        "mathrm" | "textrm" => font_cmd(.Rm)
+        "mathbf" | "textbf" => font_cmd(.Bf)
+        "mathit" | "textit" => font_cmd(.It)
+        "mathsf" | "textsf" => font_cmd(.Sf)
+        "mathtt" | "texttt" => font_cmd(.Tt)
+        "mathbb" => font_cmd(.Bb)
+        "mathcal" => font_cmd(.Cal)
+        "mathfrak" => font_cmd(.Frak)
+        "mathscr" => font_cmd(.Scr)
+        "boldsymbol" => font_cmd(.Boldsymbol)
+        "pmb" => font_cmd(.Pmb)
+        "xrightarrow" => start_xarrow(mut parser, "longrightarrow")
+        "xleftarrow" => start_xarrow(mut parser, "longleftarrow")
+        "text" | "mbox" => node(parser.parse_text(.Text)?)
+        "operatorname" => {
+            let op = parser.collect_group_text()?
+            node(.Operator(op, false))
+        }
+        "," => node(.Space(.Thin))
+        ":" | ">" => node(.Space(.Medium))
+        ";" => node(.Space(.Thick))
+        "!" => node(.Space(.NegThin))
+        "quad" => node(.Space(.Quad))
+        "qquad" => node(.Space(.Qquad))
+        " " => node(.Space(.ControlSpace))
+        "hspace" => {
+            let spec = parser.collect_group_text()?
+            let d = parse_tex_dim(spec)?
+            node(.Space(.Hspace(d)))
+        }
+        "phantom" => phantom_cmd(.Full)
+        "vphantom" => phantom_cmd(.Vertical)
+        "hphantom" => phantom_cmd(.Horizontal)
+        "strut" => node(.Strut(Dim.ratio(7, 10), Dim.ratio(3, 10)))
+        "rule" => {
+            // The width is read and checked, and not used.
+            parse_tex_dim(parser.collect_group_text()?)?
+            let h = parse_tex_dim(parser.collect_group_text()?)?
+            node(.Strut(h, Dim.zero()))
+        }
+        "textcolor" => {
+            let c = parser.parse_color_from_cmd()?
+            .Cmd(.Paint { which: .Text, a: c, b: c, phase: .Need })
+        }
+        "colorbox" => {
+            let c = parser.parse_color_from_cmd()?
+            .Cmd(.Paint { which: .Box, a: c, b: c, phase: .Need })
+        }
+        "fcolorbox" => {
+            let border = parser.parse_color_from_cmd()?
+            let fill = parser.parse_color_from_cmd()?
+            .Cmd(.Paint { which: .Fbox, a: border, b: fill, phase: .Need })
+        }
+        "sum" => node(.Sum(.None, .None))
+        "prod" => node(.Product(.None, .None))
+        "int" => node(.Integral(.Int, .None, .None))
+        "iint" => node(.Integral(.Iint, .None, .None))
+        "iiint" => node(.Integral(.Iiint, .None, .None))
+        "oint" => node(.Integral(.Oint, .None, .None))
+        "oiint" => node(.Integral(.Oiint, .None, .None))
+        "lim" => node(.Limit(.None))
+        "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "arcsin" | "arccos" | "arctan" | "sinh" | "cosh" | "tanh"
+            | "coth" | "log" | "ln" | "lg" | "exp" | "limsup" | "liminf" | "sup" | "inf" | "max" | "min" | "det"
+            | "dim" | "ker" | "deg" | "gcd" | "lcm" | "Pr" | "arg" => node(.Operator(name.clone(), false))
+        "coprod" | "bigcup" | "bigcap" | "bigsqcup" | "bigvee" | "bigwedge" | "bigoplus" | "bigotimes"
+            | "biguplus" => node(.Operator(name.clone(), true))
+        "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr"
+            | "bigm" | "Bigm" | "biggm" | "Biggm" => node(parser.parse_sized_delim(name)?)
+        "tag" => {
+            parser.skip_ws()
+            let star = parser.at_char('*')
+            if star { parser.bump() }
+            .Cmd(.Tag { star, phase: .Need })
+        }
+        "label" => {
+            let key = parser.collect_group_text()?
+            node(.Label(key))
+        }
+        "ref" => {
+            let key = parser.collect_group_text()?
+            node(.Ref(key))
+        }
+        "nonumber" | "notag" => node(.NoNumber)
+        "hline" => node(.Hline)
+        "intertext" => {
+            let run = parser.text_run()?
+            node(.Intertext(.Text(run, .Text)))
+        }
+        "substack" => .Cmd(.Substack(SubstackState { lines: [], phase: .Open }))
+        "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" | "limits" | "nolimits" => {
+            .Cmd(.Tail { phase: .Need })
+        }
+        "{" => node(.Atom('{', .Open))
+        "}" => node(.Atom('}', .Close))
+        "|" => node(.Symbol("Vert"))
+        "backslash" => node(.Symbol("backslash"))
+        _ => {
+            if name.starts_with("math") && name.len() > 4 && all_ascii_letters(name) {
+                fail ParseError.Unsupported("font style $name")
+            }
+            if name.starts_with("wide") { fail ParseError.Unsupported("accent $name") }
+            node(parser.parse_symbol_or_unknown(name)?)
+        }
+    }
+}
+
+priv fn all_ascii_letters(name: str) -> bool {
+    for i in 0..name.len() {
+        if !std.text.is_ascii_alpha(name.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn accent_cmd(kind: AccentKind) -> Classified { .Cmd(.Accent { kind, phase: .Need }) }
+
+priv fn font_cmd(style: TextStyle) -> Classified { .Cmd(.Font { style, phase: .Need }) }
+
+priv fn phantom_cmd(kind: PhantomKind) -> Classified { .Cmd(.Phantom { kind, phase: .Need }) }
+
+priv fn start_xarrow(mut parser: Parser, arrow: str) -> Classified {
+    parser.skip_ws()
+    let phase: OptSeq = if parser.at_char('[') {
+        parser.bump()
+        .Bracket
+    } else {
+        .Body
+    }
+    .Cmd(.Xarrow { arrow: arrow.clone(), under: .None, phase })
+}
+
+priv fn start_begin(mut parser: Parser) -> Classified fails { ParseError } {
+    let name = parser.collect_group_text()?
+    let colspec: Vec<ColSpec> = if name == "array" {
+        let preamble = parser.collect_group_text()?
+        parse_colspec(preamble)?
+    } else {
+        []
+    }
+    let style: MatrixStyle = match name {
+        "matrix" => .Matrix
+        "pmatrix" => .Pmatrix
+        "bmatrix" => .Bmatrix
+        "vmatrix" => .Vmatrix
+        "Vmatrix" => .VVmatrix
+        "Bmatrix" => .BBmatrix
+        "cases" => .Cases
+        "array" => .Array
+        "aligned" => .Aligned
+        "align" => .Align
+        "gather" => .Gather
+        "gathered" => .Gathered
+        "multline" => .Multline
+        "equation" => .Equation
+        "split" => .Split
+        _ => fail ParseError.Unsupported("environment $name")
+    }
+    if style is .Cases { parser.cases_depth += 1 }
+    .Cmd(.Begin(BeginState { name, style, colspec, rows: [], cells: [], number: .Default, labels: [], phase: .Row }))
+}
