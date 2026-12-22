@@ -1,0 +1,36 @@
+namespace reader.inline
+
+priv fn t(s: str) -> Vec<doc.Inline> { [.Text(s.clone())] }
+
+test "inline tex reads as text" {
+    assert tex_to_unicode("\\alpha^2 + \\beta_{10}") == "α² + β₁₀"
+    assert tex_to_unicode("x \\leq \\infty") == "x ≤ ∞"
+}
+
+test "scripts use unicode when they can" {
+    let st = InlineStyle { size: 16.0 }
+    assert flatten([.Text("x"), .Sup(t("2"))], st).text == "x²"
+    assert flatten([.Text("H"), .Sub(t("2")), .Text("O")], st).text == "H₂O"
+    // No superscript t or h: kept as small text.
+    let flat = flatten([.Text("19"), .Sup(t("th"))], st)
+    assert flat.text == "19th"
+    assert flat.raised == [Raised { range: doc.Range { start: 2, end: 4 }, by: 16.0 * SUP_RAISE }]
+
+    // A footnote-style link stays a link.
+    let flat = flatten([.Text("a"), .Sup([.Link { url: "#note", children: t("12") }])], st)
+    assert flat.text == "a¹²"
+    assert flat.links.len() == 1 && flat.links[0].to == "#note"
+    assert flat.links[0].range == doc.Range { start: 1, end: flat.text.len() }
+    let flat = flatten([.Sup([.Link { url: "#note", children: t("note") }])], st)
+    assert flat.links.len() == 1 && flat.links[0].range == doc.Range { start: 0, end: 4 }
+}
+
+test "links and code keep their ranges" {
+    let flat = flatten([.Text("see "), .Link { url: "https://x", children: t("docs") }, .Text(" and "), .Code("run")],
+        InlineStyle { size: 16.0 })
+    let l = flat.links[0].range
+    assert flat.text[l.start..l.end] == "docs"
+    assert flat.links[0].to == "https://x"
+    assert flat.text.contains("run")
+    assert flat.uncopied.len() == 2
+}
