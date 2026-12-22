@@ -81,12 +81,8 @@ pub fn draw(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, width: f32, in
     }
     let widths = column_widths(lo, hi, width)
     let total = sum(widths)
-    slid(c, mut pen, c.list, t, widths, if total > width + 0.5 { width } else { total }, total, ink, mut v)
-}
-
-priv fn slid(c: reader.blocks.Ctx, mut pen: kit.Pen, list: kit.Rows, t: doc.Table, widths: [f32], shown: f32, total: f32, ink: ui.Color,
-    mut v: ui.View<reader.Msg>) {
-    pen.sideways(mut v, list, "table", shown, total) { mut pen, mut v => rows(c, mut pen, t, widths, ink, mut v) }
+    let part = pen.part(v, c.list, "table", if total > width + 0.5 { width } else { total }, total)
+    part.show(mut v) { mut v => rows(c, mut pen, t, widths, ink, mut v) }
 }
 
 priv fn rows(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, widths: [f32], ink: ui.Color, mut v: ui.View<reader.Msg>) {

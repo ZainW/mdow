@@ -115,3 +115,21 @@ test "part of a document is copied as it's drawn" {
     r.settle()
     assert r.s.selection.text() == "A\tB\n1\t2\nMore\nEnd."
 }
+
+test "a formula stands in for its text, at its size" {
+    let r = reading("A $$x^2$$ b.\n\n$$$$\ny\n$$$$\n\nEnd.\n")
+    let line = r.height(0)
+    // What a worker and the window would leave: 50 points tall, 30 of them under the line.
+    let id = look.Palette.get(false).id
+    let inline = media.inline_math_key("x^2", id, 16.0)
+    r.s.media.assets.insert(inline.clone(), .Ready(ui.ImageId.none(), [40.0, 50.0]))
+    r.s.media.land(.Depth(move inline, 30.0))
+    let tex: str = if r.s.d.doc.blocks[1] is .Math(t) { t.clone() } else { "" }
+    r.s.media.assets.insert(media.math_key(tex, id, 16.0 * 1.1), .Ready(ui.ImageId.none(), [1440.0, 200.0]))
+    r.settle()
+    assert r.height(0) > line + 20.0
+    // As wide as the column, and as much less tall.
+    let gap = std.f32.round(r.s.d.gaps[1].to_f32() * 16.0 * reader.BLOCK_GAP)
+    assert r.height(1) == 100.0 + gap
+    assert r.find("A x² b.").is_some()
+}
