@@ -37,6 +37,9 @@ pub struct Watcher {
     priv found: Vec<str> = []
 }
 
+/// Watching nothing yet, and holding nothing.
+pub fn Watcher.new() -> Watcher { Watcher {} }
+
 /// Watches exactly these files (by their folders) and dirs (on their own, not what's in the
 /// folders in them).
 pub fn Watcher.set(mut w: Watcher, move files: Set<str>, move dirs: Set<str>) needs { std.sys.Fs } {

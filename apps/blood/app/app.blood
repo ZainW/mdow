@@ -138,7 +138,7 @@ priv const RELOAD_DOUBT: f64 = 0.3
 pub struct Shared {
     pub prefs: data.prefs.Store
     pub notion: notion.Notion
-    pub omarchy: data.omarchy.Omarchy = data.omarchy.Omarchy {}
+    pub omarchy: data.omarchy.Omarchy = data.omarchy.Omarchy.new()
     pub omarchy_palette: Option<look.Palette> = .None
     pub windows: mdow.windows.Table = mdow.windows.Table.new()
     /// The system's own light or dark, whatever the windows are drawn in.
@@ -213,7 +213,7 @@ pub struct App {
     notion_front: (Vec<str>, bool) = ([], false)
     /// The page whose saved copy the reader was told is out of date.
     notion_told: Option<str> = .None
-    pub watcher: data.watch.Watcher = data.watch.Watcher {}
+    pub watcher: data.watch.Watcher = data.watch.Watcher.new()
     /// The code block copied last, and until when its button says so.
     pub copied_code: Option<(u64, f64)> = .None
     pub clock: f64 = 0.0

@@ -78,6 +78,49 @@ pub shareable service Desktop {
 /// that did isn't left a zombie.
 priv const HANDOVER: u64 = 2_000_000_000
 
+/// The desktop itself. What Rust does through Rune: `xdg-open`, the file manager over D-Bus, and
+/// the portal's dialogs. Workers can't share the environment, which says where the session's bus
+/// is, so `env` is a copy of it: `Desktop.Live(std.sys.Env.snapshot())`.
+pub layer Desktop.Live(move env: std.sys.EnvMap): Desktop needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    fn open_url(url: str) -> bool { open_with_system(url) }
+    fn reveal(path: str) -> bool { show(path, env) }
+    fn launch(l: Launch) -> Result<(), str> {
+        match l {
+            .Editor(path) => if edit(path) { .Ok(()) } else { .Err("Couldn’t open a text editor.") }
+            .Open(path) => if open_with_system(path) { .Ok(()) } else { .Err("Couldn’t open the file.") }
+            .Reveal(path) => if show(path, env) { .Ok(()) } else { .Err("Couldn’t open the folder.") }
+        }
+    }
+    fn pick_files() -> Vec<str> {
+        let extensions = data.files.MD_EXTENSIONS.to_vec()
+        for e in data.files.HTML_EXTENSIONS { extensions.push(e.clone()) }
+        pick(desktop.FileDialogOptions { title: "Open" }.filter("Documents", extensions), false, env)
+    }
+    fn pick_folder() -> Vec<str> { pick(desktop.FileDialogOptions { title: "Open Folder" }, true, env) }
+}
+
+/// What was picked in the system's dialog: nothing if it was cancelled or couldn't be shown.
+priv fn pick(options: desktop.FileDialogOptions, folder: bool, env: std.sys.EnvMap) -> Vec<str>
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let path = provide { std.sys.Env.Fixed(env.clone()) } {
+        try { if folder { desktop.open_folder(options)? } else { desktop.open_file(options)? } } catch { _ => .None }
+    }
+    if path is .Some(p) { [p] } else { [] }
+}
+
+priv fn open_with_system(what: str) -> bool needs { std.sys.Process } {
+    run(if MAC { "/usr/bin/open" } else { "xdg-open" }, [what.clone()])
+}
+
+/// Shows a file in the file manager, or its folder where the file manager can't be asked for that.
+priv fn show(path: str, env: std.sys.EnvMap) -> bool
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    if MAC { return run("/usr/bin/open", ["-R", path.clone()]) }
+    let shown = provide { std.sys.Env.Fixed(env.clone()) } { try { desktop.reveal_path(path)?; true } catch { _ => false } }
+    if shown { return true }
+    open_with_system(data.paths.parent(path) ?? path.clone())
+}
+
 /// Runs a helper and forgets it: nothing to read back, and a failure leaves things as they were.
 priv fn run(program: str, args: [str]) -> bool needs { std.sys.Process } {
     let command = std.sys.Command { args: args.to_vec(), ..std.sys.command(program) }
@@ -117,12 +160,15 @@ priv fn editors(path: str, plain: Option<str>, markdown: Option<str>) -> Vec<(st
     out
 }
 
-priv fn edit(path: str) needs { std.sys.Process } {
+/// Whether an editor took it.
+priv fn edit(path: str) -> bool needs { std.sys.Process } {
+    if MAC { return run("/usr/bin/open", ["-t", path.clone()]) }
     // Omarchy knows the editor.
-    if run("omarchy-launch-editor", [path.clone()]) { return }
+    if run("omarchy-launch-editor", [path.clone()]) { return true }
     for (program, args) in editors(path, default_app("text/plain"), default_app("text/markdown")) {
-        if run(program, args) { return }
+        if run(program, args) { return true }
     }
+    false
 }
 
 /// `size` within `screen`, and whether it's too tight to leave the place to Windows, which steps

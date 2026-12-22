@@ -1,0 +1,70 @@
+/// Folder search reads a document's texts with no reader. These hold it to what the reader does.
+namespace reader
+
+priv const EVERYTHING: str = """
+# A *title* with `code`
+
+Alpha beta, H~2~O and x^2^ and x^(word)^, $\\alpha^2 + \\frac{a}{b}$, ![](pic.png) ![ alt ](a/b.png), a note[^1].<br>
+
+- beta one
+- [x] two **beta**
+  > quoted [](https://a.b/c)
+
+| beta | b |
+|---|---|
+| x |
+| y | `z` |
+
+> [!NOTE]
+> An alert
+
+$$
+\\sum x
+$$
+
+```rust
+fn main() {}
+```
+
+```mermaid
+graph TD; A-->B
+```
+
+<details><summary>More</summary>
+
+Hidden beta
+
+</details>
+
+term
+: what it means
+
+[^1]: The note.
+"""
+
+test "ordinals follow find in the document" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-search")?
+        let path = std.path.join(dir.path(), "a.md")
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(path, "Alpha beta.\n\n- beta one\n- two beta\n\n| beta |\n|---|\n| x |\n")?
+        let f = data.search.FolderSearch.new()
+        let _ = f.poll(.Some("/"), "beta", true, { => [path.clone()] })
+        let .Some(r) = f.results else { assert false; return }
+        let loaded = LoadedDoc.load(path, 0)
+        assert r.files[0].hits.len() == 4
+        assert find(mut loaded, "beta").len() == 4
+    }
+}
+
+test "folder search reads the texts the reader draws" {
+    let d = doc.parse_markdown(EVERYTHING, "/d/a.md")
+    let drawn: Vec<str> = []
+    let searched: Vec<str> = []
+    for b in d.blocks {
+        texts(b, mut drawn)
+        data.texts.texts(b, mut searched)
+    }
+    assert drawn.len() > 15
+    assert std.text.join(searched, "\n---\n") == std.text.join(drawn, "\n---\n")
+}

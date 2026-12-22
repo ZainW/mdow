@@ -23,13 +23,17 @@ pub struct Omarchy {
     pub theme: Option<Theme> = .None
     /// Bumped each time the theme changes.
     pub revision: u64 = 0
-    /// The folder to watch for the theme being swapped, or None where nothing has to be:
-    /// not a recursive watch. When it changes, wait until it has been quiet for `SETTLE_MS`
-    /// (the swap, and Hyprland's reload), then `reload`.
-    pub watched: Option<str> = .None
+    /// Sees the theme being swapped. Rust gives this a thread; here the window's loop asks.
+    priv watcher: data.watch.Watcher = data.watch.Watcher.new()
+    /// When the theme is to be read again, in nanoseconds.
+    priv due: Option<u64> = .None
 }
 
-pub const SETTLE_MS: u64 = 350
+/// No theme: what `start` gives where Omarchy isn't.
+pub fn Omarchy.new() -> Omarchy { Omarchy {} }
+
+/// How long it has to be quiet for the swap, and Hyprland's reload, to be over.
+priv const SETTLE_NS: u64 = 350_000_000
 
 priv fn state_dir() -> Option<str> needs { std.sys.Env } {
     if std.sys.Env.var("HOME") is .Some(home) { .Some(std.path.join(home, ".local/state/omarchy/current")) } else { .None }
@@ -57,19 +61,46 @@ pub fn start(headless: bool) -> Omarchy needs { std.sys.Env, std.sys.Fs, std.sys
     if !(std.os.target() is .Linux) || (headless && !pinned) || std.sys.Env.var("MDOW_OMARCHY") == .Some("off") {
         return Omarchy {}
     }
-    let theme = load()
-    let watched: Option<str> = if theme.is_none() || pinned { .None } else { state_dir() }
-    Omarchy { theme, watched }
+    let o = Omarchy { theme: load() }
+    if o.theme.is_some() && !pinned && state_dir() is .Some(dir) { follow(mut o, dir) }
+    o
 }
 
-/// Reads the theme again. True when it's another one, which bumps `revision`.
-pub fn Omarchy.reload(mut o: Omarchy) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let next = load()
+/// The theme's folder is swapped as a whole, so this watches the one it's in.
+priv fn follow(mut o: Omarchy, dir: str) needs { std.sys.Fs } {
+    let dirs = Set.new<str>()
+    let _ = dirs.insert(dir.clone())
+    o.watcher.set(Set.new<str>(), move dirs)
+}
+
+/// What the loop waits on besides `due`: it can be read when the theme may have changed.
+pub fn Omarchy.fd(o: Omarchy) -> Option<i32> { o.watcher.fd() }
+
+/// When to call `poll` next, in nanoseconds, if anything is waited for.
+pub fn Omarchy.due(o: Omarchy) -> Option<u64> { o.due }
+
+/// Whether the theme has been swapped and it's time to `reload` it, or to have a worker `load` it
+/// for `land`. `now` is in nanoseconds.
+pub fn Omarchy.poll(mut o: Omarchy, now: u64) -> bool needs { std.sys.Fs } {
+    if !o.watcher.changes().is_empty() { o.due = .Some(now + SETTLE_NS) }
+    let due = o.due ?? return false
+    if now < due { return false }
+    o.due = .None
+    true
+}
+
+/// Wears `next`. True when it's another theme, which bumps `revision`.
+pub fn Omarchy.land(mut o: Omarchy, move next: Option<Theme>) -> bool {
     if o.theme == next { return false }
-    o.theme = next
+    o.theme = move next
     o.revision += 1
     true
 }
+
+/// Reads the theme again. True when it's another one. It runs `hyprctl`, which answers at once.
+pub fn Omarchy.reload(mut o: Omarchy) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } { o.land(load()) }
+
+pub fn Omarchy.close(mut o: Omarchy) needs { std.sys.Fs } { o.watcher.close() }
 
 priv fn hyprland_rounding() -> f32 needs { std.sys.Process } {
     let out = try {
