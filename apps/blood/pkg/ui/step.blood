@@ -1624,6 +1624,7 @@ priv enum ProbeRole {
     CancelCaptured
     Wheel { x: f32, y: f32 }
     Key
+    WindowKey
     Composing { key: u64, empty: bool }
     CommitText { key: u64 }
     NotifyOnly
@@ -1908,6 +1909,20 @@ priv fn start_probe<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, key: u64, rol
     d.phase = .AfterInputProbe
     ui.begin_input_request(mut w, key, move event)
     .Draw
+}
+
+priv fn route_final_key<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> Pump<Msg> {
+    let native = ui.engine.focused_single_field(w).is_some()
+    let field_key = native && (!(ui.edit_key(key, mods) is .Pass) || key is .Char { .. } | .Space | .Escape)
+    let plan = ui.input_begin(mut w, ui.Input.Key { key, mods }, d.input_serial)
+    if w.slab.v.decl.window_key && !field_key && !(key is .Tab | .Hotkey { .. })
+        && plan is .Ready { need, action: .Done } {
+        d.need = d.need.join(need)
+        let meta = d.input_meta
+        return start_probe(mut d, mut w, std.u64.MAX, .WindowKey,
+            make_focus_ev(.Key { key, repeat: meta.repeat }, ui.Rect.zero(), mods, meta.time_ns))
+    }
+    apply_input_plan(mut d, mut w, move plan)
 }
 
 priv fn try_sync_input_focus<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>) -> Option<Pump<Msg>> from {} {
@@ -2331,8 +2346,7 @@ fn route_input_after_prefix<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<
                     return start_probe(mut d, mut w, tgt.owner.key, .Key, make_focus_ev(move kind, rect, mods, meta.time_ns))
                 }
             }
-            let plan = ui.input_begin(mut w, ev, d.input_serial)
-            return apply_input_plan(mut d, mut w, move plan)
+            return route_final_key(mut d, mut w, key, mods)
         }
         ui.Input.Preedit { text, cursor_end, .. } => {
             if focused_input_target(w) is .Some((tgt, rect)) {
@@ -3045,11 +3059,12 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
                         }
                     } else {
                         let st = std.mem.replace(mut w.input_stashed, .None)
-                        if st is .Some(ev) {
-                            let plan = ui.input_begin(mut w, ev, d.input_serial)
-                            return apply_input_plan(mut d, mut w, move plan)
-                        }
+                        if st is .Some(.Key { key, mods }) { return route_final_key(mut d, mut w, key, mods) }
                     }
+                }
+                .WindowKey => if reply is .Some(msg) {
+                    d.phase = .AfterDraw
+                    return .On { msg: move msg }
                 }
                 .Composing { key, empty } => {
                     if handled {
