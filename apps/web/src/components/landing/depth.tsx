@@ -13,8 +13,59 @@ import {
 } from '~/lib/reading-pile'
 import piles from './piles.json'
 
-/** The view is this many centimetres tall, so the paper and the things beside it are to scale. */
+/** How many centimetres tall the view can be. */
 const views = [18, 60, 130, 320, 900]
+
+/** Something to stand beside the paper, tallest first. Both sizes are in centimetres. */
+const THINGS: { name: string; height: number; width: number; shape: ReactNode }[] = [
+  {
+    name: 'A giraffe',
+    height: 520,
+    width: 286,
+    shape: (
+      <path d="M10 6 18 0 20 5 28 9 26 14 18 13 26 52 48 56Q54 60 52 68L50 100H46L45 72 42 71 40 100H36L36 70 27 68 27 100H23L21 66 17 56 12 13Z" />
+    ),
+  },
+  {
+    name: 'A door',
+    height: 203,
+    width: 85.3,
+    shape: <path fillRule="evenodd" d="M0 0H42V100H0ZM6 7H36V44H6ZM6 52H36V92H6Z" />,
+  },
+  {
+    name: 'A chair',
+    height: 88,
+    width: 44,
+    shape: <path d="M2 0H9V50H48V100H41V58H9V100H2ZM9 6H14V44H9Z" />,
+  },
+  {
+    name: 'A cat',
+    height: 28,
+    width: 22.4,
+    shape: (
+      <path
+        transform="translate(-20)"
+        d="M26 100Q14 62 32 42 22 34 24 6L38 18H54L68 6Q70 34 60 42 82 62 74 88 92 92 94 74L99 76Q98 100 76 100Z"
+      />
+    ),
+  },
+  {
+    name: 'A mug',
+    height: 9.5,
+    width: 9.5,
+    shape: (
+      <>
+        <path d="M8 6H72V88Q72 98 62 98H18Q8 98 8 88Z" />
+        <path
+          d="M72 24H84Q98 24 98 44T84 66H72"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="9"
+        />
+      </>
+    ),
+  },
+]
 
 export function Depth() {
   const [pile, setPile] = useState<PileSize>(piles[0])
@@ -24,6 +75,7 @@ export function Depth() {
   const request = useRef<AbortController>(null)
   const cm = centimetres(pile)
   const view = views.find((v) => cm < v * 0.82) ?? Math.ceil(cm * 1.25)
+  const thing = THINGS.find((t) => t.height < view * 0.9)!
 
   const show = (p: PileSize) => {
     // A slow answer from GitHub mustn't replace what was picked while waiting.
@@ -148,32 +200,26 @@ export function Depth() {
             className="to-scale"
             role="img"
             aria-label={`Printed out, ${pile.name} is a stack ${formatHeight(cm)} tall`}
-            style={{ '--view': view, '--cm': cm } as CSSProperties}
+            style={
+              {
+                '--view': view,
+                '--cm': cm,
+                '--thing-width': thing.width,
+                '--thing-height': thing.height,
+              } as CSSProperties
+            }
           >
-            <Thing h={9.5} view={view} name="A mug">
-              <path d="M8 6H72V88Q72 98 62 98H18Q8 98 8 88Z" />
-              <path
-                d="M72 24H84Q98 24 98 44T84 66H72"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="9"
-              />
-            </Thing>
-            <Thing h={28} view={view} name="A cat" wide={0.8}>
-              <path
-                transform="translate(-20)"
-                d="M26 100Q14 62 32 42 22 34 24 6L38 18H54L68 6Q70 34 60 42 82 62 74 88 92 92 94 74L99 76Q98 100 76 100Z"
-              />
-            </Thing>
-            <Thing h={88} view={view} name="A chair" wide={0.5}>
-              <path d="M2 0H9V50H48V100H41V58H9V100H2ZM9 6H14V44H9Z" />
-            </Thing>
-            <Thing h={203} view={view} name="A door" wide={0.42}>
-              <path fillRule="evenodd" d="M0 0H42V100H0ZM6 7H36V44H6ZM6 52H36V92H6Z" />
-            </Thing>
-            <Thing h={520} view={view} name="A giraffe" wide={0.55}>
-              <path d="M10 6 18 0 20 5 28 9 26 14 18 13 26 52 48 56Q54 60 52 68L50 100H46L45 72 42 71 40 100H36L36 70 27 68 27 100H23L21 66 17 56 12 13Z" />
-            </Thing>
+            <div className="thing">
+              <svg
+                key={thing.name}
+                viewBox={`0 0 ${(thing.width / thing.height) * 100} 100`}
+                fill="currentColor"
+                aria-hidden
+              >
+                {thing.shape}
+              </svg>
+              <span>{thing.name}</span>
+            </div>
             <div className="stack">
               <span>{formatHeight(cm)}</span>
             </div>
@@ -185,31 +231,5 @@ export function Depth() {
         </figure>
       </div>
     </section>
-  )
-}
-
-function Thing({
-  h,
-  view,
-  name,
-  wide = 1,
-  children,
-}: {
-  h: number
-  view: number
-  name: string
-  wide?: number
-  children: ReactNode
-}) {
-  const share = h / view
-  // Only the biggest thing that fits; two of them crowd the paper.
-  if (share < 0.4 || share > 0.9) return null
-  return (
-    <div className="thing" style={{ height: `${share * 100}%` }}>
-      <svg viewBox={`0 0 ${wide * 100} 100`} fill="currentColor" aria-hidden>
-        {children}
-      </svg>
-      <span>{name}</span>
-    </div>
   )
 }

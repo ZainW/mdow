@@ -272,13 +272,17 @@
   height: min(76svh, 42rem);
   border-bottom: 6px solid var(--foreground);
 }
-/* A4 is 21 cm wide, at the same scale as its height. */
+/* One centimetre: as big as lets the pile fit the height, and the paper (A4, 21 cm wide)
+   and the thing beside it fit the width. */
+.to-scale > * {
+  --one-cm: min(100cqh / var(--view), 80cqw / (21 + var(--thing-width)));
+}
 .stack {
   position: absolute;
   bottom: 0;
   left: 8%;
-  width: max(6px, calc(21 / var(--view) * 100cqh));
-  height: max(3px, calc(var(--cm) / var(--view) * 100cqh));
+  width: calc(21 * var(--one-cm));
+  height: max(3px, calc(var(--cm) * var(--one-cm)));
   background: repeating-linear-gradient(#fff 0 3px, #cfc9ba 3px 4px);
   box-shadow: 0 0 0 1px rgb(22 20 16 / 0.35);
   transform-origin: bottom;
@@ -303,14 +307,15 @@
   position: absolute;
   right: 4%;
   bottom: 0;
-  transition: opacity 250ms ease-out;
+  height: calc(var(--thing-height) * var(--one-cm));
 }
 @starting-style {
-  .thing {
+  .thing svg {
     opacity: 0;
   }
 }
 .thing svg {
+  transition: opacity 250ms ease-out;
   color: var(--title);
   display: block;
   width: auto;
