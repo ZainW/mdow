@@ -1,0 +1,5 @@
+Package {
+    name: "doc"
+    caps: []
+    deps: [Dep { name: "md" }]
+}

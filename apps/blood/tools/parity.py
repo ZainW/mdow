@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Blood captures to Rune. Run with python3 -I tools/parity.py changes."""
+"""Compare Blood captures to Rune. Run with python3 -I tools/parity.py reader."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -14,9 +14,38 @@ import subprocess
 import sys
 
 
-CACHE = Path.home() / ".cache/mrow-blood-parity"
-BINARY = Path(__file__).resolve().parents[1] / "bin/mrow"
+CACHE = Path.home() / ".cache/mdow-blood-parity"
+HERE = Path(__file__).resolve().parents[1]
+BINARY = HERE / "bin/mdow"
+DOCS = HERE / "parity/docs"
 MAGICK = shutil.which("magick") or shutil.which("convert")
+
+
+def scenes():
+    """parity/scenes.txt: each name's document and flags, as tools/refs.sh reads them."""
+    out = {}
+    for line in (HERE / "parity/scenes.txt").read_text().splitlines():
+        if line and not line.startswith("#"):
+            name, doc, flags = line.split("|")
+            out[name] = doc, flags.split()
+    return out
+
+
+def command(scene):
+    doc, flags = scenes()[scene]
+    if "--script" in flags:
+        i = flags.index("--script") + 1
+        by = flags[i].removeprefix("scroll-")
+        flags[i] = CACHE / f"scroll-{by}.json"
+        flags += ["--at", f"{2 + int(by) / 3000:g}"]
+    return [*flags, "--settle", *([doc] if doc else [])]
+
+
+def environment():
+    """The app's own folders, never the user's."""
+    home = CACHE / "home"
+    return dict(os.environ, XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"),
+                XDG_CACHE_HOME=str(home / "cache"), LD_LIBRARY_PATH=str(HERE / "bin/lib"))
 
 
 def counts(ref, got):
@@ -94,11 +123,11 @@ def compare(args, scene, theme):
             path.unlink(missing_ok=True)
         ref = json.loads((root / tree.name).read_bytes())
         w, h = ref["viewport"]
-        cmd = [args.binary, "--scene", args.draw_as or scene, "--theme", theme, "--size", f"{w:g}x{h:g}",
-               "--scale", f"{ref['scale']:g}", "--tree", tree, "--snap", png]
-        if ref.get("t"):
-            cmd.extend(["--at", str(ref["t"])])
-        result = subprocess.run(cmd, capture_output=True, timeout=120)
+        cmd = [args.binary, *command(args.draw_as or scene), "--theme", theme, "--scale", f"{ref['scale']:g}",
+               "--tree", tree, "--snap", png]
+        if "--size" not in cmd:
+            cmd.extend(["--size", f"{w:g}x{h:g}"])
+        result = subprocess.run(cmd, capture_output=True, timeout=120, cwd=DOCS, env=environment())
         if result.returncode == 3:
             return dict(row, status="unported", score=0)
         result.check_returncode()
@@ -156,14 +185,15 @@ def main():
     if args.ref.resolve() == args.out.resolve():
         parser.error("reference and output directories must differ")
     themes = [args.theme] if args.theme else ["light", "dark"]
-    scenes = sorted({p.stem for t in themes for p in (args.ref / t).glob("*.json")}) if args.all else sorted(set(args.scenes))
-    if not scenes or any(not s or Path(s).name != s for s in scenes):
-        parser.error("give scene names or --all with a populated reference directory")
+    known = scenes()
+    names = list(known) if args.all else args.scenes
+    if not names or any(n not in known for n in names):
+        parser.error("give scene names from parity/scenes.txt, or --all")
     if not MAGICK:
         print("ImageMagick unavailable; skipping pixel scores and triptychs", file=sys.stderr)
     print(f"{'theme scene':38}       words       roles  pairs  median     p95    mean      off  score")
     with ThreadPoolExecutor(args.jobs) as pool:
-        work = [pool.submit(compare, args, s, t) for s in scenes for t in themes]
+        work = [pool.submit(compare, args, s, t) for s in names for t in themes]
         rows = []
         for task in work:
             rows.append(task.result())

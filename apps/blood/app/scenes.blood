@@ -1,0 +1,109 @@
+/// States of the window worth a picture, by name: `--scene NAME`.
+namespace mdow.scenes
+
+pub const NAMES: [str; 28] = [
+    "dark", "light", "theme", "themes", "quick-open", "notion", "notion-open", "notion-pages", "notion-page"
+    "notion-companion", "notion-off", "notion-connect", "notion-ntn", "notion-login", "notion-expired"
+    "notion-connected", "settings", "themes-light", "themes-dark", "shortcuts", "files", "recents", "search"
+    "no-sidebar", "split", "companion", "companion-demo", "image-zoom"
+]
+
+priv fn folder_in_front(s: mdow.App) -> Option<str> {
+    if s.here().path() is .Some(path) && std.path.parent(path) is .Some(dir) { .Some(dir.clone()) } else { .None }
+}
+
+/// The first page of the Notion workspace the scenes show.
+priv fn demo_page(g: mdow.Shared) -> str { g.notion.page_path("1".repeat(32)) }
+
+/// Turns Notion on for a scene, as its setting would.
+priv fn notion_on(mut g: mdow.Shared, mut s: mdow.App) needs { std.sys.Fs } {
+    s.prefs = g.prefs.update { mut p => p.experimental_notion = true }
+    g.notion.turn_on()
+}
+
+priv fn notion_settings(mut g: mdow.Shared, mut s: mdow.App) {
+    mdow.notion_settings.want(mut g)
+    s.sheet = .Some(.Settings)
+}
+
+priv fn sidebar(mut g: mdow.Shared, mut s: mdow.App, mode: data.prefs.SidebarMode) needs { std.sys.Fs } {
+    s.prefs = g.prefs.update { mut p =>
+        p.sidebar_open = true
+        p.sidebar_mode = mode
+    }
+}
+
+/// Puts the window in the state `name` names. `theme` is the one the `theme` scene shows. Whether
+/// there is such a scene.
+pub fn apply(name: str, theme: str, mut g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
+    match name {
+        "dark" => s.prefs = g.prefs.update { mut p => p.appearance = .Dark }
+        "light" => s.prefs = g.prefs.update { mut p => p.appearance = .Light }
+        // The document in the theme named by MDOW_THEME: `MDOW_THEME=ink-meridian`.
+        "theme" => {
+            let dark = look.options(true).any({ o => o.0 == theme })
+            s.prefs = g.prefs.update { mut p =>
+                p.pick_theme(dark, theme)
+                p.appearance = if dark { .Dark } else { .Light }
+            }
+        }
+        "themes" => s.themes = .Some(mdow.themes.ThemePicker.new(g, s.prefs, g.system_dark))
+        "quick-open" => s.quick_open = .Some(mdow.QuickOpen.new(mut g.notion, "", false))
+        "notion" => { notion_on(mut g, mut s); g.notion.demo() }
+        "notion-open" => {
+            notion_on(mut g, mut s)
+            g.notion.demo()
+            let q = mdow.QuickOpen.new(mut g.notion, "ingest", false)
+            q.query_changed(mut g.notion)
+            s.quick_open = .Some(move q)
+        }
+        "notion-pages" => {
+            notion_on(mut g, mut s)
+            g.notion.demo()
+            s.quick_open = .Some(mdow.QuickOpen.new(mut g.notion, "", true))
+        }
+        "notion-page" => {
+            notion_on(mut g, mut s)
+            g.notion.demo()
+            let _ = s.add_tab()
+            s.show(mut g, demo_page(g))
+        }
+        "notion-companion" => {
+            notion_on(mut g, mut s)
+            g.notion.demo()
+            s.show(mut g, demo_page(g))
+            s.companion.demo_ready()
+        }
+        "notion-off" => notion_settings(mut g, mut s)
+        "notion-connect" => { notion_on(mut g, mut s); notion_settings(mut g, mut s) }
+        "notion-ntn" => { notion_on(mut g, mut s); g.notion.demo_ntn(); notion_settings(mut g, mut s) }
+        "notion-login" => { notion_on(mut g, mut s); g.notion.demo_login(); notion_settings(mut g, mut s) }
+        "notion-expired" => { notion_on(mut g, mut s); g.notion.demo_expired(); notion_settings(mut g, mut s) }
+        "notion-connected" => { notion_on(mut g, mut s); g.notion.demo(); notion_settings(mut g, mut s) }
+        "settings" => s.sheet = .Some(.Settings)
+        "themes-light" => { s.sheet = .Some(.Settings); s.themes_shown = .Some(false) }
+        "themes-dark" => { s.sheet = .Some(.Settings); s.themes_shown = .Some(true) }
+        "shortcuts" => s.sheet = .Some(.Shortcuts)
+        "files" => {
+            sidebar(mut g, mut s, .Files)
+            if folder_in_front(s) is .Some(dir) { s.set_folder(mut g, dir) }
+        }
+        "recents" => sidebar(mut g, mut s, .Recents)
+        "search" => {
+            if s.tab().folder.is_none() && folder_in_front(s) is .Some(dir) { s.set_folder(mut g, dir) }
+            sidebar(mut g, mut s, .Search)
+            s.search_query.replace_text("the")
+            s.search_query.focused = true
+        }
+        "no-sidebar" => s.prefs = g.prefs.update { mut p => p.sidebar_open = false }
+        "split" => {
+            let path: Option<str> = if s.here().path() is .Some(p) { .Some(p.clone()) } else { .None }
+            if path is .Some(path) { s.open_split_of(path) }
+        }
+        "companion" => s.companion.open = true
+        "companion-demo" => s.companion.demo()
+        "image-zoom" => s.zoomed = mdow.zoom.first(s, s.here().id)
+        _ => return false
+    }
+    true
+}

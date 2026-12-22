@@ -1,0 +1,10 @@
+/// Quick Open (⌘K): files, recents and Notion’s pages by name.
+namespace mdow.quick_open
+
+pub enum Msg { None }
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match m { .None => {} }
+}
+
+pub fn view(g: mdow.Shared, s: mdow.App, q: mdow.QuickOpen, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {}

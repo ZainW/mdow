@@ -43,7 +43,7 @@ export WAYLAND_DISPLAY=wayland-1
 ./fakeime > ime.log 2>&1 &
 ime_pid=$!
 sleep 0.5
-WAYLAND_DEBUG=1 "$bin" --live "$blood/../desktop/assets/fonts" "$blood/kit/assets/mrow-icons.ttf" > probe.log 2>&1 &
+WAYLAND_DEBUG=1 "$bin" --live "$blood/../rune/assets/fonts" "$blood/kit/assets/mdow-icons.ttf" > probe.log 2>&1 &
 probe_pid=$!
 sleep 2
 grim composing.png

@@ -1,0 +1,201 @@
+/// App settings, shared by every window and saved as JSON in the config folder.
+///
+/// `Store` holds them for the app: windows hold a copy and compare `Store.revision`, so a change
+/// made in one window (or in Settings) reaches the others on their next frame.
+namespace data.prefs
+
+pub const DEFAULT_TEXT_SIZE: f32 = 16.0
+pub const TEXT_SIZES: (f32, f32) = (11.0, 28.0)
+pub const SIDEBAR_WIDTHS: (f32, f32) = (180.0, 420.0)
+/// The companion panel's: `companion::MIN_WIDTH` and `MAX_WIDTH`.
+pub const COMPANION_WIDTHS: (f32, f32) = (300.0, 560.0)
+pub const ZOOM_STEPS: [f32; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+priv const MAX_RECENTS: u64 = 30
+
+/// The id of Mdow's own theme, the default for both light and dark.
+pub const MDOW_THEME: str = "mdow"
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum Appearance { System, Light, Dark }
+
+pub const APPEARANCES: [Appearance; 3] = [.System, .Light, .Dark]
+
+pub fn Appearance.of(dark: bool) -> Appearance { if dark { .Dark } else { .Light } }
+
+pub fn Appearance.name(a: Appearance) -> str {
+    match a {
+        .System => "Automatic"
+        .Light => "Light"
+        .Dark => "Dark"
+    }
+}
+
+/// Whether Automatic shows the light or the dark theme now: never while it follows Omarchy
+/// (`omarchy`: its theme is there).
+pub fn shows_in_automatic(dark: bool, system_dark: bool, omarchy: bool) -> bool {
+    dark == system_dark && !omarchy
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum BodyFont { Charter, Inter, System, NewYork, Georgia, Avenir }
+
+pub const BODY_FONTS: [BodyFont; 6] = [.Charter, .Inter, .System, .NewYork, .Georgia, .Avenir]
+
+pub fn BodyFont.name(f: BodyFont) -> str {
+    match f {
+        .Charter => "Charter"
+        .Inter => "Inter"
+        .System => "San Francisco"
+        .NewYork => "New York"
+        .Georgia => "Georgia"
+        .Avenir => "Avenir Next"
+    }
+}
+
+pub fn BodyFont.offered(f: BodyFont) -> bool {
+    std.os.target() is .MacOs || f is .Charter | .Inter | .Georgia
+}
+
+/// The CSS family list Rune loads: bundled faces first, installed ones on first use.
+pub fn BodyFont.family(f: BodyFont) -> str {
+    match f {
+        .Charter => "Charter"
+        .Inter => "Inter Variable"
+        .System => "SF Pro Text, system-ui, Inter Variable"
+        .NewYork => "New York, Charter"
+        .Georgia => "Georgia, Charter"
+        .Avenir => "Avenir Next, Inter Variable"
+    }
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum CodeFont { GeistMono, SfMono, Menlo, Monaco }
+
+pub const CODE_FONTS: [CodeFont; 4] = [.GeistMono, .SfMono, .Menlo, .Monaco]
+
+pub fn CodeFont.name(f: CodeFont) -> str {
+    match f {
+        .GeistMono => "Geist Mono"
+        .SfMono => if std.os.target() is .MacOs { "SF Mono" } else { "System Mono" }
+        .Menlo => "Menlo"
+        .Monaco => "Monaco"
+    }
+}
+
+pub fn CodeFont.offered(f: CodeFont) -> bool { std.os.target() is .MacOs || f is .GeistMono | .SfMono }
+
+/// The CSS family list, as `BodyFont.family`; `monospace` is Rust's `Family::SystemMono`.
+pub fn CodeFont.family(f: CodeFont) -> str {
+    match f {
+        .GeistMono => "Geist Mono"
+        .SfMono => "monospace"
+        .Menlo => "Menlo, Geist Mono"
+        .Monaco => "Monaco, Geist Mono"
+    }
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum LineSpacing { Compact, Standard, Relaxed }
+
+pub const LINE_SPACINGS: [LineSpacing; 3] = [.Compact, .Standard, .Relaxed]
+
+pub fn LineSpacing.name(s: LineSpacing) -> str {
+    match s {
+        .Compact => "Compact"
+        .Standard => "Standard"
+        .Relaxed => "Relaxed"
+    }
+}
+
+/// Line height as a multiple of the font size, measured against the font's own line height
+/// (about 1.2 em), as TextKit's line height multiple is.
+pub fn LineSpacing.multiple(s: LineSpacing) -> f32 {
+    match s {
+        .Compact => 1.18 * 1.2
+        .Standard => 1.32 * 1.2
+        .Relaxed => 1.5 * 1.2
+    }
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum ReadingWidth { Narrow, Standard, Wide, Full }
+
+pub const READING_WIDTHS: [ReadingWidth; 4] = [.Narrow, .Standard, .Wide, .Full]
+
+pub fn ReadingWidth.name(w: ReadingWidth) -> str {
+    match w {
+        .Narrow => "Narrow"
+        .Standard => "Standard"
+        .Wide => "Wide"
+        .Full => "Full"
+    }
+}
+
+/// The text column's maximum width in points at the default text size.
+pub fn ReadingWidth.points(w: ReadingWidth) -> Option<f32> {
+    match w {
+        .Narrow => .Some(600.0)
+        .Standard => .Some(720.0)
+        .Wide => .Some(920.0)
+        .Full => .None
+    }
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum SidebarMode { Outline, Files, Recents, Search }
+
+pub const SIDEBAR_MODES: [SidebarMode; 4] = [.Outline, .Files, .Recents, .Search]
+
+pub fn SidebarMode.name(m: SidebarMode) -> str {
+    match m {
+        .Outline => "Outline"
+        .Files => "Files"
+        .Recents => "Recents"
+        .Search => "Search"
+    }
+}
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Prefs {
+    pub appearance: Appearance = .System
+    /// The themes for light and for dark, by id: `look.options`.
+    pub light_theme: str = "mdow"
+    pub dark_theme: str = "mdow"
+    pub body_font: BodyFont = .Charter
+    pub code_font: CodeFont = .GeistMono
+    pub line_spacing: LineSpacing = .Standard
+    pub reading_width: ReadingWidth = .Standard
+    pub text_size: f32 = 16.0
+    pub zoom: f32 = 1.0
+    pub open_in_tabs: bool = true
+    pub reload_on_change: bool = true
+    /// Darken HTML pages that have no dark appearance of their own, in dark mode.
+    pub darken_html: bool = true
+    /// Notion pages in Mdow, while that's an experiment.
+    pub experimental_notion: bool = false
+    /// The companion panel's width.
+    pub companion_width: f32 = 380.0
+    pub sidebar_mode: SidebarMode = .Outline
+    pub sidebar_open: bool = true
+    pub sidebar_width: f32 = 240.0
+    /// The companion's model, `providerID/modelID`; None uses OpenCode's default.
+    pub companion_model: Option<str> = .None
+    /// The companion's agent: "opencode", "claude", "codex" or "cursor".
+    pub companion_agent: str = "opencode"
+    /// Each agent's own command, by agent, set by hand here: Settings has no field for it.
+    pub companion_agent_commands: Map<str, str> = Map.new<str, str>()
+    /// The model each ACP agent runs, by agent; missing uses the agent's own default.
+    pub companion_agent_models: Map<str, str> = Map.new<str, str>()
+    /// The effort picked for each ACP model, by `agent/model`.
+    pub companion_efforts: Map<str, str> = Map.new<str, str>()
+    pub recents: Vec<str> = []
+    /// The tabs of each window at the last quit, for restoring them.
+    pub session: Vec<Vec<str>> = []
+}

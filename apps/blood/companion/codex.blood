@@ -1,0 +1,248 @@
+namespace companion.codex
+
+// Codex describes even `find . -delete` as a search. Decide from the command itself.
+priv fn reads_only(command: str, directory: str) -> bool needs { std.sys.Fs } {
+    let .Some(segments) = words(command, false) else { return false }
+    if segments.len() == 1 && segments[0].len() >= 3 {
+        let args = segments[0].view_of()
+        let shell = program(args[0])
+        let last = args.len() - 1
+        if last == 2 && shell is "bash" | "zsh" | "sh" && args[1] is "-c" | "-lc" {
+            return reads_only(args[last], directory)
+        }
+        if shell.lower() is "powershell.exe" | "pwsh.exe" && args[last - 1].lower() == "-command" {
+            for i in 1..last - 1 { if args[i].lower() != "-noprofile" { return false } }
+            let .Some(parts) = powershell_words(args[last]) else { return false }
+            for part in parts { if !shows(part, directory) { return false } }
+            return true
+        }
+    }
+    for part in segments { if !safe(part, directory) { return false } }
+    true
+}
+
+priv fn program(word: str) -> str {
+    let start: u64 = 0
+    for i in 0..word.len() { if word.byte(i) is '/' | '\\' { start = i + 1 } }
+    word[start..].clone()
+}
+
+priv fn powershell_words(command: str) -> Option<Vec<Vec<str>>> {
+    for c in command.chars() {
+        if (c >= 0x2013 && c <= 0x2015) || (c >= 0x2018 && c <= 0x201e) || c is ',' | '@' | '#' { return .None }
+        if c < 32 || (c >= 127 && c <= 159) || (c != ' ' && std.text.is_whitespace(c)) { return .None }
+    }
+    if command.contains("''") || command.contains("\"\"") { return .None }
+    words(command, true)
+}
+
+priv fn shows(args: [str], directory: str) -> bool needs { std.sys.Fs } {
+    if args.is_empty() { return false }
+    for a in args[1..] {
+        if a.starts_with("~") || (a.contains(":") && (a.starts_with("-") || !std.path.OsPath.from_str(a).is_absolute())) ||
+            !companion.acp.within(a, directory) { return false }
+    }
+    args[0].lower() is "get-content" | "gc" | "cat" | "type" | "get-childitem" | "gci" | "ls" | "dir" |
+        "select-string" | "sls" | "select-object" | "select" | "measure-object" | "get-location" | "pwd"
+}
+
+// Only plain words and pipes. In PowerShell a backslash is literal and a closing quote
+// ends a word that began with one: 'notes.md'\secret would be two words.
+priv fn words(command: str, powershell: bool) -> Option<Vec<Vec<str>>> {
+    let segments: Vec<Vec<str>> = []
+    let part: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let quoted = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < command.len() {
+        let c = command.byte(i)
+        i += 1
+        if powershell && c == '\\' { word.push_byte(c) }
+        else if quote != 0 {
+            if c == quote {
+                if powershell && i < command.len() && !(command.byte(i) is ' ' | '|') { return .None }
+                quote = 0
+            } else if quote == '"' && c == '\\' {
+                if i == command.len() || !(command.byte(i) is '\\' | '"' | '$' | '`') { return .None }
+                word.push_byte(command.byte(i))
+                i += 1
+            } else if quote == '"' && c is '$' | '`' { return .None }
+            else { word.push_byte(c) }
+        } else if c is '\'' | '"' {
+            quote = c
+            quoted = true
+        } else if c is ' ' | '\t' | '|' {
+            if quoted || !word.is_empty() {
+                part.push((try word.to_str()).ok()?)
+                word.clear()
+                quoted = false
+            }
+            if c == '|' {
+                if part.is_empty() { return .None }
+                segments.push(std.mem.take(mut part))
+            }
+        } else if c is ';' | '&' | '>' | '<' | '$' | '`' | '(' | ')' | '{' | '}' | '\\' | '\n' {
+            return .None
+        } else { word.push_byte(c) }
+    }
+    if quote != 0 { return .None }
+    if quoted || !word.is_empty() { part.push((try word.to_str()).ok()?) }
+    if part.is_empty() { return .None }
+    segments.push(part)
+    .Some(segments)
+}
+
+priv fn names_a_place(value: str) -> bool {
+    value.starts_with("/") || value.contains("..") ||
+        (std.os.windows() && (value.contains("\\") || value.contains(":")))
+}
+
+priv fn has(args: [str], flags: [str]) -> bool {
+    for arg in args {
+        for flag in flags { if arg.starts_with(flag) { return true } }
+    }
+    false
+}
+
+priv fn safe(part: [str], directory: str) -> bool needs { std.sys.Fs } {
+    if part.is_empty() { return false }
+    let args = part[1..]
+    for a in args {
+        let start: u64 = 0
+        if a.starts_with("-") {
+            let .Ok(eq) = try a.find("=") else { continue }
+            start = eq + 1
+        }
+        let value: view str = a[start..]
+        if value.starts_with("~") || (names_a_place(value) && !companion.acp.within(value, directory)) { return false }
+    }
+    match program(part[0]) {
+        "cat" | "head" | "tail" | "ls" | "wc" | "nl" | "stat" | "file" | "pwd" | "echo" | "grep" => true
+        "rg" => !has(args, ["--pre"])
+        "find" => !has(args, ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"])
+        "sed" => {
+            let quiet = false
+            let script = false
+            for a in args {
+                if a.starts_with("-") {
+                    if a != "-n" { return false }
+                    quiet = true
+                } else if !script {
+                    for c in a.chars() {
+                        if !(c >= '0' && c <= '9') && !(c is ',' | '$' | 'p' | ';') { return false }
+                    }
+                    script = true
+                }
+            }
+            quiet && script
+        }
+        _ => false
+    }
+}
+
+// Codex sends bare hunks, sometimes with the leading space trimmed from blank lines.
+priv fn apply(old: str, diff: str) -> Option<str> {
+    let lines = old.lines()
+    let out: Vec<str> = []
+    let at: u64 = 0
+    for line in diff.lines() {
+        if line.starts_with("@@ -") {
+            let end: u64 = 4
+            while end < line.len() && !(line.byte(end) is ',' | ' ') { end += 1 }
+            let start = (try std.num.parse_u64(line[4..end])).ok()?
+            let target = std.num.max(start.saturating_sub(1), at)
+            if target > lines.len() { return .None }
+            for i in at..target { out.push(lines[i].clone()) }
+            at = target
+        } else if line.starts_with("+") { out.push(line[1..].clone()) }
+        else if line.starts_with("-") { at += 1 }
+        else if line.starts_with(" ") || line.is_empty() {
+            out.push(if line.is_empty() { "" } else { line[1..].clone() })
+            at += 1
+        }
+    }
+    if at > lines.len() { return .None }
+    for i in at..lines.len() { out.push(lines[i].clone()) }
+    let text = std.text.join(out, "\n")
+    if old.is_empty() || old.ends_with("\n") { text.push("\n") }
+    .Some(text)
+}
+
+priv fn command_call(item: std.json.Value, directory: str) -> std.json.Value needs { std.sys.Fs } {
+    let actions = companion.acp.array(item, "commandActions")
+    let reads = !actions.is_empty()
+    let only_read = true
+    let search = false
+    let query: Option<str> = .None
+    let paths: Vec<str> = []
+    for a in actions {
+        let kind = companion.acp.string(a, "type")
+        if kind != "read" { only_read = false }
+        if kind == "search" { search = true }
+        if !(kind is "read" | "listFiles" | "search") { reads = false }
+        if query.is_none() { query = companion.acp.text(a, "query") }
+        let path = companion.acp.text(a, "path")
+        if path is .Some(p) && !companion.acp.within(p, directory) { reads = false }
+        paths.push(path ?? "")
+    }
+    let command = companion.acp.string(item, "command")
+    let (kind, title) = if !reads {
+        let first = if actions.is_empty() { command.clone() } else { companion.acp.string(actions[0], "command") }
+        ("execute", "Run $first")
+    } else if only_read { ("read", "Read ${std.text.join(paths, ", ")}") }
+    else if search { ("search", if query is .Some(q) { "Search for $q" } else { "Search the folder" }) }
+    else { ("search", "List ${companion.acp.text(actions[0], "path") ?? "the folder"}") }
+    let input: Vec<(str, std.json.Value)> = [("command", .Str(command))]
+    if kind == "read" && paths.len() == 1 { input.push(("path", .Str(paths[0].clone()))) }
+    companion.acp.obj([("toolCallId", .Str(companion.acp.string(item, "id"))), ("title", .Str(title)),
+        ("kind", .Str(kind)), ("rawInput", companion.acp.obj(move input))])
+}
+
+priv fn change_call(id: str, changes: std.json.Value, directory: str) -> std.json.Value needs { std.sys.Fs } {
+    let kind = "edit"
+    let content: Vec<std.json.Value> = []
+    let paths: Vec<str> = []
+    if changes.is_array() {
+        for i in 0..changes.len() {
+            let .Some(c) = changes.at_view(i) else { continue }
+            let path = companion.acp.string(c, "path")
+            let info = companion.acp.field(c, "kind")
+            let change = companion.acp.string(info, "type")
+            let moved = !companion.acp.field(info, "move_path").is_null()
+            let diff = companion.acp.string(c, "diff")
+            if !companion.acp.within(path, directory) { kind = "other" }
+            else if kind != "other" {
+                if change == "delete" { kind = "delete" }
+                else if moved { kind = "move" }
+            }
+            let old: Option<str> = if change == "add" || kind == "other" { .None }
+                else { companion.acp.preview(path, directory) }
+            let new: Option<str> = if diff.contains("@@") { apply(old.clone() ?? "", diff) } else { .Some(diff) }
+            if new is .Some(value) { content.push(companion.acp.diff_content(path, old, value)) }
+            paths.push(path)
+        }
+    }
+    let verb = if kind == "delete" { "Delete" } else { "Edit" }
+    companion.acp.obj([("toolCallId", .Str(id.clone())), ("title", .Str("$verb ${std.text.join(paths, ", ")}")),
+        ("kind", .Str(kind)), ("content", companion.acp.list(move content))])
+}
+
+priv const PAGE_PROFILE: str = "mdow-page"
+
+priv fn thread_params(directory: str, instructions: str, page: bool) -> std.json.Value {
+    let params: Vec<(str, std.json.Value)> = [("cwd", .Str(directory.clone())), ("approvalPolicy", .Str("untrusted")),
+        ("ephemeral", .Bool(true)), ("developerInstructions", .Str(instructions.clone()))]
+    let config: Vec<(str, std.json.Value)> = [("mcp_servers", companion.acp.obj([]))]
+    if page {
+        let fs = companion.acp.obj([(":minimal", .Str("read")), (":workspace_roots", companion.acp.obj([(".", .Str("read"))]))])
+        config.push(("default_permissions", .Str(PAGE_PROFILE)))
+        config.push(("permissions", companion.acp.obj([(PAGE_PROFILE, companion.acp.obj([("filesystem", fs)]))])))
+    } else { params.push(("sandbox", .Str("workspace-write"))) }
+    params.push(("config", companion.acp.obj(move config)))
+    companion.acp.obj(move params)
+}
+
+priv fn keeps_to_page(reply: std.json.Value) -> bool {
+    companion.acp.string(companion.acp.field(reply, "activePermissionProfile"), "id") == PAGE_PROFILE
+}

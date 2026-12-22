@@ -334,6 +334,20 @@ pub fn VList.sticky(l: ui.VList) -> Option<ui.Sticky> {
     }
 }
 
+/// Sets the viewport's height and how far beyond each edge rows are realized, in points. The
+/// place scrolled to stays.
+pub fn VList.set_view(mut l: ui.VList, view: f32, over: f32) {
+    l.view = ui.engine.height_units(view)
+    l.over = ui.engine.height_units(over)
+}
+
+/// The group header `row` stands under (itself when it is one), if any.
+pub fn VList.head_of(l: ui.VList, row: u64) -> Option<u64> {
+    if row >= l.len() { return .None }
+    let k = l.heads.top(row + 1)
+    if k == 0 { .None } else { .Some(ui.engine.seek_upper(l.heads, k - 1).row) }
+}
+
 /// The rows to realize this frame (the viewport and `over` beyond each edge) and the header to pin.
 pub fn VList.shown(l: ui.VList) -> ui.ListAt {
     let off = l.offset()

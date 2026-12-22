@@ -1,0 +1,340 @@
+/// Inline markdown flattened into one string and how each stretch of it looks: bold, italic, code,
+/// marks, links, footnote references, inline formulas and pictures, so a paragraph is one text to
+/// select. Colours are named here and looked up as it's drawn, so reading a document's texts
+/// needs no palette.
+namespace reader.inline
+
+/// A paragraph's text and how to draw it.
+pub struct Flat {
+    pub text: str = ""
+    /// In order, none over another.
+    pub spans: Vec<Span> = []
+    /// Byte range and target of each link.
+    pub links: Vec<Target> = []
+    pub strikes: Vec<doc.Range> = []
+    /// Inline code's padding spaces, drawn but not copied.
+    pub uncopied: Vec<doc.Range> = []
+    /// Inline formulas: the range their readable text takes, and their TeX.
+    pub maths: Vec<Target> = []
+    pub math_size: Option<f32> = .None
+    /// Text off the line, and how far up.
+    pub raised: Vec<Raised> = []
+    /// Pictures in the text: the range their alt text takes, and their source.
+    pub images: Vec<Picture> = []
+}
+
+pub struct Target { pub range: doc.Range, pub to: str }
+pub struct Picture { pub range: doc.Range, pub src: doc.ImageSrc }
+@derive(Copy, Eq)
+pub struct Raised { pub range: doc.Range, pub by: f32 }
+
+/// Which of the palette's inks a stretch is in.
+@derive(Copy, Eq)
+pub enum Ink {
+    /// The paragraph's own.
+    Own
+    Secondary
+    /// A link's.
+    Accent
+    /// A colour of highlighted code.
+    Code(u8)
+}
+
+@derive(Copy, Eq)
+pub enum Line { None, Plain, Link }
+
+/// A stretch of text with a look of its own. A weight or size of 0 is the paragraph's.
+@derive(Copy, Eq)
+pub struct Span {
+    pub start: u64
+    pub end: u64
+    pub weight: f32 = 0.0
+    pub size: f32 = 0.0
+    pub italic: bool = false
+    pub mono: bool = false
+    pub ink: Ink = .Own
+    pub underline: Line = .None
+    /// On the wash of marked text.
+    pub marked: bool = false
+    /// In inline code's rounded box.
+    pub boxed: bool = false
+}
+
+pub const SUP_RAISE: f32 = 0.33
+priv const SUB_DROP: f32 = 0.0 - 0.15
+
+@derive(Copy)
+priv struct Fmt {
+    priv bold: bool = false
+    priv italic: bool = false
+    priv underline: bool = false
+    priv mark: bool = false
+    priv small: bool = false
+    priv link: bool = false
+    /// Text set as Unicode's superscript (true) or subscript characters.
+    priv script: Option<bool> = .None
+}
+
+@derive(Copy)
+pub struct InlineStyle {
+    pub size: f32
+    /// The weight plain text has (headings are bold).
+    pub base_weight: f32 = 400.0
+}
+
+/// The text `flatten` makes of `inlines`, which find, copying and folder search read: it doesn't
+/// depend on how the text is set, so any style makes it.
+pub fn plain(inlines: [doc.Inline]) -> str {
+    let flat = flatten(inlines, InlineStyle { size: 16.0 })
+    std.mem.take(mut flat.text)
+}
+
+pub fn flatten(inlines: [doc.Inline], st: InlineStyle) -> Flat {
+    let out = Flat {}
+    walk(inlines, st, Fmt {}, mut out)
+    // Trailing breaks (a `<br>` before the end) would draw an empty last line.
+    let len = out.text.len()
+    while len > 0 && out.text.byte(len - 1) == '\n' { len -= 1 }
+    if len == out.text.len() { return out }
+    out.text = out.text[..len].clone()
+    for s in mut out.spans {
+        s.end = std.num.min(s.end, len)
+        s.start = std.num.min(s.start, s.end)
+    }
+    out.links.retain { l => l.range.start < len }
+    for l in mut out.links { l.range.end = std.num.min(l.range.end, len) }
+    out.raised.retain { r => r.range.start < len }
+    for r in mut out.raised { r.range.end = std.num.min(r.range.end, len) }
+    out
+}
+
+priv fn push_text(text: str, fmt: Fmt, st: InlineStyle, mut out: Flat) {
+    if text.is_empty() { return }
+    let start = out.text.len()
+    if fmt.script is .Some(sup) {
+        for c in text.chars() { out.text.push_char(script(c, sup) ?? c) }
+    } else { out.text.push(text) }
+    if !(fmt.bold || fmt.italic || fmt.underline || fmt.mark || fmt.small || fmt.link) { return }
+    out.spans.push(Span {
+        start, end: out.text.len()
+        weight: if !fmt.bold { 0.0 } else if st.base_weight >= 600.0 { 800.0 } else { 700.0 }
+        size: if fmt.small { std.f32.round(st.size * 0.72) } else { 0.0 }
+        italic: fmt.italic
+        ink: if fmt.link { .Accent } else { .Own }
+        underline: if fmt.underline { .Plain } else if fmt.link { .Link } else { .None }
+        marked: fmt.mark
+    })
+}
+
+priv fn walk(inlines: [doc.Inline], st: InlineStyle, fmt: Fmt, mut out: Flat) {
+    for inline in inlines {
+        let start = out.text.len()
+        match inline {
+            .Text(t) => push_text(t, fmt, st, mut out)
+            .Break => out.text.push("\n")
+            .Code(code) => {
+                // A thin space either side gives the rounded background room; it isn't copied.
+                out.text.push("\u{2009}")
+                let from = out.text.len()
+                out.uncopied.push(doc.Range { start, end: from })
+                out.text.push(code.replace("\n", " "))
+                let end = out.text.len()
+                out.text.push("\u{2009}")
+                out.uncopied.push(doc.Range { start: end, end: out.text.len() })
+                out.spans.push(Span {
+                    start: from, end, mono: true, boxed: true, size: std.f32.round(st.size * 0.86)
+                    weight: if fmt.bold { 600.0 } else { 0.0 }
+                    ink: if fmt.link { .Accent } else { .Own }
+                    underline: if fmt.link { .Link } else { .None }
+                })
+            }
+            .Strong(c) => walk(c, st, Fmt { bold: true, ..fmt }, mut out)
+            .Emph(c) => walk(c, st, Fmt { italic: true, ..fmt }, mut out)
+            .Underline(c) => walk(c, st, Fmt { underline: true, ..fmt }, mut out)
+            .Mark(c) => walk(c, st, Fmt { mark: true, ..fmt }, mut out)
+            .Sup(c) => scripted(c, true, st, fmt, mut out)
+            .Sub(c) => scripted(c, false, st, fmt, mut out)
+            .Strike(c) => {
+                walk(c, st, fmt, mut out)
+                out.strikes.push(doc.Range { start, end: out.text.len() })
+            }
+            .Link { url, children } => {
+                walk(children, st, Fmt { link: true, ..fmt }, mut out)
+                if out.text.len() == start { push_text(url, Fmt { link: true, ..fmt }, st, mut out) }
+                out.links.push(Target { range: doc.Range { start, end: out.text.len() }, to: url.clone() })
+            }
+            .Image { src, alt } => {
+                let label = trim(alt).clone()
+                if label.is_empty() { label = src.name() }
+                if label.is_empty() { label = "image" }
+                out.text.push(label)
+                let range = doc.Range { start, end: out.text.len() }
+                out.spans.push(Span { start, end: range.end, italic: true, ink: if fmt.link { .Accent } else { .Secondary } })
+                out.images.push(Picture { range, src: src.clone() })
+            }
+            .Math(tex) => {
+                out.text.push(tex_to_unicode(tex))
+                let range = doc.Range { start, end: out.text.len() }
+                out.spans.push(Span { start, end: range.end, italic: true, weight: if fmt.bold { 700.0 } else { 0.0 } })
+                out.maths.push(Target { range, to: tex.clone() })
+            }
+            .FootnoteRef(label) => {
+                // A superscript number.
+                let digits = true
+                for i in 0..label.len() { if !std.text.is_ascii_digit(label.byte(i)) { digits = false } }
+                if digits {
+                    for c in label.chars() { out.text.push_char(script(c, true) ?? c) }
+                } else {
+                    out.text.push(label)
+                    out.raised.push(Raised { range: doc.Range { start, end: out.text.len() }, by: st.size * SUP_RAISE })
+                }
+                let range = doc.Range { start, end: out.text.len() }
+                out.spans.push(Span {
+                    start, end: range.end, weight: 600.0, ink: .Accent
+                    size: if digits { 0.0 } else { std.f32.round(st.size * 0.72) }
+                })
+                out.links.push(Target { range, to: "#fn-$label" })
+            }
+        }
+    }
+}
+
+priv fn scripted(c: [doc.Inline], sup: bool, st: InlineStyle, fmt: Fmt, mut out: Flat) {
+    if fmt.script.is_none() && !c.is_empty() && scriptable(c, sup) {
+        walk(c, st, Fmt { script: .Some(sup), ..fmt }, mut out)
+        return
+    }
+    let start = out.text.len()
+    walk(c, st, Fmt { small: true, ..fmt }, mut out)
+    let by = st.size * (if sup { SUP_RAISE } else { SUB_DROP })
+    out.raised.push(Raised { range: doc.Range { start, end: out.text.len() }, by })
+}
+
+/// Whether `inlines` are text, formatted or linked, that Unicode has script characters for.
+priv fn scriptable(inlines: [doc.Inline], sup: bool) -> bool {
+    for i in inlines {
+        match i {
+            .Text(t) => { for c in t.chars() { if script(c, sup).is_none() { return false } } }
+            .Strong(c) | .Emph(c) | .Underline(c) | .Mark(c) | .Strike(c) | .Link { children: c, .. } => {
+                if c.is_empty() || !scriptable(c, sup) { return false }
+            }
+            _ => return false
+        }
+    }
+    true
+}
+
+/// `c` as a superscript or subscript character, if Unicode has one.
+priv fn script(c: std.text.Char, sup: bool) -> Option<std.text.Char> {
+    let from: str = if sup { "0123456789+-=()ni" } else { "0123456789+-=()aeoxij" }
+    let to: str = if sup { "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ" } else { "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼ" }
+    let at: u64 = 0
+    while at < from.len() && c != from.byte(at) { at += 1 }
+    if at == from.len() { return .None }
+    for t in to.chars() {
+        if at == 0 { return .Some(t) }
+        at -= 1
+    }
+    .None
+}
+
+/// Without the white space around it, as Rust's `trim` has it.
+pub fn trim(s: str) -> view str {
+    let start: u64 = 0
+    while start < s.len() {
+        let c = s.decode_char(start)
+        if !std.text.is_whitespace(c.c) { break }
+        start += c.len
+    }
+    let end = s.len()
+    while end > start {
+        let at = std.text.char_start_before(s, end)
+        if !std.text.is_whitespace(s.decode_char(at).c) { break }
+        end = at
+    }
+    s[start..end]
+}
+
+priv const COMMANDS: [(str, str); 118] = [
+    ("alpha", "α"), ("beta", "β"), ("gamma", "γ"), ("delta", "δ"), ("epsilon", "ε"), ("varepsilon", "ε"),
+    ("zeta", "ζ"), ("eta", "η"), ("theta", "θ"), ("vartheta", "ϑ"), ("iota", "ι"), ("kappa", "κ"),
+    ("lambda", "λ"), ("mu", "μ"), ("nu", "ν"), ("xi", "ξ"), ("pi", "π"), ("rho", "ρ"), ("sigma", "σ"),
+    ("tau", "τ"), ("upsilon", "υ"), ("phi", "φ"), ("varphi", "φ"), ("chi", "χ"), ("psi", "ψ"), ("omega", "ω"),
+    ("Gamma", "Γ"), ("Delta", "Δ"), ("Theta", "Θ"), ("Lambda", "Λ"), ("Xi", "Ξ"), ("Pi", "Π"), ("Sigma", "Σ"),
+    ("Phi", "Φ"), ("Psi", "Ψ"), ("Omega", "Ω"), ("times", "×"), ("cdot", "·"), ("div", "÷"), ("pm", "±"),
+    ("mp", "∓"), ("leq", "≤"), ("le", "≤"), ("geq", "≥"), ("ge", "≥"), ("neq", "≠"), ("ne", "≠"),
+    ("approx", "≈"), ("equiv", "≡"), ("sim", "∼"), ("propto", "∝"), ("infty", "∞"), ("partial", "∂"),
+    ("nabla", "∇"), ("sum", "∑"), ("prod", "∏"), ("int", "∫"), ("oint", "∮"), ("sqrt", "√"), ("in", "∈"),
+    ("notin", "∉"), ("subset", "⊂"), ("subseteq", "⊆"), ("supset", "⊃"), ("cup", "∪"), ("cap", "∩"),
+    ("emptyset", "∅"), ("forall", "∀"), ("exists", "∃"), ("neg", "¬"), ("land", "∧"), ("lor", "∨"), ("to", "→"),
+    ("rightarrow", "→"), ("leftarrow", "←"), ("Rightarrow", "⇒"), ("Leftarrow", "⇐"), ("leftrightarrow", "↔"),
+    ("Leftrightarrow", "⇔"), ("mapsto", "↦"), ("ldots", "…"), ("cdots", "⋯"), ("dots", "…"), ("circ", "∘"),
+    ("degree", "°"), ("prime", "′"), ("hbar", "ℏ"), ("ell", "ℓ"), ("Re", "ℜ"), ("Im", "ℑ"), ("aleph", "ℵ"),
+    ("langle", "⟨"), ("rangle", "⟩"), ("lfloor", "⌊"), ("rfloor", "⌋"), ("lceil", "⌈"), ("rceil", "⌉"),
+    ("quad", " "), ("qquad", "  "), ("left", ""), ("right", ""), ("mathrm", ""), ("mathbf", ""), ("mathit", ""),
+    ("text", ""), ("operatorname", ""), ("displaystyle", ""), ("frac", ""), ("log", "log"), ("ln", "ln"),
+    ("sin", "sin"), ("cos", "cos"), ("tan", "tan"), ("exp", "exp"), ("lim", "lim"), ("max", "max"),
+    ("min", "min"), ("det", "det"),
+]
+
+/// Inline TeX as readable text: Greek letters, common operators, and super- and subscript
+/// digits. Display math is typeset properly; this keeps inline formulas legible in a line.
+pub fn tex_to_unicode(tex: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < tex.len() {
+        let c = tex.decode_char(i)
+        if c.c == '\\' {
+            let j = i + 1
+            while j < tex.len() && std.text.is_ascii_alpha(tex.byte(j)) { j += 1 }
+            if j == i + 1 {
+                // An escaped symbol: \{ \} \, \; \!
+                if j == tex.len() { break }
+                let n = tex.decode_char(j)
+                if n.c is ',' | ';' | ':' { out.push(" ") } else if n.c != '!' { out.push_char(n.c) }
+                i = j + n.len
+                continue
+            }
+            let name: view str = tex[i + 1..j]
+            if COMMANDS.find_index({ k => k.0 == name }) is .Some(k) { out.push(COMMANDS[k].1) } else { out.push(name) }
+            i = j
+            continue
+        }
+        i += c.len
+        if c.c is '{' | '}' { continue }
+        if !(c.c is '^' | '_') || i == tex.len() {
+            out.push_char(c.c)
+            continue
+        }
+        let (from, to, next) = group(tex, i)
+        let inner = tex_to_unicode(tex[from..to].clone())
+        let set = ""
+        let whole = true
+        for g in inner.chars() {
+            if script(g, c.c == '^') is .Some(s) { set.push_char(s) } else { whole = false }
+        }
+        if whole { out.push(set) } else {
+            out.push_char(c.c)
+            out.push(inner)
+        }
+        i = next
+    }
+    out
+}
+
+/// What a script at `at` covers, a character or a `{group}`: from, to, and where the text goes on.
+priv fn group(tex: str, at: u64) -> (u64, u64, u64) {
+    if tex.byte(at) != '{' {
+        let end = at + tex.decode_char(at).len
+        return (at, end, end)
+    }
+    let depth: u64 = 0
+    for j in at..tex.len() {
+        if tex.byte(j) == '{' { depth += 1 }
+        if tex.byte(j) == '}' {
+            depth -= 1
+            if depth == 0 { return (at + 1, j, j + 1) }
+        }
+    }
+    (at + 1, tex.len(), tex.len())
+}

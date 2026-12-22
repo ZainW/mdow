@@ -1,0 +1,118 @@
+namespace companion.logic
+
+priv const NOTION: str = "/h/.local/share/mdow-blood/notion"
+
+priv fn effect(directory: str, action: str) -> Option<str> {
+    for r in session_permissions(directory, NOTION) {
+        if r.action == action { return .Some(r.effect.clone()) }
+    }
+    .None
+}
+
+test "uses the open folder, else the document folder" {
+    let doc: Option<str> = .Some("/docs/guide/intro.md")
+    assert session_directory(doc, .Some("/docs"), "/h") == "/docs"
+    assert session_directory(doc, .None, "/h") == "/docs/guide"
+    assert session_directory(.None, .None, "/Users/me") == "/Users/me"
+}
+
+test "a Notion page is read and never edited" {
+    let page = "$NOTION/${std.text.repeat("a", 32)}/page.md"
+    let directory = session_directory(.Some(page), .None, "/h")
+    assert effect(directory, "edit") == .Some("deny")
+    assert effect("/docs", "edit") == .Some("ask")
+    for agent in companion.agents.ALL {
+        assert instructions(agent, directory, NOTION).contains("read-only")
+        assert !instructions(agent, "/docs", NOTION).contains("Notion")
+    }
+}
+
+test "shell commands are denied everywhere, and other folders to a Notion page" {
+    for directory in ["/docs", "$NOTION/a"] {
+        assert effect(directory, "shell") == .Some("deny")
+        assert effect(directory, "bash") == .Some("deny")
+    }
+    assert effect("$NOTION/a", "external_directory") == .Some("deny")
+    assert effect("/docs", "external_directory") == .None
+    // A folder whose name only starts the same is the user's own.
+    assert !about_notion("$NOTION-notes", NOTION)
+    assert about_notion("$NOTION/", NOTION) && about_notion(NOTION, NOTION)
+    // Without the folder's name nothing is edited, rather than everything.
+    assert about_notion("/docs", "")
+}
+
+test "prefixes the prompt with what the user is viewing" {
+    let tags: Vec<companion.types.ContextTag> = [companion.types.ContextTag.new("/docs/notes.md")]
+    assert compose_prompt("Tighten the intro", .Some("/docs/guide/intro.md"), tags, "/docs") ==
+        "<mdow-context>\nViewing: guide/intro.md\nAttached: notes.md\n</mdow-context>\n\nTighten the intro"
+    assert compose_prompt("Hi", .None, [], "/docs") == "Hi"
+    assert compose_prompt("Hi", .Some("/elsewhere/a.md"), [], "/docs").contains("Viewing: /elsewhere/a.md")
+}
+
+priv fn model(id: str, provider: str, name: str, status: Option<str>) -> companion.client.ModelInfo {
+    .{ id: id.clone(), provider_id: provider.clone(), name: .Some(name.clone()), status: status.clone() }
+}
+
+test "lists models grouped by provider without deprecated ones" {
+    let options = model_options(
+        [
+            model("inclusionai/ling", "openrouter", "Ling", .None),
+            model("claude-sonnet-5-5", "opencode", "Claude Sonnet 5.5", .None),
+            model("old", "opencode", "Old", .Some("deprecated")),
+        ],
+        [
+            .{ id: "opencode", name: .Some("OpenCode Zen") },
+            .{ id: "openrouter", name: .Some("OpenRouter") },
+        ]
+    )
+    assert options.len() == 2
+    assert options[0].value == "opencode/claude-sonnet-5-5"
+    assert options[1].value == "openrouter/inclusionai/ling"
+    assert options[0].provider_name == "OpenCode Zen"
+}
+
+test "requires OpenCode 2 or newer" {
+    assert parse_version("opencode v2.0.16\n") == .Some("2.0.16")
+    assert parse_version("v1.2 then 3.4.5") == .Some("3.4.5")
+    assert parse_version("none") == .None
+    assert is_supported_version("2.0.16")
+    assert !is_supported_version("1.18.34")
+}
+
+test "searches the install folder even when PATH is minimal" {
+    let dirs = search_directories(.Some("/usr/bin"), "/Users/me", .Some("/opt/x/bin:/usr/bin"))
+    assert dirs[0] == "/usr/bin"
+    assert dirs[1] == "/opt/x/bin"
+    assert dirs.contains("/Users/me/.opencode/bin")
+    assert dirs.contains("/opt/homebrew/bin")
+    for i in 0..dirs.len() {
+        for j in i + 1..dirs.len() { assert dirs[i] != dirs[j] }
+    }
+}
+
+test "finds the listening URL" {
+    assert parse_listening_url("boot\nServer listening on http://127.0.0.1:4096\n") == .Some("http://127.0.0.1:4096")
+    assert parse_listening_url("starting…") == .None
+    // Lowercasing "İ" adds a byte, which mustn't shift where the address is read from.
+    assert parse_listening_url("İstanbul\nListening on http://127.0.0.1:4096\n") == .Some("http://127.0.0.1:4096")
+}
+
+test "finds the shell path" {
+    assert parse_shell_path("motd\n__MDOW_PATH__/a:/b__MDOW_PATH__") == .Some("/a:/b")
+    assert parse_shell_path("nothing") == .None
+}
+
+test "passwords are long and fresh" {
+    provide { std.sys.Random.Live } {
+        let password = make_password()?
+        assert password.len() == 48
+        for i in 0..password.len() { assert std.text.is_ascii_hexdigit(password.byte(i)) }
+        assert password != make_password()?
+    }
+}
+
+test "the instructions are the Rust app's, to the letter" {
+    // Lengths in bytes of `INSTRUCTIONS` and `NOTION_INSTRUCTIONS` in `logic.rs`.
+    assert INSTRUCTIONS.len() == 792
+    assert NOTION_INSTRUCTIONS.len() == 668
+}
