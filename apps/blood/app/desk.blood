@@ -6,6 +6,13 @@ pub struct Desk {
     pub windows: Vec<App> = []
     /// The program is on its way out.
     pub quitting: bool = false
+    /// What handlers asked for, by window, until the loop does it.
+    priv effects: Vec<(u64, Effect)> = []
+    /// Windows on their way out.
+    priv closing: Vec<u64> = []
+    /// When something wants the windows looked at next.
+    priv wake: Option<u64> = .None
+    priv patience: u64 = 4
 }
 
 /// A document window's size, where the screen has room.
@@ -46,21 +53,6 @@ pub fn Desk.close(mut d: Desk, id: u64) needs { std.sys.Fs } {
     d.shared.windows.unregister(id)
     // The main window's state stays to be read as the app ends.
     if id != mdow.windows.MAIN { let _ = d.windows.remove(i) }
-}
-
-pub fn Desk.news(mut d: Desk, id: u64, move n: News) needs { std.sys.Fs } {
-    let .Some(i) = d.find(id) else { return }
-    match move n {
-        .Focused(yes) => {
-            d.windows[i].focused = yes
-            d.shared.windows.set_focused(id, yes)
-        }
-        .Size(w, h) => {
-            d.windows[i].window_width = w
-            d.windows[i].window_height = h
-        }
-        .Dropped(paths) => d.windows[i].open_paths(mut d.shared, paths)
-    }
 }
 
 /// Files given from outside: another launch, or the file manager.

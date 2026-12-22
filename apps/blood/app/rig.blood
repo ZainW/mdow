@@ -26,7 +26,10 @@ pub fn Rig.open(move desk: Desk, id: u64, w: f32, h: f32, dark: bool, scale: ui.
     let sh = ui.Window.open(w, h, "Mdow", if dark { .Dark } else { .Light }, ui.SurfaceMode.Headless { scale })
     let _ = register_fonts(mut sh)
     let r = Rig { desk: move desk, id, scene: ui.Scene.open<Event>(1024, w, h), sh }
-    r.desk.news(id, .Size(w, h))
+    if r.desk.find(id) is .Some(i) {
+        r.desk.windows[i].window_width = w
+        r.desk.windows[i].window_height = h
+    }
     r
 }
 

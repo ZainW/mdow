@@ -1,0 +1,130 @@
+/// The app on a screen: its windows, the workers behind them, and what handlers ask of the system.
+namespace mdow
+
+/// The names windows give the loop for what isn't a view's message.
+priv const POLL: str = "poll"
+/// How many frames focus or a scroll waits for what it names to be drawn.
+priv const PATIENCE: u64 = 4
+
+priv fn size_of(s: App) -> ((f32, f32), (f32, f32)) {
+    match s.panel {
+        .Some(.Settings) => ((560.0, 680.0), (500.0, 360.0))
+        .Some(.Shortcuts) => ((480.0, 640.0), (420.0, 360.0))
+        .None => (WINDOW, (640.0, 420.0))
+    }
+}
+
+/// The windows there should be, and when to wake next.
+priv fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
+    for s in d.windows {
+        let key = s.key
+        let ((w, h), (min_w, min_h)) = size_of(s)
+        sh.window_with(key, s.window_title(), ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(ui.app.Size.new(min_w, min_h)) }
+            theme: if s.dark(d.shared) { .Dark } else { .Light }
+            motion: if d.shared.reduced_motion { .Instant } else { .Full }
+            capacity: 1024
+        })
+        sh.on_close(Event { window: key, msg: .Close })
+        sh.on_change { info => Event { window: key, msg: .Changed(info) } }
+    }
+    if d.wake is .Some(at) { sh.at(POLL, at, Event { window: mdow.windows.MAIN, msg: .Woken }) }
+}
+
+/// Handles a message as the loop hands it over.
+priv fn update(mut d: Desk, move e: Event, now: u64, mods: ui.Mods, repeat: bool, focus_visible: bool) needs { std.sys.Fs } {
+    let window = e.window
+    let tx = Tx { now: now.to_f64() / 1.0e9, mods, key_repeat: repeat, pressed: true, focus_visible }
+    d.on(move e, mut tx)
+    d.keep(window, move tx)
+}
+
+/// Keeps what a handler asked for until the loop can do it.
+priv fn Desk.keep(mut d: Desk, window: u64, move tx: Tx) {
+    for e in move tx.effects {
+        match move e {
+            .WakeAt(at) => {
+                let due = (std.num.max(at, 0.0) * 1.0e9).to_u64()
+                if d.wake.is_none() || due < (d.wake ?? 0) { d.wake = .Some(due) }
+            }
+            .Quit => d.quitting = true
+            .CloseWindow => d.closing.push(window)
+            other => d.effects.push((window, move other))
+        }
+    }
+}
+
+/// Polls every window, opens and closes the ones asked for, and redraws those that changed.
+priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64) needs { ui.WindowHost, std.sys.Fs } {
+    if d.wake is .Some(at) && at <= now { d.wake = .None }
+    for i in 0..d.windows.len() {
+        let key = d.windows[i].key
+        let tx = Tx { now: now.to_f64() / 1.0e9 }
+        if d.windows[i].poll(mut d.shared, tx.now, mut tx) { r.invalidate(key) }
+        d.keep(key, move tx)
+    }
+    for id in d.open_asked() { let _ = r.with_window(id) { sh => sh.show() } }
+    for id in std.mem.take(mut d.closing) { d.close(id) }
+    // A command sent to another window waits in its queue for the next pass.
+    if d.shared.windows.waiting() { r.wake_now() }
+}
+
+/// Does what a handler asked of its window. What needs an element that isn't drawn yet waits.
+priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Channel<Errand>) needs { ui.WindowHost } {
+    let later: Vec<(u64, Effect)> = []
+    for (id, effect) in std.mem.take(mut d.effects) {
+        match move effect {
+            .Copy(text) => { let _ = r.with_window(id) { sh => let _ = sh.clipboard_write(text) } }
+            .OpenUrl(url) => send(out, .Open(id, move url))
+            .RevealPath(path) => send(out, .Reveal(id, move path))
+            .Launch(l) => send(out, .Launch(id, move l))
+            .OpenFile => send(out, .AskFile(id))
+            .OpenFolder => send(out, .AskFolder(id))
+            other => {
+                let done = false
+                if r.find_slot(id) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
+                    done = other.is_blur() || shown(slot.session.scene, other)
+                    if done { reach(mut slot.session.scene, other) }
+                    slot.session.invalidate()
+                    r.restore_slot(ix, move slot)
+                }
+                if !done && d.patience > 0 { later.push((id, move other)) }
+            }
+        }
+    }
+    // A key that never shows is given up on after a few frames.
+    d.patience = if later.is_empty() { PATIENCE } else { d.patience - 1 }
+    d.effects = move later
+}
+
+priv fn Effect.is_blur(e: Effect) -> bool { e is .Blur }
+
+priv fn shown<M>(w: ui.Scene<M>, e: Effect) -> bool {
+    match e {
+        .Focus(key, _) | .FocusWhenShown(key, _) | .ScrollIntoView(key) | .ScrollIntoViewIn(_, key) => element(w, key).is_some()
+        _ => true
+    }
+}
+
+priv fn send(out: std.sync.Channel<Errand>, move e: Errand) {
+    let sent = out.send(move e)
+    assert sent.is_ok()
+}
+
+/// What a worker is given: a package's job, or something to ask of the desktop.
+pub enum Errand {
+    Job(Job)
+    Open(u64, str)
+    Reveal(u64, str)
+    Launch(u64, data.platform.Launch)
+    AskFile(u64)
+    AskFolder(u64)
+}
+
+pub enum Reply {
+    Landed(Landed)
+    /// Files or a folder picked in a dialog.
+    Picked(u64, Vec<str>)
+    /// Something to say in the window that asked.
+    Say(u64, str)
+}

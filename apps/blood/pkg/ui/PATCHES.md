@@ -213,3 +213,5 @@ links it with a fixed list of files; it passes (26 of 26), which is why new prot
 included from `wayland_linux.c`.
 - `pump.blood` (new): `Scene.input_with` in steps (`begin_routing`, `Router.drawn`, `begin_handling`,
   `end_handling`), so a caller's handlers may touch the outside world. The closures `input_with` takes can't.
+- `Scene.input_mods` (`step.blood`): the modifiers held with the input being routed. A plain press sends its
+  message with no word of them, and Mdow opens a link pressed with Control held in a new tab.

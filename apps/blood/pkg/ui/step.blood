@@ -136,6 +136,8 @@ pub struct Scene<Msg> {
     slab: ui.engine.Frame<Msg>
     eph: ui.engine.Ephemera
     motion: ui.engine.Tracks
+    /// The modifiers held with the input being routed, for a handler to ask about.
+    pub input_mods: ui.Mods = ui.Mods {}
     /// Motion clock driven by `Input.Tick` and anchored by `Scene.rebase_clock` for app-owned
     /// `ui.motion` tracks; `motion`, `Cmds.after` timers, and scroll still sample `now_ns`.
     priv clock: ui.motion.Clock = ui.motion.Clock.new(0)
@@ -2451,6 +2453,7 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
     if w.input_pending_leave is .Some(pl) && (w.eph.input_hover != .Some(pl) || !input_owner_live(w.authority, w.members, pl)) {
         w.input_pending_leave = .None
     }
+    w.input_mods = meta.mods
     let d = InputDriver { floor: w.cmd_pending.len(), input_serial: serial, input_meta: meta }
     let has_any = w.has_input_handlers() || w.eph.input_grip is .Some(_) || w.eph.input_hover is .Some(_)
         || w.eph.input_focused is .Some(_) || !(w.routing.displayed.inputs.is_empty())
