@@ -528,11 +528,11 @@ pub fn App.handle_changes(mut s: App, changes: [str], mut tx: Tx) -> bool needs 
         let tab: view Tab = s.tabs[ti]
         let .Some(folder) = tab.folder else { continue }
         let .Some(scan) = tab.scan else { continue }
-        let base = data.files.real(folder)
+        let base = data.files.real(folder.clone())
         // The scan lists paths under the folder as it was opened.
         let paths: Vec<str> = []
         for c in real {
-            if data.files.strip_prefix(c, base) is .Some(rel) { paths.push(std.path.join(folder, rel)) }
+            if data.files.strip_prefix(c, base) is .Some(rel) { paths.push("$folder/$rel") }
         }
         if paths.any({ p => scan.changed_by(folder, p) }) { rescans.push(ti) }
         // An edit leaves the listing as it was, but not what search finds.

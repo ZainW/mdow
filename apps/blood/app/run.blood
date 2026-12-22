@@ -150,6 +150,15 @@ pub shareable extern service Wake {
 priv const NEWS: u64 = 0x4002
 
 
+/// Tells the windows what the companion's service says, as it says it.
+fn attend(orders: std.sync.Channel<companion.service.Order>, replies: std.sync.Channel<Reply>, pages: str, host: u64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, Wake } {
+    companion.service.serve(orders, pages) { window, move l =>
+        let _ = replies.send(.Landed(.Companion(window, move l)))
+        let _ = Wake.post(host, NEWS, 0, 0, 0)
+    }
+}
+
 /// Does errands until there are no more, waking the window after each reply.
 fn worker(jobs: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, host: u64)
     needs { Work, data.platform.Desktop, Wake } {
@@ -195,6 +204,7 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
 
 /// One turn after another until the main window closes.
 priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
+              orders: std.sync.Channel<companion.service.Order>
               replies: std.sync.Channel<Reply>, fonts: Fonts, move steps: Vec<mdow.actions.Step>) -> u8
     needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let dressed = Set.new<u64>()
@@ -222,7 +232,13 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
             r.invalidate_all()
         }
         tend(mut d, mut r, now)
-        for j in d.jobs() { send(jobs, .Job(move j)) }
+        let asked = d.jobs()
+        for j in move asked {
+            match move j {
+                .Companion(window, job) => { let _ = orders.send(companion.service.Order { window, job: move job }) }
+                other => send(jobs, .Job(move other))
+            }
+        }
         perform(mut d, mut r, jobs)
         if next_step < steps.len() { d.wake = .Some(std.num.min(d.wake ?? step_at, step_at)) }
         if d.quitting { return 0 }
@@ -236,7 +252,8 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
 
 /// Opens the windows and runs the app until it's closed.
 fn run(move g: Shared, opt: Options, fonts: Fonts) -> u8
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks } {
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll
+            ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks } {
     let d = Desk { shared: move g }
     d.open(mdow.windows.MAIN, paths_in(opt.rest, working_folder()))
     if !opt.scene.is_empty() {
@@ -259,22 +276,28 @@ fn run(move g: Shared, opt: Options, fonts: Fonts) -> u8
     let host = r.window_handle(mdow.windows.MAIN)
     let jobs = std.sync.Channel.unbounded<Errand>()
     let replies = std.sync.Channel.unbounded<Reply>()
+    let orders = std.sync.Channel.unbounded<companion.service.Order>()
+    let pages = d.shared.notion.root.clone()
     let steps = mdow.actions.steps(std.sys.Env.var("MDOW_ACTIONS") ?? "")
-    let code = scope(max_concurrency = 4) {
+    let code = scope(max_concurrency = 5) {
         let a = fork { worker(jobs, replies, host) }
         let b = fork { worker(jobs, replies, host) }
         let c = fork { worker(jobs, replies, host) }
         let e = fork { worker(jobs, replies, host) }
-        let status = drive(mut d, mut r, jobs, replies, fonts, move steps)
+        let service = fork { attend(orders, replies, pages, host) }
+        let status = drive(mut d, mut r, jobs, orders, replies, fonts, move steps)
         d.stop()
         jobs.close()
+        orders.close()
         a.join_ok()
         b.join_ok()
         c.join_ok()
         e.join_ok()
+        service.join_ok()
         status
     }
     jobs.release()
+    orders.release()
     replies.release()
     code
 }
