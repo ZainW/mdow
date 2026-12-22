@@ -1,7 +1,6 @@
 namespace doc
 
 priv struct Notes {
-    priv defs: Map<str, Range> = Map.new<str, Range>()
     priv numbers: Map<str, u64> = Map.new<str, u64>()
     priv order: Vec<str> = []
 }
@@ -31,7 +30,6 @@ priv struct Frame {
     priv alert: Option<AlertKind> = .None
     priv title: Option<str> = .None
     priv quote: bool = false
-    priv first: bool = true
     priv list: List = List { ordered: false, start: 1, tight: true, depth: 0 }
     priv task: Option<bool> = .None
 }
@@ -88,20 +86,12 @@ priv fn parse_blocks(text: str, mut ctx: Ctx, nesting: u64) -> Vec<Block> {
     let outer = std.mem.replace(mut ctx.notes, Notes {})
     md.parse_reader(body) { batch, sc =>
         sc.math_dollars(true)
-        for i in 0..batch.events.len() {
-            if batch.events[i] is .Note { label, end } {
-                let name = std.text.from_utf8_lossy(label.slice(batch.text)).lower()
-                if !ctx.notes.defs.contains(name) {
-                    ctx.notes.defs.insert(move name, Range { start: i + 1, end })
-                }
-            }
-        }
-        sc.footnotes(!ctx.notes.defs.is_empty())
-        read_range(mut reader, Range { end: batch.events.len() }, batch, mut sc, mut ctx)
+        sc.index_notes(batch)
+        read_range(mut reader, md.Span { start: 0, end: batch.events.len() }, batch, mut sc, mut ctx)
         // Reading a note can discover another one. Each label enters the queue once.
         let i: u64 = 0
         while i < ctx.notes.order.len() {
-            let range = ctx.notes.defs.get(ctx.notes.order[i]) ?? Range {}
+            let .Some(range) = sc.note(ctx.notes.order[i]) else { break }
             let note = Reader { nesting: nesting + 1 }
             read_range(mut note, range, batch, mut sc, mut ctx)
             let blocks = finish_reader(move note)
@@ -113,7 +103,7 @@ priv fn parse_blocks(text: str, mut ctx: Ctx, nesting: u64) -> Vec<Block> {
     finish_reader(move reader)
 }
 
-priv fn read_range(mut r: Reader, range: Range, batch: md.Batch, mut sc: md.Inlines, mut ctx: Ctx) {
+priv fn read_range(mut r: Reader, range: md.Span, batch: md.Batch, mut sc: md.Inlines, mut ctx: Ctx) {
     let i = range.start
     while i < range.end {
         let ev = batch.events[i]
@@ -173,18 +163,15 @@ priv fn end_container(mut r: Reader) {
     else { r.current.blocks.push(.Quote(frame.blocks)) }
 }
 
-priv fn table_row(mut sc: md.Inlines, text: [u8], n: u64, mut ctx: Ctx, mut padding: u64) -> Vec<Vec<Inline>> {
+priv fn table_row(mut sc: md.Inlines, text: [u8], n: u64, mut ctx: Ctx) -> Vec<Vec<Inline>> {
     let cells: Vec<md.Span> = []
     md.reader_cells(text, mut cells)
-    let row: Vec<Vec<Inline>> = []
+    let row: Vec<Vec<Inline>> = Vec.with_capacity(n)
     for cell in cells {
         if row.len() == n { break }
         row.push(inlines(mut sc, cell.slice(text), true, mut ctx))
     }
-    while row.len() < n && padding > 0 {
-        row.push([])
-        padding -= 1
-    }
+    for _ in row.len()..n { row.push([]) }
     row
 }
 
@@ -200,10 +187,9 @@ priv fn table_block(mut sc: md.Inlines, text: [u8], cols: [md.TableColumn], star
         t.head.push(inlines(mut sc, col.cell.slice(text), true, mut ctx))
     }
     let at = start
-    let padding: u64 = 500_000
     while at < text.len() {
         let end = std.bytes.find_byte(text, at, text.len(), '\n')
-        t.rows.push(table_row(mut sc, text[at..end], cols.len(), mut ctx, mut padding))
+        t.rows.push(table_row(mut sc, text[at..end], cols.len(), mut ctx))
         at = end + 1
     }
     .Table(t)
@@ -227,23 +213,18 @@ priv fn code_block(info: [u8], raw: [u8], mut ctx: Ctx) -> Block {
     .Code(CodeChunk { source, range: Range { end: n }, part: .Whole })
 }
 
-priv fn alert(mut frame: Frame, s: str) -> u64 {
-    if !s.starts_with("[!") { return 0 }
-    let close = s.find("]") ?? 0
-    if close <= 2 || close > 11 { return 0 }
-    let kind: AlertKind = match s[2..close].lower() {
-        "note" => .Note
+priv fn alert(mut frame: Frame, name: [u8], title: [u8]) {
+    let kind: AlertKind = match std.text.from_utf8_lossy(name).lower() {
         "tip" => .Tip
         "important" => .Important
         "caution" => .Caution
         "warning" => .Warning
-        _ => return 0
+        _ => .Note
     }
     frame.alert = .Some(kind)
-    let end = s.find("\n") ?? s.len()
-    let title = trim(s[close + 1..end])
-    if !title.is_empty() { frame.title = .Some(md.unescape(title)) }
-    std.num.min(end + 1, s.len())
+    let decoded = md.unescape(title)
+    let text = trim(decoded)
+    if !text.is_empty() { frame.title = .Some(text.to_owned()) }
 }
 
 priv fn definition_frame(mut bs: Vec<Block>, move term: Vec<Inline>) -> Frame {
@@ -293,16 +274,9 @@ priv fn event(mut r: Reader, ev: md.Block, batch: md.Batch, mut sc: md.Inlines, 
         flatten(mut r, ev, batch, mut sc, mut ctx)
         return
     }
-    let check_alert = r.current.quote && r.current.first
-    r.current.first = false
-    if ev is .Para { text, .. } {
-        let raw = std.text.from_utf8_lossy(text.slice(batch.text))
-        let start = if check_alert { alert(mut r.current, raw) } else { 0 }
-        let s: view str = raw[start..]
-        r.paragraph = inlines(mut sc, s, false, mut ctx)
-        return
-    }
     match ev {
+        .Para { text, .. } => { r.paragraph = inlines(mut sc, text.slice(batch.text), false, mut ctx) }
+        .Alert { name, title } => alert(mut r.current, name.slice(batch.text), title.slice(batch.text))
         .Quote(count) => {
             let n = std.num.min(count, MAX_NESTING + 1 - r.nesting)
             for _ in 0..n { start_container(mut r, Frame { quote: true }) }
@@ -324,9 +298,7 @@ priv fn event(mut r: Reader, ev: md.Block, batch: md.Batch, mut sc: md.Inlines, 
         }
         .EndItem => end_item(mut r)
         .Heading { level, text } => {
-            let raw = text.slice(batch.text)
-            let start = if check_alert { alert(mut r.current, std.text.from_utf8_lossy(raw)) } else { 0 }
-            let xs = inlines(mut sc, raw[start..], false, mut ctx)
+            let xs = inlines(mut sc, text.slice(batch.text), false, mut ctx)
             r.current.blocks.push(.Heading { level: level.to_u8(), inlines: xs })
         }
         .Code { info, text } => r.current.blocks.push(code_block(info.slice(batch.text), text.slice(batch.text), mut ctx))

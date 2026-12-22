@@ -965,7 +965,7 @@ priv fn htm_blocks(mut o: Out, events: [Block], s: [u8], columns: [TableColumn],
         match events[i] {
             .Quote { count } => repeat_tags(mut o, b"<blockquote>\n", count),
             .EndQuote { count } => repeat_tags(mut o, b"</blockquote>\n", count),
-            .Note { .. } | .EndNote => (),
+            .Note { .. } | .EndNote | .Alert { .. } => (),
             .Item { kind, position, task, .. } => {
                 if position is .First { .. } { html_list(mut o, kind) }
                 html_item(mut o, task, events, i + 1, opts)

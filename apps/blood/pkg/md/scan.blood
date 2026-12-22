@@ -25,6 +25,7 @@ pub enum ItemPosition {
 pub enum Block {
     Note { label: Span, end: u64 }
     EndNote
+    Alert { name: Span, title: Span }
     Quote { count: u64 }
     EndQuote { count: u64 }
     /// Closes the final list item of each closed list without emitting `Block.EndItem`.
@@ -86,6 +87,8 @@ priv fn col_src_start(p: Blocks, pos: Column) -> u64 {
 priv struct Blocks {
     priv reader: bool = false
     priv previous_para: bool = false
+    priv cell_limit: u64 = 0
+    priv padded: u64 = 0
     priv path: Vec<Frame>
     priv events: Vec<Block>
     priv columns: Vec<TableColumn>
@@ -709,6 +712,17 @@ priv fn begin_blocks(mut p: Blocks, s: [u8], start: Column, mark: Column, initia
                 if p.track_offsets { p.open_events.push(q_idx) }
                 p.path.push(.Quote { previous: p.quote_depth, count })
                 p.quote_depth = p.path.len()
+                if p.reader {
+                    let first_text = skip_indent(s, pos)
+                    let at = first_text.at
+                    let n = alert_marker(s[at..])
+                    if n > 0 && first_text.col - pos.col < 4 {
+                        let name = store_text_at(mut p, s[at + 2..at + n - 1], at + 2)
+                        let title = store_text_at(mut p, s[at + n..], at + n)
+                        push_event_src(mut p, .Alert { name, title }, p.line_start + at, p.line_end)
+                        break
+                    }
+                }
             }
             .List { marker } => { pos = begin_item(mut p, s, pos, first, marker, sibling) }
         }
@@ -890,8 +904,13 @@ priv fn scan_line(mut p: Blocks, s: [u8], mut sc: Inlines) -> Option<Root> {
         p.leaf = .Para { last }
         return .None
     }
-    if full && p.leaf is .Table { .. } && open is .Text {
+    if full && p.leaf is .Table { layout } && open is .Text && p.padded <= p.cell_limit {
         if p.flavor is .Gfm || has_unescaped_pipe_b(s, at, s.len) {
+            if p.reader {
+                reader_cells(s[at..], mut sc.rspans)
+                let n = layout.end - layout.start
+                if sc.rspans.len() < n { p.padded += n - sc.rspans.len() }
+            }
             append_line(mut p, s, first)
             if p.track_offsets {
                 p.leaf_src_end = p.line_end

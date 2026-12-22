@@ -670,7 +670,7 @@ priv fn record_batch(batch: Batch, mut inlines: Inlines, mut out: std.bytes.Byte
         match batch.events[i] {
             .Quote { count: n } => out.push_str("  Q(${n})\n"),
             .EndQuote { count: n } => out.push_str("  /Q(${n})\n"),
-            .Note { .. } | .EndNote => { assert false }
+            .Note { .. } | .EndNote | .Alert { .. } => { assert false }
             .Item { kind, position, task, .. } => {
                 let ks = match kind { .Bullet => "B", .Ordered { start } => "O(${start})" }
                 let ps = match position {
@@ -989,7 +989,7 @@ priv fn record_source_batch(batch: Batch, raw: [u8], mut out: std.bytes.Bytes) {
         match batch.events[i] {
             .Quote { count } => out.push_str("Q(${count})"),
             .EndQuote { count } => out.push_str("/Q(${count})"),
-            .Note { .. } | .EndNote => { assert false }
+            .Note { .. } | .EndNote | .Alert { .. } => { assert false }
             .Item { .. } => out.push_str("LI"),
             .EndItem => out.push_str("/LI"),
             .EndList { count, .. } => out.push_str("/L(${count})"),
