@@ -51,7 +51,7 @@ priv fn on(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.F
         .NotionSettings(m) => mdow.notion_settings.on(mut g, mut s, move m, mut tx)
         .Companion(m) => mdow.companion_view.on(mut g, mut s, move m, mut tx)
         .Popup(act) => match s.popup {
-            .Some(popup) => match popup.menu.apply(move act) {
+            .Some(popup) => match popup.menu.apply(act) {
                 .Nothing => {}
                 .Closed => mdow.popups.picked(mut g, mut s, .None, mut tx)
                 .Picked(id) => mdow.popups.picked(mut g, mut s, .Some(id), mut tx)

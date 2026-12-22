@@ -1,5 +1,154 @@
 namespace companion.acp
 
+priv layer Quiet: Wake {
+    fn notify() {}
+}
+
+priv fn fixture(agent: companion.agents.Agent, script: str, directory: str, page: bool) -> Job needs { std.sys.Env } {
+    let launch = Launch.new(agent, ["/bin/sh", "-c", script.clone(), "fixture"], "/bin:/usr/bin", page)
+    .Open { key: 1, ticket: 1, launch, params: session_params(agent, directory, if page { directory.clone() } else { "" }) }
+}
+
+pub fn scripted(agent: companion.agents.Agent, script: str, directory: str, page: bool, move jobs: Vec<Job>, count: u64) -> Vec<Landed>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.tasks.Tasks, Wake } {
+    let input = std.sync.Channel.unbounded<Job>()
+    let output = std.sync.Channel.unbounded<Landed>()
+    let env = std.sys.Env.snapshot()
+    let events: Vec<Landed> = []
+    scope {
+        let worker = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(input, output) } }
+        let _ = input.send(fixture(agent, script, directory, page))
+        if output.recv_timeout(4_000_000_000) is .Ok(first) {
+            events.push(first)
+            for job in move jobs { let _ = input.send(move job) }
+            while events.len() < count {
+                let .Ok(event) = output.recv_timeout(4_000_000_000) else { break }
+                events.push(event)
+            }
+        }
+        input.close()
+        std.tasks.Task.join_ok(move worker)
+    }
+    input.release()
+    output.release()
+    events
+}
+
+test "quitting stops the agents" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = scripted(.Cursor, """
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                exec sleep 30
+                """, dir.path(), false, [.StopAll], 2)
+            assert events.len() == 2
+            assert events[0] is .Reply { key: 1, result: .Ok(_), .. } && events[1] is .Exited(1)
+        }
+    }
+}
+
+test "stderr survives early exit before initialization" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = scripted(.Codex, "echo 'missing fixture' >&2\nexit 1", dir.path(), false, [], 1)
+            assert events.len() == 1 && events[0] is .Reply { key: 1, ticket: 1, result: .Err("Codex stopped. missing fixture") }
+        }
+    }
+}
+
+test "a fake agent writes a long line and an unterminated final answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let log = dir.join("wire")?
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?.set("MDOW_ACP_LOG", log)?
+        provide { std.sys.Env.Fixed(move env) } {
+            let prompt = obj([("sessionId", .Str("s")), ("prompt", list([obj([("text", .Str("x".repeat(250000)))])]))])
+            let events = scripted(.Cursor, """
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                read -r prompt
+                echo 'not JSON'
+                printf '%s' '{"method":"session/update","params":{"sessionId":"s","update":{"content":{"text":"'
+                printf '%0250000d' 0
+                echo '雪"}}}}'
+                printf '%s' '{"id":3,"result":{"stopReason":"end_turn"}}'
+                """, dir.path(), false, [.Request { key: 1, ticket: 2, method: "session/prompt", params: prompt }], 4)
+            assert events.len() == 4
+            assert events[1] is .Event { key: 1, event: .Update(v) } && string(field(v, "content"), "text") == "${"0".repeat(250000)}雪"
+            assert events[2] is .Reply { key: 1, ticket: 2, result: .Ok(r) } && string(r, "stopReason") == "end_turn"
+            assert events[3] is .Exited(1)
+            let trace = std.sys.Fs.read_text(log)?
+            assert trace.starts_with(">> ") && trace.contains("session/prompt") && trace.contains("<< not JSON")
+        }
+    }
+}
+
+test "the line reader accepts every byte split including inside UTF-8" {
+    let data: [u8] = "one\n\né雪\nlast"
+    for i in 0..=data.len() {
+        let lines = Lines {}
+        lines.bytes.push_bytes(data[..i])
+        let records = drain(mut lines, false)
+        lines.bytes.push_bytes(data[i..])
+        records.append_move(drain(mut lines, true))
+        assert records.len() == 3 && records[0].to_str()? == "one" && records[1].to_str()? == "é雪" && records[2].to_str()? == "last"
+    }
+}
+
+priv fn open_request(key: u64) -> Request {
+    .{ to: .{ key, ticket: 1 }, method: "session/new", params: session_params(.Cursor, "/docs", "") }
+}
+
+test "one handshake routes out of order replies and enforces Cursor permissions" {
+    let c = Client { agent: .Cursor }
+    let out = Output {}
+    c.request(open_request(1), mut out)
+    c.request(open_request(2), mut out)
+    assert out.lines.len() == 1 && out.lines[0].contains("parameterizedModelPicker")
+    assert c.line(r#"{"id":1,"result":{}}"#).lines.len() == 2
+    assert c.line(r#"{"id":3,"result":{"sessionId":"b"}}"#).landed[0] is .Reply { key: 2, .. }
+    assert c.line(r#"{"id":2,"result":{"sessionId":"a"}}"#).landed[0] is .Reply { key: 1, .. }
+    assert c.line(r#"{"method":"session/update","params":{"sessionId":"b","update":{}}}"#).landed[0] is .Event { key: 2, .. }
+    let denied = c.line(r#"{"id":42,"method":"session/request_permission","params":{"sessionId":"a","toolCall":{"kind":"edit"},"options":[{"kind":"reject_once","optionId":"never"}]}}"#)
+    assert denied.landed[0] is .Event { key: 1, event: .Update(v) } && string(v, "sessionUpdate") == "mdow_declined"
+    assert denied.lines[0].contains("never")
+    let read = c.line(r#"{"id":"x","method":"session/request_permission","params":{"sessionId":"b","toolCall":{"kind":"read"},"options":[{"kind":"allow_always","optionId":"all"},{"kind":"allow_once","optionId":"once"}]}}"#)
+    assert read.lines[0].contains("once") && read.landed.is_empty()
+    let bad = c.line(r#"{"id":22,"method":"session/request_permission","params":{"toolCall":{"kind":"search"},"options":[{"kind":"allow_once"},{"kind":"allow_always","optionId":"all"}]}}"#)
+    assert bad.lines[0].contains("cancelled")
+    assert c.line(r#"{"id":7,"method":"fs/read_text_file"}"#).lines[0].contains("-32601")
+    c.cancel(1, true, mut out)
+    assert c.route("a").is_none() && c.route("b") == .Some(2)
+}
+
+test "controls time out after a minute and prompts wait for a result" {
+    let c = Client { agent: .Cursor, now: 5 }
+    let out = Output {}
+    c.request(open_request(9), mut out)
+    assert c.expire(PATIENCE + 4).landed.is_empty()
+    assert c.expire(PATIENCE + 5).landed[0] is .Reply { key: 9, result: .Err("Cursor’s agent didn’t answer."), .. }
+    assert c.stopping
+    let ready = Client { agent: .Cursor, ready: true }
+    ready.request(.{ to: .{ key: 2, ticket: 3 }, method: "session/prompt", params: .Null }, mut out)
+    ready.request(.{ to: .{ key: 2, ticket: 4 }, method: "session/set_mode", params: .Null }, mut out)
+    let late = ready.expire(2 * PATIENCE)
+    assert late.landed.len() == 1 && late.landed[0] is .Reply { ticket: 4, result: .Err(_), .. }
+    assert ready.line(r#"{"id":2,"result":{}}"#).landed.is_empty()
+    assert ready.line(r#"{"id":1,"result":{}}"#).landed[0] is .Reply { ticket: 3, result: .Ok(_), .. }
+}
+
 test "diffs a one line fix with context" {
     let (patch, add, del) = unified_diff("a.md", "# A\n\nTeh fox.\nEnd\n", "# A\n\nThe fox.\nEnd\n")
     assert add == 1 && del == 1

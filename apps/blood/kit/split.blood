@@ -1,0 +1,123 @@
+namespace kit
+
+@derive(Copy, Eq)
+pub enum DragDirection { Forward, Reverse }
+
+@derive(Copy)
+pub struct SplitDrag {
+    priv start: Option<f32> = .None
+}
+
+pub fn SplitDrag.new() -> SplitDrag { SplitDrag {} }
+pub fn SplitDrag.is_dragging(s: SplitDrag) -> bool { s.start.is_some() }
+
+@derive(Copy)
+pub enum SplitAct {
+    Begin(f32)
+    Move(f32)
+    Release(f32)
+    Cancel
+    Step(f32)
+    Default
+}
+
+@derive(Copy)
+pub enum EdgeWidth { Nothing, Live(f32), Save(f32), Restore(f32), Default }
+
+@derive(Copy)
+pub struct SplitLimits {
+    pub min: f32
+    pub max: f32
+    pub direction: DragDirection = .Forward
+    /// Use 1 for a width in points, or the split's width for a fraction.
+    pub points: f32 = 1.0
+}
+
+priv fn resize_value(s: SplitLimits, base: f32, dx: f32) -> f32 {
+    if !std.f32.is_finite(dx) || s.points <= 0.0 { return base }
+    let delta = if s.direction is .Reverse { -dx } else { dx }
+    let value = base + delta / s.points
+    let limited = if s.points == 1.0 { std.f32.round(value) } else { value }
+    clamp(limited, s.min, s.max)
+}
+
+/// Drag deltas are measured from the press. Cancellation restores the exact value at the press.
+pub fn SplitDrag.apply(mut s: SplitDrag, act: SplitAct, value: f32, limits: SplitLimits) -> EdgeWidth {
+    match act {
+        .Begin(at) => { s.start = .Some(at); .Nothing }
+        .Move(dx) => if s.start is .Some(at) { .Live(resize_value(limits, at, dx)) } else { .Nothing }
+        .Release(dx) => {
+            let at = std.mem.take(mut s.start) ?? return .Nothing
+            let next = resize_value(limits, at, dx)
+            if next == at { .Restore(at) } else { .Save(next) }
+        }
+        .Cancel => if std.mem.take(mut s.start) is .Some(at) { .Restore(at) } else { .Nothing }
+        .Step(dx) => {
+            let next = resize_value(limits, value, dx)
+            if next == value { .Nothing } else { .Save(next) }
+        }
+        .Default => .Default
+    }
+}
+
+pub struct EdgeLook {
+    pub label: str
+    pub handle: f32 = 8.0
+    pub fine: f32 = 8.0
+    pub coarse: f32 = 32.0
+    pub divider: Option<ui.Color> = .None
+}
+
+/// An edge that reserves `handle` points and sends points, whether dragged or moved by keys.
+pub fn panel_edge<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, value: f32, look: EdgeLook, wrap: SplitAct -> Msg) {
+    let hot = v.style(ui.Style { hover_bg: .Some(p.accent_soft), pressed_bg: .Some(p.accent_soft) })
+    v.row(key, ui.Box { w: .Fixed(look.handle), h: .Fill, justify: .Center, style: hot }) { mut v =>
+        v.on_drag { d =>
+            .Some(wrap(match d.kind {
+                .Start => .Begin(value)
+                .Move => .Move(d.dx)
+                .End => .Release(d.dx)
+                .Cancel => .Cancel
+            }))
+        }
+        if look.divider is .Some(line) {
+            let st = v.style(ui.Style { bg: .Some(line), hover_bg: .Some(p.accent), inherit_hover: true })
+            v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: st })
+            v.decorative()
+        }
+    }
+    v.name(look.label)
+    let fine = look.fine
+    let coarse = look.coarse
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Left, clicks: 2 } => .Send(wrap(.Default))
+            .Key { key: .Left, .. } => .Send(wrap(.Step(if e.mods.shift { -coarse } else { -fine })))
+            .Key { key: .Right, .. } => .Send(wrap(.Step(if e.mods.shift { coarse } else { fine })))
+            .Key { key: .Escape, .. } => .Send(wrap(.Cancel))
+            _ => .Pass
+        }
+    }
+}
+
+pub fn split_limits(width: f32, min_first: f32, min_second: f32) -> SplitLimits {
+    let full = std.num.max<f32>(width, 1.0)
+    let scale = std.num.max<f32>(full, min_first + min_second)
+    SplitLimits { min: min_first / scale, max: 1.0 - min_second / scale, points: full }
+}
+
+/// Mdow's horizontal split: a 1-point line centred in a 7-point drag target over two panes.
+pub fn split_pane<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, ratio: f32, limits: SplitLimits, wrap: SplitAct -> Msg,
+    first: (mut ui.View<Msg>) -> (), second: (mut ui.View<Msg>) -> ()) {
+    let at = clamp(ratio, limits.min, limits.max) * limits.points
+    v.stack(key, ui.Box { h: .Fill }) { mut v =>
+        v.row("panes", ui.Box { h: .Fill }) { mut v =>
+            v.col("first", ui.Box { w: .Fixed(at), h: .Fill }) { mut v => first(mut v) }
+            v.col("second", ui.Box { w: .Fixed(limits.points - at), h: .Fill }) { mut v => second(mut v) }
+        }
+        v.row("split-handle-track", ui.Box { h: .Fill, pad: ui.Insets { left: std.num.max<f32>(at - 3.5, 0.0) } }) { mut v =>
+            panel_edge(mut v, p, "split-handle", ratio,
+                EdgeLook { label: "Resize panes", handle: 7.0, fine: 0.02 * limits.points, coarse: 0.1 * limits.points, divider: .Some(p.line) }, wrap)
+        }
+    }
+}

@@ -1,0 +1,249 @@
+/// What a row of a list draws its texts with, so that they can be selected, found and pressed.
+namespace kit
+
+/// A letter's place on its line: the byte it starts at, or the line's end.
+@derive(Copy)
+struct Stop { at: u32, line: u32, x: f32 }
+
+/// Where a link goes, and the bytes it covers.
+struct Target { from: u32, to_byte: u32, to: str }
+
+/// A text of a row as it was set: what a press is matched against, and what the next draw of the
+/// same text uses again.
+pub struct RowText {
+    name: u32
+    /// Its place among the row's texts.
+    index: u32
+    id: ui.Id
+    /// Of everything but the text that its setting depends on.
+    stamp: u64
+    text: str
+    laid: kit.Laid
+    stops: Vec<kit.Stop>
+    links: Vec<kit.Target>
+    /// Where it stands: from the view's left, and from its row's top.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    placed: bool = false
+}
+
+/// The byte nearest `(px, py)`, from the text's top left.
+fn RowText.byte_at(t: kit.RowText, px: f32, py: f32) -> u32 {
+    let line = if py <= 0.0 { 0u32 } else { line_at(t.laid, py) }
+    let best = t.text.len().to_u32()
+    if line.to_u64() < t.laid.rows.len() { best = t.laid.rows[line.to_u64()].from.to_u32() }
+    let near: f32 = 1.0e9
+    for s in t.stops {
+        if s.line != line { continue }
+        let d = std.f32.abs(s.x - px)
+        if d < near {
+            near = d
+            best = s.at
+        }
+    }
+    best
+}
+
+/// The link at `(px, py)`, by its place among the text's links.
+fn RowText.link_at(t: kit.RowText, px: f32, py: f32) -> Option<u32> {
+    if t.links.is_empty() || py < 0.0 || py >= t.laid.tall { return .None }
+    let line = line_at(t.laid, py)
+    for s in t.laid.segs {
+        if s.line != line || px < s.x || px >= s.x + s.w { continue }
+        for i in 0..t.links.len() {
+            if s.from >= t.links[i].from.to_u64() && s.from < t.links[i].to_byte.to_u64() { return .Some(i.to_u32()) }
+        }
+    }
+    .None
+}
+
+/// Whether there are words at `(px, py)`, rather than the room beside or under them.
+fn RowText.covers(t: kit.RowText, px: f32, py: f32) -> bool { py >= 0.0 && py < t.laid.tall && px >= 0.0 && px <= t.laid.width + 1.0 }
+
+/// The colours of what lies over a page's texts.
+@derive(Copy)
+pub struct PageInk {
+    /// Behind selected words.
+    pub selection: ui.Color
+    /// Behind a find match, and the words on it.
+    pub hit: ui.Color
+    pub hit_ink: ui.Color
+    /// The same for the current one.
+    pub current: ui.Color
+    pub current_ink: ui.Color
+    /// Under the link the pointer is on.
+    pub link: ui.Color
+    /// The scroll bar's thumb.
+    pub thumb: ui.Color
+}
+
+/// Draws one row's texts. The list hands a new one to each row: it counts the texts, so that find,
+/// selection and copying mean the same one by the same number, and draws the selection.
+pub struct Pen {
+    name: u32
+    row: u64
+    next: u32 = 0u32
+    regions: u32 = 0u32
+    ink: kit.PageInk
+    span: Option<(kit.Point, kit.Point)>
+    under: kit.Under
+    /// What was made for the list to know.
+    texts: Vec<kit.RowText> = []
+    across: Vec<kit.Across> = []
+    current: Option<(u32, u32, f32, f32)> = .None
+}
+
+/// How many texts the row has so far: the number the next one gets.
+pub fn Pen.count(pen: kit.Pen) -> u64 { pen.next.to_u64() }
+/// Counts `n` texts that aren't drawn as text: a closed part's, a formula drawn as a picture.
+pub fn Pen.skip(mut pen: kit.Pen, n: u64) { pen.next += n.to_u32() }
+
+fn mix_in(h: u64, x: u64) -> u64 { (h ^ x).wrapping_mul(0x100000001B3) }
+fn mix_f(h: u64, x: f32) -> u64 { mix_in(h, x.to_bits().to_u64()) }
+
+fn type_stamp(h: u64, t: kit.Type) -> u64 {
+    let f = t.font()
+    mix_f(mix_f(mix_f(mix_in(h, f.face.to_u64()), t.size), t.line_height()), t.track)
+}
+
+/// Everything a paragraph's setting depends on but its words. `v` says how the faces are now:
+/// the reader may choose others.
+fn stamp_of<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], ty: kit.Type, wrap: kit.Wrap) -> u64 {
+    let h = type_stamp(0xCBF29CE484222325, ty)
+    h = mix_f(mix_f(h, wrap.width), wrap.hang)
+    h = mix_in(h, wrap.max_lines.to_u64() * 8 + (if wrap.anywhere { 1 } else { 0 }) + (if wrap.single { 2 } else { 0 }))
+    h = mix_in(h, match wrap.align { .Left => 0, .Center => 1, _ => 2 })
+    let b = v.font_box(ty.font())
+    h = mix_f(mix_f(h, b.ascent), v.measure_text("mno", ty.font()))
+    for s in spans {
+        h = type_stamp(mix_in(mix_in(h, s.from), s.to), s.ty)
+        h = mix_f(mix_f(mix_in(h, s.link.to_u64()), s.pad), s.raise)
+        if s.object is .Some(o) { h = mix_f(mix_f(mix_f(h, o.w), o.up), o.down) }
+    }
+    h
+}
+
+/// Where each letter of a set paragraph stands. A line's last stop is its end, before the space
+/// it was broken at.
+fn stops_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], ty: kit.Type, l: kit.Laid) -> Vec<kit.Stop> {
+    let out: Vec<kit.Stop> = Vec.with_capacity(text.len() + 1)
+    for i in 0..l.segs.len() {
+        let s = l.segs[i]
+        let lead = lead_of(spans, s)
+        let whole = s.span != NO_SPAN && spans[s.span.to_u64()].object is .Some(_)
+        if whole { out.push(kit.Stop { at: s.from.to_u32(), line: s.line, x: s.x }) } else {
+            let own = type_of(spans, s.span, ty)
+            // Letters by themselves, stretched to the run's own width: kerning is spread over it.
+            let first = out.len()
+            let x: f32 = 0.0
+            let at = s.from
+            while at < s.to {
+                out.push(kit.Stop { at: at.to_u32(), line: s.line, x })
+                let next = std.num.min<u64>(text.next_grapheme(at), s.to)
+                x += advance(mut v, text[at..next], own)
+                at = next
+            }
+            let by = if x > 0.0 { (s.w - lead * 2.0) / x } else { 1.0 }
+            for k in first..out.len() { out[k].x = s.x + lead + out[k].x * by }
+        }
+        let last = i + 1 == l.segs.len() || l.segs[i + 1].line != s.line
+        if !last { continue }
+        let line = l.rows[s.line.to_u64()]
+        let broken = s.line.to_u64() + 1 < l.rows.len() && s.to > s.from && is_space(text.byte(s.to - 1)) && l.rows[s.line.to_u64() + 1].from == s.to
+        if !broken { out.push(kit.Stop { at: s.to.to_u32(), line: s.line, x: std.num.max<f32>(s.x + s.w, line.x + line.w) }) }
+    }
+    out
+}
+
+/// The node's id inside its own block.
+fn rows_text(l: kit.Rows, name: u32, index: u32) -> u64 { l.texts.find_index({ t => t.name == name && t.index == index }) ?? l.texts.len() }
+
+/// A paragraph of the row, which can be selected: Rune's `rich(text, spans).wrap().selectable(true)`
+/// with its links and find matches. `spans` are in order, none over another; a span's `link` is
+/// one more than its target's place in `links`. `hits` are find's matches in this text, in order.
+/// `l` is the list being drawn. Returns its height.
+pub fn Pen.text<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: str, text: str, spans: [kit.Span], links: [str],
+    ty: kit.Type, color: ui.Color, wrap: kit.Wrap, hits: [kit.Hit]) -> f32 {
+    let index = pen.next
+    pen.next += 1u32
+    let stamp = stamp_of(mut v, spans, ty, wrap)
+    let had = rows_text(l, pen.name, index)
+    let sel = covered(pen.span, pen.row, index, text.len())
+    if had < l.texts.len() && l.texts[had].stamp == stamp && l.texts[had].text == text {
+        let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, l.texts[had].laid, sel, hits)
+        if l.texts[had].id != id { pen.texts.push(kit.RowText { id, ..l.texts[had].clone() }) }
+        return l.texts[had].laid.tall
+    }
+    let laid = lay(mut v, text, spans, ty, wrap)
+    let tall = laid.tall
+    let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, laid, sel, hits)
+    let stops = stops_of(mut v, text, spans, ty, laid)
+    let to: Vec<kit.Target> = []
+    for i in 0..links.len() {
+        let from: u64 = text.len()
+        let end: u64 = 0
+        for s in spans { if s.link.to_u64() == i + 1 {
+            from = std.num.min<u64>(from, s.from)
+            end = std.num.max<u64>(end, s.to)
+        } }
+        to.push(kit.Target { from: from.to_u32(), to_byte: end.to_u32(), to: links[i].clone() })
+    }
+    pen.texts.push(kit.RowText { name: pen.name, index, id, stamp, text: text.clone(), laid: move laid, stops: move stops, links: move to })
+    tall
+}
+
+fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span], index: u32, ty: kit.Type, color: ui.Color,
+    wrap: kit.Wrap, laid: kit.Laid, sel: kit.Range, hits: [kit.Hit]) -> ui.Id {
+    for h in hits {
+        if !h.current || laid.rows.is_empty() { continue }
+        let line: u64 = 0
+        while line + 1 < laid.rows.len() && laid.rows[line + 1].from <= h.from { line += 1 }
+        pen.current = .Some((pen.name, index, laid.rows[line].top, laid.rows[line].h))
+    }
+    let over = kit.Over {
+        sel, sel_color: pen.ink.selection, hit_color: pen.ink.hit, current_color: pen.ink.current
+        hit_ink: pen.ink.hit_ink, current_ink: pen.ink.current_ink
+    }
+    let id = ui.Id.none()
+    v.col(key, ui.Box { w: .Fixed(if wrap.single { std.num.max<f32>(laid.width, wrap.width) } else { wrap.width }), h: .Fixed(laid.tall) }) { mut v =>
+        id = v.scope_id()
+        if pen.under is .Link(name, i, link) && name == pen.name && i == index {
+            let lit: Vec<kit.Span> = []
+            for s in spans { lit.push(if s.link == link + 1u32 { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
+            paint_over(mut v, text, lit, ty, color, laid, 0.0, 0.0, over, hits)
+        } else { paint_over(mut v, text, spans, ty, color, laid, 0.0, 0.0, over, hits) }
+    }
+    v.describe(0u8, text)
+    id
+}
+
+/// A part of the row `w` wide that shows something `inner` wide, which the wheel moves sideways
+/// when it doesn't fit: Rune's `scroll_x()`. Selecting works inside it. `body` declares children
+/// of a column `inner` wide.
+@inline
+pub fn Pen.sideways<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: str, w: f32, inner: f32, body: |mut kit.Pen, mut ui.View<Msg>| -> ()) {
+    let index = pen.regions
+    pen.regions += 1u32
+    let most = std.num.max<f32>(inner - w, 0.0)
+    let x = pen.shift(l, index, most)
+    let clip = v.style(ui.Style { clip_children: most > 0.0 })
+    v.col(key, ui.Box { w: .Fixed(w), style: clip }) { mut v =>
+        pen.note_across(v.scope_id(), l, index, most)
+        // A row too narrow for its child, lined up at its end, lets the child out to the left.
+        v.row("shift", ui.Box { w: .Fixed(std.num.max<f32>(inner - x, 0.0)), justify: .End }) { mut v =>
+            v.col("in", ui.Box { w: .Fixed(inner) }) { mut v => body(mut pen, mut v) }
+        }
+    }
+}
+
+fn Pen.shift(pen: kit.Pen, l: kit.Rows, index: u32, most: f32) -> f32 {
+    let .Some(i) = l.across.find_index({ a => a.name == pen.name && a.index == index }) else { return 0.0 }
+    std.num.min<f32>(l.across[i].x, most)
+}
+
+fn Pen.note_across(mut pen: kit.Pen, id: ui.Id, l: kit.Rows, index: u32, most: f32) {
+    let had = l.across.find_index({ a => a.name == pen.name && a.index == index })
+    if had is .Some(i) && l.across[i].id == id && l.across[i].most == most { return }
+    if had.is_none() && most == 0.0 { return }
+    pen.across.push(kit.Across { name: pen.name, index, id, most })
+}

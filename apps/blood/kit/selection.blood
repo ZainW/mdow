@@ -1,0 +1,211 @@
+/// Selecting over a list's texts: which bytes of which text of which row, whether or not the row
+/// is built. A window keeps one `kit.Selection` for all its lists.
+namespace kit
+
+/// A place in a list's texts: a row by its name, the text in it, a byte of that.
+@derive(Copy, Eq)
+pub struct Caret { pub name: u32 = 0u32, pub text: u32 = 0u32, pub at: u32 = 0u32 }
+
+/// A place a comparison can order: the row's place in the list, the text, the byte.
+@derive(Copy, Eq)
+pub struct Point { row: u64 = 0, text: u32 = 0u32, at: u32 = 0u32 }
+
+pub struct Selection {
+    /// The list it is in, or none for nothing selected.
+    pane: Option<u64> = .None
+    all: bool = false
+    /// What the press took (a letter's place, a word, a line), and what the pointer is at.
+    a0: kit.Caret = kit.Caret {}
+    a1: kit.Caret = kit.Caret {}
+    b0: kit.Caret = kit.Caret {}
+    b1: kit.Caret = kit.Caret {}
+    /// 1 selects by letter, 2 by word, 3 by line.
+    grain: u32 = 1u32
+    held: bool = false
+    /// The pointer has left the place it was pressed at.
+    dragged: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    px: f32 = 0.0
+    py: f32 = 0.0
+    /// The link pressed, and one to follow now that the press ended on it.
+    link: str = ""
+    clicked: str = ""
+    /// Counts changes, and which one `text` is of.
+    serial: u64 = 0
+    read: u64 = 0
+    text: str = ""
+    row: Option<u32> = .None
+}
+
+/// What the pointer or a frame has to say to the selection. Hand each to `Selection.apply`.
+pub enum SelectionAct {
+    /// A press at `(x, y)` of the view that takes `from..to`; `extend` moves the end of what is
+    /// selected there instead.
+    Press { from: kit.Caret, to: kit.Caret, grain: u32, extend: bool, x: f32, y: f32, link: str }
+    Drag { from: kit.Caret, to: kit.Caret, x: f32, y: f32 }
+    Release
+    /// The link a press ended on has been followed.
+    Followed
+    /// What change `serial` selects, and the row it starts in.
+    Read { serial: u64, text: str, row: Option<u32> }
+    Clear
+}
+
+/// The text selected, as copying gives it: empty for none. It is right from the frame after the
+/// selection last changed, and while a drag goes on it is what was selected before.
+pub fn Selection.text(s: kit.Selection) -> view str from { s } { s.text }
+/// The list the selected text is in and the name of the row it starts in.
+pub fn Selection.start(s: kit.Selection) -> Option<(u64, u32)> {
+    if s.pane is .Some(pane) && s.row is .Some(row) { .Some((pane, row)) } else { .None }
+}
+pub fn Selection.is_empty(s: kit.Selection) -> bool { s.pane.is_none() || (!s.all && s.a0 == s.b1 && s.a1 == s.b0) }
+/// Whether the pointer is selecting now.
+pub fn Selection.dragging(s: kit.Selection) -> bool { s.held && s.dragged }
+
+/// Selects every text of the list `pane`, drawn or not.
+pub fn Selection.select_all(mut s: kit.Selection, pane: u64) { s = kit.Selection { pane: .Some(pane), all: true, serial: s.serial + 1, read: s.read, text: std.mem.take(mut s.text) } }
+pub fn Selection.clear(mut s: kit.Selection) {
+    if s.pane.is_none() { return }
+    s = kit.Selection { serial: s.serial + 1, read: s.serial + 1 }
+}
+
+/// Carries out what list `pane` sent.
+pub fn Selection.apply(mut s: kit.Selection, pane: u64, move act: kit.SelectionAct) {
+    match move act {
+        .Press { from, to, grain, extend, x, y, link } => {
+            let more = extend && s.pane == .Some(pane) && !s.all
+            if more { s = kit.Selection { b0: from, b1: to, grain: 1u32, link: "", clicked: "", ..move s } } else {
+                s = kit.Selection { pane: .Some(pane), a0: from, a1: to, b0: from, b1: to, grain, link: move link, serial: s.serial, read: s.read }
+            }
+            s.held = true
+            s.dragged = false
+            s.x = x
+            s.y = y
+            s.px = x
+            s.py = y
+            s.serial += 1
+        }
+        .Drag { from, to, x, y } => {
+            if !s.held { return }
+            s.x = x
+            s.y = y
+            if !s.dragged && std.f32.abs(x - s.px) + std.f32.abs(y - s.py) < SLOP { return }
+            s.dragged = true
+            if s.b0 == from && s.b1 == to { return }
+            s.b0 = from
+            s.b1 = to
+            s.serial += 1
+        }
+        .Release => {
+            if s.held && !s.dragged && !s.link.is_empty() { s.clicked = std.mem.take(mut s.link) }
+            s.held = false
+            s.dragged = false
+        }
+        .Followed => s.clicked = ""
+        .Read { serial, text, row } => if serial == s.serial {
+            s.read = serial
+            s.text = move text
+            s.row = row
+        }
+        .Clear => s.clear()
+    }
+}
+
+/// How far a press may wander and still be a click.
+priv const SLOP: f32 = 4.0
+
+fn point_before(a: kit.Point, b: kit.Point) -> bool {
+    if a.row != b.row { return a.row < b.row }
+    if a.text != b.text { return a.text < b.text }
+    a.at < b.at
+}
+
+/// What is selected of list `pane`, first place and last, or none.
+fn Selection.span(s: kit.Selection, pane: u64, l: kit.Rows) -> Option<(kit.Point, kit.Point)> {
+    if s.pane != .Some(pane) { return .None }
+    if s.all { return .Some((kit.Point {}, kit.Point { row: l.len() })) }
+    let .Some(a) = l.index_of(s.a0.name) else { return .None }
+    let .Some(b) = l.index_of(s.b0.name) else { return .None }
+    let from: kit.Point = kit.Point { row: a, text: s.a0.text, at: s.a0.at }
+    let to: kit.Point = kit.Point { row: a, text: s.a1.text, at: s.a1.at }
+    let from2: kit.Point = kit.Point { row: b, text: s.b0.text, at: s.b0.at }
+    let to2: kit.Point = kit.Point { row: b, text: s.b1.text, at: s.b1.at }
+    let lo = if point_before(from2, from) { from2 } else { from }
+    let hi = if point_before(to, to2) { to2 } else { to }
+    if point_before(lo, hi) { .Some((lo, hi)) } else { .None }
+}
+
+/// The bytes of text `index` of row `row`, `len` long, that `span` covers.
+fn covered(span: Option<(kit.Point, kit.Point)>, row: u64, index: u32, len: u64) -> kit.Range {
+    let .Some((lo, hi)) = span else { return kit.Range {} }
+    if row < lo.row || row > hi.row || (row == lo.row && index < lo.text) || (row == hi.row && index > hi.text) { return kit.Range {} }
+    let from: u64 = if row == lo.row && index == lo.text { std.num.min<u64>(lo.at.to_u64(), len) } else { 0 }
+    let to: u64 = if row == hi.row && index == hi.text { std.num.min<u64>(hi.at.to_u64(), len) } else { len }
+    kit.Range { from, to }
+}
+
+/// One of a row's texts as copying takes it, in the order the row draws them (`kit.Pen` numbers
+/// them the same way).
+pub struct Piece {
+    pub text: str
+    /// Parts drawn but not copied.
+    pub uncopied: Vec<kit.Range> = []
+    /// It stands beside the text before it, as a table row's next cell does.
+    pub beside: bool = false
+    /// Not drawn (in a closed part), or drawn as a picture: counted, never copied.
+    pub hidden: bool = false
+}
+
+/// Copied text, built a piece at a time: Rune's `CopyJoin`. Texts side by side are joined by a
+/// tab, others by a line end, and an empty text between two others counts as a line.
+struct Joined { out: str = "", pieces: u64 = 0, breaks: u64 = 0 }
+
+fn Joined.add(mut j: Joined, piece: str, empty: bool, beside: bool) {
+    if piece.is_empty() {
+        if empty && j.pieces > 0 && !beside { j.breaks += 1 }
+        return
+    }
+    if j.pieces > 0 {
+        if beside && j.breaks == 0 { j.out.push("\t") } else {
+            let want = std.num.max<u64>(j.breaks + (if beside { 0 } else { 1 }), 1)
+            let have: u64 = 0
+            while have < j.out.len() && j.out.byte(j.out.len() - 1 - have) == 10u8 { have += 1 }
+            while have < want {
+                j.out.push("\n")
+                have += 1
+            }
+        }
+    }
+    j.pieces += 1
+    j.breaks = 0
+    j.out.push(piece)
+}
+
+/// The text `span` selects, from the rows' pieces.
+fn copied(span: Option<(kit.Point, kit.Point)>, rows: u64, pieces: |u64| -> Vec<kit.Piece>) -> str {
+    let .Some((lo, hi)) = span else { return "" }
+    let j = Joined {}
+    let row = lo.row
+    while row <= hi.row && row < rows {
+        let all = pieces(row)
+        for i in 0..all.len() {
+            let p: view kit.Piece = all[i]
+            if p.hidden { continue }
+            let index = i.to_u32()
+            if (row == lo.row && index < lo.text) || (row == hi.row && index > hi.text) { continue }
+            let r = covered(span, row, index, p.text.len())
+            let part = ""
+            let at = r.from
+            for u in p.uncopied {
+                if u.to <= at || u.from >= r.to { continue }
+                if u.from > at { part.push(p.text[at..u.from]) }
+                at = std.num.min<u64>(u.to, r.to)
+            }
+            if at < r.to { part.push(p.text[at..r.to]) }
+            j.add(part, p.text.is_empty(), p.beside)
+        }
+        row += 1
+    }
+    move j.out
+}

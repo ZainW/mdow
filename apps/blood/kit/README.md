@@ -1,6 +1,6 @@
 # kit
 
-The parts of Rune and rune-kit that Mrow uses, drawn on Blood's `ui`. You port a screen by
+The parts of Rune and rune-kit that Mdow uses, drawn on Blood's `ui`. Port a screen by
 reading its Rust, finding each call in the tables below, and writing what the right column says.
 What has no answer yet is under [Gaps](#gaps): don't work around those quietly, say so.
 
@@ -12,7 +12,7 @@ blood build kit.gallery.main -o /tmp/kit-gallery
 /tmp/kit-gallery out.png ../rune/assets/fonts kit/assets/mdow-icons.ttf
 ```
 
-Tests: `BLOOD_TEST_VM=1 blood test kit` (see [Traps](#traps) for why the VM).
+Tests: `tools/test.sh kit`, from `apps/blood`.
 
 ## How a view is put together
 
@@ -166,6 +166,30 @@ commit the font and `icons.blood`.
 | `cx.window_size()` | `v.width()`, `v.height()` |
 | `memo::layout(key)`, `cx.layout_with` | `scene.rect_of(id)` outside `draw` (in `on`, or after a step), one frame late |
 
+## Window controls
+
+Where Rune asks for a state lens and callbacks, keep the state on `mdow.App` and wrap the
+control's action in `mdow.Msg`. Give the action back to the state in the handler:
+
+| Rune | Blood |
+|---|---|
+| `TextEdit::new(text)`, `.text`, `.focused` | `kit.TextEdit.new(text)`, `.text`, `.focused`; also `.replace_text(text)`, `.replace_text_recorded(text)`, `.set_selection(from, to)` and `.selection()` (directional byte offsets in the setters) |
+| `TextInput::new(edit)` | `kit.text_edit(mut v, p, key, kit.Field { label, placeholder, width, … }, edit, wrap)`. Specify width in points for the caret to stay visible. `kit.text_edit_with` takes a last callback for focused `v.on_key` bindings |
+| `.on_edit`, `.on_change`, `tx.focus(field, …)` | In the handler `edit.apply(move act)` returns `kit.Edited { changed, copy }`. Queue the clipboard write if `copy` is nonempty. Focus the target with `cmds.focus(kit.text_edit_id(parent_id, key))`; the field sends `EditKind.Focus` for both focus and blur |
+| `SecretInput::empty`, `.as_secure_edit()` | `kit.SecretInput.empty()`, `kit.secret_input(…, secret, wrap)`, `secret.apply(move act)`. Use `secret.with_text` only when the handler needs the token; the display, accessibility value and clipboard never contain it |
+| `rune::text_input`, `auto_grow` | `kit.editor(…, edit: kit.TextEdit, kit.EditorLook { width, min_rows, max_rows, … }, wrap)`; `kit.editor_height` gives the clamped height |
+| `TabStrip`, `TabDragState` | `kit.tab_strip(mut v, p, key, items, active_id, drag, width, trailing, wrap)`, `kit.TabDrag.new()`, `drag.apply(act)`; handle `TabDone.Select/Close/Reorder` (indices) and `TabDone.New` |
+| `SplitPane::horizontal` | `kit.split_pane(mut v, p, key, ratio, kit.split_limits(width, min_first, min_second), wrap, first, second)` |
+| `SplitDragState`, `PanelEdge` | `kit.SplitDrag.new()`, `kit.panel_edge(mut v, p, key, value, kit.EdgeLook { label, handle, … }, wrap)`; `drag.apply(act, value, limits)` returns `EdgeWidth` (`Restore` includes the press value) |
+| `ImageZoom`, `Preview` | `kit.ImageZoom.new()`, `.reset()`, `.view()`, `.gliding()`, `.poll(now_ns)`; `kit.image_preview(mut v, p, photo_key, label, image_id, natural_size, zoom, reduced_motion, wrap)`; `zoom.apply(act)` gives `ZoomDone` for close/previous/next |
+| `PopupMenu`, `PopupItem` | `kit.PopupMenu.at(x, y)` or `.under(rect)`; `menu.push(kit.PopupItem.new(id, title))`; `kit.popup_menu(mut v, p, key, label, menu, minimum_width, wrap)`; `menu.apply(act)` returns `PopupDone.Picked(id)` or `.Closed` |
+| `.popup_menu_under`, pointer menu | `kit.opens` or `kit.opens_at_pointer` sends the actual control/point rect; store a `PopupMenu.under(rect)` in the app in response |
+| `ToastStack` | `kit.Toasts.new()`; `.show(text, seconds, now_ns)` replaces the current text, `.apply(.Page { visible, now })` pauses/resumes, `.due()` is an absolute deadline, `.poll(now_ns)` expires the text, `kit.toasts(mut v, p, toasts)` draws it |
+| `.help`, `.shortcut` | `kit.tip(mut v, tips, text, keys, wrap)` on the control, `tips.apply(move act)` in the handler, `kit.tips(mut v, p, tips)` last in the root stack |
+
+`kit.Field` is shared with the older `text_input` convenience function. `text_input` lets Blood
+own the selection; Mdow's searches and token field use the app-owned state above.
+
 ## Gaps
 
 Each of these is something a person would notice.
@@ -189,11 +213,8 @@ Each of these is something a person would notice.
 
 ## Traps
 
-- `blood test` of anything in `kit` (or any package that depends on `ui`) fails natively on this
-  toolchain: dev builds are refused at link (`TLS definition ... mismatches non-TLS reference`)
-  and release builds can't find `libwgpu_native.so` when they run. Use the VM:
-  `BLOOD_TEST_VM=1 blood test kit`. Tests that open a real window can't run there; draw through
-  `ui.FakeShell` instead.
+- Plain `blood test` may refuse to link (`TLS definition ... mismatches non-TLS reference`) or
+  fail to find `libwgpu_native.so`. `tools/test.sh` sets the linker and rpath for native tests.
 - `str` never copies, so a struct with a `str` field can't derive `Copy`: keep numbers in `Copy`
   structs (`kit.Icon` holds a code point) and make the text when you need it.
 - `text[a..b]` traps if `a` or `b` falls inside a letter. Step with `kit.next_boundary` and

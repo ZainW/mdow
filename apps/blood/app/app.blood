@@ -197,9 +197,9 @@ pub struct App {
     pub toasts: kit.Toasts = kit.Toasts {}
     pub popup: Option<mdow.popups.Popup> = .None
     /// The picture open large, and how far it's zoomed and panned.
-    pub zoomed: Option<mdow.zoom.Zoomed> = .None
+    pub zoomed: Option<reader.Zoomed> = .None
     /// The picture ← or → went to, while it loads.
-    pub zoom_next: Option<mdow.zoom.Zoomed> = .None
+    pub zoom_next: Option<reader.Zoomed> = .None
     pub picture_zoom: kit.ImageZoom = kit.ImageZoom {}
     pub companion: companion.Companion = companion.Companion {}
     pub selection: kit.Selection = kit.Selection {}
@@ -353,8 +353,10 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     if s.copied_code is .Some((_, until)) {
         if now >= until { s.copied_code = .None; changed = true } else { tx.wake_at(until) }
     }
-    if s.toasts.poll(now, s.focused) { changed = true }
-    if s.toasts.due() is .Some(due) { tx.wake_at(due) }
+    // A message waits for the window to be looked at.
+    s.toasts.apply(.Page { visible: s.focused || g.headless, now: nanoseconds(now) })
+    if s.toasts.poll(nanoseconds(now)) { changed = true }
+    if s.toasts.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
     if std.mem.replace(mut s.reveal_find, false) { s.reveal_match() }
     if s.sync_derived(g, mut tx) { changed = true }
     // The main window's tabs come back at the next launch.
@@ -366,7 +368,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         }
     }
     if s.companion.poll(now) { changed = true }
-    if s.picture_zoom.gliding() && s.picture_zoom.poll(now) { changed = true }
+    if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(now)) { changed = true }
     changed
 }
 
@@ -652,7 +654,7 @@ pub fn App.show_missing(mut s: App, path: str) {
     s.toast_for("Couldn’t find ${data.files.display_name(path)}.", TOAST_PROBLEM)
 }
 
-priv fn App.toast_for(mut s: App, text: str, secs: f64) { s.toasts.show(text, secs, s.clock) }
+priv fn App.toast_for(mut s: App, text: str, secs: f64) { s.toasts.show(text, secs, nanoseconds(s.clock)) }
 
 pub fn App.window_title(s: App) -> str {
     if s.here().doc is .Some(d) { d.title() } else { "Mdow" }
@@ -680,6 +682,9 @@ pub fn App.save_session(mut s: App, mut g: Shared) needs { std.sys.Fs } {
     s.saved_session = session.clone()
     s.prefs = g.prefs.update { mut p => p.session = [session.clone()] }
 }
+
+/// A time in seconds, as the toolkit counts it.
+pub fn nanoseconds(at: f64) -> u64 { (std.num.max(at, 0.0) * 1.0e9).to_u64() }
 
 priv const PLACE_ROWS: u64 = 8
 
