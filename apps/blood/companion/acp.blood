@@ -747,6 +747,11 @@ pub fn Client.route(c: Client, session: str) -> Option<u64> {
     .None
 }
 
+pub fn Client.pending(c: Client, method: str) -> bool {
+    for p in c.waiting.values_view() { if p.wire == method { return true } }
+    false
+}
+
 pub fn Client.send(mut c: Client, wire: str, params: std.json.Value, move req: Request, mut out: Output) {
     c.next += 1
     let id = if c.agent == .Claude { "mdow_${c.next}" } else { "${c.next}" }
@@ -766,7 +771,7 @@ pub fn Client.request(mut c: Client, move req: Request, mut out: Output) {
     } else if c.agent == .Claude { companion.claude.request(mut c, move req, mut out) }
     else if !c.ready {
         c.queued.push(req)
-        if !c.waiting.is_empty() { return }
+        if c.pending("initialize") { return }
         let params = if c.agent == .Codex { companion.codex.initialize() } else {
             let fs = obj([("readTextFile", .Bool(false)), ("writeTextFile", .Bool(false))])
             let caps = obj([("fs", fs), ("terminal", .Bool(false)), ("_meta", obj([("parameterizedModelPicker", .Bool(true))]))])
@@ -866,7 +871,9 @@ pub fn unsupported(id: std.json.Value, method: str, rpc: bool) -> str {
 pub fn Client.line(mut c: Client, bytes: [u8]) -> Output {
     let out = Output {}
     if c.stopping { return out }
-    let .Ok(v) = try std.json.Value.parse_bytes(bytes) else { return out }
+    let message = if c.agent.native() { try std.json.Value.parse_bytes(bytes) }
+        else { try std.json.Value.parse(std.text.from_utf8_lossy(bytes)) }
+    let .Ok(v) = message else { return out }
     if c.agent == .Claude {
         if string(v, "type") == "control_response" {
             let r = field(v, "response")
@@ -1086,13 +1093,16 @@ priv fn Running.tick(mut r: Running, log: Trace, output: std.sync.Channel<Landed
         std.sys.IoError { .. } => 0u64
     }
     for bytes in drain(mut r.lines, n == 0) {
-        let line = std.text.from_utf8_lossy(bytes)
-        record(log, "<< ", line)
-        let reply = if r.client.agent.native() { r.client.line(bytes) } else { r.client.line(line) }
+        if log.file.is_some() { record(log, "<< ", std.text.from_utf8_lossy(bytes)) }
+        let reply = r.client.line(bytes)
         r.accept(move reply, log, output)
         if r.client.stopping { return false }
     }
-    if n == 0 { let _ = r.read_errors() }
+    // stdout can close with a full pipe of diagnostics still unread. Bound the
+    // drain in case a descendant inherited stderr and is still writing.
+    if n == 0 {
+        for _ in 0..256 { if !r.read_errors() { break } }
+    }
     n > 0
 }
 

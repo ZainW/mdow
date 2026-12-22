@@ -59,8 +59,30 @@ test "stderr survives early exit before initialization" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
         provide { std.sys.Env.Fixed(move env) } {
-            let events = scripted(.Codex, "echo 'missing fixture' >&2\nexit 1", dir.path(), false, [], 1)
-            assert events.len() == 1 && events[0] is .Reply { key: 1, ticket: 1, result: .Err("Codex stopped. missing fixture") }
+            let events = scripted(.Codex, "printf '%0250000d' 0 >&2\necho 'missing fixture' >&2\nexit 1", dir.path(), false, [], 1)
+            assert events.len() == 1 && events[0] is .Reply { key: 1, ticket: 1, result: .Err(e) } &&
+                e == "Codex stopped. ${"0".repeat(285)}missing fixture"
+        }
+    }
+}
+
+test "shutdown interrupts a prompt even when the child never reads it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = scripted(.Cursor, """
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                exec sleep 30
+                """, dir.path(), false, [
+                    .Request { key: 1, ticket: 2, method: "session/prompt", params: .Str("x".repeat(1_000_000)) },
+                    .StopAll
+                ], 3)
+            assert events.len() == 3 && events[1] is .Reply { ticket: 2, result: .Err(_), .. } && events[2] is .Exited(1)
         }
     }
 }
@@ -105,6 +127,22 @@ test "the line reader accepts every byte split including inside UTF-8" {
         records.append_move(drain(mut lines, true))
         assert records.len() == 3 && records[0].to_str()? == "one" && records[1].to_str()? == "é雪" && records[2].to_str()? == "last"
     }
+}
+
+test "Cursor recovers invalid UTF-8 while native protocols discard the line" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(r#"{"method":"session/update","params":{"sessionId":"s","update":{"text":""#)
+    bytes.push_byte(0xff)
+    bytes.push_str(r#""}}}"#)
+    let c = Client { agent: .Cursor }
+    c.sessions.insert(9, "s")
+    assert c.line(bytes).landed[0] is .Event { key: 9, event: .Update(v) } && string(v, "text") == "�"
+    let native = Client { agent: .Claude }
+    bytes.clear()
+    bytes.push_str(r#"{"type":"assistant","message":{"content":[{"type":"text","text":""#)
+    bytes.push_byte(0xff)
+    bytes.push_str(r#""}]}}"#)
+    assert native.line(bytes).landed.is_empty()
 }
 
 priv fn open_request(key: u64) -> Request {
