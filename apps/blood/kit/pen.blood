@@ -220,7 +220,6 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
 /// A part of the row `w` wide that shows something `inner` wide, which the wheel moves sideways
 /// when it doesn't fit: Rune's `scroll_x()`. Selecting works inside it. `body` declares children
 /// of a column `inner` wide.
-@inline
 pub fn Pen.sideways<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: str, w: f32, inner: f32, body: |mut kit.Pen, mut ui.View<Msg>| -> ()) {
     let index = pen.regions
     pen.regions += 1u32

@@ -12,25 +12,16 @@ pub enum Msg {
     Details(u64)
     /// The picture at this row, and its place among the row's.
     Picture(u64, u64)
-    /// Something wide was scrolled sideways, to this many points: `LoadedDoc.slide` keeps it.
-    Slide(Slider, f32)
     /// A secondary press, with the code block under it, and where.
     Menu(Option<str>, ui.Rect)
     TryAgain
     ConnectNotion
     OpenInNotion
     /// For the pane's list.
-    Rows(RowsAct)
+    Rows(kit.RowsAct)
     /// For the window's selection.
-    Selection(SelectionAct)
+    Selection(kit.SelectionAct)
 }
-
-/// Stands in for what `kit.Rows` takes until the kit has it. Nothing sends it.
-@derive(Copy)
-pub enum RowsAct { None }
-/// Stands in for what `kit.Selection` takes until the kit has it. Nothing sends it.
-@derive(Copy)
-pub enum SelectionAct { None }
 
 /// A pane as the reader draws a document in it.
 pub struct Page {
@@ -41,6 +32,10 @@ pub struct Page {
     pub prefs: view data.prefs.Prefs
     /// How the document is set. `document` works out the column itself.
     pub style: ReadStyle
+    /// The pane's list, the window's selection, and its pictures and formulas.
+    pub list: view kit.Rows
+    pub selection: view kit.Selection
+    pub media: view media.Media
     /// Find's matches in this pane, none while it's closed or on another, and the current one.
     pub matches: view Vec<Match>
     pub current: Option<u64> = .None

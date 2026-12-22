@@ -9,6 +9,7 @@ Package {
         Dep { name: "highlights" }
         Dep { name: "kit", allow_ffi: true }
         Dep { name: "look", caps: [.Env, .Fs, .Process], allow_ffi: true }
+        Dep { name: "media", caps: [.Env, .Fs, .Process], allow_ffi: true }
         Dep { name: "ui", allow_ffi: true }
     ]
 }
