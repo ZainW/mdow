@@ -1,16 +1,14 @@
-import geistMonoFont from '~/assets/fonts/GeistMono-Variable.woff2?url'
-import newsreaderItalicFont from '~/assets/fonts/Newsreader-Italic-Variable.woff2?url'
 import { createFileRoute } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 import { setResponseHeader } from '@tanstack/react-start/server'
-import { LandingHero } from '~/components/landing/hero'
-import { LandingFeatures } from '~/components/landing/features'
-import { LandingEngine } from '~/components/landing/engine'
-import { LandingThemeShowcase } from '~/components/landing/theme-showcase'
-import { LandingReaderSection } from '~/components/landing/reader-section'
-import { LandingLatestRelease } from '~/components/landing/latest-release'
-import { LandingCta } from '~/components/landing/cta'
-import { getReleases, releaseHeadline } from '~/lib/changelog'
+import { Ask } from '~/components/landing/ask'
+import { ClearDesk } from '~/components/landing/clear-desk'
+import { Depth } from '~/components/landing/depth'
+import { Hero } from '~/components/landing/hero'
+import { Memo } from '~/components/landing/memo'
+import { Receipt } from '~/components/landing/receipt'
+import { Ways } from '~/components/landing/ways'
+import { getReleases } from '~/lib/changelog'
 import { fetchLatestRelease } from '~/lib/github-releases'
 import {
   absoluteUrl,
@@ -30,23 +28,7 @@ const loadHomeData = createServerFn({ method: 'GET' }).handler(async () => {
     release ? 'public, max-age=600, s-maxage=600' : 'public, max-age=30, s-maxage=30',
   )
 
-  const [latest] = getReleases()
-  let latestRelease = null
-  if (latest) {
-    const { renderToHtml, init } = await import('md4x')
-    await init()
-    const highlights = latest.bullets.slice(0, 4)
-    latestRelease = {
-      version: latest.version,
-      anchor: latest.anchor,
-      date: latest.date,
-      headline: releaseHeadline(latest),
-      highlightsHtml: renderToHtml(highlights.map((b) => `- ${b}`).join('\n')),
-      total: latest.bullets.length,
-    }
-  }
-
-  return { release, latestRelease }
+  return { release, version: getReleases()[0]?.version }
 })
 
 export const Route = createFileRoute('/')({
@@ -56,16 +38,7 @@ export const Route = createFileRoute('/')({
       title: SITE_TITLE,
       description: SITE_DESCRIPTION,
     }),
-    links: [
-      canonical('/'),
-      ...[newsreaderItalicFont, geistMonoFont].map((href) => ({
-        rel: 'preload',
-        as: 'font',
-        type: 'font/woff2',
-        href,
-        crossOrigin: 'anonymous' as const,
-      })),
-    ],
+    links: [canonical('/')],
     scripts: [
       {
         type: 'application/ld+json',
@@ -111,17 +84,17 @@ export const Route = createFileRoute('/')({
 })
 
 function HomePage() {
-  const { release, latestRelease } = Route.useLoaderData()
+  const { release, version } = Route.useLoaderData()
 
   return (
     <>
-      <LandingHero release={release} latest={latestRelease} />
-      <LandingEngine />
-      <LandingFeatures />
-      <LandingThemeShowcase />
-      <LandingReaderSection />
-      {latestRelease && <LandingLatestRelease release={latestRelease} />}
-      <LandingCta release={release} />
+      <Hero release={release} />
+      <Memo />
+      <Depth />
+      <Ways />
+      <Ask />
+      <Receipt version={version} />
+      <ClearDesk release={release} />
     </>
   )
 }

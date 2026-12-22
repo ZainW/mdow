@@ -1,9 +1,8 @@
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link } from '@tanstack/react-router'
 import type { DocMeta } from '~/lib/content'
 import type { SearchEntry } from '~/lib/search-index'
-import { DocsMobileNav } from './docs-mobile-nav'
 import { DocsSearchDialog, DocsSearchTrigger } from './docs-search'
-import { DocsSidebar } from './docs-sidebar'
 import { DocsToc, type TocItem } from './docs-toc'
 
 interface DocsLayoutProps {
@@ -14,6 +13,7 @@ interface DocsLayoutProps {
   children: ReactNode
 }
 
+/** A folder: a tab for each page, and the page that's out on top. */
 export function DocsLayout({
   docs,
   searchEntries,
@@ -23,33 +23,31 @@ export function DocsLayout({
 }: DocsLayoutProps) {
   const [searchOpen, setSearchOpen] = useState(false)
   const openSearch = useCallback(() => setSearchOpen(true), [])
+  const tabs = useRef<HTMLElement>(null)
+
+  // On a phone the tabs scroll sideways, and the current one can start out of sight.
+  useEffect(() => {
+    const nav = tabs.current
+    const tab = nav?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (nav && tab) nav.scrollLeft = tab.offsetLeft - (nav.clientWidth - tab.offsetWidth) / 2
+  }, [currentSlug])
 
   return (
-    <div className="mx-auto max-w-6xl px-5 sm:px-6">
-      <div
-        data-docs-bar
-        className="sticky top-[calc(4rem+env(safe-area-inset-top))] z-10 -mx-5 flex items-center gap-2 border-b border-border-subtle bg-background/90 px-5 py-2.5 backdrop-blur-lg sm:-mx-6 sm:px-6 lg:hidden"
-      >
-        <DocsMobileNav docs={docs} currentSlug={currentSlug} />
-        <DocsSearchTrigger
-          onOpen={openSearch}
-          className="relative h-9 w-auto flex-1 before:absolute before:inset-x-0 before:-inset-y-[5px]"
-        />
+    <div className="folder">
+      <div className="folder-top">
+        <DocsSearchTrigger onOpen={openSearch} />
+        <nav ref={tabs} aria-label="Documentation">
+          {docs.map((doc) => (
+            <Link key={doc.slug} to="/docs/$" params={{ _splat: doc.slug }}>
+              {doc.title}
+            </Link>
+          ))}
+        </nav>
       </div>
-
-      <div className="flex gap-10">
-        <aside className="hidden w-52 shrink-0 lg:block">
-          <div className="sticky top-16 max-h-[calc(100dvh-4rem)] space-y-6 overflow-y-auto pb-10 pt-10">
-            <DocsSearchTrigger onOpen={openSearch} />
-            <DocsSidebar docs={docs} currentSlug={currentSlug} />
-          </div>
-        </aside>
-
-        <div className="min-w-0 flex-1 pb-24 pt-8 lg:pt-10">{children}</div>
-
+      <div className="folder-page">
+        {children}
         <DocsToc headings={headings} />
       </div>
-
       <DocsSearchDialog entries={searchEntries} open={searchOpen} onOpenChange={setSearchOpen} />
     </div>
   )

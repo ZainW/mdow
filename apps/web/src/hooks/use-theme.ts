@@ -6,7 +6,7 @@ type ThemePreference = 'light' | 'dark' | 'system'
 const STORAGE_KEY = 'theme'
 const TRANSITION_GUARD_MS = 50
 
-const THEME_COLORS: Record<Theme, string> = { light: '#fbf9f5', dark: '#12100f' }
+const THEME_COLORS: Record<Theme, string> = { light: '#ffcf24', dark: '#161410' }
 
 export const THEME_COLOR_SCRIPT = `(function(){var m=document.createElement('meta');m.name='theme-color';m.content=document.documentElement.classList.contains('dark')?'${THEME_COLORS.dark}':'${THEME_COLORS.light}';document.head.append(m)})()`
 

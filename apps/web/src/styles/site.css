@@ -1,0 +1,524 @@
+/* What every page shares, then the pages other than the home page. */
+
+main :is(h1, h2) {
+  color: var(--title);
+  font-weight: 900;
+  font-stretch: 125%;
+}
+main h1 {
+  font-size: clamp(2.75rem, 7vw, 7rem);
+  line-height: 0.88;
+  letter-spacing: -0.045em;
+}
+main h2 {
+  max-width: 14em;
+  font-size: clamp(2.25rem, 5vw, 4.5rem);
+  line-height: 0.95;
+  letter-spacing: -0.04em;
+}
+
+.wrap {
+  width: min(100% - 2.5rem, 80rem);
+  margin-inline: auto;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 3.75rem;
+  padding: 0.75rem 1.75rem;
+  background: var(--button);
+  color: var(--on-button);
+  font-size: 1.25rem;
+  font-weight: 800;
+  line-height: 1.2;
+  transition: scale 150ms ease-out;
+}
+.button:active {
+  scale: 0.97;
+}
+
+.stamp {
+  position: absolute;
+  padding: 0.05em 0.3em;
+  border: 8px solid var(--stamp);
+  border-radius: 10px;
+  color: var(--stamp);
+  font-size: clamp(3rem, 6vw, 5.5rem);
+  font-weight: 900;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+}
+:root:not(.dark) .stamp {
+  mix-blend-mode: multiply;
+}
+.stamp[data-down] {
+  animation: stamp 160ms cubic-bezier(0.3, 0, 0.6, 1);
+}
+@keyframes stamp {
+  from {
+    opacity: 0;
+    transform: scale(1.35);
+  }
+}
+
+/* Header and footer */
+.site-header {
+  position: relative;
+  z-index: var(--z-header);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--header);
+  padding: calc(1rem + env(safe-area-inset-top, 0px)) max(1.25rem, 3vw, calc(50% - 46rem)) 1rem;
+  /* The hero runs up behind it, so only the links take the pointer. */
+  pointer-events: none;
+}
+.site-header a {
+  pointer-events: auto;
+}
+.site-header nav {
+  display: flex;
+  gap: 0.25rem;
+  margin-right: -0.75rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.site-header nav a {
+  padding: 0.625rem 0.75rem;
+}
+.site-header .brand {
+  padding-block: 0.25rem;
+  color: var(--title);
+  font-size: 1.5rem;
+  font-weight: 900;
+  font-stretch: 125%;
+  letter-spacing: -0.04em;
+}
+.site-header nav a[aria-current='page'] {
+  text-decoration: underline;
+  text-decoration-thickness: 0.2em;
+  text-underline-offset: 0.3em;
+}
+
+.site-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.75rem;
+  padding-block: 5rem max(2.5rem, env(safe-area-inset-bottom));
+  font-size: 1rem;
+  font-weight: 600;
+}
+.site-footer :is(a, button) {
+  padding-block: 0.625rem;
+}
+.site-footer a:last-child {
+  margin-left: auto;
+}
+
+/* Download */
+.requisition-page {
+  width: min(100% - 2.5rem, 56rem);
+  margin: 1.5rem auto 0;
+}
+.requisition {
+  position: relative;
+  padding: clamp(1.25rem, 4vw, 3rem);
+  background: var(--card);
+  /* The carbon copies */
+  box-shadow:
+    8px 8px 0 -1px #f7c4d0,
+    8px 8px 0 0 rgb(22 20 16 / 0.2),
+    16px 16px 0 -1px #fff3a8,
+    16px 16px 0 0 rgb(22 20 16 / 0.2);
+}
+.requisition header {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  padding-bottom: 1.5rem;
+  border-bottom: 6px solid var(--foreground);
+}
+.requisition h1 {
+  font-size: clamp(2.25rem, 5vw, 4rem);
+}
+.requisition header p {
+  flex: none;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.requisition header a {
+  text-decoration: underline;
+  text-decoration-thickness: 0.09em;
+  text-underline-offset: 0.2em;
+}
+.requisition fieldset,
+.requisition-blank {
+  padding: 1.25rem 0;
+  border-bottom: 2px solid var(--foreground);
+}
+.requisition legend {
+  float: left;
+  width: 100%;
+  font-weight: 800;
+}
+.requisition fieldset > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.75rem;
+  margin-right: 1.75rem;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.requisition legend + label {
+  clear: both;
+}
+.requisition fieldset:first-of-type > label {
+  display: flex;
+}
+.requisition fieldset strong {
+  display: inline-block;
+  min-width: 5.5rem;
+}
+.requisition input {
+  flex: none;
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 1.625rem;
+  height: 1.625rem;
+  border: 3px solid var(--foreground);
+}
+/* Filled in by hand. */
+.requisition input:checked::before,
+html:not([data-platform]) [data-untouched] [value='mac']::before,
+html[data-platform='mac'] [data-untouched] [value='mac']::before,
+html[data-platform='windows'] [data-untouched] [value='windows']::before,
+html[data-platform='linux'] [data-untouched] [value='linux']::before {
+  content: 'X';
+  margin-top: -0.25rem;
+  color: var(--pen);
+  font:
+    2.75rem/0 'Red Pen',
+    cursive;
+}
+.requisition-blank {
+  position: relative;
+}
+.requisition-blank p:first-child {
+  font-weight: 800;
+}
+.requisition-blank p + p {
+  color: var(--muted-foreground);
+}
+.requisition footer {
+  min-height: 9.5rem;
+  padding-top: 1.75rem;
+}
+.requisition footer p {
+  max-width: 34rem;
+  margin-top: 1rem;
+  font-size: 1.0625rem;
+}
+.requisition .stamp {
+  right: 0;
+  bottom: -1.5rem;
+  z-index: 1;
+  rotate: -11deg;
+  opacity: 0;
+}
+.requisition .stamp[data-down] {
+  opacity: 1;
+}
+.requisition-notes {
+  max-width: 42rem;
+  margin-top: 3.5rem;
+  font-size: 1.0625rem;
+}
+.requisition-notes a,
+.releases > p a {
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 0.09em;
+  text-underline-offset: 0.2em;
+}
+
+/* Changelog */
+.releases {
+  padding-top: 1.5rem;
+}
+.releases > p {
+  max-width: 36rem;
+  margin-top: 1.25rem;
+  font-size: 1.375rem;
+}
+.releases .releases-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.75rem;
+  margin-top: 0.5rem;
+  font-size: 1.0625rem;
+}
+.releases-links a {
+  padding-block: 0.625rem;
+}
+.releases ol {
+  margin-top: 3rem;
+}
+.releases li[id] {
+  position: relative;
+  margin-top: -0.5rem;
+  background: var(--card);
+  rotate: var(--tilt);
+  box-shadow:
+    0 0 0 1px var(--edge),
+    0 10px 18px -8px var(--shade);
+}
+.releases li[id]:has(> [open]) {
+  z-index: 1;
+  margin-block: 1rem 1.5rem;
+  rotate: none;
+}
+.releases summary {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+  padding: 1.25rem 1.5rem;
+  line-height: 1.3;
+  list-style: none;
+  cursor: pointer;
+}
+.releases summary::-webkit-details-marker {
+  display: none;
+}
+.releases h2 {
+  font-size: 1.5rem;
+  font-stretch: 100%;
+  line-height: inherit;
+  letter-spacing: 0;
+}
+.releases time {
+  font-size: 1rem;
+}
+.releases .prose {
+  padding: 0 1.5rem 0 9.5rem;
+}
+.releases-permalink {
+  display: inline-block;
+  margin: 0.5rem 0 1.25rem 9.5rem;
+  padding-block: 0.625rem;
+  color: var(--muted-foreground);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+/* Docs */
+.folder {
+  width: min(100% - 2.5rem, 78rem);
+  margin: 1.5rem auto 0;
+}
+.folder-top {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.folder-top > button {
+  flex: none;
+  min-width: 13rem;
+  margin-bottom: 0.5rem;
+}
+.folder-top nav {
+  position: relative;
+  display: flex;
+  gap: 0.375rem;
+  overflow-x: auto;
+  padding-left: 1rem;
+  scrollbar-width: none;
+}
+.folder-top nav a {
+  flex: none;
+  padding: 0.75rem 1.25rem;
+  background: var(--desk-edge);
+  clip-path: polygon(0.75rem 0, calc(100% - 0.75rem) 0, 100% 100%, 0 100%);
+  font-size: 1.0625rem;
+  font-weight: 700;
+}
+.folder-top nav a[aria-current='page'] {
+  background: var(--card);
+}
+.folder-top nav a:focus-visible {
+  outline-offset: -5px;
+}
+.folder-page {
+  display: flex;
+  justify-content: space-between;
+  gap: 4rem;
+  padding: clamp(1.5rem, 6vw, 4.5rem);
+  background: var(--card);
+  box-shadow: 0 24px 40px -28px var(--shade);
+}
+.folder-turn {
+  display: flex;
+  gap: 1.5rem;
+  margin-top: 4rem;
+  padding-top: 1.25rem;
+  border-top: 6px solid var(--foreground);
+  font-weight: 800;
+  line-height: 1.3;
+}
+.folder-turn a {
+  padding-block: 0.5rem;
+}
+.folder-turn span {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+/* 404 */
+.missing {
+  width: min(100% - 2.5rem, 34rem);
+  margin: 1.5rem auto 0;
+  padding: 2.25rem 2.25rem 0;
+  background: var(--card);
+  text-align: center;
+  rotate: -1.5deg;
+  box-shadow: 0 24px 40px -22px var(--shade);
+}
+.missing .missing-head {
+  margin: 0;
+  color: var(--stamp);
+  font-size: min(14.5vw, 6.1rem);
+  font-weight: 900;
+  line-height: 0.9;
+  letter-spacing: -0.03em;
+  text-transform: uppercase;
+}
+.missing img {
+  width: 13rem;
+  height: 13rem;
+  margin: 1.25rem auto 1rem;
+  border: 3px solid #161410;
+  object-fit: cover;
+  object-position: top;
+}
+.missing h1 {
+  font-size: 2.5rem;
+}
+.missing p {
+  margin-top: 0.75rem;
+  font-size: 1.125rem;
+  line-height: 1.45;
+}
+.missing nav {
+  display: flex;
+  margin: 2rem -2.25rem 0;
+  border-top: 2px dashed var(--foreground);
+}
+.missing nav a {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  height: 10rem;
+  background: var(--card);
+  font-size: 1.0625rem;
+  font-weight: 700;
+  transform-origin: top;
+  transition: transform 220ms var(--ease-out);
+}
+.missing nav a + a {
+  border-left: 2px dashed var(--foreground);
+}
+.missing nav span {
+  writing-mode: vertical-rl;
+}
+.missing nav a:active {
+  transform: translateY(1.5rem) rotate(5deg);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .site-header nav a:not([aria-current='page']):hover,
+  .site-footer :is(a, button):hover,
+  .folder-turn a:hover,
+  .releases-permalink:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 0.09em;
+    text-underline-offset: 0.25em;
+  }
+  .missing nav a:not(:active):hover {
+    transform: rotate(3deg);
+  }
+}
+
+@media (max-width: 47.5rem) {
+  .site-header nav {
+    gap: 0;
+    margin-right: -0.5rem;
+  }
+  .site-header nav a {
+    padding-inline: 0.5rem;
+  }
+  .site-footer a:last-child {
+    margin-left: 0;
+  }
+  .requisition header {
+    flex-direction: column;
+  }
+  .requisition fieldset strong {
+    display: block;
+  }
+  .requisition fieldset:first-of-type > label {
+    margin-top: 0.5rem;
+  }
+  .releases summary {
+    grid-template-columns: 1fr auto;
+  }
+  .releases summary span {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .releases .prose {
+    padding-left: 1.5rem;
+  }
+  .releases-permalink {
+    margin-left: 1.5rem;
+  }
+  .folder-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+  }
+  .folder-page {
+    width: calc(100% + 1.5rem);
+    margin-inline: -0.75rem;
+  }
+}
+@media (max-width: 22.5rem) {
+  .site-header .brand {
+    font-size: 1.25rem;
+  }
+  .site-header nav {
+    margin-right: -0.3125rem;
+    font-size: 0.9375rem;
+  }
+  .site-header nav a {
+    padding-inline: 0.3125rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stamp[data-down] {
+    animation: none;
+  }
+  .button,
+  .missing nav a {
+    transition: none;
+  }
+}
