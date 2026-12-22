@@ -102,6 +102,9 @@ fn init_window() -> App {
     App::new(key, paths)
 }
 
+/// A document window's size, where the screen has room.
+const WINDOW: (f32, f32) = (1180.0, 800.0);
+
 fn spec(init: fn() -> App) -> AppSpec<App> {
     AppSpec {
         fonts: theme::FONTS,
@@ -113,7 +116,7 @@ fn spec(init: fn() -> App) -> AppSpec<App> {
         scenes: SCENES,
         ..AppSpec::new(
             "Mdow",
-            rune_mac::saved_size(windows::MAIN).unwrap_or((1180.0, 800.0)),
+            rune_mac::saved_size(windows::MAIN).unwrap_or(platform::window_fit(WINDOW).0),
             init,
             ui::view,
         )
@@ -216,6 +219,7 @@ pub fn open_panel(kind: app::Sheet) {
         app::Sheet::Settings => (560.0, 680.0),
         app::Sheet::Shortcuts => (480.0, 640.0),
     };
+    let (size, centre) = platform::window_fit(size);
     let mut spec = spec(init_panel);
     spec.size = size;
     let min_width = if kind == app::Sheet::Settings { 500.0 } else { 420.0 };
@@ -225,6 +229,7 @@ pub fn open_panel(kind: app::Sheet) {
     let spec = rune::WindowSpec::from_app(key, app)
         .chrome(CHROME)
         .titlebar(Titlebar::new(theme::HEADER_HEIGHT));
+    let spec = if centre { spec.centered() } else { spec };
     let handle = rune::open_window(spec);
     PANELS.with_borrow_mut(|p| p.insert(key, handle));
 }
@@ -245,6 +250,7 @@ pub fn open_new_window(paths: Vec<PathBuf>) {
     let spec = rune::WindowSpec::from_app(key.clone(), app)
         .chrome(CHROME)
         .titlebar(Titlebar::new(theme::HEADER_HEIGHT));
+    let spec = if platform::window_fit(WINDOW).1 { spec.centered() } else { spec };
     let handle = rune::open_window(spec);
     DOCUMENTS.with_borrow_mut(|d| d.insert(key, handle));
 }
@@ -318,6 +324,7 @@ fn main() {
             s.companion.shutdown();
         })
     };
+    let app = if platform::window_fit(WINDOW).1 { app.centered() } else { app };
     windows::set_main(app.handle());
     let app = menu::install(app);
     let app = perf::observe(app, start);

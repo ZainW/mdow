@@ -124,6 +124,41 @@ pub fn open_with_default_app(path: &Path, tx: &mut Tx) {
     let _ = tx.open_path(path);
 }
 
+/// The size to open a window at, and whether to centre it. Windows opens one at the size asked for
+/// however small the screen, with the close button past its edge.
+pub fn window_fit(size: (f32, f32)) -> ((f32, f32), bool) {
+    #[cfg(windows)]
+    if let Some(screen) = work_area() {
+        return fit(size, screen);
+    }
+    (size, false)
+}
+
+/// `size` within `screen`, and whether it's too tight to leave the place to Windows, which steps
+/// each window down and right of the last.
+#[cfg(any(windows, test))]
+fn fit(size: (f32, f32), screen: (f32, f32)) -> ((f32, f32), bool) {
+    const MARGIN: f32 = 32.0;
+    const STEPS: f32 = 240.0;
+    let fitted = (size.0.min(screen.0 - MARGIN), size.1.min(screen.1 - MARGIN));
+    (fitted, size.0 + STEPS > screen.0 || size.1 + STEPS > screen.1)
+}
+
+/// The main screen less its taskbar, in points.
+#[cfg(windows)]
+fn work_area() -> Option<(f32, f32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: SPI_GETWORKAREA writes one RECT, which `r` is.
+    let (ok, dpi) = unsafe {
+        (SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut r).cast(), 0), GetDpiForSystem())
+    };
+    let points = |pixels: i32| pixels as f32 * 96.0 / dpi as f32;
+    (ok != 0 && dpi != 0).then(|| (points(r.right - r.left), points(r.bottom - r.top)))
+}
+
 /// Where settings are kept: Application Support on macOS, AppData on Windows, the XDG config
 /// folder elsewhere.
 pub fn settings_file() -> PathBuf {
@@ -232,6 +267,15 @@ pub fn keeps_windows() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_opens_within_the_screen() {
+        let size = (1180.0, 800.0);
+        // A big screen, a 1080p laptop at 150%, and a small one, each less its taskbar.
+        assert_eq!(fit(size, (2560.0, 1392.0)), (size, false));
+        assert_eq!(fit(size, (1280.0, 672.0)), ((1180.0, 640.0), true));
+        assert_eq!(fit(size, (1024.0, 720.0)), ((992.0, 688.0), true));
+    }
 
     #[test]
     fn the_website_lists_every_shortcut_as_the_app_spells_it() {

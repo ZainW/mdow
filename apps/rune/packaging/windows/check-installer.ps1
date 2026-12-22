@@ -74,6 +74,15 @@ while ((Windows-Open).Count -eq 0 -and $clock.Elapsed.TotalSeconds -lt 60) { Sta
 Check "a window opens ($($clock.ElapsedMilliseconds) ms)" ((Windows-Open).Count -eq 1)
 Start-Sleep 5
 Shoot 'first'
+Add-Type -Namespace Win -Name Api -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out System.Drawing.Rectangle ltrb);
+'@ -ReferencedAssemblies System.Drawing.Primitives
+$r = [System.Drawing.Rectangle]::Empty
+[Win.Api]::GetWindowRect((Windows-Open)[0].MainWindowHandle, [ref] $r) | Out-Null
+$screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+# GetWindowRect fills left, top, right and bottom, which Rectangle calls X, Y, Width and Height.
+Check "the window ($($r.X),$($r.Y) to $($r.Width),$($r.Height)) is within the screen ($($screen.Right)x$($screen.Bottom))" `
+  ($r.X -ge 0 -and $r.Y -ge 0 -and $r.Width -le $screen.Right -and $r.Height -le $screen.Bottom)
 Open-Document $second
 Start-Sleep 5
 Shoot 'second'
