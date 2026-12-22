@@ -1,8 +1,19 @@
+/// Mdow: the app itself, its windows and their views. See ../README.md.
 Package {
     name: "mdow"
     entry: "mdow.main"
+    ffi: .Some { value: Ffi { symbols: ["blood_ui_post_event"] } }
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
+        Dep { name: "companion", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "data", caps: [.Clock, .Env, .Fs, .Process] }
+        Dep { name: "doc" }
         Dep { name: "kit", allow_ffi: true }
+        Dep { name: "look", caps: [.Clock, .Env, .Fs, .Process], allow_ffi: true }
+        Dep { name: "media", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "notion", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "reader", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
     ]

@@ -10,8 +10,8 @@ pub fn steps(raw: str) -> Vec<Step> {
     let out: Vec<Step> = []
     for s in raw.split(";") {
         if data.space.trim(s).is_empty() { continue }
-        if s.split_once("=") is .Some((k, v)) { out.push(Step { name: data.space.trim(k).clone(), arg: data.space.trim(v).clone() }) }
-        else { out.push(Step { name: data.space.trim(s).clone(), arg: "" }) }
+        let (name, arg) = if (try s.split_once("=")) is .Ok(pair) { (pair.before.clone(), pair.after.clone()) } else { (s.clone(), "") }
+        out.push(Step { name: data.space.trim(name), arg: data.space.trim(arg) })
     }
     out
 }
@@ -55,7 +55,7 @@ pub fn run(step: Step, mut g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> 
         "newtab" => s.run(mut g, .NewTab, mut tx)
         "companion" => s.run(mut g, .ToggleCompanion, mut tx)
         "selectall" => { let _ = s.select_all() }
-        "open" => s.run(mut g, .Open([arg.clone()]), mut tx)
+        "open" => s.run(mut g, .Open([arg.to_owned()]), mut tx)
         "zoom" => s.run(mut g, if arg == "out" { .ZoomOut } else { .ZoomIn }, mut tx)
         "appearance" => {
             let a: data.prefs.Appearance = match arg {

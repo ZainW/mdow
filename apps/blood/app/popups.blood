@@ -18,11 +18,11 @@ pub struct Popup {
     pub about: About
 }
 
-priv fn item(id: str, title: str) -> kit.PopupItem { kit.PopupItem.new(id, title) }
+fn item(id: str, title: str) -> kit.PopupItem { kit.PopupItem.new(id, title) }
 
 /// The document's context menu, at the pointer: copying the selection or the code block under it.
-pub fn reader(mut s: mdow.App, code: Option<str>, at: ui.Rect, tx: mdow.Tx) {
-    let selected: Option<str> = if data.space.trim(tx.selected).is_empty() { .None } else { .Some(tx.selected.clone()) }
+pub fn reader(mut s: mdow.App, code: Option<str>, at: ui.Rect) {
+    let selected: Option<str> = if data.space.trim(s.selection.text()).is_empty() { .None } else { .Some(s.selection.text().to_owned()) }
     let menu = kit.PopupMenu.at(at.x, at.y)
     if code.is_some() { menu.push(item("code", "Copy Code Block")) }
     if selected.is_some() {
@@ -72,7 +72,7 @@ pub fn more(g: mdow.Shared, mut s: mdow.App, at: ui.Rect) {
 }
 
 /// `text` as Google's search page takes it.
-priv fn encode(text: str) -> str {
+fn encode(text: str) -> str {
     let out = ""
     let words = data.space.trim(text)
     for i in 0..words.len() {

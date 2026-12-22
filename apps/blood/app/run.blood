@@ -15,7 +15,7 @@ priv fn size_of(s: App) -> ((f32, f32), (f32, f32)) {
 }
 
 /// The windows there should be, and when to wake next.
-priv fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
+fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
     for s in d.windows {
         let key = s.key
         let ((w, h), (min_w, min_h)) = size_of(s)
@@ -28,13 +28,16 @@ priv fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
         sh.on_close(Event { window: key, msg: .Close })
         sh.on_change { info => Event { window: key, msg: .Changed(info) } }
     }
+    for s in d.windows {
+        if s.watcher.fd() is .Some(fd) { sh.fd(fd, Event { window: s.key, msg: .Woken }) }
+    }
     if d.wake is .Some(at) { sh.at(POLL, at, Event { window: mdow.windows.MAIN, msg: .Woken }) }
 }
 
 /// Handles a message as the loop hands it over.
-priv fn update(mut d: Desk, move e: Event, now: u64, mods: ui.Mods, repeat: bool, focus_visible: bool) needs { std.sys.Fs } {
+fn update(mut d: Desk, move e: Event, now: u64, mods: ui.Mods, focus_visible: bool) needs { std.sys.Fs } {
     let window = e.window
-    let tx = Tx { now: now.to_f64() / 1.0e9, mods, key_repeat: repeat, pressed: true, focus_visible }
+    let tx = Tx { now: now.to_f64() / 1.0e9, mods, pressed: true, focus_visible }
     d.on(move e, mut tx)
     d.keep(window, move tx)
 }
@@ -62,10 +65,17 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64) needs { ui
         let key = d.windows[i].key
         let tx = Tx { now: now.to_f64() / 1.0e9 }
         if d.windows[i].poll(mut d.shared, tx.now, mut tx) { r.invalidate(key) }
+        let _ = r.with_window(key) { sh =>
+            if mdow.pages.pictures(mut d.windows[i], mut sh, now, mut tx) { d.changed = true }
+            let dropped = sh.take_drop()
+            if !dropped.is_empty() { d.windows[i].open_paths(mut d.shared, dropped); d.changed = true }
+        }
+        if std.mem.take(mut d.changed) { r.invalidate(key) }
         d.keep(key, move tx)
     }
-    for id in d.open_asked() { let _ = r.with_window(id) { sh => sh.show() } }
-    for id in std.mem.take(mut d.closing) { d.close(id) }
+    let _ = d.open_asked()
+    let closing = std.mem.take(mut d.closing)
+    for id in closing { d.close(id) }
     // A command sent to another window waits in its queue for the next pass.
     if d.shared.windows.waiting() { r.wake_now() }
 }
@@ -73,7 +83,8 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64) needs { ui
 /// Does what a handler asked of its window. What needs an element that isn't drawn yet waits.
 priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Channel<Errand>) needs { ui.WindowHost } {
     let later: Vec<(u64, Effect)> = []
-    for (id, effect) in std.mem.take(mut d.effects) {
+    let effects = std.mem.take(mut d.effects)
+    for (id, effect) in move effects {
         match move effect {
             .Copy(text) => { let _ = r.with_window(id) { sh => let _ = sh.clipboard_write(text) } }
             .OpenUrl(url) => send(out, .Open(id, move url))
@@ -100,14 +111,14 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
 
 priv fn Effect.is_blur(e: Effect) -> bool { e is .Blur }
 
-priv fn shown<M>(w: ui.Scene<M>, e: Effect) -> bool {
+fn shown<M>(w: ui.Scene<M>, e: Effect) -> bool {
     match e {
         .Focus(key, _) | .FocusWhenShown(key, _) | .ScrollIntoView(key) | .ScrollIntoViewIn(_, key) => element(w, key).is_some()
         _ => true
     }
 }
 
-priv fn send(out: std.sync.Channel<Errand>, move e: Errand) {
+fn send(out: std.sync.Channel<Errand>, move e: Errand) {
     let sent = out.send(move e)
     assert sent.is_ok()
 }
@@ -140,17 +151,18 @@ priv const NEWS: u64 = 0x4002
 
 
 /// Does errands until there are no more, waking the window after each reply.
-priv fn worker(jobs: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, host: u64)
+fn worker(jobs: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, host: u64)
     needs { Work, data.platform.Desktop, Wake } {
     loop {
         let errand = jobs.recv() catch { std.sync.ChannelClosed {} => return }
-        for reply in answer(move errand) { if replies.send(move reply).is_err() { return } }
+        let said = answer(move errand)
+        for reply in move said { if replies.send(move reply).is_err() { return } }
         let _ = Wake.post(host, NEWS, 0, 0, 0)
     }
 }
 
 /// Does one errand.
-priv fn answer(move e: Errand) -> Vec<Reply> needs { Work, data.platform.Desktop } {
+fn answer(move e: Errand) -> Vec<Reply> needs { Work, data.platform.Desktop } {
     let out: Vec<Reply> = []
     match move e {
         .Job(job) => {
@@ -223,7 +235,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
 }
 
 /// Opens the windows and runs the app until it's closed.
-priv fn run(move g: Shared, opt: Options, fonts: Fonts) -> u8
+fn run(move g: Shared, opt: Options, fonts: Fonts) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks } {
     let d = Desk { shared: move g }
     d.open(mdow.windows.MAIN, paths_in(opt.rest, working_folder()))

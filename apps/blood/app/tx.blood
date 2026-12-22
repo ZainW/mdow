@@ -34,9 +34,6 @@ pub struct Tx {
     pub pressed: bool = false
     /// Whether the keyboard moved the focus last, so that rings show.
     pub focus_visible: bool = false
-    /// The text selected in the window, and the pane and row it starts in.
-    pub selected: str = ""
-    pub selected_row: Option<(u64, u32)> = .None
     pub effects: Vec<Effect> = []
 }
 

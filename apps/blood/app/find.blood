@@ -34,7 +34,7 @@ pub fn App.open_find(mut s: App) {
     }
 }
 
-priv fn App.first_match_from_origin(s: App) -> Option<u64> {
+fn App.first_match_from_origin(s: App) -> Option<u64> {
     let .Some(f) = s.find else { return .None }
     if f.matches.is_empty() { return .None }
     .Some(f.matches.find_index({ m => m.row >= s.find_origin }) ?? 0)
@@ -78,7 +78,7 @@ pub fn App.find_step(mut s: App, forward: bool) {
 }
 
 /// Scrolls to find's current match, opening what it's folded away in.
-priv fn App.reveal_match(mut s: App) {
+fn App.reveal_match(mut s: App) {
     let .Some(f) = s.find else { return }
     let .Some(current) = f.current else { return }
     let pane = f.pane

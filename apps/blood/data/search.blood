@@ -268,6 +268,8 @@ pub struct FolderSearch {
     pub revision: u64 = 0
 }
 
+pub fn FolderSearch.new() -> FolderSearch { FolderSearch {} }
+
 /// Starts a search when the folder or query changed: `query` is the field's, trimmed, and `files`
 /// the folder's documents. True when there's something new to draw. A `headless` run has no
 /// workers and a clock of its own, so it searches at once.
