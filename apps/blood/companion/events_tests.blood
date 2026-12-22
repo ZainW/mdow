@@ -1,0 +1,8 @@
+namespace companion.events
+
+test "names and paths from an agent" {
+    assert basename("/docs/a.md") == "a.md" && basename("..") == ".."
+    assert resolve("../b/./c.md", "/docs/x") == "/docs/b/c.md"
+    assert resolve("../../../../etc/hosts", "/docs/x") == "/etc/hosts"
+    assert resolve("/docs/../a.md", "/docs") == "/docs/../a.md"
+}

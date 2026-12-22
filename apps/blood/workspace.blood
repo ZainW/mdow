@@ -13,6 +13,7 @@ Workspace {
         "pkg/svg",
         "pkg/dbus",
         "pkg/desktop",
+        "companion",
         "kit",
         "app",
     ]

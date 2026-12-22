@@ -1,0 +1,12 @@
+/// Event-stream parsing and translation.
+namespace companion.events
+
+pub fn basename(path: str) -> str {
+    companion.outside.file_name(path) ?? path.clone()
+}
+
+/// `path` made absolute against `directory`, with `.` and `..` resolved.
+pub fn resolve(path: str, directory: str) -> str {
+    if path.starts_with("/") { return path.clone() }
+    std.path.normalize(std.path.join(directory, path))
+}

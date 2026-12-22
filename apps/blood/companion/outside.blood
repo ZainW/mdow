@@ -1,0 +1,190 @@
+/// Paths as Rust's `Path` reads them, by whole components, and words as its `str` does.
+namespace companion.outside
+
+/// The component of `path` at or after `at`, as (start, end). A leading "/" is a component of its
+/// own; repeated slashes and a "." past the start are none.
+priv fn component(path: str, at: u64) -> Option<(u64, u64)> {
+    if at == 0 && path.starts_with("/") { return .Some((0, 1)) }
+    let i = at
+    while i < path.len() {
+        if path.byte(i) == '/' {
+            i += 1
+            continue
+        }
+        let end = i
+        while end < path.len() && path.byte(end) != '/' { end += 1 }
+        if end - i == 1 && path.byte(i) == '.' && i > 0 {
+            i = end
+            continue
+        }
+        return .Some((i, end))
+    }
+    .None
+}
+
+/// What is left of `path` past `base`, or none when it isn't in it. "/docs-old/a.md" isn't in
+/// "/docs".
+pub fn strip_prefix(path: str, base: str) -> Option<str> {
+    let p: u64 = 0
+    let b: u64 = 0
+    while component(base, b) is .Some((from, to)) {
+        let .Some((start, end)) = component(path, p) else { return .None }
+        if path[start..end] != base[from..to] { return .None }
+        p = end
+        b = to
+    }
+    let .Some((start, _)) = component(path, p) else { return .Some("") }
+    let end = start
+    let at = start
+    while component(path, at) is .Some((_, to)) {
+        end = to
+        at = to
+    }
+    .Some(path[start..end].clone())
+}
+
+/// Whether `path` is `base` or inside it, going by the names alone.
+pub fn starts_with(path: str, base: str) -> bool { strip_prefix(path, base).is_some() }
+
+/// The folder `path` is in: none for "/", and "" for a bare name.
+pub fn parent(path: str) -> Option<str> {
+    let previous: u64 = 0
+    let last: u64 = 0
+    let at: u64 = 0
+    let count: u64 = 0
+    while component(path, at) is .Some((_, to)) {
+        previous = last
+        last = to
+        at = to
+        count += 1
+    }
+    if count == 0 || (count == 1 && path.starts_with("/")) { return .None }
+    .Some(path[..previous].clone())
+}
+
+/// The last name in `path`: none when it ends in ".." or is only "/".
+pub fn file_name(path: str) -> Option<str> {
+    let name = ""
+    let at: u64 = 0
+    while component(path, at) is .Some((from, to)) {
+        name = path[from..to].clone()
+        at = to
+    }
+    if name.is_empty() || name == "/" || name == ".." { .None } else { .Some(name) }
+}
+
+/// Without the white space around it, Unicode's included.
+pub fn trim(s: str) -> str {
+    let from = s.len()
+    let to: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let c = std.text.decode_char(s, at)
+        if !std.text.is_whitespace(c.c) {
+            if at < from { from = at }
+            to = at + c.len
+        }
+        at += c.len
+    }
+    if to == 0 { "" } else { s[from..to].clone() }
+}
+
+/// The words between white space.
+pub fn split_whitespace(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in s.chars() {
+        if !std.text.is_whitespace(std.text.Char(c)) {
+            word.push_scalar(c)
+        } else if !word.is_empty() {
+            out.push(word)
+            word = ""
+        }
+    }
+    if !word.is_empty() { out.push(word) }
+    out
+}
+
+priv const DOTTED_I: u32 = 0x130
+
+/// Lowercase as a match is looked for: "İ" is an "i" and its dot, as in Rust. A "Σ" that ends a
+/// word stays "σ"; nothing here is looked for in Greek.
+pub fn lower(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c == DOTTED_I { out.push("i̇") } else { out.push_char(std.text.lower_char(std.text.Char(c))) }
+    }
+    out
+}
+
+/// `name` with its first character in capitals.
+pub fn capitalize(name: str) -> str {
+    let out = ""
+    let first = true
+    for c in name.chars() {
+        if first { out.push_char(std.text.upper_char(std.text.Char(c))) } else { out.push_scalar(c) }
+        first = false
+    }
+    out
+}
+
+priv fn digit_run(s: str, mut at: u64) -> view str from { s } {
+    while at < s.len() && s.byte(at) == '0' { at += 1 }
+    let from = at
+    while at < s.len() && std.text.is_ascii_digit(s.byte(at)) { at += 1 }
+    s[from..at]
+}
+
+/// Characters case-folded, and each run of ASCII digits by its value (leading zeros aside).
+priv fn natural(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    loop {
+        if i >= a.len() && j >= b.len() { return .Equal }
+        if i >= a.len() { return .Less }
+        if j >= b.len() { return .Greater }
+        if std.text.is_ascii_digit(a.byte(i)) && std.text.is_ascii_digit(b.byte(j)) {
+            let m = digit_run(a, mut i)
+            let n = digit_run(b, mut j)
+            if m.len() != n.len() { return m.len().cmp(n.len()) }
+            let by_value = std.text.cmp(m, n)
+            if by_value != .Equal { return by_value }
+            continue
+        }
+        let c = std.text.decode_char(a, i)
+        let d = std.text.decode_char(b, j)
+        let by_char = std.text.cmp(lower(a[i..i + c.len]), lower(b[j..j + d.len]))
+        if by_char != .Equal { return by_char }
+        i += c.len
+        j += d.len
+    }
+}
+
+/// `a` against `b` as names sort for a person. Equal names fall back to code points, so the order
+/// is total and stable.
+pub fn compare_names(a: str, b: str) -> Ordering {
+    let by_name = natural(a, b)
+    if by_name != .Equal { by_name } else { std.text.cmp(a, b) }
+}
+
+priv const DOCUMENTS: [str; 5] = ["md", "markdown", "mdx", "html", "htm"]
+
+pub fn is_document(path: str) -> bool {
+    let .Some(name) = file_name(path) else { return false }
+    let .Ok(dot) = try std.text.rfind(name, ".") else { return false }
+    if dot == 0 { return false }
+    for d in DOCUMENTS {
+        if std.text.eq_ignore_ascii_case(name[dot + 1..], d) { return true }
+    }
+    false
+}
+
+/// The user's home folder.
+pub fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "" }
+
+/// Where settings are kept.
+pub fn settings_file() -> str needs { std.sys.Env } {
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let dir = if config.starts_with("/") { config } else { "${home()}/.config" }
+    "$dir/mdow-blood/settings.json"
+}
