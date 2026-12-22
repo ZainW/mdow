@@ -1,8 +1,9 @@
-//! The Notion section of Settings: connecting a workspace with a token, and letting go of it.
+//! The Notion part of Settings, under Experimental: turning it on, connecting a workspace, and
+//! letting go of it.
 
 use super::{Account, Status};
 use crate::app::App;
-use crate::sheets::{group, setting};
+use crate::sheets::{group, setting, switch};
 use crate::theme::{self, Palette};
 use rune::{El, Tx, col, el, row, text};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +24,7 @@ pub fn come_up(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     // With ntn here, there's a button to press instead.
-    s.notion_token.set_focused(!super::account().has_ntn);
+    s.notion_token.set_focused(super::is_on() && !super::account().has_ntn);
     tx.scroll_into_view(KEY);
     true
 }
@@ -50,7 +51,31 @@ fn count(n: usize) -> String {
 
 pub fn section(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let account = super::account();
-    let (rows, note) = match account.status {
+    let on = s.prefs.experimental_notion;
+    // What's saved is only deleted when asked, so it's said that it's there.
+    let detail = match (on, account.workspace.as_str()) {
+        (false, "") => {
+            "Search and read your Notion pages here, and ask the companion about them.".into()
+        }
+        (false, name) => {
+            format!("Pages from {name} are still saved here. Turn this on to delete them.")
+        }
+        (true, "") => "New, and may change. Turn it off to hide it everywhere.".into(),
+        (true, _) => "New, and may change. Turning it off keeps the pages saved here.".to_string(),
+    };
+    let flip = switch(
+        "experimental-notion",
+        "Notion",
+        &detail,
+        on,
+        |pr| pr.experimental_notion = !pr.experimental_notion,
+        p,
+        k,
+    );
+    if !on {
+        return group("Experimental", p, vec![flip]).key(KEY);
+    }
+    let (mut rows, note) = match account.status {
         Status::On => connected(&account, p, k),
         _ => {
             let mut rows = Vec::new();
@@ -67,7 +92,8 @@ pub fn section(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
             (rows, if account.has_ntn { HOW_NTN } else { HOW }.to_string())
         }
     };
-    group("Notion", p, rows).key(KEY).child(
+    rows.insert(0, flip);
+    group("Experimental", p, rows).key(KEY).child(
         text(note).font(theme::ui(12.0, 400.0).lh(17.0)).color(p.tertiary).wrap().px(14.0).pt(2.0),
     )
 }
@@ -266,6 +292,7 @@ mod tests {
         rt.click("notion-delete");
         look(&mut rt);
         assert_eq!(crate::notion::account(), Account::default(), "nothing is left");
+        assert!(crate::notion::is_on(), "disconnecting leaves Notion on");
         assert!(rt.find("notion-delete").is_none());
         assert!(rt.find(FIELD).is_some());
     }

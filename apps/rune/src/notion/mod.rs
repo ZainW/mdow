@@ -143,6 +143,8 @@ struct State {
     revision: u64,
     /// Bumped as a connection starts or ends, so work begun for the last one is dropped.
     epoch: u64,
+    /// Whether Settings has Notion on. Off, nothing is asked of Notion, and nothing offers to.
+    on: bool,
     status: Status,
     /// What the status was before connecting.
     before: Status,
@@ -262,24 +264,59 @@ impl Notion {
         }
     }
 
-    /// Takes up the last run's connection.
-    fn start(self: &Arc<Self>) {
+    /// Reads the last run's titles, and takes up its connection if Notion is `on`.
+    fn start(self: &Arc<Self>, on: bool) {
         let epoch = {
             let mut st = self.lock();
             if st.epoch > 0 {
                 return;
             }
-            st.epoch = 1;
+            (st.epoch, st.on) = (1, on);
             1
         };
+        self.take_up(epoch);
+    }
+
+    /// Turns Notion on or off, if that changed. What's saved stays, and so does the login: it's
+    /// taken up again when Notion is turned on again.
+    fn follow(self: &Arc<Self>, on: bool) -> bool {
+        let epoch = {
+            let mut st = self.lock();
+            if st.on == on {
+                return false;
+            }
+            *st = State {
+                revision: st.revision + 1,
+                epoch: st.epoch + 1,
+                on,
+                has_ntn: st.has_ntn,
+                looked: st.looked,
+                library: st.library.clone(),
+                ..State::default()
+            };
+            st.epoch
+        };
+        self.take_up(epoch);
+        true
+    }
+
+    fn take_up(self: &Arc<Self>, epoch: u64) {
         self.spawn(move |n| {
-            let Ok(json) = std::fs::read(n.library_file()) else { return };
-            let Ok(mut library) = serde_json::from_slice::<Library>(&json) else { return };
-            library.settle();
-            n.commit(epoch, |st| {
-                st.library = Arc::new(library);
-                st.status = Status::Connecting;
+            if n.lock().library.workspace.is_empty() {
+                let Ok(json) = std::fs::read(n.library_file()) else { return };
+                let Ok(mut library) = serde_json::from_slice::<Library>(&json) else { return };
+                library.settle();
+                n.commit(epoch, |st| st.library = Arc::new(library));
+            }
+            let on = n.commit(epoch, |st| {
+                if st.on {
+                    st.status = Status::Connecting;
+                }
+                st.on
             });
+            if on != Some(true) {
+                return;
+            }
             let (by_ntn, workspace) = {
                 let st = n.lock();
                 let pin = st.library.pinned.then(|| st.library.workspace.clone());
@@ -511,6 +548,7 @@ impl Notion {
             *st = State {
                 revision: st.revision + 1,
                 epoch: st.epoch + 1,
+                on: st.on,
                 has_ntn: st.has_ntn,
                 looked: st.looked,
                 ..State::default()
@@ -752,6 +790,7 @@ fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Stands in for a workspace, for headless pictures of the app.
 pub fn demo() {
+    turn_on();
     let n = shared();
     let mut st = n.lock();
     let library = Arc::make_mut(&mut st.library);
@@ -782,6 +821,7 @@ pub fn demo() {
 
 /// `ntn` is here, and asks for its login to be approved.
 pub fn demo_login() {
+    turn_on();
     let n = shared();
     let mut st = n.lock();
     (st.has_ntn, st.looked) = (true, Some(Instant::now()));
@@ -793,6 +833,7 @@ pub fn demo_login() {
 
 /// `ntn` is here, and nothing is connected.
 pub fn demo_ntn() {
+    turn_on();
     let n = shared();
     let mut st = n.lock();
     (st.has_ntn, st.looked) = (true, Some(Instant::now()));
@@ -810,8 +851,24 @@ pub fn demo_expired() {
 /// Takes up the last run's connection, once.
 pub fn start() {
     if !rune::is_headless() && !cfg!(test) {
-        shared().start();
+        shared().start(crate::prefs::get().experimental_notion);
     }
+}
+
+/// Whether Settings has Notion on.
+pub fn is_on() -> bool {
+    shared().lock().on
+}
+
+/// Turns Notion on or off as Settings has it, and says whether that's a change.
+pub fn follow(on: bool) -> bool {
+    shared().follow(on)
+}
+
+/// Has Notion on, for headless pictures and tests.
+pub fn turn_on() {
+    crate::prefs::update(|p| p.experimental_notion = true);
+    shared().lock().on = true;
 }
 
 /// Changes with anything the functions here return.
@@ -839,7 +896,9 @@ pub fn account() -> Account {
 
 /// Looks for `ntn`, for Settings to offer.
 pub fn look_for_ntn() {
-    shared().look_for_ntn();
+    if is_on() {
+        shared().look_for_ntn();
+    }
 }
 
 /// Connects through `ntn`, with the login it has or a new one.
@@ -875,6 +934,11 @@ pub fn disconnect() {
 /// The titles as they stand.
 pub fn library() -> Arc<Library> {
     shared().lock().library.clone()
+}
+
+/// The titles to search: none while Notion is off.
+pub fn titles() -> Arc<Library> {
+    if is_on() { library() } else { Arc::default() }
 }
 
 /// Brings the titles up to date, if that wasn't done just now.

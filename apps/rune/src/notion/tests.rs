@@ -131,6 +131,7 @@ pub fn serve(root: &Path) -> Arc<Server> {
 fn reopen(base: &str, root: &Path, credentials: Credentials) {
     let notion = Notion { credentials, ..Notion::new(base, root.join("notion")) };
     SHARED.with(|s| *s.borrow_mut() = Arc::new(notion));
+    turn_on();
 }
 
 #[track_caller]
@@ -294,12 +295,12 @@ fn a_connection_outlives_the_app_until_it_is_ended() {
 
     reopen("http://127.0.0.1:1", &dir, before.credentials.clone());
     assert_eq!(status(), Status::Off);
-    shared().start();
+    shared().start(true);
     wait("taken up", || status() == Status::On);
     assert_eq!(library().get(PROPOSAL).unwrap().title, "Move ingest to queues");
 
     reopen("http://127.0.0.1:1", &dir, Credentials::memory());
-    shared().start();
+    shared().start(true);
     wait("without its token", || status() == Status::Expired);
     assert_eq!(reading(PROPOSAL), Reading::Disconnected);
 
@@ -421,6 +422,7 @@ esac
             let new = Notion::new("http://127.0.0.1:1", self.dir.join("notion"));
             let notion = Arc::new(Notion { credentials, ntn, ..new });
             SHARED.with(|s| *s.borrow_mut() = notion);
+            turn_on();
         }
 
         fn put(&self, name: &str, text: &str) {
@@ -464,7 +466,7 @@ esac
             saved.contains("\"ntn\":true") && saved.contains("\"pinned\":true")
         });
         fake.reopen(Credentials::memory());
-        shared().start();
+        shared().start(true);
         wait("taken up", || status() == Status::On && account().listed);
         read_now(PROPOSAL);
         assert_eq!(reading(PROPOSAL), Reading::Done);
@@ -676,6 +678,7 @@ esac
         let new = Notion::new("http://127.0.0.1:1", dir.join("notion"));
         let notion = Arc::new(Notion { credentials: Credentials::memory(), ntn: Some(ntn), ..new });
         SHARED.with(|s| *s.borrow_mut() = notion);
+        turn_on();
         connect_ntn();
         wait("listed", || account().listed);
         assert_eq!((account().workspace.as_str(), account().pages), ("Acme", 2));
@@ -927,8 +930,91 @@ mod in_a_window {
         assert!(!text(&rt).contains("private.md"));
     }
 
+    fn titles_of(rt: &Runtime<App>, query: &str) -> Vec<String> {
+        crate::quick_open::items(&rt.state, query).into_iter().map(|i| i.title).collect()
+    }
+
+    fn open_from_notion(rt: &mut Runtime<App>) {
+        let mods = Mods { cmd: true, shift: true, ..Mods::default() };
+        rt.key(KeyEvent { key: Key::Command('k'), mods });
+        rt.frame(0.05);
+    }
+
+    #[test]
+    fn it_is_off_and_out_of_sight_until_turned_on() {
+        assert!(!crate::prefs::Prefs::default().experimental_notion);
+        let mut rt = runtime();
+        rt.on_key = Some(crate::ui::on_key);
+        let link = page_url(PROPOSAL);
+        run(&mut rt, "polled", |s| s.clock > 0.1);
+        open_from_notion(&mut rt);
+        assert!(rt.state.quick_open.is_none());
+        rt.update(|s, tx| s.run(Cmd::QuickOpen, tx));
+        for query in ["", "notion", &link] {
+            let titles = titles_of(&rt, query);
+            assert!(!titles.iter().any(|t| t.contains("Notion")), "{query}: {titles:?}");
+        }
+        rt.update(|s, _| {
+            s.quick_open = None;
+            s.sheet = Some(crate::app::Sheet::Shortcuts);
+        });
+        rt.frame(0.05);
+        assert!(!text(&rt).contains("Notion"));
+
+        // Settings is a window of its own; this one shows it as a sheet.
+        rt.update(|s, _| s.sheet = Some(crate::app::Sheet::Settings));
+        rt.frame(1.0);
+        rt.frame(1.0);
+        assert!(rt.find("notion-token").is_none());
+        rt.update(|_, tx| tx.scroll_into_view("notion-settings"));
+        rt.frame(1.0);
+        rt.frame(1.0);
+        rt.click("experimental-notion");
+        run(&mut rt, "turned on", |_| is_on());
+        assert!(rt.find("notion-token").is_some());
+        rt.update(|s, _| s.sheet = None);
+        rt.frame(1.0);
+        open_from_notion(&mut rt);
+        assert!(rt.state.quick_open.as_ref().is_some_and(|q| q.notion_only));
+    }
+
+    #[test]
+    fn turned_off_it_asks_nothing_and_turned_on_again_it_is_still_connected() {
+        let dir = crate::tests::TempDir::new("notion-off");
+        let server = serve(&dir);
+        connect_and_list();
+        let mut rt = runtime();
+        rt.update(|s, tx| s.open_in_front(&page_path(PROPOSAL), false, tx));
+        run(&mut rt, "read", |s| shown(s) && reading(PROPOSAL) == Reading::Done);
+        run(&mut rt, "saved", |_| shared().library_file().is_file());
+
+        let set = |on: bool| {
+            crate::prefs::update(|p| p.experimental_notion = on);
+        };
+        set(false);
+        run(&mut rt, "off", |_| !is_on());
+        assert_eq!(status(), Status::Off);
+        assert!(shown(&rt.state), "a page that's open stays");
+        assert!(holds(&page_path(PROPOSAL)), "and is still not the companion's to edit");
+        let before = server.asked.lock().unwrap().len();
+        read(PROPOSAL, true);
+        list();
+        search("plan");
+        look_for_ntn();
+        rt.update(|s, tx| s.run(Cmd::QuickOpen, tx));
+        assert!(!titles_of(&rt, "ingest").iter().any(|t| t.contains("Search Notion")));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(server.asked.lock().unwrap().len(), before);
+
+        set(true);
+        run(&mut rt, "connected again", |_| status() == Status::On && account().listed);
+        read_now(PROPOSAL);
+        assert!(server.asked.lock().unwrap().len() > before);
+    }
+
     #[test]
     fn without_a_connection_quick_open_leads_to_one() {
+        turn_on();
         let mut rt = runtime();
         rt.update(|s, tx| s.run(Cmd::OpenFromNotion, tx));
         rt.frame(0.05);
