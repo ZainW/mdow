@@ -1,0 +1,55 @@
+namespace companion.acp
+
+test "paths stay in the folder and errors keep their end" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path()
+        assert within("note.md", d) && within("$d/a/b.md", d)
+        assert !within("/etc/hosts", d) && !within("../outside.md", d)
+    }
+    let errors = ""
+    keep_errors(mut errors, "é".repeat(1500))
+    keep_errors(mut errors, "the end")
+    assert errors.len() <= 2001 && errors.ends_with("the end")
+    assert effort_name("xhigh") == "Extra high" && effort_name("low") == "Low"
+    assert stopped(.Codex, "  ${"雪".repeat(320)}  ") == "Codex stopped. ${"雪".repeat(300)}"
+    assert stopped(.Claude, "log in") == companion.agents.Agent.Claude.sign_in()
+}
+
+test "path components, new children and symlinks stay inside the open folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.join("docs")?
+        let other = dir.join("docs-archive")?
+        std.sys.Fs.make_dir_all("$d/sub")?
+        std.sys.Fs.make_dir_all(other)?
+        std.sys.write_text("$other/note.md", "private")?
+        std.sys.Fs.symlink(other, "$d/escape")?
+        std.sys.Fs.symlink("$other/note.md", "$d/link.md")?
+        std.sys.Fs.symlink("$d/sub", "$d/local")?
+        for path in ["..", "../docs-archive/note.md", "$other/note.md", "escape/note.md",
+            "escape/future/note.md", "$d/link.md", "./sub/../../outside"] {
+            assert !within(path, d)
+        }
+        assert within("local/new.md", d) && within("sub/../file.md", d) && within(".", d)
+    }
+}
+
+test "reads models and efforts from settings" {
+    let reply = std.json.Value.parse("""
+        {"configOptions":[
+        {"id":"model","category":"model","currentValue":"gpt-6","options":[{"value":"gpt-6","name":"GPT-6"},{"value":"gpt-6-mini","name":"GPT-6 Mini"}]},
+        {"id":"reasoning_effort","category":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"}]}
+        ]}
+        """)?
+    assert models_in(reply).len() == 2
+    let config = options(reply)
+    assert efforts(config) is .Some((model, e)) && model == "gpt-6" && e.config_id == "reasoning_effort" && e.values.len() == 2
+    let claude = std.json.Value.parse(r#"{"models":{"currentModelId":"sonnet","availableModels":[{"modelId":"sonnet","name":"Sonnet"}]}}"#)?
+    assert models_in(claude) == [("sonnet", "Sonnet")]
+    assert options(claude).any(is_model_option)
+    assert set_model("s", config, "gpt-6-mini").0 == "session/set_config_option"
+    assert set_model("s", options(claude), "haiku").0 == "session/set_model"
+}

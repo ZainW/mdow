@@ -1,0 +1,264 @@
+namespace companion.acp
+
+// A key identifies one window's chat, including the time before the server assigns
+// a session id. A ticket identifies one request on that chat.
+pub struct Launch {
+    pub agent: companion.agents.Agent
+    pub command: std.sys.Command
+    pub page: bool = false
+}
+
+pub enum Job {
+    Open { key: u64, ticket: u64, launch: Launch, params: std.json.Value }
+    Request { key: u64, ticket: u64, method: str, params: std.json.Value }
+    Respond { key: u64, id: std.json.Value, options: Vec<std.json.Value>, allow: bool }
+    Cancel(u64)
+    Close(u64)
+    StopAll
+}
+
+pub enum Event {
+    Update(std.json.Value)
+    Permission { id: std.json.Value, call: std.json.Value, options: Vec<std.json.Value> }
+}
+
+pub enum Landed {
+    Reply { key: u64, ticket: u64, result: Result<std.json.Value, str> }
+    Event { key: u64, event: Event }
+    Exited(u64)
+}
+
+pub const PATIENCE: u64 = 60_000_000_000
+pub const VERSION: str = "2.2.0"
+
+pub fn obj(move entries: Vec<(str, std.json.Value)>) -> std.json.Value {
+    companion.json.object(move entries)
+}
+
+pub fn list(move entries: Vec<std.json.Value>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for entry in move entries { items.push(entry) }
+    .List(items)
+}
+
+pub fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+
+pub fn text(v: std.json.Value, key: str) -> Option<str> {
+    v.get_view(key)?.as_str()
+}
+
+pub fn string(v: std.json.Value, key: str) -> str { text(v, key) ?? "" }
+
+pub fn flag(v: std.json.Value, key: str) -> bool { field(v, key).as_bool() ?? false }
+
+pub fn array(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(a) && a.is_array() {
+        for i in 0..a.len() { out.push(a.at(i) ?? .Null) }
+    }
+    out
+}
+
+pub fn joined(v: std.json.Value, key: str, separator: str) -> str {
+    let parts: Vec<str> = []
+    for block in array(v, key) {
+        if text(block, "text") is .Some(s) { parts.push(s) }
+    }
+    std.text.join(parts, separator)
+}
+
+pub fn explain(agent: companion.agents.Agent, message: str) -> str {
+    let lower = message.lower()
+    for word in ["auth", "log in", "login", "unauthori", "sign in"] {
+        if lower.contains(word) { return agent.sign_in() }
+    }
+    message.clone()
+}
+
+pub fn effort_name(level: str) -> str {
+    if level == "xhigh" { return "Extra high" }
+    if level.is_empty() { return "" }
+    let end: u64 = 1
+    while !level.is_char_boundary(end) { end += 1 }
+    "${level[..end].upper()}${level[end..]}"
+}
+
+priv fn share(path: str) -> Option<str> {
+    let p = path.replace("/", "\\").lower()
+    if p.starts_with("\\??\\") { return .Some("?") }
+    if !p.starts_with("\\\\") { return .None }
+    let rest = p[2..].clone()
+    if rest.starts_with("?\\") {
+        if rest.len() >= 4 && std.text.is_ascii_alpha(rest.byte(2)) && rest.byte(3) == ':' { return .None }
+        if !rest.starts_with("?\\unc\\") { return .Some("?") }
+        rest = rest[6..].clone()
+    }
+    if rest.starts_with("?") || rest.starts_with(".") { return .Some("?") }
+    let parts = rest.split("\\")
+    if parts.len() < 2 { .Some(rest) } else { .Some("${parts[0]}\\${parts[1]}") }
+}
+
+// As in files::real, resolve links up to the last existing component, including
+// when the agent is proposing a file that doesn't exist yet.
+priv fn real(path: str) -> str needs { std.sys.Fs } {
+    let plain = std.path.normalize_in(std.path.host_flavor(), path)
+    let existing = plain.clone()
+    while (try std.sys.Fs.stat(existing)).is_err() {
+        let .Ok(parent) = try std.path.parent(existing) else { break }
+        if parent == existing { break }
+        existing = parent
+    }
+    let root = std.path.resolve(existing) ?? existing.clone()
+    std.path.join(root, companion.outside.strip_prefix(plain, existing) ?? "")
+}
+
+pub fn within(path: str, directory: str) -> bool needs { std.sys.Fs } {
+    let joined = std.path.join_in(std.path.host_flavor(), directory, path)
+    if std.os.windows() && share(joined) is .Some(to) && (to == "?" || share(directory) != .Some(to)) { return false }
+    companion.outside.starts_with(real(joined), real(directory))
+}
+
+pub fn preview(path: str, directory: str) -> Option<str> needs { std.sys.Fs } {
+    let file = std.path.join_in(std.path.host_flavor(), directory, path)
+    let .Ok(meta) = try std.sys.Fs.stat(file) else { return .None }
+    if meta.kind != .File { return .None }
+    (try std.sys.Fs.read_text(file)).ok()
+}
+
+pub fn diff_content(path: str, old: Option<str>, new: str) -> std.json.Value {
+    let before: std.json.Value = if old is .Some(s) { .Str(s.clone()) } else { .Null }
+    obj([("type", .Str("diff")), ("path", .Str(path.clone())), ("oldText", before), ("newText", .Str(new.clone()))])
+}
+
+priv fn keep_errors(mut errors: str, part: str) {
+    errors.push(part)
+    if errors.len() > 2000 {
+        let cut = errors.len() - 2000
+        while !errors.is_char_boundary(cut) { cut += 1 }
+        errors = errors[cut..].clone()
+    }
+}
+
+pub fn stopped(agent: companion.agents.Agent, errors: str) -> str {
+    let detail = companion.outside.trim(errors)
+    let name = agent.process()
+    if detail.is_empty() { return "$name stopped." }
+    let cut = detail.len()
+    for _ in 0..300 {
+        if cut == 0 { break }
+        cut = detail.floor_char_boundary(cut - 1)
+    }
+    explain(agent, "$name stopped. ${detail[cut..]}")
+}
+
+pub fn session_params(agent: companion.agents.Agent, directory: str, notion: str) -> std.json.Value {
+    if agent.native() {
+        let prompt = obj([("append", .Str(companion.logic.instructions(agent, directory, notion)))])
+        return obj([("cwd", .Str(directory.clone())), ("_meta", obj([("systemPrompt", prompt)]))])
+    }
+    obj([("cwd", .Str(directory.clone())), ("mcpServers", list([]))])
+}
+
+pub fn instructions(params: std.json.Value) -> str {
+    string(field(field(params, "_meta"), "systemPrompt"), "append")
+}
+
+pub fn is_model_option(o: std.json.Value) -> bool {
+    string(o, "category") == "model" || string(o, "id") == "model"
+}
+
+priv fn stand_in(model: str) -> std.json.Value {
+    obj([("id", .Str("model")), ("category", .Str("model")), ("currentValue", .Str(model.clone())), ("_mdowStandIn", .Bool(true))])
+}
+
+pub fn options(reply: std.json.Value) -> Vec<std.json.Value> {
+    let out = array(reply, "configOptions")
+    if !out.any(is_model_option) && text(field(reply, "models"), "currentModelId") is .Some(model) {
+        out.push(stand_in(model))
+    }
+    out
+}
+
+priv fn choices(o: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for item in array(o, "options") {
+        if item.get_view("options").is_some() { out.append_move(choices(item)) }
+        else if text(item, "value") is .Some(value) {
+            let name = text(item, "name") ?? value.clone()
+            out.push((value, name))
+        }
+    }
+    out
+}
+
+pub fn models_in(reply: std.json.Value) -> Vec<(str, str)> {
+    let models = field(reply, "models")
+    if models.get_view("availableModels") is .Some(a) && a.is_array() {
+        let out: Vec<(str, str)> = []
+        for m in array(models, "availableModels") {
+            let .Some(id) = text(m, "modelId") else { continue }
+            let name = text(m, "name") ?? id.clone()
+            out.push((id, name))
+        }
+        return out
+    }
+    for o in array(reply, "configOptions") {
+        if is_model_option(o) { return choices(o) }
+    }
+    []
+}
+
+@derive(Eq)
+pub struct Efforts {
+    pub config_id: str = ""
+    pub values: Vec<companion.types.EffortOption> = []
+    pub current: str = ""
+}
+
+pub fn efforts(settings: [std.json.Value]) -> Option<(str, Efforts)> {
+    let model = for o in settings {
+        if is_model_option(o) { break text(o, "currentValue")? }
+    } else { return .None }
+    let out = Efforts {}
+    for o in settings {
+        if string(o, "category") != "thought_level" { continue }
+        let .Some(id) = text(o, "id") else { break }
+        out.config_id = id
+        out.current = string(o, "currentValue")
+        for pair in move choices(o) {
+            let (value, name) = move pair
+            out.values.push(.{ value, name })
+        }
+        break
+    }
+    .Some((model, out))
+}
+
+pub fn setting(id: str, category: str, value: str, move values: Vec<std.json.Value>) -> std.json.Value {
+    obj([("id", .Str(id.clone())), ("category", .Str(category.clone())), ("currentValue", .Str(value.clone())), ("options", list(move values))])
+}
+
+pub fn choice(value: str, name: str) -> std.json.Value {
+    obj([("value", .Str(value.clone())), ("name", .Str(name.clone()))])
+}
+
+pub fn set_option(session: str, id: str, value: str) -> (str, std.json.Value) {
+    ("session/set_config_option", obj([("sessionId", .Str(session.clone())), ("configId", .Str(id.clone())), ("value", .Str(value.clone()))]))
+}
+
+pub fn set_model(session: str, known: [std.json.Value], model: str) -> (str, std.json.Value) {
+    for o in known {
+        if is_model_option(o) && o.get_view("_mdowStandIn").is_none() {
+            if text(o, "id") is .Some(id) { return set_option(session, id, model) }
+            break
+        }
+    }
+    ("session/set_model", obj([("sessionId", .Str(session.clone())), ("modelId", .Str(model.clone()))]))
+}
+
+pub fn model_options(known: [std.json.Value], model: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for o in known { if !is_model_option(o) { out.push(o.clone()) } }
+    out.push(stand_in(model))
+    out
+}
