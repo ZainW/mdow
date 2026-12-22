@@ -1,6 +1,7 @@
 Workspace {
     members: [
         "pkg/abi",
+        "pkg/md",
         "pkg/ui",
         "pkg/ui/app",
         "pkg/ui/authority",
@@ -14,6 +15,7 @@ Workspace {
         "pkg/dbus",
         "pkg/desktop",
         "kit",
+        "doc",
         "notion",
         "app",
     ]
