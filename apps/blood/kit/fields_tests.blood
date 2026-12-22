@@ -1,7 +1,7 @@
 namespace kit.tests
 
 struct Pad {
-    ed: kit.Editor = kit.Editor {}
+    ed: kit.TextEdit = kit.TextEdit.new("")
     copied: str = ""
     name: str = ""
     posts: u64 = 0

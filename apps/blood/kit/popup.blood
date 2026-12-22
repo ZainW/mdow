@@ -1,0 +1,86 @@
+namespace kit
+
+pub struct PopupItem {
+    pub id: str = ""
+    pub title: str = ""
+    pub symbol: str = ""
+    pub separator: bool = false
+    pub enabled: bool = true
+    pub ticked: bool = false
+}
+
+pub fn PopupItem.new(id: str, title: str) -> PopupItem {
+    PopupItem { id: id.clone(), title: title.clone() }
+}
+
+pub fn PopupItem.line() -> PopupItem { PopupItem { separator: true } }
+
+pub struct PopupMenu {
+    pub items: Vec<PopupItem> = []
+    pub state: MenuState = MenuState {}
+}
+
+pub fn PopupMenu.new() -> PopupMenu { PopupMenu {} }
+
+pub fn PopupMenu.at(x: f32, y: f32) -> PopupMenu { PopupMenu.under(ui.Rect.new(x, y, 0.0, 0.0)) }
+
+pub fn PopupMenu.under(anchor: ui.Rect) -> PopupMenu {
+    let state = MenuState {}
+    state.show(anchor)
+    PopupMenu { state: move state }
+}
+
+pub fn PopupMenu.push(mut menu_: PopupMenu, move item: PopupItem) { menu_.items.push(move item) }
+
+pub fn PopupMenu.picker(choices: [str], current: str) -> PopupMenu {
+    let items: Vec<PopupItem> = []
+    for name in choices { items.push(PopupItem { ticked: name == current, ..PopupItem.new(name, name) }) }
+    PopupMenu { items: move items }
+}
+
+pub enum PopupDone { Nothing, Picked(str), Closed }
+
+@derive(Copy)
+pub enum PopupAct { Menu(MenuAct) }
+
+pub fn PopupMenu.apply(mut menu_: PopupMenu, act: PopupAct) -> PopupDone {
+    let rows = popup_rows(menu_)
+    match act {
+        .Menu(event) => match menu_.state.apply(event, rows) {
+            .Nothing => .Nothing
+            .Closed => .Closed
+            .Picked(i) => .Picked(menu_.items[i.to_u64()].id.clone())
+        }
+    }
+}
+
+priv fn popup_rows(menu_: PopupMenu) -> Vec<MenuItem> {
+    let rows: Vec<MenuItem> = []
+    let ticks = menu_.items.any { item => item.ticked }
+    for i in 0..menu_.items.len() {
+        let item = menu_.items[i]
+        rows.push(MenuItem {
+            id: i.to_u32(), title: item.title.clone(), icon: popup_symbol(item.symbol),
+            rule: item.separator, enabled: item.enabled, tickable: ticks && item.symbol.is_empty(), ticked: item.ticked
+        })
+    }
+    move rows
+}
+
+priv fn popup_symbol(symbol: str) -> Option<Icon> {
+    match symbol {
+        "folder" => .Some(kit.icons.FOLDER)
+        "doc.on.clipboard" | "link" => .Some(kit.icons.COPY)
+        "pencil" | "square.and.pencil" => .Some(kit.companion.icons.PENCIL)
+        "arrow.clockwise" => .Some(kit.companion.icons.UNDO)
+        "rectangle.split.2x1" => .Some(kit.icons.SIDEBAR)
+        _ => .None
+    }
+}
+
+/// Menu at the model's anchor, last in the root stack.
+pub fn popup_menu<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, model: PopupMenu,
+    least: f32, wrap: PopupAct -> Msg) {
+    let rows = popup_rows(model)
+    kit.menu(mut v, p, key, label, model.state, rows, least) { act => wrap(.Menu(act)) }
+}

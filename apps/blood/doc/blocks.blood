@@ -1,0 +1,398 @@
+namespace doc
+
+priv struct Notes {
+    priv defs: Map<str, str> = Map.new<str, str>()
+    priv numbers: Map<str, u64> = Map.new<str, u64>()
+    priv order: Vec<str> = []
+}
+
+priv struct Ctx {
+    priv base: str
+    priv title: Option<str> = .None
+    priv notes: Notes = Notes {}
+    priv html_depth: u64 = 0
+    priv details: u64 = 0
+    priv code_id: u64 = 0
+}
+
+priv struct Disclosure {
+    priv id: u64
+    priv open: bool
+    priv summary: Vec<Inline> = []
+    priv parent: Vec<Block> = []
+}
+
+priv struct Frame {
+    priv blocks: Vec<Block> = []
+    priv disclosures: Vec<Disclosure> = []
+    priv ignored: u64 = 0
+    priv defs: Vec<Definition> = []
+    priv alert: Option<AlertKind> = .None
+    priv title: Option<str> = .None
+    priv quote: bool = false
+    priv first: bool = true
+    priv list: List = List { ordered: false, start: 1, tight: true, depth: 0 }
+    priv task: Option<bool> = .None
+}
+
+priv struct Reader {
+    priv frames: Vec<Frame> = []
+    priv current: Frame = Frame {}
+    priv depth: u64 = 0
+    priv nesting: u64 = 1
+    priv overflow: u64 = 0
+    priv flat: str = ""
+}
+
+priv fn frontmatter_title(raw: str) -> Option<str> {
+    for line in raw.lines() {
+        if !line.starts_with("title:") { continue }
+        let v = trim(line[6..])
+        let lo: u64 = 0
+        let hi = v.len()
+        while lo < hi && v.byte(lo) is '"' | '\'' { lo += 1 }
+        while hi > lo && v.byte(hi - 1) is '"' | '\'' { hi -= 1 }
+        let value = trim(v[lo..hi])
+        if !value.is_empty() { return .Some(value.to_owned()) }
+    }
+    .None
+}
+
+priv fn frontmatter(s: str, mut ctx: Ctx) -> u64 {
+    let start: u64 = if s.starts_with("---\n") { 4 } else if s.starts_with("---\r\n") { 5 } else { return 0 }
+    while (try s.find_from("\n---", start)).ok() is .Some(pos) {
+        start = pos + 4
+        if start == s.len() || s.byte(start) == '\n' || (s.byte(start) == '\r' && start + 1 < s.len() && s.byte(start + 1) == '\n') {
+            ctx.title = frontmatter_title(s[..start])
+            return start
+        }
+    }
+    0
+}
+
+priv fn footnote_defs(s: str, mut notes: Notes) -> str {
+    let lines = s.split("\n")
+    let out = ""
+    let fence: u8 = 0
+    let width: u64 = 0
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim_view()
+        if !line.is_empty() && line.byte(0) is '`' | '~' {
+            let n: u64 = 1
+            while n < line.len() && line.byte(n) == line.byte(0) { n += 1 }
+            if fence == 0 && n >= 3 {
+                fence = line.byte(0)
+                width = n
+            } else if fence == line.byte(0) && n >= width && n == line.len() { fence = 0 }
+        }
+        if i != 0 { out.push("\n") }
+        let end = if fence == 0 && line.starts_with("[^") && !lines[i].starts_with("    ") {
+            line.find("]:") ?? 0
+        } else { 0 }
+        if end <= 2 {
+            out.push(lines[i])
+            i += 1
+            continue
+        }
+        let key = line[2..end].lower()
+        let body = line[end + 2..].trim()
+        i += 1
+        let blanks: u64 = 0
+        while i < lines.len() {
+            if lines[i].trim_view().is_empty() { blanks += 1 }
+            else if lines[i].starts_with("    ") || lines[i].starts_with("\t") {
+                for _ in 0..=blanks { body.push("\n") }
+                blanks = 0
+                let skip: u64 = if lines[i].starts_with("\t") { 1 } else { 4 }
+                body.push(lines[i][skip..])
+            } else if blanks == 0 && !line_interrupts_note(lines[i]) {
+                body.push("\n")
+                body.push(lines[i])
+            } else { break }
+            i += 1
+        }
+        if !notes.defs.contains(key) { notes.defs.insert(move key, move body) }
+    }
+    out
+}
+
+priv fn line_interrupts_note(s: str) -> bool {
+    let line = s.trim_view()
+    if line.starts_with("[^") && line.contains("]:") { return true }
+    for prefix in ["#", ">","- ", "+ ", "* ", "---", "***", "___", "1.", "1)", "```", "~~~", "<"] {
+        if line.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv fn parse_document(text: str, base: str) -> Doc {
+    let ctx = Ctx { base: base.clone() }
+    let blocks = parse_blocks(text, mut ctx, 1)
+    let notes: Vec<Footnote> = []
+    let i: u64 = 0
+    while i < ctx.notes.order.len() {
+        let key = ctx.notes.order[i].clone()
+        let body = ctx.notes.defs.remove(key) ?? ""
+        let bs = parse_blocks(body, mut ctx, 2)
+        i += 1
+        notes.push(Footnote { label: "$i", blocks: bs })
+    }
+    if !notes.is_empty() { blocks.push(.Footnotes(notes)) }
+    finish(move blocks, ctx.title, ctx.details)
+}
+
+priv fn parse_blocks(text: str, mut ctx: Ctx, nesting: u64) -> Vec<Block> {
+    let offset: u64 = if text.starts_with("﻿") { 3 } else { 0 }
+    let s: view str = text[offset..]
+    let start = frontmatter(s, mut ctx)
+    let body: view str = s[start..]
+    if body.contains("[^") && body.contains("]:") {
+        let content = footnote_defs(body, mut ctx.notes)
+        return parse_markdown_blocks(content, mut ctx, nesting)
+    }
+    parse_markdown_blocks(body, mut ctx, nesting)
+}
+
+priv fn parse_markdown_blocks(s: str, mut ctx: Ctx, nesting: u64) -> Vec<Block> {
+    let reader = Reader { nesting }
+    md.parse_reader(s) { batch, sc =>
+        sc.math_dollars(true)
+        sc.footnotes(!ctx.notes.defs.is_empty())
+        for ev in batch.events {
+            event(mut reader, ev, batch, mut sc, mut ctx)
+        }
+    }
+    if !trim(reader.flat).is_empty() {
+        reader.current.blocks.push(.Paragraph([.Text(std.mem.take(mut reader.flat))]))
+    }
+    close_all(mut reader)
+    reader.current.blocks
+}
+
+priv fn flush_defs(mut f: Frame) {
+    if !f.defs.is_empty() { f.blocks.push(.Definitions(std.mem.take(mut f.defs))) }
+}
+
+priv fn close_details(mut r: Reader) {
+    let .Ok(d) = try r.current.disclosures.pop() else { return }
+    flush_defs(mut r.current)
+    let blocks = std.mem.replace(mut r.current.blocks, move d.parent)
+    let summary: Vec<Inline> = if d.summary.is_empty() { [.Text("Details")] } else { d.summary }
+    r.current.blocks.push(.Details { id: d.id, open: d.open, summary, blocks })
+    r.nesting -= 1
+}
+
+priv fn close_all(mut r: Reader) {
+    flush_defs(mut r.current)
+    while !r.current.disclosures.is_empty() { close_details(mut r) }
+}
+
+priv fn start_container(mut r: Reader, move frame: Frame) {
+    let parent = std.mem.replace(mut r.current, move frame)
+    r.frames.push(move parent)
+    r.nesting += 1
+}
+
+priv fn end_item(mut r: Reader) {
+    close_all(mut r)
+    let blocks = std.mem.take(mut r.current.blocks)
+    r.current.list.items.push(Item { blocks, task: r.current.task })
+}
+
+priv fn end_container(mut r: Reader) {
+    if r.current.quote { close_all(mut r) }
+    else {
+        end_item(mut r)
+        r.depth -= 1
+    }
+    let parent = r.frames.pop() ?? Frame {}
+    let frame = std.mem.replace(mut r.current, move parent)
+    r.nesting -= 1
+    if !frame.quote { r.current.blocks.push(.List(frame.list)) }
+    else if frame.alert is .Some(kind) { r.current.blocks.push(.Alert(kind, frame.title, frame.blocks)) }
+    else { r.current.blocks.push(.Quote(frame.blocks)) }
+}
+
+priv fn table_row(mut sc: md.Inlines, text: [u8], n: u64, mut ctx: Ctx, mut padding: u64) -> Vec<Vec<Inline>> {
+    let cells: Vec<md.Span> = []
+    md.reader_cells(text, mut cells)
+    let row: Vec<Vec<Inline>> = []
+    for cell in cells {
+        if row.len() == n { break }
+        row.push(inlines(mut sc, cell.slice(text), true, mut ctx))
+    }
+    while row.len() < n && padding > 0 {
+        row.push([])
+        padding -= 1
+    }
+    row
+}
+
+priv fn table_block(mut sc: md.Inlines, text: [u8], cols: [md.TableColumn], start: u64, mut ctx: Ctx) -> Block {
+    let t = Table {}
+    for col in cols {
+        t.aligns.push(match col.align {
+            .Left => .Left
+            .Right => .Right
+            .Center => .Center
+            .None => .None
+        })
+        t.head.push(inlines(mut sc, col.cell.slice(text), true, mut ctx))
+    }
+    let at = start
+    let padding: u64 = 500_000
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        t.rows.push(table_row(mut sc, text[at..end], cols.len(), mut ctx, mut padding))
+        at = end + 1
+    }
+    .Table(t)
+}
+
+priv fn code_block(info: [u8], raw: [u8], mut ctx: Ctx) -> Block {
+    let lang = ""
+    for c in md.unescape(info).trim().chars() {
+        if std.text.is_whitespace(c) || c is '{' | ',' { break }
+        lang.push_char(c)
+    }
+    lang = std.text.ascii_lower_str(lang)
+    let n = raw.len()
+    if n > 0 && raw[n - 1] == '\n' { n -= 1 }
+    let text = std.text.from_utf8_lossy(raw[..n])
+    if lang == "mermaid" { return .Mermaid(text) }
+    if lang == "math" { return .Math(text) }
+    ctx.code_id += 1
+    let id = std.hash.fnv1a_from(std.hash.fnv1a(lang) ^ ctx.code_id, text)
+    let source = CodeSource { id, lang, text }
+    .Code(CodeChunk { source, range: Range { end: n }, part: .Whole })
+}
+
+priv fn alert(mut frame: Frame, s: str) -> u64 {
+    if !s.starts_with("[!") { return 0 }
+    let close = s.find("]") ?? 0
+    if close <= 2 || close > 11 { return 0 }
+    let kind: AlertKind = match s[2..close].lower() {
+        "note" => .Note
+        "tip" => .Tip
+        "important" => .Important
+        "caution" => .Caution
+        "warning" => .Warning
+        _ => return 0
+    }
+    frame.alert = .Some(kind)
+    let end = s.find("\n") ?? s.len()
+    let title = trim(s[close + 1..end])
+    if !title.is_empty() { frame.title = .Some(md.unescape(title)) }
+    std.num.min(end + 1, s.len())
+}
+
+priv fn description(mut f: Frame, s: str, mut sc: md.Inlines, mut ctx: Ctx) -> bool {
+    let first = s.find("\n: ") ?? s.len()
+    if first == s.len() && !s.starts_with(": ") { return false }
+    let term: Vec<Inline> = []
+    let at: u64 = 0
+    if s.starts_with(": ") {
+        if f.blocks.is_empty() || !(f.blocks[f.blocks.len() - 1] is .Paragraph(_)) { return false }
+        let b = f.blocks.pop() ?? Block.Rule
+        match move b { .Paragraph(xs) => { term = xs }, _ => return false }
+    } else {
+        term = inlines(mut sc, s[..first], false, mut ctx)
+        at = first + 1
+    }
+    let d = Definition { term }
+    while at < s.len() {
+        let end = s.find_from("\n: ", at + 2) ?? s.len()
+        let bs: Vec<Block> = []
+        paragraph_blocks(inlines(mut sc, s[at + 2..end], false, mut ctx), mut bs)
+        d.details.push(move bs)
+        at = end + 1
+    }
+    f.defs.push(move d)
+    true
+}
+
+priv fn flatten(mut r: Reader, ev: md.Block, batch: md.Batch, mut sc: md.Inlines, mut ctx: Ctx) {
+    match ev {
+        .Quote(count) => { r.overflow += count }
+        .Item { position: .First(_), .. } => { r.overflow += 1 }
+        .Heading { text, .. } | .Para { text, .. } => {
+            if !r.flat.is_empty() && !r.flat.ends_with(" ") { r.flat.push(" ") }
+            walk(inlines(mut sc, text.slice(batch.text), false, mut ctx), true, mut r.flat)
+        }
+        .Code { text, .. } => r.flat.push(std.text.from_utf8_lossy(text.slice(batch.text)))
+        _ => ()
+    }
+}
+
+priv fn end_containers(mut r: Reader, count: u64) {
+    let skip = std.num.min(count, r.overflow)
+    r.overflow -= skip
+    if skip == count { return }
+    if !trim(r.flat).is_empty() { r.current.blocks.push(.Paragraph([.Text(std.mem.take(mut r.flat))])) }
+    for _ in skip..count { end_container(mut r) }
+}
+
+priv fn event(mut r: Reader, ev: md.Block, batch: md.Batch, mut sc: md.Inlines, mut ctx: Ctx) {
+    if ev is .EndQuote(count) {
+        end_containers(mut r, count)
+        return
+    }
+    if ev is .EndList { count, .. } {
+        end_containers(mut r, count)
+        return
+    }
+    if r.nesting > MAX_NESTING && !(r.overflow == 0 && (ev is .EndItem | .Item { position: .Next, .. })) {
+        flatten(mut r, ev, batch, mut sc, mut ctx)
+        return
+    }
+    let check_alert = r.current.quote && r.current.first
+    r.current.first = false
+    if ev is .Para { text, .. } {
+        let raw = std.text.from_utf8_lossy(text.slice(batch.text))
+        let start = if check_alert { alert(mut r.current, raw) } else { 0 }
+        let s: view str = raw[start..]
+        if description(mut r.current, s, mut sc, mut ctx) { return }
+        flush_defs(mut r.current)
+        paragraph_blocks(inlines(mut sc, s, false, mut ctx), mut r.current.blocks)
+        return
+    }
+    if ev is .Code { indented: true, text, .. } && !r.current.defs.is_empty() {
+        let raw = std.text.from_utf8_lossy(text.slice(batch.text))
+        let n = r.current.defs.len() - 1
+        let last = r.current.defs[n].details.len() - 1
+        let extra = parse_blocks(raw, mut ctx, r.nesting + 1)
+        r.current.defs[n].details[last].append_move(move extra)
+        return
+    }
+    flush_defs(mut r.current)
+    match ev {
+        .Quote(count) => {
+            let n = std.num.min(count, MAX_NESTING + 1 - r.nesting)
+            for _ in 0..n { start_container(mut r, Frame { quote: true }) }
+            r.overflow = count - n
+        }
+        .Item { kind, position, task } => {
+            if position is .First(fit) {
+                let start = match kind { .Ordered(n) => n, .Bullet => 1 }
+                let list = List { ordered: kind is .Ordered(_), start, tight: fit is .Tight, depth: r.depth }
+                start_container(mut r, Frame { list })
+                r.depth += 1
+            }
+            r.current.task = match task { .Checked => .Some(true), .Unchecked => .Some(false), .None => .None }
+        }
+        .EndItem => end_item(mut r)
+        .Heading { level, text } => {
+            let xs = inlines(mut sc, text.slice(batch.text), false, mut ctx)
+            r.current.blocks.push(.Heading { level: level.to_u8(), inlines: xs })
+        }
+        .Code { info, text, .. } => r.current.blocks.push(code_block(info.slice(batch.text), text.slice(batch.text), mut ctx))
+        .Table { text, layout } => {
+            let cols = batch.columns[layout.start..layout.end]
+            r.current.blocks.push(table_block(mut sc, text.slice(batch.text), cols, layout.body, mut ctx))
+        }
+        .Rule => r.current.blocks.push(.Rule)
+        .Raw(text) => disclosures(mut r, std.text.from_utf8_lossy(text.slice(batch.text)), mut ctx)
+        _ => ()
+    }
+}

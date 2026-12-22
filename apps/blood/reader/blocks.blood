@@ -1,0 +1,469 @@
+/// Blocks drawn on Blood's `ui`. Every text goes through `Ctx.text`, which numbers it, so find can
+/// address a match as row, text and range: `reader.texts` walks the blocks in the same order.
+namespace reader.blocks
+
+/// What the blocks of one row are drawn with.
+pub struct Ctx {
+    pub p: look.Palette
+    pub st: reader.ReadStyle
+    pub pane: u64
+    pub row: u64
+    /// The row's find matches.
+    pub hits: view Vec<reader.Hit>
+    pub copied: Option<u64>
+    /// The `<details>` the reader opened or closed.
+    pub toggled: view Set<u64>
+    /// The picture in this row that's open large.
+    pub zoomed: Option<u64>
+}
+
+/// A plain box: a rule, or the bar beside a quote.
+pub fn slab(mut v: ui.View<reader.Msg>, key: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId) {
+    v.col(key, ui.Box { w, h, style }) { mut v => {} }
+    v.decorative()
+}
+
+/// The texts and pictures of the row drawn so far, numbered as `reader.texts` and
+/// `reader.pictures` number them.
+pub struct Count { pub texts: u64 = 0, pub pictures: u64 = 0 }
+
+priv const CLEAR: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+
+/// How a paragraph is set: its type and ink, the width it wraps at, and where its lines stand.
+@derive(Copy)
+pub struct Setting {
+    pub ty: kit.Type
+    pub ink: ui.Color
+    pub width: f32
+    pub align: ui.TextAlign = .Left
+    pub anywhere: bool = false
+    /// Code: one line for each of its own, however long.
+    pub single: bool = false
+}
+
+/// Adds the ends of `r` to the places a text's look may change.
+priv fn cut(mut cuts: Vec<u64>, r: doc.Range) {
+    cuts.push(r.start)
+    cuts.push(r.end)
+}
+
+priv fn inside(r: doc.Range, at: u64) -> bool { at >= r.start && at < r.end }
+
+/// `flat`'s looks as the kit draws them: stretches in order, none over another.
+pub fn spans(c: Ctx, flat: reader.inline.Flat, base: kit.Type, color: ui.Color) -> Vec<kit.Span> {
+    let cuts: Vec<u64> = []
+    for s in flat.spans { cut(mut cuts, doc.Range { start: s.start, end: s.end }) }
+    for l in flat.links { cut(mut cuts, l.range) }
+    for r in flat.strikes { cut(mut cuts, r) }
+    for r in flat.raised { cut(mut cuts, r.range) }
+    cuts.sort()
+    let out: Vec<kit.Span> = []
+    let look: u64 = 0
+    for i in 1..cuts.len() {
+        let from = cuts[i - 1]
+        let to = cuts[i]
+        if from >= to { continue }
+        while look < flat.spans.len() && flat.spans[look].end <= from { look += 1 }
+        let span = kit.Span { from, to, ty: base, color }
+        if look < flat.spans.len() && flat.spans[look].start <= from { dress(c, flat.spans[look], base, mut span) }
+        for k in 0..flat.links.len() { if inside(flat.links[k].range, from) { span.link = k.to_u32() + 1 } }
+        for r in flat.strikes { if inside(r, from) { span.strike = true } }
+        for r in flat.raised { if inside(r.range, from) { span.raise = r.by } }
+        out.push(span)
+    }
+    out
+}
+
+/// Gives `out` the look `s` names.
+priv fn dress(c: Ctx, s: reader.inline.Span, base: kit.Type, mut out: kit.Span) {
+    if s.mono { out.ty = kit.code(base.size).lh_pt(base.line_height()) }
+    if s.weight > 0.0 { out.ty = out.ty.weighted(s.weight) }
+    if s.size > 0.0 { out.ty = out.ty.sized(s.size) }
+    if s.italic { out.ty = out.ty.slanted() }
+    match s.ink {
+        .Own => {}
+        .Secondary => out.color = c.p.secondary
+        .Accent => out.color = c.p.accent_text
+        .Code(i) => out.color = c.p.syntax[i.to_u64()]
+    }
+    match s.underline {
+        .None => {}
+        .Plain => {
+            out.underline = true
+            out.under = c.p.wash(c.p.text, 0.6)
+        }
+        .Link => {
+            out.underline = true
+            out.under = c.p.wash(c.p.accent_text, 0.4)
+        }
+    }
+    if s.marked { out.bg = c.p.mark }
+    if s.boxed {
+        out.bg = c.p.inline_code_bg
+        out.halo = 3.0
+    }
+}
+
+/// A text with its links, strikes and find highlights.
+pub fn text(c: Ctx, mut n: Count, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
+    let index = n.texts
+    n.texts += 1
+    let hits: Vec<kit.Hit> = []
+    for i in 0..c.hits.len() {
+        let h = c.hits[i]
+        if h.text == index { hits.push(kit.Hit { from: h.range.start, to: h.range.end, current: h.current }) }
+    }
+    let looks = spans(c, flat, set.ty, set.ink)
+    let laid = kit.lay(mut v, flat.text, looks, set.ty,
+        kit.Wrap { width: set.width, anywhere: set.anywhere, single: set.single, align: set.align })
+    let width = if set.single { std.num.max(laid.width, set.width) } else { set.width }
+    let over = kit.Over {
+        hit_color: c.p.find_match, current_color: c.p.find_current, hit_ink: c.p.text, current_ink: c.p.on_find_current
+    }
+    v.col("t", ui.Box { w: .Fixed(width), h: .Fixed(laid.height()) }) { mut v =>
+        kit.paint_over(mut v, flat.text, looks, set.ty, set.ink, laid, 0.0, 0.0, over, hits)
+    }
+    if !flat.links.is_empty() {
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => {
+                    let at = kit.link_at(looks, laid, e.x - e.rect.x, e.y - e.rect.y)
+                    if at == 0 { ui.Reply.Pass } else { ui.Reply.Send(reader.Msg.Link(flat.links[at.to_u64() - 1].to.clone())) }
+                }
+                _ => ui.Reply.Pass
+            }
+        }
+    }
+    v.describe(0u8, flat.text)
+}
+
+priv fn paragraph(c: Ctx, mut n: Count, inlines: [doc.Inline], weight: f32, ink: ui.Color, width: f32, mut v: ui.View<reader.Msg>) {
+    let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size: c.st.size, base_weight: weight })
+    text(c, mut n, flat, Setting { ty: c.st.body_type(weight), ink, width }, mut v)
+}
+
+/// Blocks inside a quote, list item or footnote, the gaps between them `scale` times the body
+/// size per unit: `BLOCK_GAP` is as at the top level.
+pub fn blocks(c: Ctx, mut n: Count, list: [doc.Block], width: f32, ink: ui.Color, depth: u64, scale: f32, mut v: ui.View<reader.Msg>) {
+    let gaps = doc.gaps(list)
+    for i in 0..list.len() {
+        let gap = std.f32.round(gaps[i].to_f32() * c.st.size * scale)
+        v.col_ix(i, ui.Box { w: .Fixed(width), pad: ui.Insets { top: gap } }) { mut v =>
+            block(c, mut n, list[i], width, ink, depth, mut v)
+        }
+    }
+}
+
+pub fn block(c: Ctx, mut n: Count, b: doc.Block, width: f32, ink: ui.Color, depth: u64, mut v: ui.View<reader.Msg>) {
+    let p = c.p
+    let st = c.st
+    match b {
+        .Heading { level, inlines, .. } => {
+            let size = st.fitted_heading_size(level)
+            let weight: f32 = if level <= 2 { 700.0 } else { 600.0 }
+            let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size, base_weight: weight })
+            flat.math_size = .Some(st.heading_size(level))
+            text(c, mut n, flat, Setting {
+                ty: kit.reading(size, weight).lh_pt(st.heading_line(level))
+                ink: if level == 6 { p.secondary } else { ink }, width
+            }, mut v)
+        }
+        .Paragraph(inlines) => paragraph(c, mut n, inlines, 400.0, ink, width, mut v)
+        .Code(chunk) => code(c, mut n, chunk.text(), chunk.source.lang, chunk.part, .Some(chunk.source.id), chunk.source.text, width, mut v)
+        // A diagram's source, until the kit can draw its paths.
+        .Mermaid(src) => code(c, mut n, src, "mermaid", .Whole, .None, src, width, mut v)
+        .Math(tex) => {
+            let flat = reader.inline.Flat { text: reader.inline.trim(tex).to_owned() }
+            text(c, mut n, flat, Setting { ty: st.code_type(st.code_size()), ink: p.secondary, width, align: .Center }, mut v)
+        }
+        .Quote(list) => {
+            let bar = v.style(ui.Style { bg: .Some(p.quote_bar), radius: p.r(1.5) })
+            v.row("quote", ui.Box { w: .Fixed(width) }) { mut v =>
+                reader.blocks.slab(mut v, "bar", .Fixed(3.0), .Fill, bar)
+                v.col("in", ui.Box { pad: ui.Insets { left: 15.0, top: 2.0, bottom: 2.0 } }) { mut v =>
+                    blocks(c, mut n, list, width - 18.0, p.secondary, depth, reader.BLOCK_GAP, mut v)
+                }
+            }
+        }
+        .Alert(kind, title, list) => alert(c, mut n, kind, title, list, width, ink, depth, mut v)
+        .List(l) => list_of(c, mut n, l, width, ink, depth, mut v)
+        .Definitions(defs) => {
+            let indent = std.f32.round(st.size * 1.4)
+            v.col("defs", ui.Box { w: .Fixed(width), gap: st.block_spacing() }) { mut v =>
+                for i in 0..defs.len() {
+                    v.col_ix(i, ui.Box { gap: std.f32.round(st.size * 0.25) }) { mut v =>
+                        v.col("term", ui.Box {}) { mut v => paragraph(c, mut n, defs[i].term, 600.0, ink, width, mut v) }
+                        for k in 0..defs[i].details.len() {
+                            v.col_ix(k, ui.Box { pad: ui.Insets { left: indent } }) { mut v =>
+                                blocks(c, mut n, defs[i].details[k], width - indent, ink, depth, reader.BLOCK_GAP, mut v)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .Details { id, open, summary, blocks: list } => {
+            let shown = open != c.toggled.contains(id)
+            let line = st.body_line()
+            let indent = std.f32.round(st.size * 1.5)
+            let head = v.style(kit.Skin { fill: CLEAR, hover: p.hover, press: p.selected, ink }.style(p.r(4.0), true))
+            v.col("details-${c.pane}-$id-group", ui.Box { w: .Fixed(width) }) { mut v =>
+                v.row("details-${c.pane}-$id", ui.Box { style: head }) { mut v =>
+                    kit.press(mut v, reader.Msg.Details(id), reader.inline.plain(summary), if shown { ui.EXPANDED } else { 0u8 }, "")
+                    v.row("mark", ui.Box { w: .Fixed(indent), h: .Fixed(line), align: .Center }) { mut v =>
+                        kit.icon(mut v, "chevron", if shown { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT },
+                            std.f32.round(st.size * 0.9), p.secondary)
+                    }
+                    v.col("summary", ui.Box {}) { mut v => paragraph(c, mut n, summary, 400.0, ink, width - indent, mut v) }
+                }
+                if shown {
+                    v.col("body", ui.Box { pad: ui.Insets { left: indent, top: st.block_spacing() } }) { mut v =>
+                        blocks(c, mut n, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v)
+                    }
+                }
+            }
+            if !shown {
+                // Hidden texts and pictures still count.
+                let hidden: Vec<str> = []
+                for inner in list {
+                    reader.texts(inner, mut hidden)
+                    n.pictures += reader.picture_count(inner)
+                }
+                n.texts += hidden.len()
+            }
+        }
+        .Table(t) => reader.table.draw(c, mut n, t, width, ink, mut v)
+        .Images(images) => pictures(c, mut n, images, width, mut v)
+        .Rule => {
+            let rule = v.style(ui.Style { bg: .Some(p.strong_line) })
+            reader.blocks.slab(mut v, "rule", .Fixed(width), .Fixed(1.0), rule)
+        }
+        .Footnotes(notes) => footnotes(c, mut n, notes, width, depth, mut v)
+    }
+}
+
+priv fn alert(c: Ctx, mut n: Count, kind: doc.AlertKind, title: Option<str>, list: [doc.Block], width: f32, ink: ui.Color, depth: u64,
+    mut v: ui.View<reader.Msg>) {
+    let p = c.p
+    let st = c.st
+    let (tint, label) = p.alert(kind)
+    let named = ""
+    let emoji = ""
+    let icon_only = false
+    if title is .Some(t) {
+        if doc.is_icon(t) {
+            icon_only = true
+            if t != "•" { emoji = t.clone() }
+        } else { named = t.clone() }
+    }
+    if named.is_empty() { named = label.upper() }
+    let gutter = if emoji.is_empty() { 0.0 } else { std.f32.round(st.size * 1.75) }
+    let size = std.num.max(std.f32.round(st.size * 0.72), 11.0)
+    let card = v.style(ui.Style { bg: .Some(p.wash(tint, if p.dark { 0.09 } else { 0.06 })), radius: p.r(6.0), clip_children: true })
+    let bar = v.style(ui.Style { bg: .Some(tint) })
+    v.row("note", ui.Box { w: .Fixed(width), style: card }) { mut v =>
+        kit.say(mut v, label, 0u8, "note")
+        reader.blocks.slab(mut v, "bar", .Fixed(3.0), .Fill, bar)
+        v.col("in", ui.Box { gap: 6.0, pad: ui.Insets { left: 15.0, right: 16.0, top: 12.0, bottom: 12.0 } }) { mut v =>
+            if !icon_only {
+                v.row("title", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    kit.icon(mut v, "icon", alert_icon(kind), std.f32.round(st.size * 0.95), tint)
+                    kit.label(mut v, "name", named, kit.sans(size, kit.SEMIBOLD), tint)
+                }
+            }
+            v.row("body", ui.Box {}) { mut v =>
+                if !emoji.is_empty() {
+                    v.row("emoji", ui.Box { w: .Fixed(gutter), h: .Fixed(st.body_line()), align: .Center }) { mut v =>
+                        kit.label(mut v, "e", emoji, kit.sans(st.size * 1.1, kit.REGULAR), ink)
+                    }
+                }
+                v.col("blocks", ui.Box {}) { mut v =>
+                    blocks(c, mut n, list, width - 37.0 - gutter, ink, depth, reader.BLOCK_GAP, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn alert_icon(kind: doc.AlertKind) -> kit.Icon {
+    match kind {
+        .Note => kit.icons.ALERT_NOTE
+        .Tip => kit.icons.ALERT_TIP
+        .Important => kit.icons.ALERT_IMPORTANT
+        .Warning => kit.icons.ALERT_WARNING
+        .Caution => kit.icons.ALERT_CAUTION
+    }
+}
+
+/// Bullets and numbers share one gutter, so every list's text starts at the same place; a number
+/// too wide for it hangs out to the left, as a browser's list marker does.
+priv fn list_of(c: Ctx, mut n: Count, l: doc.List, width: f32, ink: ui.Color, depth: u64, mut v: ui.View<reader.Msg>) {
+    let p = c.p
+    let st = c.st
+    let marker = std.f32.round(st.size * 1.4)
+    let line = st.body_line()
+    let gap = if l.tight { std.f32.round(st.size * 0.25) } else { st.block_spacing() }
+    let scale: f32 = if l.tight { 0.25 } else { reader.BLOCK_GAP }
+    v.col("list", ui.Box { w: .Fixed(width), gap }) { mut v =>
+        for i in 0..l.items.len() {
+            v.row_ix(i, ui.Box {}) { mut v =>
+                v.row("marker", ui.Box { w: .Fixed(marker), h: .Fixed(line), align: .Center }) { mut v =>
+                    if l.items[i].task is .Some(done) {
+                        let size = std.f32.round(st.size * 0.95)
+                        let tick = v.style(if done { ui.Style { bg: .Some(p.accent), radius: p.r(4.0) } }
+                            else { ui.Style { border: .Some(p.tertiary), border_w: 1.5, radius: p.r(4.0) } })
+                        v.row("task", ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: tick }) { mut v =>
+                            kit.say(mut v, if done { "Done" } else { "Not done" }, 0u8, "")
+                            if done { kit.icon(mut v, "check", kit.icons.CHECK, size - 3.0, p.on_accent) }
+                        }
+                    } else if l.ordered {
+                        let number = "${l.start + i}."
+                        let ty = st.body_type(400.0).tabular()
+                        kit.line_aligned(mut v, "number", number, ty, p.secondary, .Fixed(marker - 6.0), .Right)
+                    } else {
+                        let bullet = if depth == 0 { "•" } else if depth == 1 { "◦" } else { "▪" }
+                        // Charter has only the first of them, and Blood doesn't look for the others elsewhere.
+                        let ty = if depth == 0 { st.body_type(400.0) } else { kit.sans(st.size, kit.REGULAR).lh_pt(line) }
+                        kit.line_aligned(mut v, "bullet", bullet, ty, p.secondary, .Fixed(marker), .Center)
+                        v.decorative()
+                    }
+                }
+                v.col("body", ui.Box {}) { mut v =>
+                    blocks(c, mut n, l.items[i].blocks, width - marker, ink, depth + 1, scale, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn footnotes(c: Ctx, mut n: Count, notes: [doc.Footnote], width: f32, depth: u64, mut v: ui.View<reader.Msg>) {
+    let p = c.p
+    let small = Ctx { st: c.st.footnotes(), ..c }
+    let line = small.st.body_line()
+    let rule = v.style(ui.Style { bg: .Some(p.line) })
+    v.col("notes", ui.Box { w: .Fixed(width), gap: 6.0 }) { mut v =>
+        v.col("top", ui.Box { pad: ui.Insets { bottom: 10.0 } }) { mut v => reader.blocks.slab(mut v, "rule", .Fill, .Fixed(1.0), rule) }
+        for i in 0..notes.len() {
+            v.row("fn-${c.pane}-${notes[i].label}", ui.Box {}) { mut v =>
+                kit.line(mut v, "n", "${notes[i].label}.", small.st.body_type(400.0).tabular(), p.tertiary, .Fixed(28.0))
+                v.col("body", ui.Box { w: .Fixed(width - 56.0) }) { mut v =>
+                    blocks(small, mut n, notes[i].blocks, width - 56.0, p.secondary, depth, reader.BLOCK_GAP, mut v)
+                }
+                // Back to where it's referenced.
+                kit.line_aligned(mut v, "back", "↩", kit.sans(small.st.size, kit.MEDIUM).lh_pt(line), p.accent_text, .Fixed(28.0), .Right)
+                v.on_click(reader.Msg.Link("#fnref-${notes[i].label}"))
+                v.name("Back to reference")
+            }
+        }
+    }
+}
+
+/// Highlighted code is kept to what's quick to colour.
+priv const MOST_HIGHLIGHTED: u64 = 400_000
+
+priv fn code(c: Ctx, mut n: Count, src: str, lang: str, part: doc.Part, id: Option<u64>, whole: str, width: f32, mut v: ui.View<reader.Msg>) {
+    let p = c.p
+    let st = c.st
+    let flat = reader.inline.Flat { text: if src.is_empty() { " " } else { src.clone() } }
+    if src.len() < MOST_HIGHLIGHTED {
+        for s in look.highlight(lang, src) {
+            let ink: u8 = match s.tok {
+                .Plain => continue
+                .Comment => 0
+                .Keyword => 1
+                .String => 2
+                .Entity => 3
+                .Constant => 4
+            }
+            flat.spans.push(reader.inline.Span {
+                start: s.start.to_u64(), end: s.end.to_u64(), ink: .Code(ink), weight: if s.tok == .Keyword { 500.0 } else { 0.0 }
+            })
+        }
+    }
+    let top = part is .Whole | .First
+    let bottom = part is .Whole | .Last
+    let r = p.r(8.0)
+    let above: f32 = if top { r } else { 0.0 }
+    let below: f32 = if bottom { r } else { 0.0 }
+    let well = v.style(ui.Style {
+        bg: .Some(p.well), border: .Some(p.line), border_w: 1.0, clip_children: true
+        radii: .Some(ui.CornerRadii { tl: above, tr: above, br: below, bl: below })
+    })
+    let label: Option<str> = if top && id.is_some() { look.display_name(lang) } else { .None }
+    let set = Setting { ty: st.code_type(st.code_size()), ink: p.text, width: width - 28.0, single: true }
+    v.stack("code", ui.Box { w: .Fixed(width), style: well }) { mut v =>
+        v.col("lines", ui.Box {}) { mut v =>
+            if label is .Some(name) {
+                v.row("strip", ui.Box { h: .Fixed(reader.CODE_STRIP), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                    kit.label(mut v, "lang", name, kit.mono(11.0, kit.MEDIUM), p.tertiary)
+                }
+            }
+            v.col("src", ui.Box { pad: ui.Insets {
+                left: 14.0, right: 14.0, top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 }
+            } }) { mut v => text(c, mut n, flat, set, mut v) }
+        }
+        if top && id is .Some(id) {
+            let inset: f32 = if label.is_some() { (reader.CODE_STRIP - reader.COPY_HEIGHT) / 2.0 } else { 6.0 }
+            v.row("over", ui.Box { justify: .End, pad: ui.Insets { top: inset, right: 8.0 } }) { mut v => copy_button(c, id, whole, mut v) }
+        }
+    }
+    if id.is_some() {
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Right, .. } => ui.Reply.Send(reader.Msg.Menu(.Some(whole.clone()), ui.Rect.new(e.x, e.y, 0.0, 0.0)))
+                _ => ui.Reply.Pass
+            }
+        }
+    }
+}
+
+/// Copy, in the corner of a code block: there while the pointer is over the block, and while it
+/// says the code was copied.
+priv fn copy_button(c: Ctx, id: u64, whole: str, mut v: ui.View<reader.Msg>) {
+    let p = c.p
+    let copied = c.copied == .Some(id)
+    let skin = kit.Skin { fill: p.elevated, hover: p.hover, press: p.selected, ink: p.secondary, border: p.line }
+    let st = v.style(ui.Style { opacity: if copied { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true, ..skin.style(p.r(3.0), true) })
+    v.row("copy-${c.pane}-$id", ui.Box { w: .Fixed(70.0), h: .Fixed(reader.COPY_HEIGHT), gap: 4.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.press(mut v, reader.Msg.CopyCode(id, whole.clone()), "Copy Code", 0u8, "")
+        kit.icon(mut v, "icon", if copied { kit.icons.CHECK } else { kit.icons.COPY }, 13.0, p.secondary)
+        kit.face(mut v, "label", if copied { "Copied" } else { "Copy" }, kit.sans(12.0, kit.MEDIUM), p.secondary, p.text)
+    }
+}
+
+/// `size` scaled down to fit `width`, keeping its shape.
+pub fn fit(size: (f32, f32), width: f32) -> (f32, f32) {
+    if size.0 <= width || size.0 <= 0.0 { size } else { (width, size.1 * width / size.0) }
+}
+
+/// A picture's size in a line of text: an icon or badge up to twice the line's height is made no
+/// taller than the line, and anything narrower than `width` keeps its own size.
+pub fn inline_size(size: (f32, f32), line: f32, width: f32) -> (f32, f32) {
+    let (w, h) = size
+    fit(if h > line && h <= line * 2.0 { (w * line / h, line) } else { size }, width)
+}
+
+/// Pictures in a row. Until `media` has them, one that can't be found says so and the rest hold
+/// the place a loading one has.
+priv fn pictures(c: Ctx, mut n: Count, images: [doc.Image], width: f32, mut v: ui.View<reader.Msg>) {
+    let p = c.p
+    let single = images.len() == 1
+    let empty = v.style(ui.Style { bg: .Some(p.well), radius: p.r(4.0) })
+    let gone = v.style(ui.Style { bg: .Some(p.well), radius: p.r(6.0), border: .Some(p.line), border_w: 1.0 })
+    v.row("images", ui.Box { w: .Fixed(width), gap: 6.0, align: .End, justify: if single { .Center } else { .Start } }) { mut v =>
+        for i in 0..images.len() {
+            n.pictures += 1
+            if images[i].src is .Missing {
+                let label = reader.inline.trim(images[i].alt).to_owned()
+                if label.is_empty() { label = "Image" }
+                v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(30.0), max_w: width, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: gone }) { mut v =>
+                    kit.say(mut v, "Missing image: $label", 0u8, "")
+                    kit.icon(mut v, "icon", kit.icons.IMAGE_MISSING, 15.0, p.tertiary)
+                    kit.label(mut v, "name", label, kit.sans(12.0, kit.MEDIUM), p.secondary)
+                }
+            } else {
+                v.row_ix(i, ui.Box { w: .Fixed(if single { 160.0 } else { 80.0 }), h: .Fixed(20.0), style: empty }) { mut v => {} }
+            }
+        }
+    }
+}

@@ -1,0 +1,79 @@
+/// How tall a row will be, guessed without laying it out, so the scroll bar of a long document
+/// holds still as its rows are measured. A little short is better than tall: the list then builds
+/// a few rows too many instead of leaving a gap.
+namespace reader.estimate
+
+priv const CHAR: f32 = 0.45
+
+pub fn height(b: doc.Block, width: f32, st: reader.ReadStyle) -> Option<f32> {
+    let line = st.body_line()
+    .Some(match b {
+        .Heading { level, inlines, .. } => lines(inlines, st.fitted_heading_size(level), width) * st.heading_line(level)
+        .Paragraph(inlines) => lines(inlines, st.size, width) * line
+        .Code(chunk) => {
+            let top: f32 = if !(chunk.part is .Whole | .First) { 0.0 }
+                else if look.display_name(chunk.source.lang).is_some() { reader.CODE_STRIP } else { 12.0 }
+            let count = std.text.count(chunk.text(), "\n") + 1
+            let bottom: f32 = if chunk.part is .Whole | .Last { 12.0 } else { 0.0 }
+            top + count.to_f32() * st.code_type(st.code_size()).line_height() + bottom
+        }
+        .Quote(blocks) => stack(blocks, width - 18.0, st, reader.BLOCK_GAP) + 4.0
+        .Alert(_, title, blocks) => {
+            let bare = title is .Some(t) && doc.is_icon(t)
+            stack(blocks, width - 37.0, st, reader.BLOCK_GAP) + (if bare { 24.0 } else { 30.0 + st.size })
+        }
+        .List(list) => {
+            let gap = if list.tight { std.f32.round(st.size * 0.25) } else { st.block_spacing() }
+            let scale: f32 = if list.tight { 0.25 } else { reader.BLOCK_GAP }
+            let inner = width - std.f32.round(st.size * 1.4)
+            let h = 0.0 - gap
+            for i in list.items { h += std.num.max(stack(i.blocks, inner, st, scale), line) + gap }
+            h
+        }
+        .Table(table) => {
+            let columns = reader.table.columns(table)
+            let h: f32 = if table.head.is_empty() { 0.0 } else { row(table.head, columns, width, st) }
+            for r in table.rows { h += row(r, columns, width, st) }
+            h
+        }
+        .Details { summary, .. } => lines(summary, st.size, width) * line
+        .Rule => 1.0
+        .Footnotes(notes) => {
+            let h: f32 = 11.0
+            for n in notes { h += stack(n.blocks, width - 56.0, st.footnotes(), reader.BLOCK_GAP) + 6.0 }
+            h
+        }
+        .Definitions(_) | .Images(_) | .Mermaid(_) | .Math(_) => return .None
+    })
+}
+
+priv fn row(cells: [Vec<doc.Inline>], columns: u64, width: f32, st: reader.ReadStyle) -> f32 {
+    let n = columns.to_f32()
+    let all: f32 = 0.0
+    for c in cells { all += lines(c, st.size, width / n) }
+    std.num.max(std.f32.floor(all / n), 1.0) * st.table_line() + 14.0
+}
+
+priv fn stack(blocks: [doc.Block], width: f32, st: reader.ReadStyle, scale: f32) -> f32 {
+    let gaps = doc.gaps(blocks)
+    let h: f32 = 0.0
+    for i in 0..blocks.len() {
+        h += (height(blocks[i], width, st) ?? st.size * st.line) + std.f32.round(gaps[i].to_f32() * st.size * scale)
+    }
+    h
+}
+
+priv fn lines(inlines: [doc.Inline], size: f32, width: f32) -> f32 {
+    std.num.max(std.f32.ceil(chars(inlines).to_f32() * size * CHAR / std.num.max(width, size)), 1.0)
+}
+
+priv fn chars(inlines: [doc.Inline]) -> u64 {
+    let n: u64 = 0
+    for i in inlines {
+        match i {
+            .Text(t) | .Code(t) => { for _ in t.chars() { n += 1 } }
+            _ => i.children { list => n += chars(list) }
+        }
+    }
+    n
+}

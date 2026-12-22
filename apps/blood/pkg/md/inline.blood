@@ -40,6 +40,7 @@ pub enum Inline {
     Text { text: [u8] }
     Code { text: [u8] }
     Math { text: [u8] }
+    Footnote { text: [u8] }
     Html { text: [u8] }
     Autolink { kind: AutoKind, text: [u8], safe: bool }
     Open { tag: Tag }
@@ -173,7 +174,9 @@ priv fn link_dest(s: [u8], sc: InlScratch, t: Target) -> [u8] {
 
 /// Reusable inline scratch arenas shared across an entire document render.
 priv struct InlScratch {
+    priv reader: bool = false
     priv dollars: bool = false
+    priv footnotes: bool = false
     priv flavor: Flavor
     priv refs: RefBook
     priv brackets: Vec<Bracket>
@@ -221,7 +224,7 @@ priv fn angle_at(s: [u8], at: u64, flavor: Flavor) -> AutoHit {
 /// source bytes, resolves emphasis in each successful link's scope.
 @overflow(wrap)
 priv fn inl_parse_into(sb: [u8], mut sc: InlScratch) -> bool {
-    let bare: AutoHit = if sc.flavor is .Gfm { bare_next(sb, 0) } else { AUTO_NONE }
+    let bare: AutoHit = if sc.flavor is .Gfm { bare_next(sb, 0, sc.reader) } else { AUTO_NONE }
     let first_hit = inl_special_at_b(sb, 0, auto_start(bare, sb.len))
     if sc.dollars { first_hit = std.bytes.find_byte(sb, 0, first_hit, '$') }
     if first_hit == sb.len { return false }
@@ -253,25 +256,36 @@ priv fn inl_parse_rest_ex(sb: [u8], from: u64, first_hit: u64, initial: AutoHit,
     let tr = TextRun.Empty
     if first_hit > from { tr_push_src(mut tr, mut sc.pool, sb, from, first_hit) }
     let i = first_hit
+    let next_special = first_hit
     while i < slen {
         if stop < i {
             if probe < slen && probe >= i { probe_from = i; stop = auto_probe_min_start(sb, i, probe) }
-            else { probe = INL_NONE; bare = bare_next(sb, i); stop = auto_start(bare, slen) }
+            else { probe = INL_NONE; bare = bare_next(sb, i, sc.reader); stop = auto_start(bare, slen) }
         }
-        let hit = if i == first_hit { i } else { inl_next_special(sb, i, stop, mut mbase, mut mmask) }
+        if i > next_special { next_special = inl_next_special(sb, i, stop, mut mbase, mut mmask) }
+        let hit = std.num.min(next_special, stop)
         if sc.dollars { hit = std.bytes.find_byte(sb, i, hit, '$') }
         if hit > i { tr_push_src(mut tr, mut sc.pool, sb, i, hit); i = hit }
         if i >= slen { break }
-        if i == stop && probe < slen { bare = bare_next_from(sb, probe_from, probe); probe = INL_NONE; stop = auto_start(bare, slen); if i != stop { continue } }
+        if i == stop && probe < slen {
+            bare = bare_next_from(sb, probe_from, probe)
+            probe = INL_NONE
+            stop = auto_start(bare, slen)
+            if i != stop {
+                next_special = inl_next_special(sb, i, stop, mut mbase, mut mmask)
+                continue
+            }
+        }
         if i == stop && auto_is_some(bare) {
             // A bare URL inside a label cannot swallow the closing ']' or
             // its destination. Continue normal inline parsing of that label.
             if sc.brackets.len() > 0 {
-                bare = bare_next(sb, auto_end(bare))
+                bare = bare_next(sb, auto_end(bare), sc.reader)
                 stop = auto_start(bare, slen)
+                next_special = inl_next_special(sb, i, stop, mut mbase, mut mmask)
                 continue
             }
-            let span = bare_finish(sb, bare)
+            let span = bare_finish(sb, bare, sc.reader)
             tr_flush(mut tr, mut sc.toks)
             sc.toks.push(tok_autolink(span))
             i = auto_end(span)
@@ -332,6 +346,16 @@ priv fn inl_parse_rest_ex(sb: [u8], from: u64, first_hit: u64, initial: AutoHit,
             }
             i = i + n
         } else if b == '[' || (b == '!' && i + 1 < slen && sb[i + 1] == '[') {
+            if sc.footnotes && b == '[' && i + 3 < slen && sb[i + 1] == '^' {
+                let stop_at = std.num.min(slen, i + 4000)
+                let end = std.bytes.find_byte2(sb, i + 2, stop_at, ']', '[')
+                if end < stop_at && end > i + 2 && sb[end] == ']' {
+                    tr_flush(mut tr, mut sc.toks)
+                    sc.toks.push(.Html { st: i, en: end + 1 })
+                    i = end + 1
+                    continue
+                }
+            }
             // Without definitions or bare links to suppress, no opener
             // after the last ')' can matter. Search each byte at most once.
             if i >= paren && probe >= slen && !auto_is_some(bare) && sc.refs.map.len() == 0 {
@@ -380,6 +404,11 @@ priv fn inl_parse_rest_ex(sb: [u8], from: u64, first_hit: u64, initial: AutoHit,
                 sc.toks.push(tok_autolink(aspan))
                 i = auto_end(aspan) + 1
             } else if raw_inline_end(sb, i, mut raw) is .Some(end) {
+                if sc.reader && end >= i + 8 && raw_at(sb, i, "<!--") && sb[end - 4] == '-' {
+                    tr_push_src(mut tr, mut sc.pool, sb, i, end)
+                    i = end
+                    continue
+                }
                 tr_flush(mut tr, mut sc.toks)
                 sc.toks.push(.Html { st: i, en: end })
                 i = end
@@ -388,7 +417,7 @@ priv fn inl_parse_rest_ex(sb: [u8], from: u64, first_hit: u64, initial: AutoHit,
                 i += 1
             }
         } else {
-            let kind = line_break(mut tr, sb, i)
+            let kind = line_break(mut tr, sb, i, sc.reader)
             tr_flush(mut tr, mut sc.toks)
             sc.toks.push(.Break { kind })
             i = i + 1u64
@@ -423,7 +452,8 @@ priv fn parse_inlines_with(mut inl: InlScratch, mut scratch: Out, text: [u8], em
                 if text[st] == '$' {
                     let n: u64 = if text[st + 1] == '$' { 2 } else { 1 }
                     emit(.Math(text[st + n..en - n]))
-                } else { emit(.Html(text[st..en])) }
+                } else if text[st] == '[' { emit(.Footnote(text[st..en])) }
+                else { emit(.Html(text[st..en])) }
             },
             .AutoUri { st, en } => {
                 let url = text[st..en]

@@ -7,24 +7,17 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
     match m { .None => {} }
 }
 
-/// A picture by where the reader draws it: the pane, its row, and its place among the row's pictures.
-@derive(Copy, Eq, Show)
-pub struct Zoomed { pub pane: u64, pub row: u64, pub index: u64 }
-
-/// The key the picture has in the page and in the preview.
-pub fn Zoomed.id(z: Zoomed) -> str { "picture-${z.pane}-${z.row}-${z.index}" }
-
 /// The first picture in pane `pane` that opens large, for the `image-zoom` scene.
-pub fn first(s: mdow.App, pane: u64) -> Option<Zoomed> { .None }
+pub fn first(s: mdow.App, pane: u64) -> Option<reader.Zoomed> { .None }
 
 /// Whether the picture `z` names is still in its document, and loaded.
-pub fn shows(s: mdow.App, z: Zoomed) -> bool { false }
+pub fn shows(s: mdow.App, z: reader.Zoomed) -> bool { false }
 
 pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {}
 
 namespace mdow
 
-pub fn App.open_picture(mut s: App, z: mdow.zoom.Zoomed, mut tx: Tx) {}
+pub fn App.open_picture(mut s: App, z: reader.Zoomed, mut tx: Tx) {}
 
 /// Closes the picture whose document went away or changed under it, and shows the one ← or → went
 /// to once it has loaded. Whether anything changed.

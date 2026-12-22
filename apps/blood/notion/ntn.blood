@@ -1,0 +1,96 @@
+namespace notion.ntn
+
+@derive(Eq)
+pub struct Ntn {
+    pub program: Vec<str>
+    pub workspace: Option<str> = .None
+    pub env: Vec<(str, str)> = []
+}
+
+@derive(Eq)
+pub struct Login { pub url: str, pub code: str }
+
+pub fn Ntn.new(move program: Vec<str>, move workspace: Option<str>) -> Ntn {
+    Ntn { program, workspace }
+}
+
+pub struct Output {
+    pub code: Option<u8>
+    pub stdout: str = ""
+    pub stderr: str = ""
+}
+
+pub service Program {
+    fn find() -> Option<Vec<str>>
+    fn run(ntn: Ntn, args: Vec<str>, input: Option<str>, timeout: u64) -> Output fails { notion.api.Error }
+}
+
+pub fn find() -> Option<Vec<str>> needs { Program } { Program.find() }
+
+pub fn Ntn.send(ntn: Ntn, path: str, body: Option<str>) -> notion.api.Reply
+    needs { Program } fails { notion.api.Error } {
+    let args: Vec<str> = ["api", path.clone(), "--notion-version", notion.api.VERSION]
+    let done = Program.run(ntn, args, body, 60)?
+    if done.code != .Some(0) { return refusal(done.code, done.stderr)? }
+    let json = std.json.Value.parse(done.stdout) catch {
+        std.json.Bad { .. } => fail .Other("Mdow couldn’t read what ntn answered."),
+    }
+    notion.api.Reply { status: 200, json }
+}
+
+pub fn Ntn.login(ntn: Ntn) -> Login needs { Program } fails { notion.api.Error } {
+    let done = Program.run(ntn, ["login", "--no-browser"], .None, 60)?
+    if done.code != .Some(0) { fail .Other(complaint(done.stderr)) }
+    parse_login(done.stdout) ?? (fail .Other("Couldn’t start the login. Run ntn login in a terminal, then connect."))
+}
+
+pub fn Ntn.approved(ntn: Ntn) needs { Program } fails { notion.api.Error } {
+    let done = Program.run(ntn, ["login", "poll"], .None, 900)?
+    if done.code != .Some(0) { fail .Other(complaint(done.stderr)) }
+}
+
+priv fn complaint(said: str) -> str {
+    for line in said.lines_views() {
+        let s = data.space.trim(line)
+        if !s.is_empty() {
+            let message = if s.starts_with("error:") { data.space.trim(s[6..]) } else { s }
+            return "ntn: $message"
+        }
+    }
+    "ntn: It gave no reason."
+}
+
+priv fn refusal(code: Option<u8>, said: str) -> notion.api.Reply fails { notion.api.Error } {
+    if code == .Some(4) { fail .Token }
+    if (try said.split_once("request failed (")).ok() is .Some(pair) {
+        let rest = pair.after
+        if rest.len() >= 3 && rest.is_char_boundary(3) {
+            if (try std.num.parse_u64(rest[..3])).ok() is .Some(status) {
+                let why = ""
+                if (try rest.split_once("): ")).ok() is .Some(p) { why = p.after.lines().get_cloned(0) ?? "" }
+                let json = std.json.Value.parse("{\"message\":${std.json.encode(why)}}") ?? .Null
+                return notion.api.Reply { status: status.to_u16(), json }
+            }
+        }
+    }
+    if said.contains("Failed to execute") { fail .Offline }
+    fail .Other(complaint(said))
+}
+
+priv fn parse_login(said: str) -> Option<Login> {
+    for url in data.space.split_whitespace(said) {
+        if !url.starts_with("https://") { continue }
+        let end: u64 = 8
+        while end < url.len() && !(url.byte(end) is '/' | '?' | '#') { end += 1 }
+        let host: view str = url[8..end]
+        if !(host is "notion.com" | "notion.so") && !host.ends_with(".notion.com") && !host.ends_with(".notion.so") { return .None }
+        if host.contains("@") || host.contains("\\") { return .None }
+        for kv in url.replace("?", "&").split("&") {
+            if kv.starts_with("verificationCode=") {
+                return .Some(Login { url: url.clone(), code: kv[17..].clone() })
+            }
+        }
+        return .None
+    }
+    .None
+}
