@@ -1,6 +1,15 @@
 Lock {
   deps: [
     LockedDep {
+      name: "ansi"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:ca8979b581d13d5e4d6900207460d408e7194457461a60f725422cf2900d4e9d"
+      path: "pkg/ansi"
+    }
+    LockedDep {
       name: "color"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -28,6 +37,15 @@ Lock {
       commit: "2d107f137191b2c89b36998034017627a48fbf34"
       hash: "blake3:8bbd11cf72a1f4dae27dc1684b514d5a66e6db7beefcf4b3d622576faa857f55"
       path: "pkg/image"
+    }
+    LockedDep {
+      name: "rational"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:8c6296adfc7885a8c86b9deeff8cfd06813b0daf365046d3ec632f2242033a8e"
+      path: "pkg/rational"
     }
     LockedDep {
       name: "schedule"

@@ -1,5 +1,47 @@
 namespace companion.acp
 
+priv fn open_request(key: u64) -> Request {
+    .{ to: .{ key, ticket: 1 }, method: "session/new", params: session_params(.Cursor, "/docs", "") }
+}
+
+test "one handshake routes out of order replies and enforces Cursor permissions" {
+    let c = Client { agent: .Cursor }
+    let out = Output {}
+    c.request(open_request(1), mut out)
+    c.request(open_request(2), mut out)
+    assert out.lines.len() == 1 && out.lines[0].contains("parameterizedModelPicker")
+    assert c.line(r#"{"id":1,"result":{}}"#).lines.len() == 2
+    assert c.line(r#"{"id":3,"result":{"sessionId":"b"}}"#).landed[0] is .Reply { key: 2, .. }
+    assert c.line(r#"{"id":2,"result":{"sessionId":"a"}}"#).landed[0] is .Reply { key: 1, .. }
+    assert c.line(r#"{"method":"session/update","params":{"sessionId":"b","update":{}}}"#).landed[0] is .Event { key: 2, .. }
+    let denied = c.line(r#"{"id":42,"method":"session/request_permission","params":{"sessionId":"a","toolCall":{"kind":"edit"},"options":[{"kind":"reject_once","optionId":"never"}]}}"#)
+    assert denied.landed[0] is .Event { key: 1, event: .Update(v) } && string(v, "sessionUpdate") == "mdow_declined"
+    assert denied.lines[0].contains("never")
+    let read = c.line(r#"{"id":"x","method":"session/request_permission","params":{"sessionId":"b","toolCall":{"kind":"read"},"options":[{"kind":"allow_always","optionId":"all"},{"kind":"allow_once","optionId":"once"}]}}"#)
+    assert read.lines[0].contains("once") && read.landed.is_empty()
+    let bad = c.line(r#"{"id":22,"method":"session/request_permission","params":{"toolCall":{"kind":"search"},"options":[{"kind":"allow_once"},{"kind":"allow_always","optionId":"all"}]}}"#)
+    assert bad.lines[0].contains("cancelled")
+    assert c.line(r#"{"id":7,"method":"fs/read_text_file"}"#).lines[0].contains("-32601")
+    c.cancel(1, true, mut out)
+    assert c.route("a").is_none() && c.route("b") == .Some(2)
+}
+
+test "controls time out after a minute and prompts wait for a result" {
+    let c = Client { agent: .Cursor, now: 5 }
+    let out = Output {}
+    c.request(open_request(9), mut out)
+    assert c.expire(PATIENCE + 4).landed.is_empty()
+    assert c.expire(PATIENCE + 5).landed[0] is .Reply { key: 9, result: .Err("Cursor’s agent didn’t answer."), .. }
+    assert c.stopping
+    let ready = Client { agent: .Cursor, ready: true }
+    ready.request(.{ to: .{ key: 2, ticket: 3 }, method: "session/prompt", params: .Null }, mut out)
+    ready.request(.{ to: .{ key: 2, ticket: 4 }, method: "session/set_mode", params: .Null }, mut out)
+    let late = ready.expire(2 * PATIENCE)
+    assert late.landed.len() == 1 && late.landed[0] is .Reply { ticket: 4, result: .Err(_), .. }
+    assert ready.line(r#"{"id":2,"result":{}}"#).landed.is_empty()
+    assert ready.line(r#"{"id":1,"result":{}}"#).landed[0] is .Reply { ticket: 3, result: .Ok(_), .. }
+}
+
 test "diffs a one line fix with context" {
     let (patch, add, del) = unified_diff("a.md", "# A\n\nTeh fox.\nEnd\n", "# A\n\nThe fox.\nEnd\n")
     assert add == 1 && del == 1
