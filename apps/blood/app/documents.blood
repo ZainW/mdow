@@ -99,6 +99,31 @@ priv fn Pane.location(p: Pane) -> Option<Location> {
     .Some(move here)
 }
 
+/// Shows another document, at its top.
+priv fn Pane.show(mut p: Pane, move d: reader.LoadedDoc) {
+    p.doc = .Some(move d)
+    p.visible = doc.Range {}
+    p.list.reset()
+}
+
+/// Goes on to another document, keeping the way back.
+priv fn Pane.go(mut p: Pane, move d: reader.LoadedDoc) {
+    if p.location() is .Some(here) {
+        p.back.push(move here)
+        p.forward = []
+    }
+    p.show(move d)
+}
+
+/// The place back or forward would go to, with this one kept for the way there again.
+priv fn Pane.retrace(mut p: Pane, forward: bool) -> Option<Location> {
+    let .Some(to) = (if forward { p.forward.pop() } else { p.back.pop() }) else { return .None }
+    if p.location() is .Some(here) {
+        if forward { p.back.push(move here) } else { p.forward.push(move here) }
+    }
+    .Some(move to)
+}
+
 /// Shows `path` in pane `id`, keeping history.
 priv fn App.navigate(mut s: App, mut g: Shared, id: u64, path: str) needs { std.sys.Fs } {
     let path = data.files.normalize(path)
@@ -107,14 +132,7 @@ priv fn App.navigate(mut s: App, mut g: Shared, id: u64, path: str) needs { std.
     if s.tabs[ti].panes[pi].path() is .Some(open) && open == path { return }
     let loaded = reader.LoadedDoc.load(path, version)
     let ok = loaded.error.is_none()
-    let pane: mut Pane = s.tabs[ti].panes[pi]
-    if pane.location() is .Some(here) {
-        pane.back.push(move here)
-        pane.forward = []
-    }
-    pane.doc = .Some(move loaded)
-    pane.visible = doc.Range {}
-    pane.list.reset()
+    s.tabs[ti].panes[pi].go(move loaded)
     s.find_origin = 0
     if ok { s.prefs = g.prefs.update { mut p => p.note_recent(path) } }
     s.assets_dirty = true
@@ -236,16 +254,10 @@ priv fn App.history(mut s: App, forward: bool, mut tx: Tx) needs { std.sys.Fs } 
     let version = s.id()
     let ti = s.front()
     let pi = s.tabs[ti].focused()
-    let pane: mut Pane = s.tabs[ti].panes[pi]
-    let id = pane.id
-    let .Some(to) = (if forward { pane.forward.pop() } else { pane.back.pop() }) else { return }
-    if pane.location() is .Some(here) {
-        if forward { pane.back.push(move here) } else { pane.forward.push(move here) }
-    }
-    pane.doc = .Some(reader.LoadedDoc.load(to.path, version))
-    pane.visible = doc.Range {}
-    pane.list.reset()
-    pane.list.scroll_to_anchor(kit.Anchor { name: to.row.to_u32(), offset: to.offset })
+    let id = s.tabs[ti].panes[pi].id
+    let .Some(to) = s.tabs[ti].panes[pi].retrace(forward) else { return }
+    s.tabs[ti].panes[pi].show(reader.LoadedDoc.load(to.path, version))
+    s.tabs[ti].panes[pi].list.scroll_to_anchor(kit.Anchor { name: to.row.to_u32(), offset: to.offset })
     s.find_origin = to.row
     s.assets_dirty = true
     s.watch_dirty = true
@@ -280,7 +292,7 @@ pub fn App.open_split_of(mut s: App, path: str) needs { std.sys.Fs } {
 pub fn App.toggle_details(mut s: App, pane: u64, id: u64) {
     let version = s.id()
     let _ = s.pane_mut(pane) { mut p =>
-        if p.doc is .Some(mut d) {
+        if p.doc is .Some(d) {
             if !d.toggled.remove(id) { let _ = d.toggled.insert(id) }
             d.version = version
         }

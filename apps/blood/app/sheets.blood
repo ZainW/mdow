@@ -1,0 +1,14 @@
+/// Settings (⌘,) and Keyboard Shortcuts (⌘/): windows of their own, or sheets over a capture’s one window.
+namespace mdow.sheets
+
+pub enum Msg { None }
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match m { .None => {} }
+}
+
+/// The sheet over the window.
+pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {}
+
+/// The whole of a Settings or Keyboard Shortcuts window.
+pub fn window_view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, mut v: ui.View<mdow.Msg>) {}

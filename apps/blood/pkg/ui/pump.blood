@@ -1,0 +1,36 @@
+/// `Scene.input_with` in steps, for a caller whose handlers touch the outside world: the closures
+/// `input_with` takes can't, so the caller draws and handles each message itself.
+namespace ui
+
+pub enum Routing<Msg> {
+    /// The input is dealt with.
+    Done
+    /// Draw into `scene.draft`, then call `Router.drawn`.
+    Draw
+    /// Handle `msg` between `Scene.begin_handling` and `Scene.end_handling`, then draw as above.
+    On { msg: Msg }
+}
+
+pub struct Router { priv drv: ui.engine.InputDriver }
+
+fn routing<Msg>(move pump: ui.engine.Pump<Msg>) -> Routing<Msg> {
+    match move pump {
+        .Done => .Done
+        .Draw => .Draw
+        .On { msg } => .On { msg: move msg }
+    }
+}
+
+pub fn Scene.begin_routing<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input) -> (Router, Routing<Msg>) {
+    let (drv, pump) = ui.engine.InputDriver.begin_input(mut w, ev, 0u64)
+    (Router { drv }, routing(move pump))
+}
+
+pub fn Router.drawn<Msg: std.Clone>(mut r: Router, mut w: ui.Scene<Msg>) -> Routing<Msg> { routing(r.drv.after_draw(mut w)) }
+
+/// Gives up part way, as when a handler fails.
+pub fn Router.abort<Msg>(mut r: Router, mut w: ui.Scene<Msg>) { r.drv.abort(mut w) }
+
+pub fn Scene.begin_handling<Msg>(mut w: ui.Scene<Msg>) -> ui.Cmds<Msg> { dispatch_prepare(mut w) }
+
+pub fn Scene.end_handling<Msg>(mut w: ui.Scene<Msg>, move sink: ui.Cmds<Msg>) { dispatch_commit(mut w, move sink) }

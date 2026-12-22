@@ -94,8 +94,8 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
     let .Some(id) = id else { return }
     match move popup.about {
         .Reader { code, selected } => match id {
-            "code" => if code is .Some(c) { tx.copy(c.clone()) }
-            "copy" => if selected is .Some(t) { tx.copy(t.clone()) }
+            "code" => if code is .Some(c) { tx.copy_text(c.clone()) }
+            "copy" => if selected is .Some(t) { tx.copy_text(t.clone()) }
             "google" => if selected is .Some(t) { tx.open_url("https://www.google.com/search?q=${encode(t)}") }
             "all" => { let _ = s.select_all() }
             _ => {}
@@ -104,7 +104,7 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
             "open" => s.open_paths(mut g, [path.clone()])
             "tab" => s.open_in_front(mut g, path, true)
             "finder" => if page is .Some(url) { tx.open_url(url) } else { tx.reveal_path(path) }
-            "path" => tx.copy(if page is .Some(url) { url.clone() } else { path.clone() })
+            "path" => tx.copy_text(if page is .Some(url) { url.clone() } else { path.clone() })
             "remove" => s.prefs = g.prefs.update { mut p => p.recents.retain { r => r != path } }
             "clear" => s.clear_recents(mut g)
             _ => {}

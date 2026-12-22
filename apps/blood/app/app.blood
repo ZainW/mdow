@@ -136,14 +136,33 @@ priv const RELOAD_DOUBT: f64 = 0.3
 pub struct Shared {
     pub prefs: data.prefs.Store
     pub notion: notion.Notion
-    pub omarchy: data.omarchy.Follower
+    pub omarchy: data.omarchy.Omarchy = data.omarchy.Omarchy {}
+    pub omarchy_palette: Option<look.Palette> = .None
     pub windows: mdow.windows.Table = mdow.windows.Table {}
     /// The system's own light or dark, whatever the windows are drawn in.
     pub system_dark: bool = false
     pub reduced_motion: bool = false
+    /// The next Settings window opens at its Notion section.
+    pub notion_wanted: bool = false
     /// Nothing outside this process: a capture, a script or a test.
     pub headless: bool = false
 }
+
+/// What the windows share at launch: the settings as they were left, or, `headless`, as they come.
+pub fn Shared.open(headless: bool, system_dark: bool) -> Shared needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let prefs = data.prefs.Store.open(headless)
+    let g = Shared { notion: notion.Notion.new(headless), omarchy: data.omarchy.start(headless), prefs: move prefs, system_dark, headless }
+    g.dress()
+    g
+}
+
+/// Takes up Omarchy's theme as it is now.
+pub fn Shared.dress(mut g: Shared) {
+    g.omarchy_palette = if g.omarchy.theme is .Some(t) { .Some(look.omarchy.palette(t)) } else { .None }
+}
+
+/// The palette the settings ask for.
+pub fn Shared.worn(g: Shared, prefs: data.prefs.Prefs) -> look.Palette { look.current(prefs, g.system_dark, g.omarchy_palette) }
 
 pub struct App {
     /// This window's id in `windows`.
@@ -265,8 +284,7 @@ pub fn App.document(s: App, id: u64) -> Option<view reader.LoadedDoc> from { s }
 
 /// The palette the window draws in: the settings', or the theme being tried on.
 pub fn App.palette(s: App, g: Shared) -> look.Palette {
-    if s.themes is .Some(picker) { picker.palette(g, s.prefs) }
-    else { look.current(s.prefs, g.omarchy.palette(), g.system_dark) }
+    if s.themes is .Some(picker) { picker.palette(g, s.prefs) } else { g.worn(s.prefs) }
 }
 
 /// Whether the window is drawn dark.
@@ -315,11 +333,11 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     }
     // A theme change (the setting, the system's, or `omarchy theme set`) redraws the window and
     // the diagrams and formulas in it.
-    if g.omarchy.revision() != s.theme_revision {
-        s.theme_revision = g.omarchy.revision()
+    if g.omarchy.revision != s.theme_revision {
+        s.theme_revision = g.omarchy.revision
         changed = true
     }
-    if s.themes is .Some(mut picker) && picker.poll(now, mut tx) { changed = true }
+    if s.themes is .Some(picker) && picker.poll(now, mut tx) { changed = true }
     let palette = s.palette(g).id
     if s.assets_palette != .Some(palette) {
         if s.assets_palette is .Some(before) { s.media.recolored(before) }
@@ -364,7 +382,7 @@ priv fn App.sync_notion(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { s
         s.quick_open = .None
         changed = true
     }
-    if s.quick_open is .Some(mut q) && q.poll(mut g.notion, s.clock, mut tx) { changed = true }
+    if s.quick_open is .Some(q) && q.poll(mut g.notion, s.clock, mut tx) { changed = true }
     if g.notion.login_to_open(false) is .Some(url) { tx.open_url(url) }
     let ids: Vec<str> = []
     for p in s.tab().panes {
@@ -448,13 +466,14 @@ priv fn App.hold_place(mut s: App, id: u64) {
     }
 }
 
+priv fn sync_tree(mut t: Tab, filter: str) -> bool {
+    let .Some(folder) = t.folder else { return false }
+    let doc: Option<str> = if t.path() is .Some(path) { .Some(path.clone()) } else { .None }
+    t.files.sync(folder, filter, doc)
+}
+
 pub fn App.sync_files(mut s: App) -> bool {
-    let front = s.front()
-    let filter: view str = s.files_filter.text
-    let tab: mut Tab = s.tabs[front]
-    let .Some(folder) = tab.folder else { return false }
-    let doc: Option<str> = if tab.panes[tab.focused()].path() is .Some(path) { .Some(path.clone()) } else { .None }
-    tab.files.sync(folder, filter, doc)
+    sync_tree(mut s.tabs[s.front()], s.files_filter.text)
 }
 
 pub fn App.request_assets(mut s: App, g: Shared) {

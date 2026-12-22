@@ -28,7 +28,7 @@ pub fn modified(path: str) -> Option<i64> needs { std.sys.Fs } {
 pub fn LoadedDoc.load(path: str, version: u64) -> LoadedDoc needs { std.sys.Fs } {
     let path = data.files.normalize(path)
     let d = LoadedDoc { modified: modified(path), path, version }
-    match try data.files.read_document(d.path) {
+    match (try data.files.read_document(d.path)) {
         .Ok(text) => {
             d.doc = doc.parse(text, d.path)
             d.gaps = doc.gaps(d.doc.blocks)

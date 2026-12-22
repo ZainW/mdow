@@ -102,10 +102,10 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
         }
         .CopyPath => {
             if s.notion_page(g) is .Some(id) {
-                tx.copy(notion.page_url(id))
+                tx.copy_text(notion.page_url(id))
                 s.show_toast("Link copied")
             } else if s.here().path() is .Some(p) {
-                tx.copy(p.clone())
+                tx.copy_text(p.clone())
                 s.show_toast("Path copied")
             }
         }
@@ -132,7 +132,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             let selected = data.space.trim(tx.selected)
             if !selected.is_empty() {
                 s.start_find()
-                if s.find is .Some(mut f) { f.query.replace_text(selected) }
+                if s.find is .Some(f) { f.query.replace_text(selected) }
                 s.find_changed()
             }
         }
@@ -230,15 +230,15 @@ priv fn App.start_find(mut s: App) {
     match there {
         .None => s.open_find()
         .Some(pane) if pane != id => {
-            if s.find is .Some(mut f) { f.pane = id }
+            if s.find is .Some(f) { f.pane = id }
             s.refresh_find()
             s.find_unvisited = true
             let first = s.first_match_from_origin()
-            if s.find is .Some(mut f) { f.current = first }
+            if s.find is .Some(f) { f.current = first }
         }
         _ => {}
     }
-    if s.find is .Some(mut f) {
+    if s.find is .Some(f) {
         f.query.focused = true
         let n = f.query.text.len()
         f.query.set_selection(0, n)

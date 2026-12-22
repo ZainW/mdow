@@ -1,0 +1,21 @@
+/// The sidebar: the outline, the folder’s files, recents and the folder search, one at a time.
+namespace mdow.sidebar
+
+pub enum Msg { None }
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match m { .None => {} }
+}
+
+/// A tab's Files tree: its open folders, selection and keyboard cursor over the tab's scan.
+pub struct FilesTree { priv filter: str = "" }
+
+pub fn FilesTree.new(nodes: [data.files.TreeNode]) -> FilesTree { FilesTree {} }
+
+/// A new scan of the same folder; folders open before stay open.
+pub fn FilesTree.rescan(mut t: FilesTree, nodes: [data.files.TreeNode]) {}
+
+/// Applies the filter, and selects `doc` when it changes. Whether anything changed.
+pub fn FilesTree.sync(mut t: FilesTree, root: str, filter: str, doc: Option<str>) -> bool { false }
+
+pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {}

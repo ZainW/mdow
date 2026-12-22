@@ -9,7 +9,7 @@ What has no answer yet is under [Gaps](#gaps): don't work around those quietly, 
 ```sh
 cd apps/blood && . /tmp/opencode/env.sh
 blood build kit.gallery.main -o /tmp/kit-gallery
-/tmp/kit-gallery out.png ../desktop/assets/fonts kit/assets/mrow-icons.ttf
+/tmp/kit-gallery out.png ../rune/assets/fonts kit/assets/mdow-icons.ttf
 ```
 
 Tests: `BLOOD_TEST_VM=1 blood test kit` (see [Traps](#traps) for why the VM).
@@ -117,11 +117,11 @@ point into a byte and a byte into a word.
 |---|---|
 | `icon(&icons::SEARCH, 14.0).color(c)` | `kit.icon(mut v, key, kit.icons.SEARCH, 14.0, c)` |
 | `.color(rest).group_color(lit)` | `kit.icon_lit(mut v, key, icon, size, rest, lit)`: lit while the control around it is hovered |
-| every `icons::NAME` | `kit.icons.NAME`, all 68; `kit.icons.ALL` and `kit.icons.name(i)` list them |
+| `icons::NAME`, `companion::icons::NAME` | `kit.icons.NAME`, `kit.companion.icons.NAME`; `kit.icons.ALL` and `kit.icons.name(i)` cover both sets |
 
-The icons are glyphs of `kit/assets/mrow-icons.ttf`, made from `icons.rs` by
-`kit/tools/icon_font.py` (its header says how to run it). Change an icon in `icons.rs`, run the
-script, commit the font and `icons.blood`.
+The icons are glyphs of `kit/assets/mdow-icons.ttf`, generated from both Rust icon files by
+`kit/tools/icon_font.py`. After changing a Rust icon, run the command in the script header and
+commit the font and `icons.blood`.
 
 ## Layout and paint: `El` to `ui.Box` and `ui.Style`
 

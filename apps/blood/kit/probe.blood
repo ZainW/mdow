@@ -3,7 +3,7 @@
 /// the scale by, and the I-beam asked for over the whole window.
 ///
 ///     blood build kit.gallery.main -o /tmp/kit-gallery
-///     /tmp/kit-gallery --live ../desktop/assets/fonts kit/assets/mrow-icons.ttf
+///     /tmp/kit-gallery --live ../rune/assets/fonts kit/assets/mdow-icons.ttf
 ///
 /// Escape closes it, and it prints what the field held.
 namespace kit.probe
@@ -25,7 +25,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         kit.label(mut v, "b", "Geist Mono 12 fn main() -> u8 { 0 }", kit.mono(12.0, kit.REGULAR), p.text)
         v.row("icons", ui.Box { gap: 10.0 }) { mut v =>
             kit.icon(mut v, "i1", kit.icons.SEARCH, 16.0, p.text)
-            kit.icon(mut v, "i2", kit.icons.REFRESH, 16.0, p.text)
+            kit.icon(mut v, "i2", kit.icons.BACK, 16.0, p.text)
             kit.icon(mut v, "i3", kit.icons.SIDEBAR, 16.0, p.text)
         }
     }
