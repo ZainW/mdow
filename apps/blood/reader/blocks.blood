@@ -422,7 +422,8 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
             v.col("src", ui.Box { pad: ui.Insets {
                 top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 }
             } }) { mut v =>
-                lines_of(c, mut pen, c.list, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, width, mut v)
+                let part = pen.part(v, c.list, "wide", width, inner)
+                part.show(mut v) { mut v => padded(c, mut pen, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, mut v) }
             }
         }
         if top && id is .Some(id) {
@@ -437,11 +438,6 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
             } else { ui.Reply.Pass }
         }
     }
-}
-
-// Blood refuses blocks inside the one `Pen.sideways` takes, so what it holds is a function.
-priv fn lines_of(c: Ctx, mut pen: kit.Pen, list: kit.Rows, flat: reader.inline.Flat, set: Setting, width: f32, mut v: ui.View<reader.Msg>) {
-    pen.sideways(mut v, list, "wide", width, set.width + 28.0) { mut pen, mut v => padded(c, mut pen, flat, set, mut v) }
 }
 
 priv fn padded(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
