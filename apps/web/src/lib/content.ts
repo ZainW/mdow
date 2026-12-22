@@ -95,16 +95,6 @@ export function getDocBody(slug: string): string | null {
   return body
 }
 
-export function groupByCategory(docs: DocMeta[]): { category: string; docs: DocMeta[] }[] {
-  const map = new Map<string, DocMeta[]>()
-  for (const doc of docs) {
-    const list = map.get(doc.category) || []
-    list.push(doc)
-    map.set(doc.category, list)
-  }
-  return [...map.entries()].map(([category, docs]) => ({ category, docs }))
-}
-
 function plainText(html: string): string {
   return html
     .replace(/<[^>]+>/g, ' ')

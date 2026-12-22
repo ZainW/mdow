@@ -20,9 +20,11 @@ export function DocsToc({ headings }: DocsTocProps) {
 
   return (
     <nav className="hidden w-48 shrink-0 xl:block" aria-label="On this page">
-      <div className="sticky top-16 max-h-[calc(100dvh-4rem)] overflow-y-auto pb-10 pt-10">
-        <h2 className="mb-3 text-xs font-medium text-faint">On this page</h2>
-        <ul className="border-l border-border-subtle text-[13px]">
+      <div className="sticky top-6 max-h-[calc(100dvh-3rem)] overflow-y-auto">
+        <h2 className="mb-3 text-sm font-bold leading-normal tracking-normal text-foreground [font-stretch:100%]">
+          On this page
+        </h2>
+        <ul className="border-l border-border-subtle text-sm">
           {headings.map((h) => {
             const isActive = h.id === active
             return (

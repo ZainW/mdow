@@ -59,7 +59,7 @@ function DocPage() {
       currentSlug={doc.meta.slug}
       headings={headings}
     >
-      <article className="mx-auto max-w-[36rem]">
+      <article className="min-w-0 max-w-[42rem] flex-1">
         <div className="mb-8 flex items-center justify-between gap-4">
           <p className="text-sm text-muted-foreground">{doc.meta.category}</p>
           <DocsCopyMarkdown markdown={markdown} slug={doc.meta.slug} />

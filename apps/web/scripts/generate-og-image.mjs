@@ -10,79 +10,33 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const outPath = join(__dirname, '../public/og-image.png')
 const b64 = (path) => readFileSync(join(__dirname, path)).toString('base64')
 
-const screenshot = b64('../public/screenshots/reading-light.webp')
-const logo = b64('../public/mdow-logo.svg')
-const serif = b64('../src/assets/fonts/Newsreader-Variable.woff2')
-const serifItalic = b64('../src/assets/fonts/Newsreader-Italic-Variable.woff2')
-const sans = b64('../src/assets/fonts/InterVariable.woff2')
+const archivo = b64('../src/assets/fonts/Archivo-Variable.woff2')
+const SHEETS = [
+  { id: 'rfc-0042', x: 790, y: 120, r: -9 },
+  { id: 'todo', x: 985, y: -60, r: 9 },
+  { id: 'lasagne', x: 665, y: 360, r: 7 },
+  { id: 'postmortem', x: 960, y: 270, r: -6 },
+  { id: 'plan', x: 830, y: 50, r: 3 },
+]
 
 const html = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
   <style>
-    @font-face { font-family: Newsreader; src: url(data:font/woff2;base64,${serif}); font-weight: 200 800; }
-    @font-face { font-family: Newsreader; font-style: italic; src: url(data:font/woff2;base64,${serifItalic}); font-weight: 200 800; }
-    @font-face { font-family: Inter; src: url(data:font/woff2;base64,${sans}); font-weight: 400 700; }
+    @font-face { font-family: Archivo; src: url(data:font/woff2;base64,${archivo}); font-weight: 100 900; font-stretch: 62% 125%; }
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    body {
-      width: 1200px;
-      height: 630px;
-      overflow: hidden;
-      position: relative;
-      font-family: Inter, sans-serif;
-      color: #26231f;
-      background:
-        radial-gradient(ellipse 60% 70% at 20% 0%, rgba(214, 120, 70, 0.08), transparent 70%),
-        #faf7f2;
-    }
-    .lines {
-      position: absolute;
-      inset: 0;
-      background: repeating-linear-gradient(to bottom, transparent 0, transparent 31px, rgba(38, 35, 31, 0.05) 31px, rgba(38, 35, 31, 0.05) 32px);
-      -webkit-mask-image: linear-gradient(to right, black, transparent 55%);
-    }
-    .copy { position: absolute; left: 72px; top: 78px; width: 520px; }
-    .brand { display: flex; align-items: center; gap: 14px; font-size: 26px; font-weight: 600; letter-spacing: -0.01em; }
-    .brand img { width: 44px; height: 44px; border-radius: 10px; box-shadow: 0 0 0 1px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.08); }
-    h1 {
-      margin-top: 64px;
-      font-family: Newsreader, serif;
-      font-weight: 440;
-      font-size: 76px;
-      line-height: 0.98;
-      letter-spacing: -0.02em;
-    }
-    h1 em { font-style: italic; }
-    p { margin-top: 26px; font-size: 23px; line-height: 1.45; color: #6b645c; max-width: 25ch; }
-    .url { position: absolute; left: 72px; bottom: 60px; font-size: 18px; color: #8a8279; }
-    .shot {
-      position: absolute;
-      left: 640px;
-      top: 92px;
-      width: 820px;
-      border-radius: 14px;
-      overflow: hidden;
-      background: #fff;
-      box-shadow:
-        0 0 0 1px rgba(38, 35, 31, 0.1),
-        0 12px 24px -8px rgba(60, 40, 20, 0.12),
-        0 40px 80px -24px rgba(60, 40, 20, 0.22);
-    }
-    .shot img { display: block; width: 100%; height: auto; }
+    body { position: relative; width: 1200px; height: 630px; overflow: hidden; background: #ffcf24; color: #161410; font-family: Archivo, sans-serif; }
+    h1 { position: absolute; left: 48px; top: 44px; font-size: 112px; font-weight: 900; font-stretch: 125%; line-height: 0.88; letter-spacing: -0.045em; }
+    p { position: absolute; left: 52px; bottom: 48px; width: 500px; font-size: 32px; font-weight: 600; line-height: 1.25; }
+    p strong { display: block; font-size: 44px; font-weight: 900; font-stretch: 125%; letter-spacing: -0.04em; }
+    img { position: absolute; width: 370px; box-shadow: 0 0 0 1px rgb(22 20 16 / 0.12), 0 18px 28px -12px rgb(80 55 0 / 0.45); }
   </style>
 </head>
 <body>
-  <div class="lines"></div>
-  <div class="copy">
-    <div class="brand"><img src="data:image/svg+xml;base64,${logo}" alt="" />Mdow</div>
-    <h1>A quiet place to read <em>markdown</em>.</h1>
-    <p>One native app for Mac, Windows and Linux, drawn on the GPU.</p>
-  </div>
-  <div class="url">mdow.wania.app · Free for macOS, Windows &amp; Linux</div>
-  <div class="shot">
-    <img src="data:image/webp;base64,${screenshot}" alt="" />
-  </div>
+  <h1>Somebody<br />has to read<br />all this</h1>
+  <p><strong>Mdow</strong>A native markdown reader for Mac, Windows and Linux</p>
+  ${SHEETS.map(({ id, x, y, r }) => `<img src="data:image/webp;base64,${b64(`../src/assets/landing/sheet-${id}.webp`)}" style="left:${x}px;top:${y}px;rotate:${r}deg" alt="" />`).join('\n  ')}
 </body>
 </html>`
 

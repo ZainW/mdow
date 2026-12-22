@@ -1,11 +1,10 @@
-import { createFileRoute, Link } from '@tanstack/react-router'
+import { useEffect, type CSSProperties } from 'react'
+import { createFileRoute, Link, useLocation } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
-import { RssIcon } from '~/components/icons'
-import { getReleases } from '~/lib/changelog'
+import { getReleases, releaseHeadline } from '~/lib/changelog'
 import { formatReleaseDate } from '~/lib/release-format'
 import { RELEASES_URL } from '~/lib/site'
 import { canonical, seo } from '~/lib/seo'
-import { cn } from '~/lib/utils'
 
 const fetchChangelog = createServerFn({ method: 'GET' }).handler(async () => {
   const { renderToHtml, init } = await import('md4x')
@@ -14,6 +13,7 @@ const fetchChangelog = createServerFn({ method: 'GET' }).handler(async () => {
     version: release.version,
     anchor: release.anchor,
     date: release.date,
+    headline: releaseHeadline(release, 90),
     html: renderToHtml(release.markdown),
   }))
 })
@@ -31,79 +31,57 @@ export const Route = createFileRoute('/changelog')({
   component: ChangelogPage,
 })
 
+/** How far each memo lies from straight, in degrees. */
+const TILT = [-0.5, 0.7, -0.9, 0.4]
+
 function ChangelogPage() {
   const releases = Route.useLoaderData()
+  const hash = useLocation({ select: (l) => l.hash })
+
+  // The feed and the home page link to single releases, which start out folded.
+  useEffect(() => {
+    const memo = hash && document.getElementById(hash)
+    const details = memo && memo.querySelector('details')
+    if (!details) return
+    details.open = true
+    memo.scrollIntoView()
+  }, [hash])
 
   return (
-    <div className="mx-auto max-w-5xl px-5 pb-24 pt-14 sm:px-6 md:pt-20">
-      <header className="max-w-2xl">
-        <h1 className="font-display title-page">What&rsquo;s new in Mdow</h1>
-        <p className="mt-4 text-lg leading-relaxed text-muted-foreground">
-          Every release, newest first. To update,{' '}
-          <Link to="/download" className="link-underline text-foreground">
-            grab the latest build
-          </Link>
-          .
-        </p>
-        <div className="mt-6 flex flex-wrap items-center gap-2">
-          <a href="/changelog/rss.xml" className="btn btn-secondary btn-sm">
-            <RssIcon className="size-4 text-accent" />
-            Subscribe via RSS
-          </a>
-          <a
-            href={RELEASES_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn btn-ghost btn-sm"
-          >
-            GitHub releases
-          </a>
-        </div>
-      </header>
-
-      <ol className="mt-16 md:mt-20">
-        {releases.map((release, index) => (
+    <div className="wrap releases">
+      <h1>Changelog</h1>
+      <p>
+        Every release, as a memo. You’re only behind on the ones you haven’t opened. To catch up,{' '}
+        <Link to="/download">download the latest</Link>.
+      </p>
+      <p className="releases-links">
+        <a href="/changelog/rss.xml">Subscribe by RSS</a>
+        <a href={RELEASES_URL}>Releases on GitHub</a>
+      </p>
+      <ol>
+        {releases.map((release, i) => (
           <li
             key={release.version}
             id={release.anchor}
-            className={cn(
-              'grid scroll-mt-2 gap-3 border-t border-border-subtle py-10 md:grid-cols-[12rem_1fr] md:gap-10',
-              index === 0 && 'border-border',
-            )}
+            style={{ '--tilt': `${TILT[i % TILT.length]}deg` } as CSSProperties}
           >
-            <div className="md:sticky md:top-24 md:self-start">
-              <div className="flex items-center gap-2.5">
-                <h2 className="font-mono text-[15px] font-medium tabular-nums text-foreground">
-                  <a
-                    href={`#${release.anchor}`}
-                    className="hover:underline hover:underline-offset-4"
-                  >
-                    {release.version}
-                  </a>
-                </h2>
-                {index === 0 && (
-                  <span className="rounded-full bg-accent/12 px-2 py-0.5 text-[11px] font-medium text-accent">
-                    Latest
-                  </span>
+            <details open={i === 0}>
+              <summary>
+                <h2>{release.version}</h2>
+                <span>{release.headline}</span>
+                {release.date && (
+                  <time dateTime={release.date}>{formatReleaseDate(release.date)}</time>
                 )}
-              </div>
-              {release.date && (
-                <time
-                  dateTime={release.date}
-                  className="mt-1 block text-sm tabular-nums text-muted-foreground"
-                >
-                  {formatReleaseDate(release.date, 'long')}
-                </time>
-              )}
-            </div>
-            <div
-              className={cn(
-                'prose max-w-[34rem] text-[15px]',
-                'prose-ul:my-0 prose-li:my-1.5 prose-p:my-0',
-              )}
-              // Trusted: rendered server-side from our own changelog.md by md4x.
-              dangerouslySetInnerHTML={{ __html: release.html }}
-            />
+              </summary>
+              {/* Trusted: rendered server-side from our own changelog.md by md4x. */}
+              <div
+                className="prose max-w-[53rem]"
+                dangerouslySetInnerHTML={{ __html: release.html }}
+              />
+              <a href={`#${release.anchor}`} className="releases-permalink">
+                Link to {release.version}
+              </a>
+            </details>
           </li>
         ))}
       </ol>

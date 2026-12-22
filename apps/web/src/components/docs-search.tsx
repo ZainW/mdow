@@ -27,8 +27,7 @@ export function DocsSearchTrigger({
       type="button"
       onClick={onOpen}
       className={cn(
-        'flex h-10 w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 text-sm text-muted-foreground',
-        'transition-[background-color,border-color,color] duration-150 hover:border-border-strong hover:text-foreground active:bg-muted',
+        'flex h-11 items-center gap-2.5 border-3 border-foreground bg-card px-3 text-base font-semibold active:bg-muted',
         className,
       )}
     >
@@ -67,9 +66,7 @@ export function DocsSearchDialog({ entries, open, onOpenChange }: DocsSearchDial
     function onKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        // An open drawer holds focus, so search would open behind it and never get the keys.
-        const drawer = document.querySelector('[data-open]:not([aria-hidden])')
-        if (!e.repeat && (open || !drawer)) onOpenChange(!open)
+        if (!e.repeat) onOpenChange(!open)
       } else if (open && e.key === 'Escape' && !e.isComposing) {
         onOpenChange(false)
       }
@@ -147,7 +144,7 @@ export function DocsSearchDialog({ entries, open, onOpenChange }: DocsSearchDial
         role="dialog"
         aria-modal="true"
         aria-label="Search documentation"
-        className="relative w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-popover shadow-[0_24px_64px_-16px_hsl(var(--shadow-color)/0.35)]"
+        className="relative w-full max-w-xl overflow-hidden border-3 border-foreground bg-popover shadow-[0_24px_64px_-16px_hsl(var(--shadow-color)/0.35)]"
       >
         <div className="flex items-center gap-3 border-b border-border-subtle px-4">
           <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
