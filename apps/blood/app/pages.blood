@@ -14,6 +14,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mu
         }
         .Details(id) => s.toggle_details(pane, id)
         .Picture(row, index) => s.open_picture(mdow.zoom.Zoomed { pane, row, index }, mut tx)
+        .Slide(at, x) => { let _ = s.pane_mut(pane) { mut p => if p.doc is .Some(d) { d.slide(at, x) } } }
         .Menu(code, at) => mdow.popups.reader(mut s, code, at, tx)
         .TryAgain => s.run(mut g, .ReloadPane(pane), mut tx)
         .ConnectNotion => s.run(mut g, .ConnectNotion, mut tx)

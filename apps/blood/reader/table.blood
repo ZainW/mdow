@@ -53,7 +53,7 @@ priv fn sum(xs: [f32]) -> f32 {
     n
 }
 
-/// Draws `t`. One whose columns can't narrow enough is wider than `width`.
+/// Draws `t`. One whose columns can't narrow enough scrolls sideways inside the text column.
 pub fn draw(c: reader.blocks.Ctx, mut n: reader.blocks.Count, t: doc.Table, width: f32, ink: ui.Color, mut v: ui.View<reader.Msg>) {
     let p = c.p
     let st = c.st
@@ -84,6 +84,12 @@ pub fn draw(c: reader.blocks.Ctx, mut n: reader.blocks.Count, t: doc.Table, widt
     let total = sum(widths)
     let strong = v.style(ui.Style { bg: .Some(p.strong_line) })
     let faint = v.style(ui.Style { bg: .Some(p.line) })
+    let most = if total > width + 0.5 { total - width } else { 0.0 }
+    let at = reader.Slider { row: c.name, text: n.texts }
+    let slid = std.num.min(c.slid.lookup(at) ?? 0.0, most)
+    let window = v.style(ui.Style { clip_children: most > 0.0 })
+    v.stack("wide", ui.Box { w: .Fixed(std.num.min(total, width)), style: window }) { mut v =>
+    v.row("slid", ui.Box { w: .Fixed(total), pad: ui.Insets { left: 0.0 - slid } }) { mut v =>
     v.col("table", ui.Box { w: .Fixed(total) }) { mut v =>
         for r in 0..t.rows.len() + 1 {
             if r == 0 && t.head.is_empty() { continue }
@@ -99,7 +105,7 @@ pub fn draw(c: reader.blocks.Ctx, mut n: reader.blocks.Count, t: doc.Table, widt
                             let align: ui.TextAlign = if i >= t.aligns.len() { .Left } else {
                                 match t.aligns[i] { .Center => .Center, .Right => .Right, _ => .Left }
                             }
-                            reader.blocks.text(c, mut n, flat, reader.blocks.Setting {
+                            let _ = reader.blocks.text(c, mut n, flat, reader.blocks.Setting {
                                 ty: cell_type(st, weight), ink, align, anywhere: true
                                 width: widths[i] - side(i > 0) - side(i + 1 < count)
                             }, mut v)
@@ -111,6 +117,9 @@ pub fn draw(c: reader.blocks.Ctx, mut n: reader.blocks.Count, t: doc.Table, widt
             }
         }
     }
+    }
+    }
+    if most > 0.0 { v.on_input { move e => reader.blocks.slide(e, at, slid, most) } }
 }
 
 /// A cell's padding beside another column.

@@ -8,11 +8,15 @@ pub struct Ctx {
     pub st: reader.ReadStyle
     pub pane: u64
     pub row: u64
+    /// The row's name in `LoadedDoc.rows`, which outlives a reload.
+    pub name: u32
     /// The row's find matches.
     pub hits: view Vec<reader.Hit>
     pub copied: Option<u64>
     /// The `<details>` the reader opened or closed.
     pub toggled: view Set<u64>
+    /// How far code and tables wider than the column are scrolled sideways.
+    pub slid: view Map<reader.Slider, f32>
     /// The picture in this row that's open large.
     pub zoomed: Option<u64>
 }
@@ -37,8 +41,11 @@ pub struct Setting {
     pub width: f32
     pub align: ui.TextAlign = .Left
     pub anywhere: bool = false
-    /// Code: one line for each of its own, however long.
+    /// Code: one line for each of its own, however long, `margin` in from the sides of a box
+    /// `width` wide that it's scrolled `slid` points through.
     pub single: bool = false
+    pub margin: f32 = 0.0
+    pub slid: f32 = 0.0
 }
 
 /// Adds the ends of `r` to the places a text's look may change.
@@ -104,8 +111,8 @@ priv fn dress(c: Ctx, s: reader.inline.Span, base: kit.Type, mut out: kit.Span) 
     }
 }
 
-/// A text with its links, strikes and find highlights.
-pub fn text(c: Ctx, mut n: Count, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
+/// A text with its links, strikes and find highlights. Returns how far it can scroll sideways.
+pub fn text(c: Ctx, mut n: Count, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) -> f32 {
     let index = n.texts
     n.texts += 1
     let hits: Vec<kit.Hit> = []
@@ -116,18 +123,19 @@ pub fn text(c: Ctx, mut n: Count, flat: reader.inline.Flat, set: Setting, mut v:
     let looks = spans(c, flat, set.ty, set.ink)
     let laid = kit.lay(mut v, flat.text, looks, set.ty,
         kit.Wrap { width: set.width, anywhere: set.anywhere, single: set.single, align: set.align })
-    let width = if set.single { std.num.max(laid.width, set.width) } else { set.width }
+    let most = if set.single { std.num.max(laid.width + 2.0 * set.margin - set.width, 0.0) } else { 0.0 }
+    let left = set.margin - std.num.min(set.slid, most)
     let over = kit.Over {
         hit_color: c.p.find_match, current_color: c.p.find_current, hit_ink: c.p.text, current_ink: c.p.on_find_current
     }
-    v.col("t", ui.Box { w: .Fixed(width), h: .Fixed(laid.height()) }) { mut v =>
-        kit.paint_over(mut v, flat.text, looks, set.ty, set.ink, laid, 0.0, 0.0, over, hits)
+    v.col("t", ui.Box { w: .Fixed(set.width), h: .Fixed(laid.height()) }) { mut v =>
+        kit.paint_over(mut v, flat.text, looks, set.ty, set.ink, laid, left, 0.0, over, hits)
     }
     if !flat.links.is_empty() {
         v.on_input { move e =>
             match e.kind {
                 .Down { button: .Left, .. } => {
-                    let at = kit.link_at(looks, laid, e.x - e.rect.x, e.y - e.rect.y)
+                    let at = kit.link_at(looks, laid, e.x - e.rect.x - left, e.y - e.rect.y)
                     if at == 0 { ui.Reply.Pass } else { ui.Reply.Send(reader.Msg.Link(flat.links[at.to_u64() - 1].to.clone())) }
                 }
                 _ => ui.Reply.Pass
@@ -135,11 +143,12 @@ pub fn text(c: Ctx, mut n: Count, flat: reader.inline.Flat, set: Setting, mut v:
         }
     }
     v.describe(0u8, flat.text)
+    most
 }
 
 priv fn paragraph(c: Ctx, mut n: Count, inlines: [doc.Inline], weight: f32, ink: ui.Color, width: f32, mut v: ui.View<reader.Msg>) {
     let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size: c.st.size, base_weight: weight })
-    text(c, mut n, flat, Setting { ty: c.st.body_type(weight), ink, width }, mut v)
+    let _ = text(c, mut n, flat, Setting { ty: c.st.body_type(weight), ink, width }, mut v)
 }
 
 /// Blocks inside a quote, list item or footnote, the gaps between them `scale` times the body
@@ -163,18 +172,20 @@ pub fn block(c: Ctx, mut n: Count, b: doc.Block, width: f32, ink: ui.Color, dept
             let weight: f32 = if level <= 2 { 700.0 } else { 600.0 }
             let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size, base_weight: weight })
             flat.math_size = .Some(st.heading_size(level))
-            text(c, mut n, flat, Setting {
+            let _ = text(c, mut n, flat, Setting {
                 ty: kit.reading(size, weight).lh_pt(st.heading_line(level))
                 ink: if level == 6 { p.secondary } else { ink }, width
             }, mut v)
         }
         .Paragraph(inlines) => paragraph(c, mut n, inlines, 400.0, ink, width, mut v)
         .Code(chunk) => code(c, mut n, chunk.text(), chunk.source.lang, chunk.part, .Some(chunk.source.id), chunk.source.text, width, mut v)
-        // A diagram's source, until the kit can draw its paths.
-        .Mermaid(src) => code(c, mut n, src, "mermaid", .Whole, .None, src, width, mut v)
+        .Mermaid(src) => if reader.diagram.scene(c, src, width, mut v) is .Some(s) {
+            n.texts += 1
+            reader.diagram.draw(c, s, width, mut v)
+        } else { code(c, mut n, src, "mermaid", .Whole, .None, src, width, mut v) }
         .Math(tex) => {
             let flat = reader.inline.Flat { text: reader.inline.trim(tex).to_owned() }
-            text(c, mut n, flat, Setting { ty: st.code_type(st.code_size()), ink: p.secondary, width, align: .Center }, mut v)
+            let _ = text(c, mut n, flat, Setting { ty: st.code_type(st.code_size()), ink: p.secondary, width, align: .Center }, mut v)
         }
         .Quote(list) => {
             let bar = v.style(ui.Style { bg: .Some(p.quote_bar), radius: p.r(1.5) })
@@ -390,7 +401,9 @@ priv fn code(c: Ctx, mut n: Count, src: str, lang: str, part: doc.Part, id: Opti
         radii: .Some(ui.CornerRadii { tl: above, tr: above, br: below, bl: below })
     })
     let label: Option<str> = if top && id.is_some() { look.display_name(lang) } else { .None }
-    let set = Setting { ty: st.code_type(st.code_size()), ink: p.text, width: width - 28.0, single: true }
+    let at = reader.Slider { row: c.name, text: n.texts }
+    let set = Setting { ty: st.code_type(st.code_size()), ink: p.text, width, single: true, margin: 14.0, slid: c.slid.lookup(at) ?? 0.0 }
+    let most: f32 = 0.0
     v.stack("code", ui.Box { w: .Fixed(width), style: well }) { mut v =>
         v.col("lines", ui.Box {}) { mut v =>
             if label is .Some(name) {
@@ -399,22 +412,32 @@ priv fn code(c: Ctx, mut n: Count, src: str, lang: str, part: doc.Part, id: Opti
                 }
             }
             v.col("src", ui.Box { pad: ui.Insets {
-                left: 14.0, right: 14.0, top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 }
-            } }) { mut v => text(c, mut n, flat, set, mut v) }
+                top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 }
+            } }) { mut v => most = text(c, mut n, flat, set, mut v) }
         }
         if top && id is .Some(id) {
             let inset: f32 = if label.is_some() { (reader.CODE_STRIP - reader.COPY_HEIGHT) / 2.0 } else { 6.0 }
             v.row("over", ui.Box { justify: .End, pad: ui.Insets { top: inset, right: 8.0 } }) { mut v => copy_button(c, id, whole, mut v) }
         }
     }
-    if id.is_some() {
-        v.on_input { move e =>
-            match e.kind {
-                .Down { button: .Right, .. } => ui.Reply.Send(reader.Msg.Menu(.Some(whole.clone()), ui.Rect.new(e.x, e.y, 0.0, 0.0)))
-                _ => ui.Reply.Pass
-            }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Right, .. } => if id.is_some() {
+                ui.Reply.Send(reader.Msg.Menu(.Some(whole.clone()), ui.Rect.new(e.x, e.y, 0.0, 0.0)))
+            } else { ui.Reply.Pass }
+            _ => slide(e, at, set.slid, most)
         }
     }
+}
+
+/// Answers the wheel over something scrolled `x` of `most` points sideways: a sideways turn, or
+/// one with Shift held.
+pub fn slide(e: ui.InputEvent, at: reader.Slider, x: f32, most: f32) -> ui.Reply<reader.Msg> {
+    let .Wheel { dx, dy, .. } = e.kind else { return .Pass }
+    let by = if dx != 0.0 { dx } else if e.mods.shift { dy } else { 0.0 }
+    let now = std.num.min(x, most)
+    let next = std.num.clamp(now + by, 0.0, most)
+    if next == now { .Pass } else { .Send(.Slide(at, next)) }
 }
 
 /// Copy, in the corner of a code block: there while the pointer is over the block, and while it
