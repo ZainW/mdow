@@ -14,6 +14,7 @@ Workspace {
         "pkg/dbus",
         "pkg/desktop",
         "kit",
+        "media",
         "app",
     ]
     default: ["app"]
