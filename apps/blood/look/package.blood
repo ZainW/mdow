@@ -2,7 +2,7 @@
 Package {
     name: "look"
     deps: [
-        Dep { name: "data", caps: [.Env, .Fs, .Process] }
+        Dep { name: "data", caps: [.Clock, .Env, .Fs, .Process] }
         Dep { name: "doc" }
         Dep { name: "highlights" }
         Dep { name: "kit" }

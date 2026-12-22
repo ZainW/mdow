@@ -2,6 +2,6 @@
 /// opens them with. No views. See README.md.
 Package {
     name: "data"
-    caps: [.Env, .Fs, .Process]
+    caps: [.Clock, .Env, .Fs, .Process]
     deps: [Dep { name: "doc" }]
 }

@@ -22,7 +22,7 @@ pub fn is_html(path: str) -> bool { has_extension(path, HTML_EXTENSIONS) }
 
 pub fn is_document(path: str) -> bool { is_markdown(path) || is_html(path) }
 
-/// Why a document couldn’t be read.
+/// What was wrong with it.
 @derive(Copy, Eq, Show)
 pub enum ErrorKind { NotFound, PermissionDenied, Deleted, ReadError, TooLarge }
 
@@ -46,23 +46,27 @@ pub fn ErrorKind.body(k: ErrorKind) -> str {
     }
 }
 
+/// Why a document couldn’t be read.
+@derive(Copy, Eq, Show)
+pub struct Unread { pub kind: ErrorKind }
+
 /// The largest document Mdow reads; past it parsing and drawing would take gigabytes.
 pub const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024
 
-pub fn read_document(path: str) -> str needs { std.sys.Fs } fails { ErrorKind } {
+pub fn read_document(path: str) -> str needs { std.sys.Fs } fails { Unread } {
     let bytes = read_bounded(path, MAX_DOCUMENT_BYTES)?
     std.text.from_utf8_lossy(bytes.view_of())
 }
 
 /// The bytes of the file at `path`, no more than `max` of them. Only regular files: a pipe never
 /// answers and a device never ends.
-pub fn read_bounded(path: str, max: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { ErrorKind } {
-    let meta = try { data.paths.metadata(path)? } catch { std.sys.IoError { kind, .. } => fail error_kind(kind) }
-    if !(meta.kind is .File) { fail ErrorKind.ReadError }
-    if meta.len > max { fail ErrorKind.TooLarge }
+pub fn read_bounded(path: str, max: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Unread } {
+    let meta = try { data.paths.metadata(path)? } catch { std.sys.IoError { kind, .. } => fail Unread { kind: error_kind(kind) } }
+    if !(meta.kind is .File) { fail Unread { kind: .ReadError } }
+    if meta.len > max { fail Unread { kind: .TooLarge } }
     try { std.sys.Fs.read_regular_bounded(path, max)? } catch {
         // It was a file within the limit, so this one has grown past it since.
-        std.sys.IoError { kind, .. } => { if kind is .Invalid { fail ErrorKind.TooLarge }; fail error_kind(kind) }
+        std.sys.IoError { kind, .. } => { if kind is .Invalid { fail Unread { kind: .TooLarge } }; fail Unread { kind: error_kind(kind) } }
     }
 }
 

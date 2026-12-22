@@ -3,12 +3,12 @@ Package {
     name: "reader"
     test_caps: [.Env, .Fs, .Stdio]
     deps: [
-        Dep { name: "data", caps: [.Env, .Fs, .Process] }
+        Dep { name: "data", caps: [.Clock, .Env, .Fs, .Process] }
         Dep { name: "diagrams" }
         Dep { name: "doc" }
         Dep { name: "highlights" }
         Dep { name: "kit", allow_ffi: true }
-        Dep { name: "look", caps: [.Env, .Fs, .Process], allow_ffi: true }
+        Dep { name: "look", caps: [.Clock, .Env, .Fs, .Process], allow_ffi: true }
         Dep { name: "ui", allow_ffi: true }
     ]
 }

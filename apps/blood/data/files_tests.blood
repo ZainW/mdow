@@ -128,7 +128,7 @@ test "only regular files of a sane size are read" {
 }
 
 priv fn why_unread(path: str) -> Option<ErrorKind> needs { std.sys.Fs } {
-    try { let _ = read_document(path)?; .None } catch { e => .Some(e) }
+    try { let _ = read_document(path)?; .None } catch { Unread { kind } => .Some(kind) }
 }
 
 test "names sort digit runs by value" {
