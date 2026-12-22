@@ -7,31 +7,53 @@ namespace kit
 pub struct Icon {
     /// The icon's letter in the icon font: a code point of the private use area.
     pub cp: u32
-    /// The side of the grid it was drawn on, 16 or 12. An icon drawn at its grid's size, or twice
+    /// The side of the grid it was drawn on. An icon drawn at its grid's size, or twice
     /// it, has its strokes on whole pixels.
     pub view: f32
+    pub back: u32 = 0
+    pub back_alpha: f32 = 0.0
 }
 
 /// The icon's letter as text: three bytes of UTF-8.
 pub fn Icon.glyph(i: kit.Icon) -> str {
-    let b: [u8; 3] = [(224u32 | (i.cp >> 12)).to_u8(), (128u32 | ((i.cp >> 6) & 63u32)).to_u8(), (128u32 | (i.cp & 63u32)).to_u8()]
+    icon_glyph(i.cp)
+}
+
+priv fn icon_glyph(cp: u32) -> str {
+    let b: [u8; 3] = [(224u32 | (cp >> 12)).to_u8(), (128u32 | ((cp >> 6) & 63u32)).to_u8(), (128u32 | (cp & 63u32)).to_u8()]
     try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => "" }
 }
 
 /// `icon` in a `size` point square, inked `color`: Rune's `icon(&ICON, size).color(c)`.
 pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, icon: kit.Icon, size: f32, color: ui.Color) {
-    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, FACE_ICONS), skip_text_measure: true })
-    v.text_box(key, icon.glyph(), .Fixed(size), .Fixed(size), st)
-    v.decorative()
+    icon_draw(mut v, key, icon, size, color, .None)
 }
 
 /// An icon whose ink follows the control it sits in: `rest` at rest, `lit` while the nearest
 /// control around it is hovered. Rune's `.color(rest).group_color(lit)`.
 pub fn icon_lit<Msg>(mut v: ui.View<Msg>, key: str, icon: kit.Icon, size: f32, rest: ui.Color, lit: ui.Color) {
+    icon_draw(mut v, key, icon, size, rest, .Some(lit))
+}
+
+priv fn icon_draw<Msg>(mut v: ui.View<Msg>, key: str, icon: kit.Icon, size: f32, rest: ui.Color, lit: Option<ui.Color>) {
     let st = v.style(ui.Style {
-        color: .Some(rest), hover_color: .Some(lit), inherit_hover: true
+        color: .Some(rest), hover_color: lit, inherit_hover: lit.is_some()
         font: ui.Font.sized(size, FACE_ICONS), skip_text_measure: true
     })
-    v.text_box(key, icon.glyph(), .Fixed(size), .Fixed(size), st)
+    if icon.back == 0 {
+        v.text_box(key, icon.glyph(), .Fixed(size), .Fixed(size), st)
+    } else {
+        let ink: Option<ui.Color> = if lit is .Some(c) { .Some(kit.alpha(c, c.a * icon.back_alpha)) } else { .None }
+        let back = v.style(ui.Style {
+            color: .Some(kit.alpha(rest, rest.a * icon.back_alpha)), hover_color: ink, inherit_hover: lit.is_some()
+            font: ui.Font.sized(size, FACE_ICONS), skip_text_measure: true
+        })
+        v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+            v.text_box("back", icon_glyph(icon.back), .Fixed(size), .Fixed(size), back)
+            v.decorative()
+            v.text_box("ink", icon.glyph(), .Fixed(size), .Fixed(size), st)
+            v.decorative()
+        }
+    }
     v.decorative()
 }

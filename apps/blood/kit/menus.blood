@@ -284,7 +284,7 @@ fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: ki
                     if !it.keys.is_empty() { kit.face(mut v, "k", it.keys, kit.sans(11.0, kit.MEDIUM), p.tertiary, p.tertiary) }
                     if ticks {
                         v.row("tick", ui.Box { w: .Fixed(MENU_SLOT), h: .Fixed(MENU_SLOT), align: .Center, justify: .Center }) { mut v =>
-                            if it.ticked { kit.icon(mut v, "c", kit.icons.SMALL_CHECK, 14.0, p.secondary) }
+                            if it.ticked { kit.icon(mut v, "c", kit.icons.CHECK, 14.0, p.secondary) }
                         }
                     }
                     if subs {
