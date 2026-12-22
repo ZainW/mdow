@@ -91,6 +91,9 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
     for (i, h) in headings.iter().enumerate() {
         push(score(&h.text, 1.2), Pick::Heading(i), i);
     }
+    // The folders above the open one are the same for every file, and with enough letters in them
+    // (`C:\Users\…\AppData\…`) any search would match.
+    let above = s.tab().folder.as_deref().and_then(Path::parent);
     let mut seen = std::collections::HashSet::new();
     let mut paths: Vec<&Path> = Vec::new();
     if let Some(scan) = s.tab().scan.as_ref() {
@@ -102,9 +105,12 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
             continue;
         }
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-        let full = path.to_string_lossy();
-        let typed = if cfg!(windows) { score(&files::slashed(path), 1.0) } else { None };
-        let scores = [score(&name, 1.5), score(&full, 1.0), typed];
+        let shown = match above.and_then(|above| path.strip_prefix(above).ok()) {
+            Some(rest) => rest.to_path_buf(),
+            None => Path::new(&files::display_dir(path)).join(&*name),
+        };
+        let typed = if cfg!(windows) { score(&files::slashed(&shown), 1.0) } else { None };
+        let scores = [score(&name, 1.5), score(&shown.to_string_lossy(), 1.0), typed];
         let best = scores.into_iter().flatten().reduce(f64::max);
         push(best, Pick::File(path), 1000 + i);
     }
@@ -338,7 +344,9 @@ mod tests {
 
     #[test]
     fn a_name_beats_a_folder_and_a_run_beats_scattered_letters() {
-        let dir = crate::tests::TempDir::new("rank");
+        let temp = crate::tests::TempDir::new("rank");
+        // Letters above the open folder don't count.
+        let dir = temp.join("r e a d m e/docs");
         std::fs::create_dir_all(dir.join("readme")).unwrap();
         for name in ["readme/notes.md", "r-e-a-d-m-e.md", "README.md", "other.md"] {
             std::fs::write(dir.join(name), "").unwrap();
