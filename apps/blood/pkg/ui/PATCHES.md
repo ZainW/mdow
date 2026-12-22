@@ -182,6 +182,12 @@ in place of the chord's `Key`. The host is asked for the clipboard at the same p
 field; with no host (a headless scene) the text is the scene's own `clipboard`, as it is for a
 field. All of it is on the Blood side.
 
+## Signed layout offsets (`slab/slab.blood`, `slab/layout.blood`)
+
+`Style.offset_x` and `offset_y` move a box and its descendants without moving its siblings.
+Mdow uses them to scroll and reorder tabs in a clipped strip, and to pan a zoomed picture
+past the top or leading edge. Layout, pointer hit testing and accessibility all see the shift.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't
