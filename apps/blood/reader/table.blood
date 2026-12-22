@@ -1,0 +1,54 @@
+/// Tables in the reader, with columns sized the way a browser's automatic table layout sizes
+/// them.
+namespace reader.table
+
+/// How many columns `table` has: its widest row, or one.
+pub fn columns(table: doc.Table) -> u64 {
+    let n = std.num.max(std.num.max(table.aligns.len(), table.head.len()), 1)
+    for r in table.rows { n = std.num.max(n, r.len()) }
+    n
+}
+
+/// A table's column widths in `width` points, from each column's min- and max-content widths.
+/// When every column fits on one line it gets that; when even the min-content widths don't fit,
+/// it gets those and the table scrolls. Otherwise columns that fit in an even share keep their
+/// line, and the rest share what's left as CSS's automatic table layout does: each gets room in
+/// proportion to how much more than its min-content width it wants.
+pub fn column_widths(min: [f32], max: [f32], width: f32) -> Vec<f32> {
+    if sum(max) <= width { return max.to_vec() }
+    if sum(min) >= width { return min.to_vec() }
+    let even = width / min.len().to_f32()
+    let keep: Vec<bool> = []
+    for m in max { keep.push(m <= even) }
+    let sums = kept(min, max, keep)
+    if sums.fixed + sums.lo >= width || sums.hi <= sums.lo {
+        for k in mut keep { k = false }
+        sums = kept(min, max, keep)
+    }
+    let share = (width - sums.fixed - sums.lo) / (sums.hi - sums.lo)
+    let out: Vec<f32> = []
+    for i in 0..min.len() {
+        out.push(if keep[i] { max[i] } else { std.f32.floor(min[i] + (max[i] - min[i]) * share) })
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Sums { priv fixed: f32 = 0.0, priv lo: f32 = 0.0, priv hi: f32 = 0.0 }
+
+priv fn kept(min: [f32], max: [f32], keep: [bool]) -> Sums {
+    let s = Sums {}
+    for i in 0..keep.len() {
+        if keep[i] { s.fixed += max[i] } else {
+            s.lo += min[i]
+            s.hi += max[i]
+        }
+    }
+    s
+}
+
+priv fn sum(xs: [f32]) -> f32 {
+    let n: f32 = 0.0
+    for x in xs { n += x }
+    n
+}

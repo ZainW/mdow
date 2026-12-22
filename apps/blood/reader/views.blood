@@ -1,0 +1,11 @@
+/// The document in a pane, and what stands there when it can't be read.
+namespace reader
+
+/// Draws `d`. Not drawn yet: the signature is what the app calls.
+pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) {}
+
+/// Draws why the document at `path` couldn't be read. Not drawn yet.
+pub fn error(kind: data.files.ErrorKind, path: str, page: Page, p: look.Palette, mut v: ui.View<Msg>) {}
+
+/// Draws a Notion page called `title` that isn't saved here. Not drawn yet.
+pub fn unread(title: str, why: Unread, page: Page, p: look.Palette, mut v: ui.View<Msg>) {}

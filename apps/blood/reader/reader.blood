@@ -1,0 +1,180 @@
+/// The document view: one row of a virtual list per top-level block, centred in a column whose
+/// width follows the reading width and zoom. Only rows near the viewport are built, so very long
+/// documents open and scroll as fast as short ones.
+namespace reader
+
+/// Room between the card's edge and the text column.
+pub const SIDE: f32 = 48.0
+pub const TOP: f32 = 44.0
+pub const BOTTOM: f32 = 120.0
+
+pub fn scroll_key(pane: u64) -> str { "scroll-$pane" }
+pub fn rows_key(pane: u64) -> str { "rows-$pane" }
+pub fn row_key(pane: u64, row: u32) -> str { "p${pane}r$row" }
+
+pub fn row_name(key: str) -> Option<u32> {
+    let at = key.rfind("r") ?? return .None
+    let n = std.num.parse_u64(key[at + 1..]) ?? return .None
+    if n > std.u32.MAX { .None } else { .Some(n.to_u32()) }
+}
+
+/// A find match: the row, which text in it, and the byte range.
+@derive(Copy, Eq)
+pub struct Match { pub row: u64, pub text: u64, pub range: doc.Range }
+
+/// A block's texts, their ASCII letters lowercase: folding ignores case. They don't change with
+/// the style or palette, so a document flattens them once rather than on every find keystroke.
+pub fn row_texts(block: doc.Block) -> Vec<str> {
+    let out: Vec<str> = []
+    texts(block, mut out)
+    for t in mut out { t = std.text.ascii_lower_str(t) }
+    out
+}
+
+/// The names of `new`'s rows, read again in place of `old`: a row Rune's diff matches or pairs
+/// with one there has its name.
+pub fn kept_rows(old: LoadedDoc, new: LoadedDoc) -> Vec<u32> {
+    let a: Vec<Vec<str>> = []
+    for b in old.doc.blocks { a.push(row_texts(b)) }
+    let b: Vec<Vec<str>> = []
+    for block in new.doc.blocks { b.push(row_texts(block)) }
+    reader.rows.kept(old.rows, a, b)
+}
+
+/// Whether a selection from byte `from.1` of row `from.0` to byte `to.1` of row `to.0` runs from
+/// the document's first character to its last. An end in a block of several texts (a list, a
+/// table) doesn't say which one it is in, so those never count.
+pub fn whole_document(d: doc.Doc, from: (u64, u64), to: (u64, u64)) -> bool {
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    for i in 0..d.blocks.len() {
+        if row_texts(d.blocks[i]).is_empty() { continue }
+        if first.is_none() { first = .Some(i) }
+        last = i
+    }
+    let .Some(first) = first else { return false }
+    let bottom = row_texts(d.blocks[last])
+    from.0 == first && from.1 == 0 && row_texts(d.blocks[first]).len() == 1
+        && to.0 == last && bottom.len() == 1 && to.1 == bottom[0].len()
+}
+
+/// The document as plain text, as copying all of it gives: each text on its own line.
+pub fn plain_text(d: doc.Doc) -> str {
+    let all: Vec<str> = []
+    for b in d.blocks { texts(b, mut all) }
+    std.text.join(all, "\n")
+}
+
+/// Guessing every row's height visits every row on the first frame: past this many, one average
+/// stands for them all.
+pub const ESTIMATED_ROWS: u64 = 4000
+
+pub fn average_height(d: LoadedDoc, st: ReadStyle) -> f32 {
+    let blocks: view Vec<doc.Block> = d.doc.blocks
+    let fallback = st.size * 3.0
+    if blocks.len() <= ESTIMATED_ROWS { return fallback }
+    let height: f32 = 0.0
+    for group in 0..8 {
+        let start = (2 * group + 1) * blocks.len() / 16
+        for i in start..start + 8 {
+            height += if blocks[i] is .Paragraph(_) | .Heading { .. } | .Code(_) {
+                let (top, _) = around(d, i, st)
+                std.num.min(top + (reader.estimate.height(blocks[i], st.column, st) ?? fallback), st.size * 20.0)
+            } else { fallback }
+        }
+    }
+    height / 64.0
+}
+
+/// The most matches find collects.
+pub const FIND_LIMIT: u64 = 10_000
+
+/// The first matches of `query` in `d`, in reading order: case-insensitive, and
+/// accent-insensitive while the query has no accents (`cafe` finds `café`), as Safari's find is.
+pub fn find(mut d: LoadedDoc, query: str) -> Vec<Match> {
+    let out: Vec<Match> = []
+    if query.is_empty() { return out }
+    if d.find_texts.is_none() {
+        let rows: Vec<Vec<str>> = []
+        for b in d.doc.blocks { rows.push(row_texts(b)) }
+        d.find_texts = .Some(move rows)
+    }
+    let .Some(rows) = d.find_texts else { return out }
+    // An ASCII query finds itself in ASCII text, lowercased, which a plain search does far faster
+    // than folding. Nothing it matches crosses a line or the thin spaces padding inline code, so
+    // only the pieces between them that hold other characters are folded.
+    let needle = std.text.ascii_lower_str(query)
+    let plain = query.is_ascii() && !query.contains("\n")
+    for row in 0..rows.len() {
+        for text in 0..rows[row].len() {
+            let t: view str = rows[row][text]
+            if plain && t.is_ascii() { plainly(t, needle, row, text, 0, mut out) }
+            else if !plain { folded(t, query, row, text, 0, mut out) }
+            else {
+                let start: u64 = 0
+                while start < t.len() && out.len() < FIND_LIMIT {
+                    let (end, next) = piece(t, start)
+                    let part: view str = t[start..end]
+                    if part.is_ascii() { plainly(part, needle, row, text, start, mut out) }
+                    else { folded(part, query, row, text, start, mut out) }
+                    start = next
+                }
+            }
+            if out.len() >= FIND_LIMIT { return out }
+        }
+    }
+    out
+}
+
+/// The end of the piece of `t` that starts at `from`, before a line's end or a thin space, and
+/// where the next one starts.
+priv fn piece(t: str, from: u64) -> (u64, u64) {
+    let i = from
+    while i < t.len() {
+        if t.byte(i) == '\n' { return (i, i + 1) }
+        if t.byte(i) == 0xE2 && i + 2 < t.len() && t.byte(i + 1) == 0x80 && t.byte(i + 2) == 0x89 { return (i, i + 3) }
+        i += 1
+    }
+    (i, i)
+}
+
+priv fn plainly(t: str, needle: str, row: u64, text: u64, at: u64, mut out: Vec<Match>) {
+    let from: u64 = 0
+    while out.len() < FIND_LIMIT && (try t.find_from(needle, from)).ok() is .Some(i) {
+        from = i + needle.len()
+        out.push(Match { row, text, range: doc.Range { start: at + i, end: at + from } })
+    }
+}
+
+priv fn folded(t: str, query: str, row: u64, text: u64, at: u64, mut out: Vec<Match>) {
+    let found = data.fold.Fold {}.find(t, query)
+    for r in found {
+        if out.len() >= FIND_LIMIT { return }
+        out.push(Match { row, text, range: doc.Range { start: at + r.start, end: at + r.end } })
+    }
+}
+
+/// The room above row `i`, and below it.
+pub fn around(d: LoadedDoc, i: u64, st: ReadStyle) -> (f32, f32) {
+    let gap: f32 = if i < d.gaps.len() { d.gaps[i].to_f32() } else { 0.0 }
+    let top = if i == 0 { TOP } else { std.f32.round(gap * st.size * BLOCK_GAP) }
+    (top, if i + 1 == d.doc.blocks.len() { BOTTOM } else { 0.0 })
+}
+
+/// How tall row `i` is likely to be, with the room around it.
+pub fn row_estimate(d: LoadedDoc, i: u64, st: ReadStyle) -> f32 {
+    let (top, bottom) = around(d, i, st)
+    top + (reader.estimate.height(d.doc.blocks[i], st.column, st) ?? average_height(d, st)) + bottom
+}
+
+/// The margin either side of the text in a pane `width` points wide, and the text's own width.
+pub fn measure(prefs: data.prefs.Prefs, width: f32) -> (f32, f32) {
+    let side = if width < 200.0 { 16.0 } else { std.num.clamp((width - 400.0) / 2.0, 20.0, SIDE) }
+    (side, std.f32.floor(column_width(prefs, std.num.max(width - 2.0 * side, 120.0))))
+}
+
+/// `Prefs::column_width`: it grows with the text so lines keep their length when zoomed.
+priv fn column_width(prefs: data.prefs.Prefs, available: f32) -> f32 {
+    let .Some(points) = prefs.reading_width.points() else { return available }
+    std.num.min(available, points * prefs.text_size * prefs.zoom / 16.0)
+}
