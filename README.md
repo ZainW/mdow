@@ -13,7 +13,7 @@ Mdow is a fast markdown viewer for macOS, Windows and Linux. Open files, browse 
 - **Quick Open** — jump to headings, files and commands with `⌘K` (`Ctrl+K` on Windows and Linux)
 - **Find in document** — highlight and step through matches with `⌘F` (`Ctrl+F`)
 - **Search in folder** — find text across every document in the open folder with `⇧⌘F` (`Ctrl+Shift+F`)
-- **Dark & light themes** — follows your system preference
+- **Dark & light themes** — follows your system preference, with 41 more themes from Rex to pick from
 - **File watching** — live updates when files change on disk
 - **Drag & drop** — drop `.md`, `.markdown`, `.mdx`, `.html`, or `.htm` files to view them
 - **AI companion** — ask about your documents with Claude Code, Codex, Cursor or OpenCode, using the agent you already have installed

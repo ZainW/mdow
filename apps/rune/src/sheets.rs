@@ -278,9 +278,9 @@ fn segmented<T: Copy + PartialEq + 'static>(
         .fit()
         .on_pick(move |s: &mut App, i: usize, tx: &mut Tx| {
             if let Some(v) = all.get(i).copied() {
-                let theme = s.prefs.appearance;
+                let look = s.prefs.look();
                 s.prefs = prefs::update(|pr| set(pr, v));
-                if s.prefs.appearance != theme {
+                if s.prefs.look() != look {
                     tx.color_motion(rune::Spring::NONE);
                 }
             }
@@ -291,7 +291,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
 fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El {
     let pr = &s.prefs;
     let appearance =
-        segmented("Theme", &Appearance::ALL, pr.appearance, Appearance::name, k, |pr, v| {
+        segmented("Mode", &Appearance::ALL, pr.appearance, Appearance::name, k, |pr, v| {
             pr.appearance = v
         });
     let body_font = picker(
@@ -370,9 +370,9 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
         .build(k)
         .key("reset-reading");
     let theme_help = if crate::omarchy::palette().is_some() {
-        "Automatic follows your Omarchy theme."
+        "Automatic follows your Omarchy theme. Light and Dark use the themes below."
     } else {
-        "Automatic follows your system."
+        "Automatic follows your system between the two themes below."
     };
     let mut documents = vec![
         switch(
@@ -411,7 +411,16 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
         .w_full()
         .gap(18.0)
         .p_all(20.0)
-        .child(group("Appearance", p, vec![setting("Theme", Some(theme_help), appearance, p)]))
+        .child(group(
+            "Appearance",
+            p,
+            vec![
+                setting("Mode", Some(theme_help), appearance, p),
+                crate::themes::gallery(s, false, p),
+                crate::themes::gallery(s, true, p),
+                crate::themes::try_them(p, k),
+            ],
+        ))
         .child(
             col()
                 .w_full()
@@ -482,6 +491,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Toggle Companion", "mod+alt+0"),
             ("Toggle Split View", "mod+\\"),
             ("Actual Size", "mod+0"),
+            ("Change Theme…", "mod+shift+l"),
             ("Zoom In", "mod+plus"),
             ("Zoom Out", "mod+-"),
             ("Enter Full Screen", "mod+ctrl+f"),
@@ -564,6 +574,8 @@ mod tests {
     #[test]
     fn a_switch_flips_once_from_anywhere_in_its_row() {
         let mut rt = runtime();
+        rt.update(|_, tx| tx.scroll_to("sheet-body", 0.0, 400.0));
+        rt.frame(2.0);
         rt.click("open-in-tabs");
         rt.frame(1.0 / 60.0);
         assert!(!rt.state.prefs.open_in_tabs, "the switch itself");
@@ -601,8 +613,41 @@ mod tests {
     }
 
     #[test]
+    fn the_arrows_walk_the_themes_and_the_window_wears_each() {
+        let mut rt = runtime();
+        let press = |rt: &mut Runtime<App>, key| {
+            rt.key(KeyEvent { key, mods: Mods::default() });
+            rt.frame(1.0 / 60.0);
+        };
+        assert!(rt.find("theme-mdow-light").is_none(), "folded away until asked for");
+        rt.click("light-theme");
+        rt.frame(1.0);
+        rt.click("theme-mdow-light");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.palette(), Palette::get(false));
+        press(&mut rt, Key::Right);
+        let (id, _) = theme::options(false).nth(1).unwrap();
+        assert_eq!(rt.state.prefs.light_theme, id);
+        assert_eq!(rt.state.palette(), theme::named(false, id));
+        assert_eq!(rt.state.prefs.appearance, Appearance::System, "it shows as it is");
+
+        // One set at a time, and picking from the one that isn't showing switches to it.
+        rt.click("dark-theme");
+        rt.frame(1.0);
+        assert!(rt.find("theme-mdow-light").is_none());
+        rt.update(|s, _| s.prefs = prefs::update(|p| p.appearance = Appearance::Light));
+        rt.click("theme-ink-meridian-dark");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.prefs.appearance, Appearance::Dark);
+        assert_eq!(rt.state.palette(), theme::named(true, "ink-meridian"));
+        assert_eq!(rt.state.prefs.light_theme, id, "the light one stays");
+    }
+
+    #[test]
     fn reset_waits_for_something_to_reset() {
         let mut rt = runtime();
+        rt.update(|_, tx| tx.scroll_to("sheet-body", 0.0, 300.0));
+        rt.frame(2.0);
         rt.click("reset-reading");
         assert!(rt.state.prefs.reading_is_default());
         rt.update(|s, _| s.prefs = prefs::update(|p| p.line_spacing = LineSpacing::Relaxed));

@@ -1,8 +1,12 @@
 //! Mdow's colours and type, shared by the reader and the window around it. The palette is warm
 //! paper in light mode, neutral ink in dark, one clay accent.
 
+use crate::prefs::{Appearance, Prefs};
+use crate::rex_themes::{self, RexTheme, Rgba};
 use rune::{Color, Family, TextStyle};
+use rune_kit::{legible_on_all, over};
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 pub const HEADER_HEIGHT: f32 = 40.0;
 /// The margin between the document card and the window's edges.
@@ -35,7 +39,7 @@ pub static FONTS: &[&[u8]] = &[
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     /// Which palette this is, for caches of things drawn in its colours: 0 and 1 are Mdow's
-    /// light and dark, anything else an Omarchy theme.
+    /// light and dark, anything else a Rex or Omarchy theme.
     pub id: u32,
     pub dark: bool,
     /// The corner radius of the document card and the cards like it.
@@ -76,17 +80,96 @@ pub struct Palette {
     pub alerts: [Color; 5],
 }
 
-/// The palette for a setting: Mdow's own light or dark, or with Automatic the Omarchy theme
-/// where there is one, else the system's light or dark.
-pub fn current(appearance: crate::prefs::Appearance, system_dark: bool) -> Palette {
-    use crate::prefs::Appearance;
-    match appearance {
-        Appearance::Dark => Palette::get(true),
-        Appearance::Light => Palette::get(false),
-        Appearance::System => {
-            crate::omarchy::palette().unwrap_or_else(|| Palette::get(system_dark))
-        }
+/// The id of Mdow's own theme, the default for both light and dark.
+pub const MDOW_THEME: &str = "mdow";
+
+/// The themes offered for light or for dark, as (id, name): Mdow's own, then Rex's.
+pub fn options(dark: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let rex = rex_themes::THEMES.iter().filter(move |t| t.dark == dark).map(|t| (t.id, t.name));
+    std::iter::once((MDOW_THEME, "Mdow")).chain(rex)
+}
+
+/// The palette of a light or a dark theme. An id that isn't offered there is Mdow's own.
+pub fn named(dark: bool, id: &str) -> Palette {
+    thread_local! {
+        static CACHE: RefCell<HashMap<&'static str, Palette>> = RefCell::new(HashMap::new());
     }
+    match rex_themes::THEMES.iter().find(|t| t.id == id && t.dark == dark) {
+        Some(t) => {
+            CACHE.with(|c| *c.borrow_mut().entry(t.id).or_insert_with(|| Palette::from_rex(t)))
+        }
+        None => Palette::get(dark),
+    }
+}
+
+/// The theme picked for light or for dark, as (id, name).
+pub fn picked(prefs: &Prefs, dark: bool) -> (&'static str, &'static str) {
+    let picked = if dark { &prefs.dark_theme } else { &prefs.light_theme };
+    options(dark).find(|(id, _)| id == picked).unwrap_or((MDOW_THEME, "Mdow"))
+}
+
+/// The palette for the settings: the theme picked for light or for dark, or with Automatic the
+/// Omarchy theme where there is one, else the one picked for the system's light or dark.
+pub fn current(prefs: &Prefs, system_dark: bool) -> Palette {
+    worn(prefs, prefs.appearance, system_dark)
+}
+
+/// The palette for the settings if the appearance were `appearance`.
+pub fn worn(prefs: &Prefs, appearance: Appearance, system_dark: bool) -> Palette {
+    let own = |dark: bool| named(dark, picked(prefs, dark).0);
+    match appearance {
+        Appearance::Dark => own(true),
+        Appearance::Light => own(false),
+        Appearance::System => crate::omarchy::palette().unwrap_or_else(|| own(system_dark)),
+    }
+}
+
+/// A colour's lightness, chroma and hue, in OKLCH.
+fn lch(color: Color) -> (f32, f32, f32) {
+    let [l, a, b, _] = color.to_oklab();
+    (l, a.hypot(b), b.atan2(a).to_degrees().rem_euclid(360.0))
+}
+
+/// How many degrees of hue lie between `color` and the nearest of `others`; none for a grey.
+fn apart(color: Color, others: &[Color]) -> f32 {
+    let (_, chroma, hue) = lch(color);
+    let turn = |c: &Color| ((lch(*c).2 - hue + 540.0).rem_euclid(360.0) - 180.0).abs();
+    if chroma < 0.02 { 0.0 } else { others.iter().map(turn).fold(180.0, f32::min) }
+}
+
+/// Far enough apart in hue to be told from one another at a glance.
+const APART: f32 = 35.0;
+
+/// A light theme's highlighter: its yellow, dark enough there to be read as text, at the
+/// lightness of ink on paper that's read through.
+fn marker(yellow: Color) -> Color {
+    let (_, chroma, hue) = lch(yellow);
+    rune::color::oklch_mapped(0.88, chroma, hue)
+}
+
+/// The colour of an alert that says "Important": the accent, or where another alert has that hue
+/// already, a violet or a pink as strong as the theme's blue. A theme with no blue is drawn in
+/// one hue on purpose, and keeps its accent.
+fn important(accent: Color, blue: Color, others: &[Color]) -> Color {
+    let (l, chroma, hue) = lch(blue);
+    if apart(accent, others) >= APART || chroma < 0.02 || !(200.0..310.0).contains(&hue) {
+        return accent;
+    }
+    let made = [305.0, 322.0, 340.0].map(|hue| rune::color::oklch_mapped(l, chroma, hue));
+    let best = made.into_iter().max_by(|a, b| apart(*a, others).total_cmp(&apart(*b, others)));
+    best.unwrap_or(accent)
+}
+
+/// WCAG contrast: 1 for none, 21 for black on white.
+pub fn contrast(a: Color, b: Color) -> f64 {
+    let (a, b): (f64, f64) = (a.luminance().into(), b.luminance().into());
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `color` made to read at `target` on surfaces tinted with the colour itself, which shift as it
+/// does. Like `legible_on_all`, leaves a colour alone that already reads.
+fn legible_on(color: Color, surfaces: impl Fn(Color) -> Vec<Color>, target: f32) -> Color {
+    (0..8).fold(color, |c, _| legible_on_all(c, &surfaces(c), target))
 }
 
 fn rgb(hex: u32) -> Color {
@@ -166,6 +249,120 @@ impl Palette {
         }
     }
 
+    /// A Rex theme's colours in Mdow's roles. A light theme's page is its own background, in the
+    /// sidebar's tone. A dark one's is a step up from it: a page is lighter than its window.
+    fn from_rex(t: &RexTheme) -> Palette {
+        let c = |(hex, alpha): Rgba| rune::color::hex(hex).unwrap_or(Color::BLACK).alpha(alpha);
+        let (bg, sidebar) = (c(t.bg), c(t.sidebar));
+        let (chrome, paper, elevated) = if t.dark {
+            (bg, sidebar, c(t.raised))
+        } else {
+            // Rex's raised tone is half as colourful as its background, so it isn't used here.
+            (sidebar, bg, bg.mix(Color::WHITE, 0.6))
+        };
+        let (text, accent) = (c(t.text), c(t.accent));
+        let (red, green, yellow, blue) = (c(t.danger), c(t.success), c(t.warning), c(t.info));
+        let marker = if t.dark { yellow } else { marker(yellow) };
+        // Keywords wear the accent where it can be told from the other colours of code.
+        let keyword = if apart(accent, &[green, blue, yellow]) >= APART { accent } else { red };
+        let important = important(accent, blue, &[blue, green, yellow, red]);
+        let mut p = Palette {
+            id: 0,
+            dark: t.dark,
+            radius: CARD_RADIUS,
+            chrome,
+            paper,
+            elevated,
+            well: chrome,
+            track: chrome,
+            text,
+            secondary: c(t.text_secondary),
+            tertiary: c(t.text_tertiary),
+            line: c(t.border),
+            strong_line: c(t.border_strong),
+            hover: c(t.hover),
+            selected: c(t.selected),
+            accent,
+            accent_text: accent,
+            on_accent: Color::WHITE,
+            accent_soft: c(t.accent_dim),
+            selection: accent.alpha(if t.dark { 0.3 } else { 0.24 }),
+            inline_code_bg: text.alpha(0.08),
+            quote_bar: text.alpha(0.2),
+            mark: marker.alpha(if t.dark { 0.28 } else { 0.75 }),
+            find_match: marker,
+            find_current: accent,
+            on_find_current: Color::WHITE,
+            added: green,
+            removed: red,
+            shadow: if t.dark { Color::BLACK.alpha(0.5) } else { text.alpha(0.12) },
+            syntax: [c(t.text_tertiary), keyword, green, blue, yellow],
+            alerts: [blue, green, important, yellow, red],
+        };
+        // Rex's quieter text is for a terminal's edges, too faint to read a page's in.
+        let surfaces = p.surfaces();
+        let least = surfaces.iter().map(|s| contrast(text, *s)).fold(f64::INFINITY, f64::min);
+        let secondary = (4.5 * least).sqrt().clamp(4.5, 5.5) as f32;
+        p.secondary = legible_on_all(p.secondary, &surfaces, secondary);
+        p.tertiary = legible_on_all(p.tertiary, &surfaces, 4.5);
+        p.legible()
+    }
+
+    /// What the interface's text lies on, plain and under the pointer.
+    fn surfaces(&self) -> Vec<Color> {
+        let plain = [self.paper, self.chrome, self.elevated];
+        plain.into_iter().chain(plain.map(|s| over(self.hover, s))).collect()
+    }
+
+    /// This palette with its accent, code, alert and diff colours moved as far as they must be
+    /// to read where Mdow puts them, what's drawn on or made from those to match, and an id of
+    /// its own.
+    pub fn legible(self) -> Palette {
+        let Palette { paper, chrome, elevated, well, text, .. } = self;
+        let tint = |c: Color| over(c.alpha(if self.dark { 0.09 } else { 0.06 }), paper);
+        let alerts = self.alerts.map(|c| legible_on(c, |c| vec![tint(c)], 4.5));
+        let diff = |color: Color| {
+            let on =
+                |c: Color| vec![paper, well, over(c.alpha(0.12), paper), over(c.alpha(0.12), well)];
+            legible_on(color, on, 4.5)
+        };
+        let accent = legible_on_all(self.accent, &[paper, chrome, elevated], 4.5);
+        let accent_soft = accent.alpha(self.accent_soft.a);
+        let mut linked = self.surfaces();
+        linked.extend([well, over(accent_soft, paper)]);
+        linked.extend(alerts.map(tint));
+        let on_accent = if contrast(Color::BLACK, accent) >= contrast(Color::WHITE, accent) {
+            Color::BLACK
+        } else {
+            Color::WHITE
+        };
+        let reads = |c: Color| [paper, well].iter().all(|s| contrast(text, over(c, *s)) >= 4.5);
+        let find_match = (0..=12)
+            .map(|step| self.find_match.alpha(0.4 - step as f32 * 0.02))
+            .find(|c| reads(*c))
+            .unwrap_or(self.find_match.alpha(0.16));
+        let palette = Palette {
+            id: 0,
+            accent,
+            accent_text: legible_on_all(accent, &linked, 4.5),
+            on_accent,
+            accent_soft,
+            find_match,
+            find_current: accent,
+            on_find_current: on_accent,
+            added: diff(self.added),
+            removed: diff(self.removed),
+            syntax: self.syntax.map(|c| legible_on_all(c, &[well, paper], 4.5)),
+            alerts,
+            ..self
+        };
+        // The id names this exact palette to the caches of things drawn in its colours, so it is
+        // made from every colour in it. Ids 0 and 1 are Mdow's own light and dark.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&format!("{palette:?}"), &mut hasher);
+        Palette { id: (std::hash::Hasher::finish(&hasher) as u32).max(2), ..palette }
+    }
+
     pub fn r(&self, pt: f32) -> f32 {
         pt * (self.radius / CARD_RADIUS).min(1.0)
     }
@@ -214,7 +411,7 @@ impl Palette {
             if let Some((_, kit)) = kits.iter().find(|(id, _)| *id == p.id) {
                 return kit.clone();
             }
-            // Mdow's two, and the Omarchy theme: a theme change replaces the last.
+            // Mdow's two, and one other theme: a theme change replaces the last.
             kits.retain(|(id, _)| *id < 2);
             let mut kit = rune_kit::Kit::from_palette(rune_kit::PaletteSeed {
                 bg: p.elevated,
@@ -330,5 +527,105 @@ pub fn mono(size: f32, weight: f32) -> TextStyle {
         family: Family::Named(MONO_FAMILY),
         features: "'liga' 0, 'calt' 0",
         ..TextStyle::new(size, weight)
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn reads_everywhere(name: &str, p: &Palette) {
+        let check = |role: &str, color: Color, surface: Color| {
+            let ratio = contrast(color, surface);
+            assert!(ratio >= 4.5, "{role} on {}: {ratio:.2} in {name}", surface.hex());
+        };
+        for surface in [p.paper, p.chrome, p.elevated] {
+            check("accent", p.accent, surface);
+            for surface in [surface, over(p.hover, surface)] {
+                check("text", p.text, surface);
+                check("secondary", p.secondary, surface);
+                check("tertiary", p.tertiary, surface);
+                check("accent text", p.accent_text, surface);
+            }
+        }
+        check("ink on the accent", p.on_accent, p.accent);
+        check("the current match", p.on_find_current, p.find_current);
+        check("another match", p.text, over(p.find_match, p.paper));
+        for color in p.alerts {
+            let tint = over(color.alpha(if p.dark { 0.09 } else { 0.06 }), p.paper);
+            check("an alert's label", color, tint);
+            check("a link in an alert", p.accent_text, tint);
+        }
+        for color in [p.added, p.removed] {
+            check("a diff's mark", color, over(color.alpha(0.12), p.well));
+        }
+        for token in p.syntax {
+            check("code", token, p.well);
+            check("code", token, p.paper);
+        }
+        let step = contrast(p.secondary, p.paper) - contrast(p.tertiary, p.paper);
+        assert!(step > 0.4, "secondary stays above tertiary: {step:.2} in {name}");
+    }
+
+    #[test]
+    fn rex_themes_read_everywhere_and_are_told_apart() {
+        let mut ids = std::collections::HashSet::from([MDOW_THEME]);
+        let mut palettes = std::collections::HashSet::from([0, 1]);
+        for t in rex_themes::THEMES {
+            assert!(ids.insert(t.id), "{} is there twice", t.id);
+            for (hex, _) in [
+                t.bg,
+                t.sidebar,
+                t.raised,
+                t.border,
+                t.border_strong,
+                t.hover,
+                t.selected,
+                t.text,
+                t.text_secondary,
+                t.text_tertiary,
+                t.accent,
+                t.accent_dim,
+                t.danger,
+                t.success,
+                t.warning,
+                t.info,
+            ] {
+                assert!(rune::color::hex(hex).is_some(), "{hex} in {}", t.id);
+            }
+            let p = named(t.dark, t.id);
+            assert_eq!(p.dark, t.dark);
+            assert!(palettes.insert(p.id), "{} has another palette's id", t.id);
+            reads_everywhere(t.id, &p);
+            let [note, tip, important, warning, caution] = p.alerts;
+            let (_, chroma, hue) = lch(note);
+            if chroma >= 0.02 && (200.0..310.0).contains(&hue) {
+                let near = apart(important, &[note, tip, warning, caution]);
+                assert!(near >= 25.0, "Important is {near:.0}° from another alert in {}", t.id);
+            }
+            let marked = contrast(p.text, over(p.mark, p.paper));
+            assert!(marked >= 4.5, "highlighted text: {marked:.2} in {}", t.id);
+        }
+    }
+
+    #[test]
+    fn a_theme_is_only_for_its_own_appearance() {
+        assert_eq!(named(true, "alpine-milk"), Palette::get(true), "a light theme");
+        assert_eq!(named(false, "no-such-theme"), Palette::get(false));
+        assert_eq!(options(false).count() + options(true).count(), rex_themes::THEMES.len() + 2);
+    }
+
+    #[test]
+    fn mdow_text_stays_readable_too() {
+        for p in [Palette::get(false), Palette::get(true)] {
+            for surface in [p.paper, p.chrome, p.elevated] {
+                for color in [p.secondary, p.tertiary, p.accent_text] {
+                    assert!(contrast(color, surface) >= 4.5, "{} {}", color.hex(), surface.hex());
+                }
+            }
+            assert!(contrast(p.on_accent, p.accent) >= 4.5);
+            assert!(contrast(p.on_find_current, over(p.find_current, p.paper)) >= 4.5);
+            assert!(contrast(p.syntax[0], p.well) >= 4.5);
+        }
     }
 }

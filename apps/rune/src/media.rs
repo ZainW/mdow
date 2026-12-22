@@ -101,6 +101,9 @@ pub struct Media {
     rx: Receiver<Done>,
     local: Pool,
     remote: Pool,
+    /// The last palette all of whose formulas were drawn: they stand in for the next one's until
+    /// those are, so a change of theme never shows a formula's source or moves the page.
+    pub before: Option<u32>,
     /// Keys looked up that were never requested, which would never draw.
     #[cfg(test)]
     pub missed: std::cell::RefCell<Vec<String>>,
@@ -122,6 +125,7 @@ impl Default for Media {
             rx,
             local: Pool::new(std::thread::available_parallelism().map_or(2, |n| n.get().min(4))),
             remote: Pool::new(REMOTE_THREADS),
+            before: None,
             #[cfg(test)]
             missed: Default::default(),
         }
@@ -164,6 +168,30 @@ impl Media {
             self.missed.borrow_mut().push(key.to_string());
         }
         asset
+    }
+
+    /// A formula in `palette`'s colours, or while that's being drawn, in the last one's.
+    pub fn formula(&self, key: impl Fn(u32) -> String, palette: u32) -> (String, Option<&Asset>) {
+        let now = key(palette);
+        let asset = self.get(&now);
+        if matches!(asset, Some(Asset::Pending) | None)
+            && let Some(before) = self.before.map(key)
+            && let Some(ready @ Asset::Ready(..)) = self.assets.get(&before)
+        {
+            return (before, Some(ready));
+        }
+        (now, asset)
+    }
+
+    /// The window's palette is no longer `old`.
+    pub fn recolored(&mut self, old: u32) {
+        let of_old = |key: &str| {
+            let palette = key.strip_prefix("math:").or_else(|| key.strip_prefix("imath:"));
+            palette.is_some_and(|rest| rest.starts_with(&format!("{old}:")))
+        };
+        if !self.assets.iter().any(|(k, a)| matches!(a, Asset::Pending) && of_old(k)) {
+            self.before = Some(old);
+        }
     }
 
     fn start(&mut self, key: &str) -> bool {

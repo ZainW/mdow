@@ -114,6 +114,7 @@ fn items(recents: &[PathBuf], width: ReadingWidth, notion: bool) -> Vec<MenuItem
         )
         .menu("View"),
         MenuItem::separator().menu("View"),
+        item("View", "Change Theme…", Some("cmd+shift+l"), Cmd::Themes),
         item("View", "Toggle Light and Dark", None, Cmd::ToggleAppearance),
         item("View", "Enter Full Screen", Some("cmd+ctrl+f"), Cmd::FullScreen),
         // Go
@@ -243,6 +244,7 @@ pub fn fallback_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             ('g', true, _, _) => Cmd::FindPrevious,
             ('k', false, false, false) => Cmd::QuickOpen,
             ('k' | 'K', true, false, false) if crate::notion::is_on() => Cmd::OpenFromNotion,
+            ('l' | 'L', true, false, false) => Cmd::Themes,
             ('s', false, false, true) => Cmd::ToggleSidebar,
             ('\\', false, false, false) => Cmd::ToggleSplit,
             ('0', false, false, false) => Cmd::ActualSize,

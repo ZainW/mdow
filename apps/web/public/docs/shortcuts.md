@@ -52,6 +52,7 @@ Show in Finder is called Show in File Explorer on Windows and Show in File Manag
 | Search            | ⌃⌘4   | Ctrl+Alt+4         |
 | Show companion    | ⌥⌘0   | Ctrl+Alt+0         |
 | Split view        | ⌘\\   | Ctrl+\\            |
+| Change theme      | ⇧⌘L   | Ctrl+Shift+L       |
 | Actual size       | ⌘0    | Ctrl+0             |
 | Zoom in           | ⌘+    | Ctrl++             |
 | Zoom out          | ⌘-    | Ctrl+-             |

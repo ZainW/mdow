@@ -25,6 +25,9 @@ pub enum Appearance {
 
 impl Appearance {
     pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+    pub fn of(dark: bool) -> Appearance {
+        if dark { Appearance::Dark } else { Appearance::Light }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Appearance::System => "Automatic",
@@ -32,6 +35,11 @@ impl Appearance {
             Appearance::Dark => "Dark",
         }
     }
+}
+
+/// Whether Automatic shows the light or the dark theme now: never while it follows Omarchy.
+pub fn shows_in_automatic(dark: bool, system_dark: bool) -> bool {
+    dark == system_dark && crate::omarchy::palette().is_none()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +215,9 @@ impl SidebarMode {
 #[serde(default, rename_all = "camelCase")]
 pub struct Prefs {
     pub appearance: Appearance,
+    /// The themes for light and for dark, by id: `theme::options`.
+    pub light_theme: String,
+    pub dark_theme: String,
     pub body_font: BodyFont,
     pub code_font: CodeFont,
     pub line_spacing: LineSpacing,
@@ -243,6 +254,8 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             appearance: Appearance::System,
+            light_theme: crate::theme::MDOW_THEME.into(),
+            dark_theme: crate::theme::MDOW_THEME.into(),
             body_font: BodyFont::Charter,
             code_font: CodeFont::GeistMono,
             line_spacing: LineSpacing::Standard,
@@ -269,6 +282,33 @@ impl Default for Prefs {
 }
 
 impl Prefs {
+    /// What decides the window's colours, to tell when they change.
+    pub fn look(&self) -> (Appearance, String, String) {
+        (self.appearance, self.light_theme.clone(), self.dark_theme.clone())
+    }
+
+    fn set_theme(&mut self, dark: bool, id: &str) {
+        let theme = if dark { &mut self.dark_theme } else { &mut self.light_theme };
+        *theme = id.to_string();
+    }
+
+    /// Sets the theme for light or for dark. That appearance comes on too where it's a choice of
+    /// one or the other, or where Automatic follows Omarchy and would never show the theme.
+    pub fn pick_theme(&mut self, dark: bool, id: &str) {
+        self.set_theme(dark, id);
+        if self.appearance != Appearance::System || crate::omarchy::palette().is_some() {
+            self.appearance = Appearance::of(dark);
+        }
+    }
+
+    /// Sets a theme and makes sure it's the one that shows, which Automatic may have to go for.
+    pub fn wear_theme(&mut self, dark: bool, id: &str, system_dark: bool) {
+        self.set_theme(dark, id);
+        if self.appearance != Appearance::System || !shows_in_automatic(dark, system_dark) {
+            self.appearance = Appearance::of(dark);
+        }
+    }
+
     /// Body text size in points, zoom included.
     pub fn font_size(&self) -> f32 {
         (self.text_size * self.zoom).round()

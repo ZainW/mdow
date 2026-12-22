@@ -47,9 +47,13 @@ Click a picture to open it large. Pinch, double-click or use Ctrl and the wheel 
 
 Mdow follows your system's appearance, or you can pick Light or Dark in Settings. Light is warm paper, dark is neutral ink, with one clay accent.
 
+Settings › Appearance also has 41 themes from Rex, Superlogical's terminal multiplexer, beside Mdow's own. Open Light theme or Dark theme to see them, and pick one for each: Mdow switches between the two as your system does. Code, diagrams and formulas take the theme's colours.
+
+To see a theme on the page you're reading, choose Change Theme… from the View menu on the Mac or from Quick Open, or press `⇧⌘L` (`Ctrl+Shift+L`). A list opens in the sidebar's place. The arrow keys try each theme on, and so does resting the pointer on one. Return or a click keeps it, and Escape goes back to the one you had. Type to search by name, or type "light" or "dark" for one side.
+
 ## Omarchy themes
 
-On Omarchy, with Appearance on Automatic, Mdow takes its colours from the current theme and its corners from Hyprland. Run `omarchy theme set` and open windows recolour, diagrams and formulas included.
+On Omarchy, with Appearance on Automatic, Mdow takes its colours from the current theme and its corners from Hyprland. Run `omarchy theme set` and open windows recolour, diagrams and formulas included. Picking a theme in Mdow's Settings turns Automatic off; choose Automatic again to go back to Omarchy's.
 
 ## HTML documents
 

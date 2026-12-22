@@ -58,6 +58,7 @@ const COMMANDS: &[Command] = &[
     ("Zoom In", "mod+plus", || Cmd::ZoomIn),
     ("Zoom Out", "mod+-", || Cmd::ZoomOut),
     ("Actual Size", "mod+0", || Cmd::ActualSize),
+    ("Change Theme…", "mod+shift+l", || Cmd::Themes),
     ("Toggle Light and Dark", "", || Cmd::ToggleAppearance),
     ("Reload", "mod+r", || Cmd::Reload),
     (SHOW_IN_FILES, "mod+alt+r", || Cmd::ShowInFinder),
