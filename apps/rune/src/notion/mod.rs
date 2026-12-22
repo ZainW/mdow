@@ -149,6 +149,8 @@ struct State {
     /// What the status was before connecting.
     before: Status,
     way: Option<Arc<Way>>,
+    /// The token to take up when Notion is turned on again, if the keychain doesn't have it.
+    resting: Option<Arc<Way>>,
     has_ntn: bool,
     looked: Option<Instant>,
     /// The login to approve, and whether the browser was sent to it.
@@ -285,10 +287,12 @@ impl Notion {
             if st.on == on {
                 return false;
             }
+            let unkept = if st.kept { None } else { st.way.take() };
             *st = State {
                 revision: st.revision + 1,
                 epoch: st.epoch + 1,
                 on,
+                resting: st.resting.take().or(unkept),
                 has_ntn: st.has_ntn,
                 looked: st.looked,
                 library: st.library.clone(),
@@ -308,13 +312,17 @@ impl Notion {
                 library.settle();
                 n.commit(epoch, |st| st.library = Arc::new(library));
             }
-            let on = n.commit(epoch, |st| {
-                if st.on {
-                    st.status = Status::Connecting;
+            let to_find = n.commit(epoch, |st| {
+                if !st.on {
+                    return false;
                 }
-                st.on
+                st.way = st.resting.take();
+                st.status = if st.way.is_some() { Status::On } else { Status::Connecting };
+                st.way.is_none()
             });
-            if on != Some(true) {
+            if to_find != Some(true) {
+                // Nothing, unless there's a token to ask with.
+                n.list();
                 return;
             }
             let (by_ntn, workspace) = {
@@ -722,31 +730,37 @@ impl Notion {
         let text = format!("# {}\n\n{}", markdown::escape(&page.title), converted.text);
         let dir = self.root.join(id);
         let file = self.page_file(id);
-        let failed = |_| Error::Other("Mdow couldn’t save the page on this computer.".into());
-        self.commit(epoch, |st| {
+        let failed = |_: std::io::Error| {
+            Error::Other("Mdow couldn’t save the page on this computer.".into())
+        };
+        let names: HashSet<&str> = converted.images.iter().map(|(_, name)| name.as_str()).collect();
+        let saved = self.commit(epoch, |st| {
             Arc::make_mut(&mut st.library).add(vec![page]);
             make_private(&self.root)?;
             std::fs::create_dir_all(&dir)?;
             // Saved again only if it changed, so nothing reloads for no reason.
-            if std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
-                return Ok(());
+            if !std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
+                replace(&file, text.as_bytes())?;
             }
-            replace(&file, text.as_bytes())
-        })
-        .unwrap_or(Ok(()))
-        .map_err(failed)?;
-        let names: HashSet<&str> = converted.images.iter().map(|(_, name)| name.as_str()).collect();
-        for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = old.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("image-") && !names.contains(&*name) {
-                let _ = std::fs::remove_file(old.path());
+            for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = old.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("image-") && !names.contains(&*name) {
+                    let _ = std::fs::remove_file(old.path());
+                }
             }
-        }
+            Ok(())
+        });
+        // Nothing, if the connection ended or Notion was turned off meanwhile.
+        let Some(saved) = saved else { return Ok(()) };
+        saved.map_err(failed)?;
         let missing: Vec<_> =
             converted.images.iter().filter(|(_, name)| !dir.join(name).is_file()).collect();
         let dir = &dir;
         for some in missing.chunks(6) {
+            if self.lock().epoch != epoch {
+                break;
+            }
             std::thread::scope(|s| {
                 for (url, name) in some {
                     s.spawn(move || {

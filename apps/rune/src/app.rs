@@ -313,8 +313,9 @@ impl QuickOpen {
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        // The first titles arrive while it's open, just after connecting.
-        if self.titles.entries().is_empty() {
+        // The first titles arrive while it's open, just after connecting; and Notion may be turned
+        // off in another window.
+        if self.titles.entries().is_empty() || !notion::is_on() {
             self.titles = notion::titles();
         }
         if !self.asking {
@@ -691,6 +692,10 @@ impl App {
         if self.panel.or(self.sheet) == Some(Sheet::Settings) {
             changed |= notion::settings::come_up(self, tx);
             notion::look_for_ntn();
+        }
+        if self.quick_open.as_ref().is_some_and(|q| q.notion_only) && !notion::is_on() {
+            self.quick_open = None;
+            changed = true;
         }
         if let Some(q) = self.quick_open.as_mut() {
             changed |= q.poll(self.clock, tx);

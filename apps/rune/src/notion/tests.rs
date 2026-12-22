@@ -354,6 +354,73 @@ fn convert_a_file() {
     std::fs::write(var("MDOW_NOTION_OUT"), markdown::convert(&text, &cx).text).unwrap();
 }
 
+#[test]
+fn a_read_under_way_when_notion_is_turned_off_leaves_the_saved_page_alone() {
+    let dir = crate::tests::TempDir::new("notion-off-reading");
+    let server = serve(&dir);
+    connect_and_list();
+    read_now(PROPOSAL);
+    let n = shared();
+    let picture = page_path(PROPOSAL).with_file_name("image-old.png");
+    std::fs::write(&picture, "saved").unwrap();
+    let before = std::fs::read_to_string(page_path(PROPOSAL)).unwrap();
+    // Whoever asks it for a picture gets nowhere, but is noticed.
+    let host = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}/chart.png?X-Amz-Signature=1", host.local_addr().unwrap());
+    *server.text.lock().unwrap() = format!("New.\n\n![A chart]({url})\n");
+    let tried = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = tried.clone();
+    std::thread::spawn(move || {
+        for _ in host.incoming() {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let pictures = || tried.load(std::sync::atomic::Ordering::SeqCst);
+    let (epoch, way) = {
+        let st = n.lock();
+        (st.epoch, st.way.clone().unwrap())
+    };
+
+    // It has its answer only once Notion is off.
+    follow(false);
+    assert_eq!(n.download(epoch, &way, PROPOSAL), Ok(()));
+    assert_eq!(std::fs::read_to_string(page_path(PROPOSAL)).unwrap(), before);
+    assert!(picture.is_file());
+    assert!(!pictures());
+
+    follow(true);
+    wait("on", || status() == Status::On);
+    read(PROPOSAL, true);
+    wait("read", || reading(PROPOSAL) == Reading::Done);
+    assert!(!picture.is_file(), "one the page no longer has goes");
+    assert!(pictures(), "and the new one is asked for");
+}
+
+#[test]
+fn a_token_the_keychain_could_not_keep_lasts_while_notion_is_off() {
+    let dir = crate::tests::TempDir::new("notion-off-token");
+    let _server = serve(&dir);
+    connect_and_list();
+    shared().credentials.delete(SERVICE).unwrap();
+    shared().lock().kept = false;
+    for _ in 0..2 {
+        follow(false);
+        assert!(shared().lock().way.is_none(), "nothing asks with it");
+        // Turned on and off again before it was taken up, it's still there.
+        follow(true);
+        follow(false);
+        follow(true);
+        wait("on", || status() == Status::On);
+        assert!(!account().kept, "Settings still says it won't last");
+        read(PROPOSAL, true);
+        wait("read", || reading(PROPOSAL) == Reading::Done);
+    }
+    disconnect();
+    follow(false);
+    follow(true);
+    assert!(shared().lock().resting.is_none(), "disconnecting lets go of it");
+}
+
 /// Reads through a stand-in for `ntn`, a shell script answering from files in a folder.
 #[cfg(unix)]
 mod by_ntn {
@@ -1010,6 +1077,30 @@ mod in_a_window {
         run(&mut rt, "connected again", |_| status() == Status::On && account().listed);
         read_now(PROPOSAL);
         assert!(server.asked.lock().unwrap().len() > before);
+    }
+
+    #[test]
+    fn turned_off_in_settings_it_leaves_a_quick_open_that_was_open() {
+        let dir = crate::tests::TempDir::new("notion-off-open");
+        let _server = serve(&dir);
+        connect_and_list();
+        let mut rt = runtime();
+        let set = |on: bool| {
+            crate::prefs::update(|p| p.experimental_notion = on);
+        };
+        run(&mut rt, "polled", |s| s.clock > 0.1);
+        search_for(&mut rt, "ingest");
+        assert!(text(&rt).contains("Move ingest"));
+        set(false);
+        run(&mut rt, "gone", |s| !is_on() && s.clock > 0.2);
+        assert!(rt.state.quick_open.is_some());
+        assert!(!text(&rt).contains("Move ingest"));
+        set(true);
+        run(&mut rt, "on", |_| status() == Status::On);
+        rt.update(|s, tx| s.run(Cmd::OpenFromNotion, tx));
+        assert!(rt.state.quick_open.as_ref().is_some_and(|q| q.notion_only));
+        set(false);
+        run(&mut rt, "closed", |s| s.quick_open.is_none());
     }
 
     #[test]
