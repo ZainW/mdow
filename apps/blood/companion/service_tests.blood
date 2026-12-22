@@ -4,6 +4,11 @@ namespace companion.service
 /// speaks OpenCode's API.
 priv struct Rig { priv orders: std.sync.Channel<Order>, priv landed: std.sync.Channel<(u64, companion.Landed)> }
 
+/// Keeps what windows are told for the test to give them.
+priv layer Note(landed: std.sync.Channel<(u64, companion.Landed)>): Teller {
+    fn tell(window: u64, move l: companion.Landed) { let _ = landed.send((window, move l)) }
+}
+
 priv fn Rig.release(move r: Rig) {
     let Rig { orders, landed } = move r
     orders.release()
@@ -94,7 +99,7 @@ test "a turn with OpenCode, from opening the panel to an accepted edit" {
         let steps: Vec<(str, bool)> = []
         scope {
             let server = fork { try open_code(listener, heard) }
-            let service = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(r.orders, "/notion", { id, move l => let _ = r.landed.send((id, move l)) }) } }
+            let service = fork { provide { std.sys.Env.Fixed(env.clone()), Note(r.landed) } { serve(r.orders, "/notion") } }
             c.toggle(prefs, .Some("/docs/a.md"), .None)
             steps.push(("connects", r.turn(1, mut c, { c => !c.models.stale })))
             steps.push(("models", c.is_available() && c.status is .Some(s) && s.version == .Some("2.1.0") && c.models.current == .Some("zen/big") && c.models.options.len() == 2))
@@ -196,7 +201,7 @@ priv fn with_agent(agent: str, script: str, work: |str, Rig, data.prefs.Prefs| -
     prefs.companion_efforts.insert("claude/default", "high")
     let r = Rig { orders: std.sync.Channel.unbounded<Order>(), landed: std.sync.Channel.unbounded<(u64, companion.Landed)>() }
     let steps = scope {
-        let service = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(r.orders, "$home/notion", { id, move l => let _ = r.landed.send((id, move l)) }) } }
+        let service = fork { provide { std.sys.Env.Fixed(env.clone()), Note(r.landed) } { serve(r.orders, "$home/notion") } }
         let steps = work(home, r, prefs)
         r.orders.close()
         std.tasks.Task.join_ok(move service)

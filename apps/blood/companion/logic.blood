@@ -12,9 +12,9 @@ pub const INSTRUCTIONS: str = """
     """
 
 /// Whether a chat in `directory` is about a Notion page: Mdow only reads those, so it can't be
-/// edited. `notion` is the folder Mdow saves pages in.
+/// edited. `notion` is the folder Mdow saves pages in; while that isn't known, every chat is.
 pub fn about_notion(directory: str, notion: str) -> bool {
-    data.paths.starts_with(directory, notion)
+    notion.is_empty() || data.paths.starts_with(directory, notion)
 }
 
 pub const NOTION_INSTRUCTIONS: str = """
