@@ -88,3 +88,21 @@ test "a document isn't edited by opening it in Mdow again" {
     assert editors("/a.md", .Some("com.zain.mdow-blood.desktop"), .None) == [("xdg-open", ["/a.md"])]
     assert editors("/a.md", .Some("com.zain.mdow.desktop"), .Some("com.zain.mdow-blood.desktop")).is_empty()
 }
+
+test "a helper is started, or said not to be there, and isn't waited out" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-run")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = data.paths.join(root, "made")
+        assert run("touch", [made.clone()])
+        assert data.paths.exists(made)
+        assert !run("mdow-no-such-program", [])
+        // One that stays, as an editor does, goes on after it's been let go of.
+        let late = data.paths.join(root, "late")
+        assert run("sh", ["-c", "sleep 3; touch \"$0\"", late.clone()])
+        assert !data.paths.exists(late)
+        std.time.sleep(std.time.millis(1500))
+        assert data.paths.exists(late)
+    }
+}

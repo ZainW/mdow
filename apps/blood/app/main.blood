@@ -39,7 +39,7 @@ priv fn start(args: Vec<str>) -> u8
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake } {
-        provide { Work.Real, data.platform.Desktop.Live } {
+        provide { Work.Real, data.platform.Desktop.Live(std.sys.Env.snapshot()) } {
         try { start(std.os.args())? } catch {
             Invalid { message } => { std.sys.Stdio.eprintln(message); 2 }
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("Mdow: $path: $kind"); 1 }
