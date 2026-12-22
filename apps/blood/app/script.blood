@@ -1,0 +1,169 @@
+/// Timed input for a capture, in Rune's script format: `[{"t": 0.2, "type": "wheel", "x": 700, …}]`.
+namespace mdow
+
+priv enum Action {
+    Input(ui.Input)
+    /// A pointer event at a point, or over the element with this key.
+    Pointer(str, str, f32, f32, f32, f32)
+    Focus(str)
+    /// The id of the item picked in the menu that's open; empty closes it.
+    Pick(str)
+    Mark
+}
+
+pub struct Timed { pub at: u64, priv order: u64, priv action: Action }
+
+priv const EVERY: f64 = 0.035
+
+priv fn schedule(mut events: Vec<Timed>, t: f64, move action: Action) fails { Invalid } {
+    if !(t >= 0.0 && t <= 1.0e6) { fail Invalid { message: "Invalid script time: $t" } }
+    events.push(Timed { at: (t * 1.0e9).to_u64(), order: events.len(), action: move action })
+}
+
+priv fn word(e: std.json.Value, name: str) -> str {
+    if e.get_view(name) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+priv fn number(e: std.json.Value, name: str, fallback: f64) -> f64 {
+    if e.get_view(name) is .Some(v) { v.as_f64() ?? fallback } else { fallback }
+}
+
+/// A chord as a script writes one: `cmd+shift+f`, `escape`.
+pub fn chord(text: str) -> Option<(ui.KeyIn, ui.Mods)> {
+    let mods = ui.Mods {}
+    let parts = text.split("+")
+    // The plus key itself leaves two empty parts behind.
+    let name = if text.ends_with("+") { "+" } else { parts[parts.len() - 1].clone() }
+    for part in parts[..parts.len() - 1] {
+        match std.text.lower(part) {
+            "cmd" | "mod" | "meta" | "super" => mods.cmd = true
+            // The toolkit gives Control as Command off the Mac.
+            "ctrl" | "control" => if data.platform.MAC { mods.ctrl = true } else { mods.cmd = true }
+            "shift" => mods.shift = true
+            "alt" | "opt" | "option" => mods.opt = true
+            "" => {}
+            _ => return .None
+        }
+    }
+    let key: ui.KeyIn = match std.text.lower(name) {
+        "tab" => .Tab
+        "enter" | "return" => .Enter
+        "escape" | "esc" => .Escape
+        "backspace" => .Backspace
+        "space" => .Space
+        "delete" => .Delete
+        "home" => .Home
+        "end" => .End
+        "pageup" => .PageUp
+        "pagedown" => .PageDown
+        "left" => .Left
+        "right" => .Right
+        "up" => .Up
+        "down" => .Down
+        "f5" => .F { n: 5 }
+        one => {
+            let chars = one.chars()
+            if chars.len() != 1 { return .None }
+            .Char { ch: chars[0] }
+        }
+    }
+    .Some((key, mods))
+}
+
+priv fn add(mut events: Vec<Timed>, e: std.json.Value) fails { Invalid } {
+    if !e.is_object() { fail Invalid { message: "Expected a script event." } }
+    let t = number(e, "t", 0.0)
+    let kind = word(e, "type")
+    if e.get_view("focus_key").is_some() { schedule(mut events, t, .Focus(word(e, "focus_key")))?; return }
+    if e.get_view("paste") is .Some(v) {
+        schedule(mut events, t, .Input(.Commit { text: v.as_str() ?? word(v, "text") }))?
+        return
+    }
+    let key = word(e, "key")
+    let shortcut = word(e, "shortcut")
+    if kind == "shortcut" { shortcut = word(e, "chord") }
+    if kind == "key" {
+        for flag in ["ctrl", "alt", "shift", "cmd"] {
+            if e.get_view(flag) is .Some(v) && v.as_bool() == .Some(true) { shortcut.push("$flag+") }
+        }
+        shortcut.push(word(e, "name"))
+    }
+    if !shortcut.is_empty() {
+        let .Some((k, mods)) = chord(shortcut) else { fail Invalid { message: "Unknown key: $shortcut" } }
+        schedule(mut events, t, .Input(.Key { key: k, mods }))?
+        return
+    }
+    let x = number(e, "x", 0.0).to_f32()
+    let y = number(e, "y", 0.0).to_f32()
+    let dx = number(e, "dx", 0.0).to_f32()
+    let dy = number(e, "dy", 0.0).to_f32()
+    match kind {
+        "mark" | "key-up" => schedule(mut events, t, .Mark)?
+        "menu-pick" => schedule(mut events, t, .Pick(word(e, "id")))?
+        "menu-cancel" => schedule(mut events, t, .Pick(""))?
+        "type" => {
+            let every = number(e, "every", EVERY)
+            let at = t
+            for c in word(e, "text").chars() {
+                let text = ""
+                text.push_char(c)
+                schedule(mut events, at, .Input(.Commit { text: move text }))?
+                at += every
+            }
+        }
+        "" | "tap" | "click" | "double-click" | "double-tap" => {
+            let n: u64 = if kind.starts_with("double") { 2 } else { 1 }
+            let hold = number(e, "hold", if n == 1 { 0.08 } else { 0.06 })
+            for i in 0..n {
+                let at = t + i.to_f64() * std.num.max(hold + 0.01, number(e, "gap", 0.15))
+                schedule(mut events, at, .Pointer("down", key.clone(), x, y, 0.0, 0.0))?
+                schedule(mut events, at + hold, .Pointer("up", key.clone(), x, y, 0.0, 0.0))?
+            }
+        }
+        "move" | "down" | "up" | "wheel" | "scroll" => schedule(mut events, t, .Pointer(kind.clone(), key.clone(), x, y, dx, dy))?
+        _ => fail Invalid { message: "Unsupported script event: $kind" }
+    }
+}
+
+/// The events of a script, in the order they happen.
+pub fn script(text: str) -> Vec<Timed> fails { Invalid } {
+    let .Ok(root) = try std.json.Value.parse(text) else { fail Invalid { message: "Invalid JSON script." } }
+    let list: view std.json.Value = if root.get_view("events") is .Some(a) { a } else { root }
+    if !list.is_array() { fail Invalid { message: "A script is an array of events, or {\"events\": [...]}." } }
+    let events: Vec<Timed> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(e) { add(mut events, e)? } }
+    events.sort_by { a, b => if a.at == b.at { a.order.cmp(b.order) } else { a.at.cmp(b.at) } }
+    events
+}
+
+/// Does what an event says to the window in `r`.
+pub fn Rig.play(mut r: Rig, e: Timed) needs { std.sys.Fs } fails { Invalid } {
+    match e.action {
+        .Mark => {}
+        .Input(ev) => match ev {
+            .Key { key, mods } => r.key(key, mods)
+            other => r.input(other.clone())
+        }
+        .Focus(key) => {
+            let .Some(id) = element(r.scene, key) else { fail Invalid { message: "No element with key $key" } }
+            r.input(.Focus { id })
+        }
+        .Pick(id) => r.update { mut g, mut s, mut tx => mdow.popups.picked(mut g, mut s, if id.is_empty() { .None } else { .Some(id.clone()) }, mut tx) }
+        .Pointer(kind, key, x, y, dx, dy) => {
+            let px = x
+            let py = y
+            if !key.is_empty() {
+                let .Some(at) = r.presented(key) else { fail Invalid { message: "No element with key $key" } }
+                px = at.x + at.w * 0.5
+                py = at.y + at.h * 0.5
+            }
+            match kind {
+                // A script's delta is how far the content moves, the toolkit's how far the view does.
+                "wheel" | "scroll" => r.wheel(px, py, 0.0 - dx, 0.0 - dy)
+                "move" => r.pointer_move(px + dx, py + dy)
+                "down" => r.pointer_down(px + dx, py + dy)
+                _ => r.pointer_up(px + dx, py + dy)
+            }
+        }
+    }
+}

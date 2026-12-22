@@ -91,7 +91,7 @@ pub fn Rig.frame(mut r: Rig, secs: f64) needs { ui.WindowHost, std.sys.Fs } {
     // What waits for an element to be there may move or focus it, which takes another pass.
     let later = std.mem.take(mut r.later)
     if !later.is_empty() || changed {
-        for e in move later { reach(mut r.scene, r.now, e) }
+        for e in move later { reach(mut r.scene, e) }
         r.scene.invalidate()
         r.step()
     }
@@ -195,16 +195,41 @@ priv fn under<M>(w: ui.Scene<M>, start: ui.Id, parts: [str]) -> Option<ui.Id> {
 }
 
 /// Does what waited for an element to be on screen.
-priv fn reach<M>(mut w: ui.Scene<M>, now: u64, e: Effect) {
+priv fn reach<M: std.Clone>(mut w: ui.Scene<M>, e: Effect) {
     match e {
-        .Focus(key, ring) | .FocusWhenShown(key, ring) => {
-            if element(w, key) is .Some(id) {
-                w.focus_to(id, ring)
-            }
+        .Focus(key, ring) | .FocusWhenShown(key, ring) => if element(w, key) is .Some(id) {
+            focus(mut w, id)
+            w.eph.pointer_focus = !ring
         }
-        .Blur => w.focus_to(ui.Id.none(), false)
-        .ScrollIntoView(key) => if element(w, key) is .Some(id) { w.reveal(id, now) }
-        .ScrollIntoViewIn(_, key) => if element(w, key) is .Some(id) { w.reveal(id, now) }
+        .Blur => focus(mut w, ui.Id.none())
+        .ScrollIntoView(key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
+        .ScrollIntoViewIn(_, key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
         _ => {}
+    }
+}
+
+priv fn focus<M: std.Clone>(mut w: ui.Scene<M>, id: ui.Id) {
+    let cmds = w.begin_handling()
+    cmds.focus(id)
+    w.end_handling(move cmds)
+}
+
+/// Scrolls the nearest scroll view round `id` just far enough to show it.
+priv fn reveal<M: std.Clone>(mut w: ui.Scene<M>, id: ui.Id) {
+    let d = w.slab.v.decl
+    let .Some(at) = d.id.find_index({ x => x == id }) else { return }
+    let rect = w.slab.shown.presented[at]
+    let i = at
+    while d.parent[i].to_u64() < i {
+        i = d.parent[i].to_u64()
+        if !(d.kind[i] is .Scroll) { continue }
+        let view_id = d.id[i]
+        let view_rect = w.slab.shown.presented[i]
+        let .Some(range) = w.scroll_range_for(view_id.bits) else { return }
+        let above = rect.y - view_rect.y
+        let below = rect.y + rect.h - view_rect.y - view_rect.h
+        let by = if above < 0.0 { above } else if below > 0.0 { std.num.min(below, above) } else { return }
+        if w.eph.scroll_by(view_id, by, range.most, w.now_ns) { w.scroll_moved = true }
+        return
     }
 }

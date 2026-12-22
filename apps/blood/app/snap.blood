@@ -1,0 +1,139 @@
+/// Captures: the window drawn with no screen, as a picture and as its elements.
+namespace mdow
+
+@derive(std.Json)
+priv struct Element {
+    priv path: str
+    priv role: str
+    priv rect: Vec<f64>
+    priv label: str
+    priv text: str
+    priv focusable: bool
+    priv focused: bool
+    priv description: str
+    priv checked: bool
+    priv selected: bool
+    priv expanded: bool
+}
+
+@derive(std.Json)
+priv struct Tree {
+    priv t: f64
+    priv viewport: Vec<f64>
+    priv scale: f64
+    priv dark_system: bool
+    priv title: str
+    priv elements: Vec<Element> = []
+}
+
+priv fn role_of(role: ui.engine.Role) -> str {
+    match role {
+        .Label => "text"
+        .Button => "button"
+        .TextField => "textbox"
+        .Switch => "switch"
+        .Group => "group"
+        .List => "list"
+        .ListItem => "listitem"
+        .ScrollView => "scrollview"
+        .Grid => "grid"
+        .Embed => "embed"
+        .Heading => "heading"
+        .Dialog => "dialog"
+    }
+}
+
+priv fn span(bytes: Vec<u8>, at: u32, len: u32) -> str {
+    std.text.from_utf8_lossy(bytes[at.to_u64()..at.to_u64() + len.to_u64()])
+}
+
+/// Every element drawn, in points, as `tools/parity.py` reads them.
+priv fn tree(r: Rig, scale: f64) -> Tree {
+    let w: view ui.Scene<Event> = r.scene
+    let out = Tree {
+        t: r.now.to_f64() / 1.0e9, viewport: [w.vp().w.to_f64(), w.vp().h.to_f64()], scale
+        dark_system: r.desk.shared.system_dark, title: r.state().window_title()
+    }
+    let d = w.slab.v.decl
+    let sem = w.a11y.curr
+    for i in 0..d.id.len() {
+        let id = d.id[i]
+        let rect = w.slab.shown.presented[i]
+        let p = d.parent[i].to_u64()
+        let path = if p < i { "${out.elements[p].path}/#${id.bits}" } else { "root" }
+        let role = if d.kind[i] is .Icon { "icon" } else { "group" }
+        let flags: u8 = 0
+        let label = ""
+        let description = ""
+        let text = span(d.bytes, d.text_at[i], d.text_len[i])
+        if sem.find(id) is .Some(ix) {
+            let node = sem.nodes[ix]
+            role = role_of(node.role)
+            flags = node.flags
+            if !(node.role is .Label) { label = span(sem.bytes, node.label_at, node.label_len) }
+            description = span(sem.bytes, node.value_at, node.value_len)
+        }
+        let focusable = (flags & ui.DISABLED) == 0 && (d.kind[i] is .Button ||
+            (!(d.kind[i] is .Scroll) && d.has_routes && ui.engine.is_input_handler_node(d, i)))
+        out.elements.push(Element {
+            path, role, label, text, description, focusable, focused: id == w.focused()
+            rect: [rect.x.to_f64(), rect.y.to_f64(), rect.w.to_f64(), rect.h.to_f64()]
+            checked: (flags & ui.CHECKED) != 0, selected: (flags & ui.SELECTED) != 0, expanded: (flags & ui.EXPANDED) != 0
+        })
+    }
+    out
+}
+
+/// How many frames a capture waits for pictures and formulas: each runs the work the last asked for.
+priv const SETTLE: u64 = 64
+
+/// Draws the window as `opt` asks, playing its script, and writes what it asks for.
+priv fn capture(mut g: Shared, opt: Options, theme: str) -> u8
+    needs { ui.WindowHost, std.sys.Fs, Work } fails { Invalid, std.sys.IoError } {
+    let scale: ui.BackingScale = if opt.scale == 1.0 { .Scale1x } else if opt.scale == 2.0 { .Retina2x }
+        else { fail Invalid { message: "A capture is drawn at --scale 1 or 2." } }
+    let (w, h) = opt.size ?? WINDOW
+    if w.to_f64() * h.to_f64() * opt.scale * opt.scale > 67_108_864.0 {
+        fail Invalid { message: "The capture is too large: use a smaller --size or --scale." }
+    }
+    let events: Vec<Timed> = if opt.script.is_empty() { [] } else {
+        let read: Option<str> = try std.sys.Fs.read_text(opt.script)
+        let .Some(text) = read else { fail Invalid { message: "Couldn’t read ${opt.script}" } }
+        script(text)?
+    }
+    let desk = Desk { shared: std.mem.take(mut g) }
+    let paths = paths_in(opt.rest, std.sys.Fs.current_dir() ?? "/")
+    desk.open(mdow.windows.MAIN, paths)
+    let dark = desk.shared.system_dark
+    let r = Rig.open(move desk, mdow.windows.MAIN, w, h, dark, scale)
+    defer r.close()
+    if !r.sh.is_open() { fail Invalid { message: "Couldn’t open an offscreen window." } }
+    if !opt.scene.is_empty() {
+        let known = r.update { mut g, mut s, mut tx => mdow.scenes.apply(opt.scene, theme, mut g, mut s, mut tx) }
+        if !known { fail Invalid { message: "Unknown scene: ${opt.scene} (see --list-scenes)" } }
+    }
+    r.frame(0.0)
+    let end = (opt.at ?? 0.0) * 1.0e9
+    let stop = if opt.at.is_some() || events.is_empty() { end.to_u64() } else { events[events.len() - 1].at }
+    let next: u64 = 0
+    loop {
+        while next < events.len() && events[next].at <= r.now {
+            r.play(events[next])?
+            next += 1
+        }
+        if r.now >= stop { break }
+        let to = std.num.min(r.due() ?? stop, stop)
+        if next < events.len() { to = std.num.min(to, events[next].at) }
+        r.frame(std.num.max(to, r.now + 1).to_f64() / 1.0e9 - r.now.to_f64() / 1.0e9)
+    }
+    r.frame(0.0)
+    if opt.settle {
+        for _ in 0..SETTLE {
+            r.frame(0.0)
+            if !r.scene.wants_frame_now() && !r.state().media.loading() { break }
+        }
+    }
+    if !opt.tree.is_empty() { std.sys.write_text(opt.tree, std.json.encode(tree(r, opt.scale)))? }
+    if !opt.snap.is_empty() && !r.sh.screenshot(opt.snap) { fail Invalid { message: "Couldn’t save ${opt.snap}" } }
+    0
+}
