@@ -217,33 +217,36 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
     id
 }
 
-/// A part of the row `w` wide that shows something `inner` wide, which the wheel moves sideways
-/// when it doesn't fit: Rune's `scroll_x()`. Selecting works inside it. `body` declares children
-/// of a column `inner` wide.
-@inline
-pub fn Pen.sideways<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: str, w: f32, inner: f32, body: |mut kit.Pen, mut ui.View<Msg>| -> ()) {
+/// A part of a row that the wheel moves sideways when what it shows doesn't fit: Rune's
+/// `scroll_x()`. Selecting works inside it.
+pub struct Part {
+    key: str
+    w: f32
+    pub inner: f32
+    x: f32
+}
+
+/// Makes the part `key` of the scope `v` is in, `w` wide, to show something `inner` wide. Draw it
+/// with `Part.show`.
+pub fn Pen.part<Msg>(mut pen: kit.Pen, v: ui.View<Msg>, l: kit.Rows, key: str, w: f32, inner: f32) -> kit.Part {
     let index = pen.regions
     pen.regions += 1u32
+    let id = v.scope_id().child(key)
     let most = std.num.max<f32>(inner - w, 0.0)
-    let x = pen.shift(l, index, most)
-    let clip = v.style(ui.Style { clip_children: most > 0.0 })
-    v.col(key, ui.Box { w: .Fixed(w), style: clip }) { mut v =>
-        pen.note_across(v.scope_id(), l, index, most)
-        // A row too narrow for its child, lined up at its end, lets the child out to the left.
-        v.row("shift", ui.Box { w: .Fixed(std.num.max<f32>(inner - x, 0.0)), justify: .End }) { mut v =>
-            v.col("in", ui.Box { w: .Fixed(inner) }) { mut v => body(mut pen, mut v) }
-        }
+    let part = kit.Part { key: key.clone(), w, inner: std.num.max<f32>(inner, w), x: 0.0 }
+    if l.across.find_index({ a => a.name == pen.name && a.index == index }) is .Some(i) {
+        part.x = std.num.min<f32>(l.across[i].x, most)
+        if l.across[i].id != id || l.across[i].most != most { pen.across.push(kit.Across { name: pen.name, index, id, most }) }
+    } else if most > 0.0 { pen.across.push(kit.Across { name: pen.name, index, id, most }) }
+    part
+}
+
+/// Draws a part: `body` declares children of a column `inner` wide.
+@inline
+pub fn Part.show<Msg>(p: kit.Part, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let clip = v.style(ui.Style { clip_children: p.inner > p.w })
+    let moved = v.style(ui.Style { offset_x: -p.x })
+    v.col(p.key, ui.Box { w: .Fixed(p.w), style: clip }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(p.inner), style: moved }) { mut v => body(mut v) }
     }
-}
-
-fn Pen.shift(pen: kit.Pen, l: kit.Rows, index: u32, most: f32) -> f32 {
-    let .Some(i) = l.across.find_index({ a => a.name == pen.name && a.index == index }) else { return 0.0 }
-    std.num.min<f32>(l.across[i].x, most)
-}
-
-fn Pen.note_across(mut pen: kit.Pen, id: ui.Id, l: kit.Rows, index: u32, most: f32) {
-    let had = l.across.find_index({ a => a.name == pen.name && a.index == index })
-    if had is .Some(i) && l.across[i].id == id && l.across[i].most == most { return }
-    if had.is_none() && most == 0.0 { return }
-    pen.across.push(kit.Across { name: pen.name, index, id, most })
 }
