@@ -175,6 +175,7 @@ priv fn link_dest(s: [u8], sc: InlScratch, t: Target) -> [u8] {
 /// Reusable inline scratch arenas shared across an entire document render.
 priv struct InlScratch {
     priv reader: bool = false
+    priv ref_budget: u64 = 0
     priv dollars: bool = false
     priv footnotes: bool = false
     priv flavor: Flavor
