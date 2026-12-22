@@ -450,7 +450,7 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
     // come forward.
     if s.sync_files() { changed = true }
     let tab: view Tab = s.tabs[front]
-    if s.folder_search.poll(tab.folder, data.space.trim(s.search_query.text), g.headless, {
+    if s.folder_search.poll(tab.folder, data.space.trim(s.search_query.text), g.headless, { =>
         let paths: Vec<str> = []
         if tab.scan is .Some(scan) { data.files.flatten_files(scan.tree, mut paths) }
         paths

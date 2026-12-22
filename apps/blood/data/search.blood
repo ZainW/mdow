@@ -1,0 +1,411 @@
+/// Search in the folder (⇧⌘F): every document of the tab's folder searched as find searches the
+/// one in front, through the text the reader draws. Each edit drops the search running and starts
+/// another after a short pause.
+///
+/// Rust runs a search on a thread of its own and tells it to stop. Here a search is jobs for the
+/// app's workers, each a stretch of the folder: `land` asks for the next stretch, or, when the
+/// query has changed since, for the first of the new search. What's been read goes along with the
+/// job and comes back with it, so nothing is shared between threads.
+namespace data.search
+
+/// Results stop here: past it, a query is too common to read through.
+pub const MAX_MATCHES: u64 = 2000
+/// Larger documents aren't searched, and the results say how many: parsing one stalls every
+/// search for seconds. Find in the document still reaches it.
+priv const MAX_BYTES: u64 = 4 << 20
+/// How long after an edit a search starts.
+priv const PAUSE_MS: i64 = 100
+/// The most pauses out at once, each of which holds a worker.
+priv const MAX_PAUSES: u64 = 2
+/// How much one job reads, in bytes of documents: a changed query waits for it.
+priv const STRETCH: u64 = 1 << 20
+/// A document read before costs this much less to search than one to read.
+priv const KEPT_COST: u64 = 16
+/// Characters of the text kept before a match in its snippet.
+priv const LEAD: u64 = 24
+/// And after it: the sidebar truncates what doesn't fit.
+priv const TRAIL: u64 = 120
+
+/// One match: which of its document's it is (in find's order) and the line to show for it.
+@derive(Eq)
+pub struct Hit {
+    pub ordinal: u64
+    pub snippet: str
+    /// The match, in `snippet`.
+    pub range: data.fold.Range
+}
+
+@derive(Eq)
+pub struct FileHits { pub path: str, pub hits: Vec<Hit> }
+
+@derive(Eq)
+pub struct Results {
+    pub files: Vec<FileHits> = []
+    pub total: u64 = 0
+    /// Stopped at `MAX_MATCHES`.
+    pub capped: bool = false
+    /// Documents past `MAX_BYTES`, and ones that couldn't be read.
+    pub too_large: u64 = 0
+    pub unread: u64 = 0
+    /// How many documents there were to search.
+    pub searched: u64 = 0
+}
+
+/// Each document's texts as find reads them, by path: parsing is most of a search, and the next
+/// keystroke's needn't repeat it.
+priv struct Cache { kept: Map<str, Kept> = Map.new<str, Kept>() }
+
+priv struct Kept {
+    /// The modification time and size it was read at.
+    modified: i64
+    len: u64
+    texts: Vec<str>
+}
+
+/// A search part of the way through its folder.
+priv struct Search {
+    generation: u64
+    paths: Vec<str>
+    query: str
+    /// The next of `paths`.
+    at: u64 = 0
+    results: Results = Results {}
+    cache: Cache = Cache {}
+}
+
+/// Something for a worker to do. `run` does it.
+pub enum Job {
+    /// Wait a little in case more is typed.
+    Pause(u64)
+    /// Search a stretch of the folder.
+    Search(Search)
+}
+
+/// What came of a job, for `FolderSearch.land`.
+pub enum Landed {
+    Paused(u64)
+    Searched(Search)
+}
+
+pub fn run(move job: Job, mut out: Vec<Landed>) needs { std.sys.Fs, std.sys.Clock } {
+    match move job {
+        .Pause(generation) => {
+            std.time.sleep(std.time.millis(PAUSE_MS))
+            out.push(.Paused(generation))
+        }
+        .Search(s) => {
+            s.go_on(STRETCH)
+            out.push(.Searched(move s))
+        }
+    }
+}
+
+priv fn begin(generation: u64, move paths: Vec<str>, query: str, move cache: Cache) -> Search {
+    let results = Results { searched: paths.len() }
+    Search { generation, paths: move paths, query: query.clone(), results: move results, cache: move cache }
+}
+
+priv fn Search.done(s: Search) -> bool { s.at == s.paths.len() || s.results.capped || s.query.is_empty() }
+
+/// Searches what's left of its folder.
+priv fn search_all(mut s: Search) needs { std.sys.Fs } { while !s.done() { s.go_on(STRETCH) } }
+
+/// Every match in the next `budget` bytes of documents, and at least one document's, in order, up
+/// to `MAX_MATCHES`.
+priv fn Search.go_on(mut s: Search, budget: u64) needs { std.sys.Fs } {
+    let fold = data.fold.Fold {}
+    let ascii = s.query.is_ascii()
+    let spent: u64 = 0
+    while !s.done() && spent < budget {
+        let path = s.paths[s.at].clone()
+        s.at += 1
+        let cost = try { s.cache.read(path)? } catch {
+            data.files.Unread { kind } => {
+                match kind {
+                    // Gone since the folder was scanned.
+                    .NotFound => {}
+                    .TooLarge => s.results.too_large += 1
+                    _ => s.results.unread += 1
+                }
+                continue
+            }
+        }
+        spent += cost
+        let .Some(kept) = s.cache.kept.get_view(path) else { continue }
+        let hits: Vec<Hit> = []
+        for t in kept.texts {
+            // Inline code's thin spaces keep their byte offsets and never match ASCII.
+            let ranges = if ascii && ascii_but_thin_spaces(t) { find_ascii(t, s.query) } else { fold.find(t, s.query) }
+            for range in ranges {
+                if s.results.total == MAX_MATCHES {
+                    s.results.capped = true
+                    break
+                }
+                let (line, at) = snippet(t, range)
+                hits.push(Hit { ordinal: hits.len(), snippet: line, range: at })
+                s.results.total += 1
+            }
+            if s.results.capped { break }
+        }
+        if !hits.is_empty() { s.results.files.push(FileHits { path, hits }) }
+    }
+}
+
+priv fn ascii_but_thin_spaces(t: str) -> bool {
+    let bytes: [u8] = t
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find_non_ascii(bytes, at, bytes.len())
+        if at == bytes.len() { return true }
+        if !(at + 2 < bytes.len() && bytes[at] == 0xe2 && bytes[at + 1] == 0x80 && bytes[at + 2] == 0x89) { return false }
+        at += 3
+    }
+}
+
+/// Where `needle` is in `text`, none over another.
+priv fn find_ascii(text: str, needle: str) -> Vec<data.fold.Range> {
+    let out: Vec<data.fold.Range> = []
+    let from: u64 = 0
+    while (try text.find_fold_from(needle, from)) is .Ok(at) {
+        from = at + needle.len()
+        out.push(data.fold.Range { start: at, end: from })
+    }
+    out
+}
+
+/// Has `path`'s texts ready: none for a file that isn't text. What it cost, in bytes read.
+priv fn Cache.read(mut c: Cache, path: str) -> u64 needs { std.sys.Fs } fails { data.files.Unread } {
+    let meta = try { data.paths.metadata(path)? } catch { std.sys.IoError { .. } => fail data.files.Unread { kind: .NotFound } }
+    if c.kept.get_view(path) is .Some(kept) && kept.modified == meta.modified.ns && kept.len == meta.len {
+        return meta.len / KEPT_COST + 1
+    }
+    let bytes = data.files.read_bounded(path, MAX_BYTES)?
+    let texts: Vec<str> = []
+    let all = bytes.view_of()
+    let start = std.num.min(all.len(), 8192)
+    if std.bytes.find_byte(all, 0, start, 0) == start {
+        let parsed = doc.parse(std.text.from_utf8_lossy(all), path)
+        for b in parsed.blocks { data.texts.texts(b, mut texts) }
+    }
+    c.kept.insert(path.clone(), Kept { modified: meta.modified.ns, len: meta.len, texts: move texts })
+    meta.len + 1
+}
+
+/// One line around `range` of `text`: from a word start shortly before it, whitespace runs as
+/// single spaces, with an ellipsis where it was cut. Returns the line and the match in it.
+priv fn snippet(text: str, range: data.fold.Range) -> (str, data.fold.Range) {
+    let start = range.start
+    let chars: u64 = 0
+    while start > 0 && chars < LEAD {
+        start = std.text.char_start_before(text, start)
+        chars += 1
+    }
+    if start > 0 {
+        // Begin at the next word, so the line doesn't open on half of one.
+        let at = start
+        while at < range.start {
+            let c = text.decode_char(at)
+            at += c.len
+            if std.text.is_whitespace(c.c) {
+                start = at
+                break
+            }
+        }
+    }
+    let end = range.end
+    chars = 0
+    while end < text.len() && chars < TRAIL {
+        end += text.decode_char(end).len
+        chars += 1
+    }
+    let out = ""
+    if start > 0 { out.push("…") }
+    squash(text[start..range.start], mut out)
+    let from = out.len()
+    squash(text[range.start..range.end], mut out)
+    let to = out.len()
+    squash(text[range.end..end], mut out)
+    if end < text.len() { out.push("…") }
+    (out, data.fold.Range { start: from, end: to })
+}
+
+priv fn squash(s: str, mut out: str) {
+    for c in s.chars() {
+        if !std.text.is_whitespace(c) { out.push_char(c) }
+        else if !out.is_empty() && !out.ends_with(" ") { out.push(" ") }
+    }
+}
+
+/// The sidebar's search: the search running and the last results. The field is the app's.
+pub struct FolderSearch {
+    /// For the app to give to workers, with `run`, and what comes of each to `land`.
+    pub jobs: Vec<Job> = []
+    /// Bumped by each search: what lands with a number behind isn't wanted.
+    priv generation: u64 = 0
+    /// Where the texts read so far are. None while a job has them.
+    priv cache: Option<Cache> = .Some(Cache {})
+    /// The folder changed while a job had them, so they go when they're back.
+    priv stale: bool = false
+    /// The documents to search for `generation`, until its search starts.
+    priv waiting: Option<Vec<str>> = .None
+    /// The pause since the last edit is over.
+    priv rested: bool = false
+    priv pauses: u64 = 0
+    /// Something landed since the last `poll`.
+    priv news: bool = false
+    /// The folder and query searched last.
+    priv asked: Option<(str, str)> = .None
+    pub results: Option<Results> = .None
+    /// The folder and query `results` are for. Until they're the field's, their matches don't
+    /// open: a match of the last query would open with find on this one.
+    priv results_for: Option<(str, str)> = .None
+    pub running: bool = false
+    /// Files whose matches are folded away.
+    pub collapsed: Set<str> = Set.new<str>()
+    /// The match the field's Up and Down keys moved to, by file and ordinal.
+    pub selected: Option<(str, u64)> = .None
+    /// Bumped when the results change, so their rows rebuild.
+    pub revision: u64 = 0
+}
+
+/// Starts a search when the folder or query changed: `query` is the field's, trimmed, and `files`
+/// the folder's documents. True when there's something new to draw. A `headless` run has no
+/// workers and a clock of its own, so it searches at once.
+pub fn FolderSearch.poll(mut f: FolderSearch, folder: Option<str>, query: str, headless: bool, files: || -> Vec<str>) -> bool
+    needs { std.sys.Fs } {
+    let changed = std.mem.replace(mut f.news, false)
+    let same = match f.asked {
+        .Some((asked, q)) => folder is .Some(now) && asked == now && q == query
+        .None => folder.is_none()
+    }
+    if same { return changed }
+    let elsewhere = match f.asked {
+        .Some((asked, _)) => !(folder is .Some(now) && asked == now)
+        .None => folder.is_some()
+    }
+    if elsewhere {
+        if f.cache.is_some() { f.cache = .Some(Cache {}) } else { f.stale = true }
+    }
+    f.asked = if folder is .Some(now) { .Some((now.clone(), query.clone())) } else { .None }
+    f.generation += 1
+    f.waiting = .None
+    f.rested = false
+    if folder.is_none() || query.is_empty() {
+        f.results = .None
+        f.selected = .None
+        f.running = false
+        f.revision += 1
+        return true
+    }
+    let paths = files()
+    if headless {
+        let s = begin(f.generation, move paths, query, std.mem.replace(mut f.cache, .None) ?? Cache {})
+        search_all(mut s)
+        f.finish(move s)
+        f.news = false
+        return true
+    }
+    f.running = true
+    f.waiting = .Some(move paths)
+    f.pause()
+    true
+}
+
+priv fn FolderSearch.pause(mut f: FolderSearch) {
+    if f.pauses == MAX_PAUSES { return }
+    f.pauses += 1
+    f.jobs.push(.Pause(f.generation))
+}
+
+/// Takes in what came of a job, and asks for what's next.
+pub fn FolderSearch.land(mut f: FolderSearch, move l: Landed) {
+    match move l {
+        .Paused(generation) => {
+            f.pauses -= 1
+            if generation == f.generation { f.rested = true }
+            // More was typed since, with as many pauses out as there can be: wait once more.
+            else if f.waiting.is_some() && !f.rested && f.pauses == 0 { f.pause() }
+        }
+        .Searched(s) => {
+            if s.generation == f.generation && !s.done() {
+                f.jobs.push(.Search(move s))
+                return
+            }
+            if s.generation == f.generation {
+                f.news = true
+                f.finish(move s)
+            } else { f.keep(std.mem.replace(mut s.cache, Cache {})) }
+        }
+    }
+    if !f.rested || f.cache.is_none() || f.waiting.is_none() { return }
+    let paths = std.mem.replace(mut f.waiting, .None) ?? []
+    let query = if f.asked is .Some((_, q)) { q.clone() } else { "" }
+    let cache = std.mem.replace(mut f.cache, .None) ?? Cache {}
+    f.jobs.push(.Search(begin(f.generation, move paths, query, move cache)))
+}
+
+priv fn FolderSearch.keep(mut f: FolderSearch, move cache: Cache) {
+    f.cache = .Some(if std.mem.replace(mut f.stale, false) { Cache {} } else { move cache })
+}
+
+priv fn FolderSearch.finish(mut f: FolderSearch, move s: Search) {
+    f.keep(std.mem.replace(mut s.cache, Cache {}))
+    f.results = .Some(std.mem.replace(mut s.results, Results {}))
+    f.results_for = f.asked.clone()
+    f.selected = .None
+    f.running = false
+    f.revision += 1
+}
+
+/// Selects the next match shown, or the previous, stopping at the ends; the first when none is.
+pub fn FolderSearch.step(mut f: FolderSearch, forward: bool) {
+    let hits: Vec<(str, u64)> = []
+    let at: Option<u64> = .None
+    let .Some(results) = f.results else { return }
+    for file in results.files {
+        if f.collapsed.contains(file.path) { continue }
+        for h in file.hits {
+            if f.selected is .Some((path, n)) && path == file.path && n == h.ordinal { at = .Some(hits.len()) }
+            hits.push((file.path.clone(), h.ordinal))
+        }
+    }
+    if hits.is_empty() {
+        f.selected = .None
+        return
+    }
+    let next = match at {
+        .None => 0
+        .Some(i) => if forward { std.num.min(i + 1, hits.len() - 1) } else if i > 0 { i - 1 } else { 0 }
+    }
+    f.selected = .Some(hits[next].clone())
+}
+
+/// The folder's documents changed: search again, dropping a search of them as they were.
+pub fn FolderSearch.rescan(mut f: FolderSearch) {
+    f.asked = .None
+    f.waiting = .None
+    f.rested = false
+    f.generation += 1
+}
+
+/// The query in the field (`query`, trimmed), when the results shown are its matches in `folder`.
+/// Rust's `open_hit` opens nothing otherwise.
+pub fn FolderSearch.live_query(f: FolderSearch, folder: Option<str>, query: str) -> Option<str> {
+    let .Some((searched, q)) = f.results_for else { return .None }
+    if folder is .Some(now) && searched == now && q == query { .Some(q.clone()) } else { .None }
+}
+
+pub fn documents(n: u64) -> str { if n == 1 { "1 document" } else { "${count(n)} documents" } }
+
+pub fn too_large(n: u64) -> str { "${documents(n)} ${if n == 1 { "was" } else { "were" }} too large to search." }
+
+/// `n` with thousands separated, as counts read.
+pub fn count(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}

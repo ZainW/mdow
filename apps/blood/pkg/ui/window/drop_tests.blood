@@ -1,0 +1,11 @@
+namespace ui
+
+test "a Wayland drop decodes local file URIs in order and ignores others" {
+    let paths = file_drop_paths(b"# file manager\r\nfile:///a%20b+%23.md\r\nhttps://example.invalid/a\nfile://elsewhere/doc\nfile://localhost/a/%C3%A9.md\nfile:///bad%zz\nfile:///nul%00\nfile:///bad%FF\nfile:///query?q\nfile:///fragment#one\nfile:///last")
+    assert paths == ["/a b+#.md", "/a/é.md", "/last"].to_vec()
+}
+
+test "empty or unsupported Wayland drops contain no paths" {
+    assert file_drop_paths(b"").is_empty()
+    assert file_drop_paths(b"#comment\r\n\nfile://\r\nfile:/relative").is_empty()
+}
