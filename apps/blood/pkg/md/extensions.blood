@@ -13,6 +13,7 @@ priv fn description_allowed(p: Blocks, matched: u64) -> bool {
 pub fn parse_reader(src: str, on_batch: (Batch, mut Inlines) -> ()) {
     let stream = EventStream.new(.Gfm)
     stream.inner.doc.blocks.reader = true
+    stream.inner.doc.blocks.cell_limit = std.num.max(src.len(), 500_000)
     stream.inner.doc.scratch.blk.inl.reader = true
     stream.inner.doc.scratch.blk.inl.ref_budget = std.num.max(src.len(), 100_000)
     if src.contains("[^") && src.contains("]:") { stream.inner.doc.pass = .Deferred }
@@ -46,8 +47,28 @@ pub fn Inlines.math_dollars(mut sc: Inlines, enabled: bool) {
     sc.inl.dollars = enabled
 }
 
-pub fn Inlines.footnotes(mut sc: Inlines, enabled: bool) {
-    sc.inl.footnotes = enabled
+pub fn Inlines.index_notes(mut sc: Inlines, batch: Batch) {
+    for i in 0..batch.events.len() {
+        if batch.events[i] is .Note { label, end } {
+            let name = std.text.from_utf8_lossy(label.slice(batch.text)).lower()
+            if !sc.inl.notes.contains(name) {
+                sc.inl.notes.insert(move name, Span { start: i + 1, end })
+            }
+        }
+    }
+}
+
+/// Event indexes, excluding the opening and closing markers.
+pub fn Inlines.note(sc: Inlines, name: str) -> Option<Span> {
+    (try sc.inl.notes.get(name)).ok()
+}
+
+priv fn alert_marker(s: [u8]) -> u64 {
+    if s.len < 6 || s[0] != '[' || s[1] != '!' { return 0 }
+    for tag in ["[!note]", "[!tip]", "[!warning]", "[!important]", "[!caution]"] {
+        if inl_ci_prefix_b(s, tag) { return tag.len() }
+    }
+    0
 }
 
 priv fn math_end(s: [u8], from: u64, width: u64) -> u64 {
