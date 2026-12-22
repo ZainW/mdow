@@ -1,0 +1,6 @@
+namespace doc.html
+
+pub fn decode_entities(text: str) -> str {
+    text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ")
+}
