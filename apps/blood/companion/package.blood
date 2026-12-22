@@ -1,0 +1,7 @@
+/// `companion`: the panel where someone talks to an AI agent about the open document, less its
+/// views. `README.md` says how the window's loop drives it.
+Package {
+    name: "companion"
+    caps: [.Fs, .Env, .Process, .Clock, .Random, .Net]
+    test_caps: [.Fs, .Env, .Process, .Clock, .Random, .Net]
+}

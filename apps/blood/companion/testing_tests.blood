@@ -1,0 +1,13 @@
+/// What this package's tests share.
+namespace companion.testing
+
+/// A program at `path` that does what `script` says.
+pub fn program(path: str, script: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o755)?
+    let wrote = try std.sys.Fs.write_all(fd, "#!/bin/sh\n$script\n")
+    std.sys.Fs.close(move fd)?
+    wrote?
+}
+
+/// An environment of just these variables.
+pub fn env(pairs: [(str, str)]) -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from(pairs)? }

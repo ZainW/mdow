@@ -1,0 +1,20 @@
+namespace companion.json
+
+test "pretty JSON is written as serde_json writes it" {
+    let v = std.json.Value.parse(r#"{"path":"a.md","edits":[{"b":1.50,"a":null}],"empty":[],"none":{},"path":"b\n”.md"}"#)?
+    let lines: Vec<str> = [
+        "{",
+        "  \"edits\": [",
+        "    {",
+        "      \"a\": null,",
+        "      \"b\": 1.50",
+        "    }",
+        "  ],",
+        "  \"empty\": [],",
+        "  \"none\": {},",
+        "  \"path\": \"b\\n”.md\"",
+        "}"
+    ]
+    assert pretty(v) == std.text.join(lines, "\n")
+    assert word(v, "path") == "b\n”.md" && word(v, "nope") == "" && text(v, "empty") == .None
+}
