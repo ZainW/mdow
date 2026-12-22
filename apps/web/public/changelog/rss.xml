@@ -6,16 +6,26 @@
     <description>What's new in Mdow</description>
     <language>en-us</language>
     <item>
+      <title>v2.1.0</title>
+      <link>https://mdow.wania.app/changelog#v2-1-0</link>
+      <guid isPermaLink="false">v2.1.0</guid>
+      <pubDate>Tue, 22 Dec 2026 03:25:03 GMT</pubDate>
+      <description>Latest release.
+
+- Mdow for Windows: the same native app as on Mac and Linux, for Windows 10 and 11 on x64. The installer needs no administrator, adds Mdow to the Start menu and &quot;Open with&quot;, and replaces the earlier Electron app
+- The Windows installer isn't signed yet, so Windows may warn you the first time: choose More info, then Run anyway
+- On Windows, a document can't make your computer contact a network share through its pictures
+- Quick Open no longer lists files whose only match is in</description>
+    </item>
+    <item>
       <title>v2.0.0</title>
       <link>https://mdow.wania.app/changelog#v2-0-0</link>
       <guid isPermaLink="false">v2.0.0</guid>
       <pubDate>Mon, 21 Dec 2026 20:48:30 GMT</pubDate>
-      <description>Latest release.
-
-- Fully native on Mac and Linux: one app on both, written in Rust and drawn by Rune's GPU renderer, with no Electron and no web view behind your markdown
+      <description>- Fully native on Mac and Linux: one app on both, written in Rust and drawn by Rune's GPU renderer, with no Electron and no web view behind your markdown
 - The Mac app is now named `Mdow.app` and replaces `Mdow Rune.app`. Your settings carry over the first time it starts, and you can delete the old app
 - Search every document in the open folder from the sidebar with ⇧⌘F (Ctrl+Shift+F), and move through the results with the arrow keys
-- Click a picture to open it large, zoom and</description>
+- Click a picture to open it large, zoom and pan it, and step</description>
     </item>
     <item>
       <title>v1.18.0</title>

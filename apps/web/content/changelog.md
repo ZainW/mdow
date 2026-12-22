@@ -5,9 +5,18 @@ description: What's new in Mdow
 
 # Changelog
 
-## v2.0.0
+## v2.1.0
 
 Latest release.
+
+- Mdow for Windows: the same native app as on Mac and Linux, for Windows 10 and 11 on x64. The installer needs no administrator, adds Mdow to the Start menu and "Open with", and replaces the earlier Electron app
+- The Windows installer isn't signed yet, so Windows may warn you the first time: choose More info, then Run anyway
+- On Windows, a document can't make your computer contact a network share through its pictures
+- Quick Open no longer lists files whose only match is in the folders above the one you have open
+- On Linux desktops where Mdow draws its own window buttons, the header leaves room for them
+- Downloads are named for the system they're for, with one `SHA256SUMS.txt` to check them all
+
+## v2.0.0
 
 - Fully native on Mac and Linux: one app on both, written in Rust and drawn by Rune's GPU renderer, with no Electron and no web view behind your markdown
 - The Mac app is now named `Mdow.app` and replaces `Mdow Rune.app`. Your settings carry over the first time it starts, and you can delete the old app
