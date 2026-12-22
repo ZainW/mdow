@@ -1,0 +1,550 @@
+/// Text as Rune sets it: one line that hugs, one line cut with an ellipsis, and paragraphs that wrap
+/// at a width with Rune's line heights, whole or in styled runs.
+///
+/// Blood's own wrapped text uses the font's line pitch and one style a node. So a paragraph here is
+/// measured word by word (`View.measure_text`), broken into lines in Blood, and painted as one
+/// `paint_text` mark a run on a group of exactly the paragraph's height. That needs the width up
+/// front: nothing in `draw` can ask how wide its container came out.
+namespace kit
+
+/// One line that hugs its words: Rune's `text(s).font(f).color(c)`. The node is the type's line
+/// height tall and the words sit in its middle, as CSS's half-leading puts them.
+pub fn label<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color) {
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font() })
+    v.text_box(key, text, .Hug, .Fixed(ty.line_height()), st)
+}
+
+/// One line in a box `w` wide, cut with "…" at its end when it doesn't fit: `.truncate()`.
+pub fn line<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, w: ui.Sizing) {
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font() })
+    v.text_box(key, text, w, .Fixed(ty.line_height()), st)
+}
+
+/// One line set to the middle or the end of a box: `.align(Align::Center)`.
+pub fn line_aligned<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, w: ui.Sizing, align: ui.TextAlign) {
+    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(ty.size, ty.face(), align) })
+    v.text_box(key, text, w, .Fixed(ty.line_height()), st)
+}
+
+/// How wide `text` is on one line: `rune::text::measure`.
+@inline
+pub fn width_of<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type) -> f32 { v.measure_text(text, ty.font()) }
+
+/// The longest prefix of `text` (in bytes, on a letter's edge) no wider than `room`.
+pub fn fit_prefix<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> u64 {
+    let n = text.len()
+    if n == 0 || v.measure_text(text, ty.font()) <= room { return n }
+    let lo: u64 = 0
+    let hi: u64 = n
+    while lo < hi {
+        let mid = text.floor_char_boundary((lo + hi + 1) / 2)
+        if mid <= lo {
+            // The middle fell inside a letter: step to the letter's far edge.
+            let next = next_boundary(text, lo)
+            if next >= hi { break }
+            let piece: view str = text[0..next]
+            if v.measure_text(piece, ty.font()) <= room { lo = next } else { hi = lo }
+            continue
+        }
+        let piece: view str = text[0..mid]
+        if v.measure_text(piece, ty.font()) <= room { lo = mid } else { hi = mid - 1 }
+    }
+    text.floor_char_boundary(lo)
+}
+
+/// The edge of the letter after the one that starts at `at`.
+pub fn next_boundary(text: str, at: u64) -> u64 {
+    let n = text.len()
+    let i = at + 1
+    while i < n && !text.is_char_boundary(i) { i = i + 1 }
+    std.num.min<u64>(i, n)
+}
+
+/// The edge of the letter before `at`.
+pub fn prev_boundary(text: str, at: u64) -> u64 {
+    if at == 0 { return 0 }
+    text.floor_char_boundary(at - 1)
+}
+
+/// `text` cut at its end to fit `room`, with "…": what `line` shows, as a string.
+pub fn fit_end<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> str {
+    if v.measure_text(text, ty.font()) <= room { return text.clone() }
+    let ell = v.measure_text("…", ty.font())
+    let keep = fit_prefix(mut v, text, ty, room - ell)
+    let head: view str = text[0..keep]
+    "${head}…"
+}
+
+/// `text` cut at its start to fit `room`, keeping its end: `.truncate_head()`, for a path whose
+/// file name matters more than its folders.
+pub fn fit_head<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> str {
+    let n = text.len()
+    if v.measure_text(text, ty.font()) <= room { return text.clone() }
+    let avail = room - v.measure_text("…", ty.font())
+    // The shortest cut from the front whose rest fits.
+    let lo: u64 = 0
+    let hi: u64 = n
+    while lo < hi {
+        let mid = text.floor_char_boundary((lo + hi) / 2)
+        let tail: view str = text[mid..n]
+        if v.measure_text(tail, ty.font()) <= avail { hi = mid } else { lo = next_boundary(text, mid) }
+    }
+    let tail: view str = text[lo..n]
+    "…${tail}"
+}
+
+/// `text` cut in its middle to fit `room`, keeping both ends: `.truncate_middle()`.
+pub fn fit_middle<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> str {
+    let n = text.len()
+    if v.measure_text(text, ty.font()) <= room { return text.clone() }
+    let half = (room - v.measure_text("…", ty.font())) / 2.0
+    let keep = fit_prefix(mut v, text, ty, half)
+    let lo: u64 = keep
+    let hi: u64 = n
+    while lo < hi {
+        let mid = text.floor_char_boundary((lo + hi) / 2)
+        let tail: view str = text[mid..n]
+        if v.measure_text(tail, ty.font()) <= half { hi = mid } else { lo = next_boundary(text, mid) }
+    }
+    let head: view str = text[0..keep]
+    let tail: view str = text[lo..n]
+    "${head}…${tail}"
+}
+
+/// One line cut at its start: `.truncate_head()`. Needs its width in points.
+pub fn line_head<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32) {
+    let shown = fit_head(mut v, text, ty, width)
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font() })
+    v.text_box(key, shown, .Fixed(width), .Fixed(ty.line_height()), st)
+    v.describe(0u8, text)
+}
+
+/// One line cut in its middle: `.truncate_middle()`. Needs its width in points.
+pub fn line_middle<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32) {
+    let shown = fit_middle(mut v, text, ty, width)
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font() })
+    v.text_box(key, shown, .Fixed(width), .Fixed(ty.line_height()), st)
+    v.describe(0u8, text)
+}
+
+/// A span index that means "the paragraph's own look".
+pub const NO_SPAN: u32 = 0xFFFFFFFFu32
+
+/// A stretch of a paragraph with a look of its own: Rune's `Span`, with what its `pill`, `strike`
+/// and link ranges add. `from..to` are bytes of the paragraph's text. Spans are given in order
+/// and don't overlap; what lies between them is drawn in the paragraph's own type and colour.
+@derive(Copy)
+pub struct Span {
+    pub from: u64
+    pub to: u64
+    pub ty: kit.Type
+    pub color: ui.Color
+    /// A rounded chip behind the words (inline code, a `!12` reference): clear for none.
+    pub bg: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    /// Room the chip takes either side of its words.
+    pub pad: f32 = 0.0
+    pub strike: bool = false
+    pub underline: bool = false
+    /// Not zero makes this a link: a press on it says this number.
+    pub link: u32 = 0u32
+}
+
+/// How a paragraph breaks.
+@derive(Copy)
+pub struct Wrap {
+    /// The width it wraps at, in points.
+    pub width: f32
+    /// The most lines it shows, the last ending in "…": `.max_lines(n)`. 0 is all of them.
+    pub max_lines: u32 = 0u32
+    /// Break inside a word that is wider than the paragraph by itself: `.wrap_anywhere()`.
+    pub anywhere: bool = false
+    /// Never wrap: one line, however long (a line of a diff or a log).
+    pub single: bool = false
+    /// Indent of every line after the first: `.hanging_indent(pt)`.
+    pub hang: f32 = 0.0
+}
+
+/// One painted run of a laid-out paragraph: bytes `from..to` at `x` on line `line`.
+@derive(Copy)
+pub struct Seg {
+    pub from: u64
+    pub to: u64
+    pub x: f32
+    pub w: f32
+    pub line: u32
+    /// The index of its span, or `NO_SPAN`.
+    pub span: u32
+}
+
+/// A paragraph broken into lines.
+pub struct Laid {
+    pub segs: Vec<kit.Seg> = []
+    pub lines: u32 = 1u32
+    /// The widest line.
+    pub width: f32 = 0.0
+    /// Each line's height.
+    pub lh: f32 = 0.0
+    /// `max_lines` cut it: "…" follows the last run.
+    pub cut: bool = false
+}
+
+pub fn Laid.height(l: kit.Laid) -> f32 { l.lines.to_f32() * l.lh }
+
+priv fn is_space(b: u8) -> bool { b == 32u8 || b == 9u8 }
+
+/// The span that holds byte `i` (or `NO_SPAN`) and where that stretch ends.
+priv fn stretch_at(spans: [kit.Span], i: u64, n: u64) -> (u32, u64) {
+    for k in 0u64..spans.len() {
+        let s = spans[k]
+        if i < s.from { return (NO_SPAN, std.num.min<u64>(s.from, n)) }
+        if i < s.to { return (k.to_u32(), std.num.min<u64>(s.to, n)) }
+    }
+    (NO_SPAN, n)
+}
+
+priv fn type_of(spans: [kit.Span], span: u32, base: kit.Type) -> kit.Type {
+    if span == NO_SPAN { base } else { spans[span.to_u64()].ty }
+}
+
+priv fn pad_of(spans: [kit.Span], span: u32) -> f32 {
+    if span == NO_SPAN { 0.0 } else { spans[span.to_u64()].pad }
+}
+
+/// Adds bytes `from..to` at the pen, joining the run before it when they are one stretch.
+priv fn put(mut segs: Vec<kit.Seg>, from: u64, to: u64, x: f32, w: f32, line: u32, span: u32) {
+    let n = segs.len()
+    if n > 0 {
+        let last = segs[n - 1]
+        if last.span == span && last.line == line && last.to == from {
+            segs[n - 1] = kit.Seg { to, w: last.w + w, ..last }
+            return
+        }
+    }
+    segs.push(kit.Seg { from, to, x, w, line, span })
+}
+
+/// Breaks `text` into lines no wider than `wrap.width`. Words are measured in the type of the span
+/// they fall in; a word that crosses spans (`un**break**able`) stays whole.
+pub fn lay<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, wrap: kit.Wrap) -> kit.Laid {
+    let n = text.len()
+    let segs: Vec<kit.Seg> = []
+    let line: u32 = 0u32
+    let x: f32 = 0.0
+    let widest: f32 = 0.0
+    // Spaces met since the last word: drawn only if the next word stays on this line.
+    let gap_from: u64 = 0
+    let gap_to: u64 = 0
+    let gap_w: f32 = 0.0
+    let gap_span: u32 = NO_SPAN
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b == 10u8 {
+            widest = std.num.max<f32>(widest, x)
+            line = line + 1u32
+            x = wrap.hang
+            gap_w = 0.0
+            gap_to = gap_from
+            i = i + 1
+            continue
+        }
+        if is_space(b) {
+            let (sp, end) = stretch_at(spans, i, n)
+            let j = i
+            while j < end && is_space(text.byte(j)) { j = j + 1 }
+            let piece: view str = text[i..j]
+            let w = v.measure_text(piece, type_of(spans, sp, base).font())
+            if gap_w == 0.0 || gap_span != sp || gap_to != i {
+                gap_from = i
+                gap_w = 0.0
+                gap_span = sp
+            }
+            gap_to = j
+            gap_w = gap_w + w
+            i = j
+            continue
+        }
+        // A word: everything up to the next space or line end, whatever spans it crosses.
+        let word_from = i
+        let word_w: f32 = 0.0
+        let j = i
+        while j < n && !is_space(text.byte(j)) && text.byte(j) != 10u8 {
+            let (sp, end) = stretch_at(spans, j, n)
+            let k = j
+            while k < end && !is_space(text.byte(k)) && text.byte(k) != 10u8 { k = k + 1 }
+            let piece: view str = text[j..k]
+            let pad = pad_of(spans, sp)
+            let starts = sp != NO_SPAN && spans[sp.to_u64()].from == j
+            let ends = sp != NO_SPAN && spans[sp.to_u64()].to == k
+            word_w = word_w + v.measure_text(piece, type_of(spans, sp, base).font())
+                + (if starts { pad } else { 0.0 }) + (if ends { pad } else { 0.0 })
+            j = k
+        }
+        let start_x = if line == 0u32 { 0.0 } else { wrap.hang }
+        if !wrap.single && x > start_x && x + gap_w + word_w > wrap.width {
+            widest = std.num.max<f32>(widest, x)
+            line = line + 1u32
+            x = wrap.hang
+        } else if gap_w > 0.0 && gap_to > gap_from {
+            put(mut segs, gap_from, gap_to, x, gap_w, line, gap_span)
+            x = x + gap_w
+        }
+        gap_w = 0.0
+        gap_to = gap_from
+        // Now the word's pieces, one a stretch.
+        let k = word_from
+        while k < j {
+            let (sp, end) = stretch_at(spans, k, n)
+            let m = std.num.min<u64>(end, j)
+            let ty = type_of(spans, sp, base)
+            let pad = pad_of(spans, sp)
+            let starts = sp != NO_SPAN && spans[sp.to_u64()].from == k
+            let ends = sp != NO_SPAN && spans[sp.to_u64()].to == m
+            let at = k
+            while at < m {
+                let rest: view str = text[at..m]
+                let room = wrap.width - x - (if starts && at == k { pad } else { 0.0 })
+                let take = if wrap.anywhere && !wrap.single && v.measure_text(rest, ty.font()) > room {
+                    let fits = fit_prefix(mut v, rest, ty, room)
+                    if fits == 0 && x <= (if line == 0u32 { 0.0 } else { wrap.hang }) { next_boundary(rest, 0) } else { fits }
+                } else {
+                    m - at
+                }
+                if take == 0 {
+                    widest = std.num.max<f32>(widest, x)
+                    line = line + 1u32
+                    x = wrap.hang
+                    continue
+                }
+                let piece: view str = text[at..at + take]
+                let lead = if starts && at == k { pad } else { 0.0 }
+                let trail = if ends && at + take == m { pad } else { 0.0 }
+                let w = v.measure_text(piece, ty.font()) + lead + trail
+                put(mut segs, at, at + take, x, w, line, sp)
+                x = x + w
+                at = at + take
+                if at < m {
+                    widest = std.num.max<f32>(widest, x)
+                    line = line + 1u32
+                    x = wrap.hang
+                }
+            }
+            k = m
+        }
+        i = j
+    }
+    widest = std.num.max<f32>(widest, x)
+    let out = kit.Laid { segs: move segs, lines: line + 1u32, width: widest, lh: base.line_height() }
+    if wrap.max_lines > 0u32 && out.lines > wrap.max_lines { clamp_lines(mut v, text, spans, base, wrap, mut out) }
+    move out
+}
+
+/// Drops the lines past `wrap.max_lines` and shortens the last one left so "…" fits after it.
+priv fn clamp_lines<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, wrap: kit.Wrap, mut l: kit.Laid) {
+    let keep: u64 = 0
+    while keep < l.segs.len() && l.segs[keep].line < wrap.max_lines { keep = keep + 1 }
+    l.segs.truncate(keep)
+    l.lines = wrap.max_lines
+    l.cut = true
+    while l.segs.len() > 0 {
+        let ix = l.segs.len() - 1
+        let s = l.segs[ix]
+        if s.line + 1u32 < wrap.max_lines { break }
+        let ty = type_of(spans, s.span, base)
+        let ell = v.measure_text("…", ty.font())
+        if s.x + s.w + ell <= wrap.width { break }
+        let piece: view str = text[s.from..s.to]
+        let room = wrap.width - s.x - ell
+        let fits = if room > 0.0 { fit_prefix(mut v, piece, ty, room) } else { 0 }
+        // Never leave a space hanging before the dots.
+        let end = s.from + fits
+        while end > s.from && is_space(text.byte(end - 1)) { end = end - 1 }
+        if end == s.from {
+            l.segs.truncate(ix)
+            continue
+        }
+        let cut: view str = text[s.from..end]
+        l.segs[ix] = kit.Seg { to: end, w: v.measure_text(cut, ty.font()), ..s }
+        break
+    }
+}
+
+/// A selection in one paragraph, in bytes, or none: `from == to`.
+@derive(Copy, Eq)
+pub struct Range { pub from: u64 = 0, pub to: u64 = 0 }
+
+pub fn Range.is_empty(r: kit.Range) -> bool { r.to <= r.from }
+
+/// Where byte `at` of a run starts, in points from the run's left.
+priv fn offset_in<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, s: kit.Seg, at: u64) -> f32 {
+    if at <= s.from { return 0.0 }
+    if at >= s.to { return s.w }
+    let lead = if s.span != NO_SPAN && spans[s.span.to_u64()].from == s.from { spans[s.span.to_u64()].pad } else { 0.0 }
+    let piece: view str = text[s.from..at]
+    lead + v.measure_text(piece, type_of(spans, s.span, base).font())
+}
+
+/// Paints a laid-out paragraph on the open group, its top left at `(x, y)` of the group: chips and
+/// the selection first, then the words. Call it before the group's first child.
+pub fn paint_laid<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, color: ui.Color, l: kit.Laid,
+    x: f32, y: f32, sel: kit.Range, sel_color: ui.Color) {
+    let lh = l.lh
+    for s in l.segs {
+        let top = y + s.line.to_f32() * lh
+        if s.span != NO_SPAN {
+            let sp = spans[s.span.to_u64()]
+            if sp.bg.a > 0.0 {
+                let h = std.num.min<f32>(lh, std.f32.round(sp.ty.size * 1.45))
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, top + (lh - h) / 2.0, s.w, h), fill: sp.bg, radius: 4.0 })
+            }
+        }
+        if !sel.is_empty() && sel.from < s.to && sel.to > s.from {
+            let a = offset_in(mut v, text, spans, base, s, sel.from)
+            let b = offset_in(mut v, text, spans, base, s, sel.to)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x + a, top, b - a, lh), fill: sel_color })
+        }
+    }
+    let last = l.segs.len()
+    for i in 0u64..last {
+        let s = l.segs[i]
+        let top = y + s.line.to_f32() * lh
+        let ty = type_of(spans, s.span, base)
+        let ink = if s.span == NO_SPAN { color } else { spans[s.span.to_u64()].color }
+        let lead = if s.span != NO_SPAN && spans[s.span.to_u64()].from == s.from { spans[s.span.to_u64()].pad } else { 0.0 }
+        let piece: view str = text[s.from..s.to]
+        // Two points of slack: a run measured word by word may shape a hair wider as one string,
+        // and a run a point over its box would be cut with dots.
+        let _ = v.paint_text(piece, ui.PaintText { at: ui.Rect.new(x + s.x + lead, top, s.w + 2.0, lh), color: ink, font: ty.font() })
+        if s.span != NO_SPAN {
+            let sp = spans[s.span.to_u64()]
+            if sp.strike { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, top + lh / 2.0 + ty.size * 0.05, s.w, 1.0), fill: ink }) }
+            if sp.underline { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, top + lh / 2.0 + ty.size * 0.42, s.w, 1.0), fill: ink }) }
+        }
+        if l.cut && i + 1 == last {
+            let _ = v.paint_text("…", ui.PaintText { at: ui.Rect.new(x + s.x + s.w, top, ty.size * 1.2, lh), color: ink, font: ty.font() })
+        }
+    }
+}
+
+/// The byte nearest the point `(px, py)` of a laid-out paragraph whose top left is the origin.
+pub fn index_at<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, l: kit.Laid, px: f32, py: f32) -> u64 {
+    if l.segs.len() == 0 { return 0 }
+    let line: u32 = if py <= 0.0 { 0u32 } else { std.num.min<u32>((py / l.lh).to_u32(), l.lines - 1u32) }
+    let best: u64 = l.segs.len()
+    for i in 0u64..l.segs.len() {
+        let s = l.segs[i]
+        if s.line != line { continue }
+        if best == l.segs.len() || px >= s.x { best = i }
+    }
+    if best == l.segs.len() { return line_start(text, l, line) }
+    let s = l.segs[best]
+    if px <= s.x { return s.from }
+    if px >= s.x + s.w { return s.to }
+    let ty = type_of(spans, s.span, base)
+    let piece: view str = text[s.from..s.to]
+    let fits = fit_prefix(mut v, piece, ty, px - s.x)
+    // Past a letter's middle is after it.
+    let at = s.from + fits
+    if at < s.to {
+        let next = s.from + next_boundary(piece, fits)
+        let a = offset_in(mut v, text, spans, base, s, at)
+        let b = offset_in(mut v, text, spans, base, s, next)
+        if px - s.x > (a + b) / 2.0 { return next }
+    }
+    at
+}
+
+/// The byte line `line` of a laid-out paragraph starts at, whether or not anything is drawn on it.
+pub fn line_start(text: str, l: kit.Laid, line: u32) -> u64 {
+    let n = text.len()
+    let at: u64 = 0
+    let on: u32 = 0u32
+    for s in l.segs {
+        if s.line >= line {
+            if s.line == line { return s.from }
+            break
+        }
+        at = s.to
+        on = s.line
+    }
+    // An empty line: count the line ends between the last words above it and it.
+    while on < line && at < n {
+        if text.byte(at) == 10u8 { on = on + 1u32 }
+        at = at + 1
+    }
+    at
+}
+
+/// Where byte `at` of a laid-out paragraph stands: its distance from the left, and its line.
+/// A byte nothing is drawn for (the space a line was broken at, a line end) is where the caret
+/// would stand before it.
+pub fn place_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, l: kit.Laid, at: u64) -> (f32, u32) {
+    let last: u64 = l.segs.len()
+    for i in 0u64..l.segs.len() {
+        if l.segs[i].from <= at { last = i } else { break }
+    }
+    let (from, x, line): (u64, f32, u32) = if last == l.segs.len() { (0, 0.0, 0u32) } else {
+        let s = l.segs[last]
+        if at <= s.to { return (s.x + offset_in(mut v, text, spans, base, s, at), s.line) }
+        (s.to, s.x + s.w, s.line)
+    }
+    let breaks: u32 = 0u32
+    let n = std.num.min<u64>(at, text.len())
+    for i in from..n { if text.byte(i) == 10u8 { breaks = breaks + 1u32 } }
+    if breaks > 0u32 { (0.0, line + breaks) } else { (x, line) }
+}
+
+/// The link under the point, or 0.
+pub fn link_at(spans: [kit.Span], l: kit.Laid, px: f32, py: f32) -> u32 {
+    if py < 0.0 { return 0u32 }
+    let line = (py / l.lh).to_u32()
+    for s in l.segs {
+        if s.line == line && s.span != NO_SPAN && px >= s.x && px < s.x + s.w { return spans[s.span.to_u64()].link }
+    }
+    0u32
+}
+
+/// The word around byte `at`: what a double click selects.
+pub fn word_at(text: str, at: u64) -> kit.Range {
+    let n = text.len()
+    if n == 0 { return kit.Range {} }
+    let i = std.num.min<u64>(at, n - 1)
+    let wordy = is_wordy(text.byte(i))
+    let from = i
+    while from > 0 && is_wordy(text.byte(from - 1)) == wordy && text.byte(from - 1) != 10u8 { from = from - 1 }
+    let to = i
+    while to < n && is_wordy(text.byte(to)) == wordy && text.byte(to) != 10u8 { to = to + 1 }
+    kit.Range { from: text.floor_char_boundary(from), to }
+}
+
+priv fn is_wordy(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b >= 128u8
+}
+
+/// A wrapped paragraph in one type and colour: Rune's `text(s).font(f).color(c).wrap()` in a box
+/// `width` wide. Returns its height.
+pub fn para<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32) -> f32 {
+    para_with(mut v, key, text, [], ty, color, kit.Wrap { width })
+}
+
+/// A wrapped paragraph of at most `max_lines` lines, the last ending in "…": `.max_lines(n)`.
+pub fn para_clamped<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32, max_lines: u32) -> f32 {
+    para_with(mut v, key, text, [], ty, color, kit.Wrap { width, max_lines })
+}
+
+/// A paragraph with styled runs: Rune's `rich(s, spans)`. Returns its height.
+pub fn rich<Msg>(mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span], ty: kit.Type, color: ui.Color, width: f32) -> f32 {
+    para_with(mut v, key, text, spans, ty, color, kit.Wrap { width })
+}
+
+/// Any paragraph. The node is `wrap.width` wide and as tall as its lines; a screen reader hears
+/// the whole text once.
+pub fn para_with<Msg>(mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span], ty: kit.Type, color: ui.Color, wrap: kit.Wrap) -> f32 {
+    let l = lay(mut v, text, spans, ty, wrap)
+    let h = l.height()
+    v.col(key, ui.Box { w: .Fixed(wrap.width), h: .Fixed(h) }) { mut v =>
+        paint_laid(mut v, text, spans, ty, color, l, 0.0, 0.0, kit.Range {}, ui.Color.clear())
+    }
+    v.describe(0u8, text)
+    h
+}

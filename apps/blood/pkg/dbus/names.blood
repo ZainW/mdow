@@ -1,0 +1,90 @@
+/// The rules for names and paths, from "Valid Names" and "Valid Object Paths" in the D-Bus
+/// specification. Every name that goes out or comes in passes through here.
+namespace dbus
+
+/// What was wrong with a message, a value or a name.
+@derive(Copy, Eq, Show)
+pub enum Bad {
+    /// The bytes end before the value does.
+    Short
+    /// Padding that isn't zero.
+    Padding
+    /// A boolean that is neither 0 nor 1.
+    Boolean
+    /// Text that isn't UTF-8, holds a NUL, or lacks the one after it.
+    Text
+    /// A bus, interface, member or error name.
+    Name
+    Path
+    Signature
+    /// Containers inside containers past what the specification allows.
+    Depth
+    /// An array over 64 MiB, a message over 128 MiB, or more values than [[MAX_VALUES]].
+    Size
+    /// A value of another type than its signature says.
+    Type
+    /// A header without what its kind of message needs, or with something it can't have.
+    Header
+    /// Bytes after the last value.
+    Extra
+}
+
+/// The longest name of any kind.
+pub const MAX_NAME: u64 = 255
+
+priv fn word(c: u8) -> bool {
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+/// Elements of [A-Za-z0-9_] with a dot between them. `dash` allows '-', `digits` a digit first.
+priv fn dotted(name: [u8], dash: bool, digits: bool, least: u64) -> bool {
+    if name.len() == 0 || name.len() > MAX_NAME { return false }
+    let dots: u64 = 0
+    let start = true
+    for c in name {
+        if c == '.' {
+            if start { return false }
+            dots += 1
+            start = true
+            continue
+        }
+        if !(word(c) || dash && c == '-') { return false }
+        if start && !digits && c >= '0' && c <= '9' { return false }
+        start = false
+    }
+    !start && dots + 1 >= least
+}
+
+/// `org.freedesktop.Notifications`. Error names follow the same rule.
+pub fn is_interface(name: str) -> bool { dotted(name, false, false, 2) }
+
+/// `NameOwnerChanged`.
+pub fn is_member(name: str) -> bool { dotted(name, false, false, 1) && !name.contains(".") }
+
+/// `:1.42`, the name the bus gives a connection.
+pub fn is_unique(name: str) -> bool {
+    let all: [u8] = name
+    all.len() > 1 && all.len() <= MAX_NAME && all[0] == ':' && dotted(all[1..], true, true, 2)
+}
+
+/// `com.zain.mrow`, a name a connection asks for.
+pub fn is_well_known(name: str) -> bool { dotted(name, true, false, 2) }
+
+pub fn is_bus_name(name: str) -> bool { is_unique(name) || is_well_known(name) }
+
+/// `/org/freedesktop/DBus`. A path has no length limit of its own.
+pub fn is_path(path: str) -> bool {
+    let all: [u8] = path
+    if all.len() == 0 || all[0] != '/' { return false }
+    if all.len() == 1 { return true }
+    let slash = false
+    for c in all {
+        if c == '/' {
+            if slash { return false }
+        } else if !word(c) {
+            return false
+        }
+        slash = c == '/'
+    }
+    !slash
+}

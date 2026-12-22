@@ -1,0 +1,59 @@
+/// A live window for checking the Wayland host by hand or from a script: a field that takes the
+/// keys (and so an input method), a line that shows what was typed, text at several sizes to judge
+/// the scale by, and the I-beam asked for over the whole window.
+///
+///     blood build kit.gallery.main -o /tmp/kit-gallery
+///     /tmp/kit-gallery --live ../desktop/assets/fonts kit/assets/mrow-icons.ttf
+///
+/// Escape closes it, and it prints what the field held.
+namespace kit.probe
+
+pub enum Msg { Start, Typed(str), Quit }
+pub struct State { value: str = "" }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = kit.Pal.new(false)
+    let page = v.style(ui.Style { bg: .Some(p.paper) })
+    v.col("root", ui.Box { h: .Fill, style: page, pad: ui.Insets.all(24.0), gap: 10.0 }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.Quit)
+        kit.label(mut v, "h", "Wayland probe", kit.serif(27.0, kit.SEMIBOLD), p.text)
+        let st = v.style(ui.Style { bg: .Some(p.elevated), border_w: 1.0, border: .Some(p.strong_line), radius: 8.0,
+            color: .Some(p.text), font: kit.sans(14.0, kit.REGULAR).font(), pad: ui.Insets.xy(8.0, 0.0) })
+        v.field("f", "Type here", s.value, ui.FieldSpec { w: .Fixed(320.0), h: .Fixed(30.0), style: st }, { move t => Msg.Typed(move t) })
+        kit.label(mut v, "echo", "typed: ${s.value}", kit.sans(13.0, kit.REGULAR), p.secondary)
+        kit.label(mut v, "a", "Inter 12 The quick brown fox jumps over the lazy dog 0123456789", kit.sans(12.0, kit.REGULAR), p.text)
+        kit.label(mut v, "b", "Geist Mono 12 fn main() -> u8 { 0 }", kit.mono(12.0, kit.REGULAR), p.text)
+        v.row("icons", ui.Box { gap: 10.0 }) { mut v =>
+            kit.icon(mut v, "i1", kit.icons.SEARCH, 16.0, p.text)
+            kit.icon(mut v, "i2", kit.icons.REFRESH, 16.0, p.text)
+            kit.icon(mut v, "i3", kit.icons.SIDEBAR, 16.0, p.text)
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Start => {
+            cmds.focus(ui.key("root").child("f"))
+        }
+        .Typed(t) => s.value = move t
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+pub fn live(fonts: str, icons: str) -> str needs { ui.WindowHost, std.sys.Stdio } {
+    let sh = ui.Window.open(640.0, 360.0, "Mrow kit probe", ui.tokens.Theme.Light, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return "no window" }
+    let _ = kit.register_fonts(mut sh, fonts, icons)
+    let _ = sh.set_cursor(.Text)
+    let w = ui.Scene.open<Msg>(256, 640.0, 360.0)
+    let s = State {}
+    let _ = w.step_host_with(s, mut sh, draw)
+    ui.dispatch_with(mut w, mut s, Msg.Start, draw, on)
+    sh.run_with(mut w, mut s, 16, draw, on)
+    sh.close()
+    std.sys.Stdio.eprintln("typed=${s.value}")
+    s.value.clone()
+}
+

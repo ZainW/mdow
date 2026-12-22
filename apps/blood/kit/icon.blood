@@ -1,0 +1,37 @@
+/// Icons, pictures and faces. An icon is one glyph of the icon font (`tools/icon_font.py` makes it
+/// from `icons.rs`), so it draws through the text pipeline: antialiased, any size, any colour.
+namespace kit
+
+/// One of `kit.icons`: Rune's `Icon`.
+@derive(Copy, Eq)
+pub struct Icon {
+    /// The icon's letter in the icon font: a code point of the private use area.
+    pub cp: u32
+    /// The side of the grid it was drawn on, 16 or 12. An icon drawn at its grid's size, or twice
+    /// it, has its strokes on whole pixels.
+    pub view: f32
+}
+
+/// The icon's letter as text: three bytes of UTF-8.
+pub fn Icon.glyph(i: kit.Icon) -> str {
+    let b: [u8; 3] = [(224u32 | (i.cp >> 12)).to_u8(), (128u32 | ((i.cp >> 6) & 63u32)).to_u8(), (128u32 | (i.cp & 63u32)).to_u8()]
+    try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => "" }
+}
+
+/// `icon` in a `size` point square, inked `color`: Rune's `icon(&ICON, size).color(c)`.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, icon: kit.Icon, size: f32, color: ui.Color) {
+    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, FACE_ICONS), skip_text_measure: true })
+    v.text_box(key, icon.glyph(), .Fixed(size), .Fixed(size), st)
+    v.decorative()
+}
+
+/// An icon whose ink follows the control it sits in: `rest` at rest, `lit` while the nearest
+/// control around it is hovered. Rune's `.color(rest).group_color(lit)`.
+pub fn icon_lit<Msg>(mut v: ui.View<Msg>, key: str, icon: kit.Icon, size: f32, rest: ui.Color, lit: ui.Color) {
+    let st = v.style(ui.Style {
+        color: .Some(rest), hover_color: .Some(lit), inherit_hover: true
+        font: ui.Font.sized(size, FACE_ICONS), skip_text_measure: true
+    })
+    v.text_box(key, icon.glyph(), .Fixed(size), .Fixed(size), st)
+    v.decorative()
+}

@@ -1,0 +1,213 @@
+# Patches to the vendored toolkit
+
+`pkg/ui` is Blood's `ui` as vendored, plus the changes below. Each is here because Mrow can't be
+drawn or run without it. An update of the vendored copy has to carry these diffs over.
+
+Two sets: the app shell's hooks (window placement, capture, quit), and the kit's (fonts, the
+pointer, and Wayland's scale, cursor and input method). The kit's are all in the Linux host
+(`linux/`), with three vendored tests adjusted; they change nothing in the Blood sources, the ABI
+structs or the Mac and Windows hosts. "The tests", at the end, says what the suite's verdict is.
+
+## The app shell
+
+- `app/runner.blood`: `Runner.next` lends the draw callback mutable state so Mrow can
+  swap a review window’s selection and panels into the shared app around a read-only draw.
+  `app/runner_tests.blood` uses that signature for its named callback.
+- `app/package.blood`: allow the runner tests to provide the existing `ui.WindowHost`
+  service when `ui.app` is a workspace dependency. No additional foreign symbols.
+- `app/guide_tests.blood`: the example entry is no longer a root when imported;
+  take `ui.WindowHost` from the caller so `blood lint app` can check the dependency.
+- `linux/shell_linux.c`, `shell_linux.h`, `wayland_linux.c` and `x11_linux.c`:
+  optional hooks for fractional capture scale, setting the app ID before mapping,
+  routing Ctrl+Q to the app (the host turns it into a window close), tracking
+  position-only X11 moves and WM state, and a scoped native window borrow for
+  activation and X11 placement. Implementations live in `app/linux/`.
+- `linux_shell_tests.blood`: the two tests that compile `key_down_sym_repeat` on its own declare
+  the optional quit hook above.
+- Tests of files that aren't vendored are gone: `android_vk_tests.blood`, and the lines about
+  `examples/smoke.blood` and `tools/ui-preview/build.sh` in the Windows, macOS and rounded clip tests.
+
+## Fonts
+
+### A variable font's weight (`linux/face_style_linux.h`, `text_linux.c`, `wgpu_linux.c`, `shell_linux.c`)
+
+`Window.font(slot, path, weight)` took `weight` only to choose among a family's files through
+fontconfig. For a font *file* it was dropped, and a variable font drew at its default weight:
+Inter and Geist Mono are one file each, so Mrow's 400, 500, 600 and 700 all drew as 400.
+
+Now a slot registered from a file remembers its weight and sets the file's `wght` axis:
+
+| `weight` | `wght` |
+|---|---|
+| 0, 1, 2, 3 | 400, 500, 600, 700 |
+| 10 to 99 | ten times it (45 is 450) |
+| anything else | the file's default |
+
+A static file ignores it. A family name (no `/` in the spec) goes through fontconfig as before.
+`blood_linux_font` used to clamp `weight` to 3; it now passes up to 255 through.
+
+### Optical size
+
+A registered file with an `opsz` axis has it set to the point size it is drawn at, as CSS's
+`font-optical-sizing: auto` and Rune's `OpticalSize::Auto` do. Inter's letters at 12 pt and at
+27 pt are different drawings; without this every size used the 14 pt one.
+
+### A slant for fonts with no italic (`#oblique`)
+
+A spec ending in `#oblique` (`".../InterVariable.ttf#oblique"`) draws the file leaned 12 degrees,
+FreeType's own synthetic oblique and the angle Rune uses. Advances don't change. A slanted run's
+clip is widened by 0.22 of its size so the last letter's lean isn't cut. Real italics (Charis SIL)
+are their own files in their own slots and need none of this.
+
+### OpenType features (`Window.font_features` on Linux)
+
+`blood_ui_font_features` was a stub that returned 0 on Linux. It now takes HarfBuzz's feature
+syntax, comma separated (`"tnum"`, `"-liga"`, `"ss01=1"`), up to 8 features and 95 bytes a slot,
+and both the shaper and the measurer shape with them. Mrow uses `tnum` for every number that
+changes in place. Setting features forgets the measured widths of that window's text.
+
+### One style for the shaper and the measurer
+
+The Linux host opens each font twice: `text_linux.c` rasterises, `wgpu_linux.c` measures. Both now
+read a slot's style (`UiFaceStyle`: weight, slant, features) through `ui_text_face_style` and set
+the face with the one helper in `face_style_linux.h`, and the measurer's sized-font cache is keyed
+by the style as well as the file, since one variable file is now several faces. System faces
+(slots 0 to 15) have no style and measure and draw exactly as before.
+
+### 4,096 wrapped lines
+
+`MAX_LINES` in `text_linux.c` was 64: a wrapped run stopped drawing after its 64th line. A long
+comment, a job's log or a file in Ask is more. It is 4,096 now.
+
+## Pointer
+
+### Right and middle buttons (`shell_linux.c`, `shell_linux.h`, `wayland_linux.c`, `x11_linux.c`)
+
+Both Linux backends delivered only the left button; every other press was dropped before the
+toolkit saw it, so `on_input` never heard `Down { button: .Right }`. Mrow's context menus, and
+middle-click to close a tab, need them.
+
+`push_button` packs a press as the Mac host does: modifiers in bits 0 to 3 of `HostEvent.mods`, the
+button in bits 16 and 17 (0 left, 1 right, 2 middle). The Blood side already decoded exactly that
+(`ui.engine.button_from_mods`). Wayland: `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`. X11: buttons 1, 3
+and 2. Side buttons are still ignored.
+
+### Modifiers on presses and on the wheel
+
+Presses and wheel events carried no modifier keys on Linux, so Shift-click (extend a selection,
+pick a range of lines) and Ctrl-click were ordinary clicks. They now carry Cmd, Shift, Alt and
+Ctrl as key events do.
+
+### The horizontal wheel
+
+Wayland's horizontal axis and X11's buttons 6 and 7 were ignored. They now arrive as the wheel's
+`dx` (`HostEvent.a`), and a touchpad's deltas are marked `WHEEL_PRECISE`. The engine's own scroll
+containers still scroll only vertically: `kit` moves the tab strip and wide code with `dx` itself.
+
+## Wayland
+
+Wayland is the one Linux target. The X11 backend still compiles and keeps the pointer patch above;
+nothing below was added to it.
+
+The four protocols here are `wayland-scanner` 1.26 output in `linux/third_party/`, and their code
+is compiled into `wayland_linux.c`, their one user, not `protocols_linux.c`: the vendored tests
+link the shell with a fixed list of files, so a protocol that needed its own would break them.
+Each is used only when its headers are there and the compositor offers it.
+
+### Fractional scale (`wayland_linux.c`, `shell_linux.c`, `shell_linux.h`, `ui_linux.h`)
+
+The host knew only `wl_output`'s whole-number scale, so on a screen set to 1.25 or 1.5 it drew at
+2x and the compositor scaled the picture down: soft text, and four pixels drawn for every 1.5
+shown. With `wp_fractional_scale_v1` and `wp_viewporter` the window now draws a buffer of exactly
+round(points x scale) pixels at buffer scale 1 and a viewport says how large it is. A change of
+scale (the window moved to another screen, the setting changed) resizes the buffer and sends the
+app a resize, so text is drawn again at the new scale. Without both globals the old whole-number
+path runs.
+
+### Cursor shapes (`wayland_linux.c`, `shell_linux.c`)
+
+`Window.set_cursor` returned 0 for every real window and no cursor was ever named, so the pointer
+kept whatever the last window under it had left: often a resize arrow, over the whole window. With
+`wp_cursor_shape_v1` the host names its cursor each time the pointer enters and whenever the app
+asks for another (arrow, hand, I-beam, the two resize arrows). A compositor without that protocol
+still gets none: there is no `libwayland-cursor` fallback, which would add a library to every
+link line.
+
+### Typing through an input method (`wayland_linux.c`, `shell_linux.c`, `third_party/`)
+
+The text-input-v3 code was there and compiled out, because its generated header wasn't vendored.
+It is now, and three faults in it are fixed:
+
+- `enable` went out with every move of the caret. That request forgets everything the input method
+  knows, so a half-typed word would be dropped at each keystroke. It goes once when a field takes
+  the keys; after that only the caret's rectangle is sent.
+- A field focused before the input method had turned to the window (always so at launch) was never
+  enabled, since `enable` only counts after `enter`. The caret the app last asked for is kept and
+  sent on `enter`, and again when the window gets the keyboard back.
+- `blood_ui_set_ime_cursor` returned 0 for a headless window, so the engine offered the caret
+  again every frame and never settled. It takes it, as `set_cursor` does. This is what failed
+  "Round 21: end-to-end View.field IME".
+
+Checked under a private headless sway with a fake input method (`kit/tools/wayland`): the composing
+text shows underlined in the field and the committed word lands in it.
+
+## The focus ring's look (`slab/slab.blood`, `gpu/encode.blood`, `step.blood`)
+
+The engine draws the keyboard's focus ring itself: the theme's text at 0.8, 1.5 points wide,
+standing 2 points off the control. Mrow's is 2 points of its accent, 1 point off, and nothing in a
+`Style` could say so. `Scene.set_focus_ring(color, width, outset)` sets the ring for a scene
+(`kit.focus_ring` calls it); a scene that never calls it draws the ring it always did. The ring
+stays inside the 3.5 points every focused quad already reserves, so no clip or damage rect moved.
+
+## A name and a place for a screen reader (`view.blood`, `a11y.blood`)
+
+A node's accessible name was its own text and nothing else, so a control drawn from several
+nodes (an icon, a label, a count) had none, and only a list's rows knew their place in a set.
+
+- `View.name(text)` names the node declared last, in place of its text. The name of a field set
+  this way wins over the label it shows as its placeholder.
+- `View.position(pos, of)` says where the node stands in its set: a tab, a menu item, a tree row.
+- `View.describe_switch` takes a control made by `on_click` as well as a `button_box`.
+
+All of them are marks like `describe`'s; the node record handed to the host is unchanged (the name
+goes where the label went, the place where a list row's went). Roles are still the engine's twelve.
+
+## Paste for a node that takes its own input (`view.blood`, `step.blood`, `slab/field.blood`)
+
+The toolkit reads the clipboard only for its own single-line field, and its multi-line editor is
+drawn but not typed into by a live window (nothing outside the tests calls `edit_document`). The
+kit's editor is therefore a node with `on_input`, which had no way to the clipboard. On the paste
+chord (Cmd+V; Ctrl+V on Linux) the focused `on_input` node is now handed `InputKind.Paste { text }`
+in place of the chord's `Key`. The host is asked for the clipboard at the same point it is for a
+field; with no host (a headless scene) the text is the scene's own `clipboard`, as it is for a
+field. All of it is on the Blood side.
+
+## Looked at, not patched
+
+- **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't
+  draw icons on a canvas: they are glyphs of an icon font, so they are antialiased and cost one
+  glyph each. Charts stay well under the caps.
+- **Custom SVG path icons.** Same answer: `kit/tools/icon_font.py` turns `icons.rs` into a font.
+- **The text measure cache (1,024 strings a window).** `kit` measures a wrapped paragraph word by
+  word. Raising the cap breaks two vendored tests that assert it, so it stays; see `kit/README.md`
+  for what a person would notice.
+- **AT-SPI.** See `kit/README.md`, "Accessibility".
+
+## The tests
+
+`tools/test.sh pkg/ui` runs the vendored suite (plain `blood test` can't link or load it here; the
+script says why). It passes: 1,281 of 1,281. Five tests failed on Linux before the kit's patches. Each was either the host
+being wrong, which is fixed, or a test asking for something no Linux machine has, which is changed
+and says so where it was changed:
+
+| Test | What it was | What changed |
+|---|---|---|
+| `round21_field_tests`, "end-to-end View.field IME" | **Host.** `blood_ui_set_ime_cursor` refused a headless window, so the caret was offered again every frame. | The host takes it ("Typing through an input method", above). |
+| `rounded_clip_tests`, `rounded_clip_abi_nested_hit_and_metal` | **Host.** An offscreen frame was cleared to the dark backing a window on screen gets, so `read_pixels` and a saved PNG held that colour wherever nothing was drawn; the Mac's start clear. | `wgpu_linux.c` clears an offscreen frame to transparent. A window on screen keeps its backing. |
+| `engine_layout_tests`, "a host change invalidates cached measurements" | **Both.** It registers "Menlo" and "Helvetica", which are on every Mac and no Linux machine. The names Linux can promise are Fontconfig's generic families, and the host refused those for a slot (while its measurer already took them for a one-off measure). | The host takes `sans-serif`, `serif`, `monospace` and `system-ui` for a slot, in the shaper and the measurer (`text_linux.c`, `wgpu_linux.c`). The test asks for the Mac's two on a Mac and the generic two elsewhere. |
+| `s_tier_layout_tests`, "P0-2 theme-bold" | **Test.** It expects twelve bold Ws to be wider than twelve regular ones. In Arial, and so in the Liberation Sans a Linux machine answers for sans-serif, W is the same width in both. The host does use the bold face. | The test's text is "Billing title fill", wider in bold in every family. |
+| `mac_shell_tests`, "macOS shell syncs NSWindow appearance" | **Test.** It asserts `set_glass` succeeds; glass behind a window is the Mac's (`CAP_GLASS`). | The test expects `set_glass` to answer what `CAP_GLASS` says. |
+
+`pkg/ui/linux_shell_tests.blood` compiles the Linux host with `-Wall -Wextra -Wshadow -Werror` and
+links it with a fixed list of files; it passes (26 of 26), which is why new protocol code is
+included from `wayland_linux.c`.

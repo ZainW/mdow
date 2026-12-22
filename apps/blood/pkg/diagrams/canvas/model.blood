@@ -1,0 +1,16 @@
+namespace diagrams
+
+@derive(Copy, Eq)
+priv enum Kind { Node, Edge, Frame }
+
+/// Geometry stays in the diagram's own points until finish moves it to the origin.
+pub struct Canvas {
+    priv ops: Vec<Path> = []
+    priv labels: Vec<Label> = []
+    priv regions: Vec<Vec<Point>> = []
+    priv traces: Vec<Trace> = []
+    priv hover: Option<(Hover, Color)> = .None
+    priv marks: Vec<Mark> = []
+    priv names: Names = Names {}
+    priv turned: bool = false
+}

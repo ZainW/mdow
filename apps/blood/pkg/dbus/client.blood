@@ -1,0 +1,270 @@
+/// One connection to a bus, without the socket: bytes and the time go in, bytes and events come
+/// out. Nothing here waits, so every order of events can be tried ([[Client]] is what the model in
+/// client_model_tests.blood is checked against).
+namespace dbus
+
+pub const BUS: str = "org.freedesktop.DBus"
+
+/// The bus itself, which gives out names and signals.
+pub fn bus() -> Remote { Remote { name: BUS, path: "/org/freedesktop/DBus", interface: BUS } }
+
+priv const PEER: str = "org.freedesktop.DBus.Peer"
+
+/// The most bytes kept for a bus that has stopped reading.
+priv const MAX_UNSENT: u64 = 16_777_216
+/// The longest line of the login.
+priv const MAX_LINE: u64 = 16_384
+
+@derive(Copy, Eq, Show)
+pub enum Why {
+    /// We closed it.
+    Asked
+    /// The other side did.
+    HungUp
+    /// The bus doesn't take this user.
+    Refused
+    /// It sent something that isn't D-Bus.
+    Broken
+    /// The login or Hello took too long, or it stopped reading.
+    Stuck
+}
+
+/// How a call ended. Every call ends exactly once.
+pub enum Answer {
+    Reply(Message)
+    /// `error` has its name; its first value is usually words for a person.
+    Error(Message)
+    Timeout
+    /// The connection went first. The call may have been carried out.
+    Lost
+}
+
+pub enum Event {
+    /// The bus knows us, by this name.
+    Ready(str)
+    Answered { id: u32, answer: Answer }
+    Signal(Message)
+    /// A call to us. Answer it, unless its flags have [[NO_REPLY]].
+    Called(Message)
+    Closed(Why)
+}
+
+@derive(Copy, Eq)
+priv enum Phase { Login, Open, Closed }
+
+priv struct Wait {
+    priv id: u32
+    priv due: u64
+    /// Who has to answer, when that's known.
+    priv from_: str
+}
+
+pub struct Client {
+    priv phase: Phase
+    priv hello: u32
+    priv last: u32
+    priv waits: Vec<Wait>
+    priv incoming: std.bytes.Bytes
+    /// Bytes of a message longer than `most` that are still to come.
+    priv skip: u64
+    priv most: u64
+    priv outgoing: std.bytes.Bytes
+    /// What was sent before the login was over.
+    priv held: std.bytes.Bytes
+    priv events: Vec<Event>
+}
+
+/// Starts the login as `user` and says hello. `most` is the longest message to take: longer ones
+/// are skipped as they come, so nobody on the bus can fill this program's memory.
+pub fn Client.new(user: u32, now: u64, timeout: u64, most: u64) -> Client {
+    let digits = "$user"
+    let line = std.bytes.Bytes.from_vec(b"\0AUTH EXTERNAL ")
+    for i in 0..digits.len() { line.push_hex(digits.byte(i).to_u64(), 2, .Lower) }
+    line.push_str("\r\n")
+    let c = Client {
+        phase: .Login, hello: 0, last: 0, waits: [], incoming: std.bytes.Bytes.new(), skip: 0,
+        most: std.num.min(most, MAX_MESSAGE), outgoing: move line, held: std.bytes.Bytes.new(), events: []
+    }
+    c.hello = start(mut c, bus().call("Hello"), now, timeout) ?? 0
+    c
+}
+
+pub fn Client.is_closed(c: Client) -> bool { c.phase == .Closed }
+
+/// The next serial, past 0 and past any that is still waited for.
+priv fn next_serial(mut c: Client) -> u32 {
+    loop {
+        c.last = if c.last == std.u32.MAX { 1 } else { c.last + 1 }
+        let taken = false
+        for w in c.waits {
+            if w.id == c.last { taken = true }
+        }
+        if !taken { break c.last }
+    }
+}
+
+priv fn write(mut c: Client, bytes: [u8]) {
+    if c.phase == .Login { c.held.push_bytes(bytes) } else { c.outgoing.push_bytes(bytes) }
+    if c.held.len() + c.outgoing.len() > MAX_UNSENT { end(mut c, .Stuck) }
+}
+
+priv fn start(mut c: Client, m: Message, now: u64, timeout: u64) -> u32 fails { Bad } {
+    let id = next_serial(mut c)
+    let bytes = m.encode(id)?
+    if c.phase == .Closed {
+        c.events.push(.Answered { id, answer: .Lost })
+        return id
+    }
+    // A name that isn't unique can change hands, and the answer comes from whoever has it.
+    let known = m.destination == BUS || m.destination.starts_with(":")
+    c.waits.push(Wait { id, due: std.u64.saturating_add(now, timeout), from_: if known { m.destination.clone() } else { "" } })
+    write(mut c, bytes)
+    id
+}
+
+/// Makes a call and returns its number, which [[Event.Answered]] comes back with. It fails only
+/// when the message itself is wrong, and then nothing was sent.
+pub fn Client.call(mut c: Client, m: Message, now: u64, timeout: u64) -> u32 fails { Bad } {
+    if m.kind != .Call || m.flags & NO_REPLY != 0 { fail .Header }
+    start(mut c, m, now, timeout)?
+}
+
+/// Sends what has no answer: a signal, the answer to a call, or a call with [[NO_REPLY]].
+pub fn Client.send(mut c: Client, m: Message) fails { Bad } {
+    if m.kind == .Call && m.flags & NO_REPLY == 0 { fail .Header }
+    let bytes = m.encode(next_serial(mut c))?
+    if c.phase != .Closed { write(mut c, bytes) }
+}
+
+/// Ends the connection. Calls still out end as [[Answer.Lost]].
+pub fn Client.close(mut c: Client, why: Why) { end(mut c, why) }
+
+priv fn end(mut c: Client, why: Why) {
+    if c.phase == .Closed { return }
+    c.phase = .Closed
+    c.incoming = std.bytes.Bytes.new()
+    c.outgoing = std.bytes.Bytes.new()
+    c.held = std.bytes.Bytes.new()
+    let waits = std.mem.take(mut c.waits)
+    for w in waits {
+        if w.id != c.hello { c.events.push(.Answered { id: w.id, answer: .Lost }) }
+    }
+    c.events.push(.Closed(why))
+}
+
+/// Ends the calls whose time is up.
+pub fn Client.tick(mut c: Client, now: u64) {
+    let i: u64 = 0
+    while i < c.waits.len() {
+        if c.waits[i].due > now {
+            i += 1
+            continue
+        }
+        let id = c.waits[i].id
+        c.waits.retain { w => w.id != id }
+        if id == c.hello {
+            end(mut c, .Stuck)
+            return
+        }
+        c.events.push(.Answered { id, answer: .Timeout })
+    }
+}
+
+/// When [[Client.tick]] has something to do, if ever.
+pub fn Client.due(c: Client) -> Option<u64> {
+    let first: Option<u64> = .None
+    for w in c.waits { first = .Some(std.num.min(first ?? w.due, w.due)) }
+    first
+}
+
+/// The bytes to write. Say with [[Client.sent]] how many went out.
+pub fn Client.unsent(c: Client) -> [u8] from { c } { c.outgoing.view_of() }
+
+pub fn Client.sent(mut c: Client, n: u64) { c.outgoing.consume(n) }
+
+/// What happened since the last time, in order.
+pub fn Client.events(mut c: Client) -> Vec<Event> { std.mem.take(mut c.events) }
+
+/// Takes bytes as they came from the socket, cut anywhere.
+pub fn Client.feed(mut c: Client, bytes: [u8]) {
+    if c.phase == .Closed { return }
+    let skipped = std.num.min(c.skip, bytes.len())
+    c.skip -= skipped
+    c.incoming.push_bytes(bytes[skipped..])
+    if c.phase == .Login && !log_in(mut c) { return }
+    let at: u64 = 0
+    while c.phase == .Open && c.incoming.len() - at >= 16 {
+        let .Ok(size) = try message_size(c.incoming.view_range(at, at + 16)) else {
+            end(mut c, .Broken)
+            return
+        }
+        let have = c.incoming.len() - at
+        if size > c.most {
+            c.skip = size - std.num.min(size, have)
+            at += std.num.min(size, have)
+            continue
+        }
+        if have < size { break }
+        let .Ok(m) = try Message.decode(c.incoming.view_range(at, at + size)) else {
+            end(mut c, .Broken)
+            return
+        }
+        at += size
+        receive(mut c, move m)
+    }
+    if c.phase == .Open { c.incoming.consume(at) }
+}
+
+/// Reads the answer to the login. True once messages can follow.
+priv fn log_in(mut c: Client) -> bool {
+    let end_of_line = std.bytes.find_byte(c.incoming, 0, c.incoming.len(), '\n')
+    if end_of_line == c.incoming.len() {
+        if end_of_line > MAX_LINE { end(mut c, .Broken) }
+        return false
+    }
+    if !std.bytes.starts_with(c.incoming.view_of(), b"OK ") {
+        end(mut c, .Refused)
+        return false
+    }
+    c.incoming.consume(end_of_line + 1)
+    c.phase = .Open
+    c.outgoing.push_str("BEGIN\r\n")
+    let held = std.mem.replace(mut c.held, std.bytes.Bytes.new())
+    c.outgoing.push_bytes(held)
+    true
+}
+
+priv fn receive(mut c: Client, move m: Message) {
+    match m.kind {
+        .Return | .Error => settle(mut c, move m)
+        .Signal => c.events.push(.Signal(move m))
+        .Call => {
+            if m.interface == PEER && m.member == "Ping" {
+                if m.flags & NO_REPLY == 0 && (try c.send(m.reply())).is_err() { end(mut c, .Broken) }
+            } else {
+                c.events.push(.Called(move m))
+            }
+        }
+        .Unknown => {}
+    }
+}
+
+/// Gives an answer to the call it's for. One that comes late, twice, or from someone else than the
+/// one who was asked is for no call.
+priv fn settle(mut c: Client, move m: Message) {
+    let .Some(i) = c.waits.find_index({ w => w.id == m.reply_to }) else { return }
+    if !c.waits[i].from_.is_empty() && m.sender != c.waits[i].from_ { return }
+    let id = c.waits[i].id
+    c.waits.retain { w => w.id != id }
+    if id == c.hello {
+        let values = m.values() ?? []
+        if m.kind == .Return && values.len() == 1 && values[0].as_str() is .Some(name) {
+            c.events.push(.Ready(name.to_owned()))
+        } else {
+            end(mut c, .Refused)
+        }
+        return
+    }
+    let answer: Answer = if m.kind == .Error { .Error(move m) } else { .Reply(move m) }
+    c.events.push(.Answered { id, answer: move answer })
+}

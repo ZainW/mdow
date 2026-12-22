@@ -1,0 +1,398 @@
+/// What floats over the window: tips, panels hung from a control, sheets over a scrim, drawn
+/// menus, messages and hover cards. Each keeps its state in a small struct the app holds (one
+/// per window), is drawn by one call made last in the window's root stack, and closes on
+/// Escape or a press outside it, the topmost first.
+///
+/// Nothing here asks the window where a control is. A float is told its anchor by the control
+/// itself: `kit.opens` and `kit.tip` read the rect out of the press or the pointer's move that
+/// reached the control, so the place is right however the page has scrolled.
+namespace kit
+
+@derive(Copy, Eq)
+pub enum Side { Below, Above, Right, Left }
+
+@derive(Copy, Eq)
+pub enum Align { Start, Center, End }
+
+/// Where a float hangs: beside which rect, on which side, lined up how.
+@derive(Copy)
+pub struct Spot {
+    pub anchor: ui.Rect
+    pub side: kit.Side = kit.Side.Below
+    pub align: kit.Align = kit.Align.Start
+    /// The space between the anchor and the float.
+    pub gap: f32 = 4.0
+    /// The least space left between the float and the window's edge.
+    pub margin: f32 = 8.0
+}
+
+/// Where `Spot.place` put a float.
+@derive(Copy)
+pub struct Placed {
+    pub x: f32
+    /// Its top edge; its bottom edge when `above`.
+    pub y: f32
+    /// It hangs upward from `y`.
+    pub above: bool = false
+    /// The most height it has before it would leave the window.
+    pub room: f32
+    /// The side it ended on: the one asked for, or its opposite when that had no room.
+    pub side: kit.Side
+}
+
+fn clamp(x: f32, lo: f32, hi: f32) -> f32 { if hi < lo { lo } else { std.num.min<f32>(std.num.max<f32>(x, lo), hi) } }
+
+/// Places a float `w` wide and `h` tall (for one that takes the height of what is in it, the
+/// least it needs) in a window of `vp`. It goes to the other side when the side asked for can't
+/// hold it and the other has more room, and slides along the anchor to stay in the window.
+pub fn Spot.place(s: kit.Spot, vp: ui.Size, w: f32, h: f32) -> kit.Placed {
+    let a = s.anchor
+    let m = s.margin
+    if s.side == kit.Side.Below || s.side == kit.Side.Above {
+        let want = match s.align {
+            .Start => a.x
+            .Center => a.x + (a.w - w) / 2.0
+            .End => a.x + a.w - w
+        }
+        let x = clamp(want, m, vp.w - m - w)
+        let below = vp.h - m - (a.y + a.h + s.gap)
+        let over = a.y - s.gap - m
+        let up = if s.side == kit.Side.Above { !(over < h && below > over) } else { below < h && over > below }
+        if up { kit.Placed { x, y: a.y - s.gap, above: true, room: std.num.max<f32>(over, 0.0), side: kit.Side.Above } }
+        else { kit.Placed { x, y: a.y + a.h + s.gap, room: std.num.max<f32>(below, 0.0), side: kit.Side.Below } }
+    } else {
+        let right = vp.w - m - (a.x + a.w + s.gap)
+        let left = a.x - s.gap - m
+        let to_left = if s.side == kit.Side.Left { !(left < w && right > left) } else { right < w && left > right }
+        let x = if to_left { a.x - s.gap - w } else { a.x + a.w + s.gap }
+        let want = match s.align {
+            .Start => a.y
+            .Center => a.y + (a.h - h) / 2.0
+            .End => a.y + a.h - h
+        }
+        let y = clamp(want, m, vp.h - m - h)
+        kit.Placed { x: clamp(x, m, vp.w - m - w), y, room: std.num.max<f32>(vp.h - m - y, 0.0), side: if to_left { kit.Side.Left } else { kit.Side.Right } }
+    }
+}
+
+/// How high a float stands off the page, which sets its shadow and corners.
+@derive(Copy, Eq)
+pub enum Raise { Tip, Panel, Sheet, Message }
+
+/// The surface of a float: rune-kit's popover surface as `Pal::kit()` maps it. Its `overlay` is
+/// set, so it paints over the page whatever it is declared in.
+pub fn surface(p: kit.Pal, raise: kit.Raise) -> ui.Style {
+    let (radius, blur, dy, shade): (f32, f32, f32, f32) = match raise {
+        .Tip => (RADIUS_SM, 8.0, 2.0, if p.dark { 0.35 } else { 0.10 })
+        .Panel => (RADIUS_LG, 28.0, 8.0, if p.dark { 0.45 } else { 0.14 })
+        .Sheet => (RADIUS_XL, 40.0, 12.0, if p.dark { 0.50 } else { 0.18 })
+        .Message => (15.0, 14.0, 4.0, if p.dark { 0.40 } else { 0.10 })
+    }
+    ui.Style {
+        overlay: true, blocks_input: true
+        bg: .Some(p.elevated), border_w: 1.0, border: .Some(over(p.line, p.elevated)), radius
+        shadow_blur: blur, shadow_dy: dy, shadow_alpha: shade
+    }
+}
+
+/// A window-sized layer that takes no input, padded so what `body` declares lands at `at`.
+@inline
+fn stand<Msg>(mut v: ui.View<Msg>, key: str, at: kit.Placed, layered: bool, body: |mut ui.View<Msg>| -> ()) {
+    let vp = v.vp()
+    let st = if layered { v.style(ui.Style { overlay: true, blocks_input: false }) } else { ui.StyleId.none() }
+    let pad = if at.above { ui.Insets { left: at.x, bottom: std.num.max<f32>(vp.h - at.y, 0.0) } } else { ui.Insets { left: at.x, top: at.y } }
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: st, pad, justify: if at.above { .End } else { .Start } }) { mut v => body(mut v) }
+}
+
+/// The layer a modal float stands in: it covers the window, takes every press (one outside the
+/// float sends `close`) and Escape. `tint` darkens what is under it, or is clear.
+@inline
+fn modal<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, tint: ui.Color, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: if tint.a > 0.0 { .Some(tint) } else { .None }, fade_enter: tint.a > 0.0 })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+        v.key(.Escape, ui.Mods {}, close.clone())
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("outside", ui.Box { w: .Fill, h: .Fill, style: clear })
+        v.on_click(close.clone())
+        v.decorative()
+        body(mut v)
+    }
+}
+
+/// The identity of the node closed last: the one `on_input` hangs on.
+fn closed_id<Msg>(v: ui.View<Msg>) -> ui.Id {
+    if v.last_closed == ui.NO_NODE || v.last_closed.to_u64() >= v.decl.len() { return ui.NO_KEY }
+    v.decl.id[v.last_closed.to_u64()]
+}
+
+/// Makes the control declared just before this one that opens something: a left press on it,
+/// or Return or Space while the keyboard is on it, sends `open` with the control's rect in the
+/// window, which is the anchor to hang a panel or a menu from. The control's own press message
+/// is then only what an assistive tool's "activate" sends.
+pub fn opens<Msg>(mut v: ui.View<Msg>, open: |ui.Rect| -> Msg) {
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks: _ } => if button is .Left { ui.Reply.Send(open(e.rect)) } else { ui.Reply.Pass }
+            .Key { key, repeat } => if !repeat && (key is .Enter || key is .Space) && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt { ui.Reply.Send(open(e.rect)) } else { ui.Reply.Pass }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+/// Makes the node declared just before this one answer the secondary button: `open` gets a rect
+/// of no size at the pointer, to hang a menu from.
+pub fn opens_at_pointer<Msg>(mut v: ui.View<Msg>, open: |ui.Rect| -> Msg) {
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks: _ } => if button is .Right { ui.Reply.Send(open(ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0))) } else { ui.Reply.Pass }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+// ---- panels and sheets
+
+/// A panel hung from a control: whether it is open, and from where. Keep one for each panel.
+@derive(Copy)
+pub struct Panel {
+    pub open: bool = false
+    pub anchor: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+pub fn Panel.show(mut s: kit.Panel, anchor: ui.Rect) { s.open = true; s.anchor = anchor }
+pub fn Panel.hide(mut s: kit.Panel) { s.open = false }
+/// Opens it if it is closed and closes it if it is open: what its button's press does.
+pub fn Panel.turn(mut s: kit.Panel, anchor: ui.Rect) { if s.open { s.open = false } else { s.show(anchor) } }
+
+/// How a panel is drawn.
+pub struct PanelLook {
+    /// What a screen reader calls it.
+    pub label: str
+    pub width: f32 = 320.0
+    /// The most height it takes, or 0 for as much as the window has; what is in it scrolls past that.
+    pub max_h: f32 = 0.0
+    /// The least height it needs, which decides whether it opens upward.
+    pub min_h: f32 = 120.0
+    pub side: kit.Side = kit.Side.Below
+    pub align: kit.Align = kit.Align.Start
+    pub gap: f32 = 6.0
+    pub pad: f32 = 0.0
+}
+
+/// A panel hung from a control: `overlay::Panel` (the inbox, the review panel, a picker). It is
+/// modal: a press outside it or Escape sends `close`. Draw it last in the window's root stack.
+@inline
+pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, s: kit.Panel, look: kit.PanelLook, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    if !s.open { return }
+    let vp = v.vp()
+    let w = std.num.min<f32>(look.width, std.num.max<f32>(vp.w - 16.0, 1.0))
+    let at = kit.Spot { anchor: s.anchor, side: look.side, align: look.align, gap: look.gap }.place(vp, w, look.min_h)
+    let most = if look.max_h > 0.0 { std.num.min<f32>(look.max_h, at.room) } else { at.room }
+    kit.modal(mut v, key, ui.Color.clear(), close) { mut v =>
+        kit.stand(mut v, "at", at, false) { mut v =>
+            let st = v.style(ui.Style { clip_children: true, fade_enter: true, enter_dy: if at.above { 4.0 } else { -4.0 }, ..kit.surface(p, kit.Raise.Panel) })
+            v.col("panel", ui.Box { w: .Fixed(w), h: .Hug, max_h: most, style: st, pad: ui.Insets.all(look.pad) }) { mut v =>
+                v.describe_dialog()
+                v.name(look.label)
+                body(mut v)
+            }
+        }
+    }
+}
+
+/// A sheet centred over a scrim: `overlay::sheet` (Settings, What's New). `height` 0 takes the
+/// height of what is in it, up to the window less 16 points each side. A press on the scrim or
+/// Escape sends `close`. Draw it last in the window's root stack.
+@inline
+pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, title: str, width: f32, height: f32, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let vp = v.vp()
+    let w = std.num.min<f32>(width, std.num.max<f32>(vp.w - 32.0, 1.0))
+    let most = std.num.max<f32>(vp.h - 32.0, 1.0)
+    let tall: ui.Sizing = if height > 0.0 { .Fixed(std.num.min<f32>(height, most)) } else { .Hug }
+    kit.modal(mut v, key, p.scrim(), close) { mut v =>
+        v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let st = v.style(ui.Style { clip_children: true, fade_enter: true, enter_dy: 6.0, ..kit.surface(p, kit.Raise.Sheet) })
+            v.col("sheet", ui.Box { w: .Fixed(w), h: tall, max_h: most, style: st, pad: ui.Insets.all(16.0) }) { mut v =>
+                v.describe_dialog()
+                v.name(title)
+                body(mut v)
+            }
+        }
+    }
+}
+
+// ---- tips
+
+const TIP_DELAY_NS: u64 = 600000000u64
+const TIP_WARM_NS: u64 = 300000000u64
+
+/// The window's one tip: which control it is for and what it says. Keep one for each window.
+pub struct Tips {
+    /// The control it is for, or 0.
+    pub target: u64 = 0
+    pub anchor: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub text: str = ""
+    pub keys: Vec<str> = []
+    /// It came with the keyboard's focus, or within a moment of another hiding: no wait.
+    pub at_once: bool = false
+    pub by_focus: bool = false
+    /// Put away by a press or a key; it stays away until the pointer has left and come back.
+    pub quiet: bool = false
+    hidden_ns: u64 = 0
+}
+
+/// What a control with a tip sends. Hand it to `Tips.apply`.
+pub enum TipAct {
+    Show { id: u64, anchor: ui.Rect, text: str, keys: Vec<str>, at_ns: u64, focus: bool }
+    Hide { id: u64, at_ns: u64 }
+}
+
+pub fn Tips.apply(mut t: kit.Tips, move act: kit.TipAct) {
+    match move act {
+        .Show { id, anchor, text, keys, at_ns, focus } => {
+            // A tip opens at once within 300 ms of another hiding, and on keyboard focus.
+            t.at_once = focus || (t.hidden_ns > 0 && at_ns >= t.hidden_ns && at_ns - t.hidden_ns < TIP_WARM_NS) || (t.target != 0 && t.target != id && !t.quiet)
+            t.target = id
+            t.anchor = anchor
+            t.text = move text
+            t.keys = move keys
+            t.by_focus = focus
+            t.quiet = false
+        }
+        .Hide { id, at_ns } => {
+            if t.target == id {
+                if !t.quiet { t.hidden_ns = at_ns }
+                t.target = 0
+                t.quiet = false
+            }
+        }
+    }
+}
+
+/// Puts the tip away: call it in `on` for every message that isn't a tip's own, so a press or
+/// a key takes the tip down as it does in Rune.
+pub fn Tips.dismiss(mut t: kit.Tips) {
+    if t.target != 0 { t.quiet = true }
+}
+
+/// Gives the control declared just before this one a tip: `text`, then `keys` as keycaps (one
+/// string a cap, from the command's shortcut). It shows 0.6 s after the pointer rests on the
+/// control, at once when the keyboard lands on it, and never tells a screen reader, which has
+/// the control's own description. `wrap` makes the message for a `TipAct`.
+pub fn tip<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, keys: [str], wrap: |move kit.TipAct| -> Msg) {
+    let id = closed_id(v).bits
+    let mine = t.target == id
+    let by_focus = t.by_focus
+    v.on_input { move e =>
+        match e.kind {
+            .Move => if mine { ui.Reply.Pass } else {
+                ui.Reply.Send(wrap(kit.TipAct.Show { id, anchor: e.rect, text: text.clone(), keys: caps_of(keys), at_ns: e.time_ns, focus: false }))
+            }
+            // The pointer brings focus with a press, and its tip is already up (or put away).
+            .Focus => if mine { ui.Reply.Pass } else {
+                ui.Reply.Send(wrap(kit.TipAct.Show { id, anchor: e.rect, text: text.clone(), keys: caps_of(keys), at_ns: e.time_ns, focus: true }))
+            }
+            .Leave => if mine && !by_focus { ui.Reply.Send(wrap(kit.TipAct.Hide { id, at_ns: e.time_ns })) } else { ui.Reply.Pass }
+            .Blur => if mine { ui.Reply.Send(wrap(kit.TipAct.Hide { id, at_ns: e.time_ns })) } else { ui.Reply.Pass }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+fn caps_of(keys: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys { out.push(k.clone()) }
+    move out
+}
+
+/// Draws the window's tip, if one is up: rune-kit's compact tooltip look. Call it last in the
+/// window's root stack, after every other float.
+pub fn tips<Msg>(mut v: ui.View<Msg>, p: kit.Pal, t: kit.Tips) {
+    if t.target == 0 || t.quiet || (t.text.is_empty() && t.keys.len() == 0) { return }
+    let ty = kit.sans(12.0, kit.MEDIUM).lh_pt(16.0)
+    let caps_w = kit.keycaps_width(mut v, t.keys)
+    let room = 300.0 - 16.0 - (if caps_w > 0.0 { caps_w + 6.0 } else { 0.0 })
+    let none: Vec<kit.Span> = []
+    let l = kit.lay(mut v, t.text, none, ty, kit.Wrap { width: std.num.max<f32>(room, 40.0) })
+    let text_w = std.f32.ceil(l.width)
+    let w = text_w + (if caps_w > 0.0 { caps_w + (if text_w > 0.0 { 6.0 } else { 0.0 }) } else { 0.0 }) + 16.0
+    let h = std.num.max<f32>(l.height(), 16.0) + 10.0
+    let at = kit.Spot { anchor: t.anchor, side: kit.Side.Below, align: kit.Align.Center, gap: 4.0, margin: 4.0 }.place(v.vp(), w, h)
+    kit.stand(mut v, "kit-tip", at, true) { mut v =>
+        // The wait is the fade's own: a slow spring whose first nine tenths are shown as nothing.
+        let look = kit.surface(p, kit.Raise.Tip)
+        let st = v.style(if t.at_once {
+            ui.Style { blocks_input: false, ..look }
+        } else {
+            ui.Style { blocks_input: false, fade_enter: true, transition: .Curve(ui.motion.Spring { duration: 0.97, bounce: 0.0 }), opacity_window: ui.OpacityWindow.new(0.9, 0.97), ..look }
+        })
+        // A fresh node for each control, so one tip's wait is never another's.
+        v.row_ix(t.target, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
+            v.decorative()
+            if text_w > 0.0 {
+                v.col("t", ui.Box { w: .Fixed(text_w), h: .Fixed(l.height()) }) { mut v =>
+                    kit.paint_laid(mut v, t.text, none, ty, p.text, l, 0.0, 0.0, kit.Range {}, ui.Color.clear())
+                }
+            }
+            kit.keycaps(mut v, p, "k", t.keys, false)
+        }
+    }
+}
+
+// ---- hover cards
+
+/// The window's one hover card: which thing it is about and where that stands.
+@derive(Copy)
+pub struct Hover {
+    /// The node the pointer rested on, or `ui.NO_KEY`.
+    pub target: ui.Id = ui.NO_KEY
+    pub anchor: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// The app's own number for what the card shows: a person, a request.
+    pub what: u64 = 0
+}
+
+pub fn Hover.over(mut h: kit.Hover, target: ui.Id, anchor: ui.Rect, what: u64) { h.target = target; h.anchor = anchor; h.what = what }
+/// Takes the card down: on a press, a scroll, a key or a change of review.
+pub fn Hover.clear(mut h: kit.Hover) { h.target = ui.NO_KEY }
+
+/// Makes the node declared just before this one show the hover card for `what` while the
+/// pointer rests on it. `over(id, rect, what)` is the message that says so; give its three to
+/// `Hover.over`.
+pub fn hovers<Msg>(mut v: ui.View<Msg>, h: kit.Hover, what: u64, over: |ui.Id, ui.Rect, u64| -> Msg) {
+    let id = closed_id(v)
+    let mine = h.target == id && h.what == what
+    v.on_input { move e =>
+        match e.kind {
+            .Move => if mine { ui.Reply.Pass } else { ui.Reply.Send(over(id, e.rect, what)) }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+/// Draws the hover card `width` wide over its anchor, while the pointer is on the anchor or
+/// on the card itself (it can travel from one to the other): rune-kit's `HoverCard`. It opens
+/// 0.3 s after the pointer rests. Draw it in the root stack, under the tips.
+@inline
+pub fn hover_card<Msg>(mut v: ui.View<Msg>, p: kit.Pal, h: kit.Hover, width: f32, min_h: f32, body: |mut ui.View<Msg>| -> ()) {
+    if h.target == ui.NO_KEY { return }
+    let card = v.scope_id().child("kit-hover-at").index(h.what)
+    if !v.is_hovered(h.target) && !v.hover_within(card) { return }
+    // The gutter between the two is part of the card's layer, so crossing it keeps the card.
+    let gutter: f32 = 6.0
+    let at = kit.Spot { anchor: h.anchor, side: kit.Side.Above, align: kit.Align.Start, gap: 0.0 }.place(v.vp(), width, min_h + gutter)
+    kit.stand(mut v, "kit-hover-at", at, true) { mut v =>
+        let wait = v.style(ui.Style {
+            overlay: true, blocks_input: true, fade_enter: true
+            transition: .Curve(ui.motion.Spring { duration: 0.55, bounce: 0.0 }), opacity_window: ui.OpacityWindow.new(0.85, 0.97)
+        })
+        v.col_ix(h.what, ui.Box { w: .Fixed(width), h: .Hug, style: wait, pad: if at.above { ui.Insets { bottom: gutter } } else { ui.Insets { top: gutter } } }) { mut v =>
+            let st = v.style(ui.Style { overlay: false, clip_children: true, ..kit.surface(p, kit.Raise.Panel) })
+            v.col("card", ui.Box { w: .Fill, h: .Hug, style: st, pad: ui.Insets.all(4.0) }) { mut v =>
+                v.describe(0u8, "note")
+                body(mut v)
+            }
+        }
+        // Something the pointer can be on, so the card knows it is under it.
+        v.on_input { move e => ui.Reply.Pass }
+    }
+}

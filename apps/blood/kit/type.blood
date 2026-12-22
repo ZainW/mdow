@@ -1,0 +1,120 @@
+/// Mrow's type: Inter for the interface, Geist Mono for code, Charis SIL for what the forge wrote.
+/// A `kit.Type` is Rune's `TextStyle`: `kit.sans(13.0, kit.MEDIUM).lines(1.5)`.
+///
+/// Blood draws a font by its face slot, and a slot is one file at one weight, slant and feature
+/// set. `kit.register_fonts` fills the slots below once per window; `Type.font()` picks one.
+namespace kit
+
+pub const REGULAR: f32 = 400.0
+pub const MEDIUM: f32 = 500.0
+pub const SEMIBOLD: f32 = 600.0
+pub const BOLD: f32 = 700.0
+
+/// Inter: `FACE_SANS + weight (0..3) + 4 if slanted + 8 if tabular figures`, sixteen slots.
+pub const FACE_SANS: u8 = 16u8
+/// Geist Mono: `FACE_MONO + weight (0..3) + 4 if slanted`, eight slots. Its figures are tabular.
+pub const FACE_MONO: u8 = 32u8
+/// Charis SIL: regular, bold, italic, bold italic. Semibold draws as bold, as it does in Rune.
+pub const FACE_SERIF: u8 = 40u8
+/// The icons of `kit.icons`, one glyph each.
+pub const FACE_ICONS: u8 = 44u8
+/// The first slot the kit leaves alone.
+pub const FACE_FREE: u8 = 45u8
+
+@derive(Copy, Eq)
+pub enum Family { Sans, Mono, Serif }
+
+/// Rune's `TextStyle`: a size in points, a weight (400 to 700), a family, and a line height.
+@derive(Copy, Eq)
+pub struct Type {
+    pub size: f32
+    pub weight: f32 = 400.0
+    pub family: kit.Family = kit.Family.Sans
+    pub italic: bool = false
+    /// Tabular figures (`'tnum' 1`): numbers that mustn't shift as they change.
+    pub tnum: bool = false
+    /// The line's height in points; 0 is Rune's own, 1.25 times the size.
+    pub lh: f32 = 0.0
+}
+
+/// Inter: `theme::ui`.
+@inline
+pub fn sans(size: f32, weight: f32) -> kit.Type { kit.Type { size, weight } }
+
+/// Geist Mono: `theme::mono`.
+@inline
+pub fn mono(size: f32, weight: f32) -> kit.Type { kit.Type { size, weight, family: kit.Family.Mono } }
+
+/// Charis SIL: `theme::serif`.
+@inline
+pub fn serif(size: f32, weight: f32) -> kit.Type { kit.Type { size, weight, family: kit.Family.Serif } }
+
+/// A line height as a multiple of the size, landing on half points so lines sit on device pixels
+/// at 2x: `theme::LineHeight::lines`.
+pub fn Type.lines(t: kit.Type, multiple: f32) -> kit.Type {
+    kit.Type { lh: std.f32.round(t.size * multiple * 2.0) / 2.0, ..t }
+}
+
+/// A line height in points: Rune's `TextStyle::lh`.
+@inline
+pub fn Type.lh_pt(t: kit.Type, pt: f32) -> kit.Type { kit.Type { lh: pt, ..t } }
+
+@inline
+pub fn Type.slanted(t: kit.Type) -> kit.Type { kit.Type { italic: true, ..t } }
+
+@inline
+pub fn Type.tabular(t: kit.Type) -> kit.Type { kit.Type { tnum: true, ..t } }
+
+@inline
+pub fn Type.weighted(t: kit.Type, weight: f32) -> kit.Type { kit.Type { weight, ..t } }
+
+@inline
+pub fn Type.sized(t: kit.Type, size: f32) -> kit.Type { kit.Type { size, lh: 0.0, ..t } }
+
+/// How tall one line of this type is.
+pub fn Type.line_height(t: kit.Type) -> f32 {
+    if t.lh > 0.0 { t.lh } else { t.size * 1.25 }
+}
+
+fn weight_ix(weight: f32) -> u8 {
+    if weight < 450.0 { 0u8 } else if weight < 550.0 { 1u8 } else if weight < 650.0 { 2u8 } else { 3u8 }
+}
+
+/// The face slot this type draws from.
+pub fn Type.face(t: kit.Type) -> u8 {
+    match t.family {
+        .Sans => FACE_SANS + weight_ix(t.weight) + (if t.italic { 4u8 } else { 0u8 }) + (if t.tnum { 8u8 } else { 0u8 })
+        .Mono => FACE_MONO + weight_ix(t.weight) + (if t.italic { 4u8 } else { 0u8 })
+        .Serif => FACE_SERIF + (if t.weight >= 600.0 { 1u8 } else { 0u8 }) + (if t.italic { 2u8 } else { 0u8 })
+    }
+}
+
+/// The `ui.Font` this type draws with.
+@inline
+pub fn Type.font(t: kit.Type) -> ui.Font { ui.Font.sized(t.size, t.face()) }
+
+/// Fills the kit's face slots from Mrow's font files: `fonts` is the folder that holds
+/// `InterVariable.ttf`, `GeistMono-Variable.ttf` and the four `CharisSIL-*.ttf`
+/// (`apps/desktop/assets/fonts`), `icons` the path of `kit/assets/mrow-icons.ttf`. Call it once
+/// for each window, before its first frame. False when a file could not be read.
+pub fn register_fonts(mut sh: ui.Window, fonts: str, icons: str) -> bool needs { ui.WindowHost } {
+    let inter = "${fonts}/InterVariable.ttf"
+    let geist = "${fonts}/GeistMono-Variable.ttf"
+    let ok = true
+    for w in 0u8..4u8 {
+        ok = sh.font(FACE_SANS + w, inter, w) && ok
+        ok = sh.font(FACE_SANS + 4u8 + w, "${inter}#oblique", w) && ok
+        ok = sh.font(FACE_SANS + 8u8 + w, inter, w) && ok
+        ok = sh.font_features(FACE_SANS + 8u8 + w, "tnum") && ok
+        ok = sh.font(FACE_SANS + 12u8 + w, "${inter}#oblique", w) && ok
+        ok = sh.font_features(FACE_SANS + 12u8 + w, "tnum") && ok
+        ok = sh.font(FACE_MONO + w, geist, w) && ok
+        ok = sh.font(FACE_MONO + 4u8 + w, "${geist}#oblique", w) && ok
+    }
+    ok = sh.font(FACE_SERIF, "${fonts}/CharisSIL-Regular.ttf", 0u8) && ok
+    ok = sh.font(FACE_SERIF + 1u8, "${fonts}/CharisSIL-Bold.ttf", 0u8) && ok
+    ok = sh.font(FACE_SERIF + 2u8, "${fonts}/CharisSIL-Italic.ttf", 0u8) && ok
+    ok = sh.font(FACE_SERIF + 3u8, "${fonts}/CharisSIL-BoldItalic.ttf", 0u8) && ok
+    ok = sh.font(FACE_ICONS, icons, 0u8) && ok
+    ok
+}

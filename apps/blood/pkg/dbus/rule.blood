@@ -1,0 +1,57 @@
+/// Which signals to be sent, as the bus reads it and as it's checked here.
+namespace dbus
+
+/// Everything left empty matches anything.
+pub struct Rule {
+    pub sender: str = ""
+    pub path: str = ""
+    /// This path and every path under it.
+    pub path_under: str = ""
+    pub interface: str = ""
+    pub member: str = ""
+    pub arg0: Option<str> = .None
+    /// This name and every name under it.
+    pub arg0_under: str = ""
+}
+
+priv fn add(mut out: str, key: str, value: str) {
+    out.push(",$key='")
+    // A quote can't stand inside quotes: close them, escape it, and open them again.
+    out.push(value.replace("'", r"'\''"))
+    out.push("'")
+}
+
+/// What `AddMatch` and `RemoveMatch` take.
+pub fn Rule.text(r: Rule) -> str {
+    let out = "type='signal'"
+    if !r.sender.is_empty() { add(mut out, "sender", r.sender) }
+    if !r.path.is_empty() { add(mut out, "path", r.path) }
+    if !r.path_under.is_empty() { add(mut out, "path_namespace", r.path_under) }
+    if !r.interface.is_empty() { add(mut out, "interface", r.interface) }
+    if !r.member.is_empty() { add(mut out, "member", r.member) }
+    if r.arg0 is .Some(v) { add(mut out, "arg0", v) }
+    if !r.arg0_under.is_empty() { add(mut out, "arg0namespace", r.arg0_under) }
+    out
+}
+
+/// `whole` itself or something under it.
+priv fn under(name: str, whole: str, mark: str) -> bool {
+    name == whole || name.starts_with("$whole$mark")
+}
+
+/// Whether the rule is for this signal. The bus puts the sender's unique name on a signal, so
+/// a rule with a well-known sender needs `owner`, the unique name that owns it now.
+pub fn Rule.matches(r: Rule, m: Message, owner: str) -> bool {
+    if m.kind != .Signal { return false }
+    if !r.sender.is_empty() && m.sender != r.sender && (owner.is_empty() || m.sender != owner) { return false }
+    if !r.path.is_empty() && m.path != r.path { return false }
+    if !r.path_under.is_empty() && r.path_under != "/" && !under(m.path, r.path_under, "/") { return false }
+    if !r.interface.is_empty() && m.interface != r.interface { return false }
+    if !r.member.is_empty() && m.member != r.member { return false }
+    if r.arg0.is_none() && r.arg0_under.is_empty() { return true }
+    let values = m.values() ?? []
+    if values.is_empty() { return false }
+    let .Str(first) = values[0] else { return false }
+    if r.arg0 is .Some(want) && first != want { return false }
+    r.arg0_under.is_empty() || under(first, r.arg0_under, ".")
+}

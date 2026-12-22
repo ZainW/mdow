@@ -1,0 +1,10 @@
+/// `kit`: the parts of rune-kit and Rune that Mrow uses, drawn on Blood's `ui`. `README.md` maps
+/// each Rune call to what to write here. `kit.gallery.main` draws every piece to a PNG.
+Package {
+    name: "kit"
+    entry: "kit.gallery.main"
+    test_caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}
