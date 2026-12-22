@@ -22,7 +22,7 @@ pub struct Ctx {
 
 /// A plain box: a rule, or the bar beside a quote.
 pub fn slab(mut v: ui.View<reader.Msg>, key: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId) {
-    v.col(key, ui.Box { w, h, style }) { mut v => {} }
+    v.col(key, ui.Box { w, h, style }) { _ => {} }
     v.decorative()
 }
 
@@ -428,9 +428,9 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
                 lines_of(c, mut pen, c.list, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, width, mut v)
             }
         }
-        if top && id is .Some(id) {
+        if top && id is .Some(block) {
             let inset: f32 = if label.is_some() { (reader.CODE_STRIP - reader.COPY_HEIGHT) / 2.0 } else { 6.0 }
-            v.row("over", ui.Box { justify: .End, pad: ui.Insets { top: inset, right: 8.0 } }) { mut v => copy_button(c, id, whole, mut v) }
+            v.row("over", ui.Box { justify: .End, pad: ui.Insets { top: inset, right: 8.0 } }) { mut v => copy_button(c, block, whole, mut v) }
         }
     }
     if top && id.is_some() {
@@ -546,7 +546,7 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
     let id = reader.Zoomed { pane: c.pane, row: c.row, index }.id()
     let at = ui.Box { w: .Fixed(std.num.max(s.size.0, 1.0)), h: .Fixed(std.num.max(s.size.1, 1.0)) }
     if s.image is .Some(_) && i.link.is_none() && c.zoomed == .Some(index) {
-        v.col("$id-open", at) { mut v => {} }
+        v.col("$id-open", at) { _ => {} }
         return
     }
     let alt = reader.inline.trim(i.alt).to_owned()

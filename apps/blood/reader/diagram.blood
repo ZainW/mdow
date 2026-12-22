@@ -118,6 +118,8 @@ pub fn draw(c: reader.blocks.Ctx, s: diagrams.Scene, width: f32, mut v: ui.View<
     let size = ui.Size { w: width, h: height }
     let card = v.style(ui.Style { bg: .Some(p.paper), radius: 6.0, border: .Some(p.line), border_w: 0.5, clip_children: true })
     v.stack("diagram", ui.Box { w: .Fixed(width), h: .Fixed(height), style: card }) { mut v =>
+        // Its words, for a screen reader.
+        v.name(std.text.join([l.text.clone() for l in s.labels], ", "))
         trace(mut v, "paths", size, s.paths, x, y, scale, p.paper)
         v.stack("labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if s.title is .Some(t) { label(mut v, t, shown(t.color, p.paper), (width - t.size.width) * 0.5, PAD, 1.0) }
@@ -128,7 +130,7 @@ pub fn draw(c: reader.blocks.Ctx, s: diagrams.Scene, width: f32, mut v: ui.View<
             let spot: view diagrams.Spot = s.hovers[i]
             let at = ui.Insets { left: x + spot.at.x * scale, top: y + spot.at.y * scale }
             v.col_ix(i, ui.Box { w: .Fill, h: .Fill, pad: at }) { mut v =>
-                v.col("spot", ui.Box { w: .Fixed(spot.size.width * scale), h: .Fixed(spot.size.height * scale) }) { mut v => {} }
+                v.col("spot", ui.Box { w: .Fixed(spot.size.width * scale), h: .Fixed(spot.size.height * scale) }) { _ => {} }
                 v.on_input { move _ => ui.Reply.Pass }
                 v.decorative()
                 let over = v.last_id()
@@ -145,6 +147,4 @@ pub fn draw(c: reader.blocks.Ctx, s: diagrams.Scene, width: f32, mut v: ui.View<
             }
         }
     }
-    // Its words, for a screen reader.
-    v.name(std.text.join([l.text.clone() for l in s.labels], ", "))
 }

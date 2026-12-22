@@ -19,36 +19,48 @@ struct State {
     pub list: kit.Rows = kit.Rows {}
     pub selection: kit.Selection = kit.Selection {}
     pub media: media.Media
+    /// What was last pressed.
+    copied: Option<u64> = .None
+    zoomed: Option<(u64, u64)> = .None
+    followed: str = ""
 }
 
 @derive(std.Json)
-priv struct Element { priv role: str, priv text: str, priv label: str, priv rect: Vec<f64> }
+struct Element { role: str, text: str, label: str, rect: Vec<f64> }
 
 @derive(std.Json)
-priv struct Tree { priv elements: Vec<Element> = [], priv rows: Vec<Vec<f64>> = [] }
+struct Tree {
+    elements: Vec<Element> = []
+    /// Each row's height as drawn, and as guessed before, but for those whose
+    /// block has no guess.
+    rows: Vec<Vec<f64>> = []
+}
 
-priv fn style_of(prefs: data.prefs.Prefs) -> reader.ReadStyle {
+fn style_of(prefs: data.prefs.Prefs) -> reader.ReadStyle {
     reader.ReadStyle {
         size: std.f32.round(prefs.text_size * prefs.zoom), body: prefs.body_font, code: prefs.code_font
         line: prefs.line_spacing.multiple(), column: 600.0
     }
 }
 
-priv fn draw(s: State, mut v: ui.View<reader.Msg>) {
+fn draw(s: State, mut v: ui.View<reader.Msg>) {
     let p = look.Palette.get(s.dark)
     let page = reader.Page {
         pane: 1, width: s.w, height: s.h, prefs: s.prefs, list: s.list, selection: s.selection, media: s.media
-        matches: s.matches, current: if s.matches.is_empty() { .None } else { .Some(0) }
+        copied: s.copied, zoomed: s.zoomed, matches: s.matches, current: if s.matches.is_empty() { .None } else { .Some(0) }
         style: style_of(s.prefs)
     }
     let paper = v.style(ui.Style { bg: .Some(p.paper), clip_children: true })
     v.stack("page", ui.Box { w: .Fill, h: .Fill, style: paper }) { mut v => reader.document(s.d, page, p, mut v) }
 }
 
-priv fn on(mut s: State, move msg: reader.Msg, move cmds: ui.Cmds<reader.Msg>) -> ui.Cmds<reader.Msg> {
-    match msg {
+fn on(mut s: State, move msg: reader.Msg, move cmds: ui.Cmds<reader.Msg>) -> ui.Cmds<reader.Msg> {
+    match move msg {
         .Rows(act) => s.list.apply(move act)
         .Selection(act) => s.selection.apply(1, move act)
+        .CopyCode(id, _) => s.copied = .Some(id)
+        .Picture(row, index) => s.zoomed = .Some((row, index))
+        .Link(to) => s.followed = move to
         .Details(id) => { if !s.d.toggled.remove(id) { let _ = s.d.toggled.insert(id) } }
         _ => {}
     }
@@ -57,8 +69,14 @@ priv fn on(mut s: State, move msg: reader.Msg, move cmds: ui.Cmds<reader.Msg>) -
 
 priv fn bytes(b: Vec<u8>, at: u32, len: u32) -> str { std.text.from_utf8_lossy(b[at.to_u64()..at.to_u64() + len.to_u64()]) }
 
-priv fn tree(s: State, w: ui.Scene<reader.Msg>) -> Tree {
+fn tree(s: State, w: ui.Scene<reader.Msg>) -> Tree {
     let out = Tree {}
+    let (first, end) = s.list.visible()
+    let st = reader.ReadStyle { column: reader.measure(s.prefs, s.w).1, ..style_of(s.prefs) }
+    for i in first..end {
+        if reader.estimate.height(s.d.doc.blocks[i], st.column, st).is_none() { continue }
+        out.rows.push([s.list.height(i).to_f64(), reader.row_estimate(s.d, i, st).to_f64()])
+    }
     let sem = w.a11y.curr
     for i in 0..w.slab.v.decl.id.len() {
         let id = w.slab.v.decl.id[i]

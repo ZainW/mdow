@@ -60,7 +60,10 @@ def run(gallery, name, theme):
         if "--script" in flags:
             cmd += [f"{POINTER[0] - px:g}", f"{POINTER[1] - py:g}"]
         subprocess.run(cmd, check=True, cwd=HERE, timeout=120)
-        got = json.loads(Path(f"{stem}.json").read_text())["elements"]
+        tree = json.loads(Path(f"{stem}.json").read_text())
+        got = tree["elements"]
+        # A guess a little short of a row's height is fine: Rust's own test allows this much.
+        guesses = [f"{g - h:.0f} of {h:.0f}" for h, g in tree["rows"] if not -0.2 * h - 4 < g - h < 4]
         inside = [e for e in ref if f"rows-{number}/" in e["path"]]
         a = texts(inside, lambda e: (e["rect"][0] - px, e["rect"][1] - py, e["rect"][3]))
         b = texts(got, lambda e: (e["rect"][0], e["rect"][1], e["rect"][3]))
@@ -87,7 +90,7 @@ def run(gallery, name, theme):
         worst = max(off, default=(0, ""))
         ys = [o[0] for o in off]
         print(f"{stem.name:22} texts {len(off):3} matched {len(lost):2} missing   down: median {median(ys) if ys else 0:.2f} worst {worst[0]:.2f}"
-              f"   pixels off {float(stats[1]):.2f}%   mean {float(stats[0]):.2f}   {lost[:4] if lost else ''}")
+              f"   pixels off {float(stats[1]):.2f}%   mean {float(stats[0]):.2f}   {lost[:4] if lost else ''}{'   guessed badly: ' + ', '.join(guesses) if guesses else ''}")
 
 
 OUT.mkdir(parents=True, exist_ok=True)
