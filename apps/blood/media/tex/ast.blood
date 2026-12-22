@@ -1,0 +1,496 @@
+/// Typed math AST produced by the parser.
+namespace media.tex
+
+/// TeX atom class for inter-atom spacing.
+@derive(Copy, Eq)
+pub enum AtomKind { Ord, Op, Bin, Rel, Open, Close, Punct, Inner }
+
+pub fn AtomKind.gold(k: AtomKind) -> str {
+    match k {
+        .Ord => "Ord"
+        .Op => "Op"
+        .Bin => "Bin"
+        .Rel => "Rel"
+        .Open => "Open"
+        .Close => "Close"
+        .Punct => "Punct"
+        .Inner => "Inner"
+    }
+}
+
+/// Accent, wide accent, or decoration over or under a base.
+@derive(Copy, Eq)
+pub enum AccentKind {
+    Hat
+    Check
+    Breve
+    Acute
+    Grave
+    Tilde
+    Bar
+    Vec
+    Dot
+    Ddot
+    Dddot
+    Ddddot
+    WideHat
+    WideTilde
+    Overline
+    Underline
+    Overbrace
+    Underbrace
+    Overleftarrow
+    Overrightarrow
+    Overleftrightarrow
+    Underleftarrow
+    Underrightarrow
+    Underleftrightarrow
+    Cancel
+    BCancel
+    XCancel
+    Boxed
+    Ring
+    Not
+}
+
+pub fn AccentKind.gold(k: AccentKind) -> str {
+    match k {
+        .Hat => "hat"
+        .Check => "check"
+        .Breve => "breve"
+        .Acute => "acute"
+        .Grave => "grave"
+        .Tilde => "tilde"
+        .Bar => "bar"
+        .Vec => "vec"
+        .Dot => "dot"
+        .Ddot => "ddot"
+        .Dddot => "dddot"
+        .Ddddot => "ddddot"
+        .WideHat => "widehat"
+        .WideTilde => "widetilde"
+        .Overline => "overline"
+        .Underline => "underline"
+        .Overbrace => "overbrace"
+        .Underbrace => "underbrace"
+        .Overleftarrow => "overleftarrow"
+        .Overrightarrow => "overrightarrow"
+        .Overleftrightarrow => "overleftrightarrow"
+        .Underleftarrow => "underleftarrow"
+        .Underrightarrow => "underrightarrow"
+        .Underleftrightarrow => "underleftrightarrow"
+        .Cancel => "cancel"
+        .BCancel => "bcancel"
+        .XCancel => "xcancel"
+        .Boxed => "boxed"
+        .Ring => "mathring"
+        .Not => "not"
+    }
+}
+
+/// Font style for `\mathrm`, `\mathbf`, `\text`, and related commands.
+@derive(Copy, Eq)
+pub enum TextStyle { Rm, Bf, It, Sf, Tt, Bb, Cal, Frak, Scr, Boldsymbol, Pmb, Text }
+
+pub fn TextStyle.gold(s: TextStyle) -> str {
+    match s {
+        .Rm => "rm"
+        .Bf => "bf"
+        .It => "it"
+        .Sf => "sf"
+        .Tt => "tt"
+        .Bb => "bb"
+        .Cal => "cal"
+        .Frak => "frak"
+        .Scr => "scr"
+        .Boldsymbol => "boldsymbol"
+        .Pmb => "pmb"
+        .Text => "text"
+    }
+}
+
+/// One item of a text-mode body.
+@derive(Eq)
+pub enum TextItem {
+    /// Literal characters.
+    Str(str)
+    /// Inter-word space: source blanks, collapsed.
+    Space
+    /// `\ `: a space that survives collapsing.
+    ControlSpace
+    /// `~`: a space the same width as `Space`, no break.
+    NoBreakSpace
+    /// A named glyph or spacing command, such as `\,` or `\ldots`.
+    Symbol(str)
+    /// `\textbf{...}` and the other `\text..` font commands.
+    Nested(TextStyle, TextRun)
+    /// Inline math: `$...$` or `\(...\)` inside text.
+    Math(MathNode)
+}
+
+/// A text-mode body: a sequence of [`TextItem`].
+///
+/// Built through `TextRun.push`, so every run is in one shape. A run never holds an empty `Str`,
+/// two `Str` in a row, or two `Space` in a row.
+@derive(Eq)
+pub struct TextRun {
+    priv run: Vec<TextItem> = []
+}
+
+/// A run holding `items`, in the shape every run has.
+pub fn TextRun.new(move items: Vec<TextItem>) -> TextRun {
+    let run = TextRun {}
+    for item in move items { run.push(move item) }
+    run
+}
+
+/// A run for a plain string. `' '` becomes `TextItem.Space`.
+pub fn TextRun.plain(s: str) -> TextRun {
+    let run = TextRun {}
+    for c in s.chars() {
+        if c == ' ' { run.push(.Space) } else { run.push_char(c) }
+    }
+    run
+}
+
+/// Adds `item`, keeping the run in the one shape.
+pub fn TextRun.push(mut r: TextRun, move item: TextItem) {
+    let last = r.run.len()
+    if item is .Str(s) {
+        if s.is_empty() { return }
+        if last > 0 && r.run[last - 1] is .Str(prev) {
+            let joined = "$prev$s"
+            r.run[last - 1] = .Str(joined)
+            return
+        }
+    }
+    if item is .Space && last > 0 && r.run[last - 1] is .Space { return }
+    r.run.push(move item)
+}
+
+/// Adds one literal character.
+pub fn TextRun.push_char(mut r: TextRun, c: u32) {
+    let last = r.run.len()
+    if last > 0 && r.run[last - 1] is .Str(prev) {
+        let joined = prev.clone()
+        joined.push_scalar(c)
+        r.run[last - 1] = .Str(joined)
+    } else {
+        r.run.push(.Str(std.text.from_scalar(c)))
+    }
+}
+
+/// Adds every item of `other`.
+pub fn TextRun.append(mut r: TextRun, move other: TextRun) {
+    for item in move other.run { r.push(move item) }
+}
+
+/// Items of the run.
+pub fn TextRun.items(r: TextRun) -> [TextItem] { r.run.view_of() }
+
+/// True when the run holds no items.
+pub fn TextRun.is_empty(r: TextRun) -> bool { r.run.is_empty() }
+
+/// The whole run as one literal string, if it is exactly that.
+pub fn TextRun.as_str(r: TextRun) -> Option<str> {
+    if r.run.len() == 1 && r.run[0] is .Str(s) { .Some(s.clone()) } else { .None }
+}
+
+/// The run as a string for accessibility and gold output: literal characters plus a space for
+/// each spacing item. `\ldots` is `…`. Inline math contributes nothing.
+pub fn TextRun.to_plain_string(r: TextRun) -> str {
+    let result = ""
+    for item in r.run {
+        match item {
+            .Str(s) => result.push(s)
+            .Space | .ControlSpace | .NoBreakSpace => result.push(" ")
+            .Symbol(name) => result.push(if name == "ldots" { "…" } else { " " })
+            .Nested(_, run) => result.push(run.to_plain_string())
+            .Math(_) => {}
+        }
+    }
+    result
+}
+
+/// Horizontal space from a command or `\hspace`.
+@derive(Eq)
+pub enum SpaceKind {
+    Thin
+    Medium
+    Thick
+    NegThin
+    Quad
+    Qquad
+    ControlSpace
+    /// `\hspace{…}` with explicit width in em.
+    Hspace(Dim)
+}
+
+/// Matrix or alignment environment name.
+@derive(Copy, Eq)
+pub enum MatrixStyle {
+    Matrix
+    Pmatrix
+    Bmatrix
+    Vmatrix
+    VVmatrix
+    BBmatrix
+    Cases
+    Array
+    Aligned
+    Align
+    Gather
+    Gathered
+    Multline
+    Equation
+    Split
+}
+
+pub fn MatrixStyle.gold(s: MatrixStyle) -> str {
+    match s {
+        .Matrix => "matrix"
+        .Pmatrix => "pmatrix"
+        .Bmatrix => "bmatrix"
+        .Vmatrix => "vmatrix"
+        .VVmatrix => "Vmatrix"
+        .BBmatrix => "Bmatrix"
+        .Cases => "cases"
+        .Array => "array"
+        .Aligned => "aligned"
+        .Align => "align"
+        .Gather => "gather"
+        .Gathered => "gathered"
+        .Multline => "multline"
+        .Equation => "equation"
+        .Split => "split"
+    }
+}
+
+/// True for display environments that may carry equation numbers.
+pub fn MatrixStyle.is_display_env(s: MatrixStyle) -> bool { s is .Align | .Gather | .Multline | .Equation }
+
+/// True when each row gets its own number.
+pub fn MatrixStyle.numbers_rows(s: MatrixStyle) -> bool { s is .Align | .Gather }
+
+/// True when the whole environment gets one number.
+pub fn MatrixStyle.numbers_once(s: MatrixStyle) -> bool { s is .Equation | .Multline }
+
+/// One token in an `array` column spec (`l`, `c`, `r`, or `|`).
+@derive(Copy, Eq)
+pub enum ColSpec { Left, Center, Right, VRule }
+
+pub fn ColSpec.gold(c: ColSpec) -> str {
+    match c {
+        .Left => "l"
+        .Center => "c"
+        .Right => "r"
+        .VRule => "|"
+    }
+}
+
+/// True for `|`.
+pub fn ColSpec.is_rule(c: ColSpec) -> bool { c is .VRule }
+
+/// Equation number control for one row or one display.
+@derive(Eq)
+pub enum EqNumber {
+    /// Use the automatic counter when the environment numbers.
+    Default
+    /// `\nonumber` or `\notag`.
+    Suppress
+    /// `\tag` / `\tag*`.
+    Tag { star: bool, body: MathNode }
+}
+
+/// One row or `\hline` in a matrix or alignment.
+@derive(Eq)
+pub enum EnvRow {
+    /// Cells left to right. Shorter rows pad with empty cells.
+    Cells { cells: Vec<MathNode>, number: EqNumber, labels: Vec<str> }
+    /// `\hline` rule across the grid.
+    Hline
+    /// `\intertext{…}` between rows.
+    Intertext(MathNode)
+}
+
+/// Row of cells with default numbering and no labels.
+pub fn EnvRow.cells(move cells: Vec<MathNode>) -> EnvRow { .Cells { cells, number: .Default, labels: [] } }
+
+/// Which integral glyph family to use.
+@derive(Copy, Eq)
+pub enum IntegralKind { Int, Iint, Iiint, Oint, Oiint }
+
+pub fn IntegralKind.gold(k: IntegralKind) -> str {
+    match k {
+        .Int => "int"
+        .Iint => "iint"
+        .Iiint => "iiint"
+        .Oint => "oint"
+        .Oiint => "oiint"
+    }
+}
+
+/// Which dimensions a phantom keeps.
+@derive(Copy, Eq)
+pub enum PhantomKind { Full, Vertical, Horizontal }
+
+pub fn PhantomKind.gold(k: PhantomKind) -> str {
+    match k {
+        .Full => "phantom"
+        .Vertical => "vphantom"
+        .Horizontal => "hphantom"
+    }
+}
+
+/// Delimiter token for `\left`…`\right` and sized delimiters.
+@derive(Eq)
+pub enum Delimiter {
+    /// Invisible (`\left.`).
+    Empty
+    /// A single character such as `(` or `|`.
+    Char(u32)
+    /// A command such as `langle`, or a braced escape such as `{`.
+    Named(str)
+}
+
+pub fn Delimiter.gold(d: Delimiter) -> str {
+    match d {
+        .Empty => "."
+        .Char(c) => std.text.from_scalar(c)
+        .Named(n) => if n == "{" || n == "}" || n == "|" { "\\$n" } else { n.clone() }
+    }
+}
+
+/// Fixed size for `\big`, `\Big`, `\bigg`, `\Bigg`.
+@derive(Copy, Eq)
+pub enum DelimSize { Big, Big2, Bigg, Bigg2 }
+
+pub fn DelimSize.gold(s: DelimSize) -> str {
+    match s {
+        .Big => "big"
+        .Big2 => "Big"
+        .Bigg => "bigg"
+        .Bigg2 => "Bigg"
+    }
+}
+
+/// Parse `big`, `bigl`, `Bigr`, … into a size.
+pub fn DelimSize.from_command(name: str) -> Option<DelimSize> {
+    match name {
+        "big" | "bigl" | "bigr" | "bigm" => .Some(.Big)
+        "Big" | "Bigl" | "Bigr" | "Bigm" => .Some(.Big2)
+        "bigg" | "biggl" | "biggr" | "biggm" => .Some(.Bigg)
+        "Bigg" | "Biggl" | "Biggr" | "Biggm" => .Some(.Bigg2)
+        _ => .None
+    }
+}
+
+/// Atom class from an `l` / `r` / `m` suffix on a size command.
+pub fn DelimSize.class_from_command(name: str) -> Option<AtomKind> {
+    if name.ends_with("l") {
+        .Some(.Open)
+    } else if name.ends_with("r") {
+        .Some(.Close)
+    } else if name.ends_with("m") {
+        .Some(.Rel)
+    } else {
+        .None
+    }
+}
+
+/// Which amsmath fraction command wrote a `MathNode.Fraction`.
+@derive(Copy, Eq)
+pub enum FracStyle {
+    /// `\frac`: the style of the surrounding math.
+    Frac
+    /// `\dfrac`: laid out as in display style.
+    Dfrac
+    /// `\tfrac`: laid out as in text style.
+    Tfrac
+    /// `\cfrac`: a continued fraction, display style with a strut on each part.
+    Cfrac
+}
+
+pub fn FracStyle.gold(s: FracStyle) -> str {
+    match s {
+        .Frac => "frac"
+        .Dfrac => "dfrac"
+        .Tfrac => "tfrac"
+        .Cfrac => "cfrac"
+    }
+}
+
+/// Math AST. Each variant maps to one layout rule.
+///
+/// Where latex-rust boxes a child, the child is held as it is: a Blood enum may hold itself.
+@derive(Eq)
+pub enum MathNode {
+    /// One character with its TeX class.
+    Atom(u32, AtomKind)
+    /// `\frac`, `\dfrac`, `\tfrac`, `\cfrac`: style, numerator, denominator.
+    Fraction(FracStyle, MathNode, MathNode)
+    /// `\sqrt{…}` or `\sqrt[n]{…}`.
+    Radical(Option<MathNode>, MathNode)
+    /// Base with superscript.
+    Superscript(MathNode, MathNode)
+    /// Base with subscript.
+    Subscript(MathNode, MathNode)
+    /// Base with both scripts: base, subscript, superscript.
+    SubSup(MathNode, MathNode, MathNode)
+    /// `\left` … `\right` pair.
+    Delimited(Delimiter, MathNode, Delimiter)
+    /// `\big`-family fixed-size delimiter.
+    SizedDelim(Delimiter, DelimSize, AtomKind)
+    /// Horizontal list.
+    Row(Vec<MathNode>)
+    /// Matrix or alignment grid.
+    Matrix(MatrixStyle, Vec<ColSpec>, Vec<EnvRow>)
+    /// `\substack{…}` lines, centred.
+    Substack(Vec<MathNode>)
+    /// `\ref` / `\eqref` key.
+    Ref(str)
+    /// `\tag` in an AST position that is not a row end.
+    Tag { star: bool, body: MathNode }
+    /// `\label{…}` key.
+    Label(str)
+    /// `\nonumber` / `\notag`.
+    NoNumber
+    /// `\hline` in a grid.
+    Hline
+    /// `\intertext{…}`.
+    Intertext(MathNode)
+    /// `\sum` with optional limits.
+    Sum(Option<MathNode>, Option<MathNode>)
+    /// Integral family with optional limits.
+    Integral(IntegralKind, Option<MathNode>, Option<MathNode>)
+    /// `\prod` with optional limits.
+    Product(Option<MathNode>, Option<MathNode>)
+    /// `\lim` with optional under limit.
+    Limit(Option<MathNode>)
+    /// Base with over and/or under scripts: base, over, under.
+    OverUnder(MathNode, Option<MathNode>, Option<MathNode>)
+    /// Accent on a base.
+    Accent(MathNode, AccentKind)
+    /// `\cancelto{label}{body}`.
+    CancelTo(MathNode, MathNode)
+    /// Text-mode body with its style.
+    Text(TextRun, TextStyle)
+    /// Explicit horizontal space.
+    Space(SpaceKind)
+    /// Operator name; `limits` when scripts go above and below.
+    Operator(str, bool)
+    /// Catalog symbol by name.
+    Symbol(str)
+    /// Scoped colour for a subtree.
+    Color(Color, MathNode)
+    /// `\textcolor`.
+    TextColor(Color, MathNode)
+    /// `\colorbox`.
+    ColorBox(Color, MathNode)
+    /// `\fcolorbox`: frame, fill, body.
+    FColorBox(Color, Color, MathNode)
+    /// Invisible strut with height and depth.
+    Strut(Dim, Dim)
+    /// Phantom box.
+    Phantom(PhantomKind, MathNode)
+}

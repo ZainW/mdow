@@ -433,6 +433,31 @@ pub fn View.measure_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font) -> 
     v.measure_bytes(text, font)
 }
 
+/// A face at a size, in points: how far its letters may rise over the baseline and fall under it
+/// (as its file has them, not rounded), a capital's height, where a strike lies over the baseline
+/// and how thick it is, how far under the middle of a text's box the host sets the baseline, and
+/// how many pixels a point is.
+@derive(Copy)
+pub struct FontBox { pub ascent: f32, pub descent: f32, pub cap: f32, pub strike: f32, pub strike_h: f32, pub middle: f32, pub scale: f32 }
+
+/// What layout needs of `font` besides widths. It comes the way widths do: guessed in a scene
+/// with no window, asked of the host otherwise, and right before the frame is shown.
+pub fn View.font_box<Msg>(mut v: ui.View<Msg>, font: ui.Font) -> ui.FontBox {
+    let pt = font.effective_pt()
+    let ascent = v.measure_text("\u{1}a", font)
+    let descent = v.measure_text("\u{1}d", font)
+    let middle = v.measure_text("\u{1}m", font)
+    let cap = v.measure_text("\u{1}c", font)
+    let strike = v.measure_text("\u{1}k", font)
+    let strike_h = v.measure_text("\u{1}K", font)
+    let scale = v.measure_text("\u{1}s", font)
+    // A headless scene answers all of them alike.
+    if ascent == descent || !(ascent > 0.0) || !(pt > 0.0) {
+        return ui.FontBox { ascent: pt * 0.96, descent: pt * 0.24, cap: pt * 0.7, strike: pt * 0.3, strike_h: 1.0, middle: pt * 0.36, scale: 1.0 }
+    }
+    ui.FontBox { ascent, descent, cap, strike, strike_h, middle, scale }
+}
+
 /// Internal to `pkg/ui`: transfers the single live `TextMeasureCache` from `other` into `v`
 /// when `other` holds the newer sequence.
 @budget(max_heap_allocs: 0)
