@@ -1,0 +1,64 @@
+namespace kit
+
+pub struct FindLook {
+    pub width: f32
+    pub label: str = "Find in document"
+    pub placeholder: str = "Find"
+    /// For HTML/find implementations that know only whether there was a match.
+    pub status: Option<str> = .None
+    pub current: Option<u64> = .None
+    pub count: u64 = 0
+}
+
+pub enum FindAct {
+    Edit(EditAct)
+    Step(bool)
+    Close
+}
+
+pub fn find_status(query: str, look: FindLook) -> str {
+    if look.status is .Some(status) { return status.clone() }
+    if query.is_empty() { return "" }
+    if look.count == 0 { return "No matches" }
+    let at = if look.current is .Some(i) { std.num.min<u64>(i.saturating_add(1), look.count) } else { 0u64 }
+    "$at of ${look.count}"
+}
+
+/// Draws the floating document search. Place it at the top trailing corner in the pane's stack.
+pub fn find_bar<Msg: std.Clone>(mut v: ui.View<Msg>, p: Pal, key: str, query: TextEdit, look: FindLook, wrap: (move FindAct) -> Msg) {
+    let state = find_status(query.text, look)
+    let status_ty = kit.sans(11.0, kit.REGULAR).tabular()
+    let status_w = if state.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, state, status_ty)) + 8.0 }
+    let width = clamp(look.width, 160.0, 380.0)
+    let edit = Field {
+        label: look.label.clone(), placeholder: look.placeholder.clone(), icon: .Some(kit.icons.SEARCH),
+        plain: true, width: width - (if status_w > 0.0 { status_w + 4.0 } else { 0.0 }) - 109.0,
+        icon_size: 14.0
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(p.elevated), radius: 6.0, border: .Some(p.line), border_w: 0.5,
+        shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.35 } else { 0.12 }
+    })
+    let enabled = look.count > 0 || look.status.is_some()
+    let previous = wrap(.Step(false))
+    let next = wrap(.Step(true))
+    let close = wrap(.Close)
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(36.0), style: st, pad: ui.Insets.all(4.0), gap: 4.0, align: .Center }) { mut v =>
+        v.name(look.label)
+        v.key(.Escape, ui.Mods {}, close.clone())
+        v.key(.Char { ch: 'g' }, ui.Mods { cmd: true }, next.clone())
+        v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: true }, previous.clone())
+        if query.focused && query.preedit.is_empty() {
+            v.key(.Enter, ui.Mods {}, next.clone())
+            v.key(.Enter, ui.Mods { shift: true }, previous.clone())
+        }
+        kit.text_edit(mut v, p, "query", edit, query) { move a => wrap(.Edit(move a)) }
+        if status_w > 0.0 {
+            kit.line_aligned(mut v, "status", state, status_ty, if state == "No matches" && look.status.is_none() { p.red } else { p.secondary }, .Fixed(status_w), .Center)
+        }
+        kit.vrule(mut v, p, "divider", 20.0)
+        kit.chrome_button(mut v, p, "prev", kit.ChromeButton { title: "Previous match", icon: .Some(kit.icons.CHEVRON_UP), enabled }, previous.clone())
+        kit.chrome_button(mut v, p, "next", kit.ChromeButton { title: "Next match", icon: .Some(kit.icons.CHEVRON_DOWN), enabled }, next.clone())
+        kit.chrome_button(mut v, p, "close", kit.ChromeButton { title: "Close", icon: .Some(kit.icons.CLOSE) }, close.clone())
+    }
+}
