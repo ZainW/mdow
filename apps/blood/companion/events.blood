@@ -1,6 +1,93 @@
 /// Event-stream parsing and translation.
 namespace companion.events
 
+pub const UNFINISHED: str = "OpenCode couldn’t finish this reply. Try again."
+
+/// One server event: `{ id, type, data }`.
+@derive(Eq)
+pub struct OpencodeEvent {
+    pub id: Option<str> = .None
+    pub kind: str
+    pub data: std.json.Value
+}
+
+pub fn OpencodeEvent.parse(text: str) -> Option<OpencodeEvent> {
+    let json = (try std.json.Value.parse(text)).ok()?
+    let kind = companion.json.text(json, "type")?
+    let data = if json.get_view("data") is .Some(d) && d.is_object() { d.to_owned() } else { std.json.object().finish() }
+    .Some(.{ id: companion.json.text(json, "id"), kind, data })
+}
+
+/// Splits a server-sent event stream into `data:` payloads.
+pub struct SseParser {
+    priv buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// How much of `buffer` has been looked through for a line's end.
+    priv scanned: u64 = 0
+    priv data: Vec<str> = []
+}
+
+pub fn SseParser.new() -> SseParser { SseParser {} }
+
+/// Feeds what the server sent, which may end mid-line or mid-character. Returns the payloads it
+/// completed.
+pub fn SseParser.feed(mut p: SseParser, chunk: [u8]) -> Vec<str> {
+    p.buffer.push_bytes(chunk)
+    let payloads: Vec<str> = []
+    let from: u64 = 0
+    for i in p.scanned..p.buffer.len() {
+        if p.buffer.view_of()[i] != '\n' { continue }
+        let line = std.text.from_utf8_lossy(p.buffer.view_range(from, i))
+        if p.feed_line(line) is .Some(payload) { payloads.push(payload) }
+        from = i + 1
+    }
+    p.buffer.consume(from)
+    p.scanned = p.buffer.len()
+    payloads
+}
+
+/// Feeds one line without its newline. Returns a payload when the line ends an event.
+pub fn SseParser.feed_line(mut p: SseParser, raw: str) -> Option<str> {
+    let line: view str = if raw.ends_with("\r") { raw[..raw.len() - 1] } else { raw[..] }
+    if line.is_empty() {
+        if p.data.is_empty() { return .None }
+        let payload = std.text.join(p.data, "\n")
+        p.data.clear()
+        return .Some(payload)
+    }
+    if line.starts_with("data:") {
+        let from: u64 = if line.starts_with("data: ") { 6 } else { 5 }
+        p.data.push(line[from..].clone())
+    }
+    .None
+}
+
+// MARK: Translation
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Succeeded, Failed, Interrupted }
+
+pub fn Outcome.parse(s: str) -> Outcome {
+    match s { "succeeded" => .Succeeded, "failed" => .Failed, _ => .Interrupted }
+}
+
+@derive(Eq, Show)
+pub struct TurnFinish {
+    pub outcome: Outcome
+    pub error: Option<str> = .None
+}
+
+pub fn TurnFinish.new(outcome: Outcome) -> TurnFinish { TurnFinish { outcome } }
+
+pub struct TranslateResult {
+    pub updates: Vec<companion.types.Update> = []
+    /// A permission Mdow declines on the user's behalf, such as running shell commands:
+    /// (permission id, reason).
+    pub auto_reject: Option<(str, str)> = .None
+    pub finish: Option<TurnFinish> = .None
+    /// OpenCode began a run; the run's events and its finish belong to the newest prompt.
+    pub started: bool = false
+}
+
 pub fn basename(path: str) -> str {
     companion.outside.file_name(path) ?? path.clone()
 }
@@ -9,4 +96,287 @@ pub fn basename(path: str) -> str {
 pub fn resolve(path: str, directory: str) -> str {
     if path.starts_with("/") { return path.clone() }
     std.path.normalize(std.path.join(directory, path))
+}
+
+priv const MAX_DETAIL_CHARS: u64 = 4_000
+
+/// Tools that change files. Mdow shows these as reviewable change cards, not tool rows.
+priv fn is_write_tool(name: str) -> bool {
+    match name { "edit" | "write" | "patch" | "apply_patch" | "multiedit" => true, _ => false }
+}
+
+priv fn clip(text: str) -> str {
+    let at: u64 = 0
+    for _ in 0..MAX_DETAIL_CHARS {
+        if at >= text.len() { return text.clone() }
+        at += std.text.decode_char(text, at).len
+    }
+    if at >= text.len() { text.clone() } else { "${text[..at]}\n…" }
+}
+
+priv fn format_input(input: Option<view std.json.Value>) -> Option<str> {
+    let .Some(v) = input else { return .None }
+    .Some(clip(if v.as_str() is .Some(s) { s } else { companion.json.pretty(v) }))
+}
+
+priv fn text_from_content(content: Option<view std.json.Value>) -> str {
+    let .Some(v) = content else { return "" }
+    if v.as_str() is .Some(s) { return s }
+    if !v.is_array() { return "" }
+    let blocks: Vec<str> = []
+    for i in 0..v.len() {
+        if v.at_view(i) is .Some(b) && companion.json.text(b, "text") is .Some(t) { blocks.push(t) }
+    }
+    std.text.join(blocks, "\n")
+}
+
+priv fn input_path(input: Option<view std.json.Value>) -> Option<str> {
+    let .Some(v) = input else { return .None }
+    for key in ["path", "filePath", "file"] {
+        if companion.json.text(v, key) is .Some(p) { return .Some(p) }
+    }
+    .None
+}
+
+/// A plain-words title for a tool call, such as "Read notes.md".
+pub fn tool_title(name: str, input: Option<view std.json.Value>) -> str {
+    match name {
+        "read" => if input_path(input) is .Some(p) { "Read ${basename(p)}" } else { "Read a document" }
+        "grep" | "search" => {
+            if field(input, "pattern") is .Some(p) { return "Searched for “$p”" }
+            if field(input, "query") is .Some(q) { "Searched for “$q”" } else { "Searched the folder" }
+        }
+        "glob" | "list" | "ls" | "find" => "Looked through the folder"
+        "webfetch" => if field(input, "url") is .Some(u) { "Fetched $u" } else { "Fetched a page" }
+        "websearch" => if field(input, "query") is .Some(q) { "Searched the web for “$q”" } else { "Searched the web" }
+        "todowrite" | "todoread" => "Updated its plan"
+        _ => companion.outside.capitalize(name)
+    }
+}
+
+priv fn field(v: Option<view std.json.Value>, key: str) -> Option<str> {
+    if v is .Some(o) { companion.json.text(o, key) } else { .None }
+}
+
+priv fn count(v: std.json.Value, key: str) -> i64 {
+    if v.get_view(key) is .Some(n) { (n.as_f64() ?? 0.0).to_i64() } else { 0 }
+}
+
+/// The files in an edit permission's or tool result's `metadata.files`.
+pub fn file_changes(metadata: Option<view std.json.Value>, directory: str) -> Vec<companion.types.FileChange> {
+    let out: Vec<companion.types.FileChange> = []
+    let .Some(files) = companion.json.at(metadata, "files") else { return out }
+    if !files.is_array() { return out }
+    for i in 0..files.len() {
+        let .Some(entry) = files.at_view(i) else { continue }
+        let key = if entry.get_view("file").is_some() { "file" } else { "path" }
+        let .Some(file) = companion.json.text(entry, key) else { continue }
+        out.push(.{
+            path: resolve(file, directory)
+            display_path: file
+            patch: companion.json.word(entry, "patch")
+            additions: count(entry, "additions")
+            deletions: count(entry, "deletions")
+            status: match companion.json.word(entry, "status") {
+                "added" => .Added
+                "deleted" => .Deleted
+                _ => .Modified
+            }
+        })
+    }
+    out
+}
+
+/// Translates the OpenCode event stream for one session into companion updates. One instance
+/// lives as long as the session, so tool names and pending permissions carry across turns.
+pub struct Translator {
+    pub session_id: str
+    pub directory: str
+    priv tool_names: Map<str, str> = Map.new<str, str>()
+    priv tool_inputs: Map<str, std.json.Value> = Map.new<str, std.json.Value>()
+    priv permission_tools: Map<str, str> = Map.new<str, str>()
+    priv rejected: Set<str> = Set.new<str>()
+    priv cited: Set<str> = Set.new<str>()
+    priv reasoning_open: bool = false
+}
+
+pub fn Translator.new(session_id: str, directory: str) -> Translator {
+    Translator { session_id: session_id.clone(), directory: directory.clone() }
+}
+
+/// Clears per-turn state; call before each prompt.
+pub fn Translator.begin_turn(mut t: Translator) {
+    t.cited = Set.new<str>()
+    t.reasoning_open = false
+}
+
+/// The text at `key`, unless it's empty.
+priv fn filled(d: std.json.Value, key: str) -> Option<str> {
+    let s = companion.json.word(d, key)
+    if s.is_empty() { .None } else { .Some(s) }
+}
+
+pub fn Translator.translate(mut t: Translator, event: OpencodeEvent) -> TranslateResult {
+    let d: view std.json.Value = event.data
+    if companion.json.text(d, "sessionID") != .Some(t.session_id.clone()) { return TranslateResult {} }
+    match event.kind {
+        "session.text.delta" => {
+            let .Some(delta) = filled(d, "delta") else { return TranslateResult {} }
+            let updates = t.close_reasoning()
+            updates.push(.Delta(delta))
+            TranslateResult { updates }
+        }
+        "session.reasoning.delta" => {
+            let .Some(delta) = filled(d, "delta") else { return TranslateResult {} }
+            t.reasoning_open = true
+            TranslateResult { updates: [.Thinking(delta)] }
+        }
+        "session.reasoning.ended" => TranslateResult { updates: t.close_reasoning() }
+        "session.tool.input.started" => TranslateResult { updates: t.tool_started(filled(d, "id"), filled(d, "name")) }
+        "session.tool.called" => TranslateResult { updates: t.tool_called(filled(d, "id"), d.get_view("input")) }
+        "session.tool.success" => TranslateResult {
+            updates: t.tool_succeeded(filled(d, "id"), d.get_view("content"), d.get_view("metadata"))
+        }
+        "session.tool.failed" => TranslateResult { updates: t.tool_failed(filled(d, "id"), d.get_view("error")) }
+        "permission.asked" => t.permission_asked(d)
+        "permission.replied" => TranslateResult {
+            updates: t.permission_replied(filled(d, "requestID"), filled(d, "reply"))
+        }
+        "session.execution.started" => TranslateResult { started: true }
+        "session.execution.succeeded" => TranslateResult {
+            updates: t.close_reasoning()
+            finish: .Some(TurnFinish.new(.Succeeded))
+        }
+        "session.execution.failed" => TranslateResult {
+            updates: t.close_reasoning()
+            finish: .Some(.{ outcome: .Failed, error: .Some(field(d.get_view("error"), "message") ?? UNFINISHED) })
+        }
+        _ => if event.kind.starts_with("session.execution.") {
+            TranslateResult { updates: t.close_reasoning(), finish: .Some(TurnFinish.new(.Interrupted)) }
+        } else { TranslateResult {} }
+    }
+}
+
+priv fn Translator.close_reasoning(mut t: Translator) -> Vec<companion.types.Update> {
+    if !t.reasoning_open { return [] }
+    t.reasoning_open = false
+    [.ThinkingDone]
+}
+
+priv fn Translator.name_of(t: Translator, id: str) -> str { t.tool_names.lookup(id) ?? "tool" }
+
+priv fn Translator.title_of(t: Translator, id: str) -> str {
+    tool_title(t.name_of(id), t.tool_inputs.get_view(id))
+}
+
+priv fn Translator.tool_started(mut t: Translator, id: Option<str>, name: Option<str>) -> Vec<companion.types.Update> {
+    let .Some(call) = id else { return [] }
+    let .Some(tool) = name else { return [] }
+    t.tool_names.insert(call.clone(), tool.clone())
+    let updates = t.close_reasoning()
+    if !is_write_tool(tool) {
+        updates.push(.Tool(companion.types.ToolPart.new(call, tool_title(tool, .None), .Pending)))
+    }
+    updates
+}
+
+priv fn Translator.tool_called(mut t: Translator, id: Option<str>, input: Option<view std.json.Value>) -> Vec<companion.types.Update> {
+    let .Some(call) = id else { return [] }
+    let name = t.name_of(call)
+    if is_write_tool(name) { return [] }
+    if input is .Some(v) { t.tool_inputs.insert(call.clone(), v.to_owned()) }
+    let updates: Vec<companion.types.Update> = [.Tool(.{
+        tool_call_id: call.clone()
+        name: tool_title(name, input)
+        state: .Running
+        input: format_input(input)
+    })]
+    if name == "read" && input_path(input) is .Some(path) && companion.outside.is_document(path) {
+        let absolute = resolve(path, t.directory)
+        if t.cited.insert(absolute.clone()) {
+            updates.push(.Citation(.{ source_id: "read:$absolute", label: basename(absolute), path: absolute }))
+        }
+    }
+    updates
+}
+
+priv fn Translator.tool_succeeded(mut t: Translator, id: Option<str>, content: Option<view std.json.Value>, metadata: Option<view std.json.Value>) -> Vec<companion.types.Update> {
+    let .Some(call) = id else { return [] }
+    let files = file_changes(metadata, t.directory)
+    if is_write_tool(t.name_of(call)) || !files.is_empty() {
+        return [.Change {
+            tool_call_id: call.clone()
+            permission_id: .None
+            status: .Applied
+            files: if files.is_empty() { .None } else { .Some(files) }
+            error: .None
+        }]
+    }
+    [.Tool(.{
+        tool_call_id: call.clone()
+        name: t.title_of(call)
+        state: .Completed
+        output: .Some(clip(text_from_content(content)))
+    })]
+}
+
+priv fn Translator.tool_failed(mut t: Translator, id: Option<str>, error: Option<view std.json.Value>) -> Vec<companion.types.Update> {
+    let .Some(call) = id else { return [] }
+    let message = "Tool failed"
+    if field(error, "message") is .Some(m) { message = m }
+    else if error is .Some(e) && e.as_str() is .Some(m) { message = m }
+    if is_write_tool(t.name_of(call)) {
+        for permission in t.rejected.items_view() {
+            if t.permission_tools.lookup(permission) == .Some(call.clone()) {
+                return [companion.types.Update.change(call, .Rejected)]
+            }
+        }
+        return [.Change { tool_call_id: call.clone(), permission_id: .None, status: .Failed, files: .None, error: .Some(message) }]
+    }
+    [.Tool(.{ tool_call_id: call.clone(), name: t.title_of(call), state: .Error, error: .Some(message) })]
+}
+
+priv fn Translator.permission_asked(mut t: Translator, d: std.json.Value) -> TranslateResult {
+    let .Some(permission_id) = filled(d, "id") else { return TranslateResult {} }
+    let action = companion.json.text(d, "action") ?? "unknown"
+    let tool_call_id = field(d.get_view("source"), "id") ?? permission_id.clone()
+    t.permission_tools.insert(permission_id.clone(), tool_call_id.clone())
+
+    if action == "edit" || action == "write" {
+        let files = file_changes(d.get_view("metadata"), t.directory)
+        let updates = t.close_reasoning()
+        updates.push(.Change {
+            tool_call_id
+            permission_id: .Some(permission_id)
+            status: .Pending
+            files: .Some(files)
+            error: .None
+        })
+        return TranslateResult { updates }
+    }
+
+    // Mdow is a document companion: anything beyond reading and editing documents in the
+    // open folder (shell commands, other folders, the network) is declined automatically.
+    let resources: Vec<str> = []
+    if d.get_view("resources") is .Some(list) && list.is_array() {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(r) && r.as_str() is .Some(s) { resources.push(s) }
+        }
+    }
+    let target = if resources.is_empty() { "" } else { " (${std.text.join(resources, ", ")})" }
+    TranslateResult {
+        auto_reject: .Some((
+            permission_id,
+            "Mdow does not allow the $action permission$target. Work only with the documents in this folder.",
+        ))
+    }
+}
+
+priv fn Translator.permission_replied(mut t: Translator, id: Option<str>, reply: Option<str>) -> Vec<companion.types.Update> {
+    let .Some(permission_id) = id else { return [] }
+    let .Some(tool_call_id) = t.permission_tools.lookup(permission_id) else { return [] }
+    if reply != .Some("reject") { return [] }
+    let _ = t.rejected.insert(permission_id.clone())
+    if t.tool_names.lookup(tool_call_id) is .Some(name) && !is_write_tool(name) { return [] }
+    [companion.types.Update.change(tool_call_id, .Rejected)]
 }
