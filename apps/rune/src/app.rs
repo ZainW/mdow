@@ -57,6 +57,8 @@ pub enum Cmd {
     ZoomOut,
     ReadingWidth(ReadingWidth),
     ToggleAppearance,
+    /// Try themes on the document, from a panel in the sidebar's place.
+    Themes,
     FullScreen,
     Back,
     Forward,
@@ -96,6 +98,7 @@ impl Cmd {
                 | Cmd::NewWindow
                 | Cmd::Quit
                 | Cmd::Settings
+                | Cmd::Themes
                 | Cmd::ConnectNotion
                 | Cmd::Shortcuts
         )
@@ -382,6 +385,9 @@ pub struct App {
     shown_tab: Option<u64>,
     pub quick_open: Option<QuickOpen>,
     pub sheet: Option<Sheet>,
+    pub themes: Option<crate::themes::ThemePicker>,
+    /// The themes unfolded in Settings: the dark ones, or the light.
+    pub themes_shown: Option<bool>,
     pub edge_drag: rune_kit::headless::SplitDragState,
     pub toasts: ToastStack<String>,
     /// The pop-up menu Rune asked for where the system draws none of its own.
@@ -428,6 +434,8 @@ pub struct App {
 thread_local! {
     /// The appearance the last view was drawn in, so `poll` can make formulas to match.
     pub static DRAWN_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The system's own light or dark, whatever the window is drawn in.
+    pub static SYSTEM_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 const SQUEEZED_CARD: f32 = 280.0;
@@ -456,6 +464,8 @@ impl App {
             shown_tab: None,
             quick_open: None,
             sheet: None,
+            themes: None,
+            themes_shown: None,
             edge_drag: Default::default(),
             toasts: ToastStack::default(),
             popup: None,
@@ -524,14 +534,26 @@ impl App {
         DRAWN_DARK.with(|d| d.get())
     }
 
-    /// The palette the window draws in: the setting's, as `ui::view` picks it.
+    pub fn system_dark(&self) -> bool {
+        SYSTEM_DARK.with(|d| d.get())
+    }
+
+    /// The palette the window draws in: the settings', or the theme being tried on.
     pub fn palette(&self) -> crate::theme::Palette {
-        crate::theme::current(self.prefs.appearance, self.dark())
+        match &self.themes {
+            Some(picker) => picker.palette(&self.prefs, self.system_dark()),
+            None => crate::theme::current(&self.prefs, self.system_dark()),
+        }
     }
 
     pub fn sidebar_shown(&self) -> bool {
+        self.prefs.sidebar_open && !self.companion_hides_sidebar()
+    }
+
+    /// Whether the companion is open in a window too narrow for the sidebar as well.
+    pub fn companion_hides_sidebar(&self) -> bool {
         let needed = self.prefs.sidebar_width + crate::companion::MIN_WIDTH + SQUEEZED_CARD;
-        self.prefs.sidebar_open && !(self.companion.open && self.window_width.get() < needed)
+        self.companion.open && self.window_width.get() < needed
     }
 
     pub fn sidebar_max_width(&self) -> f32 {
@@ -594,9 +616,9 @@ impl App {
         if prefs::revision() != self.prefs_revision {
             self.prefs_revision = prefs::revision();
             let recents_before = std::mem::take(&mut self.menu_recents);
-            let appearance = self.prefs.appearance;
+            let look = self.prefs.look();
             self.prefs = prefs::get();
-            if self.prefs.appearance != appearance {
+            if self.prefs.look() != look {
                 tx.color_motion(rune::Spring::NONE);
             }
             self.companion.follow_default(self.panel.is_some());
@@ -629,8 +651,14 @@ impl App {
             tx.color_motion(rune::Spring::NONE);
             changed = true;
         }
+        if let Some(picker) = self.themes.as_mut() {
+            changed |= picker.poll(now, tx);
+        }
         let palette = self.palette().id;
         if self.assets_palette != Some(palette) {
+            if let Some(before) = self.assets_palette {
+                self.media.recolored(before);
+            }
             self.assets_palette = Some(palette);
             self.assets_dirty = true;
         }
@@ -876,7 +904,10 @@ impl App {
                 Wanted::InlineMath(tex, size) => self.media.request_inline_math(tex, &p, *size),
             }
         }
-        self.media.retain(&wanted.iter().map(|w| w.key(p.id)).collect());
+        let palettes = [Some(p.id), self.media.before];
+        let keys =
+            palettes.into_iter().flatten().flat_map(|id| wanted.iter().map(move |w| w.key(id)));
+        self.media.retain(&keys.collect());
     }
 
     fn update_watches(&mut self) {
@@ -1709,6 +1740,10 @@ impl App {
                 } else {
                     Sheet::Shortcuts
                 }),
+                Cmd::Themes => {
+                    crate::open_from_outside(Vec::new());
+                    windows::send(&windows::document_target(), cmd);
+                }
                 // Everything else is for the document window behind it.
                 other => {
                     let target = windows::document_target();
@@ -1719,6 +1754,20 @@ impl App {
         }
         if self.covered() && !cmd.reaches_past_a_layer() {
             return;
+        }
+        // These need the keyboard, or the room the theme picker has.
+        if matches!(
+            cmd,
+            Cmd::QuickOpen
+                | Cmd::OpenFromNotion
+                | Cmd::Settings
+                | Cmd::Shortcuts
+                | Cmd::FindInFolder
+                | Cmd::ToggleSidebar
+                | Cmd::Sidebar(_)
+                | Cmd::ToggleCompanion
+        ) {
+            crate::themes::close(self, tx);
         }
         let from_keys = tx.press_point().is_none();
         match cmd {
@@ -1764,6 +1813,8 @@ impl App {
                     self.sheet = None;
                 } else if self.quick_open.is_some() {
                     self.quick_open = None;
+                } else if self.themes.is_some() {
+                    crate::themes::close(self, tx);
                 } else {
                     let i = self.active;
                     self.close_tab(i, tx);
@@ -1936,8 +1987,22 @@ impl App {
             Cmd::ReadingWidth(w) => {
                 self.prefs = prefs::update(|p| p.reading_width = w);
             }
+            Cmd::Themes => {
+                if self.themes.is_some() {
+                    crate::themes::close(self, tx);
+                } else {
+                    self.sheet = None;
+                    self.quick_open = None;
+                    self.zoomed = None;
+                    let (system_dark, dark) = (self.system_dark(), self.dark());
+                    let picker = crate::themes::ThemePicker::new(&self.prefs, system_dark, dark);
+                    self.themes = Some(picker);
+                    tx.scroll_into_view(self.themes.as_ref().unwrap().shown_key());
+                }
+            }
             Cmd::ToggleAppearance => {
                 let dark = self.dark();
+                self.themes = None;
                 self.prefs = prefs::update(|p| {
                     p.appearance = if dark { Appearance::Light } else { Appearance::Dark }
                 });
@@ -2237,6 +2302,7 @@ impl App {
         self.last_find.clear();
         self.quick_open = None;
         self.sheet = None;
+        self.themes = None;
         self.companion.shutdown();
         self.watch_dirty = true;
         // The tabs just saved stay the session: the empty window isn't one to restore.

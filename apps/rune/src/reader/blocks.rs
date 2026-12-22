@@ -247,8 +247,9 @@ impl Ctx<'_> {
         let mut out = Vec::new();
         for (range, tex) in &flat.maths {
             let set = flat.math_size.unwrap_or(style.size);
-            let key = media::inline_math_key(tex, self.p.id, set);
-            if let Some(Asset::Ready(image, [w, h])) = self.media.get(&key) {
+            let (key, asset) =
+                self.media.formula(|p| media::inline_math_key(tex, p, set), self.p.id);
+            if let Some(Asset::Ready(image, [w, h])) = asset {
                 let scale = style.size / set;
                 let (w, h, depth) = (w * scale, h * scale, self.media.depth(&key) * scale);
                 let image = InlineImage::new(image.pixels().clone(), w, h - depth, depth);
@@ -321,24 +322,28 @@ impl Ctx<'_> {
                 }
                 None => self.code(code, "mermaid", Part::Whole, usize::MAX, code),
             },
-            Block::Math(tex) => match self.media.get(&media::math_key(tex, p.id, st.math_size())) {
-                Some(Asset::Ready(image, size)) => {
-                    self.skip_text();
-                    let scaled = fit(*size, width);
-                    row().w_full().justify_center().child(
-                        picture(image, scaled, width, p).role("img").label(tex.trim().to_string()),
-                    )
+            Block::Math(tex) => {
+                match self.media.formula(|p| media::math_key(tex, p, st.math_size()), p.id).1 {
+                    Some(Asset::Ready(image, size)) => {
+                        self.skip_text();
+                        let scaled = fit(*size, width);
+                        row().w_full().justify_center().child(
+                            picture(image, scaled, width, p)
+                                .role("img")
+                                .label(tex.trim().to_string()),
+                        )
+                    }
+                    Some(Asset::Failed(_)) => self.code(tex, "latex", Part::Whole, usize::MAX, tex),
+                    _ => {
+                        let flat = Flat { text: tex.trim().to_string(), ..Default::default() };
+                        row().w_full().justify_center().child(self.text(
+                            flat,
+                            st.code(st.code_size()),
+                            p.secondary,
+                        ))
+                    }
                 }
-                Some(Asset::Failed(_)) => self.code(tex, "latex", Part::Whole, usize::MAX, tex),
-                _ => {
-                    let flat = Flat { text: tex.trim().to_string(), ..Default::default() };
-                    row().w_full().justify_center().child(self.text(
-                        flat,
-                        st.code(st.code_size()),
-                        p.secondary,
-                    ))
-                }
-            },
+            }
             Block::Quote(blocks) => {
                 let inner = self.blocks(blocks, width - 18.0, p.secondary, list_depth);
                 row()

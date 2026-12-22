@@ -1,7 +1,7 @@
 //! The window: a header with the window buttons, tabs and actions; the sidebar; and the document
 //! on a rounded card of paper, with find floating over it.
 
-use crate::app::{App, Cmd, DRAWN_DARK, FindState};
+use crate::app::{App, Cmd, DRAWN_DARK, FindState, SYSTEM_DARK};
 use crate::icons;
 use crate::platform::{self, SHOW_IN_FILES, keys};
 use crate::reader;
@@ -14,13 +14,8 @@ use rune_kit::{ControlSize, IconButton, IconButtonVariant, headless};
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.press_on_return();
     cx.tab_into_view();
-    let dark = match s.prefs.appearance {
-        crate::prefs::Appearance::Dark => true,
-        crate::prefs::Appearance::Light => false,
-        crate::prefs::Appearance::System => cx.system_dark(),
-    };
-    // With Automatic on Omarchy this is the theme's palette, whichever way the system leans.
-    let p = theme::current(s.prefs.appearance, dark);
+    SYSTEM_DARK.with(|d| d.set(cx.system_dark()));
+    let p = s.palette();
     DRAWN_DARK.with(|d| d.set(p.dark));
     cx.focus_ring(2.0, 1.0, p.accent);
     let k = p.kit();
@@ -52,11 +47,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 
     let header = header(s, cx, &p, &k, &mut layer);
     let mut body = row().key("body").w_full().grow(1.0).min_h(0.0);
-    if s.sidebar_shown() {
-        body = body.child(crate::sidebar::view(s, &p, &k)).child(SIDEBAR_EDGE.view(s, &p).w(8.0));
+    // The theme picker takes the sidebar's place, so the document it dresses is never under it.
+    let sidebar = match &s.themes {
+        Some(picker) => Some(crate::themes::view(s, picker, &p, &k, cx.window_height())),
+        None => s.sidebar_shown().then(|| crate::sidebar::view(s, &p, &k)),
+    };
+    if let Some(sidebar) = sidebar {
+        body = body.child(sidebar).child(SIDEBAR_EDGE.view(s, &p).w(8.0));
     }
     body = body.child(card(s, cx, &p, &k));
-    if s.companion.open {
+    if s.companion.open && !(s.themes.is_some() && s.companion_hides_sidebar()) {
         body = body.child(crate::companion::panel(s, &p, &k, &mut layer));
     }
 
@@ -460,7 +460,7 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         .min_w(0.0)
         .h_full()
         .min_h(0.0)
-        .pl(if s.sidebar_shown() { 0.0 } else { GUTTER })
+        .pl(if s.sidebar_shown() || s.themes.is_some() { 0.0 } else { GUTTER })
         .pr(GUTTER)
         .pb(GUTTER)
         .child(card)
@@ -517,6 +517,8 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.sheet = None;
             } else if s.quick_open.is_some() {
                 s.quick_open = None;
+            } else if s.themes.is_some() {
+                crate::themes::close(s, tx);
             } else if s.find.is_some() {
                 leave_find(s, tx);
             } else {

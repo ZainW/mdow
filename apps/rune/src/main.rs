@@ -25,9 +25,11 @@ mod platform;
 mod prefs;
 mod quick_open;
 mod reader;
+mod rex_themes;
 mod sheets;
 mod sidebar;
 mod theme;
+mod themes;
 mod ui;
 mod watch;
 mod webview;
@@ -129,6 +131,19 @@ type Scene = (&'static str, fn(&mut App));
 const SCENES: &[Scene] = &[
     ("dark", |s| s.prefs = prefs::update(|p| p.appearance = prefs::Appearance::Dark)),
     ("light", |s| s.prefs = prefs::update(|p| p.appearance = prefs::Appearance::Light)),
+    // The document in the theme named by MDOW_THEME: `MDOW_THEME=ink-meridian`.
+    ("theme", |s| {
+        let id = std::env::var("MDOW_THEME").unwrap_or_default();
+        let dark = theme::options(true).any(|(dark, _)| dark == id);
+        s.prefs = prefs::update(|p| {
+            p.pick_theme(dark, &id);
+            p.appearance = if dark { prefs::Appearance::Dark } else { prefs::Appearance::Light };
+        });
+    }),
+    ("themes", |s| {
+        let dark = s.system_dark();
+        s.themes = Some(themes::ThemePicker::new(&s.prefs, dark, dark));
+    }),
     ("quick-open", |s| {
         s.quick_open = Some(app::QuickOpen::new("", false));
     }),
@@ -183,6 +198,14 @@ const SCENES: &[Scene] = &[
         s.sheet = Some(app::Sheet::Settings);
     }),
     ("settings", |s| s.sheet = Some(app::Sheet::Settings)),
+    ("themes-light", |s| {
+        s.sheet = Some(app::Sheet::Settings);
+        s.themes_shown = Some(false);
+    }),
+    ("themes-dark", |s| {
+        s.sheet = Some(app::Sheet::Settings);
+        s.themes_shown = Some(true);
+    }),
     ("shortcuts", |s| s.sheet = Some(app::Sheet::Shortcuts)),
     ("files", |s| {
         s.prefs = prefs::update(|p| {

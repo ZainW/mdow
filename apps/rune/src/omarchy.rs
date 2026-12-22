@@ -6,7 +6,7 @@
 //! Settings › Appearance › Light or Dark goes back to Mdow's own colours, `MDOW_OMARCHY=off`
 //! turns this off, and `MDOW_OMARCHY_THEME=<dir>` reads a theme from somewhere else.
 
-use crate::theme::Palette;
+use crate::theme::{Palette, contrast};
 use rune::Color;
 use rune_kit::{legible_on_all, over};
 use std::collections::HashMap;
@@ -133,22 +133,6 @@ fn rgb(c: Color) -> [f64; 3] {
     [part(1), part(3), part(5)]
 }
 
-/// WCAG relative luminance.
-fn luminance(c: Color) -> f64 {
-    c.luminance().into()
-}
-
-fn contrast(a: Color, b: Color) -> f64 {
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-/// `color` made to read at `target` on surfaces tinted with the colour itself, which shift as it
-/// does. Like `legible_on_all`, leaves a colour alone that already reads.
-fn legible_on(color: Color, surfaces: impl Fn(Color) -> Vec<Color>, target: f32) -> Color {
-    (0..8).fold(color, |c, _| legible_on_all(c, &surfaces(c), target))
-}
-
 fn build(colors: &str, light_file: bool, rounding: f32) -> Palette {
     let raw = parse_pairs(colors);
     let get = |key: &str| raw.get(key).and_then(|v| parse_color(v));
@@ -197,31 +181,8 @@ fn build(colors: &str, light_file: bool, rounding: f32) -> Palette {
     };
     let least = surfaces.iter().map(|s| contrast(fg, *s)).fold(f64::INFINITY, f64::min);
     let secondary = (4.5 * least).sqrt().clamp(4.5, 6.0);
-    let code = |color: Color| legible_on_all(color, &[well, bg], 4.5);
-    let tint = |c: Color| over(c.alpha(if dark { 0.09 } else { 0.06 }), bg);
-    let alert = |color: Color| legible_on(color, |c| vec![tint(c)], 4.5);
-    let alerts = [blue, green, magenta, yellow, red].map(alert);
-    let diff = |color: Color| {
-        let on = |c: Color| vec![bg, well, over(c.alpha(0.12), bg), over(c.alpha(0.12), well)];
-        legible_on(color, on, 4.5)
-    };
-    let accent = legible_on_all(accent, &[bg, chrome], 4.5);
-    let accent_soft = accent.alpha(0.14);
-    let mut linked = vec![bg, chrome, well, over(accent_soft, bg)];
-    linked.extend(hovered);
-    linked.extend(alerts.map(tint));
-    let accent_text = legible_on_all(accent, &linked, 4.5);
-    let on_accent = if contrast(Color::BLACK, accent) >= contrast(Color::WHITE, accent) {
-        Color::BLACK
-    } else {
-        Color::WHITE
-    };
-    let find_match = (0..=12)
-        .map(|step| yellow.alpha(0.4 - step as f32 * 0.02))
-        .find(|c| contrast(fg, over(*c, bg)) >= 4.5 && contrast(fg, over(*c, well)) >= 4.5)
-        .unwrap_or(yellow.alpha(0.16));
 
-    let palette = Palette {
+    Palette {
         id: 0,
         dark,
         // Omarchy's surfaces are flat and square, or as round as Hyprland's windows.
@@ -239,27 +200,23 @@ fn build(colors: &str, light_file: bool, rounding: f32) -> Palette {
         hover,
         selected: fg.alpha(0.18),
         accent,
-        accent_text,
-        on_accent,
-        accent_soft,
+        accent_text: accent,
+        on_accent: Color::WHITE,
+        accent_soft: accent.alpha(0.14),
         selection: selection.alpha(0.6),
         inline_code_bg: fg.alpha(0.08),
         quote_bar: fg.alpha(0.25),
         mark: yellow.alpha(0.4),
-        find_match,
+        find_match: yellow,
         find_current: accent,
-        on_find_current: on_accent,
-        added: diff(green),
-        removed: diff(red),
+        on_find_current: Color::WHITE,
+        added: green,
+        removed: red,
         shadow: Color::BLACK.alpha(0.0),
-        syntax: [code(dark_fg), code(bright_magenta), code(green), code(blue), code(orange)],
-        alerts,
-    };
-    // The id names this exact palette to the caches of things drawn in its colours, so it is
-    // made from every colour in it. Ids 0 and 1 are Mdow's own light and dark.
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    std::hash::Hash::hash(&format!("{palette:?}"), &mut hasher);
-    Palette { id: (std::hash::Hasher::finish(&hasher) as u32).max(2), ..palette }
+        syntax: [dark_fg, bright_magenta, green, blue, orange],
+        alerts: [blue, green, magenta, yellow, red],
+    }
+    .legible()
 }
 
 #[cfg(test)]
@@ -310,36 +267,7 @@ mod tests {
         let black = "accent = \"#8d8d8d\"\nbackground = \"#000000\"\nforeground = \"#ffffff\"\n\
             dark_background = \"#090909\"\nyellow = \"#cecece\"\n";
         for theme in [FLEXOKI, tokyo, white, black] {
-            let p = build(theme, false, 0.0);
-            let check = |role: &str, color: Color, surface: Color| {
-                let ratio = contrast(color, surface);
-                assert!(ratio >= 4.5, "{role} on {}: {ratio:.2} in {theme}", surface.hex());
-            };
-            for surface in [p.paper, p.chrome] {
-                check("accent", p.accent, surface);
-                for surface in [surface, over(p.hover, surface)] {
-                    check("secondary", p.secondary, surface);
-                    check("tertiary", p.tertiary, surface);
-                    check("accent text", p.accent_text, surface);
-                }
-            }
-            check("ink on the accent", p.on_accent, p.accent);
-            check("the current match", p.on_find_current, p.find_current);
-            check("another match", p.text, over(p.find_match, p.paper));
-            for color in p.alerts {
-                let tint = over(color.alpha(if p.dark { 0.09 } else { 0.06 }), p.paper);
-                check("an alert's label", color, tint);
-                check("a link in an alert", p.accent_text, tint);
-            }
-            for color in [p.added, p.removed] {
-                check("a diff's mark", color, over(color.alpha(0.12), p.well));
-            }
-            for token in p.syntax {
-                check("code", token, p.well);
-                check("code", token, p.paper);
-            }
-            let step = contrast(p.secondary, p.paper) - contrast(p.tertiary, p.paper);
-            assert!(step > 0.4, "secondary stays above tertiary: {step:.2} in {theme}");
+            crate::theme::tests::reads_everywhere(theme, &build(theme, false, 0.0));
         }
     }
 
@@ -369,20 +297,6 @@ mod tests {
                 let ratio = contrast(ink, fill);
                 assert!(ratio >= 4.5, "a segment's label is {ratio:.2} in {name}");
             }
-        }
-    }
-
-    #[test]
-    fn mdow_text_stays_readable_too() {
-        for p in [Palette::get(false), Palette::get(true)] {
-            for surface in [p.paper, p.chrome, p.elevated] {
-                for color in [p.secondary, p.tertiary, p.accent_text] {
-                    assert!(contrast(color, surface) >= 4.5, "{} {}", color.hex(), surface.hex());
-                }
-            }
-            assert!(contrast(p.on_accent, p.accent) >= 4.5);
-            assert!(contrast(p.on_find_current, over(p.find_current, p.paper)) >= 4.5);
-            assert!(contrast(p.syntax[0], p.well) >= 4.5);
         }
     }
 
