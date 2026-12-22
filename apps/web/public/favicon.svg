@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- The m from mdow-logo.svg, redrawn on a 16px grid so its strokes stay sharp in a tab. -->
+  <rect width="16" height="16" rx="3" fill="#ffcf24"/>
+  <path fill="#161410" d="M2 4.5q0-1.5 1.5-1.5h9q1.5 0 1.5 1.5V13h-3V7a1 1 0 0 0-2 0v6H7V7a1 1 0 0 0-2 0v6H2Z"/>
+</svg>
