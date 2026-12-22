@@ -9,6 +9,7 @@ struct WinDecl<WinId> {
     title_len: u64
     spec: ui.app.WindowSpec
     close_msg: Option<u64> = .None
+    drop_msg: Option<u64> = .None
     has_change: bool = false
 }
 
@@ -163,6 +164,7 @@ pub fn Shell.window_with<WinId: std.Copy + std.Eq, Msg>(mut sh: ui.app.Shell<Win
             sh.items[j].title_len = n
             sh.items[j].spec = spec
             sh.items[j].close_msg = .None
+            sh.items[j].drop_msg = .None
             sh.items[j].has_change = false
             sh.last_win = .Some(j)
             return
@@ -184,6 +186,16 @@ pub fn Shell.on_close<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, move msg: Ms
     if sh.last_win is .Some(ix) && ix < sh.items.len() {
         let m = push_msg(mut sh, move msg)
         sh.items[ix].close_msg = .Some(m)
+    }
+}
+
+/// Sends `msg` when the window declared above gets a file drop. Drain it in the handler
+/// with `ui.take_drop_at` and the window's native handle.
+pub fn Shell.on_drop<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, move msg: Msg) {
+    if !(sh.probe is .None) { return }
+    if sh.last_win is .Some(ix) && ix < sh.items.len() {
+        let m = push_msg(mut sh, move msg)
+        sh.items[ix].drop_msg = .Some(m)
     }
 }
 

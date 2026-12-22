@@ -897,6 +897,7 @@ pub struct Decl {
     surfaces: Vec<ui.engine.SurfaceAt> = []
     tris: Vec<ui.engine.TriAt> = []
     keys: Vec<ui.engine.KeyBind>
+    window_key: bool = false
     has_routes: bool = false
     /// Conservative latch: `true` once any `Style` with `overlay == true` is interned since `clear`.
     /// Private-tail truncation never clears it; `Decl.clear` resets it to `false`.
@@ -1033,6 +1034,7 @@ pub fn Decl.drifting(d: ui.engine.Decl) -> bool {
 
 @budget(max_heap_allocs: 0)
 pub fn Decl.clear(mut d: ui.engine.Decl) {
+    d.window_key = false
     d.id.clear()
     d.kind.clear()
     d.w.clear()

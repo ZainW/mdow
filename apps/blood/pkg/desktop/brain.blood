@@ -72,6 +72,7 @@ pub struct Brain {
     priv boxed: bool
     /// What this launch was given to come forward with, for the copy that's already running.
     priv token: str
+    priv launch: Option<Launch> = .None
     priv claim: Claim
     /// Whether the bus knows us, on the connection there is.
     priv ready: bool
@@ -407,7 +408,14 @@ priv fn job_done(mut b: Brain, mut c: dbus.Client, answer: dbus.Answer, now: u64
 priv fn hand_over(mut b: Brain, mut c: dbus.Client, now: u64) {
     let first = dbus.Remote { name: b.app.id.clone(), path: b.app.path(), interface: "org.freedesktop.Application" }
     let given: Vec<dbus.Entry> = if b.token.is_empty() { [] } else { [dbus.entry("activation-token", dbus.text(b.token))] }
-    if ask(mut b, mut c, with(first.call("Activate"), [dbus.options(move given)]), .Handover, now, HANDOVER) == 0 { b.claim = .Told }
+    let call = if b.launch is .Some(launch) {
+        given.push(dbus.entry("mdow-arguments", dbus.strings(launch.args)))
+        given.push(dbus.entry("mdow-working-directory", dbus.text(launch.cwd)))
+        with(first.call("Activate"), [dbus.options(move given)])
+    } else {
+        with(first.call("Activate"), [dbus.options(move given)])
+    }
+    if ask(mut b, mut c, call, .Handover, now, HANDOVER) == 0 { b.claim = .Told }
 }
 
 priv fn signal(mut b: Brain, mut c: dbus.Client, m: dbus.Message, now: u64) {
@@ -504,7 +512,19 @@ priv fn called(mut b: Brain, mut c: dbus.Client, m: dbus.Message) {
     let known = m.path == b.app.path()
     if at is .Some(i) && known {
         let v = m.values() ?? []
-        if i < v.len() { b.events.push(.Activated(token_in(v[i]))) }
+        if i < v.len() {
+            let token = token_in(v[i])
+            if m.member == "Open" {
+                b.events.push(.OpenFiles(text_items(v[0])))
+                b.events.push(.Activated(move token))
+            } else if m.member == "Activate" && v[i].lookup("mdow-arguments") is .Some(args) {
+                let directory = v[i].lookup("mdow-working-directory")
+                let cwd = if directory is .Some(path) { (path.as_str() ?? "").to_owned() } else { "" }
+                b.events.push(.OpenArgs(Launch { args: text_items(args.bare()), cwd, token: move token }))
+            } else {
+                b.events.push(.Activated(move token))
+            }
+        }
     }
     if m.flags & dbus.NO_REPLY != 0 { return }
     let answer = if !known {
@@ -515,6 +535,14 @@ priv fn called(mut b: Brain, mut c: dbus.Client, m: dbus.Message) {
         std.Result<dbus.Message, dbus.Bad>.Ok(m.reply())
     }
     if answer is .Ok(a) { c.send(a) ?? () }
+}
+
+priv fn text_items(value: dbus.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in value.items() ?? [] {
+        if item.as_str() is .Some(text) { out.push(text.to_owned()) }
+    }
+    out
 }
 
 // ---- Time
