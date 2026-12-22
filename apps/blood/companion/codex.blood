@@ -1,0 +1,599 @@
+namespace companion.codex
+
+// Codex describes even `find . -delete` as a search. Decide from the command itself.
+priv fn reads_only(command: str, directory: str) -> bool needs { std.sys.Fs } {
+    let .Some(segments) = words(command, false) else { return false }
+    if segments.len() == 1 && segments[0].len() >= 3 {
+        let args = segments[0].view_of()
+        let shell = program(args[0])
+        let last = args.len() - 1
+        if last == 2 && shell is "bash" | "zsh" | "sh" && args[1] is "-c" | "-lc" {
+            return reads_only(args[last], directory)
+        }
+        if shell.lower() is "powershell.exe" | "pwsh.exe" && args[last - 1].lower() == "-command" {
+            for i in 1..last - 1 { if args[i].lower() != "-noprofile" { return false } }
+            let .Some(parts) = powershell_words(args[last]) else { return false }
+            for part in parts { if !shows(part, directory) { return false } }
+            return true
+        }
+    }
+    for part in segments { if !safe(part, directory) { return false } }
+    true
+}
+
+priv fn program(word: str) -> str {
+    let start: u64 = 0
+    for i in 0..word.len() { if word.byte(i) is '/' | '\\' { start = i + 1 } }
+    word[start..].clone()
+}
+
+priv fn powershell_words(command: str) -> Option<Vec<Vec<str>>> {
+    for c in command.chars() {
+        if (c >= 0x2013 && c <= 0x2015) || (c >= 0x2018 && c <= 0x201e) || c is ',' | '@' | '#' { return .None }
+        if c < 32 || (c >= 127 && c <= 159) || (c != ' ' && std.text.is_whitespace(c)) { return .None }
+    }
+    if command.contains("''") || command.contains("\"\"") { return .None }
+    words(command, true)
+}
+
+priv fn shows(args: [str], directory: str) -> bool needs { std.sys.Fs } {
+    if args.is_empty() { return false }
+    for a in args[1..] {
+        if a.starts_with("~") || (a.contains(":") && (a.starts_with("-") || !std.path.OsPath.from_str(a).is_absolute())) ||
+            !companion.acp.within(a, directory) { return false }
+    }
+    args[0].lower() is "get-content" | "gc" | "cat" | "type" | "get-childitem" | "gci" | "ls" | "dir" |
+        "select-string" | "sls" | "select-object" | "select" | "measure-object" | "get-location" | "pwd"
+}
+
+// Only plain words and pipes. In PowerShell a backslash is literal and a closing quote
+// ends a word that began with one: 'notes.md'\secret would be two words.
+priv fn words(command: str, powershell: bool) -> Option<Vec<Vec<str>>> {
+    let segments: Vec<Vec<str>> = []
+    let part: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let quoted = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < command.len() {
+        let c = command.byte(i)
+        i += 1
+        if powershell && c == '\\' { word.push_byte(c) }
+        else if quote != 0 {
+            if c == quote {
+                if powershell && i < command.len() && !(command.byte(i) is ' ' | '|') { return .None }
+                quote = 0
+            } else if quote == '"' && c == '\\' {
+                if i == command.len() || !(command.byte(i) is '\\' | '"' | '$' | '`') { return .None }
+                word.push_byte(command.byte(i))
+                i += 1
+            } else if quote == '"' && c is '$' | '`' { return .None }
+            else { word.push_byte(c) }
+        } else if c is '\'' | '"' {
+            quote = c
+            quoted = true
+        } else if c is ' ' | '\t' | '|' {
+            if quoted || !word.is_empty() {
+                part.push((try word.to_str()).ok()?)
+                word.clear()
+                quoted = false
+            }
+            if c == '|' {
+                if part.is_empty() { return .None }
+                segments.push(std.mem.take(mut part))
+            }
+        } else if c is ';' | '&' | '>' | '<' | '$' | '`' | '(' | ')' | '{' | '}' | '\\' | '\n' {
+            return .None
+        } else { word.push_byte(c) }
+    }
+    if quote != 0 { return .None }
+    if quoted || !word.is_empty() { part.push((try word.to_str()).ok()?) }
+    if part.is_empty() { return .None }
+    segments.push(part)
+    .Some(segments)
+}
+
+priv fn names_a_place(value: str) -> bool {
+    value.starts_with("/") || value.contains("..") ||
+        (std.os.windows() && (value.contains("\\") || value.contains(":")))
+}
+
+priv fn has(args: [str], flags: [str]) -> bool {
+    for arg in args {
+        for flag in flags { if arg.starts_with(flag) { return true } }
+    }
+    false
+}
+
+priv fn safe(part: [str], directory: str) -> bool needs { std.sys.Fs } {
+    if part.is_empty() { return false }
+    let args = part[1..]
+    for a in args {
+        let start: u64 = 0
+        if a.starts_with("-") {
+            let .Ok(eq) = try a.find("=") else { continue }
+            start = eq + 1
+        }
+        let value: view str = a[start..]
+        if value.starts_with("~") || (names_a_place(value) && !companion.acp.within(value, directory)) { return false }
+    }
+    match program(part[0]) {
+        "cat" | "head" | "tail" | "ls" | "wc" | "nl" | "stat" | "file" | "pwd" | "echo" | "grep" => true
+        "rg" => !has(args, ["--pre"])
+        "find" => !has(args, ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"])
+        "sed" => {
+            let quiet = false
+            let script = false
+            for a in args {
+                if a.starts_with("-") {
+                    if a != "-n" { return false }
+                    quiet = true
+                } else if !script {
+                    for c in a.chars() {
+                        if !(c >= '0' && c <= '9') && !(c is ',' | '$' | 'p' | ';') { return false }
+                    }
+                    script = true
+                }
+            }
+            quiet && script
+        }
+        _ => false
+    }
+}
+
+// Codex sends bare hunks, sometimes with the leading space trimmed from blank lines.
+priv fn apply(old: str, diff: str) -> Option<str> {
+    let lines = old.lines()
+    let out: Vec<str> = []
+    let at: u64 = 0
+    for line in diff.lines() {
+        if line.starts_with("@@ -") {
+            let end: u64 = 4
+            while end < line.len() && !(line.byte(end) is ',' | ' ') { end += 1 }
+            let start = (try std.num.parse_u64(line[4..end])).ok()?
+            let target = std.num.max(start.saturating_sub(1), at)
+            if target > lines.len() { return .None }
+            for i in at..target { out.push(lines[i].clone()) }
+            at = target
+        } else if line.starts_with("+") { out.push(line[1..].clone()) }
+        else if line.starts_with("-") { at += 1 }
+        else if line.starts_with(" ") || line.is_empty() {
+            out.push(if line.is_empty() { "" } else { line[1..].clone() })
+            at += 1
+        }
+    }
+    if at > lines.len() { return .None }
+    for i in at..lines.len() { out.push(lines[i].clone()) }
+    let text = std.text.join(out, "\n")
+    if old.is_empty() || old.ends_with("\n") { text.push("\n") }
+    .Some(text)
+}
+
+priv fn command_call(item: std.json.Value, directory: str) -> std.json.Value needs { std.sys.Fs } {
+    let actions = companion.acp.array(item, "commandActions")
+    let reads = !actions.is_empty()
+    let only_read = true
+    let search = false
+    let query: Option<str> = .None
+    let paths: Vec<str> = []
+    for a in actions {
+        let kind = companion.acp.string(a, "type")
+        if kind != "read" { only_read = false }
+        if kind == "search" { search = true }
+        if !(kind is "read" | "listFiles" | "search") { reads = false }
+        if query.is_none() { query = companion.acp.text(a, "query") }
+        let path = companion.acp.text(a, "path")
+        if path is .Some(p) && !companion.acp.within(p, directory) { reads = false }
+        paths.push(path ?? "")
+    }
+    let command = companion.acp.string(item, "command")
+    let (kind, title) = if !reads {
+        let first = if actions.is_empty() { command.clone() } else { companion.acp.string(actions[0], "command") }
+        ("execute", "Run $first")
+    } else if only_read { ("read", "Read ${std.text.join(paths, ", ")}") }
+    else if search { ("search", if query is .Some(q) { "Search for $q" } else { "Search the folder" }) }
+    else { ("search", "List ${companion.acp.text(actions[0], "path") ?? "the folder"}") }
+    let input: Vec<(str, std.json.Value)> = [("command", .Str(command))]
+    if kind == "read" && paths.len() == 1 { input.push(("path", .Str(paths[0].clone()))) }
+    companion.acp.obj([("toolCallId", .Str(companion.acp.string(item, "id"))), ("title", .Str(title)),
+        ("kind", .Str(kind)), ("rawInput", companion.acp.obj(move input))])
+}
+
+priv fn change_call(id: str, changes: std.json.Value, directory: str) -> std.json.Value needs { std.sys.Fs } {
+    let kind = "edit"
+    let content: Vec<std.json.Value> = []
+    let paths: Vec<str> = []
+    if changes.is_array() {
+        for i in 0..changes.len() {
+            let .Some(c) = changes.at_view(i) else { continue }
+            let path = companion.acp.string(c, "path")
+            let info = companion.acp.field(c, "kind")
+            let change = companion.acp.string(info, "type")
+            let moved = !companion.acp.field(info, "move_path").is_null()
+            let diff = companion.acp.string(c, "diff")
+            if !companion.acp.within(path, directory) { kind = "other" }
+            else if kind != "other" {
+                if change == "delete" { kind = "delete" }
+                else if moved { kind = "move" }
+            }
+            let old: Option<str> = if change == "add" || kind == "other" { .None }
+                else { companion.acp.preview(path, directory) }
+            let new: Option<str> = if diff.contains("@@") { apply(old.clone() ?? "", diff) } else { .Some(diff) }
+            if new is .Some(value) { content.push(companion.acp.diff_content(path, old, value)) }
+            paths.push(path)
+        }
+    }
+    let verb = if kind == "delete" { "Delete" } else { "Edit" }
+    companion.acp.obj([("toolCallId", .Str(id.clone())), ("title", .Str("$verb ${std.text.join(paths, ", ")}")),
+        ("kind", .Str(kind)), ("content", companion.acp.list(move content))])
+}
+
+priv const PAGE_PROFILE: str = "mdow-page"
+
+priv fn thread_params(directory: str, instructions: str, page: bool) -> std.json.Value {
+    let params: Vec<(str, std.json.Value)> = [("cwd", .Str(directory.clone())), ("approvalPolicy", .Str("untrusted")),
+        ("ephemeral", .Bool(true)), ("developerInstructions", .Str(instructions.clone()))]
+    let config: Vec<(str, std.json.Value)> = [("mcp_servers", companion.acp.obj([]))]
+    if page {
+        let fs = companion.acp.obj([(":minimal", .Str("read")), (":workspace_roots", companion.acp.obj([(".", .Str("read"))]))])
+        config.push(("default_permissions", .Str(PAGE_PROFILE)))
+        config.push(("permissions", companion.acp.obj([(PAGE_PROFILE, companion.acp.obj([("filesystem", fs)]))])))
+    } else { params.push(("sandbox", .Str("workspace-write"))) }
+    params.push(("config", companion.acp.obj(move config)))
+    companion.acp.obj(move params)
+}
+
+priv fn keeps_to_page(reply: std.json.Value) -> bool {
+    companion.acp.string(companion.acp.field(reply, "activePermissionProfile"), "id") == PAGE_PROFILE
+}
+
+pub struct Thread {
+    pub directory: str = ""
+    pub model: str = ""
+    pub effort: str = ""
+    pub turn: Option<str> = .None
+    pub done: Option<companion.acp.Waiter> = .None
+    pub cancelled: bool = false
+    pub stale: Set<str> = Set.new<str>()
+    pub changes: Map<str, std.json.Value> = Map.new<str, std.json.Value>()
+    pub said: bool = false
+    pub message: str = ""
+    pub streamed: Set<str> = Set.new<str>()
+}
+
+pub struct State {
+    pub threads: Map<u64, Thread> = Map.new<u64, Thread>()
+    pub models: Vec<std.json.Value> = []
+}
+
+pub fn initialize() -> std.json.Value {
+    let info = companion.json.object([("name", .Str("mdow")), ("title", .Str("Mdow")), ("version", .Str(companion.acp.VERSION))])
+    let caps = companion.json.object([("experimentalApi", .Bool(false)), ("requestAttestation", .Bool(false))])
+    companion.json.object([("clientInfo", info), ("capabilities", caps)])
+}
+
+priv fn slug(m: std.json.Value) -> Option<str> {
+    companion.json.text(m, if m.get_view("model").is_some() { "model" } else { "id" })
+}
+
+priv fn efforts(models: [std.json.Value], model: str) -> Vec<str> {
+    let levels: Vec<str> = []
+    for m in models {
+        if slug(m) is .Some(id) && id == model {
+            for e in companion.acp.array(m, "supportedReasoningEfforts") {
+                if companion.json.text(e, "reasoningEffort") is .Some(level) { levels.push(level) }
+            }
+            break
+        }
+    }
+    levels
+}
+
+priv fn default_effort(models: [std.json.Value], model: str) -> str {
+    for m in models {
+        if slug(m) is .Some(id) && id == model { return companion.json.word(m, "defaultReasoningEffort") }
+    }
+    ""
+}
+
+priv fn options(models: [std.json.Value], t: Thread) -> std.json.Value {
+    let choices: Vec<std.json.Value> = []
+    for m in models {
+        if companion.acp.flag(m, "hidden") { continue }
+        let .Some(value) = slug(m) else { continue }
+        choices.push(companion.acp.choice(value, companion.json.text(m, "displayName") ?? value.clone()))
+    }
+    let out: Vec<std.json.Value> = [companion.acp.setting("model", "model", t.model, move choices)]
+    let levels = efforts(models, t.model)
+    if !levels.is_empty() {
+        let values = levels.map { value => companion.acp.choice(value, companion.acp.effort_name(value)) }
+        out.push(companion.acp.setting("effort", "thought_level", t.effort, move values))
+    }
+    companion.acp.list(move out)
+}
+
+priv fn new_thread(mut c: companion.acp.Client, move req: companion.acp.Request, mut out: companion.acp.Output) {
+    let directory = companion.json.text(req.params, "cwd") ?? "/"
+    let params = thread_params(directory, companion.acp.instructions(req.params), req.page)
+    c.send("thread/start", params, move req, mut out)
+}
+
+priv fn set_option(models: [std.json.Value], mut t: Thread, req: companion.acp.Request, mut out: companion.acp.Output) {
+    let setting = companion.json.text(req.params, "configId") ?? "model"
+    let value = companion.json.word(req.params, if req.params.get_view("value").is_some() { "value" } else { "modelId" })
+    match setting {
+        "model" => {
+            t.model = value
+            if !efforts(models, t.model).contains(t.effort) { t.effort = default_effort(models, t.model) }
+        }
+        "effort" => t.effort = value
+        _ => {
+            out.reply(req.to, .Err("Codex has no such setting."))
+            return
+        }
+    }
+    out.reply(req.to, .Ok(companion.json.object([("configOptions", options(models, t))])))
+}
+
+priv fn begin(mut t: Thread, to: companion.acp.Waiter, mut out: companion.acp.Output) {
+    if std.mem.take(mut t.turn) is .Some(old) { let _ = t.stale.insert(old) }
+    if t.done is .Some(previous) { out.reply(previous, .Err("Codex stopped.")) }
+    t.done = .Some(to)
+    t.cancelled = false
+    t.said = false
+    t.message = ""
+}
+
+pub fn request(mut c: companion.acp.Client, move req: companion.acp.Request, mut out: companion.acp.Output) {
+    if req.method == "session/new" {
+        if c.codex.models.is_empty() || !c.queued.is_empty() {
+            c.queued.push(req)
+            if c.queued.len() == 1 {
+                c.send("model/list", companion.json.object([("cursor", .Null)]),
+                    .{ to: .{ key: 0, ticket: 0 }, method: "model/list", params: .Null }, mut out)
+            }
+        } else { new_thread(mut c, move req, mut out) }
+        return
+    }
+    if !(req.method is "session/set_model" | "session/set_config_option" | "session/prompt") {
+        out.reply(req.to, .Err("Codex doesn’t answer ${req.method}."))
+        return
+    }
+    let id = companion.json.word(req.params, if req.params.get_view("sessionId").is_some() { "sessionId" } else { "threadId" })
+    let key = req.to.key
+    if c.route(id) != .Some(key) {
+        out.reply(req.to, .Err("This chat with Codex has ended."))
+        return
+    }
+    let .Some(t) = c.codex.threads.remove(key) else {
+        out.reply(req.to, .Err("This chat with Codex has ended."))
+        return
+    }
+    if req.method != "session/prompt" {
+        set_option(c.codex.models, mut t, req, mut out)
+        c.codex.threads.insert(key, t)
+        return
+    }
+    begin(mut t, req.to, mut out)
+    let text = companion.acp.joined(req.params, "prompt", "\n\n")
+    let block = companion.json.object([("type", .Str("text")), ("text", .Str(text)), ("text_elements", companion.acp.list([]))])
+    let params: Vec<(str, std.json.Value)> = [("threadId", .Str(id)), ("input", companion.acp.list([block])), ("summary", .Str("auto"))]
+    if !t.model.is_empty() { params.push(("model", .Str(t.model.clone()))) }
+    if !t.effort.is_empty() { params.push(("effort", .Str(t.effort.clone()))) }
+    c.codex.threads.insert(key, t)
+    req.params = .Null
+    c.send("turn/start", companion.json.object(move params), move req, mut out)
+}
+
+priv fn models_reply(mut c: companion.acp.Client, move req: companion.acp.Request,
+    result: Result<std.json.Value, str>, mut out: companion.acp.Output) {
+    match result {
+        .Err(e) => {
+            c.codex.models = []
+            for r in c.queued { out.reply(r.to, .Err(e.clone())) }
+            c.queued = []
+        }
+        .Ok(page) => {
+            c.codex.models.append_move(companion.acp.array(page, "data"))
+            let cursor = companion.acp.field(page, "nextCursor")
+            if !cursor.is_null() {
+                c.send("model/list", companion.json.object([("cursor", cursor)]), move req, mut out)
+                return
+            }
+            let queue = std.mem.take(mut c.queued)
+            for r in move queue { new_thread(mut c, move r, mut out) }
+        }
+    }
+}
+
+pub fn reply(mut c: companion.acp.Client, wire: str, move req: companion.acp.Request,
+    move result: Result<std.json.Value, str>, mut out: companion.acp.Output) {
+    let key = req.to.key
+    if wire == "model/list" {
+        models_reply(mut c, move req, result, mut out)
+        return
+    }
+    if wire == "turn/start" {
+        let .Some(t) = c.codex.threads.remove(key) else { return }
+        if t.done == .Some(req.to) {
+            match result {
+                .Ok(r) => if companion.json.text(companion.acp.field(r, "turn"), "id") is .Some(turn) { t.turn = .Some(turn) }
+                .Err(e) => {
+                    t.done = .None
+                    out.reply(req.to, .Err(companion.acp.explain(.Codex, e)))
+                }
+            }
+        }
+        c.codex.threads.insert(key, t)
+        return
+    }
+    let r = match move result {
+        .Ok(value) => value
+        .Err(e) => {
+            out.reply(req.to, .Err(companion.acp.explain(.Codex, e)))
+            return
+        }
+    }
+    if req.page && !keeps_to_page(r) {
+        out.reply(req.to, .Err("This version of Codex can’t be kept to one page. Update Codex to ask about Notion pages with it."))
+        return
+    }
+    let .Some(id) = companion.json.text(companion.acp.field(r, "thread"), "id") else {
+        out.reply(req.to, .Err("Codex didn’t start a chat."))
+        return
+    }
+    let model = companion.json.word(r, "model")
+    let effort = companion.json.text(r, "reasoningEffort") ?? default_effort(c.codex.models, model)
+    let t = Thread { directory: companion.json.text(req.params, "cwd") ?? "/", model, effort }
+    let config = options(c.codex.models, t)
+    c.codex.threads.insert(key, t)
+    c.sessions.insert(key, id.clone())
+    out.reply(req.to, .Ok(companion.json.object([("sessionId", .Str(id)), ("configOptions", config)])))
+}
+
+pub fn interrupt(mut c: companion.acp.Client, key: u64, id: str, close: bool, mut out: companion.acp.Output) {
+    let .Some(t) = c.codex.threads.remove(key) else { return }
+    let thread = std.json.encode(id)
+    if t.done.is_some() {
+        t.cancelled = true
+        if t.turn is .Some(turn) {
+            c.next += 1
+            out.lines.push("{\"id\":${c.next},\"method\":\"turn/interrupt\",\"params\":{\"threadId\":$thread,\"turnId\":${std.json.encode(turn)}}}")
+        }
+    }
+    if close {
+        c.next += 1
+        out.lines.push("{\"id\":${c.next},\"method\":\"thread/unsubscribe\",\"params\":{\"threadId\":$thread}}")
+    } else { c.codex.threads.insert(key, t) }
+}
+
+priv fn message(mut t: Thread, key: u64, move item: str, move text: str, delta: bool, mut out: companion.acp.Output) {
+    if text.is_empty() { return }
+    if delta { let _ = t.streamed.insert(item.clone()) }
+    let gap = t.said && (!delta || t.message != item)
+    t.said = true
+    t.message = item
+    out.chunk(key, false, if gap { "\n\n$text" } else { text })
+}
+
+priv fn completed(mut t: Thread, key: u64, item: std.json.Value, mut out: companion.acp.Output) {
+    let id = companion.json.word(item, "id")
+    let streamed = t.streamed.contains(id)
+    let failed = companion.json.word(item, "status") != "completed"
+    match companion.json.word(item, "type") {
+        "agentMessage" if !streamed => message(mut t, key, move id, companion.json.word(item, "text"), false, mut out)
+        "reasoning" if !streamed => {
+            let summary: Vec<str> = []
+            for v in companion.acp.array(item, "summary") { if v.as_str() is .Some(line) { summary.push(line) } }
+            if !summary.is_empty() { out.chunk(key, true, std.text.join(summary, "\n\n")) }
+        }
+        "commandExecution" => out.tool_result(key, id, failed, .Some(companion.json.word(item, "aggregatedOutput")))
+        "fileChange" | "webSearch" | "mcpToolCall" => out.tool_result(key, id, failed, .None)
+        _ => {}
+    }
+}
+
+priv fn finish(mut t: Thread, turn: std.json.Value, mut out: companion.acp.Output) {
+    t.turn = .None
+    t.streamed = []
+    t.changes.clear()
+    t.stale = []
+    let cancelled = std.mem.replace(mut t.cancelled, false)
+    let .Some(to) = std.mem.take(mut t.done) else { return }
+    let status = companion.json.word(turn, "status")
+    if cancelled || status == "interrupted" { out.finish(to, "cancelled") }
+    else if status == "failed" {
+        let error = companion.json.text(companion.acp.field(turn, "error"), "message") ?? "Codex stopped with an error."
+        out.reply(to, .Err(companion.acp.explain(.Codex, error)))
+    } else { out.finish(to, "end_turn") }
+}
+
+pub fn notification(mut c: companion.acp.Client, method: str, p: std.json.Value, mut out: companion.acp.Output) {
+    let .Some(key) = c.route(companion.json.word(p, "threadId")) else { return }
+    let .Some(t) = c.codex.threads.remove(key) else { return }
+    let turn = companion.acp.field(p, "turn")
+    let id = if p.get_view("turnId").is_some() { companion.json.word(p, "turnId") } else { companion.json.word(turn, "id") }
+    let stale = if method == "turn/completed" { t.stale.remove(id) } else { t.stale.contains(id) }
+    if !stale {
+        match method {
+            "item/agentMessage/delta" => message(mut t, key, companion.json.word(p, "itemId"), companion.json.word(p, "delta"), true, mut out)
+            "item/reasoning/summaryTextDelta" => {
+                let delta = companion.json.word(p, "delta")
+                if !delta.is_empty() {
+                    let _ = t.streamed.insert(companion.json.word(p, "itemId"))
+                    out.chunk(key, true, move delta)
+                }
+            }
+            "item/started" => out.checks.push(.Codex { id: .None, method: method.clone(), params: p.clone() })
+            "item/completed" => completed(mut t, key, companion.acp.field(p, "item"), mut out)
+            "turn/started" => t.turn = companion.json.text(turn, "id")
+            "turn/completed" => finish(mut t, turn, mut out)
+            _ => {}
+        }
+    }
+    c.codex.threads.insert(key, t)
+}
+
+priv fn started(mut t: Thread, key: u64, item: std.json.Value, mut out: companion.acp.Output) needs { std.sys.Fs } {
+    let id = companion.json.word(item, "id")
+    let call = match companion.json.word(item, "type") {
+        "commandExecution" => command_call(item, t.directory)
+        "fileChange" => {
+            let changes = item.get("changes") ?? companion.acp.list([])
+            let call = change_call(id, changes, t.directory)
+            t.changes.insert(id, changes)
+            call
+        }
+        "webSearch" => companion.json.object([("toolCallId", .Str(id)), ("title", .Str("Search the web")), ("kind", .Str("fetch"))])
+        "mcpToolCall" => companion.json.object([("toolCallId", .Str(id)), ("title", .Str(companion.json.word(item, "tool"))), ("kind", .Str("other"))])
+        _ => return
+    }
+    out.update(key, companion.acp.extended(call, [("sessionUpdate", .Str("tool_call")), ("status", .Str("in_progress"))]))
+}
+
+priv fn approval(t: Thread, method: str, p: std.json.Value) -> Option<std.json.Value> needs { std.sys.Fs } {
+    if t.directory.is_empty() { return .None }
+    let item = companion.json.word(p, "itemId")
+    match method {
+        "item/commandExecution/requestApproval" => {
+            let command = companion.json.word(p, "command")
+            let call = command_call(companion.acp.extended(p, [("id", .Str(item))]), t.directory)
+            let cwd = companion.json.text(p, "cwd") ?? t.directory.clone()
+            if !companion.acp.within(cwd, t.directory) || !reads_only(command, cwd) {
+                return .Some(companion.acp.extended(call, [("kind", .Str("execute")), ("title", .Str("Run $command"))]))
+            }
+            if companion.json.word(call, "kind") == "execute" {
+                return .Some(companion.acp.extended(call, [("kind", .Str("search"))]))
+            }
+            .Some(call)
+        }
+        "item/fileChange/requestApproval" => .Some(change_call(item, t.changes.get(item) ?? companion.acp.list([]), t.directory))
+        _ => .None
+    }
+}
+
+pub fn inspect(mut c: companion.acp.Client, id: Option<std.json.Value>, method: str,
+    p: std.json.Value, mut out: companion.acp.Output) needs { std.sys.Fs } {
+    let thread = companion.json.word(p, "threadId")
+    let call: Option<std.json.Value> = .None
+    if c.route(thread) is .Some(key) && c.codex.threads.remove(key) is .Some(t) {
+        if id.is_none() { started(mut t, key, companion.acp.field(p, "item"), mut out) }
+        else { call = approval(t, method, p) }
+        c.codex.threads.insert(key, t)
+    }
+    let .Some(rpc) = id else { return }
+    let .Some(tool) = call else {
+        out.lines.push(companion.acp.unsupported(rpc, method, false))
+        return
+    }
+    let choices: Vec<std.json.Value> = [
+        companion.json.object([("optionId", .Str("accept")), ("kind", .Str("allow_once")), ("name", .Str("Accept"))]),
+        companion.json.object([("optionId", .Str("decline")), ("kind", .Str("reject_once")), ("name", .Str("Decline"))])]
+    c.decide(thread, companion.json.object([("rpc", rpc.clone())]), move tool, move choices, mut out)
+}
+
+pub fn respond(id: std.json.Value, allow: bool, mut out: companion.acp.Output) {
+    let .Some(rpc) = id.get_view("rpc") else { return }
+    let decision = if allow { "accept" } else { "decline" }
+    out.lines.push("{\"id\":${rpc.encode()},\"result\":{\"decision\":\"$decision\"}}")
+}

@@ -1,0 +1,914 @@
+namespace companion.acp
+
+// A key identifies one window's chat, including the time before the server assigns
+// a session id. A ticket identifies one request on that chat.
+pub struct Launch {
+    pub agent: companion.agents.Agent
+    pub command: std.sys.Command
+    pub page: bool = false
+}
+
+pub enum Job {
+    Open { key: u64, ticket: u64, launch: Launch, params: std.json.Value }
+    Request { key: u64, ticket: u64, method: str, params: std.json.Value }
+    Respond { key: u64, id: std.json.Value, options: Vec<std.json.Value>, allow: bool }
+    Cancel(u64)
+    Close(u64)
+    StopAll
+}
+
+pub enum Event {
+    Update(std.json.Value)
+    Permission { id: std.json.Value, call: std.json.Value, options: Vec<std.json.Value> }
+}
+
+pub enum Landed {
+    Reply { key: u64, ticket: u64, result: Result<std.json.Value, str> }
+    Event { key: u64, event: Event }
+    Exited(u64)
+}
+
+pub const PATIENCE: u64 = 60_000_000_000
+pub const VERSION: str = "2.2.0"
+
+pub fn obj(move entries: Vec<(str, std.json.Value)>) -> std.json.Value {
+    companion.json.object(move entries)
+}
+
+pub fn list(move entries: Vec<std.json.Value>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for entry in move entries { items.push(entry) }
+    .List(items)
+}
+
+pub fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+
+pub fn text(v: std.json.Value, key: str) -> Option<str> {
+    v.get_view(key)?.as_str()
+}
+
+pub fn string(v: std.json.Value, key: str) -> str { text(v, key) ?? "" }
+
+pub fn flag(v: std.json.Value, key: str) -> bool { field(v, key).as_bool() ?? false }
+
+pub fn array(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(a) && a.is_array() {
+        for i in 0..a.len() { out.push(a.at(i) ?? .Null) }
+    }
+    out
+}
+
+pub fn joined(v: std.json.Value, key: str, separator: str) -> str {
+    let parts: Vec<str> = []
+    for block in array(v, key) {
+        if text(block, "text") is .Some(s) { parts.push(s) }
+    }
+    std.text.join(parts, separator)
+}
+
+pub fn explain(agent: companion.agents.Agent, message: str) -> str {
+    let lower = message.lower()
+    for word in ["auth", "log in", "login", "unauthori", "sign in"] {
+        if lower.contains(word) { return agent.sign_in() }
+    }
+    message.clone()
+}
+
+pub fn effort_name(level: str) -> str {
+    if level == "xhigh" { return "Extra high" }
+    if level.is_empty() { return "" }
+    let end: u64 = 1
+    while !level.is_char_boundary(end) { end += 1 }
+    "${level[..end].upper()}${level[end..]}"
+}
+
+priv fn share(path: str) -> Option<str> {
+    let p = path.replace("/", "\\").lower()
+    if p.starts_with("\\??\\") { return .Some("?") }
+    if !p.starts_with("\\\\") { return .None }
+    let rest = p[2..].clone()
+    if rest.starts_with("?\\") {
+        if rest.len() >= 4 && std.text.is_ascii_alpha(rest.byte(2)) && rest.byte(3) == ':' { return .None }
+        if !rest.starts_with("?\\unc\\") { return .Some("?") }
+        rest = rest[6..].clone()
+    }
+    if rest.starts_with("?") || rest.starts_with(".") { return .Some("?") }
+    let parts = rest.split("\\")
+    if parts.len() < 2 { .Some(rest) } else { .Some("${parts[0]}\\${parts[1]}") }
+}
+
+// As in files::real, resolve links up to the last existing component, including
+// when the agent is proposing a file that doesn't exist yet.
+priv fn real(path: str) -> str needs { std.sys.Fs } {
+    let plain = std.path.normalize_in(std.path.host_flavor(), path)
+    let existing = plain.clone()
+    while (try std.sys.Fs.stat(existing)).is_err() {
+        let .Ok(parent) = try std.path.parent(existing) else { break }
+        if parent == existing { break }
+        existing = parent
+    }
+    let root = std.path.resolve(existing) ?? existing.clone()
+    std.path.join(root, companion.outside.strip_prefix(plain, existing) ?? "")
+}
+
+pub fn within(path: str, directory: str) -> bool needs { std.sys.Fs } {
+    let joined = std.path.join_in(std.path.host_flavor(), directory, path)
+    if std.os.windows() && share(joined) is .Some(to) && (to == "?" || share(directory) != .Some(to)) { return false }
+    companion.outside.starts_with(real(joined), real(directory))
+}
+
+pub fn preview(path: str, directory: str) -> Option<str> needs { std.sys.Fs } {
+    let file = std.path.join_in(std.path.host_flavor(), directory, path)
+    let .Ok(meta) = try std.sys.Fs.stat(file) else { return .None }
+    if meta.kind != .File { return .None }
+    (try std.sys.Fs.read_text(file)).ok()
+}
+
+pub fn diff_content(path: str, old: Option<str>, new: str) -> std.json.Value {
+    let before: std.json.Value = if old is .Some(s) { .Str(s.clone()) } else { .Null }
+    obj([("type", .Str("diff")), ("path", .Str(path.clone())), ("oldText", before), ("newText", .Str(new.clone()))])
+}
+
+priv fn keep_errors(mut errors: str, part: str) {
+    errors.push(part)
+    if errors.len() > 2000 {
+        let cut = errors.len() - 2000
+        while !errors.is_char_boundary(cut) { cut += 1 }
+        errors = errors[cut..].clone()
+    }
+}
+
+pub fn stopped(agent: companion.agents.Agent, errors: str) -> str {
+    let detail = companion.outside.trim(errors)
+    let name = agent.process()
+    if detail.is_empty() { return "$name stopped." }
+    let cut = detail.len()
+    for _ in 0..300 {
+        if cut == 0 { break }
+        cut = detail.floor_char_boundary(cut - 1)
+    }
+    explain(agent, "$name stopped. ${detail[cut..]}")
+}
+
+pub fn session_params(agent: companion.agents.Agent, directory: str, notion: str) -> std.json.Value {
+    if agent.native() {
+        let prompt = obj([("append", .Str(companion.logic.instructions(agent, directory, notion)))])
+        return obj([("cwd", .Str(directory.clone())), ("_meta", obj([("systemPrompt", prompt)]))])
+    }
+    obj([("cwd", .Str(directory.clone())), ("mcpServers", list([]))])
+}
+
+pub fn instructions(params: std.json.Value) -> str {
+    string(field(field(params, "_meta"), "systemPrompt"), "append")
+}
+
+pub fn is_model_option(o: std.json.Value) -> bool {
+    string(o, "category") == "model" || string(o, "id") == "model"
+}
+
+priv fn stand_in(model: str) -> std.json.Value {
+    obj([("id", .Str("model")), ("category", .Str("model")), ("currentValue", .Str(model.clone())), ("_mdowStandIn", .Bool(true))])
+}
+
+pub fn options(reply: std.json.Value) -> Vec<std.json.Value> {
+    let out = array(reply, "configOptions")
+    if !out.any(is_model_option) && text(field(reply, "models"), "currentModelId") is .Some(model) {
+        out.push(stand_in(model))
+    }
+    out
+}
+
+priv fn choices(o: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for item in array(o, "options") {
+        if item.get_view("options").is_some() { out.append_move(choices(item)) }
+        else if text(item, "value") is .Some(value) {
+            let name = text(item, "name") ?? value.clone()
+            out.push((value, name))
+        }
+    }
+    out
+}
+
+pub fn models_in(reply: std.json.Value) -> Vec<(str, str)> {
+    let models = field(reply, "models")
+    if models.get_view("availableModels") is .Some(a) && a.is_array() {
+        let out: Vec<(str, str)> = []
+        for m in array(models, "availableModels") {
+            let .Some(id) = text(m, "modelId") else { continue }
+            let name = text(m, "name") ?? id.clone()
+            out.push((id, name))
+        }
+        return out
+    }
+    for o in array(reply, "configOptions") {
+        if is_model_option(o) { return choices(o) }
+    }
+    []
+}
+
+@derive(Eq)
+pub struct Efforts {
+    pub config_id: str = ""
+    pub values: Vec<companion.types.EffortOption> = []
+    pub current: str = ""
+}
+
+pub fn efforts(settings: [std.json.Value]) -> Option<(str, Efforts)> {
+    let model = for o in settings {
+        if is_model_option(o) { break text(o, "currentValue")? }
+    } else { return .None }
+    let out = Efforts {}
+    for o in settings {
+        if string(o, "category") != "thought_level" { continue }
+        let .Some(id) = text(o, "id") else { break }
+        out.config_id = id
+        out.current = string(o, "currentValue")
+        for pair in move choices(o) {
+            let (value, name) = move pair
+            out.values.push(.{ value, name })
+        }
+        break
+    }
+    .Some((model, out))
+}
+
+pub fn setting(id: str, category: str, value: str, move values: Vec<std.json.Value>) -> std.json.Value {
+    obj([("id", .Str(id.clone())), ("category", .Str(category.clone())), ("currentValue", .Str(value.clone())), ("options", list(move values))])
+}
+
+pub fn choice(value: str, name: str) -> std.json.Value {
+    obj([("value", .Str(value.clone())), ("name", .Str(name.clone()))])
+}
+
+pub fn set_option(session: str, id: str, value: str) -> (str, std.json.Value) {
+    ("session/set_config_option", obj([("sessionId", .Str(session.clone())), ("configId", .Str(id.clone())), ("value", .Str(value.clone()))]))
+}
+
+pub fn set_model(session: str, known: [std.json.Value], model: str) -> (str, std.json.Value) {
+    for o in known {
+        if is_model_option(o) && o.get_view("_mdowStandIn").is_none() {
+            if text(o, "id") is .Some(id) { return set_option(session, id, model) }
+            break
+        }
+    }
+    ("session/set_model", obj([("sessionId", .Str(session.clone())), ("modelId", .Str(model.clone()))]))
+}
+
+pub fn model_options(known: [std.json.Value], model: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for o in known { if !is_model_option(o) { out.push(o.clone()) } }
+    out.push(stand_in(model))
+    out
+}
+
+// A call arrives a field at a time, sometimes with its diff only in the review.
+priv struct Call {
+    title: str = ""
+    kind: str = ""
+    status: str = ""
+    input: Option<str> = .None
+    output: Option<str> = .None
+    files: Vec<companion.types.FileChange> = []
+    change: bool = false
+    declined: bool = false
+}
+
+pub struct Translator {
+    priv directory: str
+    priv calls: Map<str, Call> = Map.new<str, Call>()
+    priv thinking: bool = false
+    priv cited: Set<str> = Set.new<str>()
+    priv ids: companion.types.Ids = companion.types.Ids.new()
+}
+
+pub fn Translator.new(directory: str) -> Translator { .{ directory: directory.clone() } }
+
+pub fn Translator.translate(mut t: Translator, update: std.json.Value) -> Vec<companion.types.Update> {
+    let out: Vec<companion.types.Update> = []
+    let kind = string(update, "sessionUpdate")
+    match kind {
+        "agent_message_chunk" | "agent_thought_chunk" => {
+            let chunk = string(field(update, "content"), "text")
+            if !chunk.is_empty() {
+                if kind == "agent_thought_chunk" {
+                    t.thinking = true
+                    out.push(.Thinking(chunk))
+                } else {
+                    if t.thinking { out.push(.ThinkingDone) }
+                    t.thinking = false
+                    out.push(.Delta(chunk))
+                }
+            }
+        }
+        "tool_call" | "tool_call_update" => {
+            if t.thinking { out.push(.ThinkingDone) }
+            t.thinking = false
+            if text(update, "toolCallId") is .Some(id) { t.merge(id, update, false, mut out) }
+        }
+        "mdow_declined" => {
+            let call = field(update, "toolCall")
+            let id = string(call, "toolCallId")
+            if id.is_empty() { id = t.ids.new_id("declined") }
+            t.merge(id, call, true, mut out)
+        }
+        _ => {}
+    }
+    out
+}
+
+priv fn short_title(title: str, directory: str) -> str {
+    let end = directory.len()
+    while end > 0 && (directory.byte(end - 1) == '/' || (std.os.windows() && directory.byte(end - 1) == '\\')) { end -= 1 }
+    let bare: view str = directory[..end]
+    let s = title.replace("$bare/", "")
+    if std.os.windows() { s = s.replace("$bare\\", "") }
+    s.replace("`", "")
+}
+
+priv fn clip(move s: str) -> str {
+    if s.len() <= 4000 { return s }
+    "${s[..s.floor_char_boundary(4000)]}…"
+}
+
+priv fn merge_call(mut c: Call, update: std.json.Value, directory: str) {
+    if text(update, "title") is .Some(title) && !title.is_empty() { c.title = short_title(title, directory) }
+    if text(update, "kind") is .Some(kind) { c.kind = kind }
+    if c.status != "rejected" && text(update, "status") is .Some(status) { c.status = status }
+    if update.get_view("rawInput") is .Some(raw) && !raw.is_null() { c.input = .Some(companion.json.pretty(raw)) }
+    let files: Vec<companion.types.FileChange> = []
+    let parts: Vec<str> = []
+    for item in array(update, "content") {
+        if text(field(item, "content"), "text") is .Some(s) { parts.push(s) }
+        if string(item, "type") != "diff" { continue }
+        let .Some(path) = text(item, "path") else { continue }
+        let display_path = companion.logic.display_path(path, directory)
+        let old = text(item, "oldText")
+        let status: companion.types.FileStatus = if old.is_none() { .Added } else { .Modified }
+        let (patch, additions, deletions) = unified_diff(display_path, old ?? "", string(item, "newText"))
+        files.push(.{ path, display_path, patch, additions, deletions, status })
+    }
+    if !files.is_empty() {
+        c.files = files
+        c.change = true
+    } else if c.kind == "edit" { c.change = true }
+    if !parts.is_empty() { c.output = .Some(clip(std.text.join(parts, "\n"))) }
+}
+
+priv fn Translator.merge(mut t: Translator, id: str, update: std.json.Value, denied: bool, mut out: Vec<companion.types.Update>) {
+    let c = t.calls.remove(id) ?? Call {}
+    merge_call(mut c, update, t.directory)
+    if denied {
+        c.declined = true
+        c.change = false
+    }
+    t.emit(id, c, mut out)
+    t.calls.insert(id.clone(), c)
+}
+
+priv fn Translator.emit(mut t: Translator, id: str, c: Call, mut out: Vec<companion.types.Update>) {
+    if c.change && !c.declined {
+        let status: companion.types.ChangeStatus = match c.status {
+            "completed" => .Applied
+            "failed" => .Failed
+            "rejected" => .Rejected
+            _ => return
+        }
+        out.push(.Change { tool_call_id: id.clone(), permission_id: .None, status,
+            files: if c.files.is_empty() { .None } else { .Some(c.files.clone()) },
+            error: if status == .Failed { .Some(c.output.clone() ?? "The edit failed.") } else { .None } })
+        return
+    }
+    let state: companion.types.ToolState = if c.declined { .Cancelled } else {
+        match c.status {
+            "completed" => .Completed
+            "failed" => .Error
+            "in_progress" => .Running
+            _ => .Pending
+        }
+    }
+    let title = if c.declined {
+        if c.kind == "execute" { "Declined running a command" } else { "Declined: ${c.title}" }
+    } else if c.title.is_empty() { "Working" } else { c.title.clone() }
+    let part = companion.types.ToolPart.new(id, title, state)
+    part.kind = .Some(if c.declined { "declined" } else { c.kind.clone() })
+    part.input = c.input.clone()
+    part.output = c.output.clone()
+    if state == .Error { part.error = .Some(c.output.clone() ?? "The tool failed.") }
+    out.push(.Tool(part))
+    if c.kind != "read" || state != .Completed { return }
+    let .Some(input) = c.input else { return }
+    let .Ok(v) = try std.json.Value.parse(input) else { return }
+    for key in ["path", "file_path", "filePath", "target_file"] {
+        let .Some(path) = text(v, key) else { continue }
+        let absolute = companion.events.resolve(path, t.directory)
+        if companion.outside.is_document(absolute) && t.cited.insert(absolute.clone()) {
+            out.push(.Citation(.{ source_id: "read:$absolute", label: companion.events.basename(absolute), path: absolute }))
+        }
+        return
+    }
+}
+
+pub fn Translator.permission(mut t: Translator, permission_id: str, call: std.json.Value) -> companion.types.Update {
+    let id = text(call, "toolCallId") ?? t.ids.new_id("edit")
+    let c = t.calls.remove(id) ?? Call {}
+    merge_call(mut c, call, t.directory)
+    let files: Option<Vec<companion.types.FileChange>> = if c.files.is_empty() { .None } else { .Some(c.files.clone()) }
+    t.calls.insert(id.clone(), c)
+    .Change { tool_call_id: id, permission_id: .Some(permission_id.clone()), status: .Pending, files, error: .None }
+}
+
+pub fn Translator.declined(mut t: Translator, tool_call_id: str) {
+    if t.calls.remove(tool_call_id) is .Some(c) {
+        c.status = "rejected"
+        t.calls.insert(tool_call_id.clone(), c)
+    }
+}
+
+// Rune's linear-space Myers search. The two frontiers share scratch storage across
+// splits; after 1024 steps split at the furthest forward reach.
+@derive(Copy)
+priv struct Range {
+    a: u64
+    b: u64
+    end_a: u64
+    end_b: u64
+}
+
+priv fn middle(a: [str], b: [str], r: Range, mut f: Vec<i64>, mut back: Vec<i64>) -> (u64, u64) {
+    let off = b.len().to_i64() + 1
+    let x0 = r.a.to_i64()
+    let y0 = r.b.to_i64()
+    let x1 = r.end_a.to_i64()
+    let y1 = r.end_b.to_i64()
+    let low = x0 - y1
+    let high = x1 - y0
+    let fl = x0 - y0
+    let fh = fl
+    let bl = x1 - y1
+    let bh = bl
+    let odd = (fl - bl) & 1 != 0
+    f[(fl + off).to_u64()] = x0
+    back[(bl + off).to_u64()] = x1
+    for _ in 0..1024 {
+        if fl > low { fl -= 1; f[(fl + off - 1).to_u64()] = -1 } else { fl += 1 }
+        if fh < high { fh += 1; f[(fh + off + 1).to_u64()] = -1 } else { fh -= 1 }
+        let d = fh
+        while d >= fl {
+            let i = (d + off).to_u64()
+            let x = std.num.max(f[i - 1] + 1, f[i + 1])
+            let y = x - d
+            while x < x1 && y < y1 && a[x.to_u64()] == b[y.to_u64()] {
+                x += 1
+                y += 1
+            }
+            f[i] = x
+            if odd && bl <= d && d <= bh && back[i] <= x {
+                return (std.num.clamp(x, x0, x1).to_u64(), std.num.clamp(y, y0, y1).to_u64())
+            }
+            d -= 2
+        }
+        if bl > low { bl -= 1; back[(bl + off - 1).to_u64()] = std.i64.MAX } else { bl += 1 }
+        if bh < high { bh += 1; back[(bh + off + 1).to_u64()] = std.i64.MAX } else { bh -= 1 }
+        d = bh
+        while d >= bl {
+            let i = (d + off).to_u64()
+            let x = std.num.min(back[i - 1], back[i + 1] - 1)
+            let y = x - d
+            while x0 < x && y0 < y && a[x.to_u64() - 1] == b[y.to_u64() - 1] {
+                x -= 1
+                y -= 1
+            }
+            back[i] = x
+            if !odd && fl <= d && d <= fh && x <= f[i] {
+                return (std.num.clamp(x, x0, x1).to_u64(), std.num.clamp(y, y0, y1).to_u64())
+            }
+            d -= 2
+        }
+    }
+    let best = fl
+    while fl <= fh {
+        if 2 * f[(fl + off).to_u64()] - fl >= 2 * f[(best + off).to_u64()] - best { best = fl }
+        fl += 2
+    }
+    let x = f[(best + off).to_u64()]
+    (std.num.clamp(x, x0, x1).to_u64(), std.num.clamp(x - best, y0, y1).to_u64())
+}
+
+priv fn changes(a: [str], b: [str]) -> Vec<Range> {
+    let size = a.len() + b.len() + 3
+    let f: Vec<i64> = Vec.filled(size, 0)
+    let back: Vec<i64> = Vec.filled(size, 0)
+    let stack: Vec<Range> = [.{ a: 0, b: 0, end_a: a.len(), end_b: b.len() }]
+    let out: Vec<Range> = []
+    while (try stack.pop()).ok() is .Some(r) {
+        while r.a < r.end_a && r.b < r.end_b && a[r.a] == b[r.b] {
+            r.a += 1
+            r.b += 1
+        }
+        while r.a < r.end_a && r.b < r.end_b && a[r.end_a - 1] == b[r.end_b - 1] {
+            r.end_a -= 1
+            r.end_b -= 1
+        }
+        if r.a == r.end_a && r.b == r.end_b { continue }
+        if r.a < r.end_a && r.b < r.end_b {
+            let (x, y) = middle(a, b, r, mut f, mut back)
+            if (x != r.a || y != r.b) && (x != r.end_a || y != r.end_b) {
+                stack.push(.{ a: x, b: y, end_a: r.end_a, end_b: r.end_b })
+                stack.push(.{ a: r.a, b: r.b, end_a: x, end_b: y })
+                continue
+            }
+        }
+        out.push(r)
+    }
+    out
+}
+
+priv fn patch_name(prefix: str, path: str) -> str {
+    let quote = companion.outside.trim(path) != path
+    let s = prefix.clone()
+    for c in path.chars() {
+        if c < 32 || c == 127 || c is '\\' | '"' { quote = true }
+        match c {
+            '\\' => s.push("\\\\")
+            '"' => s.push("\\\"")
+            '\n' => s.push("\\n")
+            '\r' => s.push("\\r")
+            '\t' => s.push("\\t")
+            _ if c < 32 || c == 127 => s.push("\\${c >> 6}${(c >> 3) & 7}${c & 7}")
+            _ => s.push_scalar(c)
+        }
+    }
+    if quote { "\"$s\"" } else { s }
+}
+
+priv fn section(lines: [str], before: u64) -> str {
+    let i = before
+    while i > before.saturating_sub(2000) {
+        i -= 1
+        if lines[i].is_empty() { continue }
+        let first = std.text.decode_char(lines[i], 0).c
+        if !std.text.is_alphabetic(first) && !(lines[i].byte(0) is '_' | '$') { continue }
+        let name = ""
+        for c in companion.outside.trim(lines[i]).chars() {
+            if name.char_count() == 80 { break }
+            name.push_scalar(c)
+        }
+        return " $name"
+    }
+    ""
+}
+
+priv fn span(start: u64, count: u64) -> str {
+    if count == 0 { "$start,0" } else if count == 1 { "${start + 1}" } else { "${start + 1},$count" }
+}
+
+priv fn patch_lines(mut patch: str, prefix: str, lines: [str], start: u64, end: u64) {
+    for i in start..end {
+        patch.push(prefix)
+        patch.push(lines[i])
+        if !lines[i].ends_with("\n") { patch.push("\n\\ No newline at end of file\n") }
+    }
+}
+
+priv fn source(s: str) -> Vec<str> {
+    let lines = s.lines()
+    for i in 0..lines.len() {
+        if i + 1 < lines.len() || s.ends_with("\n") { lines[i].push("\n") }
+    }
+    lines
+}
+
+pub fn unified_diff(name: str, old: str, new: str) -> (str, i64, i64) {
+    let left = patch_name("a/", name)
+    let right = patch_name("b/", name)
+    let patch = "diff --git $left $right\n"
+    if old.contains("\0") || new.contains("\0") {
+        patch.push("Binary files $left and $right differ\n")
+        return (patch, 0, 0)
+    }
+    let a = source(old)
+    let b = source(new)
+    let edits = changes(a, b)
+    if !edits.is_empty() { patch.push("--- $left\n+++ $right\n") }
+    let add: i64 = 0
+    let del: i64 = 0
+    let i: u64 = 0
+    while i < edits.len() {
+        let end = i
+        while end + 1 < edits.len() && edits[end + 1].a <= edits[end].end_a + 6 { end += 1 }
+        let shift = std.num.min(edits[i].a, 3)
+        let x = edits[i].a - shift
+        let y = edits[i].b - shift
+        let tail = std.num.min(a.len() - edits[end].end_a, 3)
+        let ax = edits[end].end_a + tail
+        let by = edits[end].end_b + tail
+        patch.push("@@ -${span(x, ax - x)} +${span(y, by - y)} @@${section(a, x)}\n")
+        while i <= end {
+            let c: view Range = edits[i]
+            patch_lines(mut patch, " ", a, x, c.a)
+            patch_lines(mut patch, "-", a, c.a, c.end_a)
+            patch_lines(mut patch, "+", b, c.b, c.end_b)
+            add += (c.end_b - c.b).to_i64()
+            del += (c.end_a - c.a).to_i64()
+            x = c.end_a
+            i += 1
+        }
+        patch_lines(mut patch, " ", a, x, ax)
+    }
+    (patch, add, del)
+}
+
+@derive(Copy, Eq)
+pub struct Waiter { pub key: u64, pub ticket: u64 }
+
+pub struct Request {
+    pub to: Waiter
+    pub method: str
+    pub params: std.json.Value
+    pub page: bool = false
+}
+
+priv struct Pending {
+    request: Request
+    wire: str
+    deadline: u64
+}
+
+// The protocol returns filesystem questions to the worker, in order. The worker resolves
+// each one before giving it another line.
+pub enum Check {
+    Claude(std.json.Value)
+    Codex { id: Option<std.json.Value>, method: str, params: std.json.Value }
+}
+
+pub struct Output {
+    pub lines: Vec<str> = []
+    pub landed: Vec<Landed> = []
+    pub checks: Vec<Check> = []
+}
+
+pub fn Output.reply(mut out: Output, to: Waiter, move result: Result<std.json.Value, str>) {
+    out.landed.push(.Reply { key: to.key, ticket: to.ticket, result })
+}
+
+pub fn Output.finish(mut out: Output, to: Waiter, reason: str) {
+    out.reply(to, .Ok(obj([("stopReason", .Str(reason.clone()))])))
+}
+
+pub fn Output.update(mut out: Output, key: u64, move update: std.json.Value) {
+    out.landed.push(.Event { key, event: .Update(update) })
+}
+
+pub fn Output.chunk(mut out: Output, key: u64, thought: bool, move value: str) {
+    let kind = if thought { "agent_thought_chunk" } else { "agent_message_chunk" }
+    out.update(key, obj([("sessionUpdate", .Str(kind)), ("content", obj([("type", .Str("text")), ("text", .Str(value))]))]))
+}
+
+pub fn Output.tool_result(mut out: Output, key: u64, id: str, failed: bool, move value: Option<str>) {
+    let fields: Vec<(str, std.json.Value)> = [("sessionUpdate", .Str("tool_call_update")), ("toolCallId", .Str(id.clone())),
+        ("status", .Str(if failed { "failed" } else { "completed" }))]
+    if value is .Some(s) {
+        let content = obj([("type", .Str("text")), ("text", .Str(s))])
+        fields.push(("content", list([obj([("type", .Str("content")), ("content", content)])])))
+    }
+    out.update(key, obj(move fields))
+}
+
+pub fn extended(v: std.json.Value, move extra: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys.get(i)
+            if !extra.any({ pair => pair.0 == k }) { o.push(k, values.get(i)) }
+        }
+    }
+    for (k, value) in extra { o.push(k, value) }
+    o.finish()
+}
+
+// A process owns its reply table and routes, so the exit of an old reader can never
+// complete a newer process's requests.
+pub struct Client {
+    pub agent: companion.agents.Agent
+    pub next: u64 = 0
+    pub now: u64 = 0
+    pub ready: bool = false
+    pub stopping: bool = false
+    pub sessions: Map<u64, str> = Map.new<u64, str>()
+    pub queued: Vec<Request> = []
+    pub waiting: Map<str, Pending> = Map.new<str, Pending>()
+    pub claude: companion.claude.State = companion.claude.State {}
+    pub codex: companion.codex.State = companion.codex.State {}
+}
+
+pub fn Client.route(c: Client, session: str) -> Option<u64> {
+    for key in c.sessions.keys_view() {
+        if c.sessions.get_view(key) is .Some(s) && s == session { return .Some(key) }
+    }
+    .None
+}
+
+pub fn Client.send(mut c: Client, wire: str, params: std.json.Value, move req: Request, mut out: Output) {
+    c.next += 1
+    let id = if c.agent == .Claude { "mdow_${c.next}" } else { "${c.next}" }
+    let deadline = if wire == "session/prompt" { std.u64.MAX } else { c.now.saturating_add(PATIENCE) }
+    if c.agent == .Claude {
+        out.lines.push("{\"type\":\"control_request\",\"request_id\":\"$id\",\"request\":${params.encode()}}")
+    } else {
+        let rpc = if c.agent == .Codex { "" } else { "\"jsonrpc\":\"2.0\"," }
+        out.lines.push("{$rpc\"id\":$id,\"method\":${std.json.encode(wire)},\"params\":${params.encode()}}")
+    }
+    c.waiting.insert(id, .{ request: req, wire: wire.clone(), deadline })
+}
+
+pub fn Client.request(mut c: Client, move req: Request, mut out: Output) {
+    if c.agent.native() && req.method is "initialize" | "session/set_mode" {
+        out.reply(req.to, .Ok(obj([])))
+    } else if c.agent == .Claude { companion.claude.request(mut c, move req, mut out) }
+    else if !c.ready {
+        c.queued.push(req)
+        if !c.waiting.is_empty() { return }
+        let params = if c.agent == .Codex { companion.codex.initialize() } else {
+            let fs = obj([("readTextFile", .Bool(false)), ("writeTextFile", .Bool(false))])
+            let caps = obj([("fs", fs), ("terminal", .Bool(false)), ("_meta", obj([("parameterizedModelPicker", .Bool(true))]))])
+            obj([("protocolVersion", std.json.Value.from_u64(1)), ("clientCapabilities", caps),
+                ("clientInfo", obj([("name", .Str("Mdow")), ("version", .Str(VERSION))]))])
+        }
+        c.send("initialize", params, .{ to: .{ key: 0, ticket: 0 }, method: "initialize", params: .Null }, mut out)
+    } else if c.agent == .Codex { companion.codex.request(mut c, move req, mut out) }
+    else {
+        let method = req.method.clone()
+        let params = std.mem.replace(mut req.params, .Null)
+        c.send(method, params, move req, mut out)
+    }
+}
+
+priv fn Client.reply(mut c: Client, id: str, move result: Result<std.json.Value, str>, mut out: Output) {
+    let .Some(pending) = c.waiting.remove(id) else { return }
+    let Pending { request: req, wire, .. } = move pending
+    if wire == "initialize" && c.agent != .Claude && !c.ready {
+        let queue = std.mem.take(mut c.queued)
+        if result is .Err(e) {
+            c.stopping = true
+            for r in queue { out.reply(r.to, .Err(e.clone())) }
+        } else {
+            c.ready = true
+            if c.agent == .Codex { out.lines.push(r#"{"method":"initialized"}"#) }
+            for r in move queue { c.request(move r, mut out) }
+        }
+        return
+    }
+    if c.agent == .Claude { companion.claude.reply(mut c, move req, move result, mut out) }
+    else if c.agent == .Codex { companion.codex.reply(mut c, wire, move req, move result, mut out) }
+    else {
+        if wire == "session/new" && result is .Ok(reply) && text(reply, "sessionId") is .Some(session) {
+            c.sessions.insert(req.to.key, session)
+        }
+        out.reply(req.to, move result)
+    }
+}
+
+pub fn Client.expire(mut c: Client, now: u64) -> Output {
+    c.now = now
+    let out = Output {}
+    let expired: Vec<str> = []
+    c.waiting.for_each { id, pending =>
+        if pending.deadline != std.u64.MAX && now >= pending.deadline { expired.push(id.clone()) }
+    }
+    let message = "${c.agent.process()} didn’t answer."
+    for id in expired { c.reply(id, .Err(message.clone()), mut out) }
+    out
+}
+
+priv fn pick(choices: [std.json.Value], prefix: str) -> Option<std.json.Value> {
+    for o in choices {
+        if string(o, "kind").starts_with(prefix) { return (try o.get("optionId")).ok() }
+    }
+    .None
+}
+
+pub fn Client.respond(mut c: Client, id: std.json.Value, choices: [std.json.Value], allow: bool, mut out: Output) {
+    if c.agent == .Claude { companion.claude.respond(mut c.claude, id, allow, mut out); return }
+    if c.agent == .Codex { companion.codex.respond(id, allow, mut out); return }
+    let choice = if allow { pick(choices, "allow_once") } else { pick(choices, "reject") }
+    if allow && choice.is_none() { choice = pick(choices, "allow") }
+    let outcome = if choice is .Some(option) { "{\"outcome\":\"selected\",\"optionId\":${option.encode()}}" }
+        else { r#"{"outcome":"cancelled"}"# }
+    out.lines.push("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":{\"outcome\":$outcome}}")
+}
+
+// Only the kind counts. A delete, move or outside edit may carry a diff too.
+pub fn Client.decide(mut c: Client, session: str, move id: std.json.Value, move call: std.json.Value,
+    move choices: Vec<std.json.Value>, mut out: Output) {
+    let kind = string(call, "kind")
+    if companion.agents.allows(kind) {
+        c.respond(id, choices, true, mut out)
+        return
+    }
+    let route = c.route(session)
+    if route is .Some(key) {
+        if c.agent.edits() && kind == "edit" {
+            out.landed.push(.Event { key, event: .Permission { id, call, options: choices } })
+            return
+        }
+    }
+    c.respond(id, choices, false, mut out)
+    if route is .Some(key) {
+        out.update(key, obj([("sessionUpdate", .Str("mdow_declined")), ("toolCall", call)]))
+    }
+}
+
+pub fn unsupported(id: std.json.Value, method: str, rpc: bool) -> str {
+    let version = if rpc { "\"jsonrpc\":\"2.0\"," } else { "" }
+    let message = std.json.encode("Mdow doesn’t offer $method.")
+    "{$version\"id\":${id.encode()},\"error\":{\"code\":-32601,\"message\":$message}}"
+}
+
+pub fn Client.line(mut c: Client, bytes: [u8]) -> Output {
+    let out = Output {}
+    if c.stopping { return out }
+    let .Ok(v) = try std.json.Value.parse_bytes(bytes) else { return out }
+    if c.agent == .Claude {
+        if string(v, "type") == "control_response" {
+            let r = field(v, "response")
+            let result: Result<std.json.Value, str> = if string(r, "subtype") == "error" {
+                .Err(explain(.Claude, text(r, "error") ?? "Claude Code refused."))
+            } else { .Ok(r.get("response") ?? obj([])) }
+            c.reply(string(r, "request_id"), move result, mut out)
+        } else { companion.claude.receive(mut c.claude, v, mut out) }
+        return out
+    }
+    let method = text(v, "method")
+    if (try v.get("id")).ok() is .Some(id) {
+        if method is .Some(m) {
+            let params = field(v, "params")
+            if c.agent == .Codex { out.checks.push(.Codex { id: .Some(id.clone()), method: m.clone(), params }) }
+            else if m != "session/request_permission" { out.lines.push(unsupported(id, m, true)) }
+            else {
+                c.decide(string(params, "sessionId"), id.clone(), params.get("toolCall") ?? obj([]), array(params, "options"), mut out)
+            }
+        } else if id.as_i64() is .Some(n) {
+            let result: Result<std.json.Value, str> = if v.get_view("error") is .Some(e) {
+                let fallback = if c.agent == .Codex { "Codex returned an error." } else { "The agent returned an error." }
+                .Err(explain(c.agent, text(e, "message") ?? fallback))
+            } else { .Ok(v.get("result") ?? obj([])) }
+            c.reply("$n", move result, mut out)
+        }
+    } else if method is .Some(m) {
+        let params = field(v, "params")
+        if c.agent == .Codex { companion.codex.notification(mut c, m, params, mut out) }
+        else if m == "session/update" && text(params, "sessionId") is .Some(s) &&
+            c.route(s) is .Some(key) && params.get_view("update") is .Some(update) {
+            out.update(key, update.to_owned())
+        }
+    }
+    out
+}
+
+pub fn Client.inspect(mut c: Client, check: Check, mut out: Output) needs { std.sys.Fs } {
+    match check {
+        .Claude(message) => companion.claude.permission(mut c, message, mut out)
+        .Codex { id, method, params } => companion.codex.inspect(mut c, id, method, params, mut out)
+    }
+}
+
+pub fn Client.cancel(mut c: Client, key: u64, close: bool, mut out: Output) {
+    if c.agent == .Claude {
+        if close { c.stopping = true } else { companion.claude.interrupt(mut c, mut out) }
+    } else if c.sessions.get_cloned(key) is .Some(session) {
+        if c.agent == .Codex { companion.codex.interrupt(mut c, key, session, close, mut out) }
+        else { out.lines.push("{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${std.json.encode(session)}}}") }
+    }
+    if close {
+        let _ = c.sessions.remove(key)
+        c.queued.retain { r => r.to.key != key }
+        let dead: Vec<str> = []
+        c.waiting.for_each { id, p =>
+            if p.request.to.key == key && p.request.method != "initialize" && p.request.method != "model/list" { dead.push(id.clone()) }
+        }
+        for id in dead { let _ = c.waiting.remove(id) }
+    }
+}
+
+pub fn Client.exit(mut c: Client, errors: str) -> Output {
+    let out = Output {}
+    let message = stopped(c.agent, errors)
+    for r in c.queued { out.reply(r.to, .Err(message.clone())) }
+    c.waiting.for_each { _, p =>
+        if p.request.method != "initialize" && p.wire != "turn/start" && p.wire != "model/list" { out.reply(p.request.to, .Err(message.clone())) }
+    }
+    if c.claude.turn is .Some(to) { out.reply(to, .Err(message.clone())) }
+    for t in c.codex.threads.values_view() {
+        if t.done is .Some(to) { out.reply(to, .Err(message.clone())) }
+    }
+    for key in c.sessions.keys_view() { out.landed.push(.Exited(key)) }
+    c.stopping = true
+    c.sessions.clear()
+    c.waiting.clear()
+    c.queued = []
+    c.claude.turn = .None
+    c.codex.threads.clear()
+    out
+}
