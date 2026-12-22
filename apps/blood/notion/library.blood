@@ -1,0 +1,245 @@
+namespace notion.library
+
+@derive(Copy, Eq, std.Json)
+pub enum Kind { Page, Row, Database }
+
+@derive(Eq, std.Json)
+pub struct Entry {
+    pub id: str = ""
+    pub title: str = ""
+    pub parent: Option<str> = .None
+    pub kind: Kind = .Page
+    pub tracker: bool = false
+    pub edited: i64 = 0
+    pub opened: i64 = 0
+}
+
+pub fn plain_id(id: str) -> str { id.replace("-", "").ascii_lower_str() }
+
+priv fn field(v: std.json.Value, key: str) -> Option<str> {
+    v.get_view(key)?.as_str()
+}
+
+priv fn plain_text(rich: Option<view std.json.Value>) -> str {
+    let text = ""
+    if rich is .Some(parts) && parts.is_array() {
+        for i in 0..parts.len() {
+            if parts.at_view(i) is .Some(part) {
+                text.push(field(part, "plain_text") ?? "")
+            }
+        }
+    }
+    let out = ""
+    let space = false
+    for c in text.chars() {
+        if std.text.is_whitespace(std.text.Char(c)) {
+            space = !out.is_empty()
+        } else {
+            if space { out.push(" ") }
+            space = false
+            out.push_scalar(c)
+        }
+    }
+    if out.is_empty() { "Untitled" } else { out }
+}
+
+priv fn page_title(props: std.json.Value) -> Option<str> {
+    let .Object { keys, values } = props else { return .None }
+    let best: Option<u64> = .None
+    for i in 0..values.len() {
+        if field(values.get(i), "type") == .Some("title") {
+            if best is .Some(j) && keys.get(i) >= keys.get(j) { continue }
+            best = .Some(i)
+        }
+    }
+    .Some(plain_text(values.get(best?).get_view("title")))
+}
+
+pub fn Entry.from_json(v: std.json.Value) -> Option<Entry> {
+    if v.get_view("in_trash") is .Some(t) && t.as_bool() == .Some(true) { return .None }
+    let database = match field(v, "object")? {
+        "data_source" => true,
+        "page" => false,
+        _ => return .None,
+    }
+    let title = if database { plain_text(v.get_view("title")) } else { page_title(v.get_view("properties")?)? }
+    let own = v.get_view("parent")
+    let row = own is .Some(p) && p.get_view("data_source_id").is_some()
+    let source = if database && v.get_view("database_parent").is_some() { v.get_view("database_parent") } else { own }
+    let parent: Option<str> = .None
+    if source is .Some(p) {
+        for key in ["page_id", "data_source_id", "database_id"] {
+            if field(p, key) is .Some(id) {
+                parent = .Some(plain_id(id))
+                break
+            }
+        }
+    }
+    let kind = field(v, "database_type") ?? ""
+    .Some(Entry {
+        id: plain_id(field(v, "id")?), title, parent,
+        kind: if database { .Database } else if row { .Row } else { .Page },
+        tracker: kind is "tasks" | "projects" | "sprints" | "github_prs",
+        edited: seconds(field(v, "last_edited_time") ?? "") ?? 0,
+    })
+}
+
+pub struct Library {
+    pub workspace: str = ""
+    pub name: str = ""
+    pub owner: str = ""
+    pub ntn: bool = false
+    pub pinned: bool = false
+    pub listed: i64 = 0
+    priv entries: Vec<Entry> = []
+    priv at: Map<str, u64> = Map.new<str, u64>()
+}
+
+@derive(std.Json)
+priv struct Saved {
+    priv workspace: str = ""
+    priv name: str = ""
+    priv owner: str = ""
+    priv ntn: bool = false
+    priv pinned: bool = false
+    priv entries: Vec<Entry> = []
+    priv listed: i64 = 0
+}
+
+pub fn Library.new() -> Library { Library {} }
+
+pub fn Library.decode(json: str) -> Library fails { std.json.Bad } {
+    let s = std.json.decode<Saved>(json)?
+    let lib = Library { workspace: s.workspace, name: s.name, owner: s.owner,
+        ntn: s.ntn, pinned: s.pinned, listed: s.listed, entries: s.entries }
+    lib.settle()
+    lib
+}
+
+pub fn Library.encode(lib: Library) -> str {
+    std.json.encode(Saved { workspace: lib.workspace.clone(), name: lib.name.clone(),
+        owner: lib.owner.clone(), ntn: lib.ntn, pinned: lib.pinned,
+        listed: lib.listed, entries: lib.entries.clone() })
+}
+
+pub fn Library.belongs_to(lib: Library, who: notion.api.Identity) -> bool {
+    lib.workspace == who.workspace && lib.owner == who.owner && !who.owner.is_empty()
+}
+
+pub fn Library.entries(lib: Library) -> [Entry] { lib.entries.view_of() }
+
+pub fn Library.get(lib: Library, id: str) -> Option<view Entry> from { lib } {
+    lib.entries.get_view(lib.at.lookup(id)?)
+}
+
+pub fn Library.pages(lib: Library) -> Vec<view Entry> {
+    let pages: Vec<view Entry> = []
+    for i in 0..lib.entries.len() {
+        let e: view Entry = lib.entries[i]
+        if e.kind != .Database && !e.title.is_empty() {
+            pages.push(e)
+        }
+    }
+    pages
+}
+
+pub fn Library.newest(lib: Library) -> i64 {
+    if lib.entries.is_empty() { 0 } else { lib.entries[0].edited }
+}
+
+pub fn Library.settle(mut lib: Library) {
+    lib.entries.sort_by { a, b => b.edited.cmp(a.edited) }
+    lib.at.clear()
+    for i in 0..lib.entries.len() { lib.at.insert(lib.entries[i].id.clone(), i) }
+}
+
+pub fn Library.add(mut lib: Library, move found: Vec<Entry>) {
+    for e in move found {
+        if lib.at.lookup(e.id) is .Some(i) {
+            e.opened = lib.entries[i].opened
+            lib.entries[i] = e
+        } else {
+            lib.at.insert(e.id.clone(), lib.entries.len())
+            lib.entries.push(e)
+        }
+    }
+    lib.settle()
+}
+
+pub fn Library.retain(mut lib: Library, keep: Entry -> bool) {
+    lib.entries.retain(keep)
+    lib.settle()
+}
+
+pub fn Library.opened(mut lib: Library, id: str, now: i64) {
+    if lib.at.lookup(id) is .Some(i) {
+        lib.entries[i].opened = now
+    } else {
+        lib.add([Entry { id: id.clone(), opened: now }])
+    }
+}
+
+pub fn Library.recent(lib: Library, n: u64) -> Vec<view Entry> {
+    let out: Vec<view Entry> = []
+    for i in 0..lib.entries.len() {
+        let e: view Entry = lib.entries[i]
+        if e.opened > 0 && e.kind != .Database && !e.title.is_empty() { out.push(e) }
+    }
+    out.sort_by { a, b => b.opened.cmp(a.opened) }
+    out.truncate(n)
+    for i in 0..lib.entries.len() {
+        if out.len() == n { break }
+        let e: view Entry = lib.entries[i]
+        if e.opened == 0 && e.kind != .Database && !e.title.is_empty() && !lib.is_tracked(e) { out.push(e) }
+    }
+    out
+}
+
+pub fn Library.is_tracked(lib: Library, e: Entry) -> bool {
+    if e.parent is .Some(id) && lib.get(id) is .Some(p) { return e.kind == .Row && p.tracker }
+    false
+}
+
+pub fn Library.place(lib: Library, e: Entry) -> str {
+    let above: Vec<str> = []
+    let parent = e.parent.clone()
+    while above.len() < 2 {
+        let .Some(id) = parent else { break }
+        let .Some(p) = lib.get(id) else { break }
+        above.push(p.title.clone())
+        parent = p.parent.clone()
+    }
+    above.reverse()
+    std.text.join(above, " / ")
+}
+
+priv fn number(iso: str, start: u64, end: u64) -> Option<i64> {
+    if end > iso.len() || !iso.is_char_boundary(start) || !iso.is_char_boundary(end) { return .None }
+    (try std.num.parse_i64(iso[start..end])).ok()
+}
+
+pub fn seconds(iso: str) -> Option<i64> {
+    let y = number(iso, 0, 4)?
+    let m = number(iso, 5, 7)?
+    let d = number(iso, 8, 10)?
+    let h = number(iso, 11, 13)?
+    let min = number(iso, 14, 16)?
+    let s = number(iso, 17, 19) ?? 0
+    if m <= 2 { y -= 1 }
+    let year = (y % 400 + 400) % 400
+    let era = (y - year) / 400
+    let day = (153 * ((m + 9) % 12) + 2) / 5 + d - 1
+    let days = era * 146_097 + year * 365 + year / 4 - year / 100 + day - 719_468
+    .Some(days * 86_400 + h * 3600 + min * 60 + s)
+}
+
+pub fn ago(then: i64, now: i64) -> str {
+    let s = now.saturating_sub(then)
+    if then == 0 { "" }
+    else if s < 60 { "just now" }
+    else if s < 3600 { "${s / 60}m ago" }
+    else if s < 86_400 { "${s / 3600}h ago" }
+    else if s < 2_592_000 { "${s / 86_400}d ago" }
+    else if s < 31_536_000 { "${s / 2_592_000}mo ago" }
+    else { "${s / 31_536_000}y ago" }
+}
