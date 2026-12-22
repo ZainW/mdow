@@ -123,8 +123,11 @@ priv fn shot(mut s: State, out: str, json: str, row: u64, top: f32, at: (f32, f3
     w.prefer(.Instant)
     let now: u64 = 1_000_000_000
     settle(mut s, mut w, mut sh, mut now)
-    if row < s.d.rows.len() { s.list.scroll_to(s.d.rows[row], top.to_f64()) }
-    settle(mut s, mut w, mut sh, mut now)
+    // Again once what's there has its pictures: before, the page may be too short to go so far.
+    for _ in 0..3 {
+        if row < s.d.rows.len() { s.list.scroll_to(s.d.rows[row], top.to_f64()) }
+        settle(mut s, mut w, mut sh, mut now)
+    }
     if at.0 >= 0.0 {
         w.input_with(mut s, .Move { x: at.0, y: at.1 }, draw, on)
         settle(mut s, mut w, mut sh, mut now)

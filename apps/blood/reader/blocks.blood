@@ -288,7 +288,8 @@ priv fn alert(c: Ctx, mut pen: kit.Pen, mut n: u64, kind: doc.AlertKind, title: 
             if !icon_only {
                 v.row("title", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                     kit.icon(mut v, "icon", alert_icon(kind), std.f32.round(st.size * 0.95), tint)
-                    kit.label(mut v, "name", named, kit.sans(size, kit.SEMIBOLD), tint)
+                    let ty = kit.sans(size, kit.SEMIBOLD).tracked(0.6)
+                    let _ = kit.para_with(mut v, "name", named, [], ty, tint, kit.Wrap { width: std.num.min(kit.width_of(mut v, named, ty) + 1.0, width - 54.0 - size), single: true })
                 }
             }
             v.row("body", ui.Box {}) { mut v =>
@@ -343,8 +344,10 @@ priv fn list_of(c: Ctx, mut pen: kit.Pen, mut n: u64, l: doc.List, width: f32, i
                     } else {
                         let bullet = if depth == 0 { "•" } else if depth == 1 { "◦" } else { "▪" }
                         // Charter has only the first of them, and Blood doesn't look for the others elsewhere.
-                        let ty = if depth == 0 { st.body_type(400.0) } else { kit.sans(st.size, kit.REGULAR).lh_pt(line) }
-                        kit.line_aligned(mut v, "bullet", bullet, ty, p.secondary, .Fixed(marker), .Center)
+                        let ty = st.body_type(400.0)
+                        let other = kit.Span { from: 0, to: bullet.len(), ty: kit.sans(st.size, kit.REGULAR).lh_pt(line), color: p.secondary }
+                        let own: Vec<kit.Span> = if depth == 0 { [] } else { [other] }
+                        let _ = kit.para_with(mut v, "bullet", bullet, own, ty, p.secondary, kit.Wrap { width: marker, align: .Center })
                         v.decorative()
                     }
                 }
@@ -532,7 +535,7 @@ priv fn missing(i: doc.Image, width: f32, mut v: ui.View<reader.Msg>) -> Shot {
     let label = reader.inline.trim(i.alt).to_owned()
     if label.is_empty() { label = i.src.name() }
     if label.is_empty() { label = "Image" }
-    let wide = std.f32.ceil(kit.width_of(mut v, label, kit.sans(12.0, kit.MEDIUM))) + 43.0
+    let wide = kit.width_of(mut v, label, kit.sans(12.0, kit.MEDIUM)) + 41.0
     Shot { size: (std.num.min(wide, width), 30.0), missing: move label }
 }
 

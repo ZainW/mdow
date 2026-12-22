@@ -4,7 +4,7 @@
     python3 -I reader/tools/parity.py GALLERY [SCENE ...]
 
 from apps/blood, after tools/refs.sh. Each document pane in a reference is drawn again at its size
-with its first row where Rust has it, and scored: how far each text stands from Rust's, and how many
+with its top row where Rust has it, and scored: how far each text stands from Rust's, and how many
 pixels differ. Leaves each pair and its difference in ~/.cache/mdow-blood-parity/reader/."""
 
 import json
@@ -39,7 +39,8 @@ def texts(elements, rects):
     out = []
     for e in elements:
         words = clean(e.get("text") or "")
-        if words:
+        # Rust lists a paragraph's links again as parts of it, and labels that aren't showing.
+        if words and e["role"] not in ("link", "button") and words not in ("Copy", "Copied", *"•◦▪"):
             out.append((words, rects(e)))
     return out
 
@@ -52,7 +53,8 @@ def run(gallery, name, theme):
         px, py, w, h = pane["rect"]
         number = pane["key"][7:]
         rows = [(int(m[1]), e["rect"]) for e in ref if (m := re.fullmatch(rf"p{number}r(\d+)", e.get("key") or ""))]
-        first, at = rows[0]
+        # The row at the top of the pane: Rust also builds rows above it.
+        first, at = [r for r in rows if r[1][1] <= py][-1]
         stem = OUT / f"{theme}-{name}{'-' + number if len(panes) > 1 else ''}"
         cmd = [gallery, HERE / "parity/docs" / doc, f"{stem}.png", f"{stem}.json", f"{w:g}", f"{h:g}", theme, str(first), f"{at[1] - py:g}"]
         if "--script" in flags:
