@@ -37,19 +37,16 @@ const atRest = (r: number): Body => ({
   gone: false,
 })
 
-export function Pile() {
-  const [round, setRound] = useState(0)
-  return <Desk key={round} onDeal={() => setRound((n) => n + 1)} />
-}
-
 /** Sheets of paper to pick up, move and throw off the desk. */
-function Desk({ onDeal }: { onDeal: () => void }) {
+export function Pile() {
+  const desk = useRef<HTMLDivElement>(null)
   const els = useRef<(HTMLDivElement | null)[]>([])
   const bodies = useRef(SHEETS.map((s) => atRest(s.r)))
   const order = useRef(SHEETS.map((_, i) => i))
   const frame = useRef(0)
   const last = useRef(0)
   const [left, setLeft] = useState(SHEETS.length)
+  const [round, setRound] = useState(0)
 
   useEffect(() => () => cancelAnimationFrame(frame.current), [])
 
@@ -58,6 +55,18 @@ function Desk({ onDeal }: { onDeal: () => void }) {
     const el = els.current[i]!
     el.style.translate = `${x}px ${y}px`
     el.style.rotate = `${r}deg`
+  }
+
+  /** Takes a sheet over from the deal, wherever that has got to. */
+  const take = (i: number) => {
+    const el = els.current[i]!
+    const deal = el.getAnimations()
+    if (deal.length === 0) return
+    const { translate, rotate } = getComputedStyle(el)
+    const [x, y] = translate.split(' ').map(parseFloat)
+    Object.assign(bodies.current[i], { x: x || 0, y: y || 0, r: parseFloat(rotate) || 0 })
+    place(i)
+    deal.forEach((a) => a.cancel())
   }
 
   const clear = (i: number) => {
@@ -101,11 +110,11 @@ function Desk({ onDeal }: { onDeal: () => void }) {
   }
 
   const grab = (i: number) => (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return
-    const el = e.currentTarget
     const b = bodies.current[i]
+    if (e.button !== 0 || b.held) return
+    const el = e.currentTarget
     el.setPointerCapture(e.pointerId)
-    el.getAnimations().forEach((a) => a.cancel())
+    take(i)
     order.current = [...order.current.filter((n) => n !== i), i]
     order.current.forEach((n, z) => (els.current[n]!.style.zIndex = String(z + 1)))
     b.held = true
@@ -115,6 +124,7 @@ function Desk({ onDeal }: { onDeal: () => void }) {
     const box = el.getBoundingClientRect()
     const side = y < box.top + box.height / 2 ? 1 : -1
     const move = (m: globalThis.PointerEvent) => {
+      if (m.pointerId !== e.pointerId) return
       const frames = Math.max(m.timeStamp - t, 1) / FRAME_MS
       const dx = m.clientX - x
       const dy = m.clientY - y
@@ -129,9 +139,16 @@ function Desk({ onDeal }: { onDeal: () => void }) {
       place(i)
     }
     const drop = (u: globalThis.PointerEvent) => {
+      if (u.pointerId !== e.pointerId) return
       b.held = false
       if (u.type === 'pointercancel' || u.timeStamp - t > 80) b.vx = b.vy = 0
       b.vr = b.vx * 0.06 * side
+      // Let go with most of it over the edge, and it falls off.
+      const edge = desk.current!.getBoundingClientRect()
+      const now = el.getBoundingClientRect()
+      const middle = now.left + now.width / 2
+      if (middle < edge.left || middle > edge.right || now.top + now.height / 2 > edge.bottom)
+        b.vy = Math.max(b.vy, THROWN + 1)
       el.removeEventListener('pointermove', move)
       el.removeEventListener('pointerup', drop)
       el.removeEventListener('pointercancel', drop)
@@ -149,15 +166,23 @@ function Desk({ onDeal }: { onDeal: () => void }) {
     })
     if (i === undefined) return
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return clear(i)
+    take(i)
     Object.assign(bodies.current[i], { vx: 26, vy: -13, vr: 2.4 })
     run()
   }
 
+  const deal = () => {
+    bodies.current = SHEETS.map((s) => atRest(s.r))
+    order.current = SHEETS.map((_, i) => i)
+    setLeft(SHEETS.length)
+    setRound((n) => n + 1)
+  }
+
   return (
-    <div className="desk">
+    <div ref={desk} className="desk">
       {SHEETS.map((s, i) => (
         <div
-          key={s.id}
+          key={`${round}-${s.id}`}
           ref={(el) => {
             els.current[i] = el
           }}
@@ -178,7 +203,7 @@ function Desk({ onDeal }: { onDeal: () => void }) {
         <p aria-live="polite">
           <strong>{left}</strong> unread
         </p>
-        <button type="button" onClick={left > 0 ? throwTop : onDeal}>
+        <button type="button" onClick={left > 0 ? throwTop : deal}>
           {left > 0 ? 'Throw one away' : 'More just came in'}
         </button>
       </div>

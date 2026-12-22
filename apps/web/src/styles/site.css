@@ -6,7 +6,7 @@ main :is(h1, h2) {
   font-stretch: 125%;
 }
 main h1 {
-  font-size: clamp(2.75rem, 7vw, 7rem);
+  font-size: clamp(min(2.75rem, 12.5vw), 7vw, 7rem);
   line-height: 0.88;
   letter-spacing: -0.045em;
 }
@@ -32,7 +32,9 @@ main h2 {
   font-size: 1.25rem;
   font-weight: 800;
   line-height: 1.2;
-  transition: scale 150ms ease-out;
+  transition:
+    scale 150ms ease-out,
+    background-color 150ms ease-out;
 }
 .button:active {
   scale: 0.97;
@@ -285,7 +287,7 @@ html[data-platform='linux'] [data-untouched] [value='linux']::before {
 }
 .releases summary {
   display: grid;
-  grid-template-columns: 7rem minmax(0, 1fr) auto;
+  grid-template-columns: 7rem minmax(0, 1fr) auto 1rem;
   align-items: baseline;
   gap: 0.25rem 1rem;
   padding: 1.25rem 1.5rem;
@@ -295,6 +297,16 @@ html[data-platform='linux'] [data-untouched] [value='linux']::before {
 }
 .releases summary::-webkit-details-marker {
   display: none;
+}
+.releases summary::after {
+  content: '+' / '';
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1;
+  text-align: right;
+}
+.releases [open] > summary::after {
+  content: '–' / '';
 }
 .releases h2 {
   font-size: 1.5rem;
@@ -339,6 +351,7 @@ html[data-platform='linux'] [data-untouched] [value='linux']::before {
   display: flex;
   gap: 0.375rem;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   padding-left: 1rem;
   scrollbar-width: none;
 }
@@ -410,6 +423,9 @@ html[data-platform='linux'] [data-untouched] [value='linux']::before {
   object-fit: cover;
   object-position: top;
 }
+.missing-head + h1 {
+  margin-top: 1.5rem;
+}
 .missing h1 {
   font-size: 2.5rem;
 }
@@ -423,24 +439,27 @@ html[data-platform='linux'] [data-untouched] [value='linux']::before {
   margin: 2rem -2.25rem 0;
   border-top: 2px dashed var(--foreground);
 }
-.missing nav a {
+/* The strip turns inside its link, so it can't swing out from under the pointer. */
+.missing nav > * {
   flex: 1;
-  display: grid;
-  place-items: center;
   height: 10rem;
-  background: var(--card);
   font-size: 1.0625rem;
   font-weight: 700;
+}
+.missing nav span {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  background: var(--card);
+  writing-mode: vertical-rl;
   transform-origin: top;
   transition: transform 220ms var(--ease-out);
 }
-.missing nav a + a {
+.missing nav > * + * span {
   border-left: 2px dashed var(--foreground);
 }
-.missing nav span {
-  writing-mode: vertical-rl;
-}
-.missing nav a:active {
+.missing nav :active > span {
   transform: translateY(1.5rem) rotate(5deg);
 }
 
@@ -448,12 +467,19 @@ html[data-platform='linux'] [data-untouched] [value='linux']::before {
   .site-header nav a:not([aria-current='page']):hover,
   .site-footer :is(a, button):hover,
   .folder-turn a:hover,
-  .releases-permalink:hover {
+  .releases-permalink:hover,
+  .releases summary:hover h2 {
     text-decoration: underline;
     text-decoration-thickness: 0.09em;
     text-underline-offset: 0.25em;
   }
-  .missing nav a:not(:active):hover {
+  .button:hover {
+    background: color-mix(in srgb, var(--button) 84%, var(--on-button));
+  }
+  .folder-top nav a:not([aria-current='page']):hover {
+    background: color-mix(in srgb, var(--desk-edge) 60%, var(--card));
+  }
+  .missing nav :hover:not(:active) > span {
     transform: rotate(3deg);
   }
 }
@@ -479,7 +505,7 @@ html[data-platform='linux'] [data-untouched] [value='linux']::before {
     margin-top: 0.5rem;
   }
   .releases summary {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: 1fr auto 1rem;
   }
   .releases summary span {
     grid-column: 1 / -1;
@@ -507,7 +533,7 @@ html[data-platform='linux'] [data-untouched] [value='linux']::before {
   }
   .site-header nav {
     margin-right: -0.3125rem;
-    font-size: 0.9375rem;
+    font-size: 0.875rem;
   }
   .site-header nav a {
     padding-inline: 0.3125rem;
@@ -518,7 +544,7 @@ html[data-platform='linux'] [data-untouched] [value='linux']::before {
     animation: none;
   }
   .button,
-  .missing nav a {
+  .missing nav span {
     transition: none;
   }
 }

@@ -23,7 +23,11 @@ export const Route = createRootRoute({
   head: ({ match, matches }) => ({
     meta: [
       { charSet: 'utf-8' },
-      { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
+      {
+        name: 'viewport',
+        content:
+          'width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content',
+      },
       ...seo({
         // The root is the only match for an address no route handles, and carries
         // the error when a loader throws notFound().
@@ -93,7 +97,7 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
       <head>
         <HeadContent />
       </head>
-      <body className="flex min-h-screen flex-col font-sans">
+      <body className="flex min-h-dvh flex-col font-sans">
         <a
           href="#main"
           className="sr-only z-modal bg-primary text-base font-bold text-primary-foreground focus:not-sr-only focus:fixed focus:left-4 focus:top-[max(1rem,env(safe-area-inset-top))] focus:px-4 focus:py-3"

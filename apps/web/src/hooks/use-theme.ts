@@ -17,9 +17,21 @@ function getSystemTheme(): Theme {
 
 function getStoredPreference(): ThemePreference | null {
   if (typeof window === 'undefined') return null
-  const stored = localStorage.getItem(STORAGE_KEY)
-  if (stored === 'light' || stored === 'dark' || stored === 'system') return stored
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY)
+    if (stored === 'light' || stored === 'dark' || stored === 'system') return stored
+  } catch {
+    // Reading it throws when the browser blocks site data.
+  }
   return null
+}
+
+function storePreference(preference: ThemePreference) {
+  try {
+    localStorage.setItem(STORAGE_KEY, preference)
+  } catch {
+    // The theme still changes, it just isn't remembered.
+  }
 }
 
 function resolveTheme(preference: ThemePreference | null): Theme {
@@ -89,7 +101,7 @@ export function useTheme() {
   }, [])
 
   const setTheme = useCallback((next: ThemePreference) => {
-    localStorage.setItem(STORAGE_KEY, next)
+    storePreference(next)
     const resolved = resolveTheme(next)
     applyTheme(resolved)
   }, [])
@@ -97,7 +109,7 @@ export function useTheme() {
   const toggleTheme = useCallback(() => {
     const current = document.documentElement.classList.contains('dark') ? 'dark' : 'light'
     const next: Theme = current === 'dark' ? 'light' : 'dark'
-    localStorage.setItem(STORAGE_KEY, next)
+    storePreference(next)
     applyTheme(next)
   }, [])
 

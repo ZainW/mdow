@@ -52,6 +52,7 @@ const WAYS: { name: string; verdict: string; view: ReactNode }[] = [
         src={sheet('window-plan')}
         width={1650}
         height={1140}
+        loading="lazy"
         alt="plan.md open in Mdow, with its flowchart drawn and its risk register set as a table"
       />
     ),
@@ -78,8 +79,14 @@ export function Ways() {
             ))}
           </div>
           <figure>
-            <div className="pane">{WAYS[index].view}</div>
-            <figcaption>{WAYS[index].verdict}</figcaption>
+            <div className="pane">
+              {WAYS.map((w, i) => (
+                <div key={w.name} data-off={i === index ? undefined : ''}>
+                  {w.view}
+                </div>
+              ))}
+            </div>
+            <figcaption aria-live="polite">{WAYS[index].verdict}</figcaption>
           </figure>
         </div>
       </div>

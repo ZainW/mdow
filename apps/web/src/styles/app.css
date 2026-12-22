@@ -13,6 +13,27 @@
   font-display: block;
 }
 
+/* Arial at Archivo's measurements, so nothing moves when Archivo arrives. */
+@font-face {
+  font-family: 'Archivo Fallback';
+  src: local('Arial'), local('Liberation Sans'), local('Roboto');
+  font-stretch: 100%;
+  size-adjust: 98.4%;
+  ascent-override: 89.2%;
+  descent-override: 21.3%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: 'Archivo Fallback';
+  src: local('Arial'), local('Liberation Sans'), local('Roboto');
+  font-stretch: 125%;
+  size-adjust: 132.6%;
+  ascent-override: 66.2%;
+  descent-override: 15.8%;
+  line-gap-override: 0%;
+}
+
 /* The pen on the memo and the ticks on the download form. */
 @font-face {
   font-family: 'Red Pen';
@@ -56,8 +77,8 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans:
-    'Archivo', 'Inter Key Symbols', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto,
-    'Helvetica Neue', Arial, sans-serif;
+    'Archivo', 'Inter Key Symbols', 'Archivo Fallback', ui-sans-serif, system-ui, -apple-system,
+    'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono:
     'Geist Mono', 'Inter Key Symbols', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     'Liberation Mono', 'Courier New', monospace;
@@ -203,6 +224,9 @@
 
   html {
     -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+    /* Short pages and the open search dialog have no scrollbar. Keep its place. */
+    scrollbar-gutter: stable;
     text-rendering: optimizeLegibility;
     scroll-padding-top: calc(1rem + env(safe-area-inset-top, 0px));
   }
@@ -233,6 +257,12 @@
   a,
   button {
     touch-action: manipulation;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+  :is(a, button, summary, label):active {
+    opacity: 0.75;
   }
 
   :focus-visible {

@@ -21,10 +21,13 @@ export function Depth() {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const folder = useRef<HTMLInputElement>(null)
+  const request = useRef<AbortController>(null)
   const cm = centimetres(pile)
   const view = views.find((v) => cm < v * 0.82) ?? Math.ceil(cm * 1.25)
 
   const show = (p: PileSize) => {
+    // A slow answer from GitHub mustn't replace what was picked while waiting.
+    request.current?.abort()
     setMessage('')
     setPile(p)
   }
@@ -35,8 +38,12 @@ export function Depth() {
     if (!repo) return setMessage('Type it as owner/name, like rust-lang/rfcs.')
     setBusy(true)
     setMessage('')
+    const asked = new AbortController()
+    request.current = asked
     try {
-      const res = await fetch(`https://api.github.com/repos/${repo}/git/trees/HEAD?recursive=1`)
+      const res = await fetch(`https://api.github.com/repos/${repo}/git/trees/HEAD?recursive=1`, {
+        signal: AbortSignal.any([asked.signal, AbortSignal.timeout(15_000)]),
+      })
       if (res.status === 403 || res.status === 429)
         return setMessage('GitHub has had enough of us for an hour. A folder still works.')
       if (!res.ok) return setMessage(`Couldn’t find a public repo called ${repo}.`)
@@ -53,7 +60,7 @@ export function Depth() {
         partial: truncated,
       })
     } catch {
-      setMessage('Couldn’t reach GitHub. Pick a folder instead.')
+      if (!asked.signal.aborted) setMessage('Couldn’t reach GitHub. Pick a folder instead.')
     } finally {
       setBusy(false)
     }
@@ -87,10 +94,13 @@ export function Depth() {
                 autoCapitalize="off"
                 autoCorrect="off"
                 spellCheck={false}
+                autoComplete="off"
+                enterKeyHint="go"
+                onChange={() => setMessage('')}
                 aria-describedby="pile-message"
               />
               <button type="submit" disabled={busy}>
-                {busy ? 'Stacking' : 'Print it all'}
+                {busy ? 'Stacking…' : 'Print it all'}
               </button>
             </div>
           </form>
