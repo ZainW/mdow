@@ -23,6 +23,17 @@ pub struct View<Msg> {
     request: Option<ui.engine.FieldRequest> = .None
     drag_request: Option<ui.engine.DragRequest> = .None
     input_request: Option<ui.engine.InputRequest> = .None
+    /// `View.rect_of`: the nodes this draw asked about, and where the last frame shown put the
+    /// ones the draw before it asked about.
+    asked: Vec<u64> = []
+    /// Parallel to `asked`: the ask was `View.size_of`, which a move alone leaves true.
+    asked_size: Vec<bool> = []
+    /// `View.last_rect`: asked, and never drawn again for.
+    asked_quiet: Vec<u64> = []
+    /// `View.tell`: what this draw wants said once its frame is laid out.
+    told: Vec<Msg> = []
+    placed: Vec<ui.engine.PlacedAt> = []
+    placed_next: u64 = 0
     input_reply: u8 = 0u8
     is_probe: bool = false
     request_consumed: bool = false
@@ -163,6 +174,11 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.scopes.clear()
     v.hover_trail.clear()
     v.hovered = ui.Id.none()
+    v.asked.clear()
+    v.asked_size.clear()
+    v.asked_quiet.clear()
+    v.told.clear()
+    v.placed_next = 0
     v.reads_viewport = false
     v.reads_hover = false
     v.reads_measure = false
@@ -254,6 +270,124 @@ priv fn fill_hover_trail(d: ui.engine.Decl, hover: ui.Id, mut trail: Vec<ui.Id>)
 fn View.seed_hover<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, hover: ui.Id) {
     v.hovered = hover
     fill_hover_trail(prior, hover, mut v.hover_trail)
+}
+
+/// Where the last layout put node `id`, if the draw before this one asked too. A node's rect is
+/// known only after layout, so the first ask of an id answers `.None`; the scene then draws
+/// again, and that draw has it. The same when an answer turns out wrong (the node grew): one
+/// more draw follows, a few at most. The rect is the laid one, in the window's points, before
+/// motion in flight and the scrolling of a `v.scroll` around it, so its size is what to rely
+/// on. An ask inside a subtree a memo skips is not made, and its answer lapses.
+pub fn View.rect_of<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    if id.is_none() { return .None }
+    v.asked_size.push(false)
+    v.placed_at(id)
+}
+
+/// Like `View.rect_of` for a node's size alone: the node moving (a row of a list being
+/// scrolled) asks for no further draw, only its growing or shrinking does.
+pub fn View.size_of<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> Option<ui.Size> {
+    if id.is_none() { return .None }
+    v.asked_size.push(true)
+    let .Some(r) = v.placed_at(id) else { return .None }
+    .Some(ui.Size { w: r.w, h: r.h })
+}
+
+/// Like `View.rect_of`, and never asks for another draw: where the last layout put node `id`, if
+/// the draw before asked. For a draw that notes where things are and is right by the next one.
+pub fn View.last_rect<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    if id.is_none() { return .None }
+    v.asked_quiet.push(id.bits)
+    v.find_placed(id)
+}
+
+fn View.placed_at<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    v.asked.push(id.bits)
+    v.find_placed(id)
+}
+
+fn View.find_placed<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    let n = v.placed.len()
+    // A draw mostly asks in the order the last one did.
+    for k in 0u64..n {
+        let i = if v.placed_next + k < n { v.placed_next + k } else { v.placed_next + k - n }
+        if v.placed[i].id == id.bits {
+            v.placed_next = if i + 1 < n { i + 1 } else { 0 }
+            return .Some(v.placed[i].at)
+        }
+    }
+    .None
+}
+
+/// Sends `msg` to `on` once this draw's frame is laid out, as a `Cmds.after` of no delay would:
+/// how a draw reports what only it can see (with `View.rect_of`, a size layout gave). Say it
+/// only while the app's state disagrees, or every frame asks for another. A draw the toolkit
+/// runs to look something up (an input's handler, a field) tells nothing.
+pub fn View.tell<Msg>(mut v: ui.View<Msg>, move msg: Msg) {
+    if !v.is_probe { v.told.push(move msg) }
+}
+
+/// Internal to `pkg/ui`: answers what the committed view `prior` asked of `View.rect_of`.
+fn View.seed_rects<Msg>(mut v: ui.View<Msg>, prior: ui.View<Msg>, laid: ui.engine.Laid) {
+    v.placed.clear()
+    for bits in prior.asked {
+        let .Some(ix) = prior.decl.find(ui.Id { bits }) else { continue }
+        let u = ix.to_u64()
+        if u < laid.target.len() { v.placed.push(ui.engine.PlacedAt { id: bits, at: laid.target[u] }) }
+    }
+    for bits in prior.asked_quiet {
+        let .Some(ix) = prior.decl.find(ui.Id { bits }) else { continue }
+        let u = ix.to_u64()
+        if u < laid.target.len() { v.placed.push(ui.engine.PlacedAt { id: bits, at: laid.target[u] }) }
+    }
+}
+
+/// Internal to `pkg/ui`: like `View.seed_rects` for a view about to be drawn over in place,
+/// from its own asks. Call it before the view's `begin`.
+fn View.seed_own_rects<Msg>(mut v: ui.View<Msg>, laid: ui.engine.Laid) {
+    v.placed.clear()
+    for bits in v.asked {
+        let .Some(ix) = v.decl.find(ui.Id { bits }) else { continue }
+        let u = ix.to_u64()
+        if u < laid.target.len() { v.placed.push(ui.engine.PlacedAt { id: bits, at: laid.target[u] }) }
+    }
+    for bits in v.asked_quiet {
+        let .Some(ix) = v.decl.find(ui.Id { bits }) else { continue }
+        let u = ix.to_u64()
+        if u < laid.target.len() { v.placed.push(ui.engine.PlacedAt { id: bits, at: laid.target[u] }) }
+    }
+}
+
+priv fn rect_near(a: ui.Rect, b: ui.Rect) -> bool {
+    std.f32.abs(a.x - b.x) < 0.01 && std.f32.abs(a.y - b.y) < 0.01 && std.f32.abs(a.w - b.w) < 0.01 && std.f32.abs(a.h - b.h) < 0.01
+}
+
+/// Internal to `pkg/ui`: whether layout put a node this draw asked about (`View.rect_of`)
+/// somewhere other than the draw was told.
+fn View.rects_stale<Msg>(v: ui.View<Msg>, laid: ui.engine.Laid) -> bool {
+    let n = v.placed.len()
+    let next: u64 = 0
+    for a in 0u64..v.asked.len() {
+        let bits = v.asked[a]
+        let .Some(ix) = v.decl.find(ui.Id { bits }) else { continue }
+        let u = ix.to_u64()
+        if u >= laid.target.len() { continue }
+        let told = false
+        for k in 0u64..n {
+            let i = if next + k < n { next + k } else { next + k - n }
+            if v.placed[i].id == bits {
+                let was = v.placed[i].at
+                let now = laid.target[u]
+                let same = if v.asked_size[a] { std.f32.abs(was.w - now.w) < 0.01 && std.f32.abs(was.h - now.h) < 0.01 } else { rect_near(was, now) }
+                if !same { return true }
+                next = if i + 1 < n { i + 1 } else { 0 }
+                told = true
+                break
+            }
+        }
+        if !told { return true }
+    }
+    false
 }
 
 /// Internal to `pkg/ui`: captures `hover`'s strict ancestor trail from `v.decl`, calls `v.begin()`,
@@ -1662,6 +1796,13 @@ pub const INPUT_REPLY_NONE: u8 = 0u8
 pub const INPUT_REPLY_SEND: u8 = 1u8
 pub const INPUT_REPLY_TAKE: u8 = 2u8
 pub const INPUT_REPLY_PASS: u8 = 3u8
+
+/// One answer kept for `View.rect_of`.
+@derive(Copy)
+pub struct PlacedAt {
+    id: u64
+    at: ui.Rect
+}
 
 pub struct InputRequest {
     key: u64
