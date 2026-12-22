@@ -1,0 +1,125 @@
+/// Names in the order a person reads them: rune's `text::compare_names`, which asks the system's
+/// ICU. This is the same order worked out from the same weights (`collate/tables.blood`), in
+/// Unicode's root order, which is English's; a language that sorts its own letters another way
+/// (Swedish ä after z) isn't followed.
+namespace data.collate
+
+/// `a` against `b`, case and width aside, accents after letters, and runs of digits by their
+/// value: `file2` before `file10`. What's still equal is ordered by code point.
+pub fn compare_names(a: str, b: str) -> Ordering { compare_weighed(a, weigh(a), b, weigh(b)) }
+
+/// `compare_names` for names weighed already, as a sort asks many times of each.
+pub fn compare_weighed(a: str, x: Key, b: str, y: Key) -> Ordering {
+    let n = std.num.min(x.primary.len(), y.primary.len())
+    for i in 0..n {
+        if x.primary[i] != y.primary[i] { return if x.primary[i] < y.primary[i] { .Less } else { .Greater } }
+    }
+    if x.primary.len() != y.primary.len() { return if x.primary.len() < y.primary.len() { .Less } else { .Greater } }
+    let m = std.num.min(x.secondary.len(), y.secondary.len())
+    for i in 0..m {
+        if x.secondary[i] != y.secondary[i] { return if x.secondary[i] < y.secondary[i] { .Less } else { .Greater } }
+    }
+    if x.secondary.len() != y.secondary.len() { return if x.secondary.len() < y.secondary.len() { .Less } else { .Greater } }
+    std.text.cmp(a, b)
+}
+
+/// A name's weights, letters then accents, each compared as a whole.
+pub struct Key { priv primary: Vec<u32> = [], priv secondary: Vec<u16> = [] }
+
+/// The secondary weight of a letter with no accent.
+priv const PLAIN: u16 = 0x500
+
+pub fn weigh(name: str) -> Key {
+    let key = Key {}
+    let cs: Vec<u32> = []
+    if name.is_ascii() {
+        for i in 0..name.len() { cs.push(name.byte(i).to_u32()) }
+    } else {
+        data.fold.nfd(name, mut cs)
+    }
+    let i: u64 = 0
+    while i < cs.len() {
+        if digit(cs[i]) is .Some(_) {
+            i = weigh_number(cs, i, mut key)
+            continue
+        }
+        if i + 1 < cs.len() && cs[i + 1] >= 0x300 && pair(cs[i], cs[i + 1]) is .Some(at) {
+            weigh_at(PAIRS, at, mut key)
+            i += 2
+            continue
+        }
+        if find(SINGLES, 7, cs[i]) is .Some(at) { weigh_at(SINGLES, at + 4, mut key) } else { weigh_other(cs[i], mut key) }
+        i += 1
+    }
+    key
+}
+
+/// The digits from `from`: how many there are after the zeros they start with, then each.
+priv fn weigh_number(cs: [u32], from: u64, mut key: Key) -> u64 {
+    let start = from
+    while start < cs.len() && digit(cs[start]) == .Some(0) { start += 1 }
+    let end = start
+    while end < cs.len() && digit(cs[end]) is .Some(_) { end += 1 }
+    key.primary.push(DIGIT)
+    key.primary.push((end - start).to_u32())
+    for i in start..end { key.primary.push(digit(cs[i]) ?? 0) }
+    key.secondary.push(PLAIN)
+    end
+}
+
+/// The value of a digit, in the scripts of the table that count in tens.
+priv fn digit(c: u32) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c < 0x660 { return .None }
+    for zero in ZEROS {
+        if c >= zero && c < zero + 10 { return .Some(c - zero) }
+    }
+    .None
+}
+
+priv const ZEROS: [u32; 16] = [0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6, 0xE50, 0xED0, 0xFF10]
+
+/// The weights a table's row says: where they start and how many, from byte `at`.
+priv fn weigh_at(table: [u8], at: u64, mut key: Key) {
+    let start = std.bytes.load_u16_le(table, at).to_u64()
+    for i in 0..table[at + 2].to_u64() {
+        let from = (start + i) * 6
+        let primary = std.bytes.load_u32_le(WEIGHTS, from)
+        let secondary = std.bytes.load_u16_le(WEIGHTS, from + 4)
+        if primary != 0 { key.primary.push(primary) }
+        if secondary != 0 { key.secondary.push(secondary) }
+    }
+}
+
+/// A character with no weight of its own here sorts after those with one, Han first among the
+/// ideographs, each by code point. Control characters don't count at all.
+priv fn weigh_other(c: u32, mut key: Key) {
+    if c < 0x20 || (c >= 0x7F && c < 0xA0) { return }
+    let block: u32 = if c < 0x3400 || (c >= 0xA000 && c < 0xF900) || (c >= 0xFA30 && c < 0x20000) { 0xF0000000 }
+        else if (c >= 0x4E00 && c < 0xA000) || (c >= 0xF900 && c < 0xFA30) { 0xF1000000 }
+        else { 0xF2000000 }
+    key.primary.push(block + c)
+    key.secondary.push(PLAIN)
+}
+
+priv fn find(table: [u8], size: u64, c: u32) -> Option<u64> {
+    let l: u64 = 0
+    let r = table.len() / size
+    while l < r {
+        let m = (l + r) / 2
+        let key = std.bytes.load_u32_le(table, size * m)
+        if key == c { return .Some(size * m) }
+        if key < c { l = m + 1 } else { r = m }
+    }
+    .None
+}
+
+/// Where two characters that sort as one letter say what it weighs.
+priv fn pair(a: u32, b: u32) -> Option<u64> {
+    let i: u64 = 0
+    while i < PAIRS.len() {
+        if std.bytes.load_u32_le(PAIRS, i) == a && std.bytes.load_u32_le(PAIRS, i + 4) == b { return .Some(i + 8) }
+        i += 11
+    }
+    .None
+}
