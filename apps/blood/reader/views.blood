@@ -12,7 +12,7 @@ pub fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.P
     }
     let zoomed: Option<u64> = if page.zoomed is .Some(z) && z.0 == i { .Some(z.1) } else { .None }
     let c = reader.blocks.Ctx {
-        p, st, pane: page.pane, row: i, hits: hits, copied: page.copied, toggled: d.toggled, zoomed
+        p, st, pane: page.pane, row: i, name: d.rows[i], hits: hits, slid: d.slid, copied: page.copied, toggled: d.toggled, zoomed
     }
     let n = reader.blocks.Count {}
     let (top, bottom) = around(d, i, st)
