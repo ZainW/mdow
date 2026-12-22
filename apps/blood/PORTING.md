@@ -23,6 +23,7 @@ agents: read them, never write to them.
 | `notion` | `notion`, `notion.<module>` | `notion/*` less `settings` | `data`, `doc` |
 | `media` | `media`, `media.export`, `media.tex` | `media.rs`, `export.rs` | `look`, `data`, `doc`, `svg` |
 | `kit` | `kit` | what Mdow uses of rune-kit and Rune | `ui` |
+| `reader` | `reader`, `reader.<module>` | `reader/*`, `LoadedDoc` from `app.rs`, `zoom.rs`'s walk over pictures | `kit`, `look`, `media`, `data`, `doc`, `highlights`, `diagrams` |
 | `mdow` (in `app/`) | `mdow`, `mdow.<module>` | everything else | all |
 
 - Blood has no imports: other namespaces are written in full. One Rust file is one Blood file of the

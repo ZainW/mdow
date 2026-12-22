@@ -1,0 +1,329 @@
+/// Opening documents and folders, tabs, history, links and headings.
+namespace mdow
+
+pub fn App.add_tab(mut s: App) -> u64 {
+    let id = s.id()
+    let pane = s.id()
+    let tab = Tab { id, panes: [Pane { id: pane }] }
+    // A new tab shows the same folder, kept current by the watcher: no need to read it again.
+    if s.active < s.tabs.len() {
+        tab.folder = s.tabs[s.active].folder.clone()
+        tab.scan = s.tabs[s.active].scan.clone()
+        if tab.scan is .Some(scan) { tab.files = mdow.sidebar.FilesTree.new(scan.tree) }
+    }
+    s.tabs.push(move tab)
+    s.active = s.tabs.len() - 1
+    s.active
+}
+
+/// Shows document `path` in pane `pane`, keeping its history, or with `new_tab` (⌘ held) in a new
+/// tab, or the tab in front while it's empty; scrolled to `anchor`.
+pub fn App.open_document(mut s: App, mut g: Shared, pane: u64, path: str, anchor: Option<str>, new_tab: bool)
+    needs { std.sys.Fs } {
+    let id = pane
+    if new_tab {
+        s.active = s.tab_for_new_document(true)
+        id = s.here().id
+    }
+    s.navigate(mut g, id, path)
+    if anchor is .Some(anchor) { s.scroll_to_anchor(id, anchor) }
+}
+
+/// `App.open_document` in the pane in front.
+pub fn App.open_in_front(mut s: App, mut g: Shared, path: str, new_tab: bool) needs { std.sys.Fs } {
+    let pane = s.here().id
+    s.open_document(mut g, pane, path, .None, new_tab)
+}
+
+/// The tab a newly opened document goes in: an empty current tab, else (with "open in tabs") a
+/// new one, else the current one. An already open document is selected instead.
+priv fn App.tab_for_new_document(mut s: App, force_new: bool) -> u64 {
+    if s.here().doc.is_none() { return s.active }
+    if force_new || s.prefs.open_in_tabs { s.add_tab() } else { s.active }
+}
+
+pub fn App.open_paths(mut s: App, mut g: Shared, paths: [str]) needs { std.sys.Fs } {
+    for p in paths { s.open_or_select(mut g, p) }
+}
+
+/// Opens `path`, or brings it forward if this window shows it already (opening a folder shows its
+/// README, which may be the next path).
+pub fn App.open_or_select(mut s: App, mut g: Shared, path: str) needs { std.sys.Fs } {
+    let path = data.files.normalize(path)
+    for ti in 0..s.tabs.len() {
+        for p in s.tabs[ti].panes {
+            if p.path() is .Some(open) && open == path { s.active = ti; return }
+        }
+    }
+    if data.files.is_dir(path) { s.set_folder(mut g, path); return }
+    s.active = s.tab_for_new_document(false)
+    let id = s.here().id
+    s.navigate(mut g, id, path)
+}
+
+pub fn App.set_folder(mut s: App, mut g: Shared, folder: str) needs { std.sys.Fs } {
+    let folder = data.files.normalize(folder)
+    let scan = data.files.scan_folder(folder)
+    let first = first_document(scan.tree, folder)
+    let front = s.front()
+    s.tabs[front].folder = .Some(folder.clone())
+    s.tabs[front].files = mdow.sidebar.FilesTree.new(scan.tree)
+    s.tabs[front].scan = .Some(move scan)
+    s.prefs = g.prefs.update { mut p =>
+        p.note_recent(folder)
+        p.sidebar_open = true
+        p.sidebar_mode = .Files
+    }
+    if s.here().doc.is_none() && first is .Some(first) {
+        let id = s.here().id
+        s.navigate(mut g, id, first)
+    }
+    s.watch_dirty = true
+}
+
+/// Shows `path` in the pane in front (the `notion-page` scene).
+pub fn App.show(mut s: App, mut g: Shared, path: str) needs { std.sys.Fs } {
+    let id = s.here().id
+    s.navigate(mut g, id, path)
+}
+
+/// Where pane `p` is reading now, to come back to.
+priv fn Pane.location(p: Pane) -> Option<Location> {
+    let .Some(d) = p.doc else { return .None }
+    let here = Location { path: d.path.clone(), row: p.visible.start }
+    let place = p.list.anchors(1)
+    if !place.is_empty() && d.rows.find_index({ row => row == place[0].name }) is .Some(row) {
+        here.row = row
+        here.offset = place[0].offset
+    }
+    .Some(move here)
+}
+
+/// Shows `path` in pane `id`, keeping history.
+priv fn App.navigate(mut s: App, mut g: Shared, id: u64, path: str) needs { std.sys.Fs } {
+    let path = data.files.normalize(path)
+    let version = s.id()
+    let .Some((ti, pi)) = s.place_of(id) else { return }
+    if s.tabs[ti].panes[pi].path() is .Some(open) && open == path { return }
+    let loaded = reader.LoadedDoc.load(path, version)
+    let ok = loaded.error.is_none()
+    let pane: mut Pane = s.tabs[ti].panes[pi]
+    if pane.location() is .Some(here) {
+        pane.back.push(move here)
+        pane.forward = []
+    }
+    pane.doc = .Some(move loaded)
+    pane.visible = doc.Range {}
+    pane.list.reset()
+    s.find_origin = 0
+    if ok { s.prefs = g.prefs.update { mut p => p.note_recent(path) } }
+    s.assets_dirty = true
+    s.watch_dirty = true
+    s.refresh_find()
+}
+
+pub fn App.open_link(mut s: App, mut g: Shared, pane: u64, href: str, mut tx: Tx) needs { std.sys.Fs } {
+    let .Some(d) = s.document(pane) else { return }
+    let path = d.path.clone()
+    if href.starts_with("#fnref-") {
+        let label = href[7..].clone()
+        if d.doc.blocks.find_index({ b => block_refers(b, label) }) is .Some(row) { s.scroll_to_row(pane, row) }
+        return
+    }
+    if href.starts_with("#fn-") {
+        if footnote_row(d.doc, href[4..]) is .Some((row, _)) { s.scroll_to_row(pane, row) }
+        return
+    }
+    match data.files.resolve_link(href, path) {
+        .Anchor(anchor) => s.scroll_to_anchor(pane, anchor)
+        .External(url) => {
+            // A page's link to itself is to what only Notion shows of it.
+            if g.notion.status() is .On && notion.Link.parse(url) is .Some(link) && g.notion.page_id(path) != .Some(link.id.clone()) {
+                let page = g.notion.page_path(link.id)
+                s.open_document(mut g, pane, page, .None, tx.cmd())
+                tx.focus(reader.scroll_key(s.here().id), false)
+                return
+            }
+            tx.open_url(url)
+        }
+        .Document(target, anchor) => {
+            if !data.files.exists(target) { s.show_missing(target); return }
+            let new_tab = tx.cmd()
+            // Another document, or this one again from its top.
+            if anchor.is_none() && !new_tab { let _ = s.pane_mut(pane) { mut p => p.list.scroll_top() } }
+            s.open_document(mut g, pane, target, anchor, new_tab)
+            tx.focus(reader.scroll_key(s.here().id), false)
+        }
+        .File(target) => {
+            if data.files.exists(target) { tx.push(.Launch(data.platform.open_with_default_app(target))) }
+            else { s.show_missing(target) }
+        }
+    }
+}
+
+pub fn App.scroll_to_anchor(mut s: App, pane: u64, anchor: str) {
+    let .Some(d) = s.document(pane) else { return }
+    let row = d.doc.anchors.lookup(anchor)
+    if row.is_none() { row = d.doc.anchors.lookup(doc.slugify(anchor)) }
+    if row is .Some(row) { s.scroll_to_row(pane, row) }
+}
+
+/// The key row `row` of pane `pane` has in the window.
+pub fn App.row_key(s: App, pane: u64, row: u64) -> Option<str> {
+    let .Some(d) = s.document(pane) else { return .None }
+    if row >= d.rows.len() { return .None }
+    .Some(reader.row_key(pane, d.rows[row]))
+}
+
+pub fn App.scroll_to_row(mut s: App, pane: u64, row: u64) {
+    let _ = s.pane_mut(pane) { mut p =>
+        let .Some(d) = p.doc else { return }
+        if row < d.rows.len() { p.list.scroll_to(d.rows[row], 0.0) }
+    }
+}
+
+// MARK: Tabs
+
+pub fn App.select_tab(mut s: App, i: u64) {
+    if i < s.tabs.len() {
+        s.active = i
+        s.close_find()
+    }
+}
+
+pub fn App.close_tab(mut s: App, i: u64, mut tx: Tx) {
+    if i >= s.tabs.len() { return }
+    if s.tabs.len() == 1 {
+        if s.tabs[0].pane().doc.is_none() { tx.close_window(); return }
+        // Closing the last tab leaves an empty one, as a browser window would.
+        s.tabs = []
+        let _ = s.add_tab()
+    } else {
+        let _ = s.tabs.remove(i)
+        if s.active > i || s.active >= s.tabs.len() { s.active = if s.active > 0 { s.active - 1 } else { 0 } }
+    }
+    s.close_find()
+    s.watch_dirty = true
+}
+
+/// Moves a tab along the strip; the one in front stays in front.
+pub fn App.move_tab(mut s: App, from: u64, to: u64) {
+    if from >= s.tabs.len() || to >= s.tabs.len() { return }
+    let active = s.tab().id
+    let t = s.tabs.remove(from)
+    s.tabs.insert(to, move t)
+    s.active = s.tabs.find_index({ t => t.id == active }) ?? 0
+}
+
+// MARK: Headings
+
+priv fn App.heading_step(mut s: App, forward: bool) {
+    let pane = s.here()
+    let id = pane.id
+    let .Some(d) = pane.doc else { return }
+    let top = pane.visible.start
+    let target: Option<u64> = .None
+    for h in d.doc.headings {
+        if forward && h.row > top { target = .Some(h.row); break }
+        if !forward && h.row < top { target = .Some(h.row) }
+    }
+    if target is .Some(row) { s.scroll_to_row(id, row) }
+}
+
+// MARK: History
+
+priv fn App.history(mut s: App, forward: bool, mut tx: Tx) needs { std.sys.Fs } {
+    let version = s.id()
+    let ti = s.front()
+    let pi = s.tabs[ti].focused()
+    let pane: mut Pane = s.tabs[ti].panes[pi]
+    let id = pane.id
+    let .Some(to) = (if forward { pane.forward.pop() } else { pane.back.pop() }) else { return }
+    if pane.location() is .Some(here) {
+        if forward { pane.back.push(move here) } else { pane.forward.push(move here) }
+    }
+    pane.doc = .Some(reader.LoadedDoc.load(to.path, version))
+    pane.visible = doc.Range {}
+    pane.list.reset()
+    pane.list.scroll_to_anchor(kit.Anchor { name: to.row.to_u32(), offset: to.offset })
+    s.find_origin = to.row
+    s.assets_dirty = true
+    s.watch_dirty = true
+    s.refresh_find()
+    tx.focus(reader.scroll_key(id), false)
+}
+
+pub fn App.can_go(s: App, forward: bool) -> bool {
+    if forward { !s.here().forward.is_empty() } else { !s.here().back.is_empty() }
+}
+
+/// ↑ and ↓ in the document in front.
+pub fn App.scroll_document(mut s: App, by: f32) -> bool {
+    let .Some(d) = s.here().doc else { return false }
+    if d.error.is_some() { return false }
+    let id = s.here().id
+    let now = s.clock
+    s.pane_mut(id) { mut p => p.list.scroll_by(by, now) }
+}
+
+/// Splits the current tab with `path` in the second pane (the `split` scene).
+pub fn App.open_split_of(mut s: App, path: str) needs { std.sys.Fs } {
+    let id = s.id()
+    let ti = s.front()
+    s.tabs[ti].panes.truncate(1)
+    s.tabs[ti].panes.push(Pane { id, doc: .Some(reader.LoadedDoc.load(path, id)) })
+    s.tabs[ti].focus = 1
+    s.assets_dirty = true
+}
+
+/// Opens or closes the `<details>` numbered `id` in pane `pane`'s document.
+pub fn App.toggle_details(mut s: App, pane: u64, id: u64) {
+    let version = s.id()
+    let _ = s.pane_mut(pane) { mut p =>
+        if p.doc is .Some(mut d) {
+            if !d.toggled.remove(id) { let _ = d.toggled.insert(id) }
+            d.version = version
+        }
+    }
+}
+
+priv fn first_document(tree: [data.files.TreeNode], folder: str) -> Option<str> needs { std.sys.Fs } {
+    // A README at the top of the folder, else the first document.
+    for name in ["README.md", "readme.md", "Readme.md", "index.md"] {
+        let p = std.path.join(folder, name)
+        if data.files.is_file(p) { return .Some(move p) }
+    }
+    first_in(tree)
+}
+
+priv fn first_in(nodes: [data.files.TreeNode]) -> Option<str> {
+    for n in nodes {
+        let .Some(inside) = n.children else { return .Some(n.path.clone()) }
+        if first_in(inside) is .Some(p) { return .Some(move p) }
+    }
+    .None
+}
+
+priv fn inlines_refer(list: [doc.Inline], label: str) -> bool {
+    for i in list {
+        if i is .FootnoteRef(l) && l == label { return true }
+        if inlines_refer(i.children(), label) { return true }
+    }
+    false
+}
+
+/// Whether `b` holds a reference to footnote `label`.
+priv fn block_refers(b: doc.Block, label: str) -> bool {
+    let found = false
+    b.inlines { list => if !found && inlines_refer(list, label) { found = true } }
+    b.children { list => for inner in list { if !found && block_refers(inner, label) { found = true } } }
+    found
+}
+
+/// The row footnote `label` is written in, and its place among that row's notes.
+priv fn footnote_row(d: doc.Doc, label: str) -> Option<(u64, u64)> {
+    for row in 0..d.blocks.len() {
+        if d.blocks[row] is .Footnotes(notes) && notes.find_index({ n => n.label == label }) is .Some(i) { return .Some((row, i)) }
+    }
+    .None
+}
