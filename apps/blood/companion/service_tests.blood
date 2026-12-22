@@ -1,0 +1,305 @@
+namespace companion.service
+
+/// Runs only what a test wrote: a script for each agent, and a server of the test's own that
+/// speaks OpenCode's API.
+priv struct Rig { priv orders: std.sync.Channel<Order>, priv landed: std.sync.Channel<(u64, companion.Landed)> }
+
+priv fn Rig.release(move r: Rig) {
+    let Rig { orders, landed } = move r
+    orders.release()
+    landed.release()
+}
+
+/// Turns the window's loop until `done`, for 15 seconds at most. Whether it was.
+priv fn Rig.turn(r: Rig, window: u64, mut c: companion.Companion, done: |companion.Companion| -> bool) -> bool needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + 15_000_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        let _ = c.poll(now.to_f64() / 1.0e9)
+        let jobs = std.mem.take(mut c.jobs)
+        for job in move jobs { let _ = r.orders.send(.{ window, job: move job }) }
+        if done(c) { return true }
+        if now > end { return false }
+        if (move r.landed.recv_timeout(100_000_000)) is .Ok((id, l)) && id == window { c.land(l) }
+    }
+}
+
+priv const MODELS: str = "{\"data\":[{\"id\":\"big\",\"providerID\":\"zen\",\"name\":\"Big\"},{\"id\":\"small\",\"providerID\":\"zen\",\"name\":\"Small\"}]}"
+
+priv fn event(kind: str, data: str) -> str { "data: {\"type\":\"$kind\",\"data\":{\"sessionID\":\"ses_1\"$data}}\n\n" }
+
+/// Speaks OpenCode's API until it's asked for /quit, and notes each request. A prompt gets the
+/// start of a reply, a shell command to decline and an edit to review; the review's answer ends it.
+priv fn open_code(listener: std.os.Fd, heard: std.sync.Channel<str>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let streams = Vec.new_linear<std.os.Fd>()
+    loop {
+        let got = try companion.testing.accept(listener)
+        let .Ok((fd, request)) = move got else { break }
+        let _ = heard.send(request.clone())
+        let path = request.split(" ")[1].clone()
+        if path == "/quit" { std.sys.Net.close_quiet(move fd); break }
+        if path.starts_with("/api/event") {
+            companion.testing.begin_events(fd)
+            streams.push_linear(move fd)
+            continue
+        }
+        let body = if path.starts_with("/api/model/default") { "{\"data\":{\"id\":\"big\",\"providerID\":\"zen\"}}" }
+            else if path.starts_with("/api/model?") { MODELS }
+            else if path.starts_with("/api/provider") { "{\"data\":[{\"id\":\"zen\",\"name\":\"Zen\"}]}" }
+            else if path == "/api/session" { "{\"data\":{\"id\":\"ses_1\"}}" }
+            else { "" }
+        companion.testing.reply(fd, if body.is_empty() { "204 No Content" } else { "200 OK" }, body)
+        std.sys.Net.close_quiet(move fd)
+        let events: Vec<str> = []
+        if path.ends_with("/prompt") {
+            events.push(event("session.execution.started", ""))
+            events.push(event("session.text.delta", ",\"delta\":\"Looking. \""))
+            events.push(event("permission.asked", ",\"id\":\"per_sh\",\"action\":\"shell\",\"resources\":[\"rm\"]"))
+            events.push(event("session.tool.input.started", ",\"id\":\"e\",\"name\":\"edit\""))
+            events.push(event("permission.asked", ",\"id\":\"per_1\",\"action\":\"edit\",\"metadata\":{\"files\":[{\"file\":\"a.md\",\"patch\":\"\"}]},\"source\":{\"id\":\"e\"}"))
+        } else if path.ends_with("/permission/per_1/reply") {
+            if request.contains("once") { events.push(event("session.tool.success", ",\"id\":\"e\",\"content\":[]")) }
+            events.push(event("session.execution.succeeded", ""))
+        }
+        let last = streams.len()
+        if last > 0 { for e in events { companion.testing.chunk(streams[last - 1], e) } }
+    }
+    streams.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn quit(port: u16) needs { std.sys.Net } {
+    let to = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
+    if (move to) is .Ok(fd) {
+        let _ = try std.sys.Net.send(fd, "GET /quit HTTP/1.1\r\n\r\n")
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+test "a turn with OpenCode, from opening the panel to an accepted edit" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("mdow-turn")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let home = temp.path().clone()
+        std.sys.Fs.make_dir_all("$home/bin")?
+        let listener = companion.testing.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        companion.testing.program("$home/bin/opencode", "[ \"$$1\" = --version ] && echo 2.1.0 && exit\necho $$$$ > \"$$HOME/pid\"\necho listening on http://127.0.0.1:$port\nexec sleep 60")?
+        let env = companion.testing.at_home(home)?
+        let r = Rig { orders: std.sync.Channel.unbounded<Order>(), landed: std.sync.Channel.unbounded<(u64, companion.Landed)>() }
+        let heard = std.sync.Channel.unbounded<str>()
+        let prefs = data.prefs.Prefs {}
+        let c = companion.Companion.new(prefs)
+        let other = companion.Companion.new(prefs)
+        let steps: Vec<(str, bool)> = []
+        scope {
+            let server = fork { try open_code(listener, heard) }
+            let service = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(r.orders, "/notion", { id, move l => let _ = r.landed.send((id, move l)) }) } }
+            c.toggle(prefs, .Some("/docs/a.md"), .None)
+            steps.push(("connects", r.turn(1, mut c, { c => !c.models.stale })))
+            steps.push(("models", c.is_available() && c.status is .Some(s) && s.version == .Some("2.1.0") && c.models.current == .Some("zen/big") && c.models.options.len() == 2))
+            c.send(prefs, "Fix it", .{ path: .Some("/docs/a.md") }, 0.0)
+            steps.push(("asks for review", r.turn(1, mut c, { c => c.conversation.pending_change().is_some() })))
+            steps.push(("streams", c.conversation.streaming && c.conversation.messages[1].content == "Looking. " && c.pending_review_paths() == ["/docs/a.md"]))
+            c.review("per_1", .Approve)
+            steps.push(("finishes", r.turn(1, mut c, { c => !c.conversation.streaming })))
+            steps.push(("applies", c.conversation.error.is_none() && c.conversation.messages[1].status == .Some(.Complete)
+                && c.conversation.messages[1].parts.any({ p => p is .Change(ch) && ch.status == .Applied })))
+            // A second question goes to the same session, and stopping it interrupts that.
+            c.send(prefs, "Again", .{ path: .Some("/docs/a.md") }, 0.0)
+            steps.push(("asks again", r.turn(1, mut c, { c => c.conversation.pending_change().is_some() })))
+            c.stop()
+            steps.push(("stops", r.turn(1, mut c, { c => !c.conversation.streaming })))
+            c.select_model(mut prefs, "zen/small")
+            let _ = r.turn(1, mut c, { _ => true })
+            // Another window hears of it, though it never opened its panel.
+            steps.push(("shares", r.turn(2, mut other, { c => c.models.current == .Some("zen/small") && c.is_available() })))
+            other.shutdown()
+            c.shutdown()
+            let _ = r.turn(2, mut other, { _ => true })
+            let _ = r.turn(1, mut c, { _ => true })
+            // The last window's end stops the server.
+            let pid = "$home/cache/mdow-blood/opencode-server.pid"
+            let end = std.sys.Clock.now() + 5_000_000_000
+            while (std.sys.Fs.exists(pid) ?? false) && std.sys.Clock.now() < end { std.sys.Clock.sleep(std.time.millis(20)) }
+            steps.push(("server gone", !(std.sys.Fs.exists(pid) ?? true)))
+            r.orders.close()
+            std.tasks.Task.join_ok(move service)
+            quit(port)
+            std.tasks.Task.join(move server)
+        }
+        r.release()
+        let requests: Vec<str> = []
+        let _ = heard.drain(mut requests)
+        heard.release()
+        let missed = [step.0.clone() for step in steps if !step.1]
+        assert missed == []
+        let lines = [q.split("\r\n")[0].clone() for q in requests]
+        assert lines.any({ l => l.starts_with("PUT /api/experimental/session/ses_1/instructions/entries/mdow") })
+        // The events are listened to before anything is asked.
+        let listens = lines.find_index({ l => l.starts_with("GET /api/event") }) ?? 99
+        let asks = lines.find_index({ l => l.starts_with("POST /api/session/ses_1/prompt") }) ?? 0
+        assert listens < asks
+        assert requests.any({ q => q.contains("/permission/per_sh/reply") && q.contains("reject") })
+        assert requests.any({ q => q.contains("/permission/per_1/reply") && q.contains("The user stopped the response.") })
+        assert lines.any({ l => l.starts_with("POST /api/session/ses_1/interrupt") })
+        assert lines.count({ l => l.starts_with("POST /api/session HTTP") }) == 1
+    }
+}
+
+/// Answers as Claude Code does over its pipes, with an edit to review for each question.
+priv const CLAUDE: str = """
+    while read -r line; do
+      printf '%s\\n' "$$line" >> "$$HOME/lines"
+      id=$$(printf '%s' "$$line" | sed 's/.*"request_id":"\\([^"]*\\)".*/\\1/')
+      case "$$line" in
+        *'"subtype":"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"'$$id'","response":{"models":[{"value":"default","displayName":"Default","supportedEffortLevels":["low","high"]},{"value":"haiku","displayName":"Haiku"}]}}}' ;;
+        *'"type":"control_request"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"'$$id'","response":{}}}' ;;
+        *'"type":"user"'*)
+          echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}}'
+          echo '{"type":"control_request","request_id":"w","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"t","input":{"file_path":"'"$$PWD"'/a.md","content":"new"}}}' ;;
+        *'"control_response"'*) echo '{"type":"result","subtype":"success","stop_reason":"end_turn"}' ;;
+      esac
+    done
+    """
+
+/// Speaks ACP as Cursor's agent does: it reads, tries a command, and stops.
+priv const CURSOR: str = """
+    while read -r line; do
+      printf '%s\\n' "$$line" >> "$$HOME/lines"
+      id=$$(printf '%s' "$$line" | sed 's/^{"jsonrpc":"2.0","id":\\([0-9]*\\).*/\\1/')
+      case "$$line" in
+        *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":'$$id',"result":{"sessionId":"s1","modes":{"currentModeId":"agent","availableModes":[MODES]}}}' ;;
+        *'"method":"session/prompt"'*)
+          prompt=$$id
+          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi"}}}}'
+          echo '{"jsonrpc":"2.0","id":70,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"x","title":"rm","kind":"execute"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}' ;;
+        *'"id":70,"result"'*) echo '{"jsonrpc":"2.0","id":'$$prompt',"result":{"stopReason":"end_turn"}}' ;;
+        *'"method":'*) echo '{"jsonrpc":"2.0","id":'$$id',"result":{}}' ;;
+      esac
+    done
+    """
+
+/// Runs `work` with a service whose `agent` is `script`, and answers the steps that failed and
+/// the lines the script was sent.
+priv fn with_agent(agent: str, script: str, work: |str, Rig, data.prefs.Prefs| -> Vec<(str, bool)>) -> (Vec<str>, str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let temp = std.r#test.TempDir.with_prefix("mdow-agent")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let home = temp.path().clone()
+    std.sys.Fs.make_dir_all("$home/docs")?
+    std.sys.Fs.make_dir_all("$home/notion/x")?
+    companion.testing.program("$home/agent", script)?
+    let env = companion.testing.at_home(home)?
+    let prefs = data.prefs.Prefs { companion_agent: agent.clone() }
+    prefs.companion_agent_commands.insert(agent.clone(), "$home/agent")
+    prefs.companion_efforts.insert("claude/default", "high")
+    let r = Rig { orders: std.sync.Channel.unbounded<Order>(), landed: std.sync.Channel.unbounded<(u64, companion.Landed)>() }
+    let steps = scope {
+        let service = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(r.orders, "$home/notion", { id, move l => let _ = r.landed.send((id, move l)) }) } }
+        let steps = work(home, r, prefs)
+        r.orders.close()
+        std.tasks.Task.join_ok(move service)
+        steps
+    }
+    r.release()
+    ([step.0.clone() for step in steps if !step.1], std.sys.Fs.read_text("$home/lines") ?? "")
+}
+
+test "a turn with Claude waits for the reader before it writes, and never writes to a Notion page" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (missed, lines) = with_agent("claude", CLAUDE) { home, r, prefs =>
+            let steps: Vec<(str, bool)> = []
+            let c = companion.Companion.new(prefs)
+            c.toggle(prefs, .Some("$home/docs/a.md"), .None)
+            steps.push(("connects", r.turn(1, mut c, { c => c.is_available() && c.models.effort == .Some("high") })))
+            steps.push(("models", c.models.options.len() == 2 && c.models.current == .Some("default") && c.models.efforts.len() == 2))
+            c.send(prefs, "Write it", .{ path: .Some("$home/docs/a.md") }, 0.0)
+            steps.push(("asks", r.turn(1, mut c, { c => c.conversation.pending_change().is_some() })))
+            steps.push(("nothing written", c.pending_review_paths() == ["$home/docs/a.md"] && c.conversation.messages[1].content == "Hello"))
+            if c.conversation.pending_change() is .Some(ch) { c.review(ch.permission_id ?? "", .Reject) }
+            steps.push(("ends", r.turn(1, mut c, { c => !c.conversation.streaming })))
+            steps.push(("declined", c.conversation.error.is_none() && c.conversation.messages[1].parts.any({ p => p is .Change(ch) && ch.status == .Rejected })))
+            c.send(prefs, "Write it", .{ path: .Some("$home/notion/x/page.md"), page: true }, 0.0)
+            steps.push(("page ends", r.turn(1, mut c, { c => !c.conversation.streaming })))
+            steps.push(("page not offered", c.conversation.error.is_none() && !c.conversation.messages[3].parts.any({ p => p is .Change(_) })))
+            c.shutdown()
+            let _ = r.turn(1, mut c, { _ => true })
+            steps
+        }?
+        assert missed == []
+        assert lines.split("\"behavior\":\"deny\"").len() == 3 && !lines.contains("\"behavior\":\"allow\"")
+    }
+}
+
+test "a turn with Cursor is kept to reading" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let script = CURSOR.replace("MODES", "{\"id\":\"agent\"},{\"id\":\"ask\"}")
+        let (missed, lines) = with_agent("cursor", script) { home, r, prefs =>
+            let steps: Vec<(str, bool)> = []
+            let c = companion.Companion.new(prefs)
+            c.toggle(prefs, .None, .Some("$home/docs"))
+            steps.push(("connects", r.turn(1, mut c, { c => c.is_available() })))
+            c.send(prefs, "Hello", .{ folder: .Some("$home/docs") }, 0.0)
+            steps.push(("ends", r.turn(1, mut c, { c => !c.conversation.streaming })))
+            steps.push(("replies", c.conversation.messages[1].content == "Hi" && c.conversation.messages[1].status == .Some(.Complete)))
+            steps
+        }?
+        assert missed == []
+        assert lines.contains("session/set_mode") && lines.contains("\"modeId\":\"ask\"")
+        assert lines.contains("mdow-instructions") && lines.contains("\"optionId\":\"no\"") && !lines.contains("\"optionId\":\"yes\"")
+    }
+}
+
+test "an agent without a read-only mode isn't run" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (missed, lines) = with_agent("cursor", CURSOR.replace("MODES", "{\"id\":\"agent\"}")) { home, r, prefs =>
+            let c = companion.Companion.new(prefs)
+            c.send(prefs, "Hello", .{ folder: .Some("$home/docs") }, 0.0)
+            let ended = r.turn(1, mut c, { c => !c.conversation.streaming })
+            [("ends", ended), ("says why", c.conversation.error is .Some(e) && e.contains("no read-only mode"))]
+        }?
+        assert missed == [] && !lines.contains("session/prompt")
+    }
+}
+
+test "an agent that isn't there, or stops, says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (missed, _) = with_agent("cursor", "echo Not signed up >&2; exit 1") { home, r, prefs =>
+            let steps: Vec<(str, bool)> = []
+            let c = companion.Companion.new(prefs)
+            c.toggle(prefs, .None, .Some("$home/docs"))
+            steps.push(("fails", r.turn(1, mut c, { c => c.status is .Some(s) && s.availability == .Failed })))
+            steps.push(("why", c.status is .Some(s) && (s.detail ?? "").contains("Not signed up")))
+            let moved = prefs.clone()
+            moved.companion_agent_commands.insert("cursor", "$home/nowhere")
+            c.follow_default(moved, false)
+            c.connect()
+            steps.push(("missing", r.turn(1, mut c, { c => c.status is .Some(s) && s.availability == .Missing })))
+            steps
+        }?
+        assert missed == []
+    }
+}
+
+test "names the maker of a model" {
+    for (id, name) in [("claude-opus-5-5", "Anthropic"), ("Auto", "Cursor"), ("composer-2", "Cursor"), ("gpt-6", "OpenAI"), ("gemini-3", "Google"), ("grok-5", "xAI"), ("kimi", "Other")] {
+        assert maker(id) == name
+    }
+}
+
+test "the server is let go once nothing uses it" {
+    let r = Runtime { seats: [.{ id: 1, window: 1 }, .{ id: 2, window: 2 }] }
+    rest(mut r, 5)
+    assert r.idle_at.is_none()
+    r.server = .Some(.{ id: 1, url: "http://127.0.0.1:1", password: "p" })
+    rest(mut r, 5)
+    assert r.idle_at == .Some(5 + IDLE_TIMEOUT)
+    r.seats[1].turn = true
+    rest(mut r, 6)
+    assert r.idle_at.is_none()
+    r.seats[1].turn = false
+    r.seats[0].visible = true
+    rest(mut r, 7)
+    assert r.idle_at.is_none()
+}

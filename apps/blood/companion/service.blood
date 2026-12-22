@@ -7,7 +7,7 @@
 /// - Each window has an actor in a task of its own. It owns the window's session, the event
 ///   stream and the turn in flight, and does what the window asks one thing after another.
 ///
-/// Everything a window is told goes through `mail`, so it hears things in the order they happened.
+/// Everything a window is told goes through `news`, so it hears things in the order they happened.
 namespace companion.service
 
 /// How long the server keeps running with every panel closed and nothing in flight.
@@ -30,13 +30,9 @@ pub fn serve(orders: std.sync.Channel<Order>, pages: str, on: |u64, move compani
             let taking = fork { w.take_orders(orders) }
             let hearing = fork { w.hear_agents() }
             let agents = fork { companion.acp.serve(w.asked, w.heard) }
-            // In a scope of its own, as cancelling a task cancels all of its scope.
-            scope {
-                let keeper = fork { w.keep_server() }
-                w.attend(on)
-                std.tasks.Task.cancel(move keeper)
-            }
-            w.asked.close()
+            let hub = fork { w.run() }
+            while (try w.news.recv()) is .Ok(n) { on(n.window, move n.landed) }
+            std.tasks.Task.join_ok(move hub)
             std.tasks.Task.join_ok(move taking)
             std.tasks.Task.join_ok(move agents)
             w.heard.close()
@@ -44,6 +40,19 @@ pub fn serve(orders: std.sync.Channel<Order>, pages: str, on: |u64, move compani
         }
     }
     w.release()
+}
+
+/// Runs the hub and the server until the app quits, then lets the others end.
+priv fn World.run(w: World)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, companion.client.Transport } {
+    // In a scope of its own, as cancelling a task cancels all of its scope.
+    scope {
+        let keeper = fork { w.keep_server() }
+        w.attend()
+        std.tasks.Task.cancel(move keeper)
+    }
+    w.asked.close()
+    w.news.close()
 }
 
 /// `companion.acp` wakes nobody here: a task waits for what it says.
@@ -89,8 +98,6 @@ priv struct Runtime {
 
 priv enum Mail {
     Order(Order)
-    /// For a window to hear.
-    Say(u64, companion.Landed)
     Agent(companion.acp.Landed)
     ServerStopped
     /// An actor has finished.
@@ -98,12 +105,16 @@ priv enum Mail {
     Quit
 }
 
+priv struct News { priv window: u64, priv landed: companion.Landed }
+
 /// A server to start.
 priv struct Want { priv id: u64, priv binary: str, priv dirs: Vec<str> }
 
 priv struct World {
     priv pages: str
+    /// What the hub sees to, and what windows are to hear.
     priv mail: std.sync.Channel<Mail>
+    priv news: std.sync.Channel<News>
     priv runtime: std.sync.Mutex<Runtime>
     /// Starting the server is done by one actor at a time. Counts the servers.
     priv start: std.sync.Mutex<u64>
@@ -122,6 +133,7 @@ priv fn World.new(pages: str) -> World {
     World {
         pages: pages.clone()
         mail: std.sync.Channel.unbounded<Mail>()
+        news: std.sync.Channel.unbounded<News>()
         runtime: std.sync.Mutex.new(Runtime {})
         start: std.sync.Mutex.new(0u64)
         wants: std.sync.Channel.unbounded<Want>()
@@ -135,8 +147,9 @@ priv fn World.new(pages: str) -> World {
 }
 
 priv fn World.release(move w: World) {
-    let World { mail, runtime, start, wants, started, running, dirs, doors, asked, heard, .. } = move w
+    let World { mail, news, runtime, start, wants, started, running, dirs, doors, asked, heard, .. } = move w
     mail.release()
+    news.release()
     let _ = std.sync.Mutex.into_inner(move runtime)
     let _ = std.sync.Mutex.into_inner(move start)
     wants.release()
@@ -150,10 +163,13 @@ priv fn World.release(move w: World) {
 
 priv fn World.post(w: World, move m: Mail) { let _ = w.mail.send(move m) }
 
+/// Tells a window something. It hears things in the order they were said.
+priv fn World.say(w: World, window: u64, move landed: companion.Landed) { let _ = w.news.send(.{ window, landed: move landed }) }
+
 /// Tells every window how `agent` is now. Called with the runtime held, so they hear of changes in
 /// the order they were made.
 priv fn World.announce(w: World, r: Runtime, agent: companion.agents.Agent) {
-    for s in r.seats { w.post(.Say(s.window, .State(r.state(agent)))) }
+    for s in r.seats { w.say(s.window, .State(r.state(agent))) }
 }
 
 /// Lifts out an agent's part of the runtime, to change it. `World.put` puts it back.
@@ -170,10 +186,16 @@ priv fn Runtime.state(r: Runtime, agent: companion.agents.Agent) -> companion.Ag
     else { .{ agent } }
 }
 
+/// The epoch of the window at seat `id`, while it's there.
+priv fn Runtime.epoch_of(r: Runtime, id: u64) -> Option<u64> {
+    for s in r.seats { if s.id == id { return .Some(s.epoch) } }
+    .None
+}
+
 priv fn Runtime.available(r: Runtime) -> bool { r.status is .Some(s) && s.availability == .Available }
 
 /// Decides anew when the server has been idle for long enough.
-priv fn Runtime.rest(mut r: Runtime, now: u64) {
+priv fn rest(mut r: Runtime, now: u64) {
     let used = r.server.is_none() || r.seats.any { s => s.visible || s.turn }
     r.idle_at = if used { .None } else { .Some(now + IDLE_TIMEOUT) }
 }
@@ -226,7 +248,7 @@ priv fn World.ensure_client(w: World) -> companion.client.Client
                 r.server = .Some(server.clone())
                 r.stopping = false
                 r.status = .Some(.{ availability: .Available, version: .Some(found.version.clone()) })
-                r.rest(now)
+                rest(mut r, now)
                 w.announce(r, .OpenCode)
             }
             r.ended != id
@@ -295,17 +317,19 @@ priv linear struct Chair {
     priv task: std.tasks.Task<(), std.tasks.NoError>
 }
 
-/// Hands out what comes in: to the actors, and by `on` to the windows.
-priv fn World.attend(w: World, on: |u64, move companion.Landed|)
+/// Hands out what comes in, until the app quits.
+priv fn World.attend(w: World)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, companion.client.Transport } {
     scope {
         let chairs = Vec.new_linear<Chair>()
         loop {
-            match w.next_mail() {
-                .None => w.stop_now(chairs)
-                .Some(.Quit) => break
-                .Some(.Say(window, landed)) => on(window, landed)
-                .Some(.Order(o)) => {
+            let .Some(mail) = w.next_mail() else {
+                w.stop_now(chairs)
+                continue
+            }
+            match move mail {
+                .Quit => break
+                .Order(o) => {
                     let Order { window, job } = o
                     let id = chair_of(chairs, window) ?? 0
                     if id == 0 {
@@ -320,9 +344,9 @@ priv fn World.attend(w: World, on: |u64, move companion.Landed|)
                     }
                     w.order(mut chairs, id, move job)
                 }
-                .Some(.Agent(l)) => w.route(chairs, l)
-                .Some(.ServerStopped) => tell_all(chairs)
-                .Some(.Gone(id)) => {
+                .Agent(l) => w.route(chairs, l)
+                .ServerStopped => tell_all(chairs)
+                .Gone(id) => {
                     for i in 0..chairs.len() {
                         if chairs[i].id != id { continue }
                         if (move try chairs.swap_remove(i)) is .Ok(c) { c.clear() }
@@ -382,7 +406,7 @@ priv fn World.sit(w: World, window: u64) -> u64 {
     w.runtime.with { mut r =>
         r.next += 1
         r.seats.push(Seat { id: r.next, window })
-        for agent in companion.agents.ALL { w.post(.Say(window, .State(r.state(agent)))) }
+        for agent in companion.agents.ALL { w.say(window, .State(r.state(agent))) }
         r.next
     }
 }
@@ -392,7 +416,7 @@ priv fn World.count_turn(w: World, id: u64, turn: bool) needs { std.sys.Clock } 
     let now = std.sys.Clock.now()
     w.runtime.with { mut r =>
         for s in mut r.seats { if s.id == id { s.turn = turn } }
-        r.rest(now)
+        rest(mut r, now)
     }
 }
 
@@ -400,7 +424,7 @@ priv fn World.count_visible(w: World, id: u64, visible: bool) needs { std.sys.Cl
     let now = std.sys.Clock.now()
     w.runtime.with { mut r =>
         for s in mut r.seats { if s.id == id { s.visible = visible } }
-        r.rest(now)
+        rest(mut r, now)
     }
 }
 
@@ -433,7 +457,7 @@ priv fn World.order(w: World, mut chairs: Vec<Chair>, id: u64, move job: compani
             tell(chairs, id, .Shutdown)
             let last = w.runtime.with { mut r =>
                 r.seats.retain { s => s.id != id }
-                r.rest(now)
+                rest(mut r, now)
                 r.seats.is_empty()
             }
             if last {
@@ -770,7 +794,7 @@ priv fn at_home(directory: str) -> str needs { std.sys.Env } {
     if directory.is_empty() { companion.logic.home() } else { directory.clone() }
 }
 
-priv fn Actor.say(a: Actor, w: World, move l: companion.Landed) { w.post(.Say(a.window, move l)) }
+priv fn Actor.say(a: Actor, w: World, move l: companion.Landed) { w.say(a.window, move l) }
 
 priv fn Actor.update(a: Actor, w: World, move u: companion.types.Update) { a.say(w, .Update(move u)) }
 
@@ -778,7 +802,8 @@ priv fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64
 
 /// Nothing stopped this turn since the window sent it.
 priv fn Actor.live(a: Actor, w: World, epoch: u64) -> bool {
-    w.runtime.with { mut r => r.seats.any { s => s.id == a.id && s.epoch == epoch } }
+    let id = a.id
+    w.runtime.with { mut r => r.epoch_of(id) } == .Some(epoch)
 }
 
 priv fn Actor.begin_turn(mut a: Actor, w: World, started: bool) needs { std.sys.Clock } {
