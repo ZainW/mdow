@@ -147,3 +147,12 @@ priv fn walk_texts(b: doc.Block, mut out: Vec<str>, mut details: Vec<(u64, bool,
 priv fn row_texts_of(cells: [Vec<doc.Inline>], columns: u64, mut out: Vec<str>) {
     for i in 0..columns { out.push(if i < cells.len() { reader.inline.plain(cells[i]) } else { "" }) }
 }
+
+/// Its key in `media.Media`, in palette `palette`.
+pub fn Wanted.key(w: Wanted, palette: u32) -> str {
+    match w {
+        .Image(src) => media.image_key(src)
+        .Math(tex, size) => media.math_key(tex, palette, size)
+        .InlineMath(tex, size) => media.inline_math_key(tex, palette, size)
+    }
+}

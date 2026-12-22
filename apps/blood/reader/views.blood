@@ -3,34 +3,59 @@ namespace reader
 
 /// Draws row `i` of `d`, with the room around it, in a column `st.column` wide between margins of
 /// `side`.
-pub fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.Palette, mut v: ui.View<Msg>) {
+priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.Palette, list: kit.Rows, mut pen: kit.Pen, mut v: ui.View<Msg>) {
     if i >= d.doc.blocks.len() { return }
     let hits: Vec<Hit> = []
-    for k in 0..page.matches.len() {
-        let m = page.matches[k]
-        if m.row == i { hits.push(Hit { text: m.text, range: m.range, current: page.current == .Some(k) }) }
+    // Matches are in reading order.
+    let k: u64 = 0
+    let end = page.matches.len()
+    while k < end {
+        let mid = k + (end - k) / 2
+        if page.matches[mid].row < i { k = mid + 1 } else { end = mid }
+    }
+    while k < page.matches.len() && page.matches[k].row == i {
+        hits.push(Hit { text: page.matches[k].text, range: page.matches[k].range, current: page.current == .Some(k) })
+        k += 1
     }
     let zoomed: Option<u64> = if page.zoomed is .Some(z) && z.0 == i { .Some(z.1) } else { .None }
     let c = reader.blocks.Ctx {
-        p, st, pane: page.pane, row: i, name: d.rows[i], hits: hits, slid: d.slid, copied: page.copied, toggled: d.toggled, zoomed
+        p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, zoomed
     }
-    let n = reader.blocks.Count {}
+    let pictures: u64 = 0
     let (top, bottom) = around(d, i, st)
     v.row(row_key(page.pane, d.rows[i]), ui.Box { justify: .Center, pad: ui.Insets { left: side, right: side, top, bottom } }) { mut v =>
         v.col("block", ui.Box { w: .Fixed(st.column) }) { mut v =>
-            reader.blocks.block(c, mut n, d.doc.blocks[i], st.column, p.text, 0, mut v)
+            reader.blocks.block(c, mut pen, mut pictures, d.doc.blocks[i], st.column, p.text, 0, mut v)
         }
     }
 }
 
-/// Draws `d` in a list that scrolls. Every row is built until the kit has its virtual list.
+/// Draws `d` in the pane's list, which builds the rows in view and near it.
 pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) {
     let (side, column) = measure(page.prefs, page.width)
     let st = ReadStyle { column, ..page.style }
-    v.scroll(scroll_key(page.pane), ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        for i in 0..d.doc.blocks.len() { row(d, page, i, side, st, p, mut v) }
+    let ink = kit.PageInk {
+        selection: p.selection, hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
+        link: p.accent_text, thumb: p.wash(p.text, 0.2)
     }
-    v.name(d.title())
+    let sizing: u64 = 0xCBF29CE484222325
+    for x in [st.size, st.line, st.column] { sizing = (sizing ^ x.to_bits().to_u64()).wrapping_mul(0x100000001B3) }
+    let each = if d.doc.blocks.len() > ESTIMATED_ROWS { average_height(d, st) } else { 0.0 }
+    let look = kit.RowsLook { pane: page.pane, version: d.version, sizing, label: d.title(), ink }
+    kit.rows(mut v, scroll_key(page.pane), page.list, page.selection, d.rows, look,
+        |i| if each > 0.0 { each } else { row_estimate(d, i, st) },
+        |i| pieces(d, page.media, st, p.id, i), said_by_list,
+        |mut v, mut pen, list, i| row(d, page, i, side, st, p, list, mut pen, mut v))
+}
+
+/// What the list has to say, as a message.
+priv fn said_by_list(move act: kit.PageAct) -> Msg {
+    match move act {
+        .Rows(a) => .Rows(move a)
+        .Selection(a) => .Selection(move a)
+        .Link(to) => .Link(move to)
+        .Menu { at, .. } => .Menu(.None, at)
+    }
 }
 
 /// Draws why the document at `path` couldn't be read. `home` is the reader's folder, shown as `~`.

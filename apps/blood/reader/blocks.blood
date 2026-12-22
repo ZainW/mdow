@@ -1,5 +1,6 @@
-/// Blocks drawn on Blood's `ui`. Every text goes through `Ctx.text`, which numbers it, so find can
-/// address a match as row, text and range: `reader.texts` walks the blocks in the same order.
+/// Blocks drawn on Blood's `ui`. Every text goes through `kit.Pen`, which numbers it, so find, copying and
+/// the selection mean the same one: `reader.texts` walks the blocks in the same order. `n` counts the
+/// row's pictures as `reader.pictures` numbers them.
 namespace reader.blocks
 
 /// What the blocks of one row are drawn with.
@@ -8,15 +9,13 @@ pub struct Ctx {
     pub st: reader.ReadStyle
     pub pane: u64
     pub row: u64
-    /// The row's name in `LoadedDoc.rows`, which outlives a reload.
-    pub name: u32
+    pub list: view kit.Rows
+    pub media: view media.Media
     /// The row's find matches.
     pub hits: view Vec<reader.Hit>
     pub copied: Option<u64>
     /// The `<details>` the reader opened or closed.
     pub toggled: view Set<u64>
-    /// How far code and tables wider than the column are scrolled sideways.
-    pub slid: view Map<reader.Slider, f32>
     /// The picture in this row that's open large.
     pub zoomed: Option<u64>
 }
@@ -26,10 +25,6 @@ pub fn slab(mut v: ui.View<reader.Msg>, key: str, w: ui.Sizing, h: ui.Sizing, st
     v.col(key, ui.Box { w, h, style }) { mut v => {} }
     v.decorative()
 }
-
-/// The texts and pictures of the row drawn so far, numbered as `reader.texts` and
-/// `reader.pictures` number them.
-pub struct Count { pub texts: u64 = 0, pub pictures: u64 = 0 }
 
 priv const CLEAR: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
 
@@ -41,11 +36,8 @@ pub struct Setting {
     pub width: f32
     pub align: ui.TextAlign = .Left
     pub anywhere: bool = false
-    /// Code: one line for each of its own, however long, `margin` in from the sides of a box
-    /// `width` wide that it's scrolled `slid` points through.
+    /// Code: one line for each of its own, however long.
     pub single: bool = false
-    pub margin: f32 = 0.0
-    pub slid: f32 = 0.0
 }
 
 /// Adds the ends of `r` to the places a text's look may change.
@@ -64,6 +56,7 @@ pub fn spans(c: Ctx, flat: reader.inline.Flat, base: kit.Type, color: ui.Color) 
     for r in flat.strikes { cut(mut cuts, r) }
     for r in flat.raised { cut(mut cuts, r.range) }
     cuts.sort()
+    let objects = objects(c, flat, base)
     let out: Vec<kit.Span> = []
     let look: u64 = 0
     for i in 1..cuts.len() {
@@ -76,6 +69,7 @@ pub fn spans(c: Ctx, flat: reader.inline.Flat, base: kit.Type, color: ui.Color) 
         for k in 0..flat.links.len() { if inside(flat.links[k].range, from) { span.link = k.to_u32() + 1 } }
         for r in flat.strikes { if inside(r, from) { span.strike = true } }
         for r in flat.raised { if inside(r.range, from) { span.raise = r.by } }
+        for o in objects { if inside(o.0, from) { span.object = .Some(o.1) } }
         out.push(span)
     }
     out
@@ -111,59 +105,60 @@ priv fn dress(c: Ctx, s: reader.inline.Span, base: kit.Type, mut out: kit.Span) 
     }
 }
 
-/// A text with its links, strikes and find highlights. Returns how far it can scroll sideways.
-pub fn text(c: Ctx, mut n: Count, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) -> f32 {
-    let index = n.texts
-    n.texts += 1
+/// The typeset formulas and loaded pictures in `flat`: they stand on the baseline in place of
+/// their text, which selection, copy and find still see.
+priv fn objects(c: Ctx, flat: reader.inline.Flat, base: kit.Type) -> Vec<(doc.Range, kit.Object)> {
+    let out: Vec<(doc.Range, kit.Object)> = []
+    for m in flat.maths {
+        let set = flat.math_size ?? base.size
+        let key = c.media.formula(media.inline_math_key(m.to, c.p.id, set), if c.media.before is .Some(old) { .Some(media.inline_math_key(m.to, old, set)) } else { .None })
+        if c.media.get(key) is .Some(.Ready(image, size)) {
+            let scale = base.size / set
+            let down = c.media.depth(key) * scale
+            out.push((m.range, kit.Object { w: size[0] * scale, up: size[1] * scale - down, down, image }))
+        }
+    }
+    for i in flat.images {
+        if c.media.get(media.image_key(i.src)) is .Some(.Ready(image, size)) && size[0] > 0.0 {
+            let (w, h) = inline_size((size[0], size[1]), base.line_height(), c.st.column)
+            out.push((i.range, kit.Object { w, up: h, image }))
+        }
+    }
+    out
+}
+
+/// A text with its links, strikes and find highlights, which can be selected.
+pub fn text(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
+    let index = pen.count()
     let hits: Vec<kit.Hit> = []
     for i in 0..c.hits.len() {
         let h = c.hits[i]
         if h.text == index { hits.push(kit.Hit { from: h.range.start, to: h.range.end, current: h.current }) }
     }
-    let looks = spans(c, flat, set.ty, set.ink)
-    let laid = kit.lay(mut v, flat.text, looks, set.ty,
-        kit.Wrap { width: set.width, anywhere: set.anywhere, single: set.single, align: set.align })
-    let most = if set.single { std.num.max(laid.width + 2.0 * set.margin - set.width, 0.0) } else { 0.0 }
-    let left = set.margin - std.num.min(set.slid, most)
-    let over = kit.Over {
-        hit_color: c.p.find_match, current_color: c.p.find_current, hit_ink: c.p.text, current_ink: c.p.on_find_current
-    }
-    v.col("t", ui.Box { w: .Fixed(set.width), h: .Fixed(laid.height()) }) { mut v =>
-        kit.paint_over(mut v, flat.text, looks, set.ty, set.ink, laid, left, 0.0, over, hits)
-    }
-    if !flat.links.is_empty() {
-        v.on_input { move e =>
-            match e.kind {
-                .Down { button: .Left, .. } => {
-                    let at = kit.link_at(looks, laid, e.x - e.rect.x - left, e.y - e.rect.y)
-                    if at == 0 { ui.Reply.Pass } else { ui.Reply.Send(reader.Msg.Link(flat.links[at.to_u64() - 1].to.clone())) }
-                }
-                _ => ui.Reply.Pass
-            }
-        }
-    }
-    v.describe(0u8, flat.text)
-    most
+    let to: Vec<str> = []
+    for l in flat.links { to.push(l.to.clone()) }
+    let _ = pen.text(mut v, c.list, "t", flat.text, spans(c, flat, set.ty, set.ink), to, set.ty, set.ink,
+        kit.Wrap { width: set.width, anywhere: set.anywhere, single: set.single, align: set.align }, hits)
 }
 
-priv fn paragraph(c: Ctx, mut n: Count, inlines: [doc.Inline], weight: f32, ink: ui.Color, width: f32, mut v: ui.View<reader.Msg>) {
+priv fn paragraph(c: Ctx, mut pen: kit.Pen, inlines: [doc.Inline], weight: f32, ink: ui.Color, width: f32, mut v: ui.View<reader.Msg>) {
     let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size: c.st.size, base_weight: weight })
-    let _ = text(c, mut n, flat, Setting { ty: c.st.body_type(weight), ink, width }, mut v)
+    text(c, mut pen, flat, Setting { ty: c.st.body_type(weight), ink, width }, mut v)
 }
 
 /// Blocks inside a quote, list item or footnote, the gaps between them `scale` times the body
 /// size per unit: `BLOCK_GAP` is as at the top level.
-pub fn blocks(c: Ctx, mut n: Count, list: [doc.Block], width: f32, ink: ui.Color, depth: u64, scale: f32, mut v: ui.View<reader.Msg>) {
+pub fn blocks(c: Ctx, mut pen: kit.Pen, mut n: u64, list: [doc.Block], width: f32, ink: ui.Color, depth: u64, scale: f32, mut v: ui.View<reader.Msg>) {
     let gaps = doc.gaps(list)
     for i in 0..list.len() {
         let gap = std.f32.round(gaps[i].to_f32() * c.st.size * scale)
         v.col_ix(i, ui.Box { w: .Fixed(width), pad: ui.Insets { top: gap } }) { mut v =>
-            block(c, mut n, list[i], width, ink, depth, mut v)
+            block(c, mut pen, mut n, list[i], width, ink, depth, mut v)
         }
     }
 }
 
-pub fn block(c: Ctx, mut n: Count, b: doc.Block, width: f32, ink: ui.Color, depth: u64, mut v: ui.View<reader.Msg>) {
+pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink: ui.Color, depth: u64, mut v: ui.View<reader.Msg>) {
     let p = c.p
     let st = c.st
     match b {
@@ -172,41 +167,55 @@ pub fn block(c: Ctx, mut n: Count, b: doc.Block, width: f32, ink: ui.Color, dept
             let weight: f32 = if level <= 2 { 700.0 } else { 600.0 }
             let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size, base_weight: weight })
             flat.math_size = .Some(st.heading_size(level))
-            let _ = text(c, mut n, flat, Setting {
+            text(c, mut pen, flat, Setting {
                 ty: kit.reading(size, weight).lh_pt(st.heading_line(level))
                 ink: if level == 6 { p.secondary } else { ink }, width
             }, mut v)
         }
-        .Paragraph(inlines) => paragraph(c, mut n, inlines, 400.0, ink, width, mut v)
-        .Code(chunk) => code(c, mut n, chunk.text(), chunk.source.lang, chunk.part, .Some(chunk.source.id), chunk.source.text, width, mut v)
+        .Paragraph(inlines) => paragraph(c, mut pen, inlines, 400.0, ink, width, mut v)
+        .Code(chunk) => code(c, mut pen, chunk.text().to_owned(), chunk.source.lang, chunk.part, .Some(chunk.source.id), chunk.source.text, width, mut v)
         .Mermaid(src) => if reader.diagram.scene(c, src, width, mut v) is .Some(s) {
-            n.texts += 1
+            pen.skip(1)
             reader.diagram.draw(c, s, width, mut v)
-        } else { code(c, mut n, src, "mermaid", .Whole, .None, src, width, mut v) }
+        } else { code(c, mut pen, src, "mermaid", .Whole, .None, src, width, mut v) }
         .Math(tex) => {
-            let flat = reader.inline.Flat { text: reader.inline.trim(tex).to_owned() }
-            let _ = text(c, mut n, flat, Setting { ty: st.code_type(st.code_size()), ink: p.secondary, width, align: .Center }, mut v)
+            let size = st.math_size()
+            let key = c.media.formula(media.math_key(tex, p.id, size), if c.media.before is .Some(old) { .Some(media.math_key(tex, old, size)) } else { .None })
+            match c.media.get(key) {
+                .Some(.Ready(image, at)) => {
+                    pen.skip(1)
+                    v.row("math", ui.Box { w: .Fixed(width), justify: .Center }) { mut v =>
+                        picture(mut v, "math", image, fit((at[0], at[1]), width), p)
+                        v.name(reader.inline.trim(tex).to_owned())
+                    }
+                }
+                .Some(.Failed(_)) => code(c, mut pen, tex, "latex", .Whole, .None, tex, width, mut v)
+                _ => {
+                    let flat = reader.inline.Flat { text: reader.inline.trim(tex).to_owned() }
+                    text(c, mut pen, flat, Setting { ty: st.code_type(st.code_size()), ink: p.secondary, width, align: .Center }, mut v)
+                }
+            }
         }
         .Quote(list) => {
             let bar = v.style(ui.Style { bg: .Some(p.quote_bar), radius: p.r(1.5) })
             v.row("quote", ui.Box { w: .Fixed(width) }) { mut v =>
                 reader.blocks.slab(mut v, "bar", .Fixed(3.0), .Fill, bar)
                 v.col("in", ui.Box { pad: ui.Insets { left: 15.0, top: 2.0, bottom: 2.0 } }) { mut v =>
-                    blocks(c, mut n, list, width - 18.0, p.secondary, depth, reader.BLOCK_GAP, mut v)
+                    blocks(c, mut pen, mut n, list, width - 18.0, p.secondary, depth, reader.BLOCK_GAP, mut v)
                 }
             }
         }
-        .Alert(kind, title, list) => alert(c, mut n, kind, title, list, width, ink, depth, mut v)
-        .List(l) => list_of(c, mut n, l, width, ink, depth, mut v)
+        .Alert(kind, title, list) => alert(c, mut pen, mut n, kind, title, list, width, ink, depth, mut v)
+        .List(l) => list_of(c, mut pen, mut n, l, width, ink, depth, mut v)
         .Definitions(defs) => {
             let indent = std.f32.round(st.size * 1.4)
             v.col("defs", ui.Box { w: .Fixed(width), gap: st.block_spacing() }) { mut v =>
                 for i in 0..defs.len() {
                     v.col_ix(i, ui.Box { gap: std.f32.round(st.size * 0.25) }) { mut v =>
-                        v.col("term", ui.Box {}) { mut v => paragraph(c, mut n, defs[i].term, 600.0, ink, width, mut v) }
+                        v.col("term", ui.Box {}) { mut v => paragraph(c, mut pen, defs[i].term, 600.0, ink, width, mut v) }
                         for k in 0..defs[i].details.len() {
                             v.col_ix(k, ui.Box { pad: ui.Insets { left: indent } }) { mut v =>
-                                blocks(c, mut n, defs[i].details[k], width - indent, ink, depth, reader.BLOCK_GAP, mut v)
+                                blocks(c, mut pen, mut n, defs[i].details[k], width - indent, ink, depth, reader.BLOCK_GAP, mut v)
                             }
                         }
                     }
@@ -225,11 +234,11 @@ pub fn block(c: Ctx, mut n: Count, b: doc.Block, width: f32, ink: ui.Color, dept
                         kit.icon(mut v, "chevron", if shown { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT },
                             std.f32.round(st.size * 0.9), p.secondary)
                     }
-                    v.col("summary", ui.Box {}) { mut v => paragraph(c, mut n, summary, 400.0, ink, width - indent, mut v) }
+                    v.col("summary", ui.Box {}) { mut v => paragraph(c, mut pen, summary, 400.0, ink, width - indent, mut v) }
                 }
                 if shown {
                     v.col("body", ui.Box { pad: ui.Insets { left: indent, top: st.block_spacing() } }) { mut v =>
-                        blocks(c, mut n, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v)
+                        blocks(c, mut pen, mut n, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v)
                     }
                 }
             }
@@ -238,22 +247,22 @@ pub fn block(c: Ctx, mut n: Count, b: doc.Block, width: f32, ink: ui.Color, dept
                 let hidden: Vec<str> = []
                 for inner in list {
                     reader.texts(inner, mut hidden)
-                    n.pictures += reader.picture_count(inner)
+                    n += reader.picture_count(inner)
                 }
-                n.texts += hidden.len()
+                pen.skip(hidden.len())
             }
         }
-        .Table(t) => reader.table.draw(c, mut n, t, width, ink, mut v)
-        .Images(images) => pictures(c, mut n, images, width, mut v)
+        .Table(t) => reader.table.draw(c, mut pen, t, width, ink, mut v)
+        .Images(images) => pictures(c, mut pen, mut n, images, width, mut v)
         .Rule => {
             let rule = v.style(ui.Style { bg: .Some(p.strong_line) })
             reader.blocks.slab(mut v, "rule", .Fixed(width), .Fixed(1.0), rule)
         }
-        .Footnotes(notes) => footnotes(c, mut n, notes, width, depth, mut v)
+        .Footnotes(notes) => footnotes(c, mut pen, mut n, notes, width, depth, mut v)
     }
 }
 
-priv fn alert(c: Ctx, mut n: Count, kind: doc.AlertKind, title: Option<str>, list: [doc.Block], width: f32, ink: ui.Color, depth: u64,
+priv fn alert(c: Ctx, mut pen: kit.Pen, mut n: u64, kind: doc.AlertKind, title: Option<str>, list: [doc.Block], width: f32, ink: ui.Color, depth: u64,
     mut v: ui.View<reader.Msg>) {
     let p = c.p
     let st = c.st
@@ -289,7 +298,7 @@ priv fn alert(c: Ctx, mut n: Count, kind: doc.AlertKind, title: Option<str>, lis
                     }
                 }
                 v.col("blocks", ui.Box {}) { mut v =>
-                    blocks(c, mut n, list, width - 37.0 - gutter, ink, depth, reader.BLOCK_GAP, mut v)
+                    blocks(c, mut pen, mut n, list, width - 37.0 - gutter, ink, depth, reader.BLOCK_GAP, mut v)
                 }
             }
         }
@@ -308,7 +317,7 @@ priv fn alert_icon(kind: doc.AlertKind) -> kit.Icon {
 
 /// Bullets and numbers share one gutter, so every list's text starts at the same place; a number
 /// too wide for it hangs out to the left, as a browser's list marker does.
-priv fn list_of(c: Ctx, mut n: Count, l: doc.List, width: f32, ink: ui.Color, depth: u64, mut v: ui.View<reader.Msg>) {
+priv fn list_of(c: Ctx, mut pen: kit.Pen, mut n: u64, l: doc.List, width: f32, ink: ui.Color, depth: u64, mut v: ui.View<reader.Msg>) {
     let p = c.p
     let st = c.st
     let marker = std.f32.round(st.size * 1.4)
@@ -340,14 +349,14 @@ priv fn list_of(c: Ctx, mut n: Count, l: doc.List, width: f32, ink: ui.Color, de
                     }
                 }
                 v.col("body", ui.Box {}) { mut v =>
-                    blocks(c, mut n, l.items[i].blocks, width - marker, ink, depth + 1, scale, mut v)
+                    blocks(c, mut pen, mut n, l.items[i].blocks, width - marker, ink, depth + 1, scale, mut v)
                 }
             }
         }
     }
 }
 
-priv fn footnotes(c: Ctx, mut n: Count, notes: [doc.Footnote], width: f32, depth: u64, mut v: ui.View<reader.Msg>) {
+priv fn footnotes(c: Ctx, mut pen: kit.Pen, mut n: u64, notes: [doc.Footnote], width: f32, depth: u64, mut v: ui.View<reader.Msg>) {
     let p = c.p
     let small = Ctx { st: c.st.footnotes(), ..c }
     let line = small.st.body_line()
@@ -358,7 +367,7 @@ priv fn footnotes(c: Ctx, mut n: Count, notes: [doc.Footnote], width: f32, depth
             v.row("fn-${c.pane}-${notes[i].label}", ui.Box {}) { mut v =>
                 kit.line(mut v, "n", "${notes[i].label}.", small.st.body_type(400.0).tabular(), p.tertiary, .Fixed(28.0))
                 v.col("body", ui.Box { w: .Fixed(width - 56.0) }) { mut v =>
-                    blocks(small, mut n, notes[i].blocks, width - 56.0, p.secondary, depth, reader.BLOCK_GAP, mut v)
+                    blocks(small, mut pen, mut n, notes[i].blocks, width - 56.0, p.secondary, depth, reader.BLOCK_GAP, mut v)
                 }
                 // Back to where it's referenced.
                 kit.line_aligned(mut v, "back", "↩", kit.sans(small.st.size, kit.MEDIUM).lh_pt(line), p.accent_text, .Fixed(28.0), .Right)
@@ -372,7 +381,7 @@ priv fn footnotes(c: Ctx, mut n: Count, notes: [doc.Footnote], width: f32, depth
 /// Highlighted code is kept to what's quick to colour.
 priv const MOST_HIGHLIGHTED: u64 = 400_000
 
-priv fn code(c: Ctx, mut n: Count, src: str, lang: str, part: doc.Part, id: Option<u64>, whole: str, width: f32, mut v: ui.View<reader.Msg>) {
+priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: Option<u64>, whole: str, width: f32, mut v: ui.View<reader.Msg>) {
     let p = c.p
     let st = c.st
     let flat = reader.inline.Flat { text: if src.is_empty() { " " } else { src.clone() } }
@@ -401,9 +410,8 @@ priv fn code(c: Ctx, mut n: Count, src: str, lang: str, part: doc.Part, id: Opti
         radii: .Some(ui.CornerRadii { tl: above, tr: above, br: below, bl: below })
     })
     let label: Option<str> = if top && id.is_some() { look.display_name(lang) } else { .None }
-    let at = reader.Slider { row: c.name, text: n.texts }
-    let set = Setting { ty: st.code_type(st.code_size()), ink: p.text, width, single: true, margin: 14.0, slid: c.slid.lookup(at) ?? 0.0 }
-    let most: f32 = 0.0
+    let ty = st.code_type(st.code_size())
+    let inner = std.num.max(widest(mut v, flat.text, ty) + 28.0, width)
     v.stack("code", ui.Box { w: .Fixed(width), style: well }) { mut v =>
         v.col("lines", ui.Box {}) { mut v =>
             if label is .Some(name) {
@@ -413,31 +421,46 @@ priv fn code(c: Ctx, mut n: Count, src: str, lang: str, part: doc.Part, id: Opti
             }
             v.col("src", ui.Box { pad: ui.Insets {
                 top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 }
-            } }) { mut v => most = text(c, mut n, flat, set, mut v) }
+            } }) { mut v =>
+                lines_of(c, mut pen, c.list, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, width, mut v)
+            }
         }
         if top && id is .Some(id) {
             let inset: f32 = if label.is_some() { (reader.CODE_STRIP - reader.COPY_HEIGHT) / 2.0 } else { 6.0 }
             v.row("over", ui.Box { justify: .End, pad: ui.Insets { top: inset, right: 8.0 } }) { mut v => copy_button(c, id, whole, mut v) }
         }
     }
-    v.on_input { move e =>
-        match e.kind {
-            .Down { button: .Right, .. } => if id.is_some() {
-                ui.Reply.Send(reader.Msg.Menu(.Some(whole.clone()), ui.Rect.new(e.x, e.y, 0.0, 0.0)))
+    if top && id.is_some() {
+        v.on_input { move e =>
+            if e.kind is .Down { button: .Right, .. } {
+                ui.Reply.Send(reader.Msg.Menu(.Some(whole.clone()), ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)))
             } else { ui.Reply.Pass }
-            _ => slide(e, at, set.slid, most)
         }
     }
 }
 
-/// Answers the wheel over something scrolled `x` of `most` points sideways: a sideways turn, or
-/// one with Shift held.
-pub fn slide(e: ui.InputEvent, at: reader.Slider, x: f32, most: f32) -> ui.Reply<reader.Msg> {
-    let .Wheel { dx, dy, .. } = e.kind else { return .Pass }
-    let by = if dx != 0.0 { dx } else if e.mods.shift { dy } else { 0.0 }
-    let now = std.num.min(x, most)
-    let next = std.num.clamp(now + by, 0.0, most)
-    if next == now { .Pass } else { .Send(.Slide(at, next)) }
+// Blood refuses blocks inside the one `Pen.sideways` takes, so what it holds is a function.
+priv fn lines_of(c: Ctx, mut pen: kit.Pen, list: kit.Rows, flat: reader.inline.Flat, set: Setting, width: f32, mut v: ui.View<reader.Msg>) {
+    pen.sideways(mut v, list, "wide", width, set.width + 28.0) { mut pen, mut v => padded(c, mut pen, flat, set, mut v) }
+}
+
+priv fn padded(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
+    v.col("lines", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v => text(c, mut pen, flat, set, mut v) }
+}
+
+/// How wide the longest line of `src` is: every letter of a code font is as wide as the next, so
+/// only lines with other characters are measured.
+priv fn widest(mut v: ui.View<reader.Msg>, src: str, ty: kit.Type) -> f32 {
+    let letter = kit.width_of(mut v, "0", ty)
+    let most: f32 = 0.0
+    let from: u64 = 0
+    while from <= src.len() {
+        let to = (try src.find_from("\n", from)).ok() ?? src.len()
+        let line: view str = src[from..to]
+        most = std.num.max(most, if line.is_ascii() && !line.contains("\t") { line.len().to_f32() * letter } else { kit.width_of(mut v, line.to_owned(), ty) })
+        from = to + 1
+    }
+    std.f32.ceil(most)
 }
 
 /// Copy, in the corner of a code block: there while the pointer is over the block, and while it
@@ -466,27 +489,87 @@ pub fn inline_size(size: (f32, f32), line: f32, width: f32) -> (f32, f32) {
     fit(if h > line && h <= line * 2.0 { (w * line / h, line) } else { size }, width)
 }
 
-/// Pictures in a row. Until `media` has them, one that can't be found says so and the rest hold
-/// the place a loading one has.
-priv fn pictures(c: Ctx, mut n: Count, images: [doc.Image], width: f32, mut v: ui.View<reader.Msg>) {
-    let p = c.p
+/// An uploaded picture, its corners barely rounded.
+priv fn picture(mut v: ui.View<reader.Msg>, key: str, image: ui.ImageId, size: (f32, f32), p: look.Palette) {
+    let round = v.style(ui.Style { radius: p.r(2.0) })
+    v.image_styled(key, ui.Size { w: std.num.max(size.0, 1.0), h: std.num.max(size.1, 1.0) }, image, round)
+}
+
+/// One of a row's pictures, as it stands in the line: its size, and what's there.
+priv struct Shot { priv size: (f32, f32), priv image: Option<ui.ImageId> = .None, priv missing: str = "" }
+
+/// Pictures side by side, on as many lines as they take, their feet level.
+priv fn pictures(c: Ctx, mut pen: kit.Pen, mut n: u64, images: [doc.Image], width: f32, mut v: ui.View<reader.Msg>) {
+    let _ = pen
     let single = images.len() == 1
-    let empty = v.style(ui.Style { bg: .Some(p.well), radius: p.r(4.0) })
-    let gone = v.style(ui.Style { bg: .Some(p.well), radius: p.r(6.0), border: .Some(p.line), border_w: 1.0 })
-    v.row("images", ui.Box { w: .Fixed(width), gap: 6.0, align: .End, justify: if single { .Center } else { .Start } }) { mut v =>
-        for i in 0..images.len() {
-            n.pictures += 1
-            if images[i].src is .Missing {
-                let label = reader.inline.trim(images[i].alt).to_owned()
-                if label.is_empty() { label = "Image" }
-                v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(30.0), max_w: width, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: gone }) { mut v =>
-                    kit.say(mut v, "Missing image: $label", 0u8, "")
-                    kit.icon(mut v, "icon", kit.icons.IMAGE_MISSING, 15.0, p.tertiary)
-                    kit.label(mut v, "name", label, kit.sans(12.0, kit.MEDIUM), p.secondary)
-                }
-            } else {
-                v.row_ix(i, ui.Box { w: .Fixed(if single { 160.0 } else { 80.0 }), h: .Fixed(20.0), style: empty }) { mut v => {} }
+    let shots: Vec<Shot> = []
+    for i in images {
+        shots.push(match c.media.get(media.image_key(i.src)) {
+            .Some(.Ready(image, size)) if size[0] > 0.0 => Shot { size: fit((size[0], size[1]), width), image: .Some(image) }
+            .Some(.Failed(_)) => missing(i, width, mut v)
+            _ => if i.src is .Missing { missing(i, width, mut v) } else { Shot { size: (if single { 160.0 } else { 80.0 }, 20.0) } }
+        })
+    }
+    let at: u64 = 0
+    v.col("images", ui.Box { w: .Fixed(width), gap: 6.0 }) { mut v =>
+        while at < shots.len() {
+            let end = at + 1
+            let x = shots[at].size.0
+            while end < shots.len() && x + 6.0 + shots[end].size.0 <= width {
+                x += 6.0 + shots[end].size.0
+                end += 1
             }
+            v.row_ix(at, ui.Box { w: .Fixed(width), gap: 6.0, align: .End, justify: if single { .Center } else { .Start } }) { mut v =>
+                for i in at..end { shot(c, images[i], shots[i], n + i, mut v) }
+            }
+            at = end
+        }
+    }
+    n += images.len()
+}
+
+priv fn missing(i: doc.Image, width: f32, mut v: ui.View<reader.Msg>) -> Shot {
+    let label = reader.inline.trim(i.alt).to_owned()
+    if label.is_empty() { label = i.src.name() }
+    if label.is_empty() { label = "Image" }
+    let wide = std.f32.ceil(kit.width_of(mut v, label, kit.sans(12.0, kit.MEDIUM))) + 43.0
+    Shot { size: (std.num.min(wide, width), 30.0), missing: move label }
+}
+
+/// Picture `index` of the row. It opens large when clicked, or follows the link it's in; while it's
+/// open its place stays empty.
+priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Msg>) {
+    let p = c.p
+    let id = reader.Zoomed { pane: c.pane, row: c.row, index }.id()
+    let at = ui.Box { w: .Fixed(std.num.max(s.size.0, 1.0)), h: .Fixed(std.num.max(s.size.1, 1.0)) }
+    if s.image is .Some(_) && i.link.is_none() && c.zoomed == .Some(index) {
+        v.col("$id-open", at) { mut v => {} }
+        return
+    }
+    let alt = reader.inline.trim(i.alt).to_owned()
+    v.stack(id, at) { mut v =>
+        if i.link is .Some(link) {
+            let said = if !s.missing.is_empty() { "Missing image: ${s.missing}" } else if alt.is_empty() { link.clone() } else { alt.clone() }
+            kit.press(mut v, reader.Msg.Link(link.clone()), said, 0u8, "")
+        } else if s.image is .Some(_) {
+            kit.press(mut v, reader.Msg.Picture(c.row, index), reader.label(i.alt), 0u8, "")
+        } else if !s.missing.is_empty() { kit.say(mut v, "Missing image: ${s.missing}", 0u8, "") }
+        if s.image is .Some(image) {
+            picture(mut v, "picture", image, s.size, p)
+            v.decorative()
+            if i.link.is_none() {
+                let line = v.style(ui.Style { radius: p.r(2.0), border: .Some(reader.edge(p)), border_w: 1.0 })
+                reader.blocks.slab(mut v, "edge", .Fill, .Fill, line)
+            }
+        } else if !s.missing.is_empty() {
+            let gone = v.style(ui.Style { bg: .Some(p.well), radius: p.r(6.0), border: .Some(p.line), border_w: 1.0 })
+            v.row("gone", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: gone }) { mut v =>
+                kit.icon(mut v, "icon", kit.icons.IMAGE_MISSING, 15.0, p.tertiary)
+                kit.line(mut v, "name", s.missing, kit.sans(12.0, kit.MEDIUM), p.secondary, .Fill)
+            }
+        } else {
+            let empty = v.style(ui.Style { bg: .Some(p.well), radius: p.r(4.0) })
+            reader.blocks.slab(mut v, "empty", .Fill, .Fill, empty)
         }
     }
 }

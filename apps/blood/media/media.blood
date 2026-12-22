@@ -71,14 +71,14 @@ priv struct Playing {
 pub struct Media {
     /// What has been asked for and no worker has yet.
     pub jobs: Vec<Job> = []
-    priv assets: Map<str, Asset> = Map.new()
+    assets: Map<str, Asset> = Map.new()
     /// Pictures a worker has made, waiting for the window to take them (`upload`).
-    priv decoding: Vec<Landed> = []
+    decoding: Vec<Landed> = []
     /// Images whose pictures were forgotten, for the window to free.
-    priv dropped: Vec<ui.ImageId> = []
-    priv playing: Vec<Playing> = []
+    dropped: Vec<ui.ImageId> = []
+    playing: Vec<Playing> = []
     /// How far each inline formula reaches below the baseline, in points.
-    priv depths: Map<str, f32> = Map.new()
+    depths: Map<str, f32> = Map.new()
     /// The last palette all of whose formulas were drawn: they stand in for the next one's until
     /// those are, so a change of theme never shows a formula's source or moves the page.
     pub before: Option<u32> = .None

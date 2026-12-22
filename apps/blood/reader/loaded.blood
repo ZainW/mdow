@@ -1,11 +1,6 @@
 /// A document as a pane holds it.
 namespace reader
 
-/// Something wide in a document that scrolls sideways: the name of its row, and its first text
-/// there.
-@derive(Copy, Eq, Hash)
-pub struct Slider { pub row: u32, pub text: u64 }
-
 pub struct LoadedDoc {
     pub path: str
     pub doc: doc.Doc = doc.Doc {}
@@ -17,8 +12,6 @@ pub struct LoadedDoc {
     pub modified: Option<i64> = .None
     /// The `<details>` the reader opened or closed, by id: the rest are as the document has them.
     pub toggled: Set<u64> = Set.new<u64>()
-    /// How far wide code and tables are scrolled sideways, those that are.
-    pub slid: Map<Slider, f32> = Map.new<Slider, f32>()
     /// Names each row to the list, which keeps the place in the page by them. A reload keeps the
     /// names of the rows it leaves alone or edits, wherever they move to.
     pub rows: Vec<u32> = []
@@ -69,10 +62,6 @@ pub fn LoadedDoc.title(d: LoadedDoc) -> str {
 pub fn LoadedDoc.keeping(move d: LoadedDoc, move old: Option<LoadedDoc>) -> LoadedDoc {
     let .Some(was) = old else { return d }
     d.rows = kept_rows(was, d)
-    d.slid = std.mem.take(mut was.slid)
     if was.doc.details == d.doc.details { d.toggled = std.mem.take(mut was.toggled) }
     d
 }
-
-/// Scrolls `at` sideways to `x` points.
-pub fn LoadedDoc.slide(mut d: LoadedDoc, at: Slider, x: f32) { if x > 0.0 { let _ = d.slid.insert(at, x) } else { let _ = d.slid.remove(at) } }

@@ -41,6 +41,11 @@ priv fn code_of(code: [diagrams.Span], scale: f32, ink: ui.Color) -> Vec<kit.Spa
     [kit.Span { from: s.start, to: s.end, ty: kit.mono(s.mono_size * scale, kit.REGULAR), color: ink } for s in code]
 }
 
+/// Whether `diagrams` draws `src`, rather than the reader showing its source.
+pub fn draws(src: str) -> bool {
+    (try diagrams.diagram(src, diagrams.Style.light(), |run| diagrams.Size { width: run.text.len().to_f32() * 8.0, height: 20.0 })).is_ok()
+}
+
 /// `src` laid out for a column `width` wide; none for one `diagrams` doesn't draw.
 pub fn scene(c: reader.blocks.Ctx, src: str, width: f32, mut v: ui.View<reader.Msg>) -> Option<diagrams.Scene> {
     let made = try diagrams.diagram(src, style(c.p, c.st.size, width), |run| {
