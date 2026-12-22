@@ -15,15 +15,17 @@ priv const IDLE_TIMEOUT: u64 = 600_000_000_000
 priv const MODEL_WARMUP_ATTEMPTS: u64 = 8
 priv const EVENT_STREAM_TIMEOUT: u64 = 10_000_000_000
 
+/// Gets a window what to give its `Companion.land`, in the task `serve` runs in.
+pub shareable service Teller { fn tell(window: u64, move l: companion.Landed); }
+
 /// A window's job for the service. `window` is any number that names the window.
 pub struct Order { pub window: u64, pub job: companion.Job }
 
 /// Does what windows ask until `orders` is closed, then ends everything it started. Run it in a
 /// task of its own for as long as the app runs. `pages` is the folder Notion's pages are saved in,
-/// where no agent may change anything; while it's empty nothing may be changed anywhere. `on` gets
-/// a window and what to give its `Companion.land`, in this task.
-pub fn serve(orders: std.sync.Channel<Order>, pages: str, on: |u64, move companion.Landed|)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+/// where no agent may change anything; while it's empty nothing may be changed anywhere.
+pub fn serve(orders: std.sync.Channel<Order>, pages: str)
+    needs { Teller, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
     let w = World.new(pages)
     provide { companion.client.Loopback, Quiet } {
         scope {
@@ -33,7 +35,7 @@ pub fn serve(orders: std.sync.Channel<Order>, pages: str, on: |u64, move compani
             // In a scope of its own, as cancelling a task cancels all of its scope.
             scope {
                 let keeper = fork { w.keep_server() }
-                w.attend(on)
+                w.attend()
                 std.tasks.Task.cancel(move keeper)
             }
             w.asked.close()
@@ -296,15 +298,16 @@ priv linear struct Chair {
 }
 
 /// Hands out what comes in: to the actors, and by `on` to the windows.
-priv fn World.attend(w: World, on: |u64, move companion.Landed|)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, companion.client.Transport } {
+priv fn World.attend(w: World)
+    needs { Teller, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, companion.client.Transport } {
     scope {
         let chairs = Vec.new_linear<Chair>()
         loop {
-            match w.next_mail() {
+            let mail = w.next_mail()
+            match move mail {
                 .None => w.stop_now(chairs)
                 .Some(.Quit) => break
-                .Some(.Say(window, landed)) => on(window, landed)
+                .Some(.Say(window, landed)) => Teller.tell(window, move landed)
                 .Some(.Order(o)) => {
                     let Order { window, job } = o
                     let id = chair_of(chairs, window) ?? 0
@@ -778,7 +781,12 @@ priv fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64
 
 /// Nothing stopped this turn since the window sent it.
 priv fn Actor.live(a: Actor, w: World, epoch: u64) -> bool {
-    w.runtime.with { mut r => r.seats.any { s => s.id == a.id && s.epoch == epoch } }
+    let id = a.id
+    w.runtime.with { mut r =>
+        let live = false
+        for s in r.seats { if s.id == id && s.epoch == epoch { live = true } }
+        live
+    }
 }
 
 priv fn Actor.begin_turn(mut a: Actor, w: World, started: bool) needs { std.sys.Clock } {
