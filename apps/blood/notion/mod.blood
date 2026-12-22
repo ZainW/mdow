@@ -154,6 +154,8 @@ priv enum Work {
 pub struct Job {
     priv epoch: u64
     priv work: Work
+    priv workspace: str
+    priv owner: str
 }
 
 priv enum Answer {
@@ -162,7 +164,7 @@ priv enum Answer {
     Looked(bool)
     Login(ntn.Ntn, ntn.Login)
     Connected(Result<(api.Way, api.Identity), api.Error>)
-    Listed(Listing, Result<api.Found, api.Error>)
+    Listed(api.Way, Listing, Result<api.Found, api.Error>)
     Found(str, Result<api.Found, api.Error>)
     Read(str, Result<(library.Entry, str), api.Error>)
     Picture(str, str, Option<Vec<u8>>)
@@ -190,7 +192,7 @@ pub fn Notion.tick(mut n: Notion, now: f64, unix: i64) {
 }
 
 priv fn Notion.push(mut n: Notion, move work: Work) {
-    n.jobs.push(Job { epoch: n.epoch, work })
+    n.jobs.push(Job { epoch: n.epoch, work, workspace: n.library.workspace.clone(), owner: n.library.owner.clone() })
 }
 
 pub fn Notion.start(mut n: Notion, on: bool) {
@@ -477,4 +479,349 @@ pub fn Notion.demo_login(mut n: Notion) {
 pub fn Notion.demo_expired(mut n: Notion) needs { std.sys.Fs } {
     n.demo()
     n.st.status = .Expired
+}
+
+// `ntn` may have changed accounts since the request. Even a missing page has
+// to be the same reader's before we can take it off their list.
+priv fn ours<T>(way: api.Way, workspace: str, owner: str, move got: Result<T, api.Error>) -> Result<T, api.Error>
+    needs { api.Transport, ntn.Program } {
+    if way is .Ntn(_) && (got is .Ok(_) | .Err(.Missing)) {
+        let who = (try api.Api.new().identity(way))?
+        if owner.is_empty() || workspace != who.workspace || owner != who.owner { return .Err(.Changed) }
+    }
+    got
+}
+
+priv fn pin(program: ntn.Ntn, who: api.Identity) -> Answer needs { api.Transport, ntn.Program } {
+    let pinned = program.clone()
+    pinned.workspace = .Some(who.workspace.clone())
+    let way = api.Way.Ntn(pinned)
+    match (try api.Api.new().identity(way)) {
+        .Ok(same) if same == who => .Connected(.Ok((way, who.clone()))),
+        .Ok(_) => .Connected(.Err(.Changed)),
+        .Err(.Token) => .Connected(.Ok((.Ntn(program.clone()), who.clone()))),
+        .Err(e) => .Connected(.Err(e)),
+    }
+}
+
+priv fn log_in() -> Answer needs { api.Transport, ntn.Program } {
+    let .Some(path) = ntn.find() else { return .Connected(.Err(.Other(NO_NTN))) }
+    let program = ntn.Ntn.new(move path, .None)
+    match (try api.Api.new().identity(.Ntn(program.clone()))) {
+        .Ok(who) => pin(program, who),
+        .Err(.Token) => match (try program.login()) {
+            .Ok(login) => .Login(program, login),
+            .Err(e) => .Connected(.Err(e)),
+        },
+        .Err(e) => .Connected(.Err(e)),
+    }
+}
+
+priv fn download(way: api.Way, id: str) -> (library.Entry, str)
+    needs { api.Transport, ntn.Program } fails { api.Error } {
+    let client = api.Api.new()
+    let page = try client.page(way, id)
+    let text = try client.markdown(way, id)
+    match move page {
+        .Err(e) => fail e,
+        .Ok(entry) => match move text {
+            .Err(e) => fail e,
+            .Ok(markdown) => (entry, markdown),
+        },
+    }
+}
+
+priv fn load(path: str) -> Option<library.Library> needs { std.sys.Fs } {
+    let json = (try std.sys.Fs.read_text(path)).ok()?
+    (try library.Library.decode(json)).ok()
+}
+
+priv fn resume_way(root: str, by_ntn: bool, pin: Option<str>) -> Option<api.Way>
+    needs { std.sys.Fs, ntn.Program } {
+    if by_ntn { return .Some(.Ntn(ntn.Ntn.new(ntn.find()?, pin.clone()))) }
+    let path = std.path.join(root, "token")
+    let stat = (try std.sys.Fs.stat(path)).ok()?
+    if !(stat.kind is .File) || stat.mode & 63 != 0 { return .None }
+    .Some(.Token((try std.sys.Fs.read_text(path)).ok()?))
+}
+
+pub fn run(move job: Job, mut out: Vec<Landed>) needs { std.sys.Fs, api.Transport, ntn.Program } {
+    let Job { epoch, work, workspace, owner } = move job
+    let client = api.Api.new()
+    let answer: Answer = match move work {
+        .Load(path) => .Loaded(load(path)),
+        .Resume(root, by_ntn, workspace) => .Resumed(resume_way(root, by_ntn, workspace)),
+        .Look => .Looked(ntn.find().is_some()),
+        .Connect(token) => {
+            let way = api.Way.Token(token)
+            match (try client.identity(way)) {
+                .Ok(who) => .Connected(.Ok((way, who))),
+                .Err(e) => .Connected(.Err(e)),
+            }
+        },
+        .ConnectNtn => log_in(),
+        .Approve(program) => match (try program.approved()) {
+            .Err(e) => .Connected(.Err(e)),
+            .Ok(_) => match (try client.identity(.Ntn(program.clone()))) {
+                .Ok(who) => pin(program, who),
+                .Err(e) => .Connected(.Err(e)),
+            },
+        },
+        .List(way, listing, cursor) => {
+            let got = ours(way, workspace, owner, try client.search(way, "", cursor))
+            .Listed(way, listing, got)
+        },
+        .Search(way, query) => {
+            let got = ours(way, workspace, owner, try client.search(way, query, .None))
+            .Found(query, got)
+        },
+        .Read(way, id) => {
+            let got = ours(way, workspace, owner, try download(way, id))
+            .Read(id, got)
+        },
+        .Picture(id, name, url) => .Picture(id, name, client.picture(url)),
+    }
+    out.push(Landed { epoch, answer })
+}
+
+priv fn make_private(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if data.paths.parent(root) is .Some(parent) { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.create_dir_mode(root, 448) catch {
+        e => if !(e.kind is .Exists) { fail e },
+    }
+    let stat = std.sys.Fs.stat(root)?
+    if !(stat.kind is .Dir) { fail std.sys.io(.Denied, root) }
+    if stat.mode != 0 && stat.mode & 511 != 448 {
+        let fd = std.sys.Fs.open(root, .ReadNonBlockNoFollow)?
+        defer std.sys.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 448)?
+    }
+}
+
+priv fn keep(root: str, token: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_private(root)?
+    let file = std.sys.AtomicFile.create(std.path.join(root, "token"), 384)?
+    file.write_all(token) catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            fail e
+        },
+    }
+    std.sys.AtomicFile.commit(move file)?
+}
+
+priv fn save_library(n: Notion) needs { std.sys.Fs } {
+    if n.library.workspace.is_empty() { return }
+    if (try make_private(n.root)).is_ok() {
+        let _ = try std.sys.Fs.write_atomic(std.path.join(n.root, "library.json"), n.library.encode())
+    }
+}
+
+priv fn Notion.adopt(mut n: Notion, move way: api.Way, move who: api.Identity)
+    needs { std.sys.Fs } fails { api.Error } {
+    if !n.library.belongs_to(who) {
+        n.revision += 1
+        n.library = library.Library.new()
+        n.st.pages.clear()
+        std.sys.Fs.remove_tree(n.root) catch {
+            e => if !(e.kind is .NotFound) {
+                fail .Other("Mdow couldn’t delete the pages saved for the last account.")
+            },
+        }
+        n.forget = true
+    }
+    n.st.kept = match way {
+        .Token(token) => (try keep(n.root, token)).is_ok(),
+        .Ntn(_) => {
+            let _ = try std.sys.Fs.remove(std.path.join(n.root, "token"))
+            true
+        },
+    }
+    n.library.workspace = who.workspace
+    n.library.name = who.name
+    n.library.owner = who.owner
+    n.library.ntn = way is .Ntn(_)
+    n.library.pinned = way is .Ntn(program) && program.workspace.is_some()
+    n.st.status = .On
+    n.st.way = .Some(way)
+    n.st.listed = .None
+    let pages = std.mem.take(mut n.st.pages)
+    pages.for_each { id, page =>
+        if page.busy { n.st.pages.insert(id.clone(), Page { done: page.done, error: page.error.clone() }) }
+    }
+    save_library(n)
+    n.list()
+}
+
+priv fn failed(mut n: Notion, e: api.Error) {
+    if e is .Token | .Changed {
+        n.revision += 1
+        n.st.status = .Expired
+        n.st.way = .None
+        n.st.problem = if e is .Changed { .Some(e.to_string()) }
+            else if n.library.ntn { .Some(TURNED_DOWN) } else { .None }
+    }
+}
+
+priv fn Notion.listed(mut n: Notion, move way: api.Way, move listing: Listing, move result: Result<api.Found, api.Error>)
+    needs { std.sys.Fs } {
+    match move result {
+        .Err(e) => failed(mut n, e),
+        .Ok(found) => {
+            let len = found.entries.len()
+            let caught_up = !listing.full && len > 0 && found.entries[len - 1].edited < listing.since
+            for e in found.entries { let _ = listing.seen.insert(e.id.clone()) }
+            n.library.add(move found.entries)
+            listing.requests += 1
+            if found.next.is_some() && !caught_up && listing.requests < MAX_LISTED {
+                n.push(.List(way, listing, found.next))
+                return
+            }
+            n.revision += 1
+            if listing.full {
+                n.library.listed = listing.started
+                if found.next.is_none() {
+                    n.library.retain { e => e.opened > 0 || listing.seen.contains(e.id) }
+                }
+            }
+        },
+    }
+    n.st.listing = false
+    n.st.listed = .Some(n.now)
+    save_library(n)
+}
+
+priv fn Notion.searched(mut n: Notion, move query: str, move result: Result<api.Found, api.Error>) {
+    let ids: Vec<str> = []
+    let error = result.is_err()
+    match move result {
+        .Err(e) => failed(mut n, e),
+        .Ok(found) => {
+            for e in found.entries { ids.push(e.id.clone()) }
+            n.library.add(move found.entries)
+        },
+    }
+    // A late answer still teaches us titles, but can't replace the newer search.
+    if n.st.searching is .Some(q) && q == query {
+        n.st.searching = .None
+        n.st.found = .Some((query, ids))
+        n.st.search_failed = error
+    }
+}
+
+priv fn save_page(root: str, id: str, text: str, images: Vec<(str, str)>) -> Vec<(str, str)>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_private(root)?
+    let dir = std.path.join(root, id)
+    std.sys.Fs.make_dir_all(dir)?
+    if !(std.sys.Fs.stat(dir)?.kind is .Dir) { fail std.sys.io(.Denied, dir) }
+    let path = std.path.join(dir, "page.md")
+    let old = std.sys.Fs.read_text(path) ?? ""
+    if old != text { std.sys.Fs.write_atomic(path, text)? }
+    let names = Set.new<str>()
+    let missing: Vec<(str, str)> = []
+    for img in images {
+        let _ = names.insert(img.1.clone())
+        if !data.paths.is_file(std.path.join(dir, img.1)) { missing.push(img.clone()) }
+    }
+    for item in std.sys.Fs.list(dir) ?? [] {
+        if item.name.starts_with("image-") && !names.contains(item.name) {
+            let _ = try std.sys.Fs.remove(std.path.join(dir, item.name))
+        }
+    }
+    missing.reverse()
+    missing
+}
+
+priv fn Notion.finished(mut n: Notion, id: str, error: Option<api.Error>) needs { std.sys.Fs } {
+    if error is .Some(.Missing) && !data.paths.is_file(n.page_path(id)) {
+        n.library.retain { e => e.id != id }
+    }
+    n.st.pages.insert(id.clone(), Page { done: .Some(n.now), error: error.clone() })
+    if error is .Some(e) { failed(mut n, e) }
+    save_library(n)
+}
+
+priv fn Notion.pictures(mut n: Notion, id: str, move page: Page) needs { std.sys.Fs } {
+    if page.fetching == 0 {
+        if page.missing.is_empty() {
+            n.revision += 1
+            n.finished(id, .None)
+            return
+        }
+        while page.fetching < 6 && !page.missing.is_empty() {
+            let img = page.missing.pop() ?? break
+            n.push(.Picture(id.clone(), img.1, img.0))
+            page.fetching += 1
+        }
+    }
+    n.st.pages.insert(id.clone(), page)
+}
+
+priv fn Notion.downloaded(mut n: Notion, id: str, move entry: library.Entry, text: str) needs { std.sys.Fs } {
+    let converted = markdown.convert(text, markdown.Context { page_url: page_url(id), title_of: n.library })
+    let body = "# ${markdown.escape(entry.title)}\n\n${converted.text}"
+    n.library.add([entry])
+    match (try save_page(n.root, id, body, converted.images)) {
+        .Ok(missing) => n.pictures(id, Page { busy: true, missing }),
+        .Err(_) => {
+            n.revision += 1
+            n.finished(id, .Some(.Other("Mdow couldn’t save the page on this computer.")))
+        },
+    }
+}
+
+pub fn Notion.land(mut n: Notion, move landed: Landed) needs { std.sys.Fs } {
+    if landed.answer is .Looked(has) {
+        if n.has_ntn != has { n.revision += 1 }
+        n.has_ntn = has
+        return
+    }
+    // The loop is the sole writer. Validate before changing either the files or the library.
+    if landed.epoch != n.epoch || landed.answer is .Loaded(.None) { return }
+    n.revision += 1
+    match move landed.answer {
+        .Looked(_) | .Loaded(.None) => (),
+        .Loaded(.Some(lib)) => {
+            n.library = lib
+            n.resume()
+        },
+        .Resumed(way) => {
+            n.st.status = if way.is_some() { .On } else { .Expired }
+            if way.is_none() && n.library.ntn { n.st.problem = .Some(NO_NTN) }
+            n.st.trying_ntn = n.library.ntn
+            n.st.kept = way.is_some()
+            n.st.way = way
+            n.list()
+        },
+        .Login(program, login) => {
+            n.st.login = .Some(login)
+            n.st.sent = false
+            n.push(.Approve(program))
+        },
+        .Connected(result) => {
+            if n.st.login.is_some() { n.revision += 1 }
+            n.st.login = .None
+            let done: Result<(), api.Error> = match move result {
+                .Ok(pair) => try n.adopt(move pair.0, move pair.1),
+                .Err(e) => .Err(e),
+            }
+            if done is .Err(e) {
+                n.st.status = n.st.before
+                n.st.problem = .Some(if n.st.trying_ntn && e is .Token { TURNED_DOWN } else { e.to_string() })
+            }
+        },
+        .Listed(way, listing, result) => n.listed(move way, move listing, move result),
+        .Found(query, result) => n.searched(move query, move result),
+        .Read(id, .Err(e)) => n.finished(id, .Some(e)),
+        .Read(id, .Ok(pair)) => n.downloaded(id, move pair.0, pair.1),
+        .Picture(id, name, bytes) => {
+            let .Some(page) = n.st.pages.remove(id) else { return }
+            if bytes is .Some(data) {
+                let _ = try std.sys.Fs.write_atomic(std.path.join(std.path.join(n.root, id), name), data)
+            } else { n.revision -= 1 }
+            page.fetching -= 1
+            n.pictures(id, move page)
+        },
+    }
 }
