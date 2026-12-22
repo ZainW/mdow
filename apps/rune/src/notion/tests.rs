@@ -278,6 +278,26 @@ fn saved_pages_are_only_for_the_member_who_saved_them() {
 }
 
 #[test]
+fn another_member_connecting_waits_for_a_save_under_way() {
+    let dir = crate::tests::TempDir::new("notion-saving");
+    let server = serve(&dir);
+    connect_and_list();
+    read_now(PROPOSAL);
+    let path = page_path(PROPOSAL);
+
+    let n = shared();
+    let saving = n.saving.lock().unwrap();
+    expire();
+    *server.owner.lock().unwrap() = "u2";
+    connect(TOKEN.into());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(path.is_file(), "the folder isn't deleted while it's written to");
+    drop(saving);
+    wait("connected", || status() == Status::On);
+    assert!(!path.exists());
+}
+
+#[test]
 fn a_connection_outlives_the_app_until_it_is_ended() {
     let dir = crate::tests::TempDir::new("notion-restart");
     let _server = serve(&dir);
