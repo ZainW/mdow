@@ -1,0 +1,85 @@
+/// What this package makes, written out to compare with the Rust app's: the counterpart of the
+/// `media-ref` crate kept in `~/.cache/mdow-blood-parity/scratch/media/ref`.
+///
+///     sheet glyphs ASSETS OUT.txt     every glyph of STIX Two Math: advance, bounds, path
+///     sheet chars ASSETS OUT.txt      cmap, italic corrections, accents, variants
+namespace media.sheet
+
+pub bundle Tools = { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+
+priv fn dec(v: i32) -> str { "${v.to_i64()}.0" }
+
+priv fn glyphs(assets: str, out: str) -> bool needs { std.sys.Fs } {
+    let font = (try media.tex.MathFont.stix_two_math(assets))
+    let .Ok(font) = font else { return false }
+    let text = std.bytes.Bytes.new()
+    for gid in 0..font.glyph_count().to_u64() {
+        let g = gid.to_u16()
+        let m = (try font.glyph_id('x', g))
+        let .Ok(m) = m else { return false }
+        let drawn = font.outline(g)
+        let bounds = if drawn.1 && media.tex.control_bounds(drawn.0) is .Some(b) {
+            "${dec(b.0)} ${dec(b.1)} ${dec(b.2)} ${dec(b.3)}"
+        } else { "none" }
+        text.push_str("$gid\t${m.advance_fu.to_u64()}\t${m.height.to_dec_string()}\t${m.depth.to_dec_string()}\t$bounds\t${if drawn.1 { "drew" } else { "no" }}\t${media.tex.path_d(drawn.0)}\n")
+    }
+    (try std.sys.Fs.write(out, text.into_vec())) is .Ok(_)
+}
+
+priv fn list(xs: Vec<u16>) -> str {
+    let out = "["
+    for i in 0..xs.len() {
+        if i > 0 { out.push(", ") }
+        out.push_u64(xs[i].to_u64())
+    }
+    out.push("]")
+    out
+}
+
+priv fn chars(assets: str, out: str) -> bool needs { std.sys.Fs } {
+    let font = (try media.tex.MathFont.stix_two_math(assets))
+    let .Ok(font) = font else { return false }
+    let text = std.bytes.Bytes.new()
+    let x = if font.x_height_fu() is .Some(h) { "Some(${h.to_i64()})" } else { "None" }
+    text.push_str("font\t${font.units_per_em().to_u64()}\t${font.ascender_fu().to_i64()}\t${font.descender_fu().to_i64()}\t$x\t${font.glyph_count().to_u64()}\n")
+    let cp: u32 = 0
+    while cp < 0x11_0000 {
+        if !(cp >= 0xd800 && cp < 0xe000) && font.glyph_index(cp) is .Some(gid) {
+            text.push_str("c\t${cp.to_u64()}\t${gid.to_u64()}\n")
+        }
+        cp += 1
+    }
+    for gid in 0..font.glyph_count().to_u64() {
+        let g = gid.to_u16()
+        let it = font.italic_correction(g)
+        let ta = font.top_accent_attachment(g)
+        let vv = font.vertical_variants(g)
+        let hv = font.horizontal_variants(g)
+        let parts = font.horizontal_assembly_parts(g)
+        if it.is_zero() && ta is .None && vv.len() == 1 && hv.len() == 1 && parts.is_empty() { continue }
+        let accent = if ta is .Some(d) { d.to_dec_string() } else { "none" }
+        let ps = "["
+        for i in 0..parts.len() {
+            let p = parts[i]
+            if i > 0 { ps.push(", ") }
+            ps.push("(${p.glyph_id.to_u64()}, ${p.start_connector.to_u64()}, ${p.end_connector.to_u64()}, ${p.full_advance.to_u64()}, ${p.extender})")
+        }
+        ps.push("]")
+        text.push_str("g\t$gid\t${it.to_dec_string()}\t$accent\t${list(vv)}\t${list(hv)}\t$ps\n")
+    }
+    (try std.sys.Fs.write(out, text.into_vec())) is .Ok(_)
+}
+
+pub fn main() -> u8 needs { Tools } {
+    let args = std.os.args()
+    let what = if args.len() > 0 { args[0].clone() } else { "" }
+    let done = if what == "glyphs" && args.len() == 3 {
+        glyphs(args[1], args[2])
+    } else if what == "chars" && args.len() == 3 {
+        chars(args[1], args[2])
+    } else {
+        std.sys.Stdio.eprintln("sheet glyphs|chars ASSETS OUT")
+        false
+    }
+    if done { 0 } else { 1 }
+}

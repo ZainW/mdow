@@ -28,6 +28,15 @@ Lock {
       path: "pkg/image"
     }
     LockedDep {
+      name: "rational"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:8c6296adfc7885a8c86b9deeff8cfd06813b0daf365046d3ec632f2242033a8e"
+      path: "pkg/rational"
+    }
+    LockedDep {
       name: "verify"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
