@@ -7,17 +7,138 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
     match m { .None => {} }
 }
 
+/// The scan in tree order. A branch and its descendants occupy one contiguous range.
+priv struct Node {
+    entry: data.files.FileEntry
+    parent: Option<u64>
+    depth: u64
+    end: u64
+    open: bool = false
+    matched: bool = true
+    closed: bool = false
+}
+
+pub struct TreeModel {
+    priv nodes: Vec<Node> = []
+    priv index: Map<str, u64> = Map.new<str, u64>()
+    priv visible: Vec<u64> = []
+    priv filtering: bool = false
+    priv selected: Option<u64> = .None
+    priv cursor: Option<u64> = .None
+}
+
+priv fn TreeModel.add(mut m: TreeModel, nodes: [data.files.TreeNode], parent: Option<u64>, depth: u64) {
+    for n in nodes {
+        let i = m.nodes.len()
+        m.index.insert(data.files.tree_id(n.path), i)
+        let entry = data.files.FileEntry { name: n.name.clone(), path: n.path.clone(), dir: n.is_dir() }
+        m.nodes.push(Node { entry: move entry, parent, depth, end: i + 1 })
+        if n.children is .Some(children) {
+            m.add(children, .Some(i), depth + 1)
+            m.nodes[i].end = m.nodes.len()
+        }
+    }
+}
+
+pub fn TreeModel.contains(m: TreeModel, id: str) -> bool { m.index.contains(id) }
+pub fn TreeModel.visible_len(m: TreeModel) -> u64 { m.visible.len() }
+pub fn TreeModel.visible_row(m: TreeModel, id: str) -> Option<u64> {
+    let i = m.index.lookup(id)?
+    m.visible.find_index { n => n == i }
+}
+pub fn TreeModel.is_selected(m: TreeModel, id: str) -> bool { m.selected is .Some(i) && m.nodes[i].entry.path == id }
+pub fn TreeModel.is_filtering(m: TreeModel) -> bool { m.filtering }
+pub fn TreeModel.is_expanded(m: TreeModel, id: str) -> bool { m.index.lookup(id) is .Some(i) && m.expanded(i) }
+
+priv fn TreeModel.expanded(m: TreeModel, i: u64) -> bool {
+    m.nodes[i].entry.dir && (if m.filtering { !m.nodes[i].closed } else { m.nodes[i].open })
+}
+
+priv fn TreeModel.rebuild(mut m: TreeModel) {
+    m.visible.clear()
+    let i: u64 = 0
+    while i < m.nodes.len() {
+        if !m.filtering || m.nodes[i].matched { m.visible.push(i) }
+        i = if m.expanded(i) { i + 1 } else { m.nodes[i].end }
+    }
+}
+
+priv fn TreeModel.filter(mut m: TreeModel, root: str, query: str) {
+    m.filtering = !query.is_empty()
+    if m.filtering {
+        for i in 0..m.nodes.len() {
+            m.nodes[i].closed = false
+            m.nodes[i].matched = data.files.filter_keeps(m.nodes[i].entry, root, query)
+            if m.nodes[i].matched {
+                let parent = m.nodes[i].parent
+                while parent is .Some(j) && !m.nodes[j].matched {
+                    m.nodes[j].matched = true
+                    parent = m.nodes[j].parent
+                }
+            }
+        }
+    }
+    m.rebuild()
+}
+
+priv fn TreeModel.select(mut m: TreeModel, i: u64) {
+    m.selected = .Some(i)
+    m.cursor = .Some(i)
+}
+
+priv fn TreeModel.toggle(mut m: TreeModel, i: u64) {
+    if m.filtering { m.nodes[i].closed = !m.nodes[i].closed }
+    else { m.nodes[i].open = !m.nodes[i].open }
+    m.rebuild()
+}
+
 /// A tab's Files tree: its open folders, selection and keyboard cursor over the tab's scan.
-pub struct FilesTree { priv filter: str = "" }
+pub struct FilesTree {
+    pub model: TreeModel = TreeModel {}
+    priv filter: str = ""
+    priv query: str = ""
+    priv doc: Option<str> = .None
+}
 
 pub fn FilesTree.empty() -> FilesTree { FilesTree {} }
 
-pub fn FilesTree.new(nodes: [data.files.TreeNode]) -> FilesTree { FilesTree {} }
+pub fn FilesTree.new(nodes: [data.files.TreeNode]) -> FilesTree {
+    let model = TreeModel {}
+    model.add(nodes, .None, 0)
+    model.rebuild()
+    FilesTree { model: move model }
+}
 
 /// A new scan of the same folder; folders open before stay open.
-pub fn FilesTree.rescan(mut t: FilesTree, nodes: [data.files.TreeNode]) {}
+pub fn FilesTree.rescan(mut t: FilesTree, nodes: [data.files.TreeNode]) {
+    let next = FilesTree.new(nodes)
+    // A filter has its own disclosures. Keep only the ones set without it.
+    for node in t.model.nodes {
+        if node.open && next.model.index.lookup(node.entry.path) is .Some(i) { next.model.nodes[i].open = true }
+    }
+    next.model.rebuild()
+    t = move next
+}
 
 /// Applies the filter, and selects `doc` when it changes. Whether anything changed.
-pub fn FilesTree.sync(mut t: FilesTree, root: str, filter: str, doc: Option<str>) -> bool { false }
+pub fn FilesTree.sync(mut t: FilesTree, root: str, filter: str, doc: Option<str>) -> bool {
+    let changed = false
+    if t.filter != filter {
+        t.filter = filter.clone()
+        let query = data.space.lowercase(data.space.trim(filter))
+        if query != t.query {
+            t.model.filter(root, query)
+            t.query = move query
+            changed = true
+        }
+    }
+    if t.doc != doc {
+        t.doc = doc.clone()
+        if doc is .Some(path) && t.model.index.lookup(path) is .Some(i) { t.model.select(i) }
+        else { t.model.selected = .None }
+        changed = true
+    }
+    changed
+}
 
 pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {}
