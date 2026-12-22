@@ -33,7 +33,13 @@ describe('PLATFORM_SCRIPT', () => {
     expect(platformFor(userAgent, touchPoints)).toBe('mobile')
   })
 
+  it('detects Windows, with a touchscreen or without', () => {
+    const windows = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+    expect(platformFor(windows)).toBe('windows')
+    expect(platformFor(windows, 10)).toBe('windows')
+  })
+
   it('leaves other systems unset', () => {
-    expect(platformFor('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')).toBeUndefined()
+    expect(platformFor('Mozilla/5.0 (X11; CrOS x86_64 14541.0.0)')).toBeUndefined()
   })
 })

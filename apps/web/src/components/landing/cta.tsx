@@ -12,7 +12,7 @@ export function LandingCta({ release }: LandingCtaProps) {
         <div>
           <h2 className="font-display max-w-2xl title-section">Open something worth reading.</h2>
           <p className="mt-4 text-lg leading-relaxed text-muted-foreground">
-            Free and open source, for macOS and Linux.
+            Free and open source, for macOS, Windows and Linux.
           </p>
         </div>
         <DownloadCta release={release} className="w-full max-w-72 md:w-auto" />

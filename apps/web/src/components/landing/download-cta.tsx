@@ -4,14 +4,16 @@ import { btnPrimary } from '~/lib/button-styles'
 import type { PlatformId } from '~/lib/download-links'
 import type { ReleaseInfo } from '~/lib/github-releases'
 
-/** The release asset for a system: the Mac zip, or the AppImage on Linux. */
-function assetFor(release: ReleaseInfo | null, platform: PlatformId): string | null {
-  if (!release) return null
-  return platform === 'mac' ? release.assets.mac : release.assets.appImage
+const ASSETS = { mac: 'mac', windows: 'windows', linux: 'appImage' } as const
+
+/** The release's download for a system. */
+export function assetFor(release: ReleaseInfo | null, platform: PlatformId): string | null {
+  return release?.assets[ASSETS[platform]] ?? null
 }
 
 const PLATFORMS = [
   { id: 'mac', label: 'macOS' },
+  { id: 'windows', label: 'Windows' },
   { id: 'linux', label: 'Linux' },
 ] as const
 
@@ -44,7 +46,7 @@ export function DownloadCta({
         )
       })}
       <Link data-for="mobile" to="/download" className={btnPrimary('lg', className)}>
-        Get Mdow for Mac or Linux
+        Get Mdow for your computer
       </Link>
     </>
   )
@@ -58,13 +60,19 @@ export function OtherPlatformNote() {
       <span data-for="mac">
         {' · '}
         <Link to="/download" className={link}>
-          Also on Linux
+          Also on Windows and Linux
+        </Link>
+      </span>
+      <span data-for="windows">
+        {' · '}
+        <Link to="/download" className={link}>
+          Also on macOS and Linux
         </Link>
       </span>
       <span data-for="linux">
         {' · '}
         <Link to="/download" className={link}>
-          Also on macOS
+          Also on macOS and Windows
         </Link>
       </span>
     </>

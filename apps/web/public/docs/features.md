@@ -23,7 +23,7 @@ Open multiple documents at once and switch between them from the tab bar. Close 
 
 ## Side-by-side reading
 
-Split view (`⌘\`, or `Ctrl+\` on Linux) puts a second pane beside the first, in the same tab. It starts on the document you're reading; pick a file from the sidebar or Quick Open to show it in the pane you're in, and keep notes beside the spec or two versions of a page side by side.
+Split view (`⌘\`, or `Ctrl+\` on Windows and Linux) puts a second pane beside the first, in the same tab. It starts on the document you're reading; pick a file from the sidebar or Quick Open to show it in the pane you're in, and keep notes beside the spec or two versions of a page side by side.
 
 ## Syntax highlighting
 
@@ -53,7 +53,7 @@ On Omarchy, with Appearance on Automatic, Mdow takes its colours from the curren
 
 ## HTML documents
 
-Open local `.html` and `.htm` files alongside Markdown. On the Mac, Mdow shows the page itself in a web view with the page's scripts turned off, and can darken pages that have no dark look of their own. On Linux, the page is read as a document: converted to Markdown and drawn like any other.
+Open local `.html` and `.htm` files alongside Markdown. On the Mac, Mdow shows the page itself in a web view with the page's scripts turned off, and can darken pages that have no dark look of their own. On Windows and Linux, the page is read as a document: converted to Markdown and drawn like any other.
 
 ## File tree sidebar
 
@@ -85,4 +85,4 @@ Drop `.md`, `.markdown`, `.mdx`, `.html`, or `.htm` files anywhere in the window
 
 ## Print and PDF
 
-On the Mac, print a document or export it as a PDF with real, selectable text from the File menu. Printing and PDF export aren't on Linux yet.
+On the Mac, print a document or export it as a PDF with real, selectable text from the File menu. Printing and PDF export aren't on Windows or Linux yet.

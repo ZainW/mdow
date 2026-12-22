@@ -8,7 +8,7 @@
   <description>
     <p>
       Mdow opens markdown and HTML documents in a calm, readable layout. It is the same app on
-      Linux and macOS, drawn by its own GPU renderer, and on Omarchy it takes its colours from
+      Linux, macOS and Windows, drawn by its own GPU renderer, and on Omarchy it takes its colours from
       the current theme.
     </p>
     <ul>

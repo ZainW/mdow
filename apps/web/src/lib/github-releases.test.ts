@@ -50,10 +50,24 @@ describe('parseRelease', () => {
         asset('Mdow-Setup-1.2.3.exe', 'exe'),
       ]),
     )!
-    expect(parsed.assets.mac).toBeNull()
+    expect(parsed.assets).toEqual({ mac: null, windows: null, appImage: null })
   })
 
-  it('finds the Mac archive under its current name, and the Linux AppImage', () => {
+  it('finds each system under the names a release has now', () => {
+    const parsed = parseRelease({
+      ...sample,
+      tag_name: 'v2.1.0',
+      assets: [
+        asset('Mdow-2.1.0-Linux-x64.AppImage', 'appimage'),
+        asset('Mdow-2.1.0-macOS-Apple-Silicon.zip', 'mac'),
+        asset('Mdow-2.1.0-Windows-x64-Setup.exe', 'windows'),
+        asset('SHA256SUMS.txt', 'sums'),
+      ],
+    })!
+    expect(parsed.assets).toEqual({ mac: 'mac', windows: 'windows', appImage: 'appimage' })
+  })
+
+  it('finds the Mac archive and the Linux AppImage under their 2.0 names', () => {
     const parsed = parseRelease({
       ...sample,
       tag_name: 'v2.0.0',
@@ -63,7 +77,7 @@ describe('parseRelease', () => {
         asset('Mdow-2.0.0-linux-SHA256SUMS', 'sums'),
       ],
     })!
-    expect(parsed.assets).toEqual({ mac: 'mac', appImage: 'appimage' })
+    expect(parsed.assets).toEqual({ mac: 'mac', windows: null, appImage: 'appimage' })
   })
 
   it('prefers the current Mac archive name to the one before 2.0', () => {

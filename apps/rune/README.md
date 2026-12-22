@@ -1,11 +1,11 @@
 # Mdow
 
-Mdow on [Rune](https://github.com/anomalyco/rune), the app the site offers for Linux and macOS.
+Mdow on [Rune](https://github.com/anomalyco/rune), the app the site offers for macOS, Windows and Linux.
 
 On the Mac, run the bundle rather than the bare binary when you need Finder's "Open With", the
 Dock icon or the app icon. `cargo run` is fine for everything else.
 
-## Not on Linux yet
+## Not on Windows or Linux yet
 
 Printing and PDF export (WebKit does them on the Mac), Share, Look Up, and full screen from inside the app.
 

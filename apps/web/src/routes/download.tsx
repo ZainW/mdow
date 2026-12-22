@@ -3,6 +3,7 @@ import { createFileRoute, Link } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 import { setResponseHeader } from '@tanstack/react-start/server'
 import { DownloadButton, PlatformIcon } from '~/components/download-button'
+import { assetFor } from '~/components/landing/download-cta'
 import { PlatformDownloadRow, type DownloadFormat } from '~/components/platform-download-row'
 import { btnPrimary } from '~/lib/button-styles'
 import { formatReleaseDate, versionAnchor } from '~/lib/release-format'
@@ -26,9 +27,9 @@ export const Route = createFileRoute('/download')({
   loader: () => loadDownloadData(),
   head: () => ({
     meta: seo({
-      title: 'Download Mdow for Mac and Linux',
+      title: 'Download Mdow for Mac, Windows and Linux',
       description:
-        'Download Mdow for Apple Silicon Macs or x64 Linux. One native app on both, free and open source.',
+        'Download Mdow for Apple Silicon Macs, Windows or x64 Linux. One native app on all three, free and open source.',
       path: '/download',
     }),
     links: [
@@ -61,6 +62,14 @@ function buildPlatforms(release: ReleaseInfo): PlatformBlock[] {
       formats: release.assets.mac ? [{ label: 'Download .zip', url: release.assets.mac }] : [],
     },
     {
+      id: 'windows',
+      platform: 'Windows',
+      description: 'x64 · Windows 10 or 11 · installs without an administrator',
+      formats: release.assets.windows
+        ? [{ label: 'Download installer', url: release.assets.windows }]
+        : [],
+    },
+    {
       id: 'linux',
       platform: 'Linux',
       description: 'x64 · Wayland or X11 · a GPU with Vulkan or OpenGL',
@@ -73,6 +82,7 @@ function buildPlatforms(release: ReleaseInfo): PlatformBlock[] {
 
 const PRIMARY = [
   { id: 'mac', label: 'macOS', note: 'Apple Silicon · Free and open source' },
+  { id: 'windows', label: 'Windows', note: 'Windows 10 or 11, x64 · Free and open source' },
   { id: 'linux', label: 'Linux', note: 'x64 AppImage · Free and open source' },
 ] as const
 
@@ -99,7 +109,7 @@ function DownloadPage() {
               </Link>
             </p>
             {PRIMARY.map(({ id, label, note }) => {
-              const href = id === 'mac' ? release.assets.mac : release.assets.appImage
+              const href = assetFor(release, id)
               return (
                 <div key={id} data-for={id} className="mt-9 flex flex-col items-center gap-3">
                   {href ? (
@@ -108,6 +118,12 @@ function DownloadPage() {
                         Download for {label}
                       </DownloadButton>
                       <p className="text-[13px] text-muted-foreground">{note}</p>
+                      {id === 'windows' && (
+                        <p className="max-w-sm text-[13px] text-muted-foreground">
+                          The installer isn&rsquo;t signed yet, so Windows may warn you: choose More
+                          info, then Run anyway.
+                        </p>
+                      )}
                     </>
                   ) : (
                     <GitHubDownload href={release.htmlUrl} />
@@ -116,7 +132,7 @@ function DownloadPage() {
               )
             })}
             <p data-for="mobile" className="mx-auto mt-9 max-w-sm text-lg leading-relaxed">
-              Mdow runs on Mac and Linux. Open this page on your computer to download it.
+              Mdow runs on Mac, Windows and Linux. Open this page on your computer to download it.
             </p>
           </>
         ) : (
@@ -132,9 +148,9 @@ function DownloadPage() {
       </header>
 
       {release && (
-        <section className="mt-16" aria-labelledby="both-systems">
-          <h2 id="both-systems" className="text-xl font-semibold tracking-[-0.01em]">
-            Both systems
+        <section className="mt-16" aria-labelledby="every-system">
+          <h2 id="every-system" className="text-xl font-semibold tracking-[-0.01em]">
+            Every system
           </h2>
           <div className="surface-card mt-6 divide-y divide-border-subtle overflow-hidden rounded-2xl">
             {buildPlatforms(release).map((p) => (

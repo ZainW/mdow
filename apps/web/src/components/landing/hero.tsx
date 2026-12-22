@@ -39,9 +39,9 @@ export function LandingHero({ release, latest }: LandingHeroProps) {
             <em className="italic">beautifully</em> read.
           </h1>
           <p className="mx-auto mt-7 max-w-xl text-pretty text-lg leading-relaxed text-muted-foreground sm:text-xl sm:leading-relaxed">
-            Mdow is a native markdown reader for macOS and Linux, with diagrams, math and code drawn
-            right in the page. Ask about what you’re reading, and Claude Code, Codex, Cursor or
-            OpenCode answers from your files.
+            Mdow is a native markdown reader for macOS, Windows and Linux, with diagrams, math and
+            code drawn right in the page. Ask about what you’re reading, and Claude Code, Codex,
+            Cursor or OpenCode answers from your files.
           </p>
           <div className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
             <DownloadCta release={release} className="w-full max-w-72 sm:w-auto" />

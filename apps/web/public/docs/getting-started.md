@@ -7,7 +7,7 @@ order: 1
 
 # Getting started
 
-Mdow is a native markdown reader for macOS and Linux. Open markdown or local HTML files, and ask about them with Claude Code, Codex, Cursor or OpenCode.
+Mdow is a native markdown reader for macOS, Windows and Linux. Open markdown or local HTML files, and ask about them with Claude Code, Codex, Cursor or OpenCode.
 
 ## Quick start
 
@@ -28,7 +28,7 @@ The companion never changes a document without your OK: suggested edits come bac
 - `.md` — standard Markdown
 - `.markdown` — alternative extension
 - `.mdx` — MDX files (rendered as Markdown)
-- `.html` / `.htm` — local HTML pages (shown as the page itself on the Mac, read as a document on Linux)
+- `.html` / `.htm` — local HTML pages (shown as the page itself on the Mac, read as a document on Windows and Linux)
 
 ## Quick Open
 
@@ -36,12 +36,12 @@ Press `⌘K` (`Ctrl+K`) to jump to a heading in the open document, a file in the
 
 ## Keyboard shortcuts
 
-| Action           | macOS | Linux    |
-| ---------------- | ----- | -------- |
-| Quick Open       | `⌘K`  | `Ctrl+K` |
-| Find in document | `⌘F`  | `Ctrl+F` |
-| Show sidebar     | `⌃⌘S` | `Ctrl+B` |
-| Settings         | `⌘,`  | `Ctrl+,` |
-| Close tab        | `⌘W`  | `Ctrl+W` |
+| Action           | macOS | Windows and Linux |
+| ---------------- | ----- | ----------------- |
+| Quick Open       | `⌘K`  | `Ctrl+K`          |
+| Find in document | `⌘F`  | `Ctrl+F`          |
+| Show sidebar     | `⌃⌘S` | `Ctrl+B`          |
+| Settings         | `⌘,`  | `Ctrl+,`          |
+| Close tab        | `⌘W`  | `Ctrl+W`          |
 
 Press `⌘/` (`Ctrl+/`) inside the app to see the full shortcuts list, or read the [keyboard shortcuts guide](/docs/shortcuts).
