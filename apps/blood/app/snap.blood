@@ -88,7 +88,7 @@ priv fn tree(r: Rig, scale: f64) -> Tree {
 priv const SETTLE: u64 = 64
 
 /// Draws the window as `opt` asks, playing its script, and writes what it asks for.
-priv fn capture(mut g: Shared, opt: Options, theme: str) -> u8
+priv fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
     needs { ui.WindowHost, std.sys.Fs, Work } fails { Invalid, std.sys.IoError } {
     let scale: ui.BackingScale = if opt.scale == 1.0 { .Scale1x } else if opt.scale == 2.0 { .Retina2x }
         else { fail Invalid { message: "A capture is drawn at --scale 1 or 2." } }
@@ -101,11 +101,11 @@ priv fn capture(mut g: Shared, opt: Options, theme: str) -> u8
         let .Some(text) = read else { fail Invalid { message: "Couldn’t read ${opt.script}" } }
         script(text)?
     }
-    let desk = Desk { shared: std.mem.take(mut g) }
-    let paths = paths_in(opt.rest, std.sys.Fs.current_dir() ?? "/")
+    let desk = Desk { shared: move g }
+    let paths = paths_in(opt.rest, working_folder())
     desk.open(mdow.windows.MAIN, paths)
     let dark = desk.shared.system_dark
-    let r = Rig.open(move desk, mdow.windows.MAIN, w, h, dark, scale)
+    let r = Rig.open(move desk, mdow.windows.MAIN, w, h, dark, scale, fonts)?
     defer r.close()
     if !r.sh.is_open() { fail Invalid { message: "Couldn’t open an offscreen window." } }
     if !opt.scene.is_empty() {

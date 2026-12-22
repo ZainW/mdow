@@ -22,9 +22,13 @@ pub struct Rig {
 
 priv const FRAME: u64 = 16_666_667
 
-pub fn Rig.open(move desk: Desk, id: u64, w: f32, h: f32, dark: bool, scale: ui.BackingScale) -> Rig needs { ui.WindowHost, std.sys.Fs } {
+pub fn Rig.open(move desk: Desk, id: u64, w: f32, h: f32, dark: bool, scale: ui.BackingScale, fonts: Fonts) -> Rig
+    needs { ui.WindowHost, std.sys.Fs } fails { Invalid } {
     let sh = ui.Window.open(w, h, "Mdow", if dark { .Dark } else { .Light }, ui.SurfaceMode.Headless { scale })
-    let _ = register_fonts(mut sh)
+    if !kit.register_fonts(mut sh, fonts.dir, fonts.icons) {
+        sh.close()
+        fail Invalid { message: "Couldn’t load Mdow’s fonts." }
+    }
     let r = Rig { desk: move desk, id, scene: ui.Scene.open<Event>(1024, w, h), sh }
     if r.desk.find(id) is .Some(i) {
         r.desk.windows[i].window_width = w
@@ -81,7 +85,7 @@ priv fn Rig.step(mut r: Rig) needs { ui.WindowHost, std.sys.Fs } {
 }
 
 /// Draws the frame `secs` after the last.
-pub fn Rig.frame(mut r: Rig, secs: f64) needs { ui.WindowHost, std.sys.Fs } {
+pub fn Rig.frame(mut r: Rig, secs: f64) needs { ui.WindowHost, std.sys.Fs, Work } {
     r.now += (secs * 1.0e9).to_u64()
     let tx = r.tx()
     r.wake = .None

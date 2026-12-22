@@ -55,6 +55,14 @@ pub fn Desk.close(mut d: Desk, id: u64) needs { std.sys.Fs } {
     if id != mdow.windows.MAIN { let _ = d.windows.remove(i) }
 }
 
+/// Ends what every window has running, before the program does.
+priv fn Desk.stop(mut d: Desk) needs { std.sys.Fs } {
+    for s in mut d.windows {
+        s.save_session(mut d.shared)
+        s.companion.shutdown()
+    }
+}
+
 /// Files given from outside: another launch, or the file manager.
 pub fn Desk.open_from_outside(mut d: Desk, move paths: Vec<str>) -> u64 {
     let target = d.shared.windows.document_target()
