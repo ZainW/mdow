@@ -520,6 +520,14 @@ priv fn changes(a: [str], b: [str]) -> Vec<Range> {
                 continue
             }
         }
+        if !out.is_empty() {
+            let last = out.len() - 1
+            if out[last].end_a == r.a && out[last].end_b == r.b {
+                out[last].end_a = r.end_a
+                out[last].end_b = r.end_b
+                continue
+            }
+        }
         out.push(r)
     }
     out
@@ -572,6 +580,62 @@ priv fn patch_lines(mut patch: str, prefix: str, lines: [str], start: u64, end: 
     }
 }
 
+// Rune pairs unequal runs by the common start and end of each line. Its comparison
+// counts UTF-16 units and ignores JavaScript whitespace.
+priv fn stripped(line: str) -> Vec<u16> {
+    let s = ""
+    for c in line.chars() {
+        if c == 0xfeff || (c != 0x85 && std.text.is_whitespace(c)) { continue }
+        s.push_scalar(c)
+    }
+    std.utf16.utf8_to_utf16(s)
+}
+
+priv fn similarity(a: [u16], b: [u16]) -> f64 {
+    let n = std.num.min(a.len(), b.len())
+    if n == 0 { return if a.len() == b.len() { 1.0 } else { 0.0 } }
+    let start: u64 = 0
+    while start < n && a[start] == b[start] { start += 1 }
+    let end: u64 = 0
+    while start + end < n && a[a.len() - 1 - end] == b[b.len() - 1 - end] { end += 1 }
+    (start + end).to_f64() / std.num.max(a.len(), b.len()).to_f64()
+}
+
+priv fn alignment(short: [str], long: [str]) -> u64 {
+    let pairs = short.len()
+    let extra = long.len() - pairs
+    if pairs == 0 || extra == 0 || pairs * (extra + 1) > 4096 { return 0 }
+    let a: Vec<Vec<u16>> = []
+    let b: Vec<Vec<u16>> = []
+    for line in short { a.push(stripped(line)) }
+    for line in long { b.push(stripped(line)) }
+    let offset: u64 = 0
+    let best: f64 = 0.0
+    for i in 0..=extra {
+        let score: f64 = 0.0
+        for j in 0..pairs { score += similarity(a[j], b[i + j]) }
+        if i == 0 { best = score + pairs.to_f64() * 0.5 }
+        else if score > best { best = score; offset = i }
+        if best >= pairs.to_f64() { break }
+    }
+    offset
+}
+
+priv fn patch_edit(mut patch: str, old: [str], new: [str]) {
+    if old.len() < new.len() {
+        let offset = alignment(old, new)
+        patch_lines(mut patch, "+", new, 0, offset)
+        patch_lines(mut patch, "-", old, 0, old.len())
+        patch_lines(mut patch, "+", new, offset, new.len())
+    } else {
+        let offset = alignment(new, old)
+        let end = if offset == 0 { old.len() } else { offset + new.len() }
+        patch_lines(mut patch, "-", old, 0, end)
+        patch_lines(mut patch, "+", new, 0, new.len())
+        patch_lines(mut patch, "-", old, end, old.len())
+    }
+}
+
 priv fn source(s: str) -> Vec<str> {
     let lines = s.lines()
     for i in 0..lines.len() {
@@ -608,8 +672,7 @@ pub fn unified_diff(name: str, old: str, new: str) -> (str, i64, i64) {
         while i <= end {
             let c: view Range = edits[i]
             patch_lines(mut patch, " ", a, x, c.a)
-            patch_lines(mut patch, "-", a, c.a, c.end_a)
-            patch_lines(mut patch, "+", b, c.b, c.end_b)
+            patch_edit(mut patch, a[c.a..c.end_a], b[c.b..c.end_b])
             add += (c.end_b - c.b).to_i64()
             del += (c.end_a - c.a).to_i64()
             x = c.end_a

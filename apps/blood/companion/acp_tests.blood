@@ -168,6 +168,16 @@ test "separated hunks, missing line endings and binary previews" {
     assert unified_diff("x", "a\0", "").0.ends_with("Binary files a/x and b/x differ\n")
 }
 
+test "adjacent replacements line up with the most similar lines" {
+    let old = "let value = alpha + beta + gamma;\n"
+    let new = "// one 雪\n// two\n  let\tvalue = alpha + beta + delta;\n// four\n"
+    let (patch, add, del) = unified_diff("note.md", old, new)
+    assert add == 4 && del == 1
+    assert patch.ends_with("+// one 雪\n+// two\n-${old}+  let\tvalue = alpha + beta + delta;\n+// four\n")
+    assert unified_diff("note.md", new, old).0.ends_with("-// one 雪\n-// two\n-  let\tvalue = alpha + beta + delta;\n+${old}-// four\n")
+    assert unified_diff("note.md", "a\nb\n", "c\nd\n").0.ends_with("-a\n-b\n+c\n+d\n")
+}
+
 test "translates chunks tools and declines" {
     let t = Translator.new("/docs")
     let thought = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Hm"}}"#)?)
