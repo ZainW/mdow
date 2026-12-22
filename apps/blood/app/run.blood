@@ -137,9 +137,6 @@ pub shareable extern service Wake {
 /// An event the toolkit has no meaning for, so it only wakes the loop.
 priv const NEWS: u64 = 0x4002
 
-/// How many jobs run at once. Agents and the event stream hold a worker each for as long as they
-/// last, and have their own.
-priv const WORKERS: u64 = 4
 
 /// Does errands until there are no more, waking the window after each reply.
 priv fn worker(jobs: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, host: u64)
@@ -250,7 +247,7 @@ priv fn run(move g: Shared, opt: Options, fonts: Fonts) -> u8
     let jobs = std.sync.Channel.unbounded<Errand>()
     let replies = std.sync.Channel.unbounded<Reply>()
     let steps = mdow.actions.steps(std.sys.Env.var("MDOW_ACTIONS") ?? "")
-    let code = scope(max_concurrency = WORKERS) {
+    let code = scope(max_concurrency = 4) {
         let a = fork { worker(jobs, replies, host) }
         let b = fork { worker(jobs, replies, host) }
         let c = fork { worker(jobs, replies, host) }
