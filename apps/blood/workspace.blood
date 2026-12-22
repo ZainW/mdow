@@ -15,6 +15,7 @@ Workspace {
         "pkg/desktop",
         "kit",
         "doc",
+        "reader",
         "app",
     ]
     default: ["app"]
