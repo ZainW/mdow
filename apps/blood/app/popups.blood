@@ -4,6 +4,7 @@ namespace mdow.popups
 
 /// What a menu was opened on, for the item picked in it.
 pub enum About {
+    Heading(str)
     /// The document: the code block under the pointer, and the text selected.
     Reader { code: Option<str>, selected: Option<str> }
     /// A file in the sidebar, whether from Recents, and its page's address if it's Notion's.
@@ -93,6 +94,7 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
     let .Some(popup) = std.mem.take(mut s.popup) else { return }
     let .Some(id) = id else { return }
     match move popup.about {
+        .Heading(link) => if id == "link" { tx.copy_text(move link) }
         .Reader { code, selected } => match id {
             "code" => if code is .Some(c) { tx.copy_text(c.clone()) }
             "copy" => if selected is .Some(t) { tx.copy_text(t.clone()) }
