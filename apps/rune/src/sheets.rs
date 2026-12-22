@@ -149,7 +149,7 @@ pub fn setting(label: &str, detail: Option<&str>, control: El, p: &Palette) -> E
     row().w_full().gap(16.0).center_y().child(left).child(control)
 }
 
-fn switch(
+pub fn switch(
     key: &'static str,
     label: &str,
     detail: &str,
@@ -436,9 +436,11 @@ fn settings(s: &App, p: &Palette, k: &rune_kit::Kit, above: &mut Vec<El>) -> El 
                 .child(row().w_full().justify_end().child(reset)),
         )
         .child(group("Documents", p, documents))
-        .child(crate::notion::settings::section(s, p, k))
         .child(crate::companion::settings_group_layered(s, p, k, above))
+        .child(crate::notion::settings::section(s, p, k))
 }
+
+const OPEN_FROM_NOTION: &str = "Open from Notion…";
 
 /// Every command with a shortcut, grouped as the menus are.
 pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
@@ -466,7 +468,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Find Previous", "mod+shift+g"),
             ("Use Selection for Find", "mod+e"),
             ("Quick Open…", "mod+k"),
-            ("Open from Notion…", "mod+shift+k"),
+            (OPEN_FROM_NOTION, "mod+shift+k"),
         ],
     ),
     (
@@ -514,6 +516,7 @@ fn shortcuts(p: &Palette, k: &rune_kit::Kit) -> El {
         let rows: Vec<El> = items
             .iter()
             .filter(|(_, keys)| crate::platform::MAC || !MAC_ONLY_KEYS.contains(keys))
+            .filter(|(label, _)| *label != OPEN_FROM_NOTION || crate::notion::is_on())
             .map(|(label, keys)| {
                 row()
                     .w_full()

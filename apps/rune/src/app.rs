@@ -292,13 +292,13 @@ impl QuickOpen {
         let mut query = TextEdit::new(query);
         query.focused = true;
         notion::list();
-        let titles = notion::library();
+        let titles = notion::titles();
         QuickOpen { query, selected: 0, notion_only, titles, asking: false, ask_at: None }
     }
 
     pub fn query_changed(&mut self) {
         self.selected = 0;
-        self.titles = notion::library();
+        self.titles = notion::titles();
         self.ask_at = None;
         // Only a search of Notion's own goes to Notion: this one may be for a private file.
         self.asking = self.notion_only && notion::searchable(&self.query.text);
@@ -313,9 +313,10 @@ impl QuickOpen {
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        // The first titles arrive while it's open, just after connecting.
-        if self.titles.entries().is_empty() {
-            self.titles = notion::library();
+        // The first titles arrive while it's open, just after connecting; and Notion may be turned
+        // off in another window.
+        if self.titles.entries().is_empty() || !notion::is_on() {
+            self.titles = notion::titles();
         }
         if !self.asking {
             return false;
@@ -607,7 +608,7 @@ impl App {
                 crate::platform::note_recent(newest);
             }
             if self.key == windows::MAIN {
-                crate::menu::refresh(&self.prefs.recents, self.prefs.reading_width);
+                crate::menu::refresh(&self.prefs);
             }
             self.menu_recents = self.prefs.recents.clone();
             windows::set_appearance(self.prefs.appearance);
@@ -687,12 +688,20 @@ impl App {
 
     /// Keeps the Notion pages in front current, and shows what was read of them.
     fn sync_notion(&mut self, tx: &mut Tx) -> bool {
-        let mut changed = false;
+        let mut changed = notion::follow(self.prefs.experimental_notion);
         if self.panel.or(self.sheet) == Some(Sheet::Settings) {
-            changed = notion::settings::come_up(self, tx);
+            changed |= notion::settings::come_up(self, tx);
+            notion::look_for_ntn();
+        }
+        if self.quick_open.as_ref().is_some_and(|q| q.notion_only) && !notion::is_on() {
+            self.quick_open = None;
+            changed = true;
         }
         if let Some(q) = self.quick_open.as_mut() {
-            changed = q.poll(self.clock, tx);
+            changed |= q.poll(self.clock, tx);
+        }
+        if let Some(url) = notion::login_to_open(false) {
+            let _ = tx.open_url(&url);
         }
         let ids = self.tab().panes.iter().filter_map(|p| notion::page_id(p.path()?));
         let front = (ids.collect::<Vec<_>>(), self.focused);
@@ -731,7 +740,7 @@ impl App {
             let why = match notion::reading(&id) {
                 notion::Reading::Failed(why) => why.to_string(),
                 notion::Reading::Disconnected if notion::status() == notion::Status::Expired => {
-                    "Notion’s token stopped working. Connect again in Settings.".into()
+                    "Notion isn’t connected any more. Connect again in Settings.".into()
                 }
                 _ => continue,
             };

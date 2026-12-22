@@ -46,7 +46,7 @@ fn item(menu: &str, title: &str, chord: Option<&str>, cmd: Cmd) -> MenuItem<App>
     command(title, chord, cmd).menu(menu).id(format!("{menu}/{title}"))
 }
 
-fn items(recents: &[PathBuf], width: ReadingWidth) -> Vec<MenuItem<App>> {
+fn items(recents: &[PathBuf], width: ReadingWidth, notion: bool) -> Vec<MenuItem<App>> {
     let mut v = vec![
         command("Settings…", Some("cmd+comma"), Cmd::Settings).id("settings"),
         // File
@@ -124,7 +124,6 @@ fn items(recents: &[PathBuf], width: ReadingWidth) -> Vec<MenuItem<App>> {
         item("Go", "Next Heading", Some("cmd+alt+down"), Cmd::NextHeading),
         MenuItem::separator().menu("Go"),
         item("Go", "Quick Open…", Some("cmd+k"), Cmd::QuickOpen),
-        item("Go", "Open from Notion…", Some("cmd+shift+k"), Cmd::OpenFromNotion),
         // Window
         MenuItem::separator().menu("Window"),
         item("Window", "Previous Tab", Some("cmd+shift+["), Cmd::PreviousTab),
@@ -136,6 +135,9 @@ fn items(recents: &[PathBuf], width: ReadingWidth) -> Vec<MenuItem<App>> {
         // Help
         item("Help", "Keyboard Shortcuts", Some("cmd+slash"), Cmd::Shortcuts),
     ];
+    if notion {
+        v.push(item("Go", "Open from Notion…", Some("cmd+shift+k"), Cmd::OpenFromNotion));
+    }
     for i in 0..9 {
         let title =
             if i == 8 { "Go to Last Tab".to_string() } else { format!("Go to Tab {}", i + 1) };
@@ -176,16 +178,16 @@ pub fn install(app: rune::App<App>) -> rune::App<App> {
     }
     let mut app = app.standard_menus();
     let prefs = crate::prefs::get();
-    for item in items(&prefs.recents, prefs.reading_width) {
+    for item in items(&prefs.recents, prefs.reading_width, prefs.experimental_notion) {
         app = app.menu_item(item);
     }
     INSTALLED.store(true, Ordering::Relaxed);
     app
 }
 
-pub fn refresh(recents: &[PathBuf], width: ReadingWidth) {
+pub fn refresh(prefs: &crate::prefs::Prefs) {
     if installed() {
-        windows::set_menu(items(recents, width));
+        windows::set_menu(items(&prefs.recents, prefs.reading_width, prefs.experimental_notion));
     }
 }
 
@@ -240,7 +242,7 @@ pub fn fallback_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             ('g', false, false, false) => Cmd::FindNext,
             ('g', true, _, _) => Cmd::FindPrevious,
             ('k', false, false, false) => Cmd::QuickOpen,
-            ('k' | 'K', true, false, false) => Cmd::OpenFromNotion,
+            ('k' | 'K', true, false, false) if crate::notion::is_on() => Cmd::OpenFromNotion,
             ('s', false, false, true) => Cmd::ToggleSidebar,
             ('\\', false, false, false) => Cmd::ToggleSplit,
             ('0', false, false, false) => Cmd::ActualSize,
@@ -297,7 +299,7 @@ mod tests {
             }
         }
         let mut all = Vec::new();
-        shortcuts(&items(&[], ReadingWidth::Wide), &mut all);
+        shortcuts(&items(&[], ReadingWidth::Wide, true), &mut all);
         assert!(all.contains(&key("cmd+f")) && all.contains(&key("cmd+comma")));
         for (i, chord) in all.iter().enumerate() {
             assert!(!all[..i].contains(chord), "{chord:?} is taken twice");

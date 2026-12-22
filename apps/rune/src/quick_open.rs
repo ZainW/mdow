@@ -128,7 +128,7 @@ fn notion_item(e: &Entry, place: String, now: i64) -> Item {
 
 /// What a pasted address of a Notion page offers: that page alone.
 fn linked(query: &str) -> Option<Item> {
-    let link = notion::Link::parse(query)?;
+    let link = notion::Link::parse(query).filter(|_| notion::is_on())?;
     if !matches!(notion::status(), Status::On | Status::Connecting) {
         return Some(connect_item("Connect Notion to read this page…"));
     }
@@ -248,6 +248,9 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
     }
     let page_open = s.notion_page().is_some();
     for (i, (title, _, _)) in COMMANDS.iter().enumerate() {
+        if *title == OPEN_FROM_NOTION && !notion::is_on() {
+            continue;
+        }
         if !notion_only && let Some(title) = command_title(title, page_open) {
             push(score(title, 1.0), Pick::Command(i), 100_000 + i);
         }
@@ -340,6 +343,8 @@ fn choose(s: &mut App, new_tab: bool, tx: &mut Tx) {
     let query = s.quick_open.as_ref().map(|q| q.query.text.clone()).unwrap_or_default();
     let selected = s.quick_open.as_ref().map_or(0, |q| q.selected);
     let list = items(s, &query);
+    // The one that's highlighted: the list may have become shorter since it was chosen.
+    let selected = selected.min(list.len().saturating_sub(1));
     let Some(item) = list.get(selected).cloned() else { return };
     s.quick_open = None;
     match item.action {

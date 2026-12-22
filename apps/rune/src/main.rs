@@ -153,7 +153,22 @@ const SCENES: &[Scene] = &[
         s.show(&notion::page_path(&"1".repeat(32)));
         s.companion.demo_ready();
     }),
+    ("notion-off", |s| {
+        notion::settings::want();
+        s.sheet = Some(app::Sheet::Settings);
+    }),
     ("notion-connect", |s| {
+        notion::turn_on();
+        notion::settings::want();
+        s.sheet = Some(app::Sheet::Settings);
+    }),
+    ("notion-ntn", |s| {
+        notion::demo_ntn();
+        notion::settings::want();
+        s.sheet = Some(app::Sheet::Settings);
+    }),
+    ("notion-login", |s| {
+        notion::demo_login();
         notion::settings::want();
         s.sheet = Some(app::Sheet::Settings);
     }),

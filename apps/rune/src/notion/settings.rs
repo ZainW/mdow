@@ -1,8 +1,9 @@
-//! The Notion section of Settings: connecting a workspace with a token, and letting go of it.
+//! The Notion part of Settings, under Experimental: turning it on, connecting a workspace, and
+//! letting go of it.
 
 use super::{Account, Status};
 use crate::app::App;
-use crate::sheets::{group, setting};
+use crate::sheets::{group, setting, switch};
 use crate::theme::{self, Palette};
 use rune::{El, Tx, col, el, row, text};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +23,8 @@ pub fn come_up(s: &mut App, tx: &mut Tx) -> bool {
     if !WANTED.swap(false, Ordering::Relaxed) {
         return false;
     }
-    s.notion_token.set_focused(true);
+    // With ntn here, there's a button to press instead.
+    s.notion_token.set_focused(super::is_on() && !super::account().has_ntn);
     tx.scroll_into_view(KEY);
     true
 }
@@ -49,19 +51,56 @@ fn count(n: usize) -> String {
 
 pub fn section(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let account = super::account();
-    let (rows, note) = match account.status {
-        Status::On => connected(&account, p, k),
-        Status::Expired => {
-            (vec![token_row(s, &account, p, k), saved_row(&account, p, k)], HOW.to_string())
+    let on = s.prefs.experimental_notion;
+    // What's saved is only deleted when asked, so it's said that it's there.
+    let detail = match (on, account.workspace.as_str()) {
+        (false, "") => {
+            "Search and read your Notion pages here, and ask the companion about them.".into()
         }
-        _ => (vec![token_row(s, &account, p, k)], HOW.to_string()),
+        (false, name) => {
+            format!("Pages from {name} are still saved here. Turn this on to delete them.")
+        }
+        (true, "") => "New, and may change. Turn it off to hide it everywhere.".into(),
+        (true, _) => "New, and may change. Turning it off keeps the pages saved here.".to_string(),
     };
-    group("Notion", p, rows).key(KEY).child(
+    let flip = switch(
+        "experimental-notion",
+        "Notion",
+        &detail,
+        on,
+        |pr| pr.experimental_notion = !pr.experimental_notion,
+        p,
+        k,
+    );
+    if !on {
+        return group("Experimental", p, vec![flip]).key(KEY);
+    }
+    let (mut rows, note) = match account.status {
+        Status::On => connected(&account, p, k),
+        _ => {
+            let mut rows = Vec::new();
+            if account.has_ntn {
+                rows.push(ntn_row(&account, p, k));
+            }
+            // While the browser waits for its answer there's nothing else to do here.
+            if account.code.is_none() {
+                rows.push(token_row(s, &account, p, k));
+            }
+            if account.status == Status::Expired {
+                rows.push(saved_row(&account, p, k));
+            }
+            (rows, if account.has_ntn { HOW_NTN } else { HOW }.to_string())
+        }
+    };
+    rows.insert(0, flip);
+    group("Experimental", p, rows).key(KEY).child(
         text(note).font(theme::ui(12.0, 400.0).lh(17.0)).color(p.tertiary).wrap().px(14.0).pt(2.0),
     )
 }
 
 const HOW: &str = "Give the token the Notion API capability. Mdow uses it only to read, and keeps it in this computer’s keychain. If Notion won’t let you make one, ask your workspace’s admin.";
+
+const HOW_NTN: &str = "Mdow asks Notion through ntn, only to read, and never sees its login. A token of your own needs the Notion API capability, and is kept in this computer’s keychain. If Notion won’t let you in, ask your workspace’s admin.";
 
 fn connected(account: &Account, p: &Palette, k: &rune_kit::Kit) -> (Vec<El>, String) {
     let pages = count(account.pages);
@@ -77,12 +116,61 @@ fn connected(account: &Account, p: &Palette, k: &rune_kit::Kit) -> (Vec<El>, Str
         .key("notion-disconnect");
     let name = if account.workspace.is_empty() { "Notion" } else { &account.workspace };
     let mut note = "Quick Open searches the titles on this computer. Open from Notion sends what you type to Notion. Titles, and the pages you open, are saved on this computer. Disconnecting deletes them. Asking the companion about a page sends it to the AI you’ve chosen there.".to_string();
-    if !account.kept {
+    if account.by_ntn {
+        note = format!("Read through ntn, which stays logged in when you disconnect. {note}");
+    } else if !account.kept {
         note = format!(
             "This computer has no keychain Mdow can use, so you’ll need the token again next time. {note}"
         );
     }
     (vec![setting(&format!("Connected to {name}"), Some(&detail), end, p)], note)
+}
+
+/// Connecting through Notion's CLI, and the login to approve in the browser.
+fn ntn_row(account: &Account, p: &Palette, k: &rune_kit::Kit) -> El {
+    if let Some(code) = &account.code {
+        let again = rune_kit::Button::new("Open Again")
+            .variant(rune_kit::ButtonVariant::Outline)
+            .on_press(|_: &mut App, tx: &mut Tx| {
+                if let Some(url) = super::login_to_open(true) {
+                    let _ = tx.open_url(&url);
+                }
+            })
+            .build(k)
+            .key("notion-open-again");
+        let cancel = rune_kit::Button::new("Cancel")
+            .variant(rune_kit::ButtonVariant::Outline)
+            .on_press(|_: &mut App| super::cancel())
+            .build(k)
+            .key("notion-cancel");
+        let detail = format!("Check that it shows {code}.");
+        let end = row().gap(8.0).child(again).child(cancel);
+        return setting("Approve the login in your browser", Some(&detail), end, p);
+    }
+    let connecting = account.status == Status::Connecting;
+    let busy = connecting && account.trying_ntn;
+    let go = rune_kit::Button::new(if busy { "Connecting…" } else { "Connect" })
+        .disabled(connecting)
+        .on_press(|_: &mut App| super::connect_ntn())
+        .build(k)
+        .key("notion-ntn");
+    let expired = account.status == Status::Expired;
+    let label = if expired { "Connect again with ntn" } else { "Connect with ntn" };
+    let detail =
+        "Notion’s CLI is on this computer. Mdow uses its login, or opens your browser to log in.";
+    let row = setting(label, Some(detail), go, p);
+    match account.problem.as_ref().filter(|_| account.trying_ntn) {
+        Some(why) => col().w_full().gap(10.0).child(row).child(problem(why, p)),
+        None => row,
+    }
+}
+
+fn problem(why: &str, p: &Palette) -> El {
+    text(why.to_string())
+        .key("notion-problem")
+        .font(theme::ui(12.0, 400.0).lh(17.0))
+        .color(p.removed)
+        .wrap()
 }
 
 /// What's left of a workspace whose token is gone, to delete without a new one.
@@ -103,7 +191,9 @@ fn saved_row(account: &Account, p: &Palette, k: &rune_kit::Kit) -> El {
 
 fn token_row(s: &App, account: &Account, p: &Palette, k: &rune_kit::Kit) -> El {
     let connecting = account.status == Status::Connecting;
-    let (label, detail) = if account.status == Status::Expired {
+    let (label, detail) = if account.has_ntn {
+        ("Or use a token", "Make one in Notion, and paste it here.")
+    } else if account.status == Status::Expired {
         ("Connect again", "The token expired or was removed.")
     } else {
         (
@@ -127,7 +217,8 @@ fn token_row(s: &App, account: &Account, p: &Palette, k: &rune_kit::Kit) -> El {
         .on_submit(|s: &mut App, _: &mut Tx| connect(s))
         .build(k)
         .key(FIELD);
-    let go = rune_kit::Button::new(if connecting { "Connecting…" } else { "Connect" })
+    let busy = connecting && !(account.trying_ntn && account.has_ntn);
+    let go = rune_kit::Button::new(if busy { "Connecting…" } else { "Connect" })
         .disabled(connecting || s.notion_token.is_empty())
         .on_press(connect)
         .build(k)
@@ -135,14 +226,9 @@ fn token_row(s: &App, account: &Account, p: &Palette, k: &rune_kit::Kit) -> El {
     let mut c = col().w_full().gap(10.0).child(setting(label, Some(detail), make, p)).child(
         row().w_full().gap(8.0).center_y().child(el().grow(1.0).min_w(0.0).child(field)).child(go),
     );
-    if let Some(problem) = &account.problem {
-        c = c.child(
-            text(problem.clone())
-                .key("notion-problem")
-                .font(theme::ui(12.0, 400.0).lh(17.0))
-                .color(p.removed)
-                .wrap(),
-        );
+    if let Some(why) = account.problem.as_ref().filter(|_| !(account.trying_ntn && account.has_ntn))
+    {
+        c = c.child(problem(why, p));
     }
     c
 }
@@ -206,6 +292,7 @@ mod tests {
         rt.click("notion-delete");
         look(&mut rt);
         assert_eq!(crate::notion::account(), Account::default(), "nothing is left");
+        assert!(crate::notion::is_on(), "disconnecting leaves Notion on");
         assert!(rt.find("notion-delete").is_none());
         assert!(rt.find(FIELD).is_some());
     }

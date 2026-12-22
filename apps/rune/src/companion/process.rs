@@ -9,11 +9,11 @@
 
 use super::logic;
 use super::types::{Availability, RuntimeStatus};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -28,8 +28,9 @@ use unix as sys;
 #[cfg(windows)]
 use windows as sys;
 
+pub use sys::command;
 pub use sys::install_cleanup;
-pub(super) use sys::{command, end, is_executable, program_in, spawn, wait};
+pub(super) use sys::{end, is_executable, program_in, spawn, wait};
 
 pub struct Resolved {
     pub path: String,
@@ -104,36 +105,73 @@ pub fn run(
     path: Option<&str>,
 ) -> Option<String> {
     let mut command = command(executable);
-    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command.args(args).stderr(Stdio::null());
     if let Some(path) = path {
         command.env("PATH", path);
     }
-    sys::detach(&mut command);
-    let mut child = spawn(&mut command).ok()?;
-    let mut stdout = child.stdout.take()?;
+    let deadline = Instant::now() + timeout;
+    let done = output(&mut command, None, u64::MAX, || Instant::now() < deadline).ok()??;
+    done.success.then(|| String::from_utf8_lossy(&done.stdout).into_owned())
+}
+
+/// What a command that ended by itself left.
+pub struct Output {
+    pub success: bool,
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Runs `command` with `input`, keeping up to `limit` bytes of what it prints. Ends it, and returns
+/// None, once `wanted` no longer holds; None too if what it printed doesn't end when it does.
+pub fn output(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    limit: u64,
+    wanted: impl Fn() -> bool,
+) -> std::io::Result<Option<Output>> {
+    command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    command.stdout(Stdio::piped());
+    sys::detach(command);
+    let mut child = spawn(command)?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
     // The output arrives on a channel rather than through `join`: a background process the
     // shell started can hold the pipe open long after the shell is gone.
-    let (sent, output) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let _ = stdout.read_to_end(&mut out);
-        let _ = sent.send(out);
-    });
-    let deadline = Instant::now() + timeout;
+    fn read(pipe: Option<impl Read + Send + 'static>, limit: u64) -> mpsc::Receiver<Vec<u8>> {
+        let (sent, output) = mpsc::channel();
+        if let Some(pipe) = pipe {
+            std::thread::spawn(move || {
+                let mut out = Vec::new();
+                let _ = pipe.take(limit).read_to_end(&mut out);
+                let _ = sent.send(out);
+            });
+        }
+        output
+    }
+    let stdout = read(child.stdout.take(), limit);
+    let stderr = read(child.stderr.take(), limit);
     let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break wait(&mut child).ok(),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(Some(_)) => break wait(&mut child)?,
+            Ok(None) if wanted() => std::thread::sleep(Duration::from_millis(5)),
             _ => {
                 sys::end_group(&mut child);
-                break None;
+                return Ok(None);
             }
         }
     };
-    let status = status.filter(|s| s.success())?;
-    let out = output.recv_timeout(Duration::from_millis(500)).ok()?;
-    let _ = status;
-    Some(String::from_utf8_lossy(&out).into_owned())
+    let rest = Duration::from_millis(500);
+    let Ok(stdout) = stdout.recv_timeout(rest) else { return Ok(None) };
+    Ok(Some(Output {
+        success: status.success(),
+        code: status.code(),
+        stdout,
+        stderr: stderr.recv_timeout(rest).unwrap_or_default(),
+    }))
 }
 
 /// The running server's pid, for stopping it from a signal handler or at exit.

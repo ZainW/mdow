@@ -96,6 +96,10 @@ pub struct Library {
     pub name: String,
     /// The member whose token listed them: another one may not see the same pages.
     pub owner: String,
+    /// They're read through `ntn`, and not with a token of Mdow's.
+    pub ntn: bool,
+    /// `ntn` is asked for this workspace, whichever one it's set to since.
+    pub pinned: bool,
     /// The newest edit first.
     entries: Vec<Entry>,
     /// When every page was last listed, in seconds since 1970.

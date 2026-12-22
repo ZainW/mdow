@@ -65,13 +65,18 @@ Press `⌘K` (`Ctrl+K`) to open Quick Open. Jump to a heading in the open docume
 
 ## Notion
 
-Read your Notion pages in Mdow, and ask the companion about them. In Settings, under Notion, choose **Get a Token…**, make a personal access token with the Notion API capability, and paste it in. If Notion won't let you make one, ask your workspace's admin.
+Read your Notion pages in Mdow, and ask the companion about them. This is experimental and off until you turn it on in Settings, under Experimental. Then connect in one of two ways:
+
+- **With `ntn`**, [Notion's CLI](https://developers.notion.com/cli/get-started/overview), if it's installed. Choose **Connect**: Mdow uses the login `ntn` has, or opens your browser to log in.
+- **With a token.** Choose **Get a Token…**, make a personal access token with the Notion API capability, and paste it in.
+
+If Notion won't let you do either, ask your workspace's admin. Once you're connected:
 
 - **Find a page** by its title in Quick Open, next to your files, or press `⇧⌘K` (`Ctrl+Shift+K`) to search Notion alone. Pasting a Notion link opens that page. Quick Open searches the titles on your computer; only the Notion search sends what you type to Notion.
 - **Read it** like any other document, with an outline, find, tabs and split view. Links to other Notion pages open in Mdow. Databases open in Notion.
 - **Ask about it** in the companion, which reads the page but can't change it. Asking sends the page to the AI you've chosen.
 
-Mdow only reads from Notion. The token is kept in your computer's keychain. Page titles and the pages you open are saved on your computer, so they open at once and without a connection, and are brought up to date as you read. Disconnect in Settings to delete them.
+Mdow only reads from Notion. With `ntn`, everything is asked for through it, and Mdow never sees its login. A token is kept in your computer's keychain. Page titles and the pages you open are saved on your computer, so they open at once and without a connection, and are brought up to date as you read. Turning Notion off keeps them; disconnect first to delete them. When you disconnect, `ntn` stays logged in.
 
 ## Find in document
 

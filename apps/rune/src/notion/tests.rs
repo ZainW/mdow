@@ -131,6 +131,7 @@ pub fn serve(root: &Path) -> Arc<Server> {
 fn reopen(base: &str, root: &Path, credentials: Credentials) {
     let notion = Notion { credentials, ..Notion::new(base, root.join("notion")) };
     SHARED.with(|s| *s.borrow_mut() = Arc::new(notion));
+    turn_on();
 }
 
 #[track_caller]
@@ -294,12 +295,12 @@ fn a_connection_outlives_the_app_until_it_is_ended() {
 
     reopen("http://127.0.0.1:1", &dir, before.credentials.clone());
     assert_eq!(status(), Status::Off);
-    shared().start();
+    shared().start(true);
     wait("taken up", || status() == Status::On);
     assert_eq!(library().get(PROPOSAL).unwrap().title, "Move ingest to queues");
 
     reopen("http://127.0.0.1:1", &dir, Credentials::memory());
-    shared().start();
+    shared().start(true);
     wait("without its token", || status() == Status::Expired);
     assert_eq!(reading(PROPOSAL), Reading::Disconnected);
 
@@ -351,6 +352,411 @@ fn convert_a_file() {
     let text = std::fs::read_to_string(var("MDOW_NOTION_IN")).unwrap();
     let cx = markdown::Context { page_url: "https://www.notion.so/page", title_of: &|_| None };
     std::fs::write(var("MDOW_NOTION_OUT"), markdown::convert(&text, &cx).text).unwrap();
+}
+
+#[test]
+fn a_read_under_way_when_notion_is_turned_off_leaves_the_saved_page_alone() {
+    let dir = crate::tests::TempDir::new("notion-off-reading");
+    let server = serve(&dir);
+    connect_and_list();
+    read_now(PROPOSAL);
+    let n = shared();
+    let picture = page_path(PROPOSAL).with_file_name("image-old.png");
+    std::fs::write(&picture, "saved").unwrap();
+    let before = std::fs::read_to_string(page_path(PROPOSAL)).unwrap();
+    // Whoever asks it for a picture gets nowhere, but is noticed.
+    let host = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}/chart.png?X-Amz-Signature=1", host.local_addr().unwrap());
+    *server.text.lock().unwrap() = format!("New.\n\n![A chart]({url})\n");
+    let tried = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = tried.clone();
+    std::thread::spawn(move || {
+        for _ in host.incoming() {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let pictures = || tried.load(std::sync::atomic::Ordering::SeqCst);
+    let (epoch, way) = {
+        let st = n.lock();
+        (st.epoch, st.way.clone().unwrap())
+    };
+
+    // It has its answer only once Notion is off.
+    follow(false);
+    assert_eq!(n.download(epoch, &way, PROPOSAL), Ok(()));
+    assert_eq!(std::fs::read_to_string(page_path(PROPOSAL)).unwrap(), before);
+    assert!(picture.is_file());
+    assert!(!pictures());
+
+    follow(true);
+    wait("on", || status() == Status::On);
+    read(PROPOSAL, true);
+    wait("read", || reading(PROPOSAL) == Reading::Done);
+    assert!(!picture.is_file(), "one the page no longer has goes");
+    assert!(pictures(), "and the new one is asked for");
+}
+
+#[test]
+fn a_token_the_keychain_could_not_keep_lasts_while_notion_is_off() {
+    let dir = crate::tests::TempDir::new("notion-off-token");
+    let _server = serve(&dir);
+    connect_and_list();
+    shared().credentials.delete(SERVICE).unwrap();
+    shared().lock().kept = false;
+    for _ in 0..2 {
+        follow(false);
+        assert!(shared().lock().way.is_none(), "nothing asks with it");
+        // Turned on and off again before it was taken up, it's still there.
+        follow(true);
+        follow(false);
+        follow(true);
+        wait("on", || status() == Status::On);
+        assert!(!account().kept, "Settings still says it won't last");
+        read(PROPOSAL, true);
+        wait("read", || reading(PROPOSAL) == Reading::Done);
+    }
+    disconnect();
+    follow(false);
+    follow(true);
+    assert!(shared().lock().resting.is_none(), "disconnecting lets go of it");
+}
+
+/// Reads through a stand-in for `ntn`, a shell script answering from files in a folder.
+#[cfg(unix)]
+mod by_ntn {
+    use super::*;
+    use crate::app::App;
+    use rune::{Env, Runtime};
+
+    /// `me`: what it answers of its login, or not logged in. `approve`: the browser said yes.
+    /// `asked`: each request, with the workspace it was for.
+    const SCRIPT: &str = r#"
+cd "$DIR"
+case "$1 $2" in
+  "login --no-browser")
+    echo "Open this URL in your browser to log in:"
+    echo
+    echo "  https://app.notion.com/workers/cli-login?verificationCode=PE7-XCD"
+    exit 0;;
+  "login poll")
+    while [ ! -f approve ]; do sleep 0.02; done
+    mv approve me; exit 0;;
+esac
+[ -n "$NOTION_API_TOKEN" ] && echo "a stray token" >> asked
+echo "$NOTION_WORKSPACE_ID $2 $(cat)" >> asked
+[ -f offline ] && { echo "error: Failed to execute public API request" >&2; exit 5; }
+[ -f unpinnable ] && [ -n "$NOTION_WORKSPACE_ID" ] && {
+  cat unpinnable >&2; [ -s unpinnable ] && exit 5; exit 4; }
+[ -f refused ] && [ "$2" = /v1/users/me ] && {
+  echo "error: Public API request failed (403 Forbidden restricted_resource): No" >&2; exit 5; }
+[ -f me ] || { echo "error: No workspace selected." >&2; exit 4; }
+case "$2" in
+  /v1/users/me) cat me;;
+  /v1/search) cat search;;
+  */markdown*) cat markdown;;
+  /v1/pages/aaaa*) [ -f page ] && cat page && exit 0
+    echo "error: Public API request failed (404 Not Found object_not_found): No" >&2; exit 5;;
+  *) echo "error: Public API request failed (404 Not Found object_not_found): No" >&2; exit 5;;
+esac
+"#;
+
+    struct Fake {
+        dir: crate::tests::TempDir,
+    }
+
+    impl Fake {
+        fn new(name: &str) -> Fake {
+            let dir = crate::tests::TempDir::new(name);
+            let fake = Fake { dir };
+            fake.put("ntn.sh", SCRIPT);
+            let proposal = page(PROPOSAL, "Move ingest", json!({}), "2026-12-20T10:00:00.000Z");
+            fake.put("page", &proposal.to_string());
+            fake.put("search", &json!({"results": [proposal], "has_more": false}).to_string());
+            fake.put("markdown", &json!({"markdown": "By **ntn**.\n"}).to_string());
+            fake.reopen(Credentials::memory());
+            fake
+        }
+
+        /// The next launch, with what's saved.
+        fn reopen(&self, credentials: Credentials) {
+            // Run by `sh` rather than by itself: a file just written may be busy for a moment.
+            let script = self.dir.join("ntn.sh").to_string_lossy().into_owned();
+            let dir = self.dir.to_string_lossy().into_owned();
+            let mut ntn = Ntn::new(vec!["/bin/sh".into(), script], None);
+            ntn.env = vec![("DIR".into(), dir)];
+            let ntn = Some(ntn);
+            // Nothing else is there to answer.
+            let new = Notion::new("http://127.0.0.1:1", self.dir.join("notion"));
+            let notion = Arc::new(Notion { credentials, ntn, ..new });
+            SHARED.with(|s| *s.borrow_mut() = notion);
+            turn_on();
+        }
+
+        fn put(&self, name: &str, text: &str) {
+            std::fs::write(self.dir.join(name), text).unwrap();
+        }
+
+        fn me(owner: &str) -> String {
+            let owner = json!({"type": "user", "user": {"id": owner}});
+            let bot = json!({"workspace_id": "w-1", "workspace_name": "Acme", "owner": owner});
+            json!({"object": "user", "id": "b1", "bot": bot}).to_string()
+        }
+
+        fn asked(&self) -> String {
+            std::fs::read_to_string(self.dir.join("asked")).unwrap_or_default()
+        }
+    }
+
+    #[test]
+    fn its_login_reads_everything_and_mdow_keeps_no_token() {
+        let fake = Fake::new("ntn-login");
+        fake.put("me", &Fake::me("u1"));
+        connect_ntn();
+        wait("listed", || account().listed);
+        let a = account();
+        assert_eq!((a.status, a.workspace.as_str(), a.by_ntn), (Status::On, "Acme", true));
+        read_now(PROPOSAL);
+        let text = std::fs::read_to_string(page_path(PROPOSAL)).unwrap();
+        assert_eq!(text, "# Move ingest\n\nBy **ntn**.\n");
+        search("a \"b\" --spec");
+        wait("found", || found("a \"b\" --spec").is_some());
+        let asked = fake.asked();
+        assert!(asked.contains(r#""query":"a \"b\" --spec""#), "{asked}");
+        assert!(asked.contains(&format!("w-1 /v1/pages/{PROPOSAL}/markdown")), "{asked}");
+        assert!(!asked.contains("a stray token"));
+        assert!(shared().credentials.read(SERVICE).unwrap().is_none());
+        read_now(HIDDEN);
+        assert_eq!(reading(HIDDEN), Reading::Failed(Error::Missing));
+
+        wait("saved", || {
+            let saved = std::fs::read_to_string(shared().library_file()).unwrap_or_default();
+            saved.contains("\"ntn\":true") && saved.contains("\"pinned\":true")
+        });
+        fake.reopen(Credentials::memory());
+        shared().start(true);
+        wait("taken up", || status() == Status::On && account().listed);
+        read_now(PROPOSAL);
+        assert_eq!(reading(PROPOSAL), Reading::Done);
+    }
+
+    #[test]
+    fn logging_in_waits_for_the_browser_and_can_be_given_up() {
+        let fake = Fake::new("ntn-browser");
+        connect_ntn();
+        wait("asked for", || account().code.is_some());
+        assert_eq!(account().code.as_deref(), Some("PE7-XCD"));
+        let url = "https://app.notion.com/workers/cli-login?verificationCode=PE7-XCD";
+        assert_eq!(login_to_open(false).as_deref(), Some(url));
+        assert_eq!(login_to_open(false), None, "one window opens it, once");
+        assert_eq!(login_to_open(true).as_deref(), Some(url));
+        cancel();
+        assert_eq!((status(), account().code), (Status::Off, None));
+
+        connect_ntn();
+        wait("asked for again", || account().code.is_some());
+        fake.put("approve.new", &Fake::me("u1"));
+        std::fs::rename(fake.dir.join("approve.new"), fake.dir.join("approve")).unwrap();
+        wait("listed", || account().listed);
+        assert_eq!((status(), account().code), (Status::On, None));
+    }
+
+    #[test]
+    fn someone_else_logged_in_does_not_read_into_these_pages() {
+        let fake = Fake::new("ntn-other");
+        fake.put("me", &Fake::me("u1"));
+        connect_ntn();
+        wait("listed", || account().listed);
+        read_now(PROPOSAL);
+
+        fake.put("offline", "");
+        read_now(PROPOSAL);
+        assert_eq!(reading(PROPOSAL), Reading::Failed(Error::Offline));
+        assert_eq!(status(), Status::On, "being offline says nothing of who it is");
+        std::fs::remove_file(fake.dir.join("offline")).unwrap();
+
+        fake.put("me", &Fake::me("u2"));
+        fake.put("markdown", &json!({"markdown": "Theirs.\n"}).to_string());
+        read(PROPOSAL, true);
+        wait("noticed", || status() == Status::Expired);
+        assert_eq!(account().problem, Some(Error::Changed.to_string()));
+        let text = || std::fs::read_to_string(page_path(PROPOSAL)).unwrap_or_default();
+        assert!(text().contains("By **ntn**"));
+        assert_eq!(account().pages, 1);
+        connect_ntn();
+        wait("connected", || status() == Status::On);
+        assert!(!text().contains("By **ntn**"), "the last member's pages go");
+
+        std::fs::remove_file(fake.dir.join("me")).unwrap();
+        read(PROPOSAL, true);
+        wait("logged out", || status() == Status::Expired);
+        assert_eq!(account().problem.as_deref(), Some(TURNED_DOWN));
+    }
+
+    #[test]
+    fn settings_connect_with_it_and_say_which_way_failed() {
+        let fake = Fake::new("ntn-settings");
+        let env = Env { system_dark: false, scale: 2.0 };
+        let app = App::new("test".into(), Vec::new());
+        let mut rt = Runtime::new(app, crate::ui::view, (1100.0, 1600.0), env);
+        rt.update(|s, _| s.sheet = Some(crate::app::Sheet::Settings));
+        let look = |rt: &mut Runtime<App>| {
+            rt.update(|s, tx| {
+                s.poll(1.0, tx);
+                tx.scroll_into_view("notion-settings");
+            });
+            rt.frame(1.0);
+            rt.frame(1.0);
+        };
+        look(&mut rt);
+        wait("found", || account().has_ntn);
+        look(&mut rt);
+        let below = |rt: &Runtime<App>| {
+            rt.find("notion-problem").unwrap().1 > rt.find("notion-connect").unwrap().1
+        };
+
+        rt.click("notion-token");
+        rt.update(|s, _| s.notion_token.insert("nonsense"));
+        look(&mut rt);
+        rt.click("notion-connect");
+        wait("refused", || account().problem.is_some());
+        look(&mut rt);
+        assert!(below(&rt), "it's the token's");
+
+        fake.put("offline", "");
+        rt.click("notion-ntn");
+        wait("offline", || account().problem == Some(Error::Offline.to_string()));
+        look(&mut rt);
+        assert!(!below(&rt), "it's ntn's");
+        std::fs::remove_file(fake.dir.join("offline")).unwrap();
+
+        rt.click("notion-ntn");
+        wait("asked for", || account().code.is_some());
+        look(&mut rt);
+        assert!(rt.accessibility_json().to_string().contains("PE7-XCD"));
+        assert!(rt.find("notion-token").is_none());
+        assert_eq!(login_to_open(false), None, "the browser was sent there");
+        rt.click("notion-cancel");
+        look(&mut rt);
+        fake.put("me", &Fake::me("u1"));
+        rt.click("notion-ntn");
+        wait("listed", || account().listed);
+        look(&mut rt);
+        assert!(rt.accessibility_json().to_string().contains("Connected to Acme"));
+    }
+
+    /// `ntn` is logged in as someone else, who sees a page of their own but not this one.
+    fn switch(fake: &Fake) {
+        fake.put("me", &Fake::me("u2"));
+        let theirs = page(HIDDEN, "Theirs", json!({}), "2026-12-21T10:00:00.000Z");
+        fake.put("search", &json!({"results": [theirs], "has_more": false}).to_string());
+        std::fs::remove_file(fake.dir.join("page")).unwrap();
+    }
+
+    #[test]
+    fn nothing_someone_else_is_shown_is_kept() {
+        let look: [(&str, fn()); 3] = [
+            ("search", || search("theirs")),
+            ("list", || {
+                shared().lock().listed = None;
+                shared().list();
+            }),
+            // Not there for them, which doesn't mean it's gone.
+            ("read", || read(PROPOSAL, true)),
+        ];
+        for (name, look) in look {
+            let fake = Fake::new(&format!("ntn-switch-{name}"));
+            fake.put("me", &Fake::me("u1"));
+            connect_ntn();
+            wait("listed", || account().listed);
+            switch(&fake);
+            look();
+            wait("noticed", || status() == Status::Expired);
+            let library = shared().lock().library.clone();
+            let ids: Vec<_> = library.entries().iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(ids, [PROPOSAL], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_not_missing_because_its_reader_is_unknown() {
+        let fake = Fake::new("ntn-refused");
+        fake.put("me", &Fake::me("u1"));
+        fake.put("refused", "");
+        connect_ntn();
+        wait("refused", || account().problem.is_some());
+        assert!(account().problem.unwrap().contains("ask its admin"));
+        std::fs::remove_file(fake.dir.join("refused")).unwrap();
+
+        connect_ntn();
+        wait("listed", || account().listed);
+        fake.put("refused", "");
+        read_now(PROPOSAL);
+        assert!(matches!(reading(PROPOSAL), Reading::Failed(Error::Other(_))));
+        assert_eq!(account().pages, 1, "it's still listed");
+    }
+
+    #[test]
+    fn the_workspace_is_asked_for_by_name_unless_ntn_does_not_know_it() {
+        let fake = Fake::new("ntn-pin");
+        fake.put("me", &Fake::me("u1"));
+        fake.put("unpinnable", "error: Failed to execute public API request");
+        connect_ntn();
+        wait("failed", || account().problem == Some(Error::Offline.to_string()));
+        assert_eq!(status(), Status::Off, "not connected to whichever workspace comes");
+
+        fake.put("unpinnable", "");
+        connect_ntn();
+        wait("listed", || account().listed);
+        assert!(!shared().lock().library.pinned);
+
+        std::fs::remove_file(fake.dir.join("unpinnable")).unwrap();
+        connect_ntn();
+        wait("pinned", || status() == Status::On && shared().lock().library.pinned);
+    }
+
+    #[test]
+    fn it_is_offered_where_it_is_installed() {
+        let fake = Fake::new("ntn-found");
+        assert!(!account().has_ntn);
+        look_for_ntn();
+        wait("found", || account().has_ntn);
+        disconnect();
+        assert!(account().has_ntn, "disconnecting doesn't take it away");
+        drop(fake);
+    }
+
+    /// The real `ntn` at `MDOW_NTN`, asking the fake Notion with a made-up login.
+    #[test]
+    #[ignore]
+    fn live_ntn() {
+        let dir = crate::tests::TempDir::new("ntn-live");
+        let server = serve(&dir);
+        let base = shared().api.base.clone();
+        std::fs::write(dir.join("auth.json"), json!({"w1": TOKEN}).to_string()).unwrap();
+        let mut ntn = Ntn::new(vec![std::env::var("MDOW_NTN").unwrap()], None);
+        let env = |k: &str, v: &str| (k.to_string(), v.to_string());
+        ntn.env = vec![
+            env("NOTION_HOME", &dir.to_string_lossy()),
+            env("NOTION_KEYRING", "0"),
+            env("NOTION_API_BASE_URL", &base),
+            env("NOTION_WORKSPACE_ID", "w1"),
+        ];
+        // Nothing but `ntn` knows the way to the server.
+        let new = Notion::new("http://127.0.0.1:1", dir.join("notion"));
+        let notion = Arc::new(Notion { credentials: Credentials::memory(), ntn: Some(ntn), ..new });
+        SHARED.with(|s| *s.borrow_mut() = notion);
+        turn_on();
+        connect_ntn();
+        wait("listed", || account().listed);
+        assert_eq!((account().workspace.as_str(), account().pages), ("Acme", 2));
+        read_now(PROPOSAL);
+        assert_eq!(reading(PROPOSAL), Reading::Done);
+        search("plan");
+        wait("found", || found("plan").is_some());
+        assert_eq!(*server.queries.lock().unwrap(), ["plan"]);
+        read_now(HIDDEN);
+        assert_eq!(reading(HIDDEN), Reading::Failed(Error::Missing));
+    }
 }
 
 mod in_a_window {
@@ -591,8 +997,124 @@ mod in_a_window {
         assert!(!text(&rt).contains("private.md"));
     }
 
+    fn titles_of(rt: &Runtime<App>, query: &str) -> Vec<String> {
+        crate::quick_open::items(&rt.state, query).into_iter().map(|i| i.title).collect()
+    }
+
+    fn open_from_notion(rt: &mut Runtime<App>) {
+        let mods = Mods { cmd: true, shift: true, ..Mods::default() };
+        rt.key(KeyEvent { key: Key::Command('k'), mods });
+        rt.frame(0.05);
+    }
+
+    #[test]
+    fn it_is_off_and_out_of_sight_until_turned_on() {
+        assert!(!crate::prefs::Prefs::default().experimental_notion);
+        let mut rt = runtime();
+        rt.on_key = Some(crate::ui::on_key);
+        let link = page_url(PROPOSAL);
+        run(&mut rt, "polled", |s| s.clock > 0.1);
+        open_from_notion(&mut rt);
+        assert!(rt.state.quick_open.is_none());
+        rt.update(|s, tx| s.run(Cmd::QuickOpen, tx));
+        for query in ["", "notion", &link] {
+            let titles = titles_of(&rt, query);
+            assert!(!titles.iter().any(|t| t.contains("Notion")), "{query}: {titles:?}");
+        }
+        rt.update(|s, _| {
+            s.quick_open = None;
+            s.sheet = Some(crate::app::Sheet::Shortcuts);
+        });
+        rt.frame(0.05);
+        assert!(!text(&rt).contains("Notion"));
+
+        // Settings is a window of its own; this one shows it as a sheet.
+        rt.update(|s, _| s.sheet = Some(crate::app::Sheet::Settings));
+        rt.frame(1.0);
+        rt.frame(1.0);
+        assert!(rt.find("notion-token").is_none());
+        rt.update(|_, tx| tx.scroll_into_view("notion-settings"));
+        rt.frame(1.0);
+        rt.frame(1.0);
+        rt.click("experimental-notion");
+        run(&mut rt, "turned on", |_| is_on());
+        assert!(rt.find("notion-token").is_some());
+        rt.update(|s, _| s.sheet = None);
+        rt.frame(1.0);
+        open_from_notion(&mut rt);
+        assert!(rt.state.quick_open.as_ref().is_some_and(|q| q.notion_only));
+    }
+
+    #[test]
+    fn turned_off_it_asks_nothing_and_turned_on_again_it_is_still_connected() {
+        let dir = crate::tests::TempDir::new("notion-off");
+        let server = serve(&dir);
+        connect_and_list();
+        let mut rt = runtime();
+        rt.update(|s, tx| s.open_in_front(&page_path(PROPOSAL), false, tx));
+        run(&mut rt, "read", |s| shown(s) && reading(PROPOSAL) == Reading::Done);
+        run(&mut rt, "saved", |_| shared().library_file().is_file());
+
+        let set = |on: bool| {
+            crate::prefs::update(|p| p.experimental_notion = on);
+        };
+        set(false);
+        run(&mut rt, "off", |_| !is_on());
+        assert_eq!(status(), Status::Off);
+        assert!(shown(&rt.state), "a page that's open stays");
+        assert!(holds(&page_path(PROPOSAL)), "and is still not the companion's to edit");
+        let before = server.asked.lock().unwrap().len();
+        read(PROPOSAL, true);
+        list();
+        search("plan");
+        look_for_ntn();
+        rt.update(|s, tx| s.run(Cmd::QuickOpen, tx));
+        assert!(!titles_of(&rt, "ingest").iter().any(|t| t.contains("Search Notion")));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(server.asked.lock().unwrap().len(), before);
+
+        set(true);
+        run(&mut rt, "connected again", |_| status() == Status::On && account().listed);
+        read_now(PROPOSAL);
+        assert!(server.asked.lock().unwrap().len() > before);
+    }
+
+    #[test]
+    fn turned_off_in_settings_it_leaves_a_quick_open_that_was_open() {
+        let dir = crate::tests::TempDir::new("notion-off-open");
+        let _server = serve(&dir);
+        connect_and_list();
+        let mut rt = runtime();
+        let set = |on: bool| {
+            crate::prefs::update(|p| p.experimental_notion = on);
+        };
+        run(&mut rt, "polled", |s| s.clock > 0.1);
+        search_for(&mut rt, "ingest");
+        assert!(text(&rt).contains("Move ingest"));
+        set(false);
+        run(&mut rt, "gone", |s| !is_on() && s.clock > 0.2);
+        assert!(!text(&rt).contains("Move ingest"));
+        // Return takes the row that's highlighted, though a later one was before.
+        rt.update(|s, _| {
+            let q = s.quick_open.as_mut().unwrap();
+            q.query = rune::TextEdit::new("Keyboard Shortcuts");
+            q.query.focused = true;
+            q.selected = 50;
+        });
+        rt.frame(0.05);
+        enter(&mut rt);
+        assert!(rt.state.quick_open.is_none());
+        set(true);
+        run(&mut rt, "on", |_| status() == Status::On);
+        rt.update(|s, tx| s.run(Cmd::OpenFromNotion, tx));
+        assert!(rt.state.quick_open.as_ref().is_some_and(|q| q.notion_only));
+        set(false);
+        run(&mut rt, "closed", |s| s.quick_open.is_none());
+    }
+
     #[test]
     fn without_a_connection_quick_open_leads_to_one() {
+        turn_on();
         let mut rt = runtime();
         rt.update(|s, tx| s.run(Cmd::OpenFromNotion, tx));
         rt.frame(0.05);

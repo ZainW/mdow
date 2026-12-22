@@ -20,7 +20,7 @@ mod events;
 mod icons;
 mod logic;
 mod picker;
-mod process;
+pub(crate) mod process;
 mod service;
 mod settings;
 mod types;
@@ -31,7 +31,7 @@ pub use view::MIN_CARD;
 pub use view::panel;
 pub use view::panel_key as window_key;
 
-pub use agents::Agent;
+pub use agents::{Agent, find as find_program};
 use conversation::Conversation;
 use rune::{LiveRegion, TextEdit, Tx};
 use rune_kit::CopyButtonState;

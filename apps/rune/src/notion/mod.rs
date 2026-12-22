@@ -1,7 +1,7 @@
-//! Notion pages, read in Mdow. A personal access token connects a workspace. The titles of its
-//! pages are kept on this computer, so Quick Open searches them as fast as files, and a page
-//! that's opened is saved as Markdown in a folder of its own, so tabs, find and the companion
-//! treat it as any other document. Nothing is ever written to Notion.
+//! Notion pages, read in Mdow. Notion's CLI, `ntn`, connects a workspace, or a personal access
+//! token does. The titles of its pages are kept on this computer, so Quick Open searches them as
+//! fast as files, and a page that's opened is saved as Markdown in a folder of its own, so tabs,
+//! find and the companion treat it as any other document. Nothing is ever written to Notion.
 //!
 //! One connection serves every window. The network and the keychain are only touched on other
 //! threads; each change they make bumps [`revision`] and wakes the windows, as `prefs` does.
@@ -9,12 +9,14 @@
 pub mod api;
 pub mod library;
 pub mod markdown;
+pub mod ntn;
 pub mod settings;
 #[cfg(test)]
 pub mod tests;
 
-use api::{Api, Error};
+use api::{Api, Error, Identity, Way};
 use library::{Entry, Library, now, plain_id};
+use ntn::{Login, Ntn};
 use rune::SecretString;
 use rune::credentials::Credentials;
 use std::collections::{HashMap, HashSet};
@@ -26,6 +28,8 @@ use std::time::{Duration, Instant};
 const BASE: &str = "https://api.notion.com";
 /// Where Notion makes personal access tokens.
 pub const TOKENS_URL: &str = "https://www.notion.so/developers/tokens";
+/// What a login of `ntn`'s that Notion doesn't take means.
+const TURNED_DOWN: &str = "Notion didn’t accept ntn’s login. If connecting again doesn’t help, your workspace may not let it read pages: ask its admin.";
 /// The keychain's name for the token.
 const SERVICE: &str = "com.zain.mdow.notion";
 /// How long a page read, or the list of titles, counts as current.
@@ -34,6 +38,8 @@ const FRESH: Duration = Duration::from_secs(30);
 const RELIST: i64 = 24 * 60 * 60;
 /// Requests for one listing, of 100 titles each.
 const MAX_LISTED: usize = 100;
+/// How long before `ntn` is looked for again.
+const LOOKED: Duration = Duration::from_secs(10);
 const PAGE_FILE: &str = "page.md";
 
 /// A link to a page, from its address.
@@ -100,6 +106,14 @@ pub struct Account {
     pub problem: Option<String>,
     /// Whether the token is in the keychain, and so outlives this run.
     pub kept: bool,
+    /// Whether `ntn` is installed.
+    pub has_ntn: bool,
+    /// Whether the pages are read through `ntn`.
+    pub by_ntn: bool,
+    /// Whether `ntn`, and not a token, is what's connecting or has the `problem`.
+    pub trying_ntn: bool,
+    /// The code of the login to approve in the browser.
+    pub code: Option<String>,
 }
 
 /// How reading a page is going, for one that isn't saved yet or couldn't be brought up to date.
@@ -129,10 +143,21 @@ struct State {
     revision: u64,
     /// Bumped as a connection starts or ends, so work begun for the last one is dropped.
     epoch: u64,
+    /// Whether Settings has Notion on. Off, nothing is asked of Notion, and nothing offers to.
+    on: bool,
     status: Status,
-    token: Option<Arc<SecretString>>,
+    /// What the status was before connecting.
+    before: Status,
+    way: Option<Arc<Way>>,
+    /// The token to take up when Notion is turned on again, if the keychain doesn't have it.
+    resting: Option<Arc<Way>>,
+    has_ntn: bool,
+    looked: Option<Instant>,
+    /// The login to approve, and whether the browser was sent to it.
+    login: Option<(Login, bool)>,
     kept: bool,
     problem: Option<String>,
+    trying_ntn: bool,
     library: Arc<Library>,
     listing: bool,
     listed: Option<Instant>,
@@ -149,6 +174,8 @@ pub struct Notion {
     api: Api,
     root: PathBuf,
     credentials: Credentials,
+    /// Stands in for the `ntn` on this computer: tests and headless runs keep away from that one.
+    ntn: Option<Ntn>,
     /// Held while the titles are saved, so an older list never lands on a newer one.
     saving: Mutex<()>,
 }
@@ -190,6 +217,7 @@ impl Notion {
             api: Api::new(base),
             root,
             credentials: Credentials::system(),
+            ntn: None,
             saving: Mutex::new(()),
         }
     }
@@ -238,99 +266,282 @@ impl Notion {
         }
     }
 
-    /// Takes up the last run's connection.
-    fn start(self: &Arc<Self>) {
+    /// Reads the last run's titles, and takes up its connection if Notion is `on`.
+    fn start(self: &Arc<Self>, on: bool) {
         let epoch = {
             let mut st = self.lock();
             if st.epoch > 0 {
                 return;
             }
-            st.epoch = 1;
+            (st.epoch, st.on) = (1, on);
             1
         };
+        self.take_up(epoch);
+    }
+
+    /// Turns Notion on or off, if that changed. What's saved stays, and so does the login: it's
+    /// taken up again when Notion is turned on again.
+    fn follow(self: &Arc<Self>, on: bool) -> bool {
+        let epoch = {
+            let mut st = self.lock();
+            if st.on == on {
+                return false;
+            }
+            let unkept = if st.kept { None } else { st.way.take() };
+            *st = State {
+                revision: st.revision + 1,
+                epoch: st.epoch + 1,
+                on,
+                resting: st.resting.take().or(unkept),
+                has_ntn: st.has_ntn,
+                looked: st.looked,
+                library: st.library.clone(),
+                ..State::default()
+            };
+            st.epoch
+        };
+        self.take_up(epoch);
+        true
+    }
+
+    fn take_up(self: &Arc<Self>, epoch: u64) {
         self.spawn(move |n| {
-            let Ok(json) = std::fs::read(n.library_file()) else { return };
-            let Ok(mut library) = serde_json::from_slice::<Library>(&json) else { return };
-            library.settle();
-            n.commit(epoch, |st| {
-                st.library = Arc::new(library);
-                st.status = Status::Connecting;
+            if n.lock().library.workspace.is_empty() {
+                let Ok(json) = std::fs::read(n.library_file()) else { return };
+                let Ok(mut library) = serde_json::from_slice::<Library>(&json) else { return };
+                library.settle();
+                n.commit(epoch, |st| st.library = Arc::new(library));
+            }
+            let to_find = n.commit(epoch, |st| {
+                if !st.on {
+                    return false;
+                }
+                st.way = st.resting.take();
+                st.status = if st.way.is_some() { Status::On } else { Status::Connecting };
+                st.way.is_none()
             });
-            let saved = n.credentials.read(SERVICE);
-            let token =
-                saved.ok().flatten().and_then(|c| String::from_utf8(c.secret().to_vec()).ok());
+            if to_find != Some(true) {
+                // Nothing, unless there's a token to ask with.
+                n.list();
+                return;
+            }
+            let (by_ntn, workspace) = {
+                let st = n.lock();
+                let pin = st.library.pinned.then(|| st.library.workspace.clone());
+                (st.library.ntn, pin)
+            };
+            let way = if by_ntn {
+                n.installed_ntn().map(|ntn| Way::Ntn(Ntn { workspace, ..ntn }))
+            } else {
+                let saved = n.credentials.read(SERVICE).ok().flatten();
+                let token = saved.and_then(|c| String::from_utf8(c.secret().to_vec()).ok());
+                token.map(|t| Way::Token(SecretString::from(t)))
+            };
             n.commit(epoch, |st| {
-                st.status = if token.is_some() { Status::On } else { Status::Expired };
-                st.kept = token.is_some();
-                st.token = token.map(|t| Arc::new(SecretString::from(t)));
+                st.status = if way.is_some() { Status::On } else { Status::Expired };
+                if way.is_none() && by_ntn {
+                    st.problem = Some("ntn isn’t on this computer any more.".into());
+                }
+                st.trying_ntn = by_ntn;
+                st.kept = way.is_some();
+                st.way = way.map(Arc::new);
             });
             n.list();
         });
     }
 
+    /// Starts a connection over, and says which one it is.
+    fn begin(&self, ntn: bool) -> u64 {
+        let mut st = self.lock();
+        if st.status != Status::Connecting {
+            st.before = st.status;
+        }
+        st.epoch += 1;
+        st.revision += 1;
+        st.status = Status::Connecting;
+        st.trying_ntn = ntn;
+        (st.problem, st.login) = (None, None);
+        // Work begun for the last connection no longer reports back.
+        (st.listing, st.searching, st.found) = (false, None, None);
+        st.epoch
+    }
+
     fn connect(self: &Arc<Self>, token: SecretString) {
-        let (epoch, before) = {
-            let mut st = self.lock();
-            let before = st.status;
-            st.epoch += 1;
-            st.revision += 1;
-            st.status = Status::Connecting;
-            st.problem = None;
-            // Work begun for the last connection no longer reports back.
-            (st.listing, st.searching, st.found) = (false, None, None);
-            (st.epoch, before)
-        };
+        let epoch = self.begin(false);
         crate::windows::wake_all();
         self.spawn(move |n| {
             let token = SecretString::from(token.expose_secret(|t| t.trim().to_string()));
-            let who = match token.expose_secret(|t| n.api.identity(t)) {
-                Ok(who) => who,
-                Err(e) => {
-                    n.commit(epoch, |st| {
-                        st.status = before;
-                        st.problem = Some(e.to_string());
-                    });
-                    return;
-                }
-            };
-            // Another member's pages, or another workspace's, aren't this one's to read.
-            if !n.lock().library.belongs_to(&who) {
-                let cleared = n.commit(epoch, |st| {
-                    st.library = Arc::default();
-                    st.pages.clear();
-                    match std::fs::remove_dir_all(&n.root) {
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                            st.status = before;
-                            st.problem = Some(
-                                "Mdow couldn’t delete the pages saved for the last account.".into(),
-                            );
-                            false
-                        }
-                        _ => true,
-                    }
-                });
-                if cleared != Some(true) {
-                    return;
-                }
-                n.forget_recents();
-            }
-            let kept =
-                token.expose_secret(|t| n.credentials.write(SERVICE, &who.name, t.as_bytes()));
-            n.commit(epoch, |st| {
-                let library = Arc::make_mut(&mut st.library);
-                (library.workspace, library.name) = (who.workspace, who.name);
-                library.owner = who.owner;
-                st.status = Status::On;
-                st.kept = kept.is_ok();
-                st.token = Some(Arc::new(token));
-                st.listed = None;
-                // What failed for want of a token can be read now.
-                st.pages.retain(|_, p| p.busy);
-                st.pages.values_mut().for_each(|p| p.busy = false);
-            });
-            n.save_library(epoch);
-            n.list();
+            let way = Way::Token(token);
+            let done = n.api.identity(&way).and_then(|who| n.adopt(epoch, way, who));
+            n.connected(epoch, done);
         });
+    }
+
+    /// Connects with the login `ntn` has, or has it log in first.
+    fn connect_ntn(self: &Arc<Self>) {
+        let epoch = self.begin(true);
+        crate::windows::wake_all();
+        self.spawn(move |n| {
+            let done = n.log_in(epoch).and_then(|(ntn, who)| {
+                // Asked for by name, the workspace stays the same when `ntn` is set to another.
+                let pinned = Ntn { workspace: Some(who.workspace.clone()), ..ntn.clone() };
+                let ntn = match n.api.identity(&Way::Ntn(pinned.clone())) {
+                    Ok(same) if same == who => pinned,
+                    Ok(_) => return Err(Error::Changed),
+                    // It doesn't know the workspace by the name Notion gives it.
+                    Err(Error::Token) => ntn,
+                    Err(e) => return Err(e),
+                };
+                n.adopt(epoch, Way::Ntn(ntn), who)
+            });
+            n.connected(epoch, done);
+        });
+    }
+
+    /// `ntn`, logged in, and as whom.
+    fn log_in(&self, epoch: u64) -> Result<(Ntn, Identity), Error> {
+        let ntn = self
+            .installed_ntn()
+            .ok_or_else(|| Error::Other("ntn isn’t on this computer any more.".into()))?;
+        let who = || self.api.identity(&Way::Ntn(ntn.clone()));
+        let who = match who() {
+            Err(Error::Token) => {
+                let wanted = || self.lock().epoch == epoch;
+                let login = ntn.login(wanted)?;
+                self.commit(epoch, |st| st.login = Some((login, false)));
+                ntn.approved(wanted)?;
+                self.commit(epoch, |st| st.login = None);
+                who()?
+            }
+            who => who?,
+        };
+        Ok((ntn, who))
+    }
+
+    fn installed_ntn(&self) -> Option<Ntn> {
+        if cfg!(test) || rune::is_headless() {
+            return self.ntn.clone();
+        }
+        ntn::find().map(|program| Ntn::new(program, None))
+    }
+
+    /// Looks for `ntn` on this computer, unless that was done just now.
+    fn look_for_ntn(self: &Arc<Self>) {
+        {
+            let mut st = self.lock();
+            if st.looked.is_some_and(|at| at.elapsed() < LOOKED) {
+                return;
+            }
+            st.looked = Some(Instant::now());
+        }
+        self.spawn(|n| {
+            let has = n.installed_ntn().is_some();
+            let changed = {
+                let mut st = n.lock();
+                let changed = st.has_ntn != has;
+                st.has_ntn = has;
+                st.revision += u64::from(changed);
+                changed
+            };
+            if changed {
+                crate::windows::wake_all();
+            }
+        });
+    }
+
+    /// Makes `who`'s pages, read by `way`, the ones shown.
+    fn adopt(&self, epoch: u64, way: Way, who: Identity) -> Result<(), Error> {
+        // Another member's pages, or another workspace's, aren't this one's to read.
+        if !self.lock().library.belongs_to(&who) {
+            let cleared = self.commit(epoch, |st| {
+                st.library = Arc::default();
+                st.pages.clear();
+                match std::fs::remove_dir_all(&self.root) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Other(
+                        "Mdow couldn’t delete the pages saved for the last account.".into(),
+                    )),
+                    _ => Ok(()),
+                }
+            });
+            // Nothing, if this connection was given up meanwhile.
+            let Some(cleared) = cleared else { return Ok(()) };
+            cleared?;
+            self.forget_recents();
+        }
+        if self.lock().epoch != epoch {
+            return Ok(());
+        }
+        let kept = match &way {
+            Way::Token(token) => {
+                let write = |t: &str| self.credentials.write(SERVICE, &who.name, t.as_bytes());
+                token.expose_secret(write).is_ok()
+            }
+            Way::Ntn(_) => {
+                let _ = self.credentials.delete(SERVICE);
+                true
+            }
+        };
+        self.commit(epoch, |st| {
+            let library = Arc::make_mut(&mut st.library);
+            (library.workspace, library.name) = (who.workspace, who.name);
+            library.owner = who.owner;
+            library.ntn = matches!(way, Way::Ntn(_));
+            library.pinned = matches!(&way, Way::Ntn(ntn) if ntn.workspace.is_some());
+            st.status = Status::On;
+            st.kept = kept;
+            st.way = Some(Arc::new(way));
+            st.listed = None;
+            // What failed for want of a connection can be read now.
+            st.pages.retain(|_, p| p.busy);
+            st.pages.values_mut().for_each(|p| p.busy = false);
+        });
+        Ok(())
+    }
+
+    /// Ends an attempt to connect.
+    fn connected(self: &Arc<Self>, epoch: u64, done: Result<(), Error>) {
+        match done {
+            Ok(()) => {
+                self.save_library(epoch);
+                self.list();
+            }
+            Err(e) => {
+                self.commit(epoch, |st| {
+                    st.status = st.before;
+                    st.login = None;
+                    st.problem = Some(match (&e, st.trying_ntn) {
+                        (Error::Token, true) => TURNED_DOWN.into(),
+                        _ => e.to_string(),
+                    });
+                });
+            }
+        }
+    }
+
+    /// Gives up connecting.
+    fn cancel(&self) {
+        {
+            let mut st = self.lock();
+            if st.status != Status::Connecting {
+                return;
+            }
+            st.epoch += 1;
+            st.revision += 1;
+            st.status = st.before;
+            st.login = None;
+        }
+        crate::windows::wake_all();
+    }
+
+    /// `got`, if it's the connected member's. Each run of `ntn` may have another login, so whose it
+    /// is is asked after it came, and before any of it is kept. A token is always the same member's.
+    fn ours<T>(&self, way: &Way, got: Result<T, Error>) -> Result<T, Error> {
+        // That a page is missing counts too: another member may just not see it.
+        if matches!(way, Way::Token(_)) || !matches!(got, Ok(_) | Err(Error::Missing)) {
+            return got;
+        }
+        let who = self.api.identity(way)?;
+        if self.lock().library.belongs_to(&who) { got } else { Err(Error::Changed) }
     }
 
     fn forget_recents(&self) {
@@ -342,7 +553,14 @@ impl Notion {
         let epoch = {
             let mut st = self.lock();
             let _ = std::fs::remove_dir_all(&self.root);
-            *st = State { revision: st.revision + 1, epoch: st.epoch + 1, ..State::default() };
+            *st = State {
+                revision: st.revision + 1,
+                epoch: st.epoch + 1,
+                on: st.on,
+                has_ntn: st.has_ntn,
+                looked: st.looked,
+                ..State::default()
+            };
             st.epoch
         };
         self.forget_recents();
@@ -359,26 +577,29 @@ impl Notion {
 
     /// Notes what a request that failed says about the connection.
     fn failed(&self, epoch: u64, error: &Error) {
-        if *error == Error::Token {
+        if matches!(error, Error::Token | Error::Changed) {
             self.commit(epoch, |st| {
                 st.status = Status::Expired;
-                st.token = None;
-                st.problem = None;
+                st.way = None;
+                st.problem = match error {
+                    Error::Changed => Some(error.to_string()),
+                    _ => st.library.ntn.then(|| TURNED_DOWN.into()),
+                };
             });
         }
     }
 
     /// Brings the titles up to date: the ones changed since the last time, or all of them.
     fn list(self: &Arc<Self>) {
-        let (epoch, token, full, since) = {
+        let (epoch, way, full, since) = {
             let mut st = self.lock();
             let fresh = st.listed.is_some_and(|at| at.elapsed() < FRESH);
-            let Some(token) = st.token.clone().filter(|_| !st.listing && !fresh) else { return };
+            let Some(way) = st.way.clone().filter(|_| !st.listing && !fresh) else { return };
             st.listing = true;
             st.revision += 1;
             let full = st.library.listed == 0 || now() - st.library.listed > RELIST;
             // Notion rounds times to the minute, and indexes an edit a little after it's made.
-            (st.epoch, token, full, st.library.newest() - 120)
+            (st.epoch, way, full, st.library.newest() - 120)
         };
         self.spawn(move |n| {
             let started = now();
@@ -387,8 +608,7 @@ impl Notion {
             let mut whole = false;
             let mut error = None;
             for _ in 0..MAX_LISTED {
-                let found = token.expose_secret(|t| n.api.search(t, "", from.as_deref()));
-                let found = match found {
+                let found = match n.ours(&way, n.api.search(&way, "", from.as_deref())) {
                     Ok(found) => found,
                     Err(e) => {
                         error = Some(e);
@@ -429,19 +649,19 @@ impl Notion {
     /// words.
     fn search(self: &Arc<Self>, query: &str) {
         let query = query.to_string();
-        let (epoch, token) = {
+        let (epoch, way) = {
             let mut st = self.lock();
             let done = st.found.as_ref().is_some_and(|(q, _)| *q == query);
             if done || st.searching.as_ref() == Some(&query) {
                 return;
             }
-            let Some(token) = st.token.clone() else { return };
+            let Some(way) = st.way.clone() else { return };
             st.searching = Some(query.clone());
             st.revision += 1;
-            (st.epoch, token)
+            (st.epoch, way)
         };
         self.spawn(move |n| {
-            let found = token.expose_secret(|t| n.api.search(t, &query, None));
+            let found = n.ours(&way, n.api.search(&way, &query, None));
             n.commit(epoch, |st| {
                 let entries = found.as_ref().map(|f| f.entries.clone()).unwrap_or_default();
                 let ids = entries.iter().map(|e| e.id.clone()).collect();
@@ -462,9 +682,9 @@ impl Notion {
     /// Reads page `id` again unless that was done just now, or in any case with `anyway`.
     fn read(self: &Arc<Self>, id: &str, anyway: bool) {
         let id = id.to_string();
-        let (epoch, token) = {
+        let (epoch, way) = {
             let mut st = self.lock();
-            let Some(token) = st.token.clone() else { return };
+            let Some(way) = st.way.clone() else { return };
             let page = st.pages.entry(id.clone()).or_default();
             let fresh = page.done.is_some_and(|at| at.elapsed() < FRESH);
             if page.busy || (fresh && !anyway) {
@@ -473,11 +693,11 @@ impl Notion {
             page.busy = true;
             page.error = None;
             st.revision += 1;
-            (st.epoch, token)
+            (st.epoch, way)
         };
         crate::windows::wake_all();
         self.spawn(move |n| {
-            let result = n.download(epoch, &token, &id);
+            let result = n.download(epoch, &way, &id);
             n.commit(epoch, |st| {
                 if result == Err(Error::Missing) && !n.page_file(&id).is_file() {
                     Arc::make_mut(&mut st.library).retain(|e| e.id != id);
@@ -494,13 +714,13 @@ impl Notion {
     }
 
     /// Saves page `id`: its text first, so it shows at once, then its pictures.
-    fn download(&self, epoch: u64, token: &SecretString, id: &str) -> Result<(), Error> {
+    fn download(&self, epoch: u64, way: &Way, id: &str) -> Result<(), Error> {
         let (page, text) = std::thread::scope(|s| {
-            let page = s.spawn(|| token.expose_secret(|t| self.api.page(t, id)));
-            let text = token.expose_secret(|t| self.api.markdown(t, id));
+            let page = s.spawn(|| self.api.page(way, id));
+            let text = self.api.markdown(way, id);
             (page.join().unwrap_or(Err(Error::Offline)), text)
         });
-        let (page, text) = (page?, text?);
+        let (page, text) = self.ours(way, page.and_then(|page| Ok((page, text?))))?;
         let library = self.lock().library.clone();
         let title_of =
             |id: &str| library.get(id).map(|e| e.title.clone()).filter(|title| !title.is_empty());
@@ -510,31 +730,37 @@ impl Notion {
         let text = format!("# {}\n\n{}", markdown::escape(&page.title), converted.text);
         let dir = self.root.join(id);
         let file = self.page_file(id);
-        let failed = |_| Error::Other("Mdow couldn’t save the page on this computer.".into());
-        self.commit(epoch, |st| {
+        let failed = |_: std::io::Error| {
+            Error::Other("Mdow couldn’t save the page on this computer.".into())
+        };
+        let names: HashSet<&str> = converted.images.iter().map(|(_, name)| name.as_str()).collect();
+        let saved = self.commit(epoch, |st| {
             Arc::make_mut(&mut st.library).add(vec![page]);
             make_private(&self.root)?;
             std::fs::create_dir_all(&dir)?;
             // Saved again only if it changed, so nothing reloads for no reason.
-            if std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
-                return Ok(());
+            if !std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
+                replace(&file, text.as_bytes())?;
             }
-            replace(&file, text.as_bytes())
-        })
-        .unwrap_or(Ok(()))
-        .map_err(failed)?;
-        let names: HashSet<&str> = converted.images.iter().map(|(_, name)| name.as_str()).collect();
-        for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = old.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("image-") && !names.contains(&*name) {
-                let _ = std::fs::remove_file(old.path());
+            for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = old.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("image-") && !names.contains(&*name) {
+                    let _ = std::fs::remove_file(old.path());
+                }
             }
-        }
+            Ok(())
+        });
+        // Nothing, if the connection ended or Notion was turned off meanwhile.
+        let Some(saved) = saved else { return Ok(()) };
+        saved.map_err(failed)?;
         let missing: Vec<_> =
             converted.images.iter().filter(|(_, name)| !dir.join(name).is_file()).collect();
         let dir = &dir;
         for some in missing.chunks(6) {
+            if self.lock().epoch != epoch {
+                break;
+            }
             std::thread::scope(|s| {
                 for (url, name) in some {
                     s.spawn(move || {
@@ -578,6 +804,7 @@ fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Stands in for a workspace, for headless pictures of the app.
 pub fn demo() {
+    turn_on();
     let n = shared();
     let mut st = n.lock();
     let library = Arc::make_mut(&mut st.library);
@@ -606,6 +833,27 @@ pub fn demo() {
     let _ = std::fs::write(page, include_str!("demo.md"));
 }
 
+/// `ntn` is here, and asks for its login to be approved.
+pub fn demo_login() {
+    turn_on();
+    let n = shared();
+    let mut st = n.lock();
+    (st.has_ntn, st.looked) = (true, Some(Instant::now()));
+    (st.status, st.trying_ntn) = (Status::Connecting, true);
+    let login = Login { url: "https://app.notion.com".into(), code: "PE7-XCD".into() };
+    st.login = Some((login, true));
+    st.revision += 1;
+}
+
+/// `ntn` is here, and nothing is connected.
+pub fn demo_ntn() {
+    turn_on();
+    let n = shared();
+    let mut st = n.lock();
+    (st.has_ntn, st.looked) = (true, Some(Instant::now()));
+    st.revision += 1;
+}
+
 /// The same workspace, once its token has stopped working.
 pub fn demo_expired() {
     demo();
@@ -617,8 +865,24 @@ pub fn demo_expired() {
 /// Takes up the last run's connection, once.
 pub fn start() {
     if !rune::is_headless() && !cfg!(test) {
-        shared().start();
+        shared().start(crate::prefs::get().experimental_notion);
     }
+}
+
+/// Whether Settings has Notion on.
+pub fn is_on() -> bool {
+    shared().lock().on
+}
+
+/// Turns Notion on or off as Settings has it, and says whether that's a change.
+pub fn follow(on: bool) -> bool {
+    shared().follow(on)
+}
+
+/// Has Notion on, for headless pictures and tests.
+pub fn turn_on() {
+    crate::prefs::update(|p| p.experimental_notion = true);
+    shared().lock().on = true;
 }
 
 /// Changes with anything the functions here return.
@@ -637,7 +901,36 @@ pub fn account() -> Account {
         listed: st.library.listed > 0,
         problem: st.problem.clone(),
         kept: st.kept,
+        has_ntn: st.has_ntn,
+        by_ntn: st.library.ntn,
+        trying_ntn: st.trying_ntn,
+        code: st.login.as_ref().map(|(login, _)| login.code.clone()),
     }
+}
+
+/// Looks for `ntn`, for Settings to offer.
+pub fn look_for_ntn() {
+    if is_on() {
+        shared().look_for_ntn();
+    }
+}
+
+/// Connects through `ntn`, with the login it has or a new one.
+pub fn connect_ntn() {
+    shared().connect_ntn();
+}
+
+/// Gives up connecting.
+pub fn cancel() {
+    shared().cancel();
+}
+
+/// The login's address, for the browser; with `again`, though it was opened before.
+pub fn login_to_open(again: bool) -> Option<String> {
+    let n = shared();
+    let mut st = n.lock();
+    let (login, opened) = st.login.as_mut()?;
+    (again || !std::mem::replace(opened, true)).then(|| login.url.clone())
 }
 
 pub fn status() -> Status {
@@ -655,6 +948,11 @@ pub fn disconnect() {
 /// The titles as they stand.
 pub fn library() -> Arc<Library> {
     shared().lock().library.clone()
+}
+
+/// The titles to search: none while Notion is off.
+pub fn titles() -> Arc<Library> {
+    if is_on() { library() } else { Arc::default() }
 }
 
 /// Brings the titles up to date, if that wasn't done just now.

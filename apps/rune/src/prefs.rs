@@ -217,6 +217,8 @@ pub struct Prefs {
     pub reload_on_change: bool,
     /// Darken HTML pages that have no dark appearance of their own, in dark mode.
     pub darken_html: bool,
+    /// Notion pages in Mdow, while that's an experiment.
+    pub experimental_notion: bool,
     /// The companion panel's width.
     pub companion_width: f32,
     pub sidebar_mode: SidebarMode,
@@ -250,6 +252,7 @@ impl Default for Prefs {
             open_in_tabs: true,
             reload_on_change: true,
             darken_html: true,
+            experimental_notion: false,
             companion_width: 380.0,
             sidebar_mode: SidebarMode::Outline,
             sidebar_open: true,
