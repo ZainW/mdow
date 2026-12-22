@@ -453,6 +453,8 @@ impl Notion {
     fn adopt(&self, epoch: u64, way: Way, who: Identity) -> Result<(), Error> {
         // Another member's pages, or another workspace's, aren't this one's to read.
         if !self.lock().library.belongs_to(&who) {
+            // A save under way would keep the folder from being deleted, or make it again.
+            let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
             let cleared = self.commit(epoch, |st| {
                 st.library = Arc::default();
                 st.pages.clear();
