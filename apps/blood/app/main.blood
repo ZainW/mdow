@@ -1,0 +1,51 @@
+namespace mdow
+
+pub const MAIN: u64 = 0
+
+pub enum Msg { Read, Close(u64) }
+
+pub struct App { pub id: u64 = MAIN, pub words: str = "Nothing read" }
+
+/// What the Rust app keeps in statics, beside the windows that share it.
+pub struct Shared { pub reads: u64 = 0 }
+
+pub struct Desk { pub shared: Shared = Shared {}, pub windows: Vec<App> = [App {}] }
+
+priv fn shell(g: Desk, mut sh: ui.app.Shell<u64, Msg>) {
+    for w in g.windows { sh.window(w.id, "Mdow", 1180.0, 800.0); sh.on_close(.Close(w.id)) }
+}
+
+priv fn open(mut g: Shared, mut s: App) needs { std.sys.Fs } {
+    g.reads += 1
+    let text: Option<str> = try std.sys.Fs.read_text("/etc/hostname")
+    s.words = text ?? "Couldn’t read it"
+}
+
+priv fn update(mut g: Desk, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    match m {
+        .Read => open(mut g.shared, mut g.windows[0])
+        .Close(_) => cmds.quit()
+    }
+}
+
+priv fn draw(id: u64, g: Desk, mut v: ui.View<Msg>) {
+    let p = kit.pal_for(false, "")
+    let page = v.style(ui.Style { bg: .Some(p.paper) })
+    v.col("root", ui.Box { h: .Fill, style: page, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
+        kit.label(mut v, "words", g.windows[0].words, kit.sans(13.0, kit.REGULAR), p.text)
+        kit.label(mut v, "count", "${g.shared.reads}", kit.sans(13.0, kit.REGULAR), p.text)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let g = Desk {}
+        let r = ui.app.Runner.open_headless<u64, Msg>()
+        defer r.close()
+        let _ = turn(mut r, mut g)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut g, .Read, mut cmds)
+        std.sys.Stdio.eprintln("${g.shared.reads} ${g.windows[0].words}")
+        0
+    }
+}

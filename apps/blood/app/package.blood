@@ -1,0 +1,9 @@
+Package {
+    name: "mdow"
+    entry: "mdow.main"
+    deps: [
+        Dep { name: "kit", allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+    ]
+}

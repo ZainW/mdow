@@ -1,0 +1,35 @@
+# name | document or folder, relative to parity/docs | flags
+reader|README.md|
+reader-narrow|README.md|--size 640x800
+welcome||
+dark-memo|notes/memo.md|
+quick-open|README.md|--scene quick-open
+notion|README.md|--scene notion
+notion-open|README.md|--scene notion-open
+notion-pages|README.md|--scene notion-pages
+notion-page|README.md|--scene notion-page
+notion-companion|README.md|--scene notion-companion
+notion-off|README.md|--scene notion-off
+notion-connect|README.md|--scene notion-connect
+notion-ntn|README.md|--scene notion-ntn
+notion-login|README.md|--scene notion-login
+notion-expired|README.md|--scene notion-expired
+notion-connected|README.md|--scene notion-connected
+settings|README.md|--scene settings
+themes|README.md|--scene themes
+themes-light|README.md|--scene themes-light
+themes-dark|README.md|--scene themes-dark
+shortcuts|README.md|--scene shortcuts
+files|README.md|--scene files
+recents|README.md|--scene recents
+search|README.md|--scene search
+no-sidebar|README.md|--scene no-sidebar
+split|README.md|--scene split
+companion|README.md|--scene companion
+companion-demo|README.md|--scene companion-demo
+image-zoom|README.md|--scene image-zoom
+page-1|README.md|--script scroll-600
+page-2|README.md|--script scroll-1200
+page-3|README.md|--script scroll-1800
+page-4|README.md|--script scroll-2400
+page-5|README.md|--script scroll-9000

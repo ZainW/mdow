@@ -2,6 +2,7 @@ Workspace {
     members: [
         "pkg/abi",
         "pkg/ui",
+        "pkg/ui/app",
         "pkg/ui/authority",
         "pkg/ui/doc",
         "pkg/ui/handoff",
@@ -13,5 +14,7 @@ Workspace {
         "pkg/dbus",
         "pkg/desktop",
         "kit",
+        "app",
     ]
+    default: ["app"]
 }

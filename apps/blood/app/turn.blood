@@ -1,0 +1,77 @@
+namespace mdow
+
+/// `ui.app.Runner.next`, except that a handler may touch the outside world. Rust's handlers read
+/// a document the moment it's opened, so the frame that answers a click already shows it; the
+/// toolkit's own loop only takes handlers that can't.
+priv fn turn(mut r: ui.app.Runner<u64, Msg>, mut g: Desk) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    if r.should_exit() { return false }
+    let clean = false
+    defer { if !clean { r.abort_turn() } }
+    let retries: u8 = 0
+    let shell_mode: u8 = 1
+    let probe_slot: u64 = 0
+    let probe_info = ui.WindowInfo {}
+    let pump = ui.app.TurnPump<Msg>.Done
+    loop {
+        if shell_mode != 0 {
+            let mode = shell_mode
+            shell_mode = 0
+            if mode == 3 { r.sh.begin_change_probe(r.slot_id(probe_slot), probe_info) } else { r.sh.clear() }
+            shell(g, mut r.sh)
+            if mode == 1 {
+                r.reconcile_windows()
+                pump = r.begin_pre_shell()
+            } else if mode == 3 {
+                pump = r.finish_shell_change(probe_slot, probe_info)
+            }
+        }
+        match move pump {
+            .Done => {
+                if r.is_post_route() { break }
+                if r.should_exit() { clean = true; return false }
+                if r.take_shell_dirty() {
+                    if retries < 4 {
+                        retries += 1
+                        shell_mode = 1
+                        pump = .Done
+                        continue
+                    }
+                    r.wake_now()
+                }
+                if r.take_shell_then_step() {
+                    let step = r.begin_step()
+                    if !(step is .Done) { pump = move step; continue }
+                }
+                if r.check_quit_after_step() { clean = true; return false }
+                if r.open_count() == 0 { r.sample_clock() }
+                let quit = r.maybe_queue_quit()
+                if !(quit is .Done) { pump = move quit; continue }
+                r.reconcile_wakes()
+                r.begin_post_route()
+                pump = r.poll_and_begin_route()
+            }
+            .Draw { slot } => {
+                let id = r.slot_id(slot)
+                let leased = r.take_slot(slot)
+                if move leased is .Some(w) {
+                    defer r.restore_slot(slot, move w)
+                    draw(id, g, mut w.session.scene.draft)
+                }
+                pump = r.after_draw()
+            }
+            .On { slot, msg } => {
+                let sink = r.begin_on_any(slot)
+                update(mut g, move msg, mut sink)
+                pump = r.end_on_any(slot, move sink)
+            }
+            .ShellChange { slot, info } => {
+                probe_slot = slot
+                probe_info = info
+                shell_mode = 3
+                pump = .Done
+            }
+        }
+    }
+    clean = true
+    !r.should_exit()
+}
