@@ -428,6 +428,7 @@ pub fn Translator.declined(mut t: Translator, tool_call_id: str) {
 
 // Rune's linear-space Myers search. The two frontiers share scratch storage across
 // splits; after 1024 steps split at the furthest forward reach.
+@derive(Copy)
 priv struct Range {
     a: u64
     b: u64
@@ -617,4 +618,297 @@ pub fn unified_diff(name: str, old: str, new: str) -> (str, i64, i64) {
         patch_lines(mut patch, " ", a, x, ax)
     }
     (patch, add, del)
+}
+
+@derive(Copy, Eq)
+pub struct Waiter { pub key: u64, pub ticket: u64 }
+
+pub struct Request {
+    pub to: Waiter
+    pub method: str
+    pub params: std.json.Value
+    pub page: bool = false
+}
+
+priv struct Pending {
+    request: Request
+    wire: str
+    deadline: u64
+}
+
+// The protocol returns filesystem questions to the worker, in order. The worker resolves
+// each one before giving it another line.
+pub enum Check {
+    Claude(std.json.Value)
+    Codex { id: Option<std.json.Value>, method: str, params: std.json.Value }
+}
+
+pub struct Output {
+    pub lines: Vec<str> = []
+    pub landed: Vec<Landed> = []
+    pub checks: Vec<Check> = []
+}
+
+pub fn Output.reply(mut out: Output, to: Waiter, move result: Result<std.json.Value, str>) {
+    out.landed.push(.Reply { key: to.key, ticket: to.ticket, result })
+}
+
+pub fn Output.finish(mut out: Output, to: Waiter, reason: str) {
+    out.reply(to, .Ok(obj([("stopReason", .Str(reason.clone()))])))
+}
+
+pub fn Output.update(mut out: Output, key: u64, move update: std.json.Value) {
+    out.landed.push(.Event { key, event: .Update(update) })
+}
+
+pub fn Output.chunk(mut out: Output, key: u64, thought: bool, move value: str) {
+    let kind = if thought { "agent_thought_chunk" } else { "agent_message_chunk" }
+    out.update(key, obj([("sessionUpdate", .Str(kind)), ("content", obj([("type", .Str("text")), ("text", .Str(value))]))]))
+}
+
+pub fn Output.tool_result(mut out: Output, key: u64, id: str, failed: bool, move value: Option<str>) {
+    let fields: Vec<(str, std.json.Value)> = [("sessionUpdate", .Str("tool_call_update")), ("toolCallId", .Str(id.clone())),
+        ("status", .Str(if failed { "failed" } else { "completed" }))]
+    if value is .Some(s) {
+        let content = obj([("type", .Str("text")), ("text", .Str(s))])
+        fields.push(("content", list([obj([("type", .Str("content")), ("content", content)])])))
+    }
+    out.update(key, obj(move fields))
+}
+
+pub fn extended(v: std.json.Value, move extra: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys.get(i)
+            if !extra.any({ pair => pair.0 == k }) { o.push(k, values.get(i)) }
+        }
+    }
+    for (k, value) in extra { o.push(k, value) }
+    o.finish()
+}
+
+// A process owns its reply table and routes, so the exit of an old reader can never
+// complete a newer process's requests.
+pub struct Client {
+    pub agent: companion.agents.Agent
+    pub next: u64 = 0
+    pub now: u64 = 0
+    pub ready: bool = false
+    pub stopping: bool = false
+    pub sessions: Map<u64, str> = Map.new<u64, str>()
+    pub queued: Vec<Request> = []
+    pub waiting: Map<str, Pending> = Map.new<str, Pending>()
+    pub claude: companion.claude.State = companion.claude.State {}
+    pub codex: companion.codex.State = companion.codex.State {}
+}
+
+pub fn Client.route(c: Client, session: str) -> Option<u64> {
+    for key in c.sessions.keys_view() {
+        if c.sessions.get_view(key) is .Some(s) && s == session { return .Some(key) }
+    }
+    .None
+}
+
+pub fn Client.send(mut c: Client, wire: str, params: std.json.Value, move req: Request, mut out: Output) {
+    c.next += 1
+    let id = if c.agent == .Claude { "mdow_${c.next}" } else { "${c.next}" }
+    let deadline = if wire == "session/prompt" { std.u64.MAX } else { c.now.saturating_add(PATIENCE) }
+    if c.agent == .Claude {
+        out.lines.push("{\"type\":\"control_request\",\"request_id\":\"$id\",\"request\":${params.encode()}}")
+    } else {
+        let rpc = if c.agent == .Codex { "" } else { "\"jsonrpc\":\"2.0\"," }
+        out.lines.push("{$rpc\"id\":$id,\"method\":${std.json.encode(wire)},\"params\":${params.encode()}}")
+    }
+    c.waiting.insert(id, .{ request: req, wire: wire.clone(), deadline })
+}
+
+pub fn Client.request(mut c: Client, move req: Request, mut out: Output) {
+    if c.agent.native() && req.method is "initialize" | "session/set_mode" {
+        out.reply(req.to, .Ok(obj([])))
+    } else if c.agent == .Claude { companion.claude.request(mut c, move req, mut out) }
+    else if !c.ready {
+        c.queued.push(req)
+        if !c.waiting.is_empty() { return }
+        let params = if c.agent == .Codex { companion.codex.initialize() } else {
+            let fs = obj([("readTextFile", .Bool(false)), ("writeTextFile", .Bool(false))])
+            let caps = obj([("fs", fs), ("terminal", .Bool(false)), ("_meta", obj([("parameterizedModelPicker", .Bool(true))]))])
+            obj([("protocolVersion", std.json.Value.from_u64(1)), ("clientCapabilities", caps),
+                ("clientInfo", obj([("name", .Str("Mdow")), ("version", .Str(VERSION))]))])
+        }
+        c.send("initialize", params, .{ to: .{ key: 0, ticket: 0 }, method: "initialize", params: .Null }, mut out)
+    } else if c.agent == .Codex { companion.codex.request(mut c, move req, mut out) }
+    else {
+        let method = req.method.clone()
+        let params = std.mem.replace(mut req.params, .Null)
+        c.send(method, params, move req, mut out)
+    }
+}
+
+priv fn Client.reply(mut c: Client, id: str, move result: Result<std.json.Value, str>, mut out: Output) {
+    let .Some(pending) = c.waiting.remove(id) else { return }
+    let Pending { request: req, wire, .. } = move pending
+    if wire == "initialize" && c.agent != .Claude && !c.ready {
+        let queue = std.mem.take(mut c.queued)
+        if result is .Err(e) {
+            c.stopping = true
+            for r in queue { out.reply(r.to, .Err(e.clone())) }
+        } else {
+            c.ready = true
+            if c.agent == .Codex { out.lines.push(r#"{"method":"initialized"}"#) }
+            for r in move queue { c.request(move r, mut out) }
+        }
+        return
+    }
+    if c.agent == .Claude { companion.claude.reply(mut c, move req, move result, mut out) }
+    else if c.agent == .Codex { companion.codex.reply(mut c, wire, move req, move result, mut out) }
+    else {
+        if wire == "session/new" && result is .Ok(reply) && text(reply, "sessionId") is .Some(session) {
+            c.sessions.insert(req.to.key, session)
+        }
+        out.reply(req.to, move result)
+    }
+}
+
+pub fn Client.expire(mut c: Client, now: u64) -> Output {
+    c.now = now
+    let out = Output {}
+    let expired: Vec<str> = []
+    c.waiting.for_each { id, pending =>
+        if pending.deadline != std.u64.MAX && now >= pending.deadline { expired.push(id.clone()) }
+    }
+    let message = "${c.agent.process()} didn’t answer."
+    for id in expired { c.reply(id, .Err(message.clone()), mut out) }
+    out
+}
+
+priv fn pick(choices: [std.json.Value], prefix: str) -> Option<std.json.Value> {
+    for o in choices {
+        if string(o, "kind").starts_with(prefix) { return (try o.get("optionId")).ok() }
+    }
+    .None
+}
+
+pub fn Client.respond(mut c: Client, id: std.json.Value, choices: [std.json.Value], allow: bool, mut out: Output) {
+    if c.agent == .Claude { companion.claude.respond(mut c.claude, id, allow, mut out); return }
+    if c.agent == .Codex { companion.codex.respond(id, allow, mut out); return }
+    let choice = if allow { pick(choices, "allow_once") } else { pick(choices, "reject") }
+    if allow && choice.is_none() { choice = pick(choices, "allow") }
+    let outcome = if choice is .Some(option) { "{\"outcome\":\"selected\",\"optionId\":${option.encode()}}" }
+        else { r#"{"outcome":"cancelled"}"# }
+    out.lines.push("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":{\"outcome\":$outcome}}")
+}
+
+// Only the kind counts. A delete, move or outside edit may carry a diff too.
+pub fn Client.decide(mut c: Client, session: str, move id: std.json.Value, move call: std.json.Value,
+    move choices: Vec<std.json.Value>, mut out: Output) {
+    let kind = string(call, "kind")
+    if companion.agents.allows(kind) {
+        c.respond(id, choices, true, mut out)
+        return
+    }
+    let route = c.route(session)
+    if route is .Some(key) {
+        if c.agent.edits() && kind == "edit" {
+            out.landed.push(.Event { key, event: .Permission { id, call, options: choices } })
+            return
+        }
+    }
+    c.respond(id, choices, false, mut out)
+    if route is .Some(key) {
+        out.update(key, obj([("sessionUpdate", .Str("mdow_declined")), ("toolCall", call)]))
+    }
+}
+
+pub fn unsupported(id: std.json.Value, method: str, rpc: bool) -> str {
+    let version = if rpc { "\"jsonrpc\":\"2.0\"," } else { "" }
+    let message = std.json.encode("Mdow doesn’t offer $method.")
+    "{$version\"id\":${id.encode()},\"error\":{\"code\":-32601,\"message\":$message}}"
+}
+
+pub fn Client.line(mut c: Client, bytes: [u8]) -> Output {
+    let out = Output {}
+    if c.stopping { return out }
+    let .Ok(v) = try std.json.Value.parse_bytes(bytes) else { return out }
+    if c.agent == .Claude {
+        if string(v, "type") == "control_response" {
+            let r = field(v, "response")
+            let result: Result<std.json.Value, str> = if string(r, "subtype") == "error" {
+                .Err(explain(.Claude, text(r, "error") ?? "Claude Code refused."))
+            } else { .Ok(r.get("response") ?? obj([])) }
+            c.reply(string(r, "request_id"), move result, mut out)
+        } else { companion.claude.receive(mut c.claude, v, mut out) }
+        return out
+    }
+    let method = text(v, "method")
+    if (try v.get("id")).ok() is .Some(id) {
+        if method is .Some(m) {
+            let params = field(v, "params")
+            if c.agent == .Codex { out.checks.push(.Codex { id: .Some(id.clone()), method: m.clone(), params }) }
+            else if m != "session/request_permission" { out.lines.push(unsupported(id, m, true)) }
+            else {
+                c.decide(string(params, "sessionId"), id.clone(), params.get("toolCall") ?? obj([]), array(params, "options"), mut out)
+            }
+        } else if id.as_i64() is .Some(n) {
+            let result: Result<std.json.Value, str> = if v.get_view("error") is .Some(e) {
+                let fallback = if c.agent == .Codex { "Codex returned an error." } else { "The agent returned an error." }
+                .Err(explain(c.agent, text(e, "message") ?? fallback))
+            } else { .Ok(v.get("result") ?? obj([])) }
+            c.reply("$n", move result, mut out)
+        }
+    } else if method is .Some(m) {
+        let params = field(v, "params")
+        if c.agent == .Codex { companion.codex.notification(mut c, m, params, mut out) }
+        else if m == "session/update" && text(params, "sessionId") is .Some(s) &&
+            c.route(s) is .Some(key) && params.get_view("update") is .Some(update) {
+            out.update(key, update.to_owned())
+        }
+    }
+    out
+}
+
+pub fn Client.inspect(mut c: Client, check: Check, mut out: Output) needs { std.sys.Fs } {
+    match check {
+        .Claude(message) => companion.claude.permission(mut c, message, mut out)
+        .Codex { id, method, params } => companion.codex.inspect(mut c, id, method, params, mut out)
+    }
+}
+
+pub fn Client.cancel(mut c: Client, key: u64, close: bool, mut out: Output) {
+    if c.agent == .Claude {
+        if close { c.stopping = true } else { companion.claude.interrupt(mut c, mut out) }
+    } else if c.sessions.get_cloned(key) is .Some(session) {
+        if c.agent == .Codex { companion.codex.interrupt(mut c, key, session, close, mut out) }
+        else { out.lines.push("{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${std.json.encode(session)}}}") }
+    }
+    if close {
+        let _ = c.sessions.remove(key)
+        c.queued.retain { r => r.to.key != key }
+        let dead: Vec<str> = []
+        c.waiting.for_each { id, p =>
+            if p.request.to.key == key && p.request.method != "initialize" && p.request.method != "model/list" { dead.push(id.clone()) }
+        }
+        for id in dead { let _ = c.waiting.remove(id) }
+    }
+}
+
+pub fn Client.exit(mut c: Client, errors: str) -> Output {
+    let out = Output {}
+    let message = stopped(c.agent, errors)
+    for r in c.queued { out.reply(r.to, .Err(message.clone())) }
+    c.waiting.for_each { _, p =>
+        if p.request.method != "initialize" && p.wire != "turn/start" && p.wire != "model/list" { out.reply(p.request.to, .Err(message.clone())) }
+    }
+    if c.claude.turn is .Some(to) { out.reply(to, .Err(message.clone())) }
+    for t in c.codex.threads.values_view() {
+        if t.done is .Some(to) { out.reply(to, .Err(message.clone())) }
+    }
+    for key in c.sessions.keys_view() { out.landed.push(.Exited(key)) }
+    c.stopping = true
+    c.sessions.clear()
+    c.waiting.clear()
+    c.queued = []
+    c.claude.turn = .None
+    c.codex.threads.clear()
+    out
 }
