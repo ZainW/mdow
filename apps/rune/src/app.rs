@@ -690,9 +690,13 @@ impl App {
         let mut changed = false;
         if self.panel.or(self.sheet) == Some(Sheet::Settings) {
             changed = notion::settings::come_up(self, tx);
+            notion::look_for_ntn();
         }
         if let Some(q) = self.quick_open.as_mut() {
             changed = q.poll(self.clock, tx);
+        }
+        if let Some(url) = notion::login_to_open(false) {
+            let _ = tx.open_url(&url);
         }
         let ids = self.tab().panes.iter().filter_map(|p| notion::page_id(p.path()?));
         let front = (ids.collect::<Vec<_>>(), self.focused);
@@ -731,7 +735,7 @@ impl App {
             let why = match notion::reading(&id) {
                 notion::Reading::Failed(why) => why.to_string(),
                 notion::Reading::Disconnected if notion::status() == notion::Status::Expired => {
-                    "Notion’s token stopped working. Connect again in Settings.".into()
+                    "Notion isn’t connected any more. Connect again in Settings.".into()
                 }
                 _ => continue,
             };

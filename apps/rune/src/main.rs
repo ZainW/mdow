@@ -157,6 +157,16 @@ const SCENES: &[Scene] = &[
         notion::settings::want();
         s.sheet = Some(app::Sheet::Settings);
     }),
+    ("notion-ntn", |s| {
+        notion::demo_ntn();
+        notion::settings::want();
+        s.sheet = Some(app::Sheet::Settings);
+    }),
+    ("notion-login", |s| {
+        notion::demo_login();
+        notion::settings::want();
+        s.sheet = Some(app::Sheet::Settings);
+    }),
     ("notion-expired", |s| {
         notion::demo_expired();
         notion::settings::want();

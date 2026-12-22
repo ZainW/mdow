@@ -1,12 +1,14 @@
 //! The parts of Notion's REST API that Mdow reads with. It never writes.
 
 use super::library::{Entry, plain_id};
+use super::ntn::Ntn;
+use rune::SecretString;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-const VERSION: &str = "2026-12-01";
+pub const VERSION: &str = "2026-12-01";
 /// The most read of one answer, and of one picture.
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Tries at one request, when Notion says to slow down or has trouble.
 const TRIES: usize = 4;
 /// The most parts of a long page asked for one by one.
@@ -19,6 +21,8 @@ pub enum Error {
     /// There's no such page, or the token's owner can't see it.
     Missing,
     Offline,
+    /// `ntn` is logged in as someone else than when it was connected.
+    Changed,
     Other(String),
 }
 
@@ -27,23 +31,43 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Error::Token => "Notion didn’t accept this token. Check that you copied all of it.",
             Error::Missing => "Notion couldn’t find that page.",
+            Error::Changed => {
+                "ntn is logged in as someone else now. Connect again to read their pages."
+            }
             Error::Offline => "Couldn’t reach Notion. Check your connection.",
             Error::Other(why) => why,
         })
     }
 }
 
+/// How Notion is asked.
+pub enum Way {
+    /// With a token pasted in Settings.
+    Token(SecretString),
+    /// Through Notion's own CLI, with its login, which Mdow never sees.
+    Ntn(Ntn),
+}
+
+/// Notion's answer to one request.
+pub struct Reply {
+    pub status: u16,
+    /// How many seconds Notion says to wait before trying again.
+    pub wait: Option<u64>,
+    pub json: Value,
+}
+
 pub struct Api {
-    base: String,
+    pub base: String,
     agent: ureq::Agent,
 }
 
-/// Whose pages a token reads.
-#[derive(Debug)]
+/// Whose pages are read.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub workspace: String,
     pub name: String,
-    /// The member who made the token: it sees what they can. Empty when Notion doesn't say.
+    /// The member whose token or login it is, and who sees what they can; or if Notion doesn't
+    /// name them, the login itself. Empty when Notion says neither.
     pub owner: String,
 }
 
@@ -65,45 +89,48 @@ impl Api {
         Api { base: base.into(), agent: ureq::Agent::new_with_config(config) }
     }
 
-    fn call(&self, token: &str, path: &str, body: Option<Value>) -> Result<Value, Error> {
+    /// What Notion answers to one request made with the pasted `token`.
+    fn send(&self, token: &str, path: &str, body: Option<&Value>) -> Result<Reply, Error> {
         let url = format!("{}{path}", self.base);
         let auth = format!("Bearer {token}");
+        let sent = match body {
+            Some(body) => self
+                .agent
+                .post(&url)
+                .header("Authorization", &auth)
+                .header("Notion-Version", VERSION)
+                .header("Content-Type", "application/json")
+                .send(body.to_string()),
+            None => self
+                .agent
+                .get(&url)
+                .header("Authorization", &auth)
+                .header("Notion-Version", VERSION)
+                .call(),
+        };
+        let response = sent.map_err(|_| Error::Offline)?;
+        let status = response.status().as_u16();
+        let wait = response.headers().get("Retry-After");
+        let wait = wait.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+        let body = response.into_body().with_config().limit(MAX_BYTES).read_to_vec();
+        let json = serde_json::from_slice(&body.map_err(|_| Error::Offline)?);
+        Ok(Reply { status, wait, json: json.unwrap_or(Value::Null) })
+    }
+
+    fn call(&self, way: &Way, path: &str, body: Option<Value>) -> Result<Value, Error> {
         let mut tried = 0;
         loop {
             tried += 1;
-            let sent = match &body {
-                Some(body) => self
-                    .agent
-                    .post(&url)
-                    .header("Authorization", &auth)
-                    .header("Notion-Version", VERSION)
-                    .header("Content-Type", "application/json")
-                    .send(body.to_string()),
-                None => self
-                    .agent
-                    .get(&url)
-                    .header("Authorization", &auth)
-                    .header("Notion-Version", VERSION)
-                    .call(),
+            let Reply { status, wait, json } = match way {
+                Way::Token(token) => {
+                    token.expose_secret(|token| self.send(token, path, body.as_ref()))?
+                }
+                Way::Ntn(ntn) => ntn.send(path, body.as_ref())?,
             };
-            let response = sent.map_err(|_| Error::Offline)?;
-            let status = response.status().as_u16();
-            let wait = response
-                .headers()
-                .get("Retry-After")
-                .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-                .unwrap_or(1 << tried);
-            let bytes = response
-                .into_body()
-                .with_config()
-                .limit(MAX_BYTES)
-                .read_to_vec()
-                .map_err(|_| Error::Offline)?;
             if matches!(status, 429 | 500 | 502 | 503 | 504 | 529) && tried < TRIES {
-                std::thread::sleep(Duration::from_secs(wait.min(60)));
+                std::thread::sleep(Duration::from_secs(wait.unwrap_or(1 << tried).min(60)));
                 continue;
             }
-            let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             return match status {
                 200 => Ok(json),
                 401 => Err(Error::Token),
@@ -119,18 +146,24 @@ impl Api {
         }
     }
 
-    pub fn identity(&self, token: &str) -> Result<Identity, Error> {
-        let me = self.call(token, "/v1/users/me", None)?;
+    pub fn identity(&self, way: &Way) -> Result<Identity, Error> {
+        let me = self.call(way, "/v1/users/me", None)?;
         let text = |k: &str| {
             me.pointer(&format!("/bot/{k}")).and_then(Value::as_str).unwrap_or("").to_string()
         };
         let (id, name) = (text("workspace_id"), text("workspace_name"));
         let workspace = if id.is_empty() { name.clone() } else { id };
-        Ok(Identity { workspace, name, owner: text("owner/user/id") })
+        let mut owner = text("owner/user/id");
+        if owner.is_empty()
+            && let Some(id) = me.get("id").and_then(Value::as_str)
+        {
+            owner = format!("bot:{id}");
+        }
+        Ok(Identity { workspace, name, owner })
     }
 
     /// Pages and databases by title, or with no `query`, all of them, the latest edited first.
-    pub fn search(&self, token: &str, query: &str, from: Option<&str>) -> Result<Found, Error> {
+    pub fn search(&self, way: &Way, query: &str, from: Option<&str>) -> Result<Found, Error> {
         let mut body = json!({"page_size": if query.is_empty() { 100 } else { 25 }});
         if query.is_empty() {
             body["sort"] = json!({"timestamp": "last_edited_time", "direction": "descending"});
@@ -140,7 +173,7 @@ impl Api {
         if let Some(from) = from {
             body["start_cursor"] = json!(from);
         }
-        let found = self.call(token, "/v1/search", Some(body))?;
+        let found = self.call(way, "/v1/search", Some(body))?;
         let results = found.get("results").and_then(Value::as_array);
         let more = found.get("has_more").and_then(Value::as_bool) == Some(true);
         let next = found.get("next_cursor").and_then(Value::as_str).filter(|_| more);
@@ -150,16 +183,16 @@ impl Api {
         })
     }
 
-    pub fn page(&self, token: &str, id: &str) -> Result<Entry, Error> {
-        let page = self.call(token, &format!("/v1/pages/{id}"), None)?;
+    pub fn page(&self, way: &Way, id: &str) -> Result<Entry, Error> {
+        let page = self.call(way, &format!("/v1/pages/{id}"), None)?;
         Entry::from_json(&page).ok_or(Error::Missing)
     }
 
     /// A page's text. Notion leaves parts out of a very long one, and those are asked for after.
-    pub fn markdown(&self, token: &str, id: &str) -> Result<String, Error> {
+    pub fn markdown(&self, way: &Way, id: &str) -> Result<String, Error> {
         let get = |id: &str| {
             let page =
-                self.call(token, &format!("/v1/pages/{id}/markdown?markdown_version=v2"), None)?;
+                self.call(way, &format!("/v1/pages/{id}/markdown?markdown_version=v2"), None)?;
             let text = page.get("markdown").and_then(Value::as_str).ok_or(Error::Missing)?;
             Ok((text.to_string(), page))
         };
