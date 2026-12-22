@@ -1,0 +1,121 @@
+namespace look
+
+// What of `p` can't be read. `p` as `written`: before its washes are solved for Blood's blending.
+fn unreadable(name: str, p: Palette) -> Vec<str> {
+    let out: Vec<str> = []
+    for (role, color, surface) in placed(p) {
+        let ratio = contrast(color, surface)
+        if ratio < 4.5 { out.push("$role on ${to_hex(surface)}: $ratio in $name") }
+    }
+    let step = contrast(p.secondary, p.paper) - contrast(p.tertiary, p.paper)
+    if step <= 0.4 { out.push("secondary stays above tertiary: $step in $name") }
+    out
+}
+
+// Every colour text is drawn in, with each surface it's drawn on.
+fn placed(p: Palette) -> Vec<(str, ui.Color, ui.Color)> {
+    let out: Vec<(str, ui.Color, ui.Color)> = []
+    for plain in [p.paper, p.chrome, p.elevated] {
+        out.push(("accent", p.accent, plain))
+        for surface in [plain, over(p.hover, plain)] {
+            out.push(("text", p.text, surface))
+            out.push(("secondary", p.secondary, surface))
+            out.push(("tertiary", p.tertiary, surface))
+            out.push(("accent text", p.accent_text, surface))
+        }
+    }
+    out.push(("ink on the accent", p.on_accent, p.accent))
+    out.push(("the current match", p.on_find_current, p.find_current))
+    out.push(("another match", p.text, over(p.find_match, p.paper)))
+    for color in p.alerts {
+        out.push(("an alert's label", color, tinted(p, color)))
+        out.push(("a link in an alert", p.accent_text, tinted(p, color)))
+    }
+    for color in [p.added, p.removed] {
+        out.push(("a diff's mark", color, over(kit.alpha(color, 0.12), p.well)))
+    }
+    for token in p.syntax {
+        out.push(("code", token, p.well))
+        out.push(("code", token, p.paper))
+    }
+    out
+}
+
+test "rex themes read everywhere and are told apart" {
+    let ids: Set<str> = Set.new<str>()
+    ids.insert(MDOW_THEME.clone())
+    let palettes: Set<u32> = Set.new<u32>()
+    palettes.insert(0)
+    palettes.insert(1)
+    for i in 0..data.rex.COUNT {
+        let t = data.rex.THEMES[i]
+        let id = data.rex.id(i)
+        assert !id.is_empty() && !data.rex.name(i).is_empty()
+        assert ids.insert(id.clone())
+        let p = written(t.dark, id)
+        assert p.dark == t.dark
+        assert palettes.insert(p.id)
+        assert named(t.dark, id).id == p.id
+        assert unreadable(id, p) == []
+        let (_, chroma, hue) = lch(p.alerts[0])
+        if chroma >= 0.02 && hue >= 200.0 && hue < 310.0 {
+            let near = apart(p.alerts[2], [p.alerts[0], p.alerts[1], p.alerts[3], p.alerts[4]])
+            assert near >= 25.0
+        }
+        assert contrast(p.text, over(p.mark, p.paper)) >= 4.5
+    }
+}
+
+test "a theme is only for its own appearance" {
+    assert named(true, "alpine-milk") == Palette.get(true)
+    assert named(false, "no-such-theme") == Palette.get(false)
+    assert options(false).len() + options(true).len() == data.rex.COUNT + 2
+}
+
+test "mdow text stays readable too" {
+    for p in [build(false), build(true)] {
+        for surface in [p.paper, p.chrome, p.elevated] {
+            for color in [p.secondary, p.tertiary, p.accent_text] { assert contrast(color, surface) >= 4.5 }
+        }
+        assert contrast(p.on_accent, p.accent) >= 4.5
+        assert contrast(p.on_find_current, over(p.find_current, p.paper)) >= 4.5
+        assert contrast(p.syntax[0], p.well) >= 4.5
+    }
+}
+
+test "the settings pick the palette, and Automatic follows Omarchy where it's there" {
+    let prefs = data.prefs.Prefs { light_theme: "alpine-milk", dark_theme: "merino-dark" }
+    let theirs = omarchy(data.omarchy.Theme { colors: FLEXOKI })
+    assert current(prefs, true, .None) == named(true, "merino-dark")
+    assert current(prefs, false, .None) == named(false, "alpine-milk")
+    assert current(prefs, true, .Some(theirs)) == theirs
+    prefs.appearance = .Dark
+    assert current(prefs, false, .Some(theirs)) == named(true, "merino-dark")
+    assert worn(prefs, .Light, true, .Some(theirs)) == named(false, "alpine-milk")
+    assert picked(prefs, true).name == "Merino Dark" && picked(prefs, false).id == "alpine-milk"
+    // A dark theme can't be the light one.
+    prefs.light_theme = "merino-dark"
+    assert picked(prefs, false).name == "Mdow"
+    let themes = Themes.new()
+    assert themes.named(true, "merino-dark") == named(true, "merino-dark")
+    assert themes.named(true, "alpine-milk") == Palette.get(true) && themes.named(false, "") == Palette.get(false)
+}
+
+test "a painted wash comes to what Rune shows" {
+    for dark in [false, true] {
+        let (rust, blood) = (build(dark), Palette.get(dark))
+        for (theirs, ours) in [(rust.line, blood.line), (rust.hover, blood.hover), (rust.accent_soft, blood.accent_soft), (rust.mark, blood.mark), (rust.find_match, blood.find_match)] {
+            let meant = over(theirs, rust.paper)
+            let drawn = kit.over(ours, blood.paper)
+            // One opacity can't match three channels, so it's the lightness that's kept.
+            assert std.f32.abs(kit.luminance(meant) - kit.luminance(drawn)) < 0.01
+        }
+    }
+}
+
+test "a colour is read from its hex and written back" {
+    for (written, whole) in [("#1a2B3c", "#1a2b3cff"), ("#abc", "#aabbccff"), ("#11223380", "#11223380")] {
+        assert to_hex(hex(written) ?? BLACK) == whole
+    }
+    for bad in ["", "#", "abc", "#ab", "#abcd", "#12345", "#gggggg", "#1234567", "#123456789", "#é12345"] { assert hex(bad).is_none() }
+}

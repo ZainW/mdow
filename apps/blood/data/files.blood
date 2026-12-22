@@ -1,0 +1,378 @@
+/// Reading documents, scanning folders, and resolving links.
+namespace data.files
+
+pub const MD_EXTENSIONS: [str; 3] = ["md", "markdown", "mdx"]
+pub const HTML_EXTENSIONS: [str; 2] = ["html", "htm"]
+
+priv fn has_extension(path: str, any: [str]) -> bool {
+    let ext = data.paths.extension(path) ?? return false
+    among(ext.ascii_lower_str(), any)
+}
+
+priv fn among(name: str, any: [str]) -> bool {
+    for one in any {
+        if one == name { return true }
+    }
+    false
+}
+
+pub fn is_markdown(path: str) -> bool { has_extension(path, MD_EXTENSIONS) }
+
+pub fn is_html(path: str) -> bool { has_extension(path, HTML_EXTENSIONS) }
+
+pub fn is_document(path: str) -> bool { is_markdown(path) || is_html(path) }
+
+@derive(Copy, Eq, Show)
+pub enum ErrorKind { NotFound, PermissionDenied, Deleted, ReadError, TooLarge }
+
+/// Why a document couldn't be read.
+@derive(Copy, Eq, Show)
+pub struct Unread { pub kind: ErrorKind }
+
+pub fn ErrorKind.title(k: ErrorKind) -> str {
+    match k {
+        .NotFound => "Document not found"
+        .Deleted => "Document moved or deleted"
+        .PermissionDenied => "No permission to read this document"
+        .ReadError => "Couldn’t read this document"
+        .TooLarge => "Document too large"
+    }
+}
+
+pub fn ErrorKind.body(k: ErrorKind) -> str {
+    match k {
+        .NotFound => "There’s no file at this path. It may have been moved, renamed or deleted."
+        .Deleted => "This file was here when you opened it, but it’s gone now."
+        .PermissionDenied => "Change the file’s permissions, then reload."
+        .ReadError => "The system returned an error while reading the file. Reload to try again."
+        .TooLarge => "Mdow opens documents up to 64 MB. Open this one in an editor instead."
+    }
+}
+
+/// The largest document Mdow reads; past it parsing and drawing would take gigabytes.
+pub const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024
+
+pub fn read_document(path: str) -> str needs { std.sys.Fs } fails { Unread } {
+    let bytes = read_bounded(path, MAX_DOCUMENT_BYTES)?
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// The bytes of the file at `path`, no more than `max` of them. Only regular files: a pipe never
+/// answers and a device never ends.
+pub fn read_bounded(path: str, max: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Unread } {
+    let meta = try { data.paths.metadata(path)? } catch { std.sys.IoError { kind, .. } => fail Unread { kind: error_kind(kind) } }
+    if !(meta.kind is .File) { fail Unread { kind: .ReadError } }
+    if meta.len > max { fail Unread { kind: .TooLarge } }
+    try { std.sys.Fs.read_regular_bounded(path, max)? } catch {
+        // It was a file within the limit, so this one has grown past it since.
+        std.sys.IoError { kind, .. } => fail Unread { kind: if kind is .Invalid { .TooLarge } else { error_kind(kind) } }
+    }
+}
+
+priv fn error_kind(kind: std.sys.IoKind) -> ErrorKind {
+    match kind {
+        .NotFound => .NotFound
+        .Denied => .PermissionDenied
+        _ => .ReadError
+    }
+}
+
+@derive(Eq)
+pub struct TreeNode {
+    pub name: str
+    pub path: str
+    pub children: Option<Vec<TreeNode>> = .None
+}
+
+pub fn TreeNode.is_dir(n: TreeNode) -> bool { n.children.is_some() }
+
+@derive(Eq)
+pub struct Scan {
+    pub tree: Vec<TreeNode> = []
+    pub truncated: bool = false
+    /// Every directory visited, for change monitoring.
+    pub dirs: Vec<str> = []
+    /// Those directories and the documents listed, each with whether it's a directory.
+    priv listed: Map<str, bool> = Map.new<str, bool>()
+}
+
+/// Whether a change at `path`, in the scanned folder `root`, adds or removes something the
+/// scan would list. An edit to a listed document doesn't, so a file being written to over and
+/// over doesn't rescan its folder each time.
+pub fn Scan.changed_by(s: Scan, root: str, path: str) -> bool needs { std.sys.Fs } {
+    let rel = data.paths.strip_prefix(path, root) ?? return false
+    for name in data.paths.components(rel) {
+        if skip(name) { return false }
+    }
+    // A folder's name can have a dot in it, so it's told from a document by what it is.
+    let now: Option<bool> = if data.paths.is_dir(path) { .Some(true) }
+        else if is_document(path) && data.paths.is_file(path) { .Some(false) }
+        else { .None }
+    now != s.listed.lookup(path)
+}
+
+pub fn Scan.lists_document(s: Scan, path: str) -> bool { s.listed.lookup(path) == .Some(false) }
+
+priv const IGNORED_DIRS: [str; 8] = ["node_modules", "dist", "out", "build", "target", ".next", ".turbo", "coverage"]
+pub const MAX_FILES: u64 = 5000
+priv const MAX_DEPTH: u64 = 8
+/// Folders with no documents don't count towards `MAX_FILES`, so these are capped too.
+priv const MAX_DIRS: u64 = 20_000
+
+/// Whether scans pass a file or folder of this name over.
+pub fn skip(name: str) -> bool { name.starts_with(".") || among(name, IGNORED_DIRS) }
+
+priv struct Walk {
+    count: u64 = 0
+    truncated: bool = false
+    dirs: Vec<str> = []
+    /// The real path of every folder scanned, so a symlink back into the tree isn't followed.
+    seen: Set<str> = Set.new<str>()
+    root: str
+}
+
+/// Names in the order a person reads them: the system's collator, digit runs by value
+/// (`file2` before `file10`), as Finder and Rune's own `FileTree` sort.
+pub fn compare_names(a: str, b: str) -> Ordering { data.collate.compare_names(a, b) }
+
+/// Documents under `root`, folders first, empty folders dropped, capped at `MAX_FILES`.
+pub fn scan_folder(root: str) -> Scan needs { std.sys.Fs } {
+    let real = data.paths.canonicalize(root) ?? root.clone()
+    let walk = Walk { root: real.clone() }
+    let tree = scan_into(root, real, 0, mut walk)
+    let documents: Vec<str> = []
+    flatten_files(tree, mut documents)
+    let listed = Map.new<str, bool>()
+    for path in documents { listed.insert(path.clone(), false) }
+    for dir in walk.dirs { listed.insert(dir.clone(), true) }
+    Scan { tree, truncated: walk.truncated, dirs: walk.dirs.clone(), listed }
+}
+
+/// A folder's entry worth listing, and what its name sorts by.
+priv struct Entry { name: str, key: data.collate.Key, path: str, dir: bool, link: bool }
+
+/// Scans `dir`, whose path with every symlink resolved is `real`.
+priv fn scan_into(dir: str, real: str, depth: u64, mut walk: Walk) -> Vec<TreeNode> needs { std.sys.Fs } {
+    if walk.truncated { return [] }
+    // A folder seen already, or one the root is inside, is a symlink loop.
+    if !walk.seen.insert(real.clone()) || (depth > 0 && data.paths.starts_with(walk.root, real)) { return [] }
+    if walk.dirs.len() >= MAX_DIRS {
+        walk.truncated = true
+        return []
+    }
+    walk.dirs.push(dir.clone())
+    let listing = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return [] }
+    let entries: Vec<Entry> = []
+    for e in listing {
+        if skip(e.name) { continue }
+        let path = data.paths.join(dir, e.name)
+        // The kind comes with the listing; only a symlink needs a stat to follow it.
+        let link = e.kind is .Symlink
+        let is_dir = if link { data.paths.is_dir(path) } else { e.kind is .Dir }
+        // Other files never show, so they aren't sorted.
+        if !is_dir && !is_document(path) { continue }
+        entries.push(Entry { name: e.name.clone(), key: data.collate.weigh(e.name), path, dir: is_dir, link })
+    }
+    entries.sort_by({ a, b =>
+        if a.dir != b.dir { if a.dir { .Less } else { .Greater } } else { data.collate.compare_weighed(a.name, a.key, b.name, b.key) }
+    })
+    let nodes: Vec<TreeNode> = []
+    for e in entries {
+        if walk.truncated { break }
+        if e.dir {
+            if depth >= MAX_DEPTH { continue }
+            // Only a symlink can lead somewhere else: any other folder is where its name says.
+            let there = if e.link { data.paths.canonicalize(e.path) ?? e.path.clone() } else { data.paths.join(real, e.name) }
+            let children = scan_into(e.path, there, depth + 1, mut walk)
+            if !children.is_empty() {
+                nodes.push(TreeNode { name: e.name.clone(), path: e.path.clone(), children: .Some(children) })
+            }
+        } else {
+            if walk.count >= MAX_FILES {
+                walk.truncated = true
+                break
+            }
+            walk.count += 1
+            nodes.push(TreeNode { name: e.name.clone(), path: e.path.clone() })
+        }
+    }
+    nodes
+}
+
+pub fn flatten_files(nodes: [TreeNode], mut out: Vec<str>) {
+    for node in nodes {
+        match node.children {
+            .Some(children) => flatten_files(children, mut out)
+            .None => out.push(node.path.clone())
+        }
+    }
+}
+
+/// A row of the Files tree, keyed by its path.
+@derive(Eq)
+pub struct FileEntry { pub name: str, pub path: str, pub dir: bool }
+
+pub fn FileEntry.label(e: FileEntry) -> str { e.name.clone() }
+
+/// The id of `path`'s row in the Files tree.
+pub fn tree_id(path: str) -> str { path.clone() }
+
+/// `path` with forward slashes, for searches: people type `docs/a` on Windows too.
+pub fn slashed(path: str) -> str { if std.os.target() is .Windows { path.replace("\\", "/") } else { path.clone() } }
+
+/// Whether the Files filter keeps `entry`: a file whose path relative to the root, or name,
+/// contains `query` (lowercase).
+pub fn filter_keeps(entry: FileEntry, root: str, query: str) -> bool {
+    if entry.dir { return false }
+    let rel = data.paths.strip_prefix(entry.path, root) ?? entry.path.clone()
+    data.space.lowercase(slashed(rel)).contains(query)
+        || (std.os.target() is .Windows && data.space.lowercase(rel).contains(query))
+        || data.space.lowercase(entry.name).contains(query)
+}
+
+pub fn count_files(nodes: [TreeNode]) -> u64 {
+    let n: u64 = 0
+    for node in nodes {
+        n += match node.children {
+            .Some(children) => count_files(children)
+            .None => 1
+        }
+    }
+    n
+}
+
+@derive(Eq)
+pub enum LinkTarget {
+    /// `#heading` in the same document.
+    Anchor(str)
+    /// A web (or other scheme) URL for the system handler.
+    External(str)
+    /// Another markdown or HTML document, opened in a tab; with an optional `#anchor`.
+    Document(str, Option<str>)
+    /// Any other local file, opened with its default application.
+    File(str)
+}
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn has_scheme(href: str) -> bool {
+    if href.is_empty() || !is_letter(href.byte(0)) { return false }
+    for i in 1..href.len() {
+        let c = href.byte(i)
+        if c == ':' { return true }
+        if !(is_letter(c) || (c >= '0' && c <= '9') || c is '+' | '-' | '.') { return false }
+    }
+    false
+}
+
+/// The path in a `file:` URL, given what follows `file://`: `/tmp/a.md`, or on Windows
+/// `/C:/docs/a.md`, whose drive the URL puts after a slash.
+pub fn file_url_path(rest: str) -> str {
+    if std.os.target() is .Windows && rest.starts_with("/") && starts_with_drive(rest[1..].clone()) { return rest[1..].clone() }
+    rest.clone()
+}
+
+/// Whether `path` begins with a drive, like `C:`.
+priv fn starts_with_drive(path: str) -> bool { path.len() >= 2 && is_letter(path.byte(0)) && path.byte(1) == ':' }
+
+/// The server and share a Windows path names (`\\server\share\…`), in lowercase; `?` for a device or
+/// anything else that isn't a file on a drive.
+priv fn share(from: str) -> Option<str> {
+    let path = data.space.lowercase(from.replace("/", "\\"))
+    if path.starts_with("\\??\\") { return .Some("?") }
+    if !path.starts_with("\\\\") { return .None }
+    let rest = path[2..].clone()
+    if rest.starts_with("?\\") {
+        let long = rest[2..].clone()
+        if starts_with_drive(long) { return .None }
+        rest = if long.starts_with("unc\\") { long[4..].clone() } else { "?" }
+    }
+    if rest.starts_with("?") || rest.starts_with(".") { return .Some("?") }
+    let parts = rest.split("\\")
+    .Some(if parts.len() > 1 { "${parts[0]}\\${parts[1]}" } else { parts[0].clone() })
+}
+
+/// Whether reading `path` would reach a server that `from` isn't on already. Windows signs in to a
+/// server just to see whether a file is there, which tells the server who is reading.
+pub fn reaches_out(path: str, from: str) -> bool { std.os.target() is .Windows && leaves_share(path, from) }
+
+priv fn leaves_share(path: str, from: str) -> bool {
+    let to = share(path) ?? return false
+    to == "?" || share(from) != .Some(to)
+}
+
+/// A path with `..` and `.` gone and links followed as far as it exists, so one that isn't there
+/// (not made yet, or just deleted) still compares with a folder that is.
+pub fn real(path: str) -> str needs { std.sys.Fs } {
+    let existing = normalize(path)
+    let rest: Vec<str> = []
+    while !data.paths.exists(existing) {
+        let name = data.paths.file_name(existing) ?? break
+        let up = data.paths.parent(existing) ?? break
+        rest.push(name)
+        existing = up
+    }
+    let out = data.paths.canonicalize(existing) ?? existing.clone()
+    for i in 0..rest.len() { out = data.paths.join(out, rest[rest.len() - 1 - i]) }
+    out
+}
+
+/// What clicking `href` inside the document at `doc_path` should do.
+pub fn resolve_link(from: str, doc_path: str) -> LinkTarget {
+    let href = data.space.trim(from)
+    if href.starts_with("#") { return .Anchor(doc.percent_decode(href[1..].clone())) }
+    let local = href.clone()
+    if href.starts_with("file://") { local = file_url_path(href[7..].clone()) }
+    else if has_scheme(href) && !(std.os.target() is .Windows && starts_with_drive(href)) { return .External(href) }
+    let at: Option<u64> = try { .Some(local.find("#")?) } catch { NotFound => .None }
+    let anchor: Option<str> = if at is .Some(i) && i + 1 < local.len() { .Some(doc.percent_decode(local[i + 1..].clone())) } else { .None }
+    let path_part = local[..at ?? local.len()].clone()
+    let decoded = doc.percent_decode(path_part[..path_part.find("?") ?? path_part.len()].clone())
+    let path = normalize(data.paths.join(data.paths.parent(doc_path) ?? "/", decoded))
+    if is_document(path) { .Document(path, anchor) } else { .File(path) }
+}
+
+/// Lexically resolve `.` and `..`.
+pub fn normalize(path: str) -> str {
+    if std.os.target() is .Windows { return std.path.normalize(path) }
+    let names: Vec<str> = []
+    for name in data.paths.components(path) {
+        if name == ".." { let _ = names.pop() ?? "" } else if name != "." { names.push(name.clone()) }
+    }
+    let out = if path.starts_with("/") { "/" } else { "" }
+    for name in names { out = data.paths.join(out, name) }
+    out
+}
+
+/// The name a file is listed by. (A Notion page's is its title, which the app asks `notion` for.)
+pub fn display_name(path: str) -> str { data.paths.file_name(path) ?? path.clone() }
+
+/// The parent folder for display, with the home directory as `~`.
+pub fn display_dir(path: str, home: str) -> str {
+    let parent = data.paths.parent(path) ?? return ""
+    let rest = data.paths.strip_prefix(parent, home) ?? return parent
+    if rest.is_empty() { return "~" }
+    if std.os.target() is .Windows { "~\\${rest}" } else { "~/${rest}" }
+}
+
+/// Breadcrumb segments: the folders above a file, from the open folder if it contains the file,
+/// otherwise the last three.
+pub fn breadcrumb_segments(file: str, root: Option<str>) -> Vec<(str, str)> {
+    let dirs: Vec<str> = []
+    let up = data.paths.parent(file)
+    while up is .Some(dir) {
+        // The bare root has no name, and isn't one of them.
+        if data.paths.file_name(dir).is_some() { dirs.push(dir.clone()) }
+        up = data.paths.parent(dir)
+    }
+    dirs.reverse()
+    let start = if dirs.len() > 3 { dirs.len() - 3 } else { 0 }
+    if root is .Some(r) && data.paths.file_name(r) is .Some(name) {
+        for i in 0..dirs.len() {
+            if display_name(dirs[i]) == name { start = i }
+        }
+    }
+    let out: Vec<(str, str)> = []
+    for i in start..dirs.len() { out.push((display_name(dirs[i]), dirs[i].clone())) }
+    out
+}

@@ -1,0 +1,129 @@
+namespace companion.conversation
+
+priv const PATCH: str = "--- notes.md\n+++ notes.md\n@@ -1 +1 @@\n-teh\n+the\n"
+
+priv fn file() -> companion.types.FileChange {
+    .{ path: "/docs/a.md", display_path: "a.md", patch: PATCH, additions: 1, deletions: 1, status: .Modified }
+}
+
+priv fn pending(tool: str, permission: str) -> companion.types.Update {
+    .Change {
+        tool_call_id: tool.clone()
+        permission_id: .Some(permission.clone())
+        status: .Pending
+        files: .Some([file()])
+        error: .None
+    }
+}
+
+priv fn row(name: str, state: companion.types.ToolState, input: Option<str>, output: Option<str>) -> companion.types.ToolPart {
+    let part = companion.types.ToolPart.new("t", name, state)
+    part.input = input.clone()
+    part.output = output.clone()
+    part
+}
+
+/// A long answer, streamed word by word, with reasoning every so often.
+test "bench long stream" {
+    let c = Conversation.new()
+    c.append_user_message("Hi")
+    c.begin_request(0)
+    for i in 0..20_000 {
+        c.apply(.Delta("word "), i)
+        if i % 2000 == 0 { c.apply(.Thinking("hmm"), i) }
+    }
+    assert c.messages[1].content.len() == 100_000
+}
+
+test "streams text into one assistant message" {
+    let c = Conversation.new()
+    c.append_user_message("Hi")
+    c.begin_request(5)
+    assert c.turn_started == .Some(5)
+    c.apply(.Delta("Hello"), 6)
+    c.apply(.Delta(", there"), 7)
+    assert c.messages.len() == 2
+    assert c.messages[1].content == "Hello, there"
+    assert c.streaming
+    c.apply(.Done("x"), 8)
+    assert !c.streaming
+    assert c.messages[1].status == .Some(.Complete)
+    assert c.turn_started == .None
+}
+
+test "merges reasoning and tool updates" {
+    let c = Conversation.new()
+    c.apply(.Thinking("A"), 10)
+    c.apply(.Thinking("B"), 12)
+    c.apply(.ThinkingDone, 13)
+    c.apply(.Thinking("C"), 15)
+    c.apply(.Tool(row("Read", .Running, .Some("{}"), .None)), 16)
+    c.apply(.Tool(row("Read a.md", .Completed, .None, .Some("ok"))), 17)
+    assert c.messages[0].parts.len() == 2
+    assert c.messages[0].parts[0] == .Thinking { text: "AB\n\nC", done: false }
+    assert c.messages[0].parts[1] == .Tool(row("Read a.md", .Completed, .Some("{}"), .Some("ok")))
+    assert c.messages[0].thinking.lookup(0) == .Some(.{ from: 10, to: 15 })
+}
+
+test "tracks pending reviews and settles them when the turn ends" {
+    let c = Conversation.new()
+    c.apply(pending("c", "per_1"), 0)
+    assert c.pending_review_paths() == ["/docs/a.md"]
+    assert c.change("per_1") is .Some(found) && found.tool_call_id == "c"
+
+    // Accepting hides the buttons until OpenCode confirms.
+    c.mark_reviewed("c", .Pending, .None)
+    assert c.pending_review_paths().is_empty()
+    assert c.pending_change().is_none()
+    c.apply(companion.types.Update.change("c", .Applied), 0)
+    assert c.messages[0].parts[0] == .Change(.{ tool_call_id: "c", status: .Applied, files: [file()] })
+
+    c.apply(pending("d", "per_2"), 0)
+    c.apply(.Tool(companion.types.ToolPart.new("t", "Read", .Running)), 0)
+    c.cancel_request()
+    assert c.messages[0].parts[1] == .Change(.{ tool_call_id: "d", status: .Rejected, files: [file()] })
+    assert c.messages[0].parts[2] == .Tool(companion.types.ToolPart.new("t", "Read", .Cancelled))
+    assert c.messages[0].status == .Some(.Cancelled)
+}
+
+test "errors end the turn and citations are deduplicated" {
+    let c = Conversation.new()
+    c.apply(.Delta("x"), 0)
+    let citation = companion.types.Citation { source_id: "read:/a.md", path: "/a.md", label: "a.md" }
+    c.apply(.Citation(citation.clone()), 0)
+    c.apply(.Citation(citation), 0)
+    assert c.messages[0].citations.len() == 1
+    c.apply(.Error("Sign in"), 0)
+    assert c.error == .Some("Sign in")
+    assert c.messages[0].status == .Some(.Error)
+    // The next turn starts a fresh assistant message.
+    c.apply(.Delta("y"), 0)
+    assert c.messages.len() == 2
+    assert c.messages[0].id != c.messages[1].id
+}
+
+test "tags are unique and removable" {
+    let c = Conversation.new()
+    c.add_tag(companion.types.ContextTag.new("/a.md"))
+    c.add_tag(companion.types.ContextTag.new("/a.md"))
+    assert c.tags.len() == 1
+    c.remove_tag("tag:/a.md")
+    assert c.tags.is_empty()
+}
+
+test "a new chat drops the attached documents" {
+    let c = Conversation.new()
+    c.add_tag(companion.types.ContextTag.new("/docs/a.md"))
+    assert c.tags.len() == 1
+    c.reset()
+    assert c.tags.is_empty()
+}
+
+test "a new chat's messages have ids of their own" {
+    let c = Conversation.new()
+    c.append_user_message("One")
+    let first = c.messages[0].id.clone()
+    c.reset()
+    c.append_user_message("Two")
+    assert c.messages[0].id != first
+}

@@ -1,6 +1,7 @@
 Workspace {
     members: [
         "pkg/abi",
+        "pkg/md",
         "pkg/ui",
         "pkg/ui/app",
         "pkg/ui/authority",
@@ -13,8 +14,21 @@ Workspace {
         "pkg/svg",
         "pkg/dbus",
         "pkg/desktop",
+        "companion",
         "kit",
+        "doc",
+        "data",
+        "look",
+        "notion",
+        "media",
+        "reader",
         "app",
     ]
     default: ["app"]
+    // For `http`, which `companion` talks to its server on this computer with.
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }

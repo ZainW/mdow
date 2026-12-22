@@ -3,7 +3,7 @@ namespace mdow
 /// `ui.app.Runner.next`, except that a handler may touch the outside world. Rust's handlers read
 /// a document the moment it's opened, so the frame that answers a click already shows it; the
 /// toolkit's own loop only takes handlers that can't.
-priv fn turn(mut r: ui.app.Runner<u64, Msg>, mut g: Desk) -> bool needs { ui.WindowHost, std.sys.Fs } {
+priv fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk) -> bool needs { ui.WindowHost, std.sys.Fs } {
     if r.should_exit() { return false }
     let clean = false
     defer { if !clean { r.abort_turn() } }
@@ -11,7 +11,7 @@ priv fn turn(mut r: ui.app.Runner<u64, Msg>, mut g: Desk) -> bool needs { ui.Win
     let shell_mode: u8 = 1
     let probe_slot: u64 = 0
     let probe_info = ui.WindowInfo {}
-    let pump = ui.app.TurnPump<Msg>.Done
+    let pump = ui.app.TurnPump<Event>.Done
     loop {
         if shell_mode != 0 {
             let mode = shell_mode

@@ -1,0 +1,98 @@
+/// Why a formula wasn't drawn. Their words are latex-rust's.
+namespace media.tex
+
+/// Top-level failure for parse, layout, and render.
+@derive(Eq)
+pub enum Error {
+    Parse(ParseError)
+    Font(FontError)
+    /// Recognised but this crate does not implement it.
+    Unsupported(str)
+    /// Structurally invalid input.
+    Malformed(str)
+    /// Caller option is invalid (for example non-positive size).
+    InvalidOption(str)
+}
+
+/// Tokenizer or parser rejected the source.
+@derive(Eq)
+pub enum ParseError {
+    /// Backslash at end of input.
+    TrailingBackslash
+    /// Command exists in LaTeX but is not implemented here.
+    Unsupported(str)
+    /// Command or environment name is unknown.
+    Unknown(str)
+    /// Braces, delimiters, or arguments are wrong.
+    Malformed(str)
+    /// `\left` without `\right`, or the reverse.
+    UnmatchedDelimiter
+    /// `\\` outside `matrix` / `align` / similar.
+    RowBreakOutside
+}
+
+/// Font load or glyph lookup failed.
+@derive(Eq)
+pub enum FontError {
+    /// Bytes are not a usable OpenType face.
+    InvalidFace
+    /// No glyph for this character.
+    MissingGlyph(u32)
+}
+
+pub fn Error.to_str(e: Error) -> str {
+    match e {
+        .Parse(p) => p.to_str()
+        .Font(f) => f.to_str()
+        .Unsupported(what) => "unsupported: $what"
+        .Malformed(what) => "malformed: $what"
+        .InvalidOption(what) => "invalid option: $what"
+    }
+}
+
+pub fn ParseError.to_str(e: ParseError) -> str {
+    match e {
+        .TrailingBackslash => "trailing backslash"
+        .Unsupported(s) => "unsupported: $s"
+        .Unknown(s) => "unknown command: $s"
+        .Malformed(s) => "malformed: $s"
+        .UnmatchedDelimiter => "unmatched delimiter"
+        .RowBreakOutside => "row break \\\\ outside an environment"
+    }
+}
+
+pub fn FontError.to_str(e: FontError) -> str {
+    match e {
+        .InvalidFace => "invalid OpenType face"
+        .MissingGlyph(ch) => "missing glyph for ${debug_char(ch)}"
+    }
+}
+
+/// A character as Rust's `{:?}` writes one.
+pub fn debug_char(ch: u32) -> str {
+    let out = "'"
+    if ch == '\'' {
+        out.push("\\'")
+    } else if ch == '\\' {
+        out.push("\\\\")
+    } else if ch == '\n' {
+        out.push("\\n")
+    } else if ch == '\r' {
+        out.push("\\r")
+    } else if ch == '\t' {
+        out.push("\\t")
+    } else if ch == 0 {
+        out.push("\\0")
+    } else if ch < 32 || ch == 127 || (ch >= 0x80 && ch < 0xa0) {
+        out.push("\\u{")
+        out.push(std.text.fmt_hex_u64(ch.to_u64(), 1))
+        out.push("}")
+    } else {
+        out.push_scalar(ch)
+    }
+    out.push("'")
+    out
+}
+
+/// A parser failure, as the whole failure it is.
+pub fn bad(move e: ParseError) -> Error { .Parse(e) }

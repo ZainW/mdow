@@ -1,0 +1,180 @@
+/// The agents the companion can run, ported from Mrow's `agents.rs`: OpenCode through its own
+/// server (`opencode serve`, as before), Claude and Codex through their own interfaces (Claude
+/// Code's stream-json mode, `claude.rs`; Codex's app server, `codex.rs`), and Cursor over the
+/// Agent Client Protocol (`acp`). Each is found the same way: the command under
+/// `companionAgentCommands` in the settings file, else its program on the usual PATH (the login
+/// shell's included). None needs Node.
+///
+/// What an ACP agent may do is decided by tool kind: reading, searching and thinking run; edits
+/// come back as diffs to accept or decline; anything else (commands, fetches, deletes) is
+/// declined and shown in the chat.
+namespace companion.agents
+
+/// Where an agent's own command can be set (Settings has no field for it).
+priv fn settings() -> str needs { std.sys.Env } {
+    let file = companion.outside.settings_file()
+    if companion.outside.strip_prefix(file, companion.logic.home()) is .Some(rest) { "~/$rest" } else { file }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Agent { OpenCode, Claude, Codex, Cursor }
+
+pub const ALL: [Agent; 4] = [.OpenCode, .Claude, .Codex, .Cursor]
+
+/// Whether an ACP tool call of this kind runs without asking.
+pub fn allows(kind: str) -> bool { kind == "read" || kind == "search" || kind == "think" }
+
+pub fn Agent.raw(a: Agent) -> str {
+    match a {
+        .OpenCode => "opencode"
+        .Claude => "claude"
+        .Codex => "codex"
+        .Cursor => "cursor"
+    }
+}
+
+pub fn Agent.from_raw(raw: str) -> Option<Agent> {
+    for a in ALL {
+        if a.raw() == raw { return .Some(a) }
+    }
+    .None
+}
+
+/// "OpenCode", "Codex": for the header and the menus.
+pub fn Agent.name(a: Agent) -> str {
+    match a {
+        .OpenCode => "OpenCode"
+        .Claude => "Claude"
+        .Codex => "Codex"
+        .Cursor => "Cursor"
+    }
+}
+
+/// The line beside its name in the agent menu.
+pub fn Agent.blurb(a: Agent) -> str {
+    match a {
+        .OpenCode => "your own providers"
+        .Claude => "your Claude plan"
+        .Codex => "your ChatGPT plan"
+        .Cursor => "your Cursor plan, read-only"
+    }
+}
+
+pub fn Agent.menu_label(a: Agent) -> str { "${a.name()} (${a.blurb()})" }
+
+/// The process, for errors: "Codex stopped."
+pub fn Agent.process(a: Agent) -> str {
+    match a {
+        .OpenCode => "OpenCode"
+        .Claude => "Claude Code"
+        .Codex => "Codex"
+        .Cursor => "Cursor’s agent"
+    }
+}
+
+/// Whether it runs through the ACP-shaped path (every agent but OpenCode).
+pub fn Agent.is_acp(a: Agent) -> bool { a != .OpenCode }
+
+/// Whether Mdow drives it through its maker's own interface, in-process, rather than ACP.
+pub fn Agent.native(a: Agent) -> bool { a == .Claude || a == .Codex }
+
+/// Whether its edits come back for review. Cursor stays in its read-only ask mode: its own
+/// settings can run commands without asking.
+pub fn Agent.edits(a: Agent) -> bool { a != .Cursor }
+
+/// What it can do, after its name, for the greeting: "Codex reads…".
+pub fn Agent.reach(a: Agent) -> str {
+    if a.edits() {
+        "reads the documents in this folder and can suggest edits. Nothing changes until you accept."
+    } else {
+        "reads the documents in this folder. It can’t edit them or run commands."
+    }
+}
+
+/// The mode a session starts in, where the agent has modes that limit it.
+pub fn Agent.mode(a: Agent) -> Option<str> {
+    if a == .Cursor { .Some("ask") } else { .None }
+}
+
+pub fn Agent.sign_in(a: Agent) -> str {
+    match a {
+        .OpenCode => "Run `opencode auth login` to connect a provider."
+        .Claude => "Claude isn’t signed in. Run `claude` in a terminal and sign in with /login, then ask again."
+        .Codex => "Codex isn’t signed in. Run `codex login` in a terminal, then ask again."
+        .Cursor => "Cursor isn’t signed in. Run `cursor-agent login` in a terminal, then ask again."
+    }
+}
+
+/// How to install it and sign in, for the setup screen.
+pub fn Agent.setup_commands(a: Agent) -> Vec<str> {
+    if std.os.target() is .Windows {
+        return match a {
+            .OpenCode => ["npm install -g @opencode/cli", "opencode auth login"]
+            .Claude => ["irm https://claude.ai/install.ps1 | iex", "claude"]
+            .Codex => ["npm install -g @openai/codex", "codex login"]
+            .Cursor => ["irm 'https://cursor.com/install?win32=true' | iex", "cursor-agent login"]
+        }
+    }
+    match a {
+        .OpenCode => ["curl -fsSL https://opencode.ai/install | bash", "opencode auth login"]
+        .Claude => ["curl -fsSL https://claude.ai/install.sh | bash", "claude"]
+        .Codex => if std.os.target() is .MacOs { ["brew install --cask codex", "codex login"] }
+            else { ["npm install -g @openai/codex", "codex login"] }
+        .Cursor => ["curl https://cursor.com/install -fsS | bash", "cursor-agent login"]
+    }
+}
+
+pub fn Agent.docs_url(a: Agent) -> str {
+    match a {
+        .OpenCode => "https://opencode.ai/docs"
+        .Claude => "https://docs.anthropic.com/en/docs/claude-code/setup"
+        .Codex => "https://developers.openai.com/codex/cli"
+        .Cursor => "https://cursor.com/cli"
+    }
+}
+
+priv fn missing(name: str) -> companion.types.Failed needs { std.sys.Env } {
+    .{ message: "Couldn’t find $name. Install it, or set its command under companionAgentCommands in ${settings()}." }
+}
+
+/// The program and its arguments for an ACP agent. `commands` is `companionAgentCommands` from the
+/// settings, and `dirs` where programs are looked for: `companion.process.search_directories`.
+pub fn Agent.command(a: Agent, commands: Map<str, str>, dirs: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { companion.types.Failed } {
+    let words = companion.outside.split_whitespace(commands.get_cloned(a.raw()) ?? "")
+    if !words.is_empty() {
+        if find(words[0], dirs).is_none() {
+            fail companion.types.Failed {
+                message: "${a.process()} isn’t at ${words[0]}. Fix its command under companionAgentCommands in ${settings()}."
+            }
+        }
+        return words
+    }
+    match a {
+        .OpenCode => fail companion.types.Failed { message: "OpenCode runs as a server, not over ACP." }
+        .Cursor => {
+            let local = "${companion.logic.home()}/.local/bin/agent"
+            if find(local, dirs) is .Some(p) { return [p, "acp"] }
+            if find("cursor-agent", dirs) is .Some(p) { return [p, "acp"] }
+            fail missing("Cursor’s agent")
+        }
+        .Claude => {
+            let .Some(p) = find("claude", dirs) else { fail missing("Claude Code") }
+            [p]
+        }
+        .Codex => {
+            let .Some(p) = find("codex", dirs) else { fail missing("Codex") }
+            [p, "app-server"]
+        }
+    }
+}
+
+/// A program by name in `dirs`, or a path as it is.
+pub fn find(name: str, dirs: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    if name.contains("/") {
+        return if companion.process.is_executable(name) { .Some(name.clone()) } else { .None }
+    }
+    for dir in dirs {
+        if companion.process.program_in(dir, name) is .Some(p) { return .Some(p) }
+    }
+    .None
+}
