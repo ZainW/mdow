@@ -1,0 +1,310 @@
+namespace companion.claude
+
+priv const TOOLS: str = "Read,Glob,Grep,Edit,Write"
+priv const DECLINED_BY_USER: str = "The user declined this change."
+priv const DECLINED_BY_MDOW: str = "Mdow doesn’t allow this here: only reading this folder and reviewed edits."
+
+pub struct State {
+    pub id: str = ""
+    pub key: u64 = 0
+    pub directory: str = ""
+    pub turn: Option<companion.acp.Waiter> = .None
+    pub cancelled: bool = false
+    pub stale: u64 = 0
+    pub asked: Map<str, (std.json.Value, bool)> = Map.new<str, (std.json.Value, bool)>()
+    pub models: Vec<std.json.Value> = []
+    pub model: str = "default"
+    pub effort: str = ""
+    pub message: str = ""
+    pub streamed: Set<str> = Set.new<str>()
+}
+
+// No settings files or MCP servers: a user's permission rules must not approve an
+// edit before Mdow sees it.
+pub fn configure(mut cmd: std.sys.Command, id: str, params: std.json.Value) {
+    cmd.cwd = companion.json.text(params, "cwd") ?? "/"
+    cmd.args.append_move(["--output-format", "stream-json", "--input-format", "stream-json", "--verbose",
+        "--permission-prompt-tool", "stdio", "--permission-mode", "default",
+        "--tools", TOOLS, "--setting-sources=", "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
+        "--include-partial-messages", "--thinking", "adaptive", "--thinking-display", "summarized", "--session-id=$id"])
+    let instructions = companion.acp.instructions(params)
+    if !instructions.is_empty() {
+        if std.os.windows() && !cmd.program.lower().ends_with(".exe") { instructions = instructions.replace("\n", " ") }
+        cmd.args.append_move(["--append-system-prompt", instructions])
+    }
+}
+
+priv fn efforts(s: State) -> Vec<str> {
+    let levels: Vec<str> = []
+    for m in s.models {
+        if companion.json.text(m, "value") is .Some(v) && v == s.model {
+            for item in companion.acp.array(m, "supportedEffortLevels") {
+                if item.as_str() is .Some(level) { levels.push(level) }
+            }
+            break
+        }
+    }
+    levels
+}
+
+priv fn options(s: State) -> Vec<std.json.Value> {
+    let models: Vec<std.json.Value> = []
+    for m in s.models {
+        let .Some(value) = companion.json.text(m, "value") else { continue }
+        let name = if m.get_view("displayName").is_some() { companion.json.word(m, "displayName") } else { value.clone() }
+        models.push(companion.acp.choice(value, name))
+    }
+    let out: Vec<std.json.Value> = [companion.acp.setting("model", "model", s.model, move models)]
+    let levels = efforts(s)
+    if !levels.is_empty() {
+        let choices = levels.map { level => companion.acp.choice(level, companion.acp.effort_name(level)) }
+        out.push(companion.acp.setting("effort", "thought_level", s.effort, move choices))
+    }
+    out
+}
+
+pub fn request(mut c: companion.acp.Client, move req: companion.acp.Request, mut out: companion.acp.Output) {
+    if req.method == "session/new" {
+        c.claude.key = req.to.key
+        c.claude.directory = companion.json.text(req.params, "cwd") ?? "/"
+        let hello = companion.json.object([("subtype", .Str("initialize")), ("hooks", .Null)])
+        c.send("initialize", hello, move req, mut out)
+        return
+    }
+    if !(req.method is "session/prompt" | "session/set_model" | "session/set_config_option") {
+        out.reply(req.to, .Err("Claude doesn’t answer ${req.method}."))
+        return
+    }
+    if !c.ready || c.claude.id != companion.json.word(req.params, "sessionId") {
+        out.reply(req.to, .Err("This chat with Claude has ended."))
+        return
+    }
+    if req.method == "session/prompt" {
+        if c.claude.turn is .Some(old) {
+            c.claude.stale += 1
+            out.reply(old, .Err("Claude Code stopped."))
+        }
+        c.claude.turn = .Some(req.to)
+        c.claude.cancelled = false
+        let text = std.json.encode(companion.acp.joined(req.params, "prompt", "\n\n"))
+        out.lines.push("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":$text},\"parent_tool_use_id\":null,\"session_id\":${std.json.encode(c.claude.id)}}")
+        return
+    }
+    let setting = if req.method == "session/set_model" { "model" } else { companion.json.word(req.params, "configId") }
+    let value = companion.json.word(req.params, if req.method == "session/set_model" { "modelId" } else { "value" })
+    let params = match setting {
+        "model" => companion.json.object([("subtype", .Str("set_model")), ("model", .Str(value.clone()))])
+        "effort" => companion.json.object([("subtype", .Str("apply_flag_settings")),
+            ("settings", companion.json.object([("effortLevel", .Str(value.clone()))]))])
+        _ => {
+            out.reply(req.to, .Err("Claude has no such setting."))
+            return
+        }
+    }
+    req.params = .Str(value)
+    req.method = setting
+    c.send("control", params, move req, mut out)
+}
+
+pub fn reply(mut c: companion.acp.Client, move req: companion.acp.Request,
+    move result: Result<std.json.Value, str>, mut out: companion.acp.Output) {
+    if result is .Err(e) {
+        if req.method == "session/new" { c.stopping = true }
+        out.reply(req.to, .Err(e.clone()))
+        return
+    }
+    let fields: Vec<(str, std.json.Value)> = []
+    if req.method == "session/new" {
+        if result is .Ok(r) { c.claude.models = companion.acp.array(r, "models") }
+        c.ready = true
+        c.sessions.insert(req.to.key, c.claude.id.clone())
+        fields.push(("sessionId", .Str(c.claude.id.clone())))
+    } else if req.method == "model" {
+        c.claude.model = req.params.as_str() ?? ""
+        if !efforts(c.claude).contains(c.claude.effort) { c.claude.effort = "" }
+    } else { c.claude.effort = req.params.as_str() ?? "" }
+    fields.push(("configOptions", companion.acp.list(options(c.claude))))
+    out.reply(req.to, .Ok(companion.json.object(move fields)))
+}
+
+pub fn interrupt(mut c: companion.acp.Client, mut out: companion.acp.Output) {
+    if c.claude.turn.is_none() { return }
+    c.claude.cancelled = true
+    c.next += 1
+    out.lines.push("{\"type\":\"control_request\",\"request_id\":\"mdow_${c.next}\",\"request\":{\"subtype\":\"interrupt\"}}")
+}
+
+priv fn describe(tool: str, input: std.json.Value) -> (str, str) {
+    match tool {
+        "Read" => ("read", "Read ${companion.json.word(input, "file_path")}")
+        "Glob" => ("search", "Find ${companion.json.word(input, "pattern")}")
+        "Grep" => ("search", "Search for ${companion.json.word(input, "pattern")}")
+        "Edit" | "MultiEdit" => ("edit", "Edit ${companion.json.word(input, "file_path")}")
+        "Write" => ("edit", "Write ${companion.json.word(input, "file_path")}")
+        "TodoWrite" => ("think", "Plan")
+        _ => ("other", tool.clone())
+    }
+}
+
+priv fn stream(mut s: State, event: std.json.Value, mut out: companion.acp.Output) {
+    match companion.json.word(event, "type") {
+        "message_start" => s.message = companion.json.word(companion.acp.field(event, "message"), "id")
+        "content_block_delta" => {
+            let delta = companion.acp.field(event, "delta")
+            let kind = companion.json.word(delta, "type")
+            let text = match kind {
+                "text_delta" => companion.json.word(delta, "text")
+                "thinking_delta" => companion.json.word(delta, "thinking")
+                _ => return
+            }
+            if !text.is_empty() {
+                let _ = s.streamed.insert(s.message.clone())
+                out.chunk(s.key, kind == "thinking_delta", move text)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn assistant(s: State, message: std.json.Value, mut out: companion.acp.Output) {
+    let streamed = s.streamed.contains(companion.json.word(message, "id"))
+    for b in companion.acp.array(message, "content") {
+        let kind = companion.json.word(b, "type")
+        match kind {
+            "tool_use" => {
+                let input = b.get("input") ?? companion.json.object([])
+                let (tool, title) = describe(companion.json.word(b, "name"), input)
+                out.update(s.key, companion.json.object([("sessionUpdate", .Str("tool_call")),
+                    ("toolCallId", .Str(companion.json.word(b, "id"))), ("title", .Str(title)),
+                    ("kind", .Str(tool)), ("status", .Str("pending")), ("rawInput", input)]))
+            }
+            "text" | "thinking" if !streamed => {
+                let value = companion.json.word(b, kind)
+                if !value.is_empty() { out.chunk(s.key, kind == "thinking", move value) }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn tool_results(s: State, message: std.json.Value, mut out: companion.acp.Output) {
+    for block in companion.acp.array(message, "content") {
+        if companion.json.word(block, "type") != "tool_result" { continue }
+        let text = companion.json.text(block, "content") ?? companion.acp.joined(block, "content", "\n")
+        out.tool_result(s.key, companion.json.word(block, "tool_use_id"), companion.acp.flag(block, "is_error"), .Some(text))
+    }
+}
+
+priv fn result(mut s: State, v: std.json.Value, mut out: companion.acp.Output) {
+    s.streamed = []
+    if s.stale > 0 {
+        s.stale -= 1
+        return
+    }
+    let .Some(to) = std.mem.take(mut s.turn) else { return }
+    let subtype = companion.json.word(v, "subtype")
+    if std.mem.replace(mut s.cancelled, false) { out.finish(to, "cancelled") }
+    else if subtype == "error_max_turns" { out.finish(to, "max_turn_requests") }
+    else if companion.acp.flag(v, "is_error") || subtype.starts_with("error") {
+        let text = companion.json.word(v, "result")
+        if text.is_empty() {
+            let errors: Vec<str> = []
+            for e in companion.acp.array(v, "errors") { if e.as_str() is .Some(error) { errors.push(error) } }
+            text = if errors.is_empty() { "Claude Code stopped with an error." } else { std.text.join(errors, " ") }
+        }
+        out.reply(to, .Err(companion.acp.explain(.Claude, text)))
+    } else {
+        let stop = companion.json.word(v, "stop_reason")
+        out.finish(to, if stop is "max_tokens" | "refusal" { stop } else { "end_turn" })
+    }
+}
+
+pub fn receive(mut s: State, v: std.json.Value, mut out: companion.acp.Output) {
+    let top = companion.acp.field(v, "parent_tool_use_id").is_null() && s.stale == 0
+    match companion.json.word(v, "type") {
+        "control_request" => out.checks.push(.Claude(v.clone()))
+        "stream_event" if top => stream(mut s, companion.acp.field(v, "event"), mut out)
+        "assistant" if top => assistant(s, companion.acp.field(v, "message"), mut out)
+        "user" if top => tool_results(s, companion.acp.field(v, "message"), mut out)
+        "result" => result(mut s, v, mut out)
+        _ => {}
+    }
+}
+
+priv fn inside(input: std.json.Value, directory: str) -> bool needs { std.sys.Fs } {
+    for key in ["file_path", "path"] {
+        if companion.json.text(input, key) is .Some(path) { return companion.acp.within(path, directory) }
+    }
+    true
+}
+
+priv fn replace(text: str, edit: std.json.Value) -> str {
+    let from = companion.json.word(edit, "old_string")
+    let to = companion.json.word(edit, "new_string")
+    if companion.acp.flag(edit, "replace_all") {
+        if !from.is_empty() { return text.replace(from, to) }
+        let inserted = to.clone()
+        for c in text.chars() {
+            inserted.push_scalar(c)
+            inserted.push(to)
+        }
+        return inserted
+    }
+    if from.is_empty() { return "$to$text" }
+    let .Ok(i) = try text.find(from) else { return text.clone() }
+    "${text[..i]}$to${text[i + from.len()..]}"
+}
+
+priv fn diff(tool: str, input: std.json.Value, directory: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let path = companion.json.text(input, "file_path")?
+    let old = companion.acp.preview(path, directory).map { move t => t.replace("\r\n", "\n") }
+    let new = match tool {
+        "Write" => companion.json.word(input, "content")
+        "Edit" => replace(old.clone()?, input)
+        "MultiEdit" => {
+            if !input.get_view("edits")?.is_array() { return .None }
+            let text = old.clone()?
+            for edit in companion.acp.array(input, "edits") { text = replace(text, edit) }
+            text
+        }
+        _ => return .None
+    }
+    .Some(companion.acp.diff_content(path, old, new))
+}
+
+pub fn permission(mut c: companion.acp.Client, message: std.json.Value, mut out: companion.acp.Output) needs { std.sys.Fs } {
+    let rid = companion.json.word(message, "request_id")
+    let r = companion.acp.field(message, "request")
+    let subtype = companion.json.word(r, "subtype")
+    if subtype != "can_use_tool" {
+        let error = std.json.encode("Mdow doesn’t handle $subtype.")
+        out.lines.push("{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":${std.json.encode(rid)},\"error\":$error}}")
+        return
+    }
+    let tool = companion.json.word(r, "tool_name")
+    let input = r.get("input") ?? companion.json.object([])
+    let (kind, title) = describe(tool, input)
+    if !inside(input, c.claude.directory) { kind = "other" }
+    let call: Vec<(str, std.json.Value)> = [("toolCallId", .Str(companion.json.word(r, "tool_use_id"))),
+        ("title", .Str(title)), ("kind", .Str(kind.clone())), ("rawInput", input.clone())]
+    if kind == "edit" && diff(tool, input, c.claude.directory) is .Some(change) {
+        call.push(("content", companion.acp.list([change])))
+    }
+    c.claude.asked.insert(rid.clone(), (input, kind == "edit"))
+    let choices: Vec<std.json.Value> = [
+        companion.json.object([("optionId", .Str("allow")), ("kind", .Str("allow_once")), ("name", .Str("Allow"))]),
+        companion.json.object([("optionId", .Str("reject")), ("kind", .Str("reject_once")), ("name", .Str("Reject"))])]
+    let session = c.claude.id.clone()
+    let id = companion.json.object([("session", .Str(session.clone())), ("request", .Str(rid))])
+    c.decide(session, move id, companion.json.object(move call), move choices, mut out)
+}
+
+pub fn respond(mut s: State, id: std.json.Value, allow: bool, mut out: companion.acp.Output) {
+    if companion.json.word(id, "session") != s.id { return }
+    let .Some(rid) = companion.json.text(id, "request") else { return }
+    let .Some((input, edit)) = s.asked.remove(rid) else { return }
+    let reason = if edit { DECLINED_BY_USER } else { DECLINED_BY_MDOW }
+    let response = if allow { "{\"behavior\":\"allow\",\"updatedInput\":${input.encode()}}" }
+        else { "{\"behavior\":\"deny\",\"message\":${std.json.encode(reason)}}" }
+    out.lines.push("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${std.json.encode(rid)},\"response\":$response}}")
+}

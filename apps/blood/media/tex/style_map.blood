@@ -1,0 +1,131 @@
+/// Math alphabet mapping to Unicode Mathematical Alphanumeric Symbols.
+namespace media.tex
+
+/// Map a character to its styled Unicode form. Characters with no mapping in that style are
+/// returned unchanged.
+pub fn styled_char(ch: u32, style: TextStyle) -> u32 {
+    match style {
+        .Rm | .Text | .Pmb => ch
+        .Bf => bold(ch) ?? ch
+        .It => italic(ch) ?? ch
+        .Sf => sans(ch) ?? ch
+        .Tt => mono(ch) ?? ch
+        .Bb => double_struck(ch) ?? ch
+        .Cal | .Scr => script(ch) ?? ch
+        .Frak => fraktur(ch) ?? ch
+        .Boldsymbol => if bold_italic(ch) is .Some(c) { c } else { bold(ch) ?? ch }
+    }
+}
+
+/// True for ASCII letters and digits, and Greek letters in the main blocks.
+pub fn is_stylable(ch: u32) -> bool { is_ascii_alnum(ch) || is_greek_letter(ch) }
+
+priv fn is_ascii_alnum(ch: u32) -> bool {
+    (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+}
+
+/// Whether the letter is upper case, and its place in the alphabet.
+priv fn latin_offset(ch: u32) -> Option<(bool, u32)> {
+    if ch >= 'A' && ch <= 'Z' {
+        .Some((true, ch - 'A'))
+    } else if ch >= 'a' && ch <= 'z' {
+        .Some((false, ch - 'a'))
+    } else {
+        .None
+    }
+}
+
+priv fn digit_offset(ch: u32) -> Option<u32> {
+    if ch >= '0' && ch <= '9' { .Some(ch - '0') } else { .None }
+}
+
+priv fn is_greek_letter(u: u32) -> bool {
+    (u >= 0x0391 && u <= 0x03A9 && u != 0x03A2) || (u >= 0x03B1 && u <= 0x03C9)
+        || u == 0x03F5 || u == 0x03D1 || u == 0x03F0 || u == 0x03D5 || u == 0x03F1 || u == 0x03D6
+        || u == 0x03F4 || u == 0x2207 || u == 0x2202 || u == 0x03DD || u == 0x03DC
+}
+
+priv fn bold(ch: u32) -> Option<u32> {
+    if latin_offset(ch) is .Some(l) { return .Some((if l.0 { 0x1D400 } else { 0x1D41A }) + l.1) }
+    if digit_offset(ch) is .Some(off) { return .Some(0x1D7CE + off) }
+    greek_bold(ch)
+}
+
+priv fn italic(ch: u32) -> Option<u32> {
+    if latin_offset(ch) is .Some(l) {
+        if !l.0 && l.1 == 7 { return .Some(0x210E) }
+        return .Some((if l.0 { 0x1D434 } else { 0x1D44E }) + l.1)
+    }
+    greek_style(ch, 0x3A)
+}
+
+priv fn bold_italic(ch: u32) -> Option<u32> {
+    if latin_offset(ch) is .Some(l) { return .Some((if l.0 { 0x1D468 } else { 0x1D482 }) + l.1) }
+    greek_style(ch, 0x74)
+}
+
+priv fn sans(ch: u32) -> Option<u32> {
+    if latin_offset(ch) is .Some(l) { return .Some((if l.0 { 0x1D5A0 } else { 0x1D5BA }) + l.1) }
+    .Some(0x1D7E2 + digit_offset(ch)?)
+}
+
+priv fn mono(ch: u32) -> Option<u32> {
+    if latin_offset(ch) is .Some(l) { return .Some((if l.0 { 0x1D670 } else { 0x1D68A }) + l.1) }
+    .Some(0x1D7F6 + digit_offset(ch)?)
+}
+
+priv fn double_struck(ch: u32) -> Option<u32> {
+    if ch == 'C' { return .Some(0x2102) }
+    if ch == 'H' { return .Some(0x210D) }
+    if ch == 'N' { return .Some(0x2115) }
+    if ch == 'P' { return .Some(0x2119) }
+    if ch == 'Q' { return .Some(0x211A) }
+    if ch == 'R' { return .Some(0x211D) }
+    if ch == 'Z' { return .Some(0x2124) }
+    if latin_offset(ch) is .Some(l) { return .Some((if l.0 { 0x1D538 } else { 0x1D552 }) + l.1) }
+    .Some(0x1D7D8 + digit_offset(ch)?)
+}
+
+priv fn script(ch: u32) -> Option<u32> {
+    if ch == 'B' { return .Some(0x212C) }
+    if ch == 'E' { return .Some(0x2130) }
+    if ch == 'F' { return .Some(0x2131) }
+    if ch == 'H' { return .Some(0x210B) }
+    if ch == 'I' { return .Some(0x2110) }
+    if ch == 'L' { return .Some(0x2112) }
+    if ch == 'M' { return .Some(0x2133) }
+    if ch == 'R' { return .Some(0x211B) }
+    if ch == 'e' { return .Some(0x212F) }
+    if ch == 'g' { return .Some(0x210A) }
+    if ch == 'o' { return .Some(0x2134) }
+    let l = latin_offset(ch)?
+    .Some((if l.0 { 0x1D49C } else { 0x1D4B6 }) + l.1)
+}
+
+priv fn fraktur(ch: u32) -> Option<u32> {
+    if ch == 'C' { return .Some(0x212D) }
+    if ch == 'H' { return .Some(0x210C) }
+    if ch == 'I' { return .Some(0x2111) }
+    if ch == 'R' { return .Some(0x211C) }
+    if ch == 'Z' { return .Some(0x2128) }
+    let l = latin_offset(ch)?
+    .Some((if l.0 { 0x1D504 } else { 0x1D51E }) + l.1)
+}
+
+priv fn greek_bold(u: u32) -> Option<u32> {
+    if u >= 0x0391 && u <= 0x03A9 && u != 0x03A2 { return .Some(0x1D6A8 + (u - 0x0391)) }
+    if u >= 0x03B1 && u <= 0x03C9 { return .Some(0x1D6C2 + (u - 0x03B1)) }
+    // ϴ ∇ ∂ ϵ ϑ ϰ ϕ ϱ ϖ
+    if u == 0x03F4 { return .Some(0x1D6B9) }
+    if u == 0x2207 { return .Some(0x1D6C1) }
+    if u == 0x2202 { return .Some(0x1D6DB) }
+    if u == 0x03F5 { return .Some(0x1D6DC) }
+    if u == 0x03D1 { return .Some(0x1D6DD) }
+    if u == 0x03F0 { return .Some(0x1D6DE) }
+    if u == 0x03D5 { return .Some(0x1D6DF) }
+    if u == 0x03F1 { return .Some(0x1D6E0) }
+    if u == 0x03D6 { return .Some(0x1D6E1) }
+    .None
+}
+
+priv fn greek_style(ch: u32, delta: u32) -> Option<u32> { .Some(greek_bold(ch)? + delta) }

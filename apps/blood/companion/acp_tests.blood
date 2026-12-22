@@ -1,0 +1,305 @@
+namespace companion.acp
+
+priv layer Quiet: Wake {
+    fn notify() {}
+}
+
+priv fn fixture(agent: companion.agents.Agent, script: str, directory: str, page: bool) -> Job needs { std.sys.Env } {
+    let launch = Launch.new(agent, ["/bin/sh", "-c", script.clone(), "fixture"], "/bin:/usr/bin", page)
+    .Open { key: 1, ticket: 1, launch, params: session_params(agent, directory, if page { directory.clone() } else { "" }) }
+}
+
+pub fn scripted(agent: companion.agents.Agent, script: str, directory: str, page: bool, move jobs: Vec<Job>, count: u64) -> Vec<Landed>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.tasks.Tasks, Wake } {
+    let input = std.sync.Channel.unbounded<Job>()
+    let output = std.sync.Channel.unbounded<Landed>()
+    let env = std.sys.Env.snapshot()
+    let events: Vec<Landed> = []
+    scope {
+        let worker = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(input, output) } }
+        let _ = input.send(fixture(agent, script, directory, page))
+        if output.recv_timeout(4_000_000_000) is .Ok(first) {
+            events.push(first)
+            for job in move jobs { let _ = input.send(move job) }
+            while events.len() < count {
+                let .Ok(event) = output.recv_timeout(4_000_000_000) else { break }
+                events.push(event)
+            }
+        }
+        input.close()
+        std.tasks.Task.join_ok(move worker)
+    }
+    input.release()
+    output.release()
+    events
+}
+
+test "quitting stops the agents" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = scripted(.Cursor, """
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                exec sleep 30
+                """, dir.path(), false, [.StopAll], 2)
+            assert events.len() == 2
+            assert events[0] is .Reply { key: 1, result: .Ok(_), .. } && events[1] is .Exited(1)
+        }
+    }
+}
+
+test "stderr survives early exit before initialization" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = scripted(.Codex, "printf '%0250000d' 0 >&2\necho 'missing fixture' >&2\nexit 1", dir.path(), false, [], 1)
+            assert events.len() == 1 && events[0] is .Reply { key: 1, ticket: 1, result: .Err(e) } &&
+                e == "Codex stopped. ${"0".repeat(285)}missing fixture"
+        }
+    }
+}
+
+test "shutdown interrupts a prompt even when the child never reads it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = scripted(.Cursor, """
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                exec sleep 30
+                """, dir.path(), false, [
+                    .Request { key: 1, ticket: 2, method: "session/prompt", params: .Str("x".repeat(1_000_000)) },
+                    .StopAll
+                ], 3)
+            assert events.len() == 3 && events[1] is .Reply { ticket: 2, result: .Err(_), .. } && events[2] is .Exited(1)
+        }
+    }
+}
+
+test "a fake agent writes a long line and an unterminated final answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let log = dir.join("wire")?
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?.set("MDOW_ACP_LOG", log)?
+        provide { std.sys.Env.Fixed(move env) } {
+            let prompt = obj([("sessionId", .Str("s")), ("prompt", list([obj([("text", .Str("x".repeat(250000)))])]))])
+            let events = scripted(.Cursor, """
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                read -r prompt
+                echo 'not JSON'
+                printf '%s' '{"method":"session/update","params":{"sessionId":"s","update":{"content":{"text":"'
+                printf '%0250000d' 0
+                echo '雪"}}}}'
+                printf '%s' '{"id":3,"result":{"stopReason":"end_turn"}}'
+                """, dir.path(), false, [.Request { key: 1, ticket: 2, method: "session/prompt", params: prompt }], 4)
+            assert events.len() == 4
+            assert events[1] is .Event { key: 1, event: .Update(v) } && string(field(v, "content"), "text") == "${"0".repeat(250000)}雪"
+            assert events[2] is .Reply { key: 1, ticket: 2, result: .Ok(r) } && string(r, "stopReason") == "end_turn"
+            assert events[3] is .Exited(1)
+            let trace = std.sys.Fs.read_text(log)?
+            assert trace.starts_with(">> ") && trace.contains("session/prompt") && trace.contains("<< not JSON")
+        }
+    }
+}
+
+test "the line reader accepts every byte split including inside UTF-8" {
+    let data: [u8] = "one\n\né雪\nlast"
+    for i in 0..=data.len() {
+        let lines = Lines {}
+        lines.bytes.push_bytes(data[..i])
+        let records = drain(mut lines, false)
+        lines.bytes.push_bytes(data[i..])
+        records.append_move(drain(mut lines, true))
+        assert records.len() == 3 && records[0].to_str()? == "one" && records[1].to_str()? == "é雪" && records[2].to_str()? == "last"
+    }
+}
+
+test "Cursor recovers invalid UTF-8 while native protocols discard the line" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(r#"{"method":"session/update","params":{"sessionId":"s","update":{"text":""#)
+    bytes.push_byte(0xff)
+    bytes.push_str(r#""}}}"#)
+    let c = Client { agent: .Cursor }
+    c.sessions.insert(9, "s")
+    assert c.line(bytes).landed[0] is .Event { key: 9, event: .Update(v) } && string(v, "text") == "�"
+    let native = Client { agent: .Claude }
+    bytes.clear()
+    bytes.push_str(r#"{"type":"assistant","message":{"content":[{"type":"text","text":""#)
+    bytes.push_byte(0xff)
+    bytes.push_str(r#""}]}}"#)
+    assert native.line(bytes).landed.is_empty()
+}
+
+priv fn open_request(key: u64) -> Request {
+    .{ to: .{ key, ticket: 1 }, method: "session/new", params: session_params(.Cursor, "/docs", "") }
+}
+
+test "one handshake routes out of order replies and enforces Cursor permissions" {
+    let c = Client { agent: .Cursor }
+    let out = Output {}
+    c.request(open_request(1), mut out)
+    c.request(open_request(2), mut out)
+    assert out.lines.len() == 1 && out.lines[0].contains("parameterizedModelPicker")
+    assert c.line(r#"{"id":1,"result":{}}"#).lines.len() == 2
+    assert c.line(r#"{"id":3,"result":{"sessionId":"b"}}"#).landed[0] is .Reply { key: 2, .. }
+    assert c.line(r#"{"id":2,"result":{"sessionId":"a"}}"#).landed[0] is .Reply { key: 1, .. }
+    assert c.line(r#"{"method":"session/update","params":{"sessionId":"b","update":{}}}"#).landed[0] is .Event { key: 2, .. }
+    let denied = c.line(r#"{"id":42,"method":"session/request_permission","params":{"sessionId":"a","toolCall":{"kind":"edit"},"options":[{"kind":"reject_once","optionId":"never"}]}}"#)
+    assert denied.landed[0] is .Event { key: 1, event: .Update(v) } && string(v, "sessionUpdate") == "mdow_declined"
+    assert denied.lines[0].contains("never")
+    let read = c.line(r#"{"id":"x","method":"session/request_permission","params":{"sessionId":"b","toolCall":{"kind":"read"},"options":[{"kind":"allow_always","optionId":"all"},{"kind":"allow_once","optionId":"once"}]}}"#)
+    assert read.lines[0].contains("once") && read.landed.is_empty()
+    let bad = c.line(r#"{"id":22,"method":"session/request_permission","params":{"toolCall":{"kind":"search"},"options":[{"kind":"allow_once"},{"kind":"allow_always","optionId":"all"}]}}"#)
+    assert bad.lines[0].contains("cancelled")
+    assert c.line(r#"{"id":7,"method":"fs/read_text_file"}"#).lines[0].contains("-32601")
+    c.cancel(1, true, mut out)
+    assert c.route("a").is_none() && c.route("b") == .Some(2)
+}
+
+test "controls time out after a minute and prompts wait for a result" {
+    let c = Client { agent: .Cursor, now: 5 }
+    let out = Output {}
+    c.request(open_request(9), mut out)
+    assert c.expire(PATIENCE + 4).landed.is_empty()
+    assert c.expire(PATIENCE + 5).landed[0] is .Reply { key: 9, result: .Err("Cursor’s agent didn’t answer."), .. }
+    assert c.stopping
+    let ready = Client { agent: .Cursor, ready: true }
+    ready.request(.{ to: .{ key: 2, ticket: 3 }, method: "session/prompt", params: .Null }, mut out)
+    ready.request(.{ to: .{ key: 2, ticket: 4 }, method: "session/set_mode", params: .Null }, mut out)
+    let late = ready.expire(2 * PATIENCE)
+    assert late.landed.len() == 1 && late.landed[0] is .Reply { ticket: 4, result: .Err(_), .. }
+    assert ready.line(r#"{"id":2,"result":{}}"#).landed.is_empty()
+    assert ready.line(r#"{"id":1,"result":{}}"#).landed[0] is .Reply { ticket: 3, result: .Ok(_), .. }
+}
+
+test "diffs a one line fix with context" {
+    let (patch, add, del) = unified_diff("a.md", "# A\n\nTeh fox.\nEnd\n", "# A\n\nThe fox.\nEnd\n")
+    assert add == 1 && del == 1
+    assert patch.ends_with("@@ -1,4 +1,4 @@\n # A\n \n-Teh fox.\n+The fox.\n End\n")
+    assert patch.lines().filter({ s => s.starts_with("@@ ") }).len() == 1
+    assert patch == "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -1,4 +1,4 @@\n # A\n \n-Teh fox.\n+The fox.\n End\n"
+    let (_, more, less) = unified_diff("b.md", "", "new\nfile\n")
+    assert more == 2 && less == 0
+}
+
+test "separated hunks, missing line endings and binary previews" {
+    let same = "Heading\n1\n2\n3\n4\n5\n6\n7\n8\n"
+    let (patch, add, del) = unified_diff("x", "a\n${same}b", "A\n${same}B\n")
+    assert add == 2 && del == 2
+    assert patch.contains("@@ -8,4 +8,4 @@ Heading\n 6\n 7\n 8\n-b\n\\ No newline at end of file\n+B\n")
+    assert unified_diff("x", "a", "a\n").0.ends_with("-a\n\\ No newline at end of file\n+a\n")
+    assert unified_diff("x", "a\0", "").0.ends_with("Binary files a/x and b/x differ\n")
+}
+
+test "adjacent replacements line up with the most similar lines" {
+    let old = "let value = alpha + beta + gamma;\n"
+    let new = "// one 雪\n// two\n  let\tvalue = alpha + beta + delta;\n// four\n"
+    let (patch, add, del) = unified_diff("note.md", old, new)
+    assert add == 4 && del == 1
+    assert patch.ends_with("+// one 雪\n+// two\n-${old}+  let\tvalue = alpha + beta + delta;\n+// four\n")
+    assert unified_diff("note.md", new, old).0.ends_with("-// one 雪\n-// two\n-  let\tvalue = alpha + beta + delta;\n+${old}-// four\n")
+    assert unified_diff("note.md", "a\nb\n", "c\nd\n").0.ends_with("-a\n-b\n+c\n+d\n")
+}
+
+test "translates chunks tools and declines" {
+    let t = Translator.new("/docs")
+    let thought = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Hm"}}"#)?)
+    assert thought == [.Thinking("Hm")]
+    let start = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Read /docs/a.md","kind":"read","status":"pending","rawInput":{"path":"/docs/a.md"}}"#)?)
+    assert start[0] is .ThinkingDone
+    assert start[1] is .Tool(tool) && tool.name == "Read a.md" && tool.kind == .Some("read")
+    let finish = std.json.Value.parse(r#"{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}"#)?
+    let done = t.translate(finish)
+    assert done[0] is .Tool(tool) && tool.state == .Completed && tool.name == "Read a.md"
+    assert done[1] is .Citation(c) && c.path == "/docs/a.md"
+    assert t.translate(finish).len() == 1
+    let denied = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"mdow_declined","toolCall":{"toolCallId":"t2","title":"ls","kind":"execute"}}"#)?)
+    assert denied[0] is .Tool(tool) && tool.kind == .Some("declined") && tool.state == .Cancelled
+}
+
+test "edits become change cards" {
+    let t = Translator.new("/docs")
+    let call = std.json.Value.parse(r#"{"sessionUpdate":"tool_call","toolCallId":"e1","title":"Edit a.md","kind":"edit","status":"pending","content":[{"type":"diff","path":"/docs/a.md","oldText":"teh\n","newText":"the\n"}]}"#)?
+    assert t.translate(call).is_empty()
+    let card = t.permission("acp-1", call)
+    assert card is .Change { permission_id: .Some("acp-1"), status: .Pending, files: .Some(files), .. } && files[0].display_path == "a.md"
+    let done = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"completed"}"#)?)
+    assert done[0] is .Change { status: .Applied, .. }
+    t.declined("e1")
+    let late = t.translate(std.json.Value.parse(r#"{"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"failed"}"#)?)
+    assert late[0] is .Change { status: .Rejected, .. }
+}
+
+test "paths stay in the folder and errors keep their end" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path()
+        assert within("note.md", d) && within("$d/a/b.md", d)
+        assert !within("/etc/hosts", d) && !within("../outside.md", d)
+    }
+    let errors = ""
+    keep_errors(mut errors, "é".repeat(1500))
+    keep_errors(mut errors, "the end")
+    assert errors.len() <= 2001 && errors.ends_with("the end")
+    assert effort_name("xhigh") == "Extra high" && effort_name("low") == "Low"
+    assert stopped(.Codex, "  ${"雪".repeat(320)}  ") == "Codex stopped. ${"雪".repeat(300)}"
+    assert stopped(.Claude, "log in") == companion.agents.Agent.Claude.sign_in()
+}
+
+test "path components, new children and symlinks stay inside the open folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.join("docs")?
+        let other = dir.join("docs-archive")?
+        std.sys.Fs.make_dir_all("$d/sub")?
+        std.sys.Fs.make_dir_all(other)?
+        std.sys.write_text("$other/note.md", "private")?
+        std.sys.write_text(dir.join("note.md")?, "private")?
+        std.sys.write_text("$d/sub/note.md", "inside")?
+        std.sys.Fs.symlink(other, "$d/escape")?
+        std.sys.Fs.symlink("$other/note.md", "$d/link.md")?
+        std.sys.Fs.symlink("$d/sub", "$d/local")?
+        for path in ["..", "../docs-archive/note.md", "$other/note.md", "escape/note.md",
+            "escape/future/note.md", "$d/link.md", "./sub/../../outside"] {
+            assert !within(path, d)
+        }
+        assert within("local/new.md", d) && within("sub/../file.md", d) && within(".", d)
+        assert preview("local/note.md", d) == .Some("inside")
+        assert preview("escape/../note.md", d).is_none()
+        assert preview("link.md", d).is_none()
+    }
+}
+
+test "reads models and efforts from settings" {
+    let reply = std.json.Value.parse("""
+        {"configOptions":[
+        {"id":"model","category":"model","currentValue":"gpt-6","options":[{"value":"gpt-6","name":"GPT-6"},{"value":"gpt-6-mini","name":"GPT-6 Mini"}]},
+        {"id":"reasoning_effort","category":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"}]}
+        ]}
+        """)?
+    assert models_in(reply).len() == 2
+    let config = options(reply)
+    assert efforts(config) is .Some((model, e)) && model == "gpt-6" && e.config_id == "reasoning_effort" && e.values.len() == 2
+    let claude = std.json.Value.parse(r#"{"models":{"currentModelId":"sonnet","availableModels":[{"modelId":"sonnet","name":"Sonnet"}]}}"#)?
+    assert models_in(claude) == [("sonnet", "Sonnet")]
+    assert options(claude).any(is_model_option)
+    assert set_model("s", config, "gpt-6-mini").0 == "session/set_config_option"
+    assert set_model("s", options(claude), "haiku").0 == "session/set_model"
+}

@@ -1,0 +1,117 @@
+/// Every open Mdow window, so a command reaches the one it's for.
+///
+/// A window doesn't act on another directly: it queues a `Cmd` for it here, and that window runs
+/// it in its next `poll`. Files opened from outside arrive the same way.
+namespace mdow.windows
+
+pub const MAIN: u64 = 0
+pub const SETTINGS: u64 = 1
+pub const SHORTCUTS: u64 = 2
+priv const FIRST_OTHER: u64 = 3
+
+priv struct Entry {
+    priv id: u64
+    priv focused: bool = false
+    /// Bumped each time the window takes focus, so the most recent one wins.
+    priv order: u64
+}
+
+pub struct Table {
+    priv entries: Vec<Entry> = []
+    priv queue: Vec<(u64, mdow.Cmd)> = []
+    /// Document windows asked for and not open yet, each with the files for it, oldest first.
+    priv pending: Vec<(u64, Vec<str>)> = []
+    /// The Settings or Keyboard Shortcuts window asked for.
+    priv panels: Vec<mdow.Sheet> = []
+    priv order: u64 = 1
+    priv next: u64 = FIRST_OTHER
+}
+
+pub fn Table.new() -> Table { Table {} }
+
+fn Table.tick(mut t: Table) -> u64 {
+    t.order += 1
+    t.order - 1
+}
+
+pub fn Table.register(mut t: Table, id: u64) {
+    t.entries.retain { e => e.id != id }
+    let order = t.tick()
+    t.entries.push(Entry { id, order })
+}
+
+pub fn Table.unregister(mut t: Table, id: u64) { t.entries.retain { e => e.id != id } }
+
+pub fn Table.set_focused(mut t: Table, id: u64, focused: bool) {
+    let order = t.tick()
+    for e in mut t.entries {
+        if e.id == id {
+            e.focused = focused
+            if focused { e.order = order }
+        } else if focused {
+            e.focused = false
+        }
+    }
+}
+
+pub fn Table.send(mut t: Table, id: u64, move cmd: mdow.Cmd) { t.queue.push((id, move cmd)) }
+
+pub fn Table.take(mut t: Table, id: u64) -> Vec<mdow.Cmd> {
+    let mine: Vec<mdow.Cmd> = []
+    let rest: Vec<(u64, mdow.Cmd)> = []
+    let queue = std.mem.take(mut t.queue)
+    for (to, cmd) in move queue {
+        if to == id { mine.push(move cmd) } else { rest.push((to, move cmd)) }
+    }
+    t.queue = move rest
+    mine
+}
+
+/// Whether a command waits for a window to run it.
+pub fn Table.waiting(t: Table) -> bool { !t.queue.is_empty() || !t.pending.is_empty() || !t.panels.is_empty() }
+
+/// Asks for another document window, with `paths` in it, and says what it will be known by.
+pub fn Table.open_new(mut t: Table, move paths: Vec<str>) -> u64 {
+    let id = t.next
+    t.next += 1
+    t.pending.push((id, move paths))
+    id
+}
+
+pub fn Table.take_pending(mut t: Table) -> Vec<(u64, Vec<str>)> { std.mem.take(mut t.pending) }
+
+/// Shows the Settings or Keyboard Shortcuts window, making it the first time.
+pub fn Table.open_panel(mut t: Table, kind: mdow.Sheet) { t.panels.push(kind) }
+
+pub fn Table.take_panels(mut t: Table) -> Vec<mdow.Sheet> { std.mem.take(mut t.panels) }
+
+pub fn panel_id(kind: mdow.Sheet) -> u64 {
+    match kind {
+        .Settings => SETTINGS
+        .Shortcuts => SHORTCUTS
+    }
+}
+
+/// The document window commands from a Settings window go to: the last one focused.
+pub fn Table.document_target(t: Table) -> u64 {
+    let best: Option<u64> = .None
+    let order: u64 = 0
+    for e in t.entries {
+        if e.id == SETTINGS || e.id == SHORTCUTS { continue }
+        if best.is_none() || e.order > order {
+            best = .Some(e.id)
+            order = e.order
+        }
+    }
+    best ?? MAIN
+}
+
+/// A window's name, as `--window` takes it.
+pub fn key(id: u64) -> str {
+    match id {
+        MAIN => "main"
+        SETTINGS => "settings"
+        SHORTCUTS => "shortcuts"
+        n => "window-${n - FIRST_OTHER + 1}"
+    }
+}

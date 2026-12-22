@@ -1,0 +1,73 @@
+namespace mdow
+
+/// What a window's views send, each module's own.
+pub enum Msg {
+    Run(Cmd)
+    /// A key nothing with the focus used, and whether it's a repeat of one held down.
+    Key(ui.KeyIn, ui.Mods, bool)
+    /// The document in a pane.
+    Reader(u64, reader.Msg)
+    Frame(mdow.frame.Msg)
+    Sidebar(mdow.sidebar.Msg)
+    Search(mdow.folder_search.Msg)
+    QuickOpen(mdow.quick_open.Msg)
+    Sheets(mdow.sheets.Msg)
+    Themes(mdow.themes.Msg)
+    Welcome(mdow.welcome.Msg)
+    Zoom(mdow.zoom.Msg)
+    NotionSettings(mdow.notion_settings.Msg)
+    Companion(mdow.companion_view.Msg)
+    Popup(kit.PopupAct)
+    Tip(kit.TipAct)
+    /// The window manager closed the window, or says how it is now.
+    Close
+    Changed(ui.WindowInfo)
+    Dropped(Vec<str>)
+    /// Something is due: the next pass over the windows sees to it.
+    Woken
+}
+
+/// A message and the window it came from.
+pub struct Event { pub window: u64, pub msg: Msg }
+
+fn handle(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs } {
+    match move m {
+        .Run(cmd) => s.run(mut g, move cmd, mut tx)
+        .Key(key, mods, repeat) => {
+            tx.mods = mods
+            tx.key_repeat = repeat
+            tx.pressed = false
+            let _ = s.on_key(mut g, key, mut tx)
+        }
+        .Reader(pane, m) => mdow.pages.on(mut g, mut s, pane, move m, mut tx)
+        .Frame(m) => mdow.frame.on(mut g, mut s, move m, mut tx)
+        .Sidebar(m) => mdow.sidebar.on(mut g, mut s, move m, mut tx)
+        .Search(m) => mdow.folder_search.on(mut g, mut s, move m, mut tx)
+        .QuickOpen(m) => mdow.quick_open.on(mut g, mut s, move m, mut tx)
+        .Sheets(m) => mdow.sheets.on(mut g, mut s, move m, mut tx)
+        .Themes(m) => mdow.themes.on(mut g, mut s, move m, mut tx)
+        .Welcome(m) => mdow.welcome.on(mut g, mut s, move m, mut tx)
+        .Zoom(m) => mdow.zoom.on(mut g, mut s, move m, mut tx)
+        .NotionSettings(m) => mdow.notion_settings.on(mut g, mut s, move m, mut tx)
+        .Companion(m) => mdow.companion_view.on(mut g, mut s, move m, mut tx)
+        .Popup(act) => {
+            let done = kit.PopupDone.Nothing
+            if s.popup is .Some(popup) { done = popup.menu.apply(act) }
+            match move done {
+                .Nothing => {}
+                .Closed => mdow.popups.picked(mut g, mut s, .None, mut tx)
+                .Picked(id) => mdow.popups.picked(mut g, mut s, .Some(move id), mut tx)
+            }
+        }
+        .Tip(act) => s.tips.apply(move act)
+        .Close => tx.close_window()
+        .Changed(info) => {
+            s.focused = info.focused
+            s.window_width = info.w
+            s.window_height = info.h
+            g.windows.set_focused(s.key, info.focused)
+        }
+        .Dropped(paths) => s.open_paths(mut g, paths)
+        .Woken => {}
+    }
+}

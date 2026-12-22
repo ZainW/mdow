@@ -1,0 +1,313 @@
+namespace doc
+
+priv struct Notes {
+    priv numbers: Map<str, u64> = Map.new<str, u64>()
+    priv order: Vec<str> = []
+}
+
+priv struct Ctx {
+    priv base: str
+    priv title: Option<str> = .None
+    priv notes: Notes = Notes {}
+    priv footnotes: Vec<Footnote> = []
+    priv html_depth: u64 = 0
+    priv details: u64 = 0
+    priv code_id: u64 = 0
+}
+
+priv struct Disclosure {
+    priv id: u64
+    priv open: bool
+    priv summary: Vec<Inline> = []
+    priv parent: Vec<Block> = []
+}
+
+priv struct Frame {
+    priv blocks: Vec<Block> = []
+    priv disclosures: Vec<Disclosure> = []
+    priv ignored: u64 = 0
+    priv defs: Vec<Definition> = []
+    priv alert: Option<AlertKind> = .None
+    priv title: Option<str> = .None
+    priv quote: bool = false
+    priv list: List = List { ordered: false, start: 1, tight: true, depth: 0 }
+    priv task: Option<bool> = .None
+}
+
+priv struct Reader {
+    priv frames: Vec<Frame> = []
+    priv current: Frame = Frame {}
+    priv depth: u64 = 0
+    priv nesting: u64 = 1
+    priv overflow: u64 = 0
+    priv flat: str = ""
+    priv paragraph: Vec<Inline> = []
+}
+
+priv fn frontmatter_title(raw: str) -> Option<str> {
+    for line in raw.lines() {
+        if !line.starts_with("title:") { continue }
+        let v = trim(line[6..])
+        let lo: u64 = 0
+        let hi = v.len()
+        while lo < hi && v.byte(lo) is '"' | '\'' { lo += 1 }
+        while hi > lo && v.byte(hi - 1) is '"' | '\'' { hi -= 1 }
+        let value = trim(v[lo..hi])
+        if !value.is_empty() { return .Some(value.to_owned()) }
+    }
+    .None
+}
+
+priv fn frontmatter(s: str, mut ctx: Ctx) -> u64 {
+    let start: u64 = if s.starts_with("---\n") { 4 } else if s.starts_with("---\r\n") { 5 } else { return 0 }
+    while (try s.find_from("\n---", start)).ok() is .Some(pos) {
+        start = pos + 4
+        if start == s.len() || s.byte(start) == '\n' || (s.byte(start) == '\r' && start + 1 < s.len() && s.byte(start + 1) == '\n') {
+            ctx.title = frontmatter_title(s[..start])
+            return start
+        }
+    }
+    0
+}
+
+priv fn parse_document(text: str, base: str) -> Doc {
+    let ctx = Ctx { base: base.clone() }
+    let blocks = parse_blocks(text, mut ctx, 1)
+    if !ctx.footnotes.is_empty() { blocks.push(.Footnotes(ctx.footnotes)) }
+    finish(move blocks, ctx.title, ctx.details)
+}
+
+priv fn parse_blocks(text: str, mut ctx: Ctx, nesting: u64) -> Vec<Block> {
+    let offset: u64 = if text.starts_with("﻿") { 3 } else { 0 }
+    let s: view str = text[offset..]
+    let start = frontmatter(s, mut ctx)
+    let body: view str = s[start..]
+    let reader = Reader { nesting }
+    let outer = std.mem.replace(mut ctx.notes, Notes {})
+    md.parse_reader(body) { batch, sc =>
+        sc.math_dollars(true)
+        sc.index_notes(batch)
+        read_range(mut reader, md.Span { start: 0, end: batch.events.len() }, batch, mut sc, mut ctx)
+        // Reading a note can discover another one. Each label enters the queue once.
+        let i: u64 = 0
+        while i < ctx.notes.order.len() {
+            let .Some(range) = sc.note(ctx.notes.order[i]) else { break }
+            let note = Reader { nesting: nesting + 1 }
+            read_range(mut note, range, batch, mut sc, mut ctx)
+            let blocks = finish_reader(move note)
+            i += 1
+            ctx.footnotes.push(Footnote { label: "$i", blocks })
+        }
+    }
+    ctx.notes = move outer
+    finish_reader(move reader)
+}
+
+priv fn read_range(mut r: Reader, range: md.Span, batch: md.Batch, mut sc: md.Inlines, mut ctx: Ctx) {
+    let i = range.start
+    while i < range.end {
+        let ev = batch.events[i]
+        if ev is .Note { end, .. } { i = end + 1; continue }
+        event(mut r, ev, batch, mut sc, mut ctx)
+        i += 1
+    }
+}
+
+priv fn finish_reader(move reader: Reader) -> Vec<Block> {
+    paragraph_blocks(std.mem.take(mut reader.paragraph), mut reader.current.blocks)
+    if !trim(reader.flat).is_empty() {
+        reader.current.blocks.push(.Paragraph([.Text(std.mem.take(mut reader.flat))]))
+    }
+    close_all(mut reader)
+    reader.current.blocks
+}
+
+priv fn close_details(mut r: Reader) {
+    let .Ok(d) = try r.current.disclosures.pop() else { return }
+    let blocks = std.mem.replace(mut r.current.blocks, move d.parent)
+    let summary: Vec<Inline> = if d.summary.is_empty() { [.Text("Details")] } else { d.summary }
+    r.current.blocks.push(.Details { id: d.id, open: d.open, summary, blocks })
+    r.nesting -= 1
+}
+
+priv fn close_all(mut r: Reader) {
+    while !r.current.disclosures.is_empty() { close_details(mut r) }
+}
+
+priv fn start_container(mut r: Reader, move frame: Frame) {
+    let parent = std.mem.replace(mut r.current, move frame)
+    r.frames.push(move parent)
+    r.nesting += 1
+}
+
+priv fn end_item(mut r: Reader) {
+    close_all(mut r)
+    let blocks = std.mem.take(mut r.current.blocks)
+    let n = r.current.defs.len()
+    if n > 0 { r.current.defs[n - 1].details.push(move blocks) }
+    else { r.current.list.items.push(Item { blocks, task: r.current.task }) }
+}
+
+priv fn end_container(mut r: Reader) {
+    if r.current.quote { close_all(mut r) }
+    else {
+        end_item(mut r)
+        if r.current.defs.is_empty() { r.depth -= 1 }
+    }
+    let parent = r.frames.pop() ?? Frame {}
+    let frame = std.mem.replace(mut r.current, move parent)
+    r.nesting -= 1
+    if !frame.defs.is_empty() { r.current.blocks.push(.Definitions(frame.defs)) }
+    else if !frame.quote { r.current.blocks.push(.List(frame.list)) }
+    else if frame.alert is .Some(kind) { r.current.blocks.push(.Alert(kind, frame.title, frame.blocks)) }
+    else { r.current.blocks.push(.Quote(frame.blocks)) }
+}
+
+priv fn table_row(mut sc: md.Inlines, text: [u8], n: u64, mut ctx: Ctx) -> Vec<Vec<Inline>> {
+    let cells: Vec<md.Span> = []
+    md.reader_cells(text, mut cells)
+    let row: Vec<Vec<Inline>> = Vec.with_capacity(n)
+    for cell in cells {
+        if row.len() == n { break }
+        row.push(inlines(mut sc, cell.slice(text), true, mut ctx))
+    }
+    for _ in row.len()..n { row.push([]) }
+    row
+}
+
+priv fn table_block(mut sc: md.Inlines, text: [u8], cols: [md.TableColumn], start: u64, mut ctx: Ctx) -> Block {
+    let t = Table {}
+    for col in cols {
+        t.aligns.push(match col.align {
+            .Left => .Left
+            .Right => .Right
+            .Center => .Center
+            .None => .None
+        })
+        t.head.push(inlines(mut sc, col.cell.slice(text), true, mut ctx))
+    }
+    let at = start
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        t.rows.push(table_row(mut sc, text[at..end], cols.len(), mut ctx))
+        at = end + 1
+    }
+    .Table(t)
+}
+
+priv fn code_block(info: [u8], raw: [u8], mut ctx: Ctx) -> Block {
+    let lang = ""
+    for c in md.unescape(info).trim().chars() {
+        if std.text.is_whitespace(c) || c is '{' | ',' { break }
+        lang.push_char(c)
+    }
+    lang = std.text.ascii_lower_str(lang)
+    let n = raw.len()
+    if n > 0 && raw[n - 1] == '\n' { n -= 1 }
+    let text = std.text.from_utf8_lossy(raw[..n])
+    if lang == "mermaid" { return .Mermaid(text) }
+    if lang == "math" { return .Math(text) }
+    ctx.code_id += 1
+    let id = std.hash.fnv1a_from(std.hash.fnv1a(lang) ^ ctx.code_id, text)
+    let source = CodeSource { id, lang, text }
+    .Code(CodeChunk { source, range: Range { end: n }, part: .Whole })
+}
+
+priv fn alert(mut frame: Frame, name: [u8], title: [u8]) {
+    let kind: AlertKind = match std.text.from_utf8_lossy(name).lower() {
+        "tip" => .Tip
+        "important" => .Important
+        "caution" => .Caution
+        "warning" => .Warning
+        _ => .Note
+    }
+    frame.alert = .Some(kind)
+    let decoded = md.unescape(title)
+    let text = trim(decoded)
+    if !text.is_empty() { frame.title = .Some(text.to_owned()) }
+}
+
+priv fn definition_frame(mut bs: Vec<Block>, move term: Vec<Inline>) -> Frame {
+    let defs: Vec<Definition> = []
+    if !bs.is_empty() && bs[bs.len() - 1] is .Definitions(_) {
+        let b = bs.pop() ?? Block.Rule
+        match move b { .Definitions(ds) => { defs = ds }, _ => () }
+    }
+    defs.push(Definition { term })
+    Frame { defs }
+}
+
+priv fn flatten(mut r: Reader, ev: md.Block, batch: md.Batch, mut sc: md.Inlines, mut ctx: Ctx) {
+    match ev {
+        .Quote(count) => { r.overflow += count }
+        .Item { position: .First(_), .. } => { r.overflow += 1 }
+        .Heading { text, .. } | .Para { text, .. } => {
+            if !r.flat.is_empty() && !r.flat.ends_with(" ") { r.flat.push(" ") }
+            walk(inlines(mut sc, text.slice(batch.text), false, mut ctx), true, mut r.flat)
+        }
+        .Code { text, .. } => r.flat.push(std.text.from_utf8_lossy(text.slice(batch.text)))
+        _ => ()
+    }
+}
+
+priv fn end_containers(mut r: Reader, count: u64) {
+    let skip = std.num.min(count, r.overflow)
+    r.overflow -= skip
+    if skip == count { return }
+    if !trim(r.flat).is_empty() { r.current.blocks.push(.Paragraph([.Text(std.mem.take(mut r.flat))])) }
+    for _ in skip..count { end_container(mut r) }
+}
+
+priv fn event(mut r: Reader, ev: md.Block, batch: md.Batch, mut sc: md.Inlines, mut ctx: Ctx) {
+    if !r.paragraph.is_empty() && !(ev is .Item { position: .First(_), description: true, .. }) {
+        paragraph_blocks(std.mem.take(mut r.paragraph), mut r.current.blocks)
+    }
+    if ev is .EndQuote(count) {
+        end_containers(mut r, count)
+        return
+    }
+    if ev is .EndList { count, .. } {
+        end_containers(mut r, count)
+        return
+    }
+    if r.nesting > MAX_NESTING && !(r.overflow == 0 && (ev is .EndItem | .Item { position: .Next, .. })) {
+        flatten(mut r, ev, batch, mut sc, mut ctx)
+        return
+    }
+    match ev {
+        .Para { text, .. } => { r.paragraph = inlines(mut sc, text.slice(batch.text), false, mut ctx) }
+        .Alert { name, title } => alert(mut r.current, name.slice(batch.text), title.slice(batch.text))
+        .Quote(count) => {
+            let n = std.num.min(count, MAX_NESTING + 1 - r.nesting)
+            for _ in 0..n { start_container(mut r, Frame { quote: true }) }
+            r.overflow = count - n
+        }
+        .Item { position: .First(_), description: true, .. } => {
+            let term = std.mem.take(mut r.paragraph)
+            let frame = definition_frame(mut r.current.blocks, move term)
+            start_container(mut r, move frame)
+        }
+        .Item { kind, position, task, .. } => {
+            if position is .First(fit) {
+                let start = match kind { .Ordered(n) => n, .Bullet => 1 }
+                let list = List { ordered: kind is .Ordered(_), start, tight: fit is .Tight, depth: r.depth }
+                start_container(mut r, Frame { list })
+                r.depth += 1
+            }
+            r.current.task = match task { .Checked => .Some(true), .Unchecked => .Some(false), .None => .None }
+        }
+        .EndItem => end_item(mut r)
+        .Heading { level, text } => {
+            let xs = inlines(mut sc, text.slice(batch.text), false, mut ctx)
+            r.current.blocks.push(.Heading { level: level.to_u8(), inlines: xs })
+        }
+        .Code { info, text } => r.current.blocks.push(code_block(info.slice(batch.text), text.slice(batch.text), mut ctx))
+        .Table { text, layout } => {
+            let cols = batch.columns[layout.start..layout.end]
+            r.current.blocks.push(table_block(mut sc, text.slice(batch.text), cols, layout.body, mut ctx))
+        }
+        .Rule => r.current.blocks.push(.Rule)
+        .Raw(text) => disclosures(mut r, std.text.from_utf8_lossy(text.slice(batch.text)), mut ctx)
+        _ => ()
+    }
+}

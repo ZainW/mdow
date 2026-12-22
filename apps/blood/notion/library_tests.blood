@@ -1,0 +1,60 @@
+namespace notion.library
+
+priv fn page(id: str, title: str, parent: str, edited: str) -> Entry fails { std.json.Bad, NotFound } {
+    let json = "{\"object\":\"page\",\"id\":\"$id\",\"parent\":$parent,\"last_edited_time\":\"$edited\",\"properties\":{\"Name\":{\"type\":\"title\",\"title\":[{\"plain_text\":\"$title\"}]}}}"
+    Entry.from_json(std.json.Value.parse(json)?) ?? (fail NotFound {})
+}
+
+test "times_are_read_and_told" {
+    assert seconds("1970-01-01T00:00:00.000Z") == .Some(0)
+    assert seconds("2024-02-29T12:30:05.000Z") == .Some(1_709_209_805)
+    assert seconds("2026-12-22T00:00:00.000Z") == .Some(1_797_897_600)
+    assert seconds("soon").is_none()
+    let t: i64 = 1_000_000_000
+    assert ago(t, t + 5) == "just now"
+    assert ago(t, t + 300) == "5m ago"
+    assert ago(t, t + 7200) == "2h ago"
+    assert ago(t, t + 200_000) == "2d ago"
+    assert ago(0, 10) == ""
+}
+
+test "results_know_where_they_live" {
+    let lib = Library.new()
+    let json = std.json.Value.parse(r#"{"object":"data_source","id":"D-B","title":[{"plain_text":"Proposals"}],"parent":{"type":"database_id","database_id":"x"},"database_parent":{"type":"page_id","page_id":"en-g"},"database_type":"tasks","last_edited_time":"2026-01-01T00:00:00.000Z"}"#)?
+    let database = Entry.from_json(json) ?? (fail NotFound {})
+    lib.add([
+        page("eng", "Engineering", r#"{"type":"workspace","workspace":true}"#, "2026-01-02T00:00:00.000Z")?,
+        database,
+        page("r-1", " Move  ingest ", r#"{"data_source_id":"db","database_id":"x"}"#, "2026-01-03T00:00:00.000Z")?,
+    ])
+    let row = lib.get("r1") ?? (fail NotFound {})
+    assert row.title == "Move ingest" && row.kind == .Row
+    assert lib.place(row) == "Engineering / Proposals"
+    assert lib.is_tracked(row)
+    assert lib.pages().len() == 2
+    let recent = lib.recent(5)
+    assert recent.len() == 1 && recent[0].id == "eng"
+    lib.opened("r1", 50)
+    let after = lib.recent(5)
+    assert after.len() == 2 && after[0].id == "r1" && after[1].id == "eng"
+}
+
+test "what_is_known_survives_a_newer_listing" {
+    let lib = Library.new()
+    lib.add([page("a", "Old", "{}", "2026-01-01T00:00:00.000Z")?])
+    lib.opened("a", 9)
+    lib.add([page("a", "New", "{}", "2026-01-05T00:00:00.000Z")?])
+    let a = lib.get("a") ?? (fail NotFound {})
+    assert a.title == "New" && a.opened == 9 && lib.entries().len() == 1
+    let trash = std.json.Value.parse(r#"{"object":"page","id":"b","in_trash":true,"properties":{}}"#)?
+    assert Entry.from_json(trash).is_none()
+}
+
+test "library uses the saved Rust JSON and rebuilds its index" {
+    let lib = Library.decode(r#"{"entries":[{"id":"a"},{"id":"b","kind":"Row","edited":20}]}"#)?
+    assert lib.entries()[0].id == "b"
+    assert lib.get("a") is .Some(a) && a.kind == .Page
+    assert lib.encode().contains(r#""kind":"Row""#)
+    assert !lib.encode().contains(r#""at":"#)
+    assert Library.decode(lib.encode())?.get("b").is_some()
+}

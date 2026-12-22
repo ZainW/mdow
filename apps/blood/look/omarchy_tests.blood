@@ -1,0 +1,73 @@
+namespace look
+
+const FLEXOKI: str = "mode = \"light\"\naccent = \"#205EA6\"\nbackground = \"#FFFCF0\"\ndark_background = \"#f2efe4\"\nforeground = \"#100F0F\"\ndark_foreground = \"#878580\"\nmuted = \"#B7B5AC\"\nselection = \"#CECDC3\"\nyellow = \"#D0A215\"\ngreen = \"#879A39\"\n"
+
+test "reads colours and mode" {
+    let p = build_omarchy(FLEXOKI, false, 0.0)
+    assert !p.dark
+    assert to_hex(p.paper) == "#fffcf0ff"
+    assert to_hex(p.chrome) == "#f2efe4ff"
+    assert p.radius == 0.0
+    assert p.id >= 2
+}
+
+test "any colour changes the id" {
+    let base = build_omarchy(FLEXOKI, false, 0.0)
+    assert base.id == build_omarchy(FLEXOKI, false, 0.0).id
+    // Same background, foreground and accent; only the muted lines differ.
+    let other = build_omarchy(FLEXOKI.replace("#B7B5AC", "#807E79"), false, 0.0)
+    assert base.id != other.id
+}
+
+test "follows the legacy cascade" {
+    let p = build_omarchy("bg = \"#101010\"\nfg = \"#eeeeee\"\ncolor4 = \"#3366ff\"\n", false, 24.0)
+    // A dark background with no mode is a dark theme.
+    assert p.dark
+    assert to_hex(p.paper) == "#101010ff"
+    // Rounding is capped.
+    assert p.radius == 16.0
+    // light.mode wins.
+    assert !build_omarchy("bg = \"#101010\"\n", true, 0.0).dark
+}
+
+test "text stays readable on every surface" {
+    let tokyo = "mode = \"dark\"\naccent = \"#7aa2f7\"\nmuted = \"#414868\"\nbackground = \"#1a1b26\"\ndark_background = \"#13141c\"\nforeground = \"#a9b1d6\"\ndark_foreground = \"#565f89\"\nred = \"#f7768e\"\nyellow = \"#e0af68\"\ngreen = \"#9ece6a\"\nblue = \"#7aa2f7\"\nmagenta = \"#ad8ee6\"\n"
+    let white = "mode = \"light\"\naccent = \"#6e6e6e\"\nmuted = \"#808080\"\nbackground = \"#ffffff\"\ndark_background = \"#f5f5f5\"\nforeground = \"#000000\"\nyellow = \"#4a4a4a\"\ngreen = \"#3a3a3a\"\nred = \"#2a2a2a\"\n"
+    let black = "accent = \"#8d8d8d\"\nbackground = \"#000000\"\nforeground = \"#ffffff\"\ndark_background = \"#090909\"\nyellow = \"#cecece\"\n"
+    for theme in [FLEXOKI, tokyo, white, black] { assert unreadable(theme, build_omarchy(theme, false, 0.0)) == [] }
+}
+
+fn installed() -> Vec<(str, Palette)> needs { std.sys.Fs } {
+    let root = "/usr/share/omarchy/themes"
+    let out: Vec<(str, Palette)> = []
+    for entry in std.sys.Fs.list(root) ?? [] {
+        let dir = std.path.join(root, entry.name)
+        let colors = std.sys.Fs.read_text(std.path.join(dir, "colors.toml")) ?? continue
+        let light = std.sys.Fs.exists(std.path.join(dir, "light.mode")) ?? false
+        out.push((entry.name.clone(), build_omarchy(colors, light, 0.0)))
+    }
+    out
+}
+
+test "a segmented control shows its selection on every theme" {
+    provide { std.sys.Host } {
+        let themes = installed()
+        let black = "background = \"#000000\"\ndark_background = \"#090909\"\nforeground = \"#ffffff\"\n"
+        for theme in [FLEXOKI, black] { themes.push((theme.clone(), build_omarchy(theme, false, 0.0))) }
+        for (name, p) in themes {
+            let c = p.controls()
+            assert "$name ${contrast(c.segment, c.track) >= 1.2}" == "$name true"
+            for (ink, fill) in [(p.text, c.segment), (p.secondary, c.track)] {
+                assert "$name ${contrast(ink, fill) >= 4.5}" == "$name true"
+            }
+        }
+    }
+}
+
+test "radii follow the theme" {
+    assert build_omarchy(FLEXOKI, false, 0.0).r(8.0) == 0.0
+    assert build_omarchy(FLEXOKI, false, 6.0).r(8.0) == 4.0
+    // Never rounder than drawn.
+    assert build_omarchy(FLEXOKI, false, 16.0).r(8.0) == 8.0
+    assert Palette.get(true).r(8.0) == 8.0
+}

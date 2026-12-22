@@ -1,0 +1,322 @@
+/// The conversation shown in the companion pane: messages and the parts they stream in.
+namespace companion.conversation
+
+pub struct Conversation {
+    pub messages: Vec<companion.types.Message> = []
+    pub streaming: bool = false
+    pub error: Option<str> = .None
+    pub warnings: Vec<str> = []
+    pub tags: Vec<companion.types.ContextTag> = []
+    /// When the turn in flight was sent, in ms since 1970, for the working line's timer.
+    pub turn_started: Option<u64> = .None
+    priv streaming_assistant: Option<str> = .None
+    priv ids: companion.types.Ids = companion.types.Ids.new()
+}
+
+pub fn Conversation.new() -> Conversation { Conversation {} }
+
+// MARK: Tags
+
+pub fn Conversation.add_tag(mut c: Conversation, move tag: companion.types.ContextTag) {
+    for t in c.tags {
+        if t.source_id == tag.source_id { return }
+    }
+    c.tags.push(tag)
+}
+
+pub fn Conversation.remove_tag(mut c: Conversation, source_id: str) {
+    c.tags.retain { t => t.source_id != source_id }
+}
+
+// MARK: Turns
+
+pub fn Conversation.append_user_message(mut c: Conversation, text: str) {
+    c.messages.push(companion.types.Message.new(mut c.ids, .User, text, .Some(.Complete)))
+    c.error = .None
+}
+
+/// `now` is in ms since 1970, here and below.
+pub fn Conversation.begin_request(mut c: Conversation, now: u64) {
+    if c.streaming { return }
+    let i = c.ensure_assistant()
+    c.streaming = true
+    c.error = .None
+    c.turn_started = .Some(now)
+    c.messages[i].status = .Some(.Streaming)
+}
+
+pub fn Conversation.cancel_request(mut c: Conversation) {
+    c.streaming_assistant = .None
+    c.streaming = false
+    c.end_turn(.Cancelled, .None)
+}
+
+pub fn Conversation.reset(mut c: Conversation) {
+    c.streaming_assistant = .None
+    c.messages.clear()
+    c.streaming = false
+    c.turn_started = .None
+    c.warnings.clear()
+    c.tags.clear()
+    c.error = .None
+}
+
+/// The change card waiting on `permission_id`, if any.
+pub fn Conversation.change(c: Conversation, permission_id: str) -> Option<companion.types.ChangePart> {
+    for i in 0..c.messages.len() {
+        for j in 0..c.messages[i].parts.len() {
+            if c.messages[i].parts[j] is .Change(change) && change.permission_id is .Some(p) && p == permission_id {
+                return .Some(change.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Hides the review buttons while a decision is sent, or restores them when sending fails.
+/// OpenCode confirms with applied or rejected events.
+pub fn Conversation.mark_reviewed(mut c: Conversation, tool_call_id: str, status: companion.types.ChangeStatus, permission_id: Option<str>) {
+    for m in mut c.messages {
+        for i in 0..m.parts.len() {
+            if !(m.parts[i] is .Change(change) && change.tool_call_id == tool_call_id) { continue }
+            let part = std.mem.replace(mut m.parts[i], .Text(""))
+            if move part is .Change(change) {
+                change.status = status
+                change.permission_id = permission_id.clone()
+                m.parts[i] = .Change(change)
+            }
+        }
+    }
+}
+
+/// The latest message, when it's a response.
+priv fn Conversation.response(c: Conversation) -> Option<view companion.types.Message> {
+    if c.messages.is_empty() || c.messages[c.messages.len() - 1].role != .Assistant { return .None }
+    c.messages.get_view(c.messages.len() - 1)
+}
+
+/// Documents with an edit waiting for a decision in the latest response.
+pub fn Conversation.pending_review_paths(c: Conversation) -> Vec<str> {
+    let paths: Vec<str> = []
+    let .Some(last) = c.response() else { return paths }
+    for p in last.parts {
+        if p is .Change(change) && change.awaiting_review() {
+            for f in change.files {
+                if !paths.contains(f.path) { paths.push(f.path.clone()) }
+            }
+        }
+    }
+    paths
+}
+
+/// The change in the latest response that is waiting for a decision.
+pub fn Conversation.pending_change(c: Conversation) -> Option<companion.types.ChangePart> {
+    let .Some(last) = c.response() else { return .None }
+    let i = last.parts.len()
+    while i > 0 {
+        i -= 1
+        if last.parts[i] is .Change(change) && change.awaiting_review() { return .Some(change.clone()) }
+    }
+    .None
+}
+
+pub fn Conversation.apply(mut c: Conversation, move update: companion.types.Update, now: u64) {
+    match move update {
+        .Delta(text) => {
+            let i = c.ensure_assistant()
+            // The content is the text parts joined: this adds to the last one.
+            c.messages[i].content.push(text)
+            c.streamed(i, .Text(text))
+        }
+        .Thinking(text) => {
+            let i = c.ensure_assistant()
+            c.streamed(i, .Thinking { text, done: false })
+            if last_thinking(c.messages[i].parts) is .Some(at) {
+                let from = if c.messages[i].thinking.get_view(at) is .Some(s) { s.from } else { now }
+                c.messages[i].thinking.insert(at, .{ from, to: now })
+            }
+        }
+        .ThinkingDone => {
+            let .Some(i) = c.assistant() else { return }
+            for p in mut c.messages[i].parts { finish_thinking(mut p) }
+        }
+        .Tool(tool) => {
+            let i = c.ensure_assistant()
+            c.streamed(i, .Tool(tool))
+        }
+        .Change { tool_call_id, permission_id, status, files, error } => {
+            let i = c.ensure_assistant()
+            c.streamed(i, .Change(.{ tool_call_id, permission_id, status, files: files ?? [], error }))
+        }
+        .Status(text) => {
+            let i = c.ensure_assistant()
+            upsert(mut c.messages[i].parts, .Status(text))
+        }
+        .Citation(citation) => {
+            let .Some(i) = c.assistant() else { return }
+            for known in c.messages[i].citations {
+                if known.source_id == citation.source_id { return }
+            }
+            c.messages[i].citations.push(citation)
+        }
+        .Warning(text) => c.warnings.push(text)
+        .Error(text) => {
+            c.streaming_assistant = .None
+            c.streaming = false
+            c.error = .Some(text)
+            c.end_turn(.Error, .None)
+        }
+        .Done(message_id) => {
+            c.streaming_assistant = .None
+            c.streaming = false
+            c.end_turn(.Complete, .Some(message_id))
+        }
+        .Cancelled(message_id) => {
+            c.streaming_assistant = .None
+            c.streaming = false
+            c.end_turn(.Cancelled, .Some(message_id))
+        }
+    }
+}
+
+// MARK: Helpers
+
+/// Puts a part that streamed in on message `i`.
+priv fn Conversation.streamed(mut c: Conversation, i: u64, move part: companion.types.Part) {
+    c.streaming = true
+    upsert(mut c.messages[i].parts, move part)
+    c.messages[i].status = .Some(.Streaming)
+}
+
+/// Where the message streaming in is.
+priv fn Conversation.assistant(c: Conversation) -> Option<u64> {
+    let .Some(id) = c.streaming_assistant else { return .None }
+    let i = c.messages.len()
+    while i > 0 {
+        i -= 1
+        if c.messages[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Conversation.ensure_assistant(mut c: Conversation) -> u64 {
+    if c.assistant() is .Some(i) { return i }
+    let message = companion.types.Message.new(mut c.ids, .Assistant, "", .Some(.Streaming))
+    c.streaming_assistant = .Some(message.id.clone())
+    c.messages.push(message)
+    c.messages.len() - 1
+}
+
+priv fn Conversation.end_turn(mut c: Conversation, status: companion.types.MessageStatus, message_id: Option<str>) {
+    c.turn_started = .None
+    for m in mut c.messages {
+        if message_id == .Some(m.id.clone()) || m.status == .Some(.Streaming) {
+            m.status = .Some(status)
+            settle(mut m.parts)
+        }
+    }
+}
+
+priv fn last_thinking(parts: Vec<companion.types.Part>) -> Option<u64> {
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        if parts[i] is .Thinking { .. } { return .Some(i) }
+    }
+    .None
+}
+
+priv fn finish_thinking(mut p: companion.types.Part) {
+    if !(p is .Thinking { done: false, .. }) { return }
+    let old = std.mem.replace(mut p, .Text(""))
+    if move old is .Thinking { text, .. } { p = .Thinking { text, done: true } }
+}
+
+pub fn upsert(mut parts: Vec<companion.types.Part>, move part: companion.types.Part) {
+    match move part {
+        .Text(text) => {
+            let n = parts.len()
+            if n > 0 && parts[n - 1] is .Text(_) {
+                let last = std.mem.replace(mut parts[n - 1], .Text(""))
+                if move last is .Text(previous) {
+                    previous.push(text)
+                    parts[n - 1] = .Text(previous)
+                }
+            } else {
+                parts.push(.Text(text))
+            }
+        }
+        .Thinking { text, done } => {
+            let n = parts.len()
+            // Reasoning that resumes right after earlier reasoning reads as one block.
+            let resumes = n > 0 && parts[n - 1] is .Thinking { done: true, .. }
+            let at = last_thinking(parts)
+            if !resumes && !(at is .Some(i) && parts[i] is .Thinking { done: false, .. }) {
+                parts.push(.Thinking { text, done })
+                return
+            }
+            let .Some(i) = at else { return }
+            let old = std.mem.replace(mut parts[i], .Text(""))
+            if move old is .Thinking { text: previous, .. } {
+                if resumes { previous.push("\n\n") }
+                previous.push(text)
+                parts[i] = .Thinking { text: previous, done }
+            }
+        }
+        .Tool(tool) => {
+            for i in 0..parts.len() {
+                if !(parts[i] is .Tool(t) && t.tool_call_id == tool.tool_call_id) { continue }
+                let old = std.mem.replace(mut parts[i], .Text(""))
+                if move old is .Tool(e) {
+                    if tool.input.is_none() { tool.input = e.input }
+                    if tool.output.is_none() { tool.output = e.output }
+                    if tool.error.is_none() { tool.error = e.error }
+                }
+                parts[i] = .Tool(tool)
+                return
+            }
+            parts.push(.Tool(tool))
+        }
+        .Change(change) => {
+            for i in 0..parts.len() {
+                if !(parts[i] is .Change(c) && c.tool_call_id == change.tool_call_id) { continue }
+                let old = std.mem.replace(mut parts[i], .Text(""))
+                if move old is .Change(e) {
+                    // The review id only means something while the change waits for a decision.
+                    if change.status != .Pending { change.permission_id = .None }
+                    else if change.permission_id.is_none() { change.permission_id = e.permission_id }
+                    if change.files.is_empty() { change.files = e.files }
+                }
+                parts[i] = .Change(change)
+                return
+            }
+            parts.push(.Change(change))
+        }
+        .Status(text) => parts.push(.Status(text))
+    }
+}
+
+/// Settles parts left open when a turn ends early: reasoning closes, reviews expire.
+pub fn settle(mut parts: Vec<companion.types.Part>) {
+    for i in 0..parts.len() {
+        finish_thinking(mut parts[i])
+        let open = match parts[i] {
+            .Change(c) => c.status == .Pending
+            .Tool(t) => t.state is .Pending | .Running
+            _ => false
+        }
+        if !open { continue }
+        match move std.mem.replace(mut parts[i], .Text("")) {
+            .Change(change) => {
+                change.status = .Rejected
+                change.permission_id = .None
+                parts[i] = .Change(change)
+            }
+            .Tool(tool) => {
+                tool.state = .Cancelled
+                parts[i] = .Tool(tool)
+            }
+            other => parts[i] = other
+        }
+    }
+}

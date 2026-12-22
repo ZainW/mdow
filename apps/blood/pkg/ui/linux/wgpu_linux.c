@@ -1667,6 +1667,7 @@ UI_LINUX_DEP_LIB("freetype");
 #include <strings.h>
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
+#include FT_TRUETYPE_TABLES_H
 #include FT_FREETYPE_H
 #include <hb.h>
 #include <hb-ft.h>
@@ -1949,6 +1950,25 @@ static void ui_measure_forget_text(const UiText *t) {
 }
 #endif
 
+// What View.font_box asks by the two bytes 1 and a letter, in pixels. No text starts with a
+// control character, so no width is lost to it.
+static float ui_measure_metric_px(FT_Face face, uint8_t what) {
+    if (!FT_IS_SCALABLE(face)) return 0.0f;
+    float em = (float)face->size->metrics.y_scale / 65536.0f / 64.0f;
+    const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
+    if (os2 && os2->version == 0xFFFFu) os2 = NULL;
+    switch (what) {
+        case 'a': return (float)face->ascender * em;
+        case 'd': return -(float)face->descender * em;
+        // How far under the middle of a run's box text_linux.c sets its baseline.
+        case 'm': return (float)(face->size->metrics.ascender + face->size->metrics.descender) / 128.0f;
+        case 'c': return os2 && os2->version >= 2u ? (float)os2->sCapHeight * em : 0.0f;
+        case 'k': return os2 ? (float)os2->yStrikeoutPosition * em : 0.0f;
+        case 'K': return os2 ? (float)os2->yStrikeoutSize * em : 0.0f;
+        default: return 0.0f;
+    }
+}
+
 // Single-pass non-rasterizing HarfBuzz width measurement: never calls ui_text_shape or
 // ui_text_begin_frame, so it never writes to or wipes the live glyph atlas.
 float ui_text_measure(
@@ -2037,6 +2057,11 @@ float ui_text_measure(
         fb = NULL;
     }
     if (fb == f) fb = NULL;
+    if (text_len == 2 && text[0] == 1u) {
+        float m = text[1] == 's' ? sc : ui_measure_metric_px(f->ft, text[1]) / sc;
+        pthread_mutex_unlock(&g_measure_mu);
+        return m;
+    }
 
     hb_buffer_clear_contents(g_measure.buf);
     hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);

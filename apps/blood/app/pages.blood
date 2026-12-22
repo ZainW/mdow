@@ -1,0 +1,52 @@
+/// The documents in the panes: what a press in one does, and what a frame drew of it.
+namespace mdow.pages
+
+/// How long the copy button says a block was copied.
+priv const COPIED: f64 = 1.5
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match move m {
+        .Link(href) => s.open_link(mut g, pane, href, mut tx)
+        .CopyCode(id, code) => {
+            tx.copy_text(move code)
+            s.copied_code = .Some((id, tx.now + COPIED))
+            tx.wake_at(tx.now + COPIED)
+        }
+        .Details(id) => s.toggle_details(pane, id)
+        .Picture(row, index) => s.open_picture(reader.Zoomed { pane, row, index }, mut tx)
+        .Menu(code, at) => mdow.popups.reader(mut s, code, at)
+        .TryAgain => s.run(mut g, .ReloadPane(pane), mut tx)
+        .ConnectNotion => s.run(mut g, .ConnectNotion, mut tx)
+        .OpenInNotion => if s.document(pane) is .Some(d) && g.notion.page_id(d.path) is .Some(id) {
+            tx.open_url(notion.page_url(id))
+        }
+        .Rows(act) => if s.place_of(pane) is .Some((ti, pi)) { s.tabs[ti].panes[pi].list.apply(act) }
+        .Selection(act) => s.selection.apply(pane, move act)
+    }
+}
+
+/// Reads back what the last frame drew of each pane in front: the rows on screen, their heights,
+/// and where the selection's text is. Whether another frame is wanted.
+pub fn drawn(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool needs { std.sys.Fs } {
+    let again = false
+    let ids: Vec<u64> = []
+    for p in s.tab().panes { ids.push(p.id) }
+    for id in ids {
+        let rows: Option<doc.Range> = .None
+        let _ = s.pane_mut(id) { mut p =>
+            if p.list.after_draw(mut w) { again = true }
+            let seen = p.list.visible()
+            rows = .Some(doc.Range { start: seen.0, end: seen.1 })
+        }
+        if rows is .Some(r) && s.rows_visible(g, id, r) { again = true }
+    }
+    again
+}
+
+/// Hands the window the pictures made for it, and shows the frames of moving ones that are due.
+/// Whether anything changed.
+pub fn pictures(mut s: mdow.App, mut sh: ui.Window, now: u64, mut tx: mdow.Tx) -> bool needs { ui.WindowHost } {
+    let changed = s.media.upload(mut sh, now)
+    if s.media.due(now) is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
+    changed
+}

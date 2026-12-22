@@ -136,6 +136,8 @@ pub struct Scene<Msg> {
     slab: ui.engine.Frame<Msg>
     eph: ui.engine.Ephemera
     motion: ui.engine.Tracks
+    /// The modifiers held with the input being routed, for a handler to ask about.
+    pub input_mods: ui.Mods = ui.Mods {}
     /// Motion clock driven by `Input.Tick` and anchored by `Scene.rebase_clock` for app-owned
     /// `ui.motion` tracks; `motion`, `Cmds.after` timers, and scroll still sample `now_ns`.
     priv clock: ui.motion.Clock = ui.motion.Clock.new(0)
@@ -177,6 +179,8 @@ pub struct Scene<Msg> {
     sidecars: ui.engine.SidecarCaps = ui.engine.SidecarCaps {}
     /// True iff the pending `.Paint` came solely from updating hover.
     priv hover_only_paint: bool = false
+    /// Draws in a row that `View.rect_of` asked for by answering differently after layout.
+    priv rect_passes: u8 = 0u8
     /// Pose generation of `slab.shown` (`0` before the first commit or after an external step).
     priv shown_pose_gen: u64 = 0u64
     /// Pose generation of `slab.prev` rotated from `slab.shown`.
@@ -633,6 +637,7 @@ priv fn prepare_build_view<Msg>(mut w: Scene<Msg>) -> bool {
         w.slab.v.advance_measure_frame()
         w.slab.v.clear_simple_field_rollback()
         w.slab.v.purge_retired_simple_fields(w.authority, w.routing.window)
+        w.slab.v.seed_own_rects(w.slab.laid)
         w.slab.v.begin_with_hover(w.eph.hover)
         w.slab.v.window = w.routing.window
         w.slab.v.now_ns = w.now_ns
@@ -668,6 +673,12 @@ fn step_end_draw<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind) {
     w.live_routes_hash = members_fingerprint(w.members, w.slab.v.fields.view_of())
     w.members.apply_blocks(mut w.slab.v.decl)
     w.bind_messages()
+    // What the draw told (`View.tell`) is due at once, by the way timers are.
+    if !w.slab.v.told.is_empty() {
+        let told = move w.slab.v.told
+        w.slab.v.told = []
+        for msg in move told { w.later.push(ui.engine.Later<Msg> { due_ns: w.now_ns, msg: move msg }) }
+    }
     finalize_build_phase(mut w, kind)
 }
 
@@ -685,6 +696,7 @@ fn begin_draft<Msg>(mut w: Scene<Msg>) {
     w.draft.purge_retired_simple_fields(w.authority, w.routing.window)
     w.draft.begin()
     w.draft.seed_hover(w.slab.v.decl, w.eph.hover)
+    w.draft.seed_rects(w.slab.v, w.slab.laid)
     w.draft.window = w.routing.window
     w.draft.vw = w.slab.v.vw
     w.draft.vh = w.slab.v.vh
@@ -774,6 +786,7 @@ priv fn begin_probe_draw<Msg>(mut w: Scene<Msg>) {
     w.draft.begin()
     w.draft.is_probe = true
     w.draft.seed_hover(w.slab.v.decl, w.eph.hover)
+    w.draft.seed_rects(w.slab.v, w.slab.laid)
     w.draft.take_simple_fields(mut w.slab.v)
     w.draft.take_measure_for_probe(mut w.slab.v)
     w.draft.purge_retired_simple_fields(w.authority, w.routing.window)
@@ -1225,6 +1238,16 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
                 w.motion, w.now_ns, mut w.slab.sizes, mut w.slab.laid)
         }
         w.slab.ran.push(ui.engine.Phase.Layout)
+        // A draw that asked where a node is (`View.rect_of`) and was told wrong draws once more.
+        // A draw whose answers keep changing what it lays out stops being asked after four.
+        if !w.slab.v.asked.is_empty() && w.slab.v.rects_stale(w.slab.laid) {
+            if w.rect_passes < 4u8 {
+                w.rect_passes += 1u8
+                w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
+            }
+        } else {
+            w.rect_passes = 0u8
+        }
     }
     w.surfaces_dirty = false
     if paint {
@@ -1676,6 +1699,9 @@ struct InputDriver {
     input_meta: InputMeta = InputMeta {}
     input_flags: u8 = 0u8
     focus_sync_steps: u8 = 0u8
+    /// The route of the `on_input` node a wheel was last offered to: one that passes it sends
+    /// it on to the next such node under the pointer.
+    wheel_at: u64 = 0u64
 }
 
 priv const DRV_SKIP: u8 = 1u8
@@ -2465,6 +2491,7 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
     if w.input_pending_leave is .Some(pl) && (w.eph.input_hover != .Some(pl) || !input_owner_live(w.authority, w.members, pl)) {
         w.input_pending_leave = .None
     }
+    w.input_mods = meta.mods
     let d = InputDriver { floor: w.cmd_pending.len(), input_serial: serial, input_meta: meta }
     let has_any = w.has_input_handlers() || w.eph.input_grip is .Some(_) || w.eph.input_hover is .Some(_)
         || w.eph.input_focused is .Some(_) || !(w.routing.displayed.inputs.is_empty())
@@ -2683,7 +2710,8 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
             return (move d, move p)
         }
         ui.Input.Wheel { x, y, dy, dx, precise, .. } => {
-            if w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, _)) {
+            if w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, at)) {
+                d.wheel_at = at
                 w.input_stashed = .Some(clone_input(ev))
                 let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx, dy, precise }, x, y, rect, meta.mods, meta.time_ns))
                 return (move d, move pr)
@@ -2693,7 +2721,8 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
             return (move d, move p)
         }
         ui.Input.Pan { x, y, dy } => {
-            if w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, _)) {
+            if w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, at)) {
+                d.wheel_at = at
                 w.input_stashed = .Some(clone_input(ev))
                 let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx: 0.0, dy, precise: true }, x, y, rect, meta.mods, meta.time_ns))
                 return (move d, move pr)
@@ -3042,6 +3071,19 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
                     } else {
                         let st = std.mem.replace(mut w.input_stashed, .None)
                         if st is .Some(ev) {
+                            // Passed: the next `on_input` node under the pointer is offered it (a
+                            // button in a list's row passes the wheel to the list), and the
+                            // toolkit's own scrolling only when none of them takes it.
+                            let turn: Option<(f32, f32, bool)> = match ev {
+                                ui.Input.Wheel { dx, dy, precise, .. } => .Some((dx, dy, precise))
+                                ui.Input.Pan { dy, .. } => .Some((0.0, dy, true))
+                                _ => .None
+                            }
+                            if turn is .Some((dx, dy, precise)) && w.pick_input_below(x, y, d.wheel_at) is .Some((p, rect, at)) {
+                                d.wheel_at = at
+                                w.input_stashed = .Some(move ev)
+                                return start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx, dy, precise }, x, y, rect, d.input_meta.mods, d.input_meta.time_ns))
+                            }
                             let plan = ui.input_begin(mut w, ev, d.input_serial)
                             return apply_input_plan(mut d, mut w, move plan)
                         }

@@ -1,0 +1,53 @@
+namespace mdow
+
+/// What a handler asks for, done once it returns.
+pub enum Effect {
+    OpenUrl(str)
+    /// Show a file in the file manager.
+    RevealPath(str)
+    /// Start a program: an editor, or a file's own app.
+    Launch(data.platform.Launch)
+    Copy(str)
+    /// Give the element with this key the keyboard, with its focus ring or without.
+    Focus(str, bool)
+    /// The same, once the element shows: something closing over it is still in the way.
+    FocusWhenShown(str, bool)
+    Blur
+    /// Scroll the nearest scroll view (or the one with the first key) to show an element.
+    ScrollIntoView(str)
+    ScrollIntoViewIn(str, str)
+    OpenFile
+    OpenFolder
+    CloseWindow
+    Quit
+    WakeAt(f64)
+}
+
+/// What a handler does to its window and the system beyond the app's state: Rune's `Tx`, by its
+/// names.
+pub struct Tx {
+    /// The window's clock, in seconds.
+    pub now: f64 = 0.0
+    pub mods: ui.Mods = ui.Mods {}
+    pub key_repeat: bool = false
+    /// Whether a press of the pointer is being handled, rather than a key.
+    pub pressed: bool = false
+    /// Whether the keyboard moved the focus last, so that rings show.
+    pub focus_visible: bool = false
+    pub effects: Vec<Effect> = []
+}
+
+pub fn Tx.push(mut tx: Tx, move e: Effect) { tx.effects.push(move e) }
+pub fn Tx.open_url(mut tx: Tx, url: str) { tx.push(.OpenUrl(url.clone())) }
+pub fn Tx.reveal_path(mut tx: Tx, path: str) { tx.push(.RevealPath(path.clone())) }
+pub fn Tx.copy_text(mut tx: Tx, move text: str) { tx.push(.Copy(move text)) }
+pub fn Tx.focus(mut tx: Tx, key: str, ring: bool) { tx.push(.Focus(key.clone(), ring)) }
+pub fn Tx.focus_when_shown(mut tx: Tx, key: str, ring: bool) { tx.push(.FocusWhenShown(key.clone(), ring)) }
+pub fn Tx.blur(mut tx: Tx) { tx.push(.Blur) }
+pub fn Tx.scroll_into_view(mut tx: Tx, key: str) { tx.push(.ScrollIntoView(key.clone())) }
+pub fn Tx.scroll_into_view_in(mut tx: Tx, view_key: str, key: str) { tx.push(.ScrollIntoViewIn(view_key.clone(), key.clone())) }
+pub fn Tx.close_window(mut tx: Tx) { tx.push(.CloseWindow) }
+pub fn Tx.quit(mut tx: Tx) { tx.push(.Quit) }
+pub fn Tx.wake_at(mut tx: Tx, at: f64) { tx.push(.WakeAt(at)) }
+/// Whether Command is held: Control, off the Mac.
+pub fn Tx.cmd(tx: Tx) -> bool { tx.mods.cmd }

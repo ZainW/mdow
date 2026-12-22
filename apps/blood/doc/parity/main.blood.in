@@ -1,0 +1,124 @@
+namespace dump
+
+priv fn q(s: str) -> str { std.json.encode(s) }
+
+priv fn src(s: doc.ImageSrc) -> str {
+    match s {
+        .Missing => "null"
+        .Remote(u) => "[\"Remote\",${q(u)}]"
+        .File(p) => "[\"File\",${q(p)}]"
+    }
+}
+
+priv fn inline(i: doc.Inline) -> str {
+    match i {
+        .Text(t) => q(t)
+        .Code(t) => "[\"Code\",${q(t)}]"
+        .Math(t) => "[\"Math\",${q(t)}]"
+        .FootnoteRef(t) => "[\"FootnoteRef\",${q(t)}]"
+        .Break => "[\"Break\"]"
+        .Image { src: s, alt } => "[\"Image\",${src(s)},${q(alt)}]"
+        .Link { url, children } => "[\"Link\",${q(url)},${inl(children)}]"
+        .Strong(c) => "[\"Strong\",${inl(c)}]"
+        .Emph(c) => "[\"Emph\",${inl(c)}]"
+        .Strike(c) => "[\"Strike\",${inl(c)}]"
+        .Underline(c) => "[\"Underline\",${inl(c)}]"
+        .Mark(c) => "[\"Mark\",${inl(c)}]"
+        .Sub(c) => "[\"Sub\",${inl(c)}]"
+        .Sup(c) => "[\"Sup\",${inl(c)}]"
+    }
+}
+
+@inline(always)
+priv fn array<T>(xs: [T], f: T -> str) -> str {
+    let out = "["
+    for i in 0..xs.len() {
+        if i > 0 { out.push(",") }
+        out.push(f(xs[i]))
+    }
+    out.push("]")
+    out
+}
+
+priv fn inl(xs: [doc.Inline]) -> str { array(xs, inline) }
+priv fn cells(xs: [Vec<doc.Inline>]) -> str { array(xs) { c => inl(c) } }
+priv fn blocks(bs: [doc.Block]) -> str { array(bs, block) }
+
+priv fn code(c: doc.CodeChunk, lang: str) -> str {
+    let p = match c.part { .First => "First", .Middle => "Middle", .Last => "Last", .Whole => "Whole" }
+    "[\"Code\",${q(lang)},${q(c.text())},${q(p)},${c.range.start},${c.range.end},${c.rows.start},${c.rows.end}]"
+}
+
+priv fn block(b: doc.Block) -> str {
+    match b {
+        .Heading { level, inlines, slug } => "[\"Heading\",$level,${inl(inlines)},${q(slug)}]"
+        .Paragraph(xs) => "[\"Paragraph\",${inl(xs)}]"
+        .Rule => "[\"Rule\"]"
+        .Mermaid(s) => "[\"Mermaid\",${q(s)}]"
+        .Math(s) => "[\"Math\",${q(s)}]"
+        .Quote(bs) => "[\"Quote\",${blocks(bs)}]"
+        .Code(c) => code(c, c.source.lang)
+        .Alert(k, t, bs) => {
+            let name = match k { .Note => "Note", .Tip => "Tip", .Warning => "Warning", .Important => "Important", .Caution => "Caution" }
+            "[\"Alert\",${q(name)},${std.json.encode(t)},${blocks(bs)}]"
+        }
+        .List(l) => {
+            let items = array(l.items) { i => "[${std.json.encode(i.task)},${blocks(i.blocks)}]" }
+            "[\"List\",${l.ordered},${l.start},${l.tight},${l.depth},${l.cont_before},${l.cont_after},$items]"
+        }
+        .Table(t) => {
+            let aligns = array(t.aligns) { a =>
+                q(match a { .None => "None", .Left => "Left", .Right => "Right", .Center => "Center" })
+            }
+            let rows = array(t.rows) { row => cells(row) }
+            "[\"Table\",$aligns,${cells(t.head)},$rows]"
+        }
+        .Images(imgs) => {
+            let images = array(imgs) { i => "[${src(i.src)},${q(i.alt)},${std.json.encode(i.link)}]" }
+            "[\"Images\",$images]"
+        }
+        .Footnotes(ns) => {
+            let notes = array(ns) { n => "[${q(n.label)},${blocks(n.blocks)}]" }
+            "[\"Footnotes\",$notes]"
+        }
+        .Definitions(ds) => {
+            let defs = array(ds) { d =>
+                let details = array(d.details) { bs => blocks(bs) }
+                "[${inl(d.term)},$details]"
+            }
+            "[\"Definitions\",$defs]"
+        }
+        .Details { id, open, summary, blocks: bs } => "[\"Details\",$id,$open,${inl(summary)},${blocks(bs)}]"
+    }
+}
+
+priv fn dump(d: doc.Doc) -> str {
+    let hs = array(d.headings) { h => "[${h.level},${q(h.text)},${q(h.slug)},${h.row}]" }
+    let keys = d.anchors.keys()
+    keys.sort()
+    let anchors = array(keys) { k => "[${q(k)},${d.anchors.get(k) ?? 0}]" }
+    let rows = array(d.blocks) { b =>
+        if b is .Code(c) {
+            let row = ""
+            d.code_source(c) { source => row = code(c, source.lang) }
+            row
+        } else { block(b) }
+    }
+    "[${std.json.encode(d.title)},${d.details},$rows,$hs,$anchors]"
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    for i in 1..args.len() {
+        let s = std.sys.Fs.read_text(args[i])?
+        let path = if args[i].ends_with(".html") { "/docs/page.html" } else { "/docs/readme.md" }
+        let start = std.sys.Clock.now()
+        let d = doc.parse(s, path)
+        let elapsed = std.sys.Clock.now() - start
+        if args[0] == "bench" {
+            std.sys.Stdio.write_out("$elapsed ${d.blocks.len()}\n")?
+        } else {
+            std.sys.Stdio.write_out("${dump(d)}\n")?
+        }
+    }
+}

@@ -1,0 +1,24 @@
+/// A document’s pictures opened large, over the page.
+namespace mdow.zoom
+
+pub enum Msg { None }
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match m { .None => {} }
+}
+
+/// The first picture in pane `pane` that opens large, for the `image-zoom` scene.
+pub fn first(s: mdow.App, pane: u64) -> Option<reader.Zoomed> { .None }
+
+/// Whether the picture `z` names is still in its document, and loaded.
+pub fn shows(s: mdow.App, z: reader.Zoomed) -> bool { false }
+
+pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {}
+
+namespace mdow
+
+pub fn App.open_picture(mut s: App, z: reader.Zoomed, mut tx: Tx) {}
+
+/// Closes the picture whose document went away or changed under it, and shows the one ← or → went
+/// to once it has loaded. Whether anything changed.
+pub fn App.sync_zoom(mut s: App) -> bool { false }

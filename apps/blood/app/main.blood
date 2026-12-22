@@ -1,51 +1,52 @@
+/// Mdow: a markdown reader. `mdow README.md docs/` opens a window; `--snap out.png` draws one
+/// without a screen (`--help` lists the rest).
 namespace mdow
 
-pub const MAIN: u64 = 0
+pub const APP_ID: str = "com.zain.mdow-blood"
 
-pub enum Msg { Read, Close(u64) }
+/// Where the app's fonts are: beside the program, or in the source it was built from.
+struct Fonts { priv dir: str, priv icons: str }
 
-pub struct App { pub id: u64 = MAIN, pub words: str = "Nothing read" }
-
-/// What the Rust app keeps in statics, beside the windows that share it.
-pub struct Shared { pub reads: u64 = 0 }
-
-pub struct Desk { pub shared: Shared = Shared {}, pub windows: Vec<App> = [App {}] }
-
-priv fn shell(g: Desk, mut sh: ui.app.Shell<u64, Msg>) {
-    for w in g.windows { sh.window(w.id, "Mdow", 1180.0, 800.0); sh.on_close(.Close(w.id)) }
-}
-
-priv fn open(mut g: Shared, mut s: App) needs { std.sys.Fs } {
-    g.reads += 1
-    let text: Option<str> = try std.sys.Fs.read_text("/etc/hostname")
-    s.words = text ?? "Couldn’t read it"
-}
-
-priv fn update(mut g: Desk, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
-    match m {
-        .Read => open(mut g.shared, mut g.windows[0])
-        .Close(_) => cmds.quit()
+priv fn find_fonts() -> Fonts needs { std.sys.Fs } fails { Invalid } {
+    let exe = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+    let bin = std.path.parent(exe) ?? "."
+    for assets in [std.path.join(bin, "assets"), std.path.join(bin, "../kit/assets"), "kit/assets", "apps/blood/kit/assets"] {
+        let icons = std.path.join(assets, "mdow-icons.ttf")
+        if std.sys.Fs.exists(icons) ?? false { return Fonts { dir: std.path.join(assets, "fonts"), icons: move icons } }
     }
+    fail Invalid { message: "Can’t find Mdow’s fonts. Put assets/ next to the executable." }
 }
 
-priv fn draw(id: u64, g: Desk, mut v: ui.View<Msg>) {
-    let p = kit.pal_for(false, "")
-    let page = v.style(ui.Style { bg: .Some(p.paper) })
-    v.col("root", ui.Box { h: .Fill, style: page, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
-        kit.label(mut v, "words", g.windows[0].words, kit.sans(13.0, kit.REGULAR), p.text)
-        kit.label(mut v, "count", "${g.shared.reads}", kit.sans(13.0, kit.REGULAR), p.text)
+/// The folder paths on the command line are from.
+fn working_folder() -> str needs { std.sys.Fs } { std.sys.Fs.read_link("/proc/self/cwd") ?? "/" }
+
+fn start(args: Vec<str>) -> u8
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net
+            std.sys.Poll, std.tasks.Tasks, ui.WindowHost, Work, data.platform.Desktop, Wake } fails { Invalid, std.sys.IoError } {
+    if args.contains("--version") { std.sys.Stdio.write_out("mdow $VERSION\n")?; return 0 }
+    if args.contains("--help") { std.sys.Stdio.write_out("$USAGE\n")?; return 0 }
+    if args.contains("--list-scenes") {
+        std.sys.Stdio.write_out("${std.text.join(mdow.scenes.NAMES.to_vec(), "\n")}\n")?
+        return 0
     }
+    let opt = parse(args)?
+    let headless = opt.headless()
+    let fonts = find_fonts()?
+    let g = Shared.open(headless, opt.dark ?? false)
+    if headless { return capture(move g, opt, fonts, std.sys.Env.var("MDOW_THEME") ?? "")? }
+    run(move g, opt, fonts)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
-        let g = Desk {}
-        let r = ui.app.Runner.open_headless<u64, Msg>()
-        defer r.close()
-        let _ = turn(mut r, mut g)
-        let cmds = ui.Cmds.new<Msg>()
-        update(mut g, .Read, mut cmds)
-        std.sys.Stdio.eprintln("${g.shared.reads} ${g.windows[0].words}")
-        0
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake, http.DnsLookup, dbus.Dial.Live, dbus.Kernel, std.os.Libc } {
+        // `getenv` isn't safe on the workers' threads, so everything reads what was set at the start.
+        provide { std.sys.Env.Snapshot, http.ClientFetch(http.ClientFetchConfig {}) } {
+            provide { notion.api.Transport.Live, notion.ntn.Program.Live, data.platform.Desktop.Live(std.sys.Env.snapshot()), Work.Real } {
+                try { start(std.os.args())? } catch {
+                    Invalid { message } => { std.sys.Stdio.eprintln(message); 2 }
+                    std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("Mdow: $path: $kind"); 1 }
+                }
+            }
+        }
     }
 }

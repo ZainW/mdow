@@ -1,0 +1,92 @@
+/// Work off the window's thread: each package says what it wants done as a value, a worker does
+/// it, and what came of it goes back to the package that asked.
+namespace mdow
+
+pub enum Job {
+    /// Work for one window.
+    Media(u64, media.Job)
+    Search(u64, data.search.Job)
+    Companion(u64, companion.Job)
+    /// Work every window shares.
+    Notion(notion.Job)
+}
+
+pub enum Landed {
+    Media(u64, media.Landed)
+    Search(u64, data.search.Landed)
+    Companion(u64, companion.Landed)
+    Notion(notion.Landed)
+}
+
+/// Takes what the desk's windows have asked for since the last call.
+fn Desk.jobs(mut d: Desk) -> Vec<Job> {
+    let out: Vec<Job> = []
+    for s in mut d.windows {
+        let key = s.key
+        let media = std.mem.take(mut s.media.jobs)
+        let search = std.mem.take(mut s.folder_search.jobs)
+        let companion = std.mem.take(mut s.companion.jobs)
+        for j in move media { out.push(.Media(key, move j)) }
+        for j in move search { out.push(.Search(key, move j)) }
+        for j in move companion { out.push(.Companion(key, move j)) }
+    }
+    let shared = std.mem.take(mut d.shared.notion.jobs)
+    for j in move shared { out.push(.Notion(move j)) }
+    out
+}
+
+/// Hands back what came of a job. Its window may have closed since.
+fn Desk.land(mut d: Desk, move l: Landed) needs { std.sys.Fs } {
+    match move l {
+        .Media(id, l) => if d.find(id) is .Some(i) {
+            d.windows[i].media.land(move l)
+            d.windows[i].assets_dirty = true
+        }
+        .Search(id, l) => if d.find(id) is .Some(i) { d.windows[i].folder_search.land(move l) }
+        .Companion(id, l) => if d.find(id) is .Some(i) { d.windows[i].companion.land(move l) }
+        .Notion(l) => d.shared.notion.land(move l)
+    }
+}
+
+/// How jobs are done: on workers in the app, at once in a capture, by a fake in a test.
+pub service Work {
+    /// Does `job` and gives each thing that comes of it to `land`.
+    fn run(move job: Job, mut out: Vec<Landed>)
+}
+
+/// Does everything asked for, and what that asks for in turn, before returning.
+fn work(mut d: Desk) needs { Work, std.sys.Fs } {
+    loop {
+        let jobs = d.jobs()
+        if jobs.is_empty() { return }
+        for j in move jobs {
+            let out: Vec<Landed> = []
+            Work.run(move j, mut out)
+            for l in move out { d.land(move l) }
+        }
+    }
+}
+
+/// Does each job for real: the disk, the network and Notion's own program.
+pub layer Work.Real: Work needs { std.sys.Fs, std.sys.Net, std.sys.Clock, notion.api.Transport, notion.ntn.Program } {
+    fn run(move job: Job, mut out: Vec<Landed>) {
+        match move job {
+            .Media(id, j) => {
+                let made: Vec<media.Landed> = []
+                media.run(move j, mut made)
+                for l in move made { out.push(.Media(id, move l)) }
+            }
+            .Search(id, j) => {
+                let found: Vec<data.search.Landed> = []
+                data.search.run(move j, mut found)
+                for l in move found { out.push(.Search(id, move l)) }
+            }
+            .Notion(j) => {
+                let said: Vec<notion.Landed> = []
+                notion.run(move j, mut said)
+                for l in move said { out.push(.Notion(move l)) }
+            }
+            .Companion(_, _) => {}
+        }
+    }
+}

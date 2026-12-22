@@ -1,0 +1,16 @@
+/// `media`: pictures from disk and the web, SVG, and formulas, made off the main thread, and a
+/// document as an HTML page. `media.tex` is latex-rust 3.0.3 in Blood (see `tex/NOTICE.md`).
+Package {
+    name: "media"
+    entry: "media.sheet.main"
+    test_caps: [.Env, .Fs, .Net, .Clock, .Stdio]
+    deps: [
+        Dep { name: "rational", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "data", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }
+        Dep { name: "doc" }
+        Dep { name: "look", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }
+        Dep { name: "svg" }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

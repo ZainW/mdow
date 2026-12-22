@@ -1,0 +1,292 @@
+namespace doc
+
+priv fn read(text: str) -> Doc { parse_markdown(text, "/docs/readme.md") }
+
+test "a_document_cannot_reach_a_server_through_its_pictures" {
+    let here = r"C:\docs"
+    for src in [r"\\server\share\a.png", "//server/share/a.png", r"/\server\share\a.png",
+        "%5C%5Cserver%5Cshare%5Ca.png", "file:////server/share/a.png", r"file://\\server\share\a.png"] {
+        assert resolve_image_on(src, here, true) == .Missing
+    }
+    let share = r"\\server\share"
+    assert resolve_image_on("a.png", share, true) == .File(r"\\server\share\a.png")
+    assert resolve_image_on(r"\\other\share\a.png", share, true) == .Missing
+    let local = ImageSrc.File(r"C:\docs\a.png")
+    assert resolve_image_on("file:///C:/docs/a.png", here, true) == local
+    assert resolve_image_on("a.png", here, true) == local
+}
+
+test "slugs_match_the_desktop" {
+    assert slugify("Hello, World!") == "hello-world"
+    assert slugify("  Getting   Started  ") == "getting-started"
+    assert slugify("API v2.0 — Notes") == "api-v20-notes"
+}
+
+test "headings_get_unique_slugs_and_rows" {
+    let d = read("# Intro\n\ntext\n\n## Intro\n\n## Usage\n")
+    assert d.headings.len() == 3
+    assert d.headings[0].slug == "intro"
+    assert d.headings[1].slug == "intro-1"
+    assert d.headings[2].slug == "usage"
+    assert d.anchors.get("usage")? == 3
+}
+
+test "headings_name_themselves_without_their_pictures" {
+    let d = read("# ![logo](logo.png) Mdow\n\n## ![only](a.png)\n")
+    assert d.headings.len() == 2
+    assert d.headings[0].text == "Mdow" && d.headings[0].slug == "mdow"
+    assert d.headings[1].text == "only" && d.headings[1].slug == "only"
+}
+
+test "recognizes_each_bare_link_on_its_own" {
+    for pair in [("https://example.com", "https://example.com"), ("www.example.com", "http://www.example.com"),
+        ("reader@example.com", "mailto:reader@example.com")] {
+        let d = read(pair.0)
+        assert d.blocks[0] is .Paragraph(xs) && xs.len() == 1 && xs[0] is .Link { url, .. } && url == pair.1
+    }
+}
+
+test "encoded_at_sign_does_not_make_a_link" {
+    let d = read("reader&#64;example.com")
+    assert d.blocks[0] is .Paragraph(xs) && xs == [.Text("reader@example.com")]
+}
+
+test "recognizes_each_task_marker_on_its_own" {
+    for pair in [(" ", false), ("x", true), ("X", true)] {
+        let d = read("- [${pair.0}] task")
+        assert d.blocks[0] is .List(l) && l.items[0].task == .Some(pair.1)
+    }
+}
+
+test "parses_gfm_blocks" {
+    let d = read("> [!WARNING]\n> careful\n\n- [x] done\n- [ ] todo\n\n| a | b |\n|:-|-:|\n| 1 | 2 |\n\n---\n\n```mermaid\ngraph TD; A-->B\n```\n")
+    assert d.blocks[0] is .Alert(.Warning, .None, _)
+    assert d.blocks[1] is .List(l) && l.items.len() == 2 && l.items[0].task == .Some(true) && l.items[1].task == .Some(false)
+    assert d.blocks[2] is .Table(t) && t.aligns == [.Left, .Right] && t.rows.len() == 1
+    assert d.blocks[3] is .Rule
+    assert d.blocks[4] is .Mermaid(_)
+}
+
+test "soft_breaks_are_spaces_and_hard_breaks_stay" {
+    let d = read("one\ntwo  \nthree\n")
+    assert d.blocks[0] is .Paragraph(xs) && inline_text(xs) == "one two three" && xs.filter({ x => x is .Break }).len() == 1
+}
+
+test "long_code_blocks_split_into_rows" {
+    let code = ""
+    for i in 0..150 { code.push("line $i\n") }
+    let d = read("```\n${code}```\n")
+    assert d.blocks.len() == 3
+    let parts: Vec<Part> = []
+    let joined: Vec<str> = []
+    for b in d.blocks {
+        assert b is .Code(_)
+        if b is .Code(c) {
+            parts.push(c.part)
+            joined.push(c.text().to_owned())
+            d.code_source(c) { src => assert src.text == code.trim() }
+        }
+    }
+    assert parts == [.First, .Middle, .Last]
+    assert std.text.join(joined, "\n") == code.trim()
+    assert d.blocks[0] is .Code(first) && first.rows == Range { start: 0, end: 3 }
+}
+
+test "long_lists_continue_numbering_across_rows" {
+    let list = ""
+    for i in 1..=60 { list.push("$i. item\n") }
+    let d = read(list)
+    let starts: Vec<u64> = []
+    for b in d.blocks { starts.push(match b { .List(l) => l.start, _ => 0 }) }
+    assert starts == [1, 25, 49]
+}
+
+test "badge_rows_become_images" {
+    let d = read("[![ci](https://x/ci.svg)](https://x) ![logo](img/logo.png)\n")
+    assert d.blocks[0] is .Images(imgs) && imgs.len() == 2 && imgs[0].link == .Some("https://x") && imgs[1].src == .File("/docs/img/logo.png")
+}
+
+test "html_blocks_render_as_markdown" {
+    let d = read("<p align=\"center\"><img src=\"a%20b.png\" alt=\"A\"></p>\n\nafter\n")
+    assert d.blocks[0] is .Images(imgs) && imgs[0].src == .File("/docs/a b.png")
+}
+
+test "inline_html_formats" {
+    let d = read("press <kbd>Ctrl</kbd> and <b>go</b><br>now\n")
+    assert d.blocks[0] is .Paragraph(xs) && xs.contains(.Code("Ctrl")) && xs.contains(.Strong([.Text("go")])) && xs.contains(.Break)
+}
+
+test "description_lists_keep_terms_and_definitions" {
+    let d = read("Term\n: Definition\n\nOther *term*\n: First\n: Second **bold**\n\nafter\n")
+    assert d.blocks[0] is .Definitions(ds) && ds.len() == 2 && inline_text(ds[0].term) == "Term" && inline_text(ds[1].term) == "Other term"
+    assert d.blocks[0] is .Definitions(ds) && ds[0].details.len() == 1 && ds[1].details.len() == 2
+    assert d.blocks[0] is .Definitions(ds) && ds[1].details[1][0] is .Paragraph(xs) && inline_text(xs) == "Second bold"
+    assert d.blocks[1] is .Paragraph(_)
+}
+
+test "image_names_drop_folders_and_queries" {
+    assert file_name("img/my%20shot.png?raw=1") == "my shot.png"
+    assert file_name("https://x.dev/a/logo.svg#dark") == "logo.svg"
+    assert file_name("plain.gif") == "plain.gif"
+}
+
+test "details_hold_the_blocks_up_to_their_closing_tag" {
+    let d = read("<details><summary>Click me</summary>Hidden content</details>\n\n<details>\n<summary>Multi-line <b>summary</b></summary>\n\nSome **markdown**.\n\n- one\n- two\n\n</details>\n\n<details open>\n\nNo summary.\n\n</details>\n\nafter\n")
+    assert d.blocks[0] is .Details { id: 1, open: false, summary, .. } && inline_text(summary) == "Click me"
+    assert d.blocks[0] is .Details { blocks, .. } && blocks.len() == 1 && blocks[0] is .Paragraph(xs) && inline_text(xs) == "Hidden content"
+    assert d.blocks[1] is .Details { id: 2, summary, .. } && summary.contains(.Strong([.Text("summary")]))
+    assert d.blocks[1] is .Details { blocks, .. } && blocks.len() == 2 && blocks[0] is .Paragraph(_) && blocks[1] is .List(_)
+    assert d.blocks[2] is .Details { open: true, summary, .. } && inline_text(summary) == "Details"
+    assert d.blocks[3] is .Paragraph(xs) && inline_text(xs) == "after"
+    assert d.blocks.len() == 4
+}
+
+test "details_nest_and_close_at_the_end" {
+    let d = read("<details>\n<summary>Outer</summary>\n\n<details><summary>Inner</summary>x</details>\n\ntail\n")
+    assert d.blocks[0] is .Details { blocks, .. } && blocks[0] is .Details { id: 2, .. } && blocks[1] is .Paragraph(_)
+    assert d.blocks.len() == 1
+}
+
+test "details_in_comments_and_attributes_are_not_tags" {
+    let d = read("<!-- <details> -->\n\nfirst\n\n<!--\n<details>\n<summary>Old</summary>\n-->\n\nsecond\n\n<p title = \"<details>\">third</p>\n\n<details><summary>Plain</summary><b class=it's>one</b></details>\n\n<details><summary title='a>b'>Real</summary><!-- </details> -->inside</details>\n\nafter\n")
+    let texts: Vec<str> = []
+    for b in d.blocks {
+        texts.push(match b {
+            .Paragraph(xs) => inline_text(xs)
+            .Details { summary, .. } => "details ${inline_text(summary)}"
+            _ => "unexpected"
+        })
+    }
+    assert texts == ["first", "second", "third", "details Plain", "details Real", "after"]
+}
+
+test "frontmatter_title_is_read" {
+    let d = read("---\ntitle: \"My Doc\"\n---\n\n# Body\n")
+    assert d.title == .Some("My Doc")
+    assert d.blocks[0] is .Heading { .. }
+}
+
+test "footnotes_collect_at_the_end" {
+    let d = read("A note[^n].\n\n[^n]: The note.\n")
+    assert d.blocks[d.blocks.len() - 1] is .Footnotes(notes) && notes.len() == 1
+}
+
+test "margins_collapse" {
+    let d = read("para\n\n# Heading\n\npara\n")
+    let g = gaps(d.blocks)
+    assert g[0] == 0.0
+    assert (g[1] - 2.0 * 1.875).abs() < 1e-9
+    assert (g[2] - 0.6 * 1.875).abs() < 1e-9
+}
+
+priv fn block_depth(bs: [Block]) -> u64 {
+    let n: u64 = 0
+    for b in bs {
+        n = std.num.max(n, 1)
+        b.children { children => n = std.num.max(n, 1 + block_depth(children)) }
+    }
+    n
+}
+
+priv fn inline_depth(xs: [Inline]) -> u64 {
+    let n: u64 = 0
+    for x in xs {
+        n = std.num.max(n, 1)
+        x.children { children => n = std.num.max(n, 1 + inline_depth(children)) }
+    }
+    n
+}
+
+priv fn all_text(bs: [Block]) -> str {
+    let s = ""
+    for b in bs {
+        b.inlines { xs => s.push(inline_text(xs)) }
+        b.children { children => s.push(all_text(children)) }
+        if b is .Code(c) { s.push(c.text()) }
+    }
+    s
+}
+
+test "deep_nesting_flattens_instead_of_overflowing" {
+    let quote = read("${">".repeat(100_000)} deep\n")
+    assert block_depth(quote.blocks) <= MAX_NESTING + 2
+    assert all_text(quote.blocks).contains("deep")
+    let note = read("[^1]\n\n[^1]: ${"> ".repeat(3000)}note\n")
+    assert block_depth(note.blocks) <= MAX_NESTING + 2
+    let list = ""
+    for i in 0..3000 { list.push("${"  ".repeat(i)}- item $i\n") }
+    let d = read(list)
+    assert block_depth(d.blocks) <= MAX_NESTING + 2
+    assert all_text(d.blocks).contains("item 2999")
+    for text in ["${"*".repeat(20_000)}a${"*".repeat(20_000)}", "${"<b>".repeat(50_000)}x${"</b>".repeat(50_000)}"] {
+        let doc = read(text)
+        assert doc.blocks[0] is .Paragraph(xs) && inline_depth(xs) <= MAX_INLINE_NESTING + 1 && !inline_text(xs).replace("*", "").is_empty()
+    }
+    for text in ["${"<details open>\n".repeat(300)}deep\n", "${"<details>\n".repeat(20_000)}deep\n",
+        "> ${"<details>\n> ".repeat(300)}deep\n"] {
+        let doc = read(text)
+        assert block_depth(doc.blocks) <= MAX_NESTING + 2
+        assert all_text(doc.blocks).contains("deep")
+    }
+}
+
+test "deep_html_keeps_its_text" {
+    let html = "<h1>Top</h1>${"<div><blockquote>".repeat(2000)}<p>inside</p><script>alert(1)</script>${"</blockquote></div>".repeat(2000)}"
+    let d = parse_html(html, "/a/b.html")
+    let all = all_text(d.blocks)
+    assert d.headings[0].text == "Top"
+    assert all.contains("inside") && !all.contains("alert(1)")
+    assert block_depth(d.blocks) <= MAX_NESTING + 2
+}
+
+test "html_documents_keep_their_title" {
+    let d = parse_html("<html><head><title>Hi &amp; bye</title><style>p{}</style></head><body><h1>Top</h1><p>x</p><script>alert(1)</script></body></html>", "/a/b.html")
+    assert d.title == .Some("Hi & bye")
+    assert d.headings[0].text == "Top"
+    assert !all_text(d.blocks).contains("alert(1)")
+}
+
+test "parse_big_file" {
+    let d = read("# Title\n\n```text\n${"123456789\n".repeat(100_000)}```\n\n# End\n")
+    assert d.blocks.len() == 1669
+    assert d.headings[1].row == 1668
+    assert d.blocks[1667] is .Code(c) && c.part == .Last && c.range.end == 999_999
+}
+
+test "references_in_notes_share_the_document_and_keep_reading_order" {
+    let d = read("See [^a].\n\n> [^b]: [source][r]\n\n[^a]: first\n    and [^b]\n\n[^a]: ignored\n\n[r]: /url")
+    assert d.blocks[1] is .Quote(bs) && bs.is_empty()
+    assert d.blocks[2] is .Footnotes(ns) && ns.len() == 2 && ns[0].label == "1" && ns[1].label == "2"
+    assert d.blocks[2] is .Footnotes(ns) && ns[0].blocks[0] is .Paragraph(xs) && inline_text(xs) == "first and 2"
+    assert d.blocks[2] is .Footnotes(ns) && ns[1].blocks[0] is .Paragraph(xs) && xs[0] is .Link { url, .. } && url == "/url"
+}
+
+test "loose_details_own_indented_blocks" {
+    let d = read("A\n\n: one\n\n  > quote\n\n: two\n\nB\n: - next\n\nlast")
+    assert d.blocks.len() == 2
+    assert d.blocks[0] is .Definitions(ds) && ds.len() == 2 && ds[0].details.len() == 2
+    assert d.blocks[0] is .Definitions(ds) && ds[0].details[0][1] is .Quote(_)
+    assert d.blocks[0] is .Definitions(ds) && ds[1].details[0][0] is .List(l) && l.depth == 0
+}
+
+test "long_fence_markers_are_available_from_every_row" {
+    let lang = "a".repeat(100_000)
+    let d = read("```$lang\n${"line\n".repeat(60_000)}```")
+    assert d.blocks.len() == 1000
+    assert d.blocks[999] is .Code(c) && c.part == .Last
+    if d.blocks[999] is .Code(c) {
+        d.code_source(c) { src => assert src.lang == lang && src.text.len() == 299_999 }
+    }
+}
+
+test "alerts_start_before_their_body_blocks" {
+    let d = read("> [!note] A &amp; B\n> ---\n> # Hello\n\n> # [!tip] header")
+    assert d.blocks[0] is .Alert(.Note, .Some("A & B"), bs) && bs[0] is .Rule && bs[1] is .Heading { .. }
+    assert d.blocks[1] is .Quote(bs) && bs[0] is .Heading { .. }
+}
+
+test "sparse_tables_stop_padding_missing_cells" {
+    let d = read("${"|a".repeat(1001)}|\n${"|-".repeat(1001)}|\n${"x\n".repeat(510)}")
+    assert d.blocks[0] is .Table(t) && t.rows.len() == 501 && t.rows[500].len() == 1001
+    assert d.blocks[1] is .Paragraph(xs) && inline_text(xs) == "x x x x x x x x x"
+}

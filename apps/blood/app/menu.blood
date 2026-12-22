@@ -1,0 +1,92 @@
+/// The app's shortcuts. The chords are the Mac menu's, with the Linux app's keys for the ones that
+/// need both Command and Control on the Mac.
+namespace mdow.menu
+
+/// The modifiers held besides Command. Off the Mac, Command is the Control key, and the toolkit
+/// may report both for one press; there Control says nothing more.
+pub fn chord_mods(mods: ui.Mods) -> ui.Mods {
+    let m = mods
+    if !data.platform.MAC && m.cmd { m.ctrl = false }
+    m
+}
+
+/// The sidebar mode ⌃⌘1–4 shows.
+fn sidebar_mode(digit: u32) -> data.prefs.SidebarMode {
+    match digit {
+        '1' => .Outline
+        '2' => .Files
+        '3' => .Recents
+        _ => .Search
+    }
+}
+
+/// The command `key` stands for. `notion`: Notion's pages are here to open.
+pub fn command(key: ui.KeyIn, mods: ui.Mods, notion: bool) -> Option<mdow.Cmd> {
+    let m = chord_mods(mods)
+    let linux = !data.platform.MAC
+    match key {
+        .Tab if m.cmd || m.ctrl => return .Some(if m.shift { .PreviousTab } else { .NextTab })
+        .F { n: 5 } if linux => return .Some(.Reload)
+        .Up if m.cmd && m.opt => return .Some(.PreviousHeading)
+        .Down if m.cmd && m.opt => return .Some(.NextHeading)
+        .Left if linux && m.opt => return .Some(if m.cmd { .PreviousTab } else { .Back })
+        .Right if linux && m.opt => return .Some(if m.cmd { .NextTab } else { .Forward })
+        _ => {}
+    }
+    let .Char { ch } = key else { return .None }
+    if !m.cmd { return .None }
+    let plain = !m.shift && !m.opt && !m.ctrl
+    let shift = m.shift && !m.opt && !m.ctrl
+    let alt = m.opt && !m.shift && !m.ctrl
+    let ctrl = m.ctrl && !m.shift && !m.opt
+    // Shift may have been applied to the letter.
+    let c = if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }
+    let cmd: mdow.Cmd = match c {
+        'n' if plain => .NewWindow
+        'w' if shift => .CloseWindow
+        'e' if shift => .OpenInEditor
+        'e' if plain => .UseSelectionForFind
+        'r' if alt => .ShowInFinder
+        'c' if alt => .CopyPath
+        'b' if plain && linux => .ToggleSidebar
+        'q' if plain && linux => .Quit
+        '1' | '2' | '3' | '4' if (alt && linux) || ctrl => .Sidebar(sidebar_mode(c))
+        't' if plain => .NewTab
+        'w' if plain => .CloseTab
+        'o' if plain => .OpenDialog
+        'o' if m.shift => .OpenFolderDialog
+        'r' if plain => .Reload
+        'f' if plain => .Find
+        'f' if shift => .FindInFolder
+        'g' if plain => .FindNext
+        'g' if m.shift => .FindPrevious
+        'k' if plain => .QuickOpen
+        'k' if shift && notion => .OpenFromNotion
+        'l' if shift => .Themes
+        's' if ctrl => .ToggleSidebar
+        '\\' if plain => .ToggleSplit
+        '0' if plain => .ActualSize
+        '0' if alt => .ToggleCompanion
+        '=' | '+' if !m.opt && !m.ctrl => .ZoomIn
+        '-' if plain => .ZoomOut
+        '[' if plain => .Back
+        ']' if plain => .Forward
+        '{' => .PreviousTab
+        '}' => .NextTab
+        '[' if m.shift => .PreviousTab
+        ']' if m.shift => .NextTab
+        ',' if plain => .Settings
+        '/' if plain => .Shortcuts
+        _ if plain && c >= '1' && c <= '9' => .SelectTab((c - '1').to_u64())
+        _ => return .None
+    }
+    .Some(move cmd)
+}
+
+/// Runs the command a key stands for. Whether there was one: a repeat of one that doesn't repeat
+/// is still used up.
+pub fn fallback_key(mut g: mdow.Shared, mut s: mdow.App, key: ui.KeyIn, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
+    let .Some(cmd) = command(key, tx.mods, g.notion.is_on()) else { return false }
+    if !tx.key_repeat || cmd.repeats() { s.run(mut g, move cmd, mut tx) }
+    true
+}

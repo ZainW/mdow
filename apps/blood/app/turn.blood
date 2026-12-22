@@ -3,7 +3,7 @@ namespace mdow
 /// `ui.app.Runner.next`, except that a handler may touch the outside world. Rust's handlers read
 /// a document the moment it's opened, so the frame that answers a click already shows it; the
 /// toolkit's own loop only takes handlers that can't.
-priv fn turn(mut r: ui.app.Runner<u64, Msg>, mut g: Desk) -> bool needs { ui.WindowHost, std.sys.Fs } {
+fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk) -> bool needs { ui.WindowHost, std.sys.Fs } {
     if r.should_exit() { return false }
     let clean = false
     defer { if !clean { r.abort_turn() } }
@@ -11,7 +11,7 @@ priv fn turn(mut r: ui.app.Runner<u64, Msg>, mut g: Desk) -> bool needs { ui.Win
     let shell_mode: u8 = 1
     let probe_slot: u64 = 0
     let probe_info = ui.WindowInfo {}
-    let pump = ui.app.TurnPump<Msg>.Done
+    let pump = ui.app.TurnPump<Event>.Done
     loop {
         if shell_mode != 0 {
             let mode = shell_mode
@@ -60,8 +60,16 @@ priv fn turn(mut r: ui.app.Runner<u64, Msg>, mut g: Desk) -> bool needs { ui.Win
                 pump = r.after_draw()
             }
             .On { slot, msg } => {
+                let mods = ui.Mods {}
+                let ring = false
+                let leased = if slot is .Some(ix) { r.take_slot(ix) } else { Option<ui.app.WindowSlot<u64, Event>>.None }
+                if move leased is .Some(w) && slot is .Some(ix) {
+                    mods = w.session.scene.input_mods
+                    ring = w.session.scene.focus_visible()
+                    r.restore_slot(ix, move w)
+                }
                 let sink = r.begin_on_any(slot)
-                update(mut g, move msg, mut sink)
+                update(mut g, move msg, r.now_ns(), mods, ring)
                 pump = r.end_on_any(slot, move sink)
             }
             .ShellChange { slot, info } => {

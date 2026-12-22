@@ -1,0 +1,122 @@
+/// The pop-up menus: a document's, a file's, and More Actions. Linux draws none of its own, so
+/// the window does.
+namespace mdow.popups
+
+/// What a menu was opened on, for the item picked in it.
+pub enum About {
+    /// The document: the code block under the pointer, and the text selected.
+    Reader { code: Option<str>, selected: Option<str> }
+    /// A file in the sidebar, whether from Recents, and its page's address if it's Notion's.
+    File { path: str, recent: bool, page: Option<str> }
+    More
+    /// A menu of the companion's or of Settings'.
+    Other(u32)
+}
+
+pub struct Popup {
+    pub menu: kit.PopupMenu
+    pub about: About
+}
+
+fn item(id: str, title: str) -> kit.PopupItem { kit.PopupItem.new(id, title) }
+
+/// The document's context menu, at the pointer: copying the selection or the code block under it.
+pub fn reader(mut s: mdow.App, code: Option<str>, at: ui.Rect) {
+    let selected: Option<str> = if data.space.trim(s.selection.text()).is_empty() { .None } else { .Some(s.selection.text().to_owned()) }
+    let menu = kit.PopupMenu.at(at.x, at.y)
+    if code.is_some() { menu.push(item("code", "Copy Code Block")) }
+    if selected.is_some() {
+        menu.push(item("copy", "Copy"))
+        menu.push(item("google", "Search with Google"))
+    }
+    menu.push(item("all", "Select All"))
+    s.popup = .Some(Popup { menu: move menu, about: .Reader { code: code.clone(), selected: move selected } })
+}
+
+/// A file's context menu in the sidebar; `recent` adds the Recents items.
+pub fn file(g: mdow.Shared, mut s: mdow.App, path: str, recent: bool, at: ui.Rect) needs { std.sys.Fs } {
+    let page: Option<str> = if g.notion.page_id(path) is .Some(id) { .Some(notion.page_url(id)) } else { .None }
+    let menu = kit.PopupMenu.at(at.x, at.y)
+    if !data.files.is_dir(path) {
+        menu.push(item("open", "Open"))
+        menu.push(item("tab", "Open in New Tab"))
+        menu.push(kit.PopupItem.line())
+    } else if recent {
+        menu.push(item("open", "Open"))
+        menu.push(kit.PopupItem.line())
+    }
+    menu.push(item("finder", if page.is_some() { "Open in Notion" } else { data.platform.SHOW_IN_FILES }))
+    menu.push(item("path", if page.is_some() { "Copy Link" } else { "Copy Path" }))
+    if recent {
+        menu.push(kit.PopupItem.line())
+        menu.push(item("remove", "Remove from Recents"))
+        menu.push(item("clear", "Clear Recents"))
+    }
+    s.popup = .Some(Popup { menu: move menu, about: .File { path: path.clone(), recent, page: move page } })
+}
+
+pub fn more(g: mdow.Shared, mut s: mdow.App, at: ui.Rect) {
+    let menu = kit.PopupMenu.under(at)
+    if s.notion_page(g).is_some() {
+        menu.push(item("finder", "Open in Notion"))
+        menu.push(item("copy", "Copy Link"))
+    } else {
+        menu.push(item("editor", "Open in Editor"))
+        menu.push(item("finder", data.platform.SHOW_IN_FILES))
+        menu.push(item("copy", "Copy Path"))
+    }
+    menu.push(kit.PopupItem.line())
+    menu.push(item("split", if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" }))
+    menu.push(item("reload", "Reload"))
+    s.popup = .Some(Popup { menu: move menu, about: .More })
+}
+
+/// `text` as Google's search page takes it.
+fn encode(text: str) -> str {
+    let out = ""
+    let words = data.space.trim(text)
+    for i in 0..words.len() {
+        let b = words.byte(i)
+        let plain = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8 || b == 46u8
+        if plain { out.push_byte(b) } else if b == 32u8 { out.push("+") } else {
+            let hex = "0123456789ABCDEF"
+            out.push("%")
+            out.push_byte(hex.byte((b >> 4u8).to_u64()))
+            out.push_byte(hex.byte((b & 15u8).to_u64()))
+        }
+    }
+    out
+}
+
+/// Does what was picked, or nothing when the menu was only closed.
+pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    let .Some(popup) = std.mem.take(mut s.popup) else { return }
+    let .Some(id) = id else { return }
+    match move popup.about {
+        .Reader { code, selected } => match id {
+            "code" => if code is .Some(c) { tx.copy_text(c.clone()) }
+            "copy" => if selected is .Some(t) { tx.copy_text(t.clone()) }
+            "google" => if selected is .Some(t) { tx.open_url("https://www.google.com/search?q=${encode(t)}") }
+            "all" => { let _ = s.select_all() }
+            _ => {}
+        }
+        .File { path, page, .. } => match id {
+            "open" => s.open_paths(mut g, [path.clone()])
+            "tab" => s.open_in_front(mut g, path, true)
+            "finder" => if page is .Some(url) { tx.open_url(url) } else { tx.reveal_path(path) }
+            "path" => tx.copy_text(if page is .Some(url) { url.clone() } else { path.clone() })
+            "remove" => s.prefs = g.prefs.update { mut p => p.forget_recent(path) }
+            "clear" => s.clear_recents(mut g)
+            _ => {}
+        }
+        .More => match id {
+            "finder" => s.run(mut g, .ShowInFinder, mut tx)
+            "editor" => s.run(mut g, .OpenInEditor, mut tx)
+            "copy" => s.run(mut g, .CopyPath, mut tx)
+            "reload" => s.run(mut g, .Reload, mut tx)
+            "split" => s.run(mut g, .ToggleSplit, mut tx)
+            _ => {}
+        }
+        .Other(_) => {}
+    }
+}

@@ -1,0 +1,16 @@
+/// Settings › Notion: connecting a workspace.
+namespace mdow.notion_settings
+
+pub enum Msg { None }
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match m { .None => {} }
+}
+
+/// Has the next Settings window go to this section.
+pub fn want(mut g: mdow.Shared) { g.notion_wanted = true }
+
+/// Goes to the section in this Settings window, if that was asked for.
+pub fn come_up(mut g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> bool { std.mem.replace(mut g.notion_wanted, false) }
+
+pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {}
