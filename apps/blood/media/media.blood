@@ -279,6 +279,8 @@ priv fn Motion.due(motion: Motion, t: u64) -> (u64, Option<u64>) {
     (low, .Some(play * period + motion.ends[low]))
 }
 
+pub fn Media.new() -> Media { Media {} }
+
 /// Hands the window what workers made, frees what was forgotten, and shows the frame of each
 /// moving picture that is due at `now`; true when anything changed. The other half of Rust's
 /// `poll`: call it each turn with the window the pictures are drawn in.

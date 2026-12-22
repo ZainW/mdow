@@ -11,7 +11,7 @@ pub fn chord_mods(mods: ui.Mods) -> ui.Mods {
 }
 
 /// The sidebar mode ⌃⌘1–4 shows.
-priv fn sidebar_mode(digit: u32) -> data.prefs.SidebarMode {
+fn sidebar_mode(digit: u32) -> data.prefs.SidebarMode {
     match digit {
         '1' => .Outline
         '2' => .Files

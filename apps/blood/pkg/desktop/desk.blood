@@ -18,6 +18,14 @@ pub struct Note {
     pub body: str
 }
 
+/// Arguments after argv[0], and the launching process's working directory.
+@derive(Eq, Show)
+pub struct Launch {
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub token: str = ""
+}
+
 pub enum Order {
     Post(Note)
     /// Takes down the notification about this.
@@ -36,6 +44,8 @@ pub enum Event {
     Clicked { request: str, token: str }
     /// The app was started again, or asked for by name.
     Activated(str)
+    OpenArgs(Launch)
+    OpenFiles(Vec<str>)
 }
 
 /// The desktop as the window sees it. Nothing here waits.

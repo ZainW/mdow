@@ -1,0 +1,108 @@
+namespace data.prefs
+
+test "hand edited settings are brought back in range" {
+    let p = parse("{\"textSize\": 400, \"zoom\": 0.001, \"sidebarWidth\": 1e39, \"companionWidth\": -5}")?
+    assert p.text_size == TEXT_SIZES.1
+    assert p.zoom == ZOOM_STEPS[0]
+    // Not a number it can draw.
+    assert p.sidebar_width == Prefs {}.sidebar_width
+    assert p.companion_width == COMPANION_WIDTHS.0
+    let recents: Vec<str> = []
+    for i in 0..100 { recents.push("/$i.md") }
+    assert clamped(Prefs { recents }).recents.len() == MAX_RECENTS
+    // The defaults are in range.
+    assert clamped(Prefs {}) == Prefs {}
+}
+
+test "the zoom's steps start and end at its limits" {
+    assert ZOOM_STEPS[0] == MIN_ZOOM && ZOOM_STEPS[ZOOM_STEPS.len() - 1] == MAX_ZOOM
+    let p = Prefs {}
+    p.zoom_in()
+    assert p.zoom == 1.1
+    p.zoom_out()
+    p.zoom_out()
+    assert p.zoom == 0.9
+    for _ in 0..20 { p.zoom_in() }
+    assert p.zoom == MAX_ZOOM && !p.can_zoom_in() && p.can_zoom_out()
+}
+
+test "settings from another version are read, and ones that can't be are the defaults" {
+    let p = parse("{\"darkTheme\": \"ayu\", \"unheardOf\": {\"a\": [1]}, \"readingWidth\": \"wide\", \"zoom\": 2}")?
+    assert p.dark_theme == "ayu" && p.reading_width == .Wide && p.zoom == 2.0
+    for bad in ["{\"zoom\": \"big\"}", "{\"readingWidth\": \"huge\"}", "{\"zoom\": 2", "[]", ""] { assert (try parse(bad)).is_err() }
+}
+
+test "a change is saved, bumps the revision and comes back at the next launch" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-prefs")?
+        let file = data.paths.join(dir.path().clone(), "a/b/settings.json")
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let s = load(file)
+        assert s.get() == Prefs {} && s.revision() == 1
+        let p = s.update { mut p =>
+            p.zoom = 1.5
+            p.note_recent("/docs/./a.md")
+            p.companion_efforts.insert("b/x", "high")
+            p.companion_efforts.insert("a/x", "low")
+        }
+        assert p.zoom == 1.5 && p.recents == ["/docs/a.md"] && s.revision() == 2
+        // A change to what it was already isn't one.
+        let _ = s.update { mut p => p.zoom = 1.5 }
+        assert s.revision() == 2
+        assert load(file).get() == p
+        let text = std.sys.Fs.read_text(file)?
+        assert text.starts_with("{\n  \"appearance\": \"system\",\n  \"lightTheme\": \"mdow\",")
+        assert text.contains("\"companionEfforts\": {\n    \"a/x\": \"low\",\n    \"b/x\": \"high\"\n  }")
+        std.sys.write_text(file, "{ not json")?
+        assert load(file).get() == Prefs {}
+    }
+}
+
+test "a settings file that is a link stays one" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-prefs")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (kept, file) = (data.paths.join(root, "dotfiles.json"), data.paths.join(root, "settings.json"))
+        std.sys.write_text(kept, "{}")?
+        std.sys.Fs.symlink(kept, file)?
+        let s = load(file)
+        let _ = s.update { mut p => p.open_in_tabs = false }
+        assert std.sys.Fs.lstat(file)?.kind is .Symlink
+        assert !load(kept).get().open_in_tabs
+    }
+}
+
+test "a headless run starts from the defaults and saves nothing" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        let s = Store.open(true)
+        let _ = s.update { mut p => p.zoom = 2.0 }
+        assert s.get().zoom == 2.0
+        assert std.sys.Fs.list("/")?.is_empty()
+    }
+}
+
+test "picking a theme shows it" {
+    let p = Prefs {}
+    p.pick_theme(true, "ayu", false)
+    assert p.dark_theme == "ayu" && p.appearance == .System
+    p.pick_theme(true, "ayu", true)
+    assert p.appearance == .Dark
+    let q = Prefs {}
+    q.wear_theme(false, "ayu", false, false)
+    assert q.appearance == .System
+    q.wear_theme(true, "ayu", false, false)
+    assert q.appearance == .Dark
+}
+
+test "the column grows with the text" {
+    let p = Prefs {}
+    assert p.column_width(2000.0) == 720.0 && p.column_width(500.0) == 500.0
+    p.zoom = 2.0
+    assert p.column_width(2000.0) == 1440.0 && p.font_size() == 32.0
+    assert !p.reading_is_default()
+    p.reset_reading()
+    assert p.reading_is_default()
+    p.reading_width = .Full
+    assert p.column_width(5000.0) == 5000.0
+}

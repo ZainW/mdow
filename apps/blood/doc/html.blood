@@ -11,7 +11,7 @@ pub fn html_title(html: str) -> Option<str> {
     let end = (try lower.find_from(">", start)).ok()? + 1
     let close = (try lower.find_from("</title>", end)).ok()?
     let raw: str = html[end..close]
-    let title = decode_entities(raw.trim())
+    let title = decode_entities(doc.trim(raw).to_owned())
     if title.is_empty() { .None } else { .Some(title) }
 }
 
@@ -79,6 +79,27 @@ priv fn newline(mut out: str, double: bool) {
     if double && !out.ends_with("\n\n") { out.push("\n") }
 }
 
+priv fn backticks(s: str, minimum: u64) -> str {
+    let width = minimum
+    let run: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == '`' {
+            run += 1
+            width = std.num.max(width, run + 1)
+        } else { run = 0 }
+    }
+    "`".repeat(width)
+}
+
+priv fn adjacent_marker(tag: str, rest: str) -> u64 {
+    match tag {
+        "strong" | "b" => if rest.starts_with("<b>") { 3 } else if rest.starts_with("<strong>") { 8 } else { 0 }
+        "em" | "i" => if rest.starts_with("<i>") { 3 } else if rest.starts_with("<em>") { 4 } else { 0 }
+        "code" if rest.starts_with("<code>") => 6
+        _ => 0
+    }
+}
+
 priv fn close(mut stack: Vec<Element>) {
     let el = stack.pop() ?? Element {}
     let i = stack.len() - 1
@@ -87,12 +108,13 @@ priv fn close(mut stack: Vec<Element>) {
     let marker = match el.tag {
         "strong" | "b" => "**"
         "i" | "em" => "*"
-        "code" if stack[i].tag != "pre" => "`"
+        "code" if stack[i].tag != "pre" => backticks(s, 1)
         _ => ""
     }
     if !marker.is_empty() {
         if el.content.starts_with(" ") && !stack[i].content.ends_with(" ") { stack[i].content.push(" ") }
-        stack[i].content.push("$marker$s$marker")
+        let pad = if el.tag == "code" && (s.starts_with("`") || s.ends_with("`")) { " " } else { "" }
+        stack[i].content.push("$marker$pad$s$pad$marker")
         if el.content.ends_with(" ") { stack[i].content.push(" ") }
         return
     }
@@ -107,10 +129,11 @@ priv fn close(mut stack: Vec<Element>) {
             stack[i].content.push(" $s\n\n")
         }
         "pre" if el.code => {
+            let fence = backticks(el.content, 3)
             newline(mut stack[i].content, true)
-            stack[i].content.push("```${el.target}\n${el.content}")
+            stack[i].content.push("$fence${el.target}\n${el.content}")
             newline(mut stack[i].content, false)
-            stack[i].content.push("```\n\n")
+            stack[i].content.push("$fence\n\n")
         }
         "blockquote" => {
             newline(mut stack[i].content, true)
@@ -119,8 +142,9 @@ priv fn close(mut stack: Vec<Element>) {
         "li" => {
             newline(mut stack[i].content, false)
             let lead = if stack[i].tag == "ol" { "${stack[i].number}. " } else { "- " }
-            stack[i].number += 1
+            if stack[i].number < std.u64.MAX { stack[i].number += 1 }
             stack[i].content.push("$lead${s.replace("\n", "\n    ")}\n")
+            if el.content.ends_with("\n\n") { stack[i].content.push("\n") }
         }
         "td" | "th" if stack[i].tag == "tr" && (el.tag == "th" || stack[i].header) => {
             stack[i].header = true
@@ -193,6 +217,14 @@ pub fn html_to_markdown(html: str) -> str {
         if tag.starts_with("<!") || tag.starts_with("<?") { continue }
         if tag.starts_with("</") {
             if ignored > 0 { ignored -= 1; continue }
+            if stack[top].tag == name {
+                let n = adjacent_marker(name, lower[i..])
+                if n > 0 {
+                    stack[top].tag = name_of(lower[i..i + n])
+                    i += n
+                    continue
+                }
+            }
             let pos = top
             while pos > 0 && stack[pos].tag != name { pos -= 1 }
             if pos > 0 { while stack.len() > pos { close(mut stack) } }
@@ -221,6 +253,10 @@ pub fn html_to_markdown(html: str) -> str {
             | "param" | "track" | "thead" | "tbody" | "tfoot" => ()
             _ => {
                 if tag.ends_with("/>") { continue }
+                if name == "li" && stack[top].tag == "li" {
+                    close(mut stack)
+                    top -= 1
+                }
                 if stack.len() > 128 { ignored += 1; continue }
                 if name == "code" && stack[top].tag == "pre" {
                     stack[top].code = true

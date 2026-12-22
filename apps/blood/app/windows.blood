@@ -27,7 +27,9 @@ pub struct Table {
     priv next: u64 = FIRST_OTHER
 }
 
-priv fn Table.tick(mut t: Table) -> u64 {
+pub fn Table.new() -> Table { Table {} }
+
+fn Table.tick(mut t: Table) -> u64 {
     t.order += 1
     t.order - 1
 }
@@ -57,7 +59,8 @@ pub fn Table.send(mut t: Table, id: u64, move cmd: mdow.Cmd) { t.queue.push((id,
 pub fn Table.take(mut t: Table, id: u64) -> Vec<mdow.Cmd> {
     let mine: Vec<mdow.Cmd> = []
     let rest: Vec<(u64, mdow.Cmd)> = []
-    for (to, cmd) in std.mem.take(mut t.queue) {
+    let queue = std.mem.take(mut t.queue)
+    for (to, cmd) in move queue {
         if to == id { mine.push(move cmd) } else { rest.push((to, move cmd)) }
     }
     t.queue = move rest

@@ -1,0 +1,200 @@
+/// A document's texts as the reader draws them, for a search to read with no reader: what find
+/// matches in, in the same order. `reader.texts` and `reader.inline.plain` say the same with their
+/// looks, and a test in `reader` holds the two together.
+namespace data.texts
+
+/// The texts of a block in the order the reader draws them. Closed details count theirs too, so a
+/// search reaches them.
+pub fn texts(b: doc.Block, mut out: Vec<str>) {
+    match b {
+        .Heading { inlines, .. } | .Paragraph(inlines) => out.push(plain(inlines))
+        .Code(chunk) => out.push(chunk.text().to_owned())
+        .Mermaid(code) => out.push(code.clone())
+        .Math(tex) => out.push(data.space.trim(tex))
+        .Quote(_) | .Alert(_, _, _) | .List(_) | .Footnotes(_) => {
+            b.children { list => for inner in list { texts(inner, mut out) } }
+        }
+        .Table(table) => {
+            let columns = std.num.max(1, std.num.max(table.aligns.len(), table.head.len()))
+            for r in table.rows { columns = std.num.max(columns, r.len()) }
+            if !table.head.is_empty() { cells(table.head, columns, mut out) }
+            for r in table.rows { cells(r, columns, mut out) }
+        }
+        .Definitions(defs) => {
+            for def in defs {
+                out.push(plain(def.term))
+                for detail in def.details { for inner in detail { texts(inner, mut out) } }
+            }
+        }
+        .Details { summary, blocks, .. } => {
+            out.push(plain(summary))
+            for inner in blocks { texts(inner, mut out) }
+        }
+        .Images(_) | .Rule => {}
+    }
+}
+
+priv fn cells(row: [Vec<doc.Inline>], columns: u64, mut out: Vec<str>) {
+    for i in 0..columns { out.push(if i < row.len() { plain(row[i]) } else { "" }) }
+}
+
+/// A paragraph as one text.
+pub fn plain(inlines: [doc.Inline]) -> str {
+    let out = ""
+    walk(inlines, .None, mut out)
+    // Trailing breaks (a `<br>` before the end) would draw an empty last line.
+    let len = out.len()
+    while len > 0 && out.byte(len - 1) == '\n' { len -= 1 }
+    if len == out.len() { out } else { out[..len].clone() }
+}
+
+/// `raised` is whether it's in superscript (true) or subscript characters.
+priv fn walk(inlines: [doc.Inline], raised: Option<bool>, mut out: str) {
+    for inline in inlines {
+        match inline {
+            .Text(t) => push(t, raised, mut out)
+            .Break => out.push("\n")
+            .Code(code) => {
+                // A thin space either side gives the rounded background room.
+                out.push("\u{2009}")
+                out.push(code.replace("\n", " "))
+                out.push("\u{2009}")
+            }
+            .Strong(c) | .Emph(c) | .Underline(c) | .Mark(c) | .Strike(c) => walk(c, raised, mut out)
+            .Sup(c) => walk(c, if raised.is_none() && !c.is_empty() && scriptable(c, true) { .Some(true) } else { raised }, mut out)
+            .Sub(c) => walk(c, if raised.is_none() && !c.is_empty() && scriptable(c, false) { .Some(false) } else { raised }, mut out)
+            .Link { url, children } => {
+                let start = out.len()
+                walk(children, raised, mut out)
+                if out.len() == start { push(url, raised, mut out) }
+            }
+            .Image { src, alt } => {
+                let label = data.space.trim(alt)
+                if label.is_empty() { label = src.name() }
+                out.push(if label.is_empty() { "image" } else { label })
+            }
+            .Math(tex) => out.push(tex_to_unicode(tex))
+            .FootnoteRef(label) => {
+                let digits = true
+                for i in 0..label.len() { if !std.text.is_ascii_digit(label.byte(i)) { digits = false } }
+                if digits { push(label, .Some(true), mut out) } else { out.push(label) }
+            }
+        }
+    }
+}
+
+priv fn push(text: str, raised: Option<bool>, mut out: str) {
+    if raised is .Some(sup) { for c in text.chars() { out.push_char(script(c, sup) ?? c) } } else { out.push(text) }
+}
+
+/// Whether `inlines` are text, formatted or linked, that Unicode has script characters for.
+priv fn scriptable(inlines: [doc.Inline], sup: bool) -> bool {
+    for i in inlines {
+        match i {
+            .Text(t) => { for c in t.chars() { if script(c, sup).is_none() { return false } } }
+            .Strong(c) | .Emph(c) | .Underline(c) | .Mark(c) | .Strike(c) | .Link { children: c, .. } => {
+                if c.is_empty() || !scriptable(c, sup) { return false }
+            }
+            _ => return false
+        }
+    }
+    true
+}
+
+/// `c` as a superscript or subscript character, if Unicode has one.
+priv fn script(c: std.text.Char, sup: bool) -> Option<std.text.Char> {
+    let from: str = if sup { "0123456789+-=()ni" } else { "0123456789+-=()aeoxij" }
+    let to: str = if sup { "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ" } else { "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼ" }
+    let at: u64 = 0
+    while at < from.len() && c != from.byte(at) { at += 1 }
+    if at == from.len() { return .None }
+    for t in to.chars() {
+        if at == 0 { return .Some(t) }
+        at -= 1
+    }
+    .None
+}
+
+priv const COMMANDS: [(str, str); 118] = [
+    ("alpha", "α"), ("beta", "β"), ("gamma", "γ"), ("delta", "δ"), ("epsilon", "ε"), ("varepsilon", "ε"),
+    ("zeta", "ζ"), ("eta", "η"), ("theta", "θ"), ("vartheta", "ϑ"), ("iota", "ι"), ("kappa", "κ"),
+    ("lambda", "λ"), ("mu", "μ"), ("nu", "ν"), ("xi", "ξ"), ("pi", "π"), ("rho", "ρ"), ("sigma", "σ"),
+    ("tau", "τ"), ("upsilon", "υ"), ("phi", "φ"), ("varphi", "φ"), ("chi", "χ"), ("psi", "ψ"), ("omega", "ω"),
+    ("Gamma", "Γ"), ("Delta", "Δ"), ("Theta", "Θ"), ("Lambda", "Λ"), ("Xi", "Ξ"), ("Pi", "Π"), ("Sigma", "Σ"),
+    ("Phi", "Φ"), ("Psi", "Ψ"), ("Omega", "Ω"), ("times", "×"), ("cdot", "·"), ("div", "÷"), ("pm", "±"),
+    ("mp", "∓"), ("leq", "≤"), ("le", "≤"), ("geq", "≥"), ("ge", "≥"), ("neq", "≠"), ("ne", "≠"),
+    ("approx", "≈"), ("equiv", "≡"), ("sim", "∼"), ("propto", "∝"), ("infty", "∞"), ("partial", "∂"),
+    ("nabla", "∇"), ("sum", "∑"), ("prod", "∏"), ("int", "∫"), ("oint", "∮"), ("sqrt", "√"), ("in", "∈"),
+    ("notin", "∉"), ("subset", "⊂"), ("subseteq", "⊆"), ("supset", "⊃"), ("cup", "∪"), ("cap", "∩"),
+    ("emptyset", "∅"), ("forall", "∀"), ("exists", "∃"), ("neg", "¬"), ("land", "∧"), ("lor", "∨"), ("to", "→"),
+    ("rightarrow", "→"), ("leftarrow", "←"), ("Rightarrow", "⇒"), ("Leftarrow", "⇐"), ("leftrightarrow", "↔"),
+    ("Leftrightarrow", "⇔"), ("mapsto", "↦"), ("ldots", "…"), ("cdots", "⋯"), ("dots", "…"), ("circ", "∘"),
+    ("degree", "°"), ("prime", "′"), ("hbar", "ℏ"), ("ell", "ℓ"), ("Re", "ℜ"), ("Im", "ℑ"), ("aleph", "ℵ"),
+    ("langle", "⟨"), ("rangle", "⟩"), ("lfloor", "⌊"), ("rfloor", "⌋"), ("lceil", "⌈"), ("rceil", "⌉"),
+    ("quad", " "), ("qquad", "  "), ("left", ""), ("right", ""), ("mathrm", ""), ("mathbf", ""), ("mathit", ""),
+    ("text", ""), ("operatorname", ""), ("displaystyle", ""), ("frac", ""), ("log", "log"), ("ln", "ln"),
+    ("sin", "sin"), ("cos", "cos"), ("tan", "tan"), ("exp", "exp"), ("lim", "lim"), ("max", "max"),
+    ("min", "min"), ("det", "det"),
+]
+
+/// Inline TeX as readable text: Greek letters, common operators, and super- and subscript
+/// digits. Display math is typeset properly; this keeps inline formulas legible in a line.
+pub fn tex_to_unicode(tex: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < tex.len() {
+        let c = tex.decode_char(i)
+        if c.c == '\\' {
+            let j = i + 1
+            while j < tex.len() && std.text.is_ascii_alpha(tex.byte(j)) { j += 1 }
+            if j == i + 1 {
+                // An escaped symbol: \{ \} \, \; \!
+                if j == tex.len() { break }
+                let n = tex.decode_char(j)
+                if n.c is ',' | ';' | ':' { out.push(" ") } else if n.c != '!' { out.push_char(n.c) }
+                i = j + n.len
+                continue
+            }
+            let name: view str = tex[i + 1..j]
+            if COMMANDS.find_index({ k => k.0 == name }) is .Some(k) { out.push(COMMANDS[k].1) } else { out.push(name) }
+            i = j
+            continue
+        }
+        i += c.len
+        if c.c is '{' | '}' { continue }
+        if !(c.c is '^' | '_') || i == tex.len() {
+            out.push_char(c.c)
+            continue
+        }
+        let (from, to, next) = group(tex, i)
+        let inner = tex_to_unicode(tex[from..to].clone())
+        let set = ""
+        let whole = true
+        for g in inner.chars() {
+            if script(g, c.c == '^') is .Some(s) { set.push_char(s) } else { whole = false }
+        }
+        if whole { out.push(set) } else {
+            out.push_char(c.c)
+            out.push(inner)
+        }
+        i = next
+    }
+    out
+}
+
+/// What a script at `at` covers, a character or a `{group}`: from, to, and where the text goes on.
+priv fn group(tex: str, at: u64) -> (u64, u64, u64) {
+    if tex.byte(at) != '{' {
+        let end = at + tex.decode_char(at).len
+        return (at, end, end)
+    }
+    let depth: u64 = 0
+    for j in at..tex.len() {
+        if tex.byte(j) == '{' { depth += 1 }
+        if tex.byte(j) == '}' {
+            depth -= 1
+            if depth == 0 { return (at + 1, j, j + 1) }
+        }
+    }
+    (at + 1, tex.len(), tex.len())
+}

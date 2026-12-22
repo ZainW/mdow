@@ -1,0 +1,675 @@
+/// The companion: a panel to chat with an AI agent about the open document and its folder, less
+/// its views.
+///
+/// Each window keeps a [[Companion]]: the conversation as it streams in and the panel's own
+/// state. It starts nothing itself. What it wants done waits in `jobs`, [[companion.service.serve]] does it
+/// away from the window's thread, and what comes of that goes to `land` and shows at the next
+/// `poll`.
+namespace companion
+
+/// The panel's width: 300 to 560 points, 380 by default.
+pub const MIN_WIDTH: f32 = 300.0
+pub const MAX_WIDTH: f32 = 560.0
+pub const DEFAULT_WIDTH: f32 = 380.0
+/// Room the document card keeps when the panel is dragged wide.
+pub const MIN_CARD: f32 = 360.0
+
+priv const WAIT_FOR_REPLY: str = "Wait for this reply to finish, or stop it."
+
+/// The settings an agent's chat is run with, as they were when it was asked for.
+@derive(Eq)
+pub struct Settings {
+    /// OpenCode's model, `providerID/modelID`; None is its own default.
+    pub model: Option<str> = .None
+    /// The other agents' models, by agent, and their efforts, by `agent/model`.
+    pub models: Map<str, str> = Map.new<str, str>()
+    pub efforts: Map<str, str> = Map.new<str, str>()
+    /// Commands set by hand to run instead of an agent's own.
+    pub commands: Map<str, str> = Map.new<str, str>()
+}
+
+pub fn Settings.of(p: data.prefs.Prefs) -> Settings {
+    Settings {
+        model: p.companion_model.clone()
+        models: p.companion_agent_models.clone()
+        efforts: p.companion_efforts.clone()
+        commands: p.companion_agent_commands.clone()
+    }
+}
+
+/// The effort picked for an agent's model, if any.
+pub fn Settings.effort(s: Settings, agent: companion.agents.Agent, model: str) -> Option<str> {
+    s.efforts.get_cloned("${agent.raw()}/$model")
+}
+
+/// What a window asks of the service. The ones for a chat are done in the order they're asked.
+pub enum Job {
+    /// The window wants to hear how the agents are. A window's first job, whichever, does the same.
+    Hello
+    /// The panel opened or closed: the server is let go once none has been open for a while.
+    Visible(bool)
+    /// Find `agent`, start it and list its models. An empty `directory` is the home folder.
+    Connect { agent: companion.agents.Agent, directory: str, settings: Settings }
+    Send {
+        agent: companion.agents.Agent
+        text: str
+        active_path: Option<str>
+        tags: Vec<companion.types.ContextTag>
+        directory: str
+        settings: Settings
+        epoch: u64
+    }
+    /// Stop the reply. The number is the window's new epoch: a turn sent under an earlier one, and
+    /// still starting, knows that nothing waits for it.
+    Stop(u64)
+    NewChat(u64)
+    Review { permission_id: str, tool_call_id: str, decision: companion.types.Decision }
+    /// Run this chat, and new ones, on another model or at another effort.
+    SwitchModel { agent: companion.agents.Agent, value: str, settings: Settings }
+    SwitchEffort { agent: companion.agents.Agent, value: str }
+    /// OpenCode's model for new chats, as picked in Settings; None is its own default.
+    DefaultModel(Option<str>)
+    /// The window is gone, and its chat with it.
+    Close
+}
+
+/// What the service tells a window.
+pub enum Landed {
+    /// The reply in progress.
+    Update(companion.types.Update)
+    /// Shown under the conversation.
+    Error(str)
+    /// A decision on an edit didn't reach the agent. It can be made again while there's a
+    /// `permission_id`.
+    ReviewFailed { tool_call_id: str, permission_id: Option<str> }
+    /// The model and effort this window's own chat runs on.
+    Session(SessionModel)
+    /// How an agent is, and the models it offers, in every window.
+    State(AgentState)
+}
+
+@derive(Eq)
+pub struct AgentState {
+    pub agent: companion.agents.Agent
+    /// None until the first check finishes.
+    pub status: Option<companion.types.RuntimeStatus> = .None
+    pub models: companion.types.ModelState = companion.types.ModelState.loading()
+}
+
+/// What an agent's chat in one window runs on. The model list is shared by every window, but
+/// each window's chat keeps its own model and effort.
+@derive(Eq, Show)
+pub struct SessionModel {
+    pub agent: companion.agents.Agent
+    pub model: str
+    pub efforts: Vec<companion.types.EffortOption> = []
+    pub effort: Option<str> = .None
+}
+
+/// Shows it over the shared list, where it's for the agent shown.
+pub fn SessionModel.apply(s: SessionModel, agent: companion.agents.Agent, mut models: companion.types.ModelState) {
+    if s.agent != agent { return }
+    models.current = .Some(s.model.clone())
+    models.efforts = s.efforts.clone()
+    models.effort = s.effort.clone()
+}
+
+/// What the window shows, which goes along with a question.
+@derive(Eq)
+pub struct Context {
+    /// The document in front, and the name it goes by: a Notion page's title.
+    pub path: Option<str> = .None
+    pub name: Option<str> = .None
+    pub folder: Option<str> = .None
+    /// It's a saved Notion page. That is asked about by itself: neither the open folder nor the
+    /// documents attached with @ have anything to do with it.
+    pub page: bool = false
+}
+
+priv fn Context.directory(about: Context) -> str {
+    let folder: Option<str> = if about.page { .None } else { about.folder.clone() }
+    companion.logic.session_directory(about.path, folder, "")
+}
+
+/// Something a screen reader says; at once when it's `urgent`.
+@derive(Eq, Show)
+pub struct Said { pub text: str, pub urgent: bool }
+
+/// Which model picker is open: the composer's, or the one in Settings.
+@derive(Copy, Eq, Show)
+pub enum PickerFor { Composer, Settings }
+
+/// What the sample transcript shows.
+@derive(Eq)
+pub struct Sample {
+    pub agent: Option<companion.agents.Agent> = .None
+    /// "missing", "outdated", "failed", "empty", "working", or a finished turn.
+    pub state: str = ""
+    pub picker: Option<PickerFor> = .None
+}
+
+/// The sample `MDOW_COMPANION_AGENT`, `MDOW_COMPANION_STATE` and `MDOW_COMPANION_PICKER` ask for.
+pub fn Sample.from_env() -> Sample needs { std.sys.Env } {
+    let picker = std.sys.Env.var("MDOW_COMPANION_PICKER")
+    Sample {
+        agent: companion.agents.Agent.from_raw(std.sys.Env.var("MDOW_COMPANION_AGENT") ?? "")
+        state: std.sys.Env.var("MDOW_COMPANION_STATE") ?? ""
+        picker: match picker {
+            .None => .None
+            .Some(p) => .Some(if p == "settings" { .Settings } else { .Composer })
+        }
+    }
+}
+
+/// What a screen reader was told last.
+@derive(Eq)
+pub struct Told {
+    pub streaming: bool = false
+    pub review: Option<str> = .None
+    pub error: Option<str> = .None
+}
+
+pub struct Companion {
+    pub open: bool = false
+    /// What waits to be done. The loop takes these and hands them to [[companion.service.serve]].
+    pub jobs: Vec<Job> = [.Hello]
+    /// What a screen reader should say. The loop takes these after `poll`.
+    pub said: Vec<Said> = []
+    /// The agent this window's chats run on.
+    pub agent: companion.agents.Agent = .OpenCode
+    pub conversation: companion.conversation.Conversation = companion.conversation.Conversation.new()
+    pub status: Option<companion.types.RuntimeStatus> = .None
+    pub models: companion.types.ModelState = companion.types.ModelState.loading()
+    /// The folder the agent last worked in, for reconnecting. Empty is the home folder.
+    pub directory: str = ""
+    /// The panel's width as the user dragged it (clamp it when it's drawn).
+    pub width: f32 = DEFAULT_WIDTH
+    /// The composer should have the keyboard. The view takes this back once it does.
+    pub focus_composer: bool = false
+    /// Disclosures (reasoning, tool calls, sources) the user opened.
+    pub expanded: Set<str> = Set.new<str>()
+    /// Diffs shown in full (true) or cut to their preview (false), by card and file.
+    pub diff_open: Map<str, bool> = Map.new<str, bool>()
+    /// The open model picker.
+    pub picker: Option<PickerFor> = .None
+    /// The sample `demo` shows.
+    pub sample: Sample = Sample {}
+
+    // For this package. They're public only so that `Companion {}` can be written outside it.
+    /// The settings and the saved agent, as this window last saw them.
+    pub settings: Settings = Settings {}
+    pub saved: companion.agents.Agent = .OpenCode
+    pub landed: Vec<Landed> = []
+    /// How each agent is.
+    pub agents: Vec<AgentState> = []
+    pub session: Option<SessionModel> = .None
+    pub epoch: u64 = 0
+    /// Whether the service counts this panel as open.
+    pub visible: bool = false
+    pub clock: u64 = EPOCH
+    pub sampling: bool = false
+    pub resample: bool = false
+    pub told: Told = Told {}
+}
+
+/// Times in a conversation are the window's clock in ms, from this so that a sample can go back.
+priv const EPOCH: u64 = 1_000_000
+
+priv fn ms(now: f64) -> u64 { EPOCH + (std.num.max(now, 0.0) * 1000.0).to_u64() }
+
+/// A window's companion, on the saved agent and at the saved width.
+pub fn Companion.new(prefs: data.prefs.Prefs) -> Companion {
+    let saved = saved_agent(prefs)
+    Companion { agent: saved, saved, width: saved_width(prefs.companion_width), settings: Settings.of(prefs) }
+}
+
+priv fn saved_agent(prefs: data.prefs.Prefs) -> companion.agents.Agent {
+    companion.agents.Agent.from_raw(prefs.companion_agent) ?? .OpenCode
+}
+
+/// `width` within what the panel may be.
+pub fn saved_width(width: f32) -> f32 { std.num.clamp(width, MIN_WIDTH, MAX_WIDTH) }
+
+// MARK: Each turn of the loop
+
+/// Takes in what the service has to say. It shows at the next `poll`.
+pub fn Companion.land(mut c: Companion, move l: Landed) { c.landed.push(move l) }
+
+/// Folds in what landed. True when anything shown changed. `now` is the window's clock, in seconds.
+pub fn Companion.poll(mut c: Companion, now: f64) -> bool {
+    c.clock = ms(now)
+    let changed = false
+    if c.resample {
+        // The sample was made before the clock was known.
+        c.conversation = companion.conversation.Conversation.new()
+        c.fill_demo()
+        changed = true
+    }
+    let landed = std.mem.take(mut c.landed)
+    for l in move landed {
+        match move l {
+            .State(state) => if c.learn(move state) { changed = true }
+            other => {
+                changed = true
+                c.take(move other)
+            }
+        }
+    }
+    if c.open != c.visible && !c.sampling {
+        c.visible = c.open
+        c.jobs.push(.Visible(c.open))
+        if c.open && !c.is_available() { c.connect() }
+    }
+    c.tell()
+    changed
+}
+
+/// When to poll again: the working line's timer counts whole seconds while a reply streams in, so
+/// as the next one ticks over. In the window's clock.
+pub fn Companion.due(c: Companion, now: f64) -> Option<f64> {
+    if !c.open || !c.conversation.streaming { return .None }
+    let at = ms(now)
+    let into = at.saturating_sub(c.conversation.turn_started ?? at) % 1000
+    .Some(now + (1010 - into).to_f64() / 1000.0)
+}
+
+/// The whole seconds a turn has run for, for the working line.
+pub fn Companion.working_for(c: Companion, now: f64) -> Option<u64> {
+    let since = c.conversation.turn_started?
+    .Some(ms(now).saturating_sub(since) / 1000)
+}
+
+priv fn Companion.take(mut c: Companion, move l: Landed) {
+    match move l {
+        .Update(u) => c.conversation.apply(move u, c.clock)
+        .Error(e) => c.conversation.error = .Some(e)
+        .ReviewFailed { tool_call_id, permission_id } => {
+            let status: companion.types.ChangeStatus = if permission_id.is_some() { .Pending } else { .Failed }
+            c.conversation.mark_reviewed(tool_call_id, status, permission_id)
+        }
+        .Session(shown) => {
+            shown.apply(c.agent, mut c.models)
+            c.session = .Some(shown)
+        }
+        .State(_) => {}
+    }
+}
+
+/// Notes how an agent is. Whether that shows.
+priv fn Companion.learn(mut c: Companion, move state: AgentState) -> bool {
+    let agent = state.agent
+    c.agents.retain { known => known.agent != agent }
+    c.agents.push(move state)
+    if agent != c.agent || c.sampling { return false }
+    let (status, models) = c.known()
+    if status == c.status && models == c.models { return false }
+    c.status = move status
+    c.models = move models
+    true
+}
+
+/// How this window's agent is, as far as the window knows, with its own chat's model.
+priv fn Companion.known(c: Companion) -> (Option<companion.types.RuntimeStatus>, companion.types.ModelState) {
+    for state in c.agents {
+        if state.agent != c.agent { continue }
+        let models = state.models.clone()
+        if c.session is .Some(own) { own.apply(c.agent, mut models) }
+        return (state.status.clone(), models)
+    }
+    (.None, companion.types.ModelState.loading())
+}
+
+priv fn Companion.tell(mut c: Companion) {
+    let change = c.conversation.pending_change()
+    let review: Option<str> = if change is .Some(ch) { ch.permission_id.clone() } else { .None }
+    let error = c.conversation.error.clone()
+    let finished = c.told.streaming && !c.conversation.streaming && !c.conversation.messages.is_empty()
+        && c.conversation.messages[c.conversation.messages.len() - 1].status == .Some(.Complete)
+    if error is .Some(e) && error != c.told.error {
+        c.said.push(.{ text: e.clone(), urgent: true })
+    } else if review.is_some() && review != c.told.review {
+        let name = "a document"
+        if change is .Some(ch) {
+            if ch.files.len() == 1 { name = ch.files[0].display_path.clone() }
+            else if ch.files.len() > 1 { name = "${ch.files.len()} documents" }
+        }
+        c.said.push(.{ text: "Suggested edit to $name, waiting for review", urgent: true })
+    } else if finished {
+        c.said.push(.{ text: "Reply finished", urgent: false })
+    }
+    c.told = Told { streaming: c.conversation.streaming, review: move review, error: move error }
+}
+
+// MARK: The panel
+
+/// Shows or hides the panel. `path` and `folder` are what the window shows; the agent works in the
+/// folder, else the document's.
+pub fn Companion.toggle(mut c: Companion, prefs: data.prefs.Prefs, path: Option<str>, folder: Option<str>) {
+    c.settings = Settings.of(prefs)
+    if c.open { c.hide() } else { c.open = true }
+    c.directory = companion.logic.session_directory(path, folder, "")
+    if c.open { c.focus_composer = true }
+}
+
+pub fn Companion.hide(mut c: Companion) {
+    c.open = false
+    if c.picker == .Some(.Composer) { c.picker = .None }
+}
+
+/// Stops the reply, where Escape does that. Whether it did.
+pub fn Companion.escape(mut c: Companion) -> bool {
+    let stops = c.escape_stops()
+    if stops { c.stop() }
+    stops
+}
+
+pub fn Companion.escape_stops(c: Companion) -> bool {
+    c.open && c.conversation.streaming && c.conversation.pending_change().is_none()
+}
+
+/// Ends whatever runs for this window, which is closing. The loop still has to take `jobs`.
+pub fn Companion.shutdown(mut c: Companion) {
+    if c.conversation.streaming { c.stop() }
+    c.open = false
+    c.visible = false
+    c.reset_chat()
+    if c.saved != c.agent { c.adopt(c.saved) }
+    c.picker = .None
+    c.jobs.push(.Close)
+}
+
+/// Documents with an edit waiting for review, for marking their tabs.
+pub fn Companion.pending_review_paths(c: Companion) -> Vec<str> { c.conversation.pending_review_paths() }
+
+pub fn Companion.is_available(c: Companion) -> bool {
+    c.status is .Some(s) && s.availability == .Available
+}
+
+pub fn Companion.toggle_expanded(mut c: Companion, id: str) {
+    if !c.expanded.remove(id) { let _ = c.expanded.insert(id.clone()) }
+}
+
+// MARK: The chat
+
+/// Checks for the agent again and loads its models.
+pub fn Companion.connect(mut c: Companion) {
+    c.jobs.push(.Connect { agent: c.agent, directory: c.directory.clone(), settings: c.settings.clone() })
+}
+
+/// The documents attached with @ that go along with a question about what the window shows.
+/// They're back with the document they were attached to.
+pub fn Companion.tags(c: Companion, page: bool) -> Vec<companion.types.ContextTag> {
+    if page { [] } else { c.conversation.tags.clone() }
+}
+
+/// Sends `text` with what the window shows as context. `now` is the window's clock.
+pub fn Companion.send(mut c: Companion, prefs: data.prefs.Prefs, text: str, about: Context, now: f64) {
+    let trimmed = companion.outside.trim(text)
+    if trimmed.is_empty() || c.conversation.streaming { return }
+    c.clock = ms(now)
+    c.settings = Settings.of(prefs)
+    c.directory = about.directory()
+    c.conversation.append_user_message(trimmed)
+    let tags = c.tags(about.page)
+    let carried: Vec<str> = []
+    if about.path is .Some(path) { carried.push(about.name.clone() ?? companion.events.basename(path)) }
+    for t in tags { carried.push("@${companion.events.basename(t.path)}") }
+    if !carried.is_empty() { c.carries(std.text.join(carried, "  ")) }
+    c.conversation.begin_request(c.clock)
+    c.jobs.push(.Send {
+        agent: c.agent
+        text: trimmed
+        active_path: about.path.clone()
+        tags: move tags
+        directory: c.directory.clone()
+        settings: c.settings.clone()
+        epoch: c.epoch
+    })
+}
+
+/// Says what the last question carried.
+priv fn Companion.carries(mut c: Companion, what: str) {
+    let last = c.conversation.messages.len() - 1
+    c.conversation.messages[last].context = .Some(what.clone())
+}
+
+/// Stops the reply in progress.
+pub fn Companion.stop(mut c: Companion) {
+    c.epoch += 1
+    c.conversation.cancel_request()
+    c.jobs.push(.Stop(c.epoch))
+}
+
+/// Starts over, on the agent the settings name.
+pub fn Companion.new_chat(mut c: Companion, prefs: data.prefs.Prefs) {
+    c.reset_chat()
+    c.follow_default(prefs, true)
+}
+
+priv fn Companion.reset_chat(mut c: Companion) {
+    c.epoch += 1
+    c.conversation.reset()
+    c.expanded.clear()
+    c.diff_open.clear()
+    c.jobs.push(.NewChat(c.epoch))
+}
+
+/// Takes up changed settings. The saved agent reaches empty chats, and those of a settings
+/// `panel`, which has none; it never drops a chat.
+pub fn Companion.follow_default(mut c: Companion, prefs: data.prefs.Prefs, panel: bool) {
+    c.settings = Settings.of(prefs)
+    c.saved = saved_agent(prefs)
+    if (panel || c.conversation.messages.is_empty()) && c.saved != c.agent { c.switch_to(c.saved) }
+}
+
+/// Accepts (once) or declines a suggested edit.
+pub fn Companion.review(mut c: Companion, permission_id: str, decision: companion.types.Decision) {
+    let .Some(change) = c.conversation.change(permission_id) else { return }
+    c.conversation.error = .None
+    // Hide the buttons right away; the agent confirms with applied or rejected events.
+    let status: companion.types.ChangeStatus = if decision == .Reject { .Rejected } else { .Pending }
+    c.conversation.mark_reviewed(change.tool_call_id, status, .None)
+    c.jobs.push(.Review { permission_id: permission_id.clone(), tool_call_id: change.tool_call_id.clone(), decision })
+}
+
+// MARK: Agents and models. These change the settings: call them inside `Store.update`.
+
+/// Runs this window's chats on `agent`, from a new chat, and makes it the default.
+pub fn Companion.choose_agent(mut c: Companion, mut prefs: data.prefs.Prefs, agent: companion.agents.Agent) {
+    if agent == c.agent { return }
+    if c.conversation.streaming { c.stop() }
+    prefs.companion_agent = agent.raw()
+    c.new_chat(prefs)
+    if c.agent != agent { c.switch_to(agent) }
+}
+
+/// Runs this chat and new ones on `value`, if the agent still offers it.
+pub fn Companion.select_model(mut c: Companion, mut prefs: data.prefs.Prefs, value: str) {
+    let named = c.agent.is_acp() || companion.client.ModelRef.parse(value).is_some()
+    if !named || !c.models.has(value) {
+        c.conversation.error = .Some("$value isn’t available any more. Choose another model.")
+        return
+    }
+    if c.agent.is_acp() { prefs.companion_agent_models.insert(c.agent.raw(), value.clone()) }
+    else { prefs.companion_model = .Some(value.clone()) }
+    c.settings = Settings.of(prefs)
+    c.conversation.error = .None
+    c.models.current = .Some(value.clone())
+    c.jobs.push(.SwitchModel { agent: c.agent, value: value.clone(), settings: c.settings.clone() })
+}
+
+/// Runs the current model at `value`, here and in new chats.
+pub fn Companion.select_effort(mut c: Companion, mut prefs: data.prefs.Prefs, value: str) {
+    let .Some(model) = c.models.current.clone() else { return }
+    prefs.companion_efforts.insert("${c.agent.raw()}/$model", value.clone())
+    c.settings = Settings.of(prefs)
+    c.models.effort = .Some(value.clone())
+    c.jobs.push(.SwitchEffort { agent: c.agent, value: value.clone() })
+}
+
+/// OpenCode's model for new chats, from Settings. None is OpenCode's own default.
+pub fn Companion.set_default_model(mut c: Companion, mut prefs: data.prefs.Prefs, value: Option<str>) {
+    prefs.companion_model = value.clone()
+    c.settings = Settings.of(prefs)
+    c.jobs.push(.DefaultModel(value.clone()))
+}
+
+priv fn Companion.switch_to(mut c: Companion, agent: companion.agents.Agent) {
+    if c.sampling { return }
+    c.adopt(agent)
+    if c.open { c.connect() }
+}
+
+priv fn Companion.adopt(mut c: Companion, agent: companion.agents.Agent) {
+    c.agent = agent
+    c.session = .None
+    let (status, models) = c.known()
+    c.status = move status
+    c.models = move models
+}
+
+// MARK: A sample transcript, for pictures and for timing
+
+/// Opens the panel on the sample transcript (the `companion-demo` scene), as `sample` says.
+pub fn Companion.demo(mut c: Companion) {
+    c.open = true
+    c.sampling = true
+    c.fill_demo()
+    c.resample = true
+}
+
+/// Opens the panel ready for a first question (the `notion-companion` scene).
+pub fn Companion.demo_ready(mut c: Companion) {
+    c.demo()
+    c.resample = false
+    c.conversation = companion.conversation.Conversation.new()
+}
+
+priv fn option(agent: companion.agents.Agent, provider: str, provider_name: str, id: str, name: str) -> companion.types.ModelOption {
+    .{
+        value: if agent.is_acp() { id.clone() } else { "$provider/$id" }
+        name: name.clone()
+        provider_id: provider.clone()
+        provider_name: provider_name.clone()
+    }
+}
+
+priv fn models(agent: companion.agents.Agent) -> companion.types.ModelState {
+    let (options, current): (Vec<companion.types.ModelOption>, str) = match agent {
+        .Codex => ([
+            option(agent, "OpenAI", "OpenAI", "gpt-6-codex", "GPT-6 Codex"),
+            option(agent, "OpenAI", "OpenAI", "gpt-6", "GPT-6"),
+            option(agent, "OpenAI", "OpenAI", "gpt-6-mini", "GPT-6 Mini"),
+        ], "gpt-6-codex")
+        .OpenCode => ([
+            option(agent, "opencode", "OpenCode Zen", "claude-sonnet-5-5", "Claude Sonnet 5.5"),
+            option(agent, "opencode", "OpenCode Zen", "gpt-6", "GPT-6"),
+            option(agent, "openrouter", "OpenRouter", "deepseek-v4", "DeepSeek V4"),
+        ], "opencode/claude-sonnet-5-5")
+        _ => ([
+            option(agent, "Anthropic", "Anthropic", "claude-opus-5-5", "Claude Opus 5.5"),
+            option(agent, "Anthropic", "Anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5"),
+            option(agent, "Anthropic", "Anthropic", "claude-haiku-5-5", "Claude Haiku 5.5"),
+        ], "claude-sonnet-5-5")
+    }
+    let state = companion.types.ModelState { options, current: .Some(current), stale: false }
+    if agent.is_acp() {
+        state.efforts = [.{ value: "low", name: "Low" }, .{ value: "medium", name: "Medium" }, .{ value: "high", name: "High" }]
+        state.effort = .Some("medium")
+    }
+    state
+}
+
+priv const REPLY: str = """
+    **Mdow** is a calm reader for Markdown and HTML.
+
+    - Native apps for *Mac* and *Linux*
+    - Renders `mermaid` diagrams and math
+
+    | System | Package |
+    | --- | --- |
+    | Linux | AppImage |
+    | macOS | `Mdow.app` |
+
+    The [install guide](docs/install.md) has the details, and [OpenCode's docs](https://opencode.ai/docs) cover the companion.
+
+    ```sh
+    pnpm run dev
+    ```
+
+    I fixed the typo below.
+    """
+
+priv const PATCH: str = "--- README.md\n+++ README.md\n@@ -1,4 +1,4 @@\n # Mdow\n \n-A quiet reader for Markdwon.\n+A quiet reader for Markdown.\n Open a folder to browse it.\n"
+
+priv fn Companion.fill_demo(mut c: Companion) {
+    c.resample = false
+    if c.sample.agent is .Some(agent) { c.agent = agent }
+    c.picker = c.sample.picker
+    let missing: Option<companion.types.Availability> = match c.sample.state {
+        "missing" => .Some(.Missing)
+        "outdated" => .Some(.Outdated)
+        "failed" => .Some(.Failed)
+        _ => .None
+    }
+    if missing is .Some(availability) {
+        let version: Option<str> = if availability == .Outdated { .Some("1.18.34") } else { .None }
+        c.status = .Some(.{ availability, version })
+        return
+    }
+    c.status = .Some(.{ availability: .Available, version: if c.agent.is_acp() { .None } else { .Some("2.2.6") } })
+    c.models = models(c.agent)
+    if c.sample.state == "empty" { return }
+    let now = c.clock
+    c.conversation.append_user_message("Summarize this document, then fix the typo in the intro.")
+    c.carries("README.md")
+    c.conversation.begin_request(now)
+    c.conversation.apply(.Thinking("The user wants a summary and a fix. I’ll read the README first, then look for the typo."), now)
+    let last = c.conversation.messages.len() - 1
+    c.conversation.messages[last].thinking.insert(0, .{ from: now - 6_000, to: now })
+    let read = companion.types.ToolPart.new("t1", "Read README.md", .Completed)
+    read.kind = .Some("read")
+    read.input = .Some("{\n  \"path\": \"README.md\"\n}")
+    read.output = .Some("1: # Mdow")
+    let search = companion.types.ToolPart.new("t2", "Searched for “Markdwon”", .Completed)
+    search.kind = .Some("search")
+    let updates: Vec<companion.types.Update> = [
+        .ThinkingDone,
+        .Tool(read),
+        .Tool(search),
+        .Citation(.{ source_id: "read:/README.md", path: "/README.md", label: "README.md" }),
+        .Delta(REPLY),
+        .Change {
+            tool_call_id: "e1"
+            permission_id: .Some("per_demo")
+            status: .Pending
+            files: .Some([.{ path: "/README.md", display_path: "README.md", patch: PATCH, additions: 1, deletions: 1, status: .Modified }])
+            error: .None
+        },
+    ]
+    for u in move updates { c.conversation.apply(move u, now) }
+    if c.sample.state != "working" { return }
+    c.conversation.apply(companion.types.Update.change("e1", .Applied), now)
+    c.conversation.apply(.Done("x"), now)
+    c.conversation.append_user_message("Is the install section still right for Linux?")
+    c.carries("README.md")
+    c.conversation.begin_request(now - 7_000)
+    let reading = companion.types.ToolPart.new("t3", "Read docs/install.md", .Running)
+    reading.kind = .Some("read")
+    c.conversation.apply(.Tool(reading), now)
+}
+
+/// A long chat for benchmarks: `turns` finished turns, then one streaming in.
+pub fn Companion.bench_transcript(mut c: Companion, turns: u64) {
+    c.open = true
+    c.sampling = true
+    for _ in 0..turns {
+        c.fill_demo()
+        c.conversation.apply(.Done("x"), c.clock)
+    }
+    c.conversation.append_user_message("And the rest?")
+    c.conversation.begin_request(c.clock)
+}
+
+/// One more word of the reply streaming in.
+pub fn Companion.bench_word(mut c: Companion) { c.conversation.apply(.Delta("word "), c.clock) }

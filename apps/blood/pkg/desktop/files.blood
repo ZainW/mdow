@@ -1,0 +1,137 @@
+namespace desktop
+
+pub struct FileFilter {
+    pub name: str
+    pub extensions: Vec<str>
+}
+
+pub struct FileDialogOptions {
+    pub title: str = ""
+    pub directory: Option<str> = .None
+    pub file_name: Option<str> = .None
+    pub filters: Vec<FileFilter> = []
+    /// A Wayland exported parent identifier (including `wayland:`), if the app has one.
+    pub parent: str = ""
+}
+
+pub fn FileDialogOptions.filter(move o: FileDialogOptions, name: str, extensions: [str]) -> FileDialogOptions {
+    o.filters.push(FileFilter { name: name.clone(), extensions: extensions.to_vec() })
+    move o
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    NoBus
+    Disconnected
+    TimedOut
+    Protocol
+    BadPath(str)
+    Refused { name: str, detail: str }
+}
+
+pub fn open_file(o: FileDialogOptions) -> Option<str>
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { Error, std.sys.IoError, dbus.Bad } {
+    file_dialog(o, "OpenFile", false)?
+}
+
+pub fn open_folder(o: FileDialogOptions) -> Option<str>
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { Error, std.sys.IoError, dbus.Bad } {
+    file_dialog(o, "OpenFile", true)?
+}
+
+pub fn save_file(o: FileDialogOptions) -> Option<str>
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { Error, std.sys.IoError, dbus.Bad } {
+    file_dialog(o, "SaveFile", false)?
+}
+
+priv fn file_dialog(o: FileDialogOptions, method: str, directory: bool) -> Option<str>
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { Error, std.sys.IoError, dbus.Bad } {
+    let result = portal_request("org.freedesktop.portal.FileChooser", method, [dbus.text(o.parent), dbus.text(o.title)], file_options(o, directory, method == "SaveFile")?)?
+    if result is .None { return .None }
+    let values = result ?? fail Error.Protocol
+    let uris = values.lookup("uris") ?? fail Error.Protocol
+    let items = uris.bare().items() ?? fail Error.Protocol
+    if items.len() != 1 { fail Error.Protocol }
+    let uri = (items[0].as_str() ?? fail Error.Protocol).to_owned()
+    .Some(file_path(uri)?)
+}
+
+priv fn file_options(o: FileDialogOptions, directory: bool, save: bool) -> Vec<dbus.Entry> fails { Error } {
+    let entries: Vec<dbus.Entry> = []
+    if directory { entries.push(dbus.entry("directory", .Bool(true))) }
+    if o.directory is .Some(path) {
+        if !path.starts_with("/") || path.contains("\0") { fail Error.BadPath(path.clone()) }
+        let bytes = std.bytes.of_str(path)
+        bytes.push(0)
+        entries.push(dbus.entry("current_folder", .Bytes(move bytes)))
+    }
+    if save && o.file_name is .Some(name) { entries.push(dbus.entry("current_name", dbus.text(name))) }
+    let filters: Vec<dbus.Value> = []
+    for filter in o.filters {
+        let globs: Vec<dbus.Value> = []
+        for ext in filter.extensions {
+            globs.push(.Struct([.U32(0), .Str("*.$ext")]))
+        }
+        if !globs.is_empty() {
+            filters.push(.Struct([dbus.text(filter.name), .Array { item: "(us)", items: move globs }]))
+        }
+    }
+    if !filters.is_empty() {
+        entries.push(dbus.entry("filters", .Array { item: "(sa(us))", items: move filters }))
+    }
+    move entries
+}
+
+/// Converts a local file URI to a path. URI quoting is byte-based; `+` is literal.
+pub fn file_path(uri: str) -> str fails { Error } {
+    let start: u64 = if uri.starts_with("file:///") { 7 } else if uri.starts_with("file://localhost/") { 16 }
+        else { fail Error.BadPath(uri.clone()) }
+    if uri.contains("#") || uri.contains("?") { fail Error.BadPath(uri.clone()) }
+    let quoted: view str = uri[start..]
+    let bytes = std.enc.percent_decode_bytes(quoted) ?? fail Error.BadPath(uri.clone())
+    let path = std.text.from_utf8_slice(bytes) ?? fail Error.BadPath(uri.clone())
+    if path.contains("\0") { fail Error.BadPath(uri.clone()) }
+    move path
+}
+
+/// Makes the local URI for FileManager1 and the default-app launcher.
+pub fn file_uri(path: str) -> str fails { Error } {
+    if !path.starts_with("/") || path.contains("\0") { fail Error.BadPath(path.clone()) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("file://")
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '/' || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_hex(b.to_u64(), 2, .Upper)
+        }
+    }
+    out.to_str() ?? fail Error.BadPath(path.clone())
+}
+
+/// Open a linked document in its registered application. The portal's OpenFile requires
+/// Unix-descriptor passing; `xdg-open` is the Linux desktop's path-based entry point.
+/// Executable files and folders are only revealed.
+pub fn open_path(path: str)
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process }
+    fails { Error, std.sys.IoError, dbus.Bad, std.sys.Nonzero } {
+    let _ = file_uri(path)?
+    let stat = std.sys.Fs.stat(path)?
+    let extension = std.path.extension(path) ?? ""
+    let ext = extension.lower()
+    let runnable = ext is "app" | "command" | "sh" | "zsh" | "bash" | "tool" | "pkg" | "mpkg" | "terminal" | "scpt" | "workflow" | "action"
+    if stat.kind is .Dir || (stat.mode & 0o111u16) != 0 || runnable {
+        reveal_path(path)?
+        return
+    }
+    let cmd = std.sys.command("xdg-open")
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.Process.run(cmd)?
+}

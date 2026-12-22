@@ -1,0 +1,324 @@
+/// What Rune leaves to the app on each system: the default text editor, where settings live, and
+/// how shortcuts are written.
+namespace data.platform
+
+pub const MAC: bool = std.os.target() is .MacOs
+pub const WINDOWS: bool = std.os.target() is .Windows
+
+/// The app's id to the desktop: its entry, its icon and its window's class.
+pub const APP_ID: str = "com.zain.mdow-blood"
+/// How every Mdow's desktop entry begins, the Rust app's too.
+priv const ANY_MDOW: str = "com.zain.mdow"
+
+/// The user's home folder.
+pub fn home() -> str needs { std.sys.Env } {
+    std.sys.Env.var(if WINDOWS { "USERPROFILE" } else { "HOME" }) ?? ""
+}
+
+/// A file to hand to another program, for `Desktop.launch`: what a handler decides, and a worker
+/// does.
+@derive(Eq)
+pub enum Launch {
+    /// In the default text editor.
+    Editor(str)
+    /// In the app for its type.
+    Open(str)
+    /// Shown in the file manager.
+    Reveal(str)
+}
+
+/// Opens the file in the default text editor.
+pub fn open_in_editor(path: str) -> Launch { .Editor(path.clone()) }
+
+/// Opens a linked file in its app, but only shows apps, folders, scripts and other executables in
+/// the file manager: a link in a document should never run something.
+pub fn open_with_default_app(path: str) -> Launch needs { std.sys.Fs } {
+    let ext = (data.paths.extension(path) ?? "").ascii_lower_str()
+    if data.paths.is_dir(path) || runs(path, ext) { .Reveal(path.clone()) } else { .Open(path.clone()) }
+}
+
+priv const RUNNABLE: [str; 12] = [
+    "app", "command", "sh", "zsh", "bash", "tool", "pkg", "mpkg", "terminal", "scpt", "workflow", "action",
+]
+
+/// The ones Windows only shows something for. It goes by the extension, and too many of them run
+/// something to list.
+priv const SHOWN: [str; 48] = [
+    "txt", "text", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "pdf", "rtf",
+    "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "png", "jpg",
+    "jpeg", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff", "heic", "svg", "mp3", "m4a",
+    "wav", "flac", "ogg", "opus", "mp4", "m4v", "mov", "mkv", "webm", "avi", "zip", "7z",
+]
+
+/// Whether opening the file could run it.
+priv fn runs(path: str, ext: str) -> bool needs { std.sys.Fs } {
+    if WINDOWS { return !data.files.among(ext, SHOWN) }
+    if data.files.among(ext, RUNNABLE) { return true }
+    try {
+        let meta = data.paths.metadata(path)?
+        meta.kind is .File && meta.mode & 0o111 != 0
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// The desktop around the app. Each of these may wait on another program, so a worker calls them.
+pub shareable service Desktop {
+    /// Opens a link in its app, the browser for most. Whether something took it.
+    fn open_url(url: str) -> bool
+    /// Shows a file in the file manager. Whether something took it.
+    fn reveal(path: str) -> bool
+    /// Does what a handler decided. An `Err` is for the person; Rust says nothing when one fails.
+    fn launch(l: Launch) -> Result<(), str>
+    /// The documents picked in the system's dialog; none if it was cancelled.
+    fn pick_files() -> Vec<str>
+    /// The folder picked in the system's dialog.
+    fn pick_folder() -> Vec<str>
+}
+
+/// How long a helper is waited for. Most hand over to another program and exit at once, and one
+/// that did isn't left a zombie.
+priv const HANDOVER: u64 = 2_000_000_000
+
+/// The desktop itself. What Rust does through Rune: `xdg-open`, the file manager over D-Bus, and
+/// the portal's dialogs. Workers can't share the environment, which says where the session's bus
+/// is, so `env` is a copy of it: `Desktop.Live(std.sys.Env.snapshot())`.
+pub layer Desktop.Live(move env: std.sys.EnvMap): Desktop needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    fn open_url(url: str) -> bool { open_with_system(url) }
+    fn reveal(path: str) -> bool { show(path, env) }
+    fn launch(l: Launch) -> Result<(), str> {
+        match l {
+            .Editor(path) => if edit(path) { .Ok(()) } else { .Err("Couldn’t open a text editor.") }
+            .Open(path) => if open_with_system(path) { .Ok(()) } else { .Err("Couldn’t open the file.") }
+            .Reveal(path) => if show(path, env) { .Ok(()) } else { .Err("Couldn’t open the folder.") }
+        }
+    }
+    fn pick_files() -> Vec<str> {
+        let extensions = data.files.MD_EXTENSIONS.to_vec()
+        for e in data.files.HTML_EXTENSIONS { extensions.push(e.clone()) }
+        pick(desktop.FileDialogOptions { title: "Open" }.filter("Documents", extensions), false, env)
+    }
+    fn pick_folder() -> Vec<str> { pick(desktop.FileDialogOptions { title: "Open Folder" }, true, env) }
+}
+
+/// What was picked in the system's dialog: nothing if it was cancelled or couldn't be shown.
+priv fn pick(options: desktop.FileDialogOptions, folder: bool, env: std.sys.EnvMap) -> Vec<str>
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let path = provide { std.sys.Env.Fixed(env.clone()) } {
+        try { if folder { desktop.open_folder(options)? } else { desktop.open_file(options)? } } catch { _ => .None }
+    }
+    if path is .Some(p) { [p] } else { [] }
+}
+
+priv fn open_with_system(what: str) -> bool needs { std.sys.Process } {
+    run(if MAC { "/usr/bin/open" } else { "xdg-open" }, [what.clone()])
+}
+
+/// Shows a file in the file manager, or its folder where the file manager can't be asked for that.
+priv fn show(path: str, env: std.sys.EnvMap) -> bool
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    if MAC { return run("/usr/bin/open", ["-R", path.clone()]) }
+    let shown = provide { std.sys.Env.Fixed(env.clone()) } { try { desktop.reveal_path(path)?; true } catch { _ => false } }
+    if shown { return true }
+    open_with_system(data.paths.parent(path) ?? path.clone())
+}
+
+/// Runs a helper and forgets it: nothing to read back, and a failure leaves things as they were.
+priv fn run(program: str, args: [str]) -> bool needs { std.sys.Process } {
+    let command = std.sys.Command { args: args.to_vec(), ..std.sys.command(program) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = try { std.sys.spawn_io(command, options)? } catch { std.sys.IoError { .. } => return false }
+    let ended = try { child.wait_within(HANDOVER)? } catch { std.sys.IoError { .. } => .None }
+    if ended is .Some(_) {
+        let _ = try child.wait()
+        return true
+    }
+    match child.detach() {
+        .Ok(_) => {}
+        .Err(e) => { let std.sys.IoDetachError { child: held, .. } = e; held.abort() }
+    }
+    true
+}
+
+/// The desktop entry that opens a type by default, like `org.gnome.TextEditor.desktop`.
+priv fn default_app(mime: str) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.Command { args: ["query", "default", mime.clone()], stderr: .Null, ..std.sys.command("xdg-mime") }
+    let out = try { std.sys.Process.run_status(command)? } catch { std.sys.IoError { .. } => return .None }
+    let name = data.space.trim(out.stdout)
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+/// What opens a file to edit it where Omarchy doesn't say, given the default apps for plain text
+/// and for markdown: a program and its arguments, each to try if the one before won't start.
+priv fn editors(path: str, plain: Option<str>, markdown: Option<str>) -> Vec<(str, Vec<str>)> {
+    let out: Vec<(str, Vec<str>)> = []
+    // The app for plain text is the editor. The app for markdown may well be Mdow itself, and
+    // opening the file there again isn't editing it.
+    if plain is .Some(app) && !app.starts_with(ANY_MDOW) {
+        let name = if app.ends_with(".desktop") { app[..app.len() - 8].clone() } else { app.clone() }
+        out.push(("gtk-launch", [name, path.clone()]))
+    }
+    if !(markdown is .Some(app) && app.starts_with(ANY_MDOW)) { out.push(("xdg-open", [path.clone()])) }
+    out
+}
+
+/// Whether an editor took it.
+priv fn edit(path: str) -> bool needs { std.sys.Process } {
+    if MAC { return run("/usr/bin/open", ["-t", path.clone()]) }
+    // Omarchy knows the editor.
+    if run("omarchy-launch-editor", [path.clone()]) { return true }
+    for (program, args) in editors(path, default_app("text/plain"), default_app("text/markdown")) {
+        if run(program, args) { return true }
+    }
+    false
+}
+
+/// `size` within `screen`, and whether it's too tight to leave the place to Windows, which steps
+/// each window down and right of the last.
+priv fn fit(size: (f32, f32), screen: (f32, f32)) -> ((f32, f32), bool) {
+    let margin: f32 = 32.0
+    let steps: f32 = 240.0
+    let fitted = (std.num.min(size.0, screen.0 - margin), std.num.min(size.1, screen.1 - margin))
+    (fitted, size.0 + steps > screen.0 || size.1 + steps > screen.1)
+}
+
+/// The size to open a window at, and whether to centre it, given the main screen less its taskbar
+/// where it's known. Windows opens one at the size asked for however small the screen, with the
+/// close button past its edge.
+pub fn window_fit(size: (f32, f32), work_area: Option<(f32, f32)>) -> ((f32, f32), bool) {
+    if WINDOWS && work_area is .Some(screen) { fit(size, screen) } else { (size, false) }
+}
+
+/// The folder `name` says, if it's a full path; else `usual` in the home folder.
+priv fn base_dir(name: str, usual: str) -> str needs { std.sys.Env } {
+    let dir = std.sys.Env.var(name) ?? ""
+    if data.paths.is_absolute(dir) { dir } else { data.paths.join(home(), usual) }
+}
+
+/// Where settings are kept: Application Support on macOS, AppData on Windows, the XDG config
+/// folder elsewhere. A folder of this app's own, not the Rust one's.
+pub fn settings_file() -> str needs { std.sys.Env } {
+    if MAC { return mac_settings_file(home()) }
+    if WINDOWS { return data.paths.join(base_dir("APPDATA", "AppData/Roaming"), "Mdow Blood/settings.json") }
+    data.paths.join(base_dir("XDG_CONFIG_HOME", ".config"), "mdow-blood/settings.json")
+}
+
+/// Where what Mdow saves for itself is kept: beside the settings on macOS, the part of AppData
+/// that stays on this computer on Windows, the XDG data folder elsewhere.
+pub fn data_dir() -> str needs { std.sys.Env } {
+    if MAC { return data.paths.join(home(), "Library/Application Support/Mdow Blood") }
+    if WINDOWS { return data.paths.join(base_dir("LOCALAPPDATA", "AppData/Local"), "Mdow Blood") }
+    data.paths.join(base_dir("XDG_DATA_HOME", ".local/share"), "mdow-blood")
+}
+
+priv const LEGACY_MAC_SETTINGS: str = "Library/Application Support/Mdow Rune/settings.json"
+
+priv fn mac_settings_file(home: str) -> str { data.paths.join(home, "Library/Application Support/Mdow Blood/settings.json") }
+
+pub fn migrate_settings() needs { std.sys.Env, std.sys.Fs } {
+    if MAC && std.sys.Env.var("HOME") is .Some(home) { let _ = try migrate_mac_settings(home) }
+}
+
+priv fn migrate_mac_settings(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let previous = data.paths.join(home, LEGACY_MAC_SETTINGS)
+    let current = mac_settings_file(home)
+    if data.paths.exists(current) || !data.paths.is_file(previous) { return }
+    std.sys.Fs.make_dir_all(data.paths.parent(current) ?? home.clone())?
+    publish_new(previous, current)?
+}
+
+/// Copies `src` to `dst`, whole or not at all, and never over a file that's there.
+priv fn publish_new(src: str, dst: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let staged = "$dst.staged"
+    defer { let _ = try std.sys.Fs.remove(staged) }
+    std.sys.Fs.write_atomic(staged, std.sys.Fs.read(src)?.view_of())?
+    std.sys.Fs.link_os(std.path.OsPath.from_str(staged), std.path.OsPath.from_str(dst))?
+}
+
+pub const SHOW_IN_FILES: str = if MAC { "Show in Finder" } else if WINDOWS { "Show in File Explorer" } else { "Show in File Manager" }
+
+@derive(Copy, Eq)
+pub enum KeyPlatform { Mac, Windows, Linux }
+
+pub fn KeyPlatform.current() -> KeyPlatform { if MAC { .Mac } else if WINDOWS { .Windows } else { .Linux } }
+
+/// How shortcuts read here: "⇧⌘O" for "mod+shift+o" on macOS, "Ctrl+Shift+O" elsewhere. `specs` can
+/// have alternatives ("a or b") and a range ("a–b"). Nothing for one that isn't a shortcut.
+pub fn keys(specs: str) -> str { keys_on(specs, KeyPlatform.current()) }
+
+priv fn keys_on(specs: str, platform: KeyPlatform) -> str {
+    let range: Vec<str> = []
+    for list in specs.split("–") {
+        let any: Vec<str> = []
+        for spec in list.split(" or ") { any.push(std.text.join(keycaps_on(spec, platform), if platform is .Mac { "" } else { "+" })) }
+        range.push(std.text.join(any, " or "))
+    }
+    std.text.join(range, "–")
+}
+
+/// One shortcut's keys, each as its keycap reads: "Ctrl", "Shift", "O".
+pub fn keycaps(spec: str) -> Vec<str> { keycaps_on(spec, KeyPlatform.current()) }
+
+/// A key that has a name: its names in a shortcut, and what it's called on macOS and elsewhere.
+priv const NAMED: [(str, str, str); 20] = [
+    ("enter", "↩", "Enter"), ("return", "↩", "Enter"), ("tab", "⇥", "Tab"), ("escape", "⎋", "Esc"), ("esc", "⎋", "Esc"),
+    ("backspace", "⌫", "Backspace"), ("delete", "⌦", "Delete"), ("home", "↖", "Home"), ("end", "↘", "End"),
+    ("pageup", "⇞", "Page Up"), ("pagedown", "⇟", "Page Down"), ("left", "←", "←"), ("right", "→", "→"),
+    ("up", "↑", "↑"), ("down", "↓", "↓"), ("space", "Space", "Space"), ("plus", "+", "+"), ("comma", ",", ","),
+    ("minus", "-", "-"), ("equal", "=", "="),
+]
+
+priv fn keycaps_on(from: str, platform: KeyPlatform) -> Vec<str> {
+    let mac = platform is .Mac
+    let spec = from.clone()
+    // ⌃⌘ has no counterpart where ⌘ is Ctrl: these are the Linux app's keys for them.
+    if !mac && spec.starts_with("mod+ctrl+") { spec = if spec == "mod+ctrl+s" { "mod+b" } else { "mod+alt+${spec[9..]}" } }
+    let mod = false
+    let ctrl = false
+    let alt = false
+    let shift = false
+    let sup = false
+    let key = ""
+    for part in spec.split("+") {
+        match part {
+            "mod" => mod = true
+            "ctrl" => ctrl = true
+            "alt" => alt = true
+            "shift" => shift = true
+            "super" => sup = true
+            _ => {
+                if !key.is_empty() { return [] }
+                key = label(part, mac)
+                if key.is_empty() { return [] }
+            }
+        }
+    }
+    if key.is_empty() { return [] }
+    let caps: Vec<str> = []
+    if mac {
+        // Apple's order.
+        if ctrl { caps.push("⌃") }
+        if alt { caps.push("⌥") }
+        if shift { caps.push("⇧") }
+        if mod || sup { caps.push("⌘") }
+    } else {
+        if mod || ctrl { caps.push("Ctrl") }
+        if alt { caps.push("Alt") }
+        if shift { caps.push("Shift") }
+        if sup { caps.push(if platform is .Windows { "Win" } else { "Super" }) }
+    }
+    caps.push(key)
+    caps
+}
+
+priv fn label(key: str, mac: bool) -> str {
+    for (name, on_mac, elsewhere) in NAMED {
+        if name == key { return if mac { on_mac.clone() } else { elsewhere.clone() } }
+    }
+    let digits = if key.len() >= 2 && key.byte(0) == 'f' { key[1..].clone() } else { "" }
+    let n = std.num.parse_u64(digits) ?? 0
+    if n >= 1 && n <= 24 { return "F$n" }
+    if key.len() == 1 { key.ascii_upper_str() } else { "" }
+}
+
+/// Whether the last session's windows come back. macOS has a setting for it; Linux and Windows
+/// desktops don't, and there they do.
+pub fn keeps_windows() -> bool { true }
