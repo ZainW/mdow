@@ -912,3 +912,256 @@ pub fn Client.exit(mut c: Client, errors: str) -> Output {
     c.codex.threads.clear()
     out
 }
+
+// The worker owns every pipe. Only Job and Landed cross the thread boundary.
+pub shareable service Wake {
+    fn notify();
+}
+
+pub fn Launch.new(agent: companion.agents.Agent, program: Vec<str>, path: str, page: bool) -> Launch needs { std.sys.Env } {
+    let cmd = std.sys.argv_command(program)
+    cmd.cwd = companion.logic.home()
+    let env: Vec<str> = ["PATH=$path", "NO_COLOR=1"]
+    if agent == .Claude { env.push("CLAUDE_AGENT_SDK_CLIENT_APP=Mdow") }
+    for pair in std.sys.Env.vars_bytes() {
+        let .Ok(k) = try pair.key.to_str() else { continue }
+        if k is "PATH" | "NO_COLOR" { continue }
+        if agent == .Claude && k is "CLAUDECODE" | "CLAUDE_AGENT_SDK_CLIENT_APP" { continue }
+        if (try pair.value.to_str()) is .Ok(v) { env.push("$k=$v") }
+    }
+    cmd.env = .Some(env)
+    .{ agent, command: cmd, page }
+}
+
+priv struct Trace { file: Option<std.os.Fd> }
+
+priv fn trace() -> Trace needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = std.sys.Env.var("MDOW_ACP_LOG") else { return .{ file: .None } }
+    .{ file: (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o666)).ok() }
+}
+
+priv fn record(log: Trace, direction: str, line: str) needs { std.sys.Fs } {
+    if log.file is .Some(file) {
+        std.sys.Fs.write_all(file, "$direction$line\n") catch { std.sys.IoError { .. } => return }
+    }
+}
+
+priv fn emit(output: std.sync.Channel<Landed>, move event: Landed) needs { Wake } {
+    if output.send(move event).is_ok() { Wake.notify() }
+}
+
+priv struct Lines {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    scanned: u64 = 0
+}
+
+// Scan each byte once, even for a very long JSON object. Decode only whole lines:
+// a pipe read can stop in the middle of a UTF-8 scalar.
+priv fn drain(mut lines: Lines, eof: bool) -> Vec<std.bytes.Bytes> {
+    let ready: Vec<std.bytes.Bytes> = []
+    let start: u64 = 0
+    let bytes = lines.bytes.view_of()
+    for i in lines.scanned..bytes.len() {
+        if bytes[i] != '\n' { continue }
+        if i > start {
+            let line = std.bytes.Bytes.new()
+            line.push_bytes(bytes[start..i])
+            ready.push(line)
+        }
+        start = i + 1
+    }
+    if eof && start < bytes.len() {
+        let last = std.bytes.Bytes.new()
+        last.push_bytes(bytes[start..])
+        ready.push(last)
+        start = bytes.len()
+    }
+    if start > 0 { lines.bytes.consume(start) }
+    lines.scanned = lines.bytes.len()
+    ready
+}
+
+priv struct Running {
+    client: Client
+    child: std.sys.IoChild
+    keys: Set<u64> = Set.new<u64>()
+    send: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    lines: Lines = Lines {}
+    errors: str = ""
+    exited: bool = false
+}
+
+priv fn Running.accept(mut r: Running, move out: Output, log: Trace, output: std.sync.Channel<Landed>) needs { std.sys.Fs, Wake } {
+    let checks = std.mem.take(mut out.checks)
+    for check in checks { r.client.inspect(check, mut out) }
+    let Output { lines, landed, .. } = move out
+    for line in lines {
+        record(log, ">> ", line)
+        r.send.push_str(line)
+        r.send.push_byte('\n')
+    }
+    for event in move landed {
+        if event is .Reply { key, .. } && !r.client.sessions.contains(key) { let _ = r.keys.remove(key) }
+        emit(output, move event)
+    }
+}
+
+priv fn Running.read_errors(mut r: Running) -> bool {
+    let part = std.bytes.Bytes.new()
+    let n = r.child.read_stderr_within(mut part, 0) ?? 0
+    if n == 0 { return false }
+    keep_errors(mut r.errors, std.bytes.Bytes.into_str_lossy(move part))
+    true
+}
+
+// Give each process one nonblocking read and write before checking for cancellation.
+priv fn Running.tick(mut r: Running, log: Trace, output: std.sync.Channel<Landed>) -> bool needs { std.sys.Fs, std.sys.Clock, Wake } {
+    let timeouts = r.client.expire(std.sys.Clock.now())
+    r.accept(move timeouts, log, output)
+    if r.client.stopping { return false }
+    if !r.exited && r.sent < r.send.len() {
+        let sent = r.child.write_some(r.send.view_of()[r.sent..]) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 0u64
+            std.sys.IoError { .. } => {
+                // A final answer may still be buffered on stdout.
+                r.exited = true
+                0u64
+            }
+        }
+        r.sent += sent
+        if r.sent == r.send.len() {
+            r.send.clear()
+            r.sent = 0
+        }
+    }
+    let _ = r.read_errors()
+    let n = r.child.read_stdout_within(mut r.lines.bytes, 0) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => {
+            // A descendant can keep stdout open. Poll once more after reaping to
+            // collect anything written between this read and try_wait.
+            if !r.exited {
+                r.exited = !((try r.child.try_wait()) is .Ok(.None))
+                return true
+            }
+            0u64
+        }
+        std.sys.IoError { .. } => 0u64
+    }
+    for bytes in drain(mut r.lines, n == 0) {
+        let line = std.text.from_utf8_lossy(bytes)
+        record(log, "<< ", line)
+        let reply = if r.client.agent.native() { r.client.line(bytes) } else { r.client.line(line) }
+        r.accept(move reply, log, output)
+        if r.client.stopping { return false }
+    }
+    if n == 0 { let _ = r.read_errors() }
+    n > 0
+}
+
+priv fn finish(move r: Running, output: std.sync.Channel<Landed>) needs { std.sys.Process, Wake } {
+    let Running { child, client, errors, .. } = move r
+    std.sys.IoChild.abort(move child)
+    let result = client.exit(errors)
+    for event in move result.landed { emit(output, move event) }
+}
+
+priv fn start(move launch: Launch, params: std.json.Value, next: u64) -> Running
+    needs { std.sys.Random, std.sys.Process } fails { companion.types.Failed } {
+    let Launch { agent, command, .. } = move launch
+    let client = Client { agent, next }
+    if agent == .Claude {
+        let uuid = std.Uuid.v4() catch { std.os.Errno { code } => fail companion.types.Failed.new(std.sys.io_of(code, "").kind.message()) }
+        client.claude.id = uuid.text()
+        companion.claude.configure(mut command, client.claude.id, params)
+    }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { kind, .. } => fail companion.types.Failed.new("Couldn’t start ${agent.process()} at ${command.program}: ${kind.message()}")
+    }
+    .{ client, child: move child }
+}
+
+priv fn handle(move job: Job, mut live: Vec<Running>, ids: Map<companion.agents.Agent, u64>, log: Trace,
+    output: std.sync.Channel<Landed>) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, Wake } {
+    let now = std.sys.Clock.now()
+    let out = Output {}
+    match move job {
+        .Open { key, ticket, launch, params } => {
+            let agent = launch.agent
+            let page = launch.page
+            let index = for i in 0..live.len() {
+                if agent != .Claude && live[i].client.agent == agent && !live[i].exited && !live[i].client.stopping { break i }
+            } else {
+                let r = start(move launch, params, ids.get(agent) ?? 0) catch {
+                    companion.types.Failed { message } => {
+                        emit(output, .Reply { key, ticket, result: .Err(message) })
+                        return
+                    }
+                }
+                live.push(move r)
+                live.len() - 1
+            }
+            let _ = live[index].keys.insert(key)
+            live[index].client.now = now
+            live[index].client.request(.{ to: .{ key, ticket }, method: "session/new", params, page }, mut out)
+            live[index].accept(move out, log, output)
+        }
+        .Request { key, ticket, method, params } => {
+            for r in mut live {
+                if !r.keys.contains(key) { continue }
+                r.client.now = now
+                r.client.request(.{ to: .{ key, ticket }, method, params }, mut out)
+                r.accept(move out, log, output)
+                return
+            }
+            emit(output, .Reply { key, ticket, result: .Err("The agent stopped.") })
+        }
+        .Respond { key, id, options, allow } => {
+            for r in mut live {
+                if !r.keys.contains(key) { continue }
+                r.client.respond(id, options, allow, mut out)
+                r.accept(move out, log, output)
+                return
+            }
+        }
+        .Cancel(key) => cancel(mut live, key, false, log, output)
+        .Close(key) => cancel(mut live, key, true, log, output)
+        .StopAll => for r in mut live { r.client.stopping = true }
+    }
+}
+
+priv fn cancel(mut live: Vec<Running>, key: u64, close: bool, log: Trace, output: std.sync.Channel<Landed>) needs { std.sys.Fs, Wake } {
+    for r in mut live {
+        if !r.keys.contains(key) { continue }
+        let out = Output {}
+        r.client.cancel(key, close, mut out)
+        if close { let _ = r.keys.remove(key) }
+        r.accept(move out, log, output)
+        return
+    }
+}
+
+/// Run on a worker with unbounded channels and an environment snapshot. Close input
+/// before joining; StopAll stops the children while keeping the worker available.
+pub fn serve(input: std.sync.Channel<Job>, output: std.sync.Channel<Landed>)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Wake } {
+    let live: Vec<Running> = []
+    let ids: Map<companion.agents.Agent, u64> = []
+    let log = trace()
+    while !input.is_closed() {
+        if input.recv_timeout(if live.is_empty() { 100_000_000 } else { 2_000_000 }) is .Ok(job) {
+            handle(move job, mut live, ids, log, output)
+        }
+        let i: u64 = 0
+        while i < live.len() {
+            if live[i].tick(log, output) { i += 1 }
+            else if (try live.swap_remove(i)) is .Ok(r) {
+                if r.client.agent != .Claude { ids.insert(r.client.agent, r.client.next) }
+                finish(move r, output)
+            }
+        }
+    }
+    for r in move live { finish(move r, output) }
+    let Trace { file } = move log
+    if (move file) is .Some(fd) { std.sys.close_quiet(move fd) }
+}
