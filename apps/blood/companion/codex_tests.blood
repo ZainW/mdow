@@ -52,6 +52,19 @@ test "models paginate before opening threads and page permissions fail closed" {
     assert c.expire(companion.acp.PATIENCE).landed[0] is .Reply { ticket: 9, result: .Err("Codex didn’t answer."), .. }
 }
 
+test "closing the first chat mid-list keeps the next chat waiting for every model" {
+    let c = companion.acp.Client { agent: .Codex, ready: true }
+    let out = companion.acp.Output {}
+    c.request(.{ to: .{ key: 1, ticket: 1 }, method: "session/new", params: .Null }, mut out)
+    assert c.line(r#"{"id":1,"result":{"data":[{"id":"a"}],"nextCursor":"more"}}"#).lines.len() == 1
+    c.cancel(1, true, mut out)
+    c.request(.{ to: .{ key: 2, ticket: 2 }, method: "session/new", params: .Null }, mut out)
+    assert out.lines.len() == 1
+    assert c.line(r#"{"id":2,"result":{"data":[{"id":"b"}]}}"#).lines.len() == 1
+    let opened = c.line(r#"{"id":3,"result":{"thread":{"id":"second"}}}"#)
+    assert opened.landed.len() == 1 && opened.landed[0] is .Reply { key: 2, result: .Ok(v), .. } && companion.acp.models_in(v).len() == 2
+}
+
 test "a page is read with permissions of its own" {
     let page = thread_params("/n/a", "", true)
     assert page.get_view("sandbox").is_none()
