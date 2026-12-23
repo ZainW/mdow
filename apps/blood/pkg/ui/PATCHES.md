@@ -291,6 +291,9 @@ bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the h
 - With two windows open `Runner` woke 60 times a second, as each window has its own connection and only
   one was waited on. The Wayland wait now covers every window's; an app says so with
   `Runner.set_shared_wait(true)` and then sleeps until something happens.
+- `ui_gpu_create` makes a Vulkan instance, not one of every backend: the adapter is asked of Vulkan
+  anyway, and loading Mesa's OpenGL held the first window up for 0.2 s. It also leaves out NVIDIA's
+  driver where its kernel module isn't loaded: that took 0.5 s to find no card.
 - `blood_ui_app_takes_quit_key`: Ctrl+Q closed the window in front, not the app, when there were several.
 - `blood_ui_set_app_id`, which `app` declares for itself so that the host's ABI stays as it is: the app id was the window's title in lower case, which
   no launcher entry or window rule can name.

@@ -34,6 +34,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 
@@ -457,6 +458,15 @@ static bool make_resources(UiGpu *g) {
     return g->frame_bg && g->quads && g->glyphs && g->clips && g->imgs;
 }
 
+// NVIDIA's Vulkan driver takes half a second to load and then finds no card, on a machine that has
+// it installed but not its kernel module loaded. It can't draw there, so the loader leaves it out,
+// unless the user has said which drivers to use.
+static void skip_dead_drivers(void) {
+    if (access("/sys/module/nvidia", F_OK) == 0) return;
+    if (getenv("VK_LOADER_DRIVERS_DISABLE") || getenv("VK_LOADER_DRIVERS_SELECT") || getenv("VK_DRIVER_FILES") || getenv("VK_ICD_FILENAMES")) return;
+    setenv("VK_LOADER_DRIVERS_DISABLE", "*nvidia*", 0);
+}
+
 UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
     UiGpu *g = calloc(1, sizeof(UiGpu));
     if (!g) return NULL;
@@ -467,7 +477,11 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
     g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
     g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
 
+    skip_dead_drivers();
     WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+    // Only the backend the adapter below is asked of: loading OpenGL too took over half a second.
+    WGPUInstanceExtras only = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan };
+    idesc.nextInChain = &only.chain;
     g->instance = wgpuCreateInstance(&idesc);
     if (!g->instance) { free(g); return NULL; }
     if (!g->headless) {
