@@ -94,6 +94,8 @@ pub struct Rows {
     /// Where find's current match stands in its text: row, text, top, height.
     current: Option<(u32, u32, f32, f32)> = .None
     under: kit.Under = kit.Under.Page
+    /// The row the pointer is over, for a list whose rows light (`RowsLook.rows_light`).
+    pub over: Option<u32> = .None
     /// How far past an edge a drag is, and when it last scrolled the page.
     pull: f32 = 0.0
     pulled: u64 = 0
@@ -120,8 +122,9 @@ pub enum RowsAct {
     BarOver { over: bool }
     BarRelease
     Across { name: u32, index: u32, dx: f32 }
-    /// The pointer came to `what`, or left it for the page. `at` is a link's line in the window.
-    Under { what: kit.Under, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    /// The pointer came to `what`, or left it for the page. `row` is the row it's over in a list
+    /// that lights them, and `at` a link's line in the window.
+    Under { what: kit.Under, row: Option<u32>, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 }
 
 /// Where rows that only touch the view's top edge stop counting as read.
@@ -327,7 +330,7 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
         names: move own, heights: ui.engine.Fenwick.from(std.num.max<u64>(n, 1), 0, heights), known: move known
         version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, bar: l.bar
         node: l.node, texts: l.texts.clone(), across: l.across.clone(), current: l.current
-        under: l.under, pull: l.pull, pulled: l.pulled, epoch: l.epoch
+        under: l.under, over: l.over, pull: l.pull, pulled: l.pulled, epoch: l.epoch
     }
     let i = l.row
     while i < l.len() {
@@ -402,7 +405,15 @@ fn Rows.highlight_in(l: kit.Rows, name: u32) -> Option<(f32, f32)> {
 
 /// Carries out what the pointer, a key or a frame sent.
 pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
-    if act is .Wheel { .. } || act is .Key { .. } || act is .Top || act is .End || act is .Pull { .. } || act is .Bar { .. } || act is .BarOver { .. } || act is .BarRelease { l.bar.stirred = true }
+    if act is .Bar { .. } || act is .BarOver { .. } || act is .BarRelease { l.bar.stirred = true }
+    let scrolls = act is .Wheel { .. } || act is .Key { .. } || act is .Top || act is .End
+    let was = l.at()
+    l.carry_out(move act)
+    // At an end of the page there was nowhere to go.
+    if scrolls && (l.at() != was || l.ease.is_some() || !(l.ask is .None)) { l.bar.stirred = true }
+}
+
+priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
     match move act {
         .Wheel { dy, precise, now } => if precise {
             l.ask = .None
@@ -419,6 +430,7 @@ pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
                 named.bar = l.bar
                 named.pull = l.pull
                 named.under = l.under
+                named.over = l.over
                 named.ask = l.ask
                 named.tries = l.tries
                 named.ease = l.ease
@@ -446,7 +458,7 @@ pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
         .Across { name, index, dx } => if l.across.find_index({ o => o.name == name && o.index == index }) is .Some(i) {
             l.across[i].x = std.num.min<f32>(std.num.max<f32>(l.across[i].x + dx, 0.0), l.across[i].most)
         }
-        .Under { what, .. } => l.under = what
+        .Under { what, row, .. } => { l.under = what; l.over = row }
     }
 }
 

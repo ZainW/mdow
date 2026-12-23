@@ -52,7 +52,6 @@ pub struct Held { priv step: Step, priv due: f64 }
 pub enum Msg {
     Close
     Open(Menu, ui.Rect)
-    Model(mdow.companion_settings.Msg)
     Flip(Toggle)
     Pick(Segment, u64)
     Step(Step, bool)
@@ -110,7 +109,7 @@ priv fn open(mut s: mdow.App, menu: Menu, at: ui.Rect, mut tx: mdow.Tx) {
             list.push(kit.PopupItem { id: a.raw(), title: a.menu_label(), ticked: a == s.companion.agent })
         }
         .Model => {
-            mdow.companion_settings.open(mut s, at, mut tx)
+            mdow.companion_picker.open(mut s, .Settings, mut tx)
             return
         }
     }
@@ -137,7 +136,6 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
     match move m {
         .Close => s.sheet = .None
         .Open(menu, at) => open(mut s, menu, at, mut tx)
-        .Model(act) => mdow.companion_settings.on(mut g, mut s, move act, mut tx)
         .Flip(toggle) => s.prefs = g.prefs.update { mut pr =>
             match toggle {
                 .Tabs => pr.open_in_tabs = !pr.open_in_tabs
@@ -199,7 +197,6 @@ pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, hei
             }
         }
     }
-    if sheet == .Settings { mdow.companion_settings.overlay(s, p, mut v) }
 }
 
 /// The whole of a Settings or Keyboard Shortcuts window.
@@ -213,7 +210,6 @@ pub fn window_view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palet
         }
         body(g, s, sheet, p, width, mut v)
         }
-        if sheet == .Settings { mdow.companion_settings.overlay(s, p, mut v) }
     }
 }
 
