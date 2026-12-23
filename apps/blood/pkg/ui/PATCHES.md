@@ -87,6 +87,12 @@ are their own files in their own slots and need none of this.
 leans the upright when it has none. The file the shaper takes for a slot is the one the measurer
 opens: it used to ask Fontconfig by itself, and could be given another.
 
+### A line isn't cut at its own top and bottom (`linux/text_linux.c`)
+
+A run was clipped to its rect, so a label whose line is about as tall as its letters lost the ends of
+its "g" and the ring of its "Å": 13 points of text in 13 points of line, as in a segmented control. The
+clip of one line now reaches half the text's size further up and down. What holds the line still cuts it.
+
 ### OpenType features (`Window.font_features` on Linux)
 
 `blood_ui_font_features` was a stub that returned 0 on Linux. It now takes HarfBuzz's feature

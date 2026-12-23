@@ -242,3 +242,57 @@ test "a selection's edges are on whole pixels wherever the words stand" {
     assert (at.x + 0.2 - 10.5).abs() < 0.001 && (at.x + at.w + 0.2 - 30.5).abs() < 0.001
     assert (at.y + 8.5625 - 8.5).abs() < 0.001 && (at.y + at.h + 8.5625 - 23.0).abs() < 0.001
 }
+
+/// A label by itself, its lines `tall` points apart.
+struct Close { text: str, size: f32, tall: f32 }
+
+fn draw_close(c: Close, mut v: ui.View<Msg>) {
+    let paper = v.style(ui.Style { bg: .Some(ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }) })
+    v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: paper }) { mut v =>
+        kit.label(mut v, "word", c.text, kit.sans(c.size, kit.REGULAR).lh_pt(c.tall), ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })
+    }
+}
+
+/// How much ink it leaves in a window.
+fn ink_of(c: Close) -> f64 needs { ui.WindowHost } {
+    let sh = ui.Window.open(60.0, 60.0, "ink", .Light, .Headless {})
+    defer sh.close()
+    assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+    let scene = ui.Scene.open<Msg>(64, 60.0, 60.0)
+    for _ in 0..3 {
+        scene.invalidate()
+        let _ = scene.step_host_with(c, mut sh, draw_close)
+    }
+    let _ = sh.flush_offscreen(scene.slab.v.decl.bytes.view_of(), .Paint, false)
+    ink_in(sh)
+}
+
+/// The ink on a window's white paper.
+fn ink_in(sh: ui.Window) -> f64 needs { ui.WindowHost } {
+    let at = sh.pixel_size()
+    let n = at.w.to_u64() * at.h.to_u64() * 4
+    let px: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let got = {
+        let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0, n)
+        sh.read_pixels(mut dst)
+    }
+    assert got == n && n > 0
+    darker(px, n)
+}
+
+fn darker(px: buf<u8>, n: u64) -> f64 {
+    let paper = px[0].to_f64()
+    let ink: f64 = 0.0
+    for i in 0..n / 4 { ink += paper - px[i * 4].to_f64() }
+    ink
+}
+
+test "a line's letters are whole however close its lines are" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        for (size, tall) in [(13.0f32, 13.0f32), (11.0f32, 11.0f32), (11.0f32, 12.0f32)] {
+            let (close, wide) = (ink_of(Close { text: "Ågj", size, tall }), ink_of(Close { text: "Ågj", size, tall: tall * 2.0 }))
+            assert wide > 0.0 && std.f64.abs(close / wide - 1.0) < 0.02
+        }
+    }
+}
