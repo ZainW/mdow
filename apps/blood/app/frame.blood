@@ -261,7 +261,7 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
             let none: Vec<reader.Match> = []
             let page = reader.Page {
                 pane: id, width: size.w, height: size.h, prefs: s.prefs, style: s.read_style()
-                list: here.list, selection: s.selection, media: s.media
+                list: here.list, selection: s.selection, media: s.media, tips: s.tips
                 matches: matches(s, id, none)
                 current: if s.find is .Some(f) && f.pane == id { f.current } else { .None }
                 copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }
