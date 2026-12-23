@@ -4,61 +4,61 @@ Two rounds. The second cut source rather than settings, and is told first.
 
 ## Round two
 
-The release went from 11,423,904 to 10,677,568 bytes and the installed app from 21,975,642 to
-20,566,058. A clean release takes 1,103 Ginstr where it took 1,174. No goal was met.
+On the final code the release is 10,989,552 bytes, 883,184 fewer (7.4%) than `blood/port` with the same features,
+and the installed app 20,878,042, 1,546,432 fewer (6.9%). A clean release takes 7.9% less work. No goal
+was met.
 
 | Measure | Rust | `base` | Start | `blood/port` | End | Goal | Met |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| check clean, Ginstr | 1340.7 | 185.3 | 200.9 | 207.2 | 204.3 | 148.2 | no |
-| dev clean, Ginstr | 8889.9 | 478.6 | 487.8 | 492.1 | 469.9 | 382.9 | no |
-| release clean, Ginstr | 5348.6 | 1179.2 | 1174.0 | 1189.3 | 1103.1 | 943.4 | no |
-| release one line, Ginstr | 2608.1 | 41.3 | 43.3 | 41.3 | 41.6 | 33.0 | no |
-| test clean, Ginstr | 8950.9 | 796.3 | 929.7 | 914.3 | 895.9 | 637.0 | no |
-| Executable, bytes | 71,888,304 | 12,052,616 | 11,423,904 | 11,547,568 | 10,677,568 | 9,642,092 | no |
-| Installed, bytes | 71,888,304 | 22,604,354 | 21,975,642 | 22,099,306 | 20,566,058 | 18,083,483 | no |
-| Objects, release and test | | | 278, 166 | –, 166 | 278, 166 | | |
+| check clean, Ginstr | 1340.7 | 185.3 | 200.9 | 209.6 | 206.8 | 148.2 | no |
+| dev clean, Ginstr | 8889.9 | 478.6 | 487.8 | 505.0 | 482.5 | 382.9 | no |
+| release clean, Ginstr | 5348.6 | 1179.2 | 1174.0 | 1228.4 | 1131.8 | 943.4 | no |
+| release one line, Ginstr | 2608.1 | 41.3 | 43.3 | 41.9 | 42.2 | 33.0 | no |
+| test clean, Ginstr | 8950.9 | 796.3 | 929.7 | 1089.5 | 1069.5 | 637.0 | no |
+| Executable, bytes | 71,888,304 | 12,052,616 | 11,423,904 | 11,872,736 | 10,989,552 | 9,642,092 | no |
+| Installed, bytes | 71,888,304 | 22,604,354 | 21,975,642 | 22,424,474 | 20,878,042 | 18,083,483 | no |
+| Objects, release and test | | | 278, 166 | 278, – | 278, – | | |
 
-Start is `313d087`. `blood/port` is `a36cab4`, which End has merged, so those two columns are the
-same features with and without this round. The app grew between Start and `blood/port`, and its suite
-from 226 to 243 tests; `base` had 147. In the Start and `blood/port` columns one test failed, because
-the copies they were built in lack the website it reads. Each build is one run from an empty store
-and object cache; two clean releases gave the same bytes. Release objects weren't counted for
-`blood/port`; Start's 278 are from the profile of its build.
+Start is `313d087`. `blood/port` is `878c58e`, which End has merged, so those two columns have the
+same features with and without this round. In between the app gained a painter for the first frame and
+screen reader support, and its suite went from 226 to 250 tests; `base` had 147. Start's test run had one
+failure, because the copy it was built in lacks the website it reads. Each build is one run from an empty
+store and object cache; two clean releases of the same code gave the same bytes.
 
 Each kept change is a commit with its own numbers, and [build.tsv](build.tsv) has every attempt.
-The sizes in both are of incremental builds. End's came out 7 KB smaller than its clean one: Blood groups
+The sizes in both are of incremental builds. One came out 7 KB smaller than the clean one: Blood groups
 functions by what the store has seen. Only the table above compares clean builds.
 
 ### Where the bytes are
 
-Code by package, in an incremental build of End:
+Code by package in End, from an incremental build:
 
 | Package | Bytes |
 | --- | ---: |
-| Standard library | 1,692,790 |
-| `highlights` | 890,372 |
-| `mdow` | 811,514 |
-| `ui` | 689,187 |
-| `diagrams` | 617,757 |
-| `image` | 574,803 |
-| `media` | 492,811 |
-| `tls` | 412,799 |
-| `companion` | 397,651 |
-| `kit` | 346,897 |
-| C, and names without a package | 342,805 |
-| `svg` | 271,434 |
-| `md` | 202,398 |
-| `http` | 196,595 |
-| `notion` | 186,400 |
-| `reader` | 141,355 |
-| `data` | 133,243 |
-| `doc` | 87,546 |
-| `look` | 62,693 |
-| `dbus` | 47,814 |
+| Standard library | 1,729,273 |
+| `highlights` | 886,670 |
+| `mdow` | 836,691 |
+| `ui` | 696,823 |
+| `diagrams` | 619,472 |
+| `image` | 575,349 |
+| `media` | 492,374 |
+| C, and names without a package | 413,880 |
+| `tls` | 413,023 |
+| `companion` | 396,937 |
+| `kit` | 347,653 |
+| `svg` | 271,310 |
+| `md` | 202,324 |
+| `http` | 193,471 |
+| `notion` | 186,825 |
+| `reader` | 139,506 |
+| `data` | 134,986 |
+| `atspi` | 108,903 |
+| `doc` | 87,450 |
+| `look` | 62,734 |
 
-Outside the code, `.rodata` has 1.21 MB: about 370 KB of constant tables, 163 KB of records that place a
+Outside the code, `.rodata` has 1.24 MB: about 370 KB of constant tables, 163 KB of records that place a
 trap, 35 KB of shader, and the rest strings and jump tables. Some 430 KB of the strings are source
-locations, 145 KB of that the hashed folder names of locked packages. `.blood_blame` has 300 KB.
+locations, 145 KB of that the hashed folder names of locked packages. `.blood_blame` has 310 KB.
 
 The installed app is the executable, 7,675,432 bytes of wgpu and 2,213,058 of assets. The wgpu library
 is the official release build, and `tools/install.sh` strips it already.
@@ -68,22 +68,23 @@ is the official release build, and `tools/install.sh` strips it already.
 At the start, Clang took 775 of the 1,174 Ginstr of a clean release over 278 objects. The eight
 costliest objects took 136, mostly the standard library's SHA-256 and curves, and `tls`.
 
-`blood check mdow` spends about 41 of its 204 Ginstr on the app's own tests. Emptying the toolkit's unused
+`blood check mdow` spends about 41 of its some 200 Ginstr on the app's own tests. Emptying the toolkit's unused
 widgets and token files saved nothing, since what nobody calls isn't checked.
 
 ### Which check to run
 
 | | first | nothing changed | one line changed |
 | --- | ---: | ---: | ---: |
-| `blood check`, Ginstr | 536 | 0.14 | 2.6 |
-| `blood check mdow`, Ginstr | 204 | 206 | 208 |
+| `blood check`, Ginstr | 548 | 0.14 | 2.6 |
+| `blood check mdow`, Ginstr | 207 | 206 | 209 |
 
 The bare command costs less from the third check on, and covers every package. The scoped one starts
 again every time, so it suits only a machine that checks once.
 
 ### That nothing changed
 
-- `tools/parity.py --all` in both themes: 68 pictures and 68 trees, byte for byte as `blood/port` has them.
+- `tools/parity.py --all` in both themes: 68 pictures and 68 trees, byte for byte as `blood/port` has them, but for the process
+  number in a temporary folder's name, which `notion-companion`'s tree says and every run changes.
 - Every glyph of the maths font, its tables' answers, and 1,792 formulas (both corpora, and those in the
   documents and tests) drawn at two sizes: the same SVG, PNG or refusal.
 - 2,218 Markdown documents, 1,906 of them strings from the parser's tests: the same exported page.
@@ -91,25 +92,26 @@ again every time, so it suits only a machine that checks once.
 
 | Capture | `blood/port` | End |
 | --- | ---: | ---: |
-| README | 555.5 | 555.6 |
-| Settings | 640.1 | 639.9 |
-| Companion | 699.3 | 699.7 |
-| Long document | 703.6 | 705.6 |
-| A page of code | 505.8 | 507.5 |
+| README | 405.3 | 404.8 |
+| Settings | 451.7 | 451.3 |
+| Companion | 504.8 | 504.6 |
+| Long document | 552.3 | 552.2 |
+| A page of code | 355.4 | 355.2 |
 
-The last two are 0.3% up. We put that down to grouping: undoing the collation change took 4 off the
-long document and 2.5 off the code, and `gdb` counted no call of that code in either. An incremental
-build of End, the same but for four local names, read the long document in 701.6. Sorting names with the new tables
-wasn't measured by itself.
+The formulas and documents were compared before the last merges, which touch neither. How Blood groups
+functions moves these numbers by itself: an earlier End read the long document in 705.6 when built clean and 701.6
+when built on an older store, with `blood/port` at 703.6. Sorting names with the new tables wasn't measured by itself.
+
+The waits are still to be measured: `python3 -I tools/bench.py build --rounds 5`.
 
 ### What stands between this and the goals
 
-- **Executable, 1.04 MB over.** The standard library, `image`, `tls` and `http` have about 2.9 MB of the code and
+- **Executable, 1.35 MB over.** The standard library, `image`, `tls` and `http` have about 2.9 MB of the code and
   aren't ours to change. A profile-guided build took 7.4% off, not enough alone, and wasn't adopted: it goes stale with each
   merge, and what the profile misses gets slower.
-- **Installed, 2.48 MB over.** The wgpu library alone is 42% of the goal.
+- **Installed, 2.79 MB over.** The wgpu library alone is 42% of the goal.
 - **Builds.** Most of a clean build is Clang on code from the standard library and locked packages.
-  A one-line release relinks everything; an unchanged one already costs 19 of its 42 Ginstr.
+  A one-line release relinks everything; an unchanged one already costs 19 of the 42 Ginstr.
 - **Check and tests.** The checker does the package's 17,000 checks again each time.
 
 ## Round one

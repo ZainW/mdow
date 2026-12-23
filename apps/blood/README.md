@@ -18,7 +18,7 @@ tools/install.sh    # builds the release and installs it for you; --uninstall ta
 
 | Command | Does |
 | --- | --- |
-| `blood check` | checks every package. The first run is the dear one (536 billion instructions); after that it's 0.1, or 3 when a line changed. `blood check mdow` starts from nothing each time (204), so it only pays on a machine that checks once |
+| `blood check` | checks every package. The first run is the dear one (about 550 billion instructions); after that it's 0.1, or 3 when a line changed. `blood check mdow` starts from nothing each time (about 205), so it only pays on a machine that checks once |
 | `tools/build.sh --dev -o bin/mdow` | builds it with lld when available; run it with `bin/mdow FILE` |
 | `tools/test.sh PACKAGE` | runs a package's tests (`mdow`, `reader`, `companion`, …); takes `blood test`'s flags |
 | `bin/mdow --snap out.png --scene NAME FILE` | draws a scene with no window; `--list-scenes` and `--help` list the rest |
