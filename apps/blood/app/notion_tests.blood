@@ -96,6 +96,11 @@ priv fn NotionWindow.text(w: NotionWindow) -> str {
     if w.s.here().doc is .Some(d) { reader.plain_text(d.doc) } else { "" }
 }
 
+priv fn NotionWindow.enable(mut w: NotionWindow, on: bool) needs { std.sys.Fs } {
+    let _ = w.g.prefs.update { mut p => p.experimental_notion = on }
+    w.poll()
+}
+
 test "a_page_is_found_by_title_read_and_brought_up_to_date" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.new()?
@@ -150,6 +155,232 @@ test "a_link_to_a_page_opens_here_once_connected" {
             assert w.s.here().path() is .Some(path) && path == file
             w.s.run(mut w.g, .Forward, mut w.tx)
             assert w.s.tab().title() == "Move ingest to queues"
+            w.s.watcher.close()
+        }
+    }
+}
+
+test "a_page_that_cannot_be_read_says_why" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), true)?
+            let url = notion.page_url(HIDDEN)
+            let .Some(link) = notion.Link.parse(url) else { fail NotFound {} }
+            let path = w.g.notion.page_path(link.id)
+            w.s.show(mut w.g, path)
+            w.read()
+            assert w.g.notion.reading(HIDDEN) == .Failed("Notion couldn’t find that page.")
+            assert w.s.prefs.recents.is_empty()
+            let pane = w.s.here().id
+            mdow.pages.on(mut w.g, mut w.s, pane, .OpenInNotion, mut w.tx)
+            assert w.tx.effects.any({ e => e is .OpenUrl(u) && u == url })
+            mdow.pages.on(mut w.g, mut w.s, pane, .TryAgain, mut w.tx)
+            assert w.g.notion.reading(HIDDEN) == .Loading
+            w.s.watcher.close()
+        }
+    }
+}
+
+test "a_page_links_out_to_what_only_notion_shows_of_it" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), true)?
+            w.show()
+            w.read()
+            let pane = w.s.here().id
+            let url = notion.page_url(PROPOSAL)
+            w.s.open_link(mut w.g, pane, url, mut w.tx)
+            assert w.tx.effects.any({ e => e is .OpenUrl(u) && u == url })
+            w.tx.effects.clear()
+            w.s.open_link(mut w.g, pane, notion.page_url(TEAM), mut w.tx)
+            assert !w.tx.effects.any({ e => e is .OpenUrl(_) })
+            assert w.s.notion_page(w.g) == .Some(TEAM)
+            w.s.watcher.close()
+        }
+    }
+}
+
+priv fn retry_images(mut images: media.Media, n: notion.Notion) needs { std.sys.Fs } {
+    images.retry { file => n.arrived(file) }
+}
+
+test "a_picture_that_comes_late_replaces_the_one_that_failed" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), true)?
+            std.sys.write_text(temp.join("text")?, "![Diagram](image-1.svg)")?
+            w.show()
+            w.read()
+            w.poll()
+            let path = "${w.g.notion.root()}/$PROPOSAL/image-1.svg"
+            let key = media.image_key(.File(path.clone()))
+            assert w.s.media.get(key) is .Some(.Pending)
+            w.s.media.land(.Failed(key.clone(), "missing"))
+            retry_images(mut w.s.media, w.g.notion)
+            assert w.s.media.get(key) is .Some(.Failed(_))
+            std.sys.write_text(path, "<svg xmlns='http://www.w3.org/2000/svg'/>")?
+            w.g.notion.read(PROPOSAL, true)
+            w.poll()
+            assert w.s.media.get(key).is_none()
+            w.s.watcher.close()
+        }
+    }
+}
+
+test "attached_documents_stay_out_of_a_pages_chat" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), true)?
+            w.s.companion.demo_ready()
+            w.s.companion.conversation.tags.push(companion.types.ContextTag.new("/docs/private.md"))
+            assert w.s.companion.tags(w.s.notion_page(w.g).is_some()).len() == 1
+            w.show()
+            w.read()
+            assert w.s.companion.tags(w.s.notion_page(w.g).is_some()).is_empty()
+            assert w.s.companion.conversation.tags.len() == 1
+            w.s.watcher.close()
+        }
+    }
+}
+
+test "what_notion_finds_comes_last_and_moves_nothing" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), true)?
+            w.s.search_notion(mut w.g, "engineering")
+            w.poll()
+            let .Some(before) = w.s.quick_open else { fail NotFound {} }
+            assert before.waiting() && before.titles.get(TEAM) is .Some(e) && e.title == "Engineering"
+            let titles = before.titles.encode()
+            assert w.g.notion.jobs.is_empty()
+            w.read()
+            let .Some(after) = w.s.quick_open else { fail NotFound {} }
+            assert !after.waiting() && after.titles.encode() == titles
+            assert after.titles.get(HIDDEN).is_none()
+            let found = w.g.notion.found("engineering") ?? []
+            assert found.len() == 1 && found[0].title == "Quarterly plan"
+            w.s.watcher.close()
+        }
+    }
+}
+
+test "quick_open_tells_notion_nothing_until_it_is_asked_to" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), true)?
+            w.s.run(mut w.g, .QuickOpen, mut w.tx)
+            assert !w.g.notion.searchable("e") && w.g.notion.searchable("engin")
+            if w.s.quick_open.take() is .Some(q) {
+                q.query = kit.TextEdit.new("engin")
+                q.query_changed(mut w.g.notion)
+                w.s.quick_open = .Some(move q)
+            }
+            for _ in 0..5 { w.poll() }
+            assert w.s.quick_open is .Some(q) && !q.waiting() && q.titles.get(TEAM).is_some()
+            let path = temp.join("queries")?
+            assert w.g.notion.jobs.is_empty() && !data.paths.exists(path)
+            w.s.run(mut w.g, .OpenFromNotion, mut w.tx)
+            assert w.s.quick_open is .Some(q) && q.notion_only && q.query.text == "engin"
+            w.poll()
+            w.read()
+            assert std.sys.Fs.read_text(path)? == "engin\n"
+            w.s.watcher.close()
+        }
+    }
+}
+
+test "it_is_off_and_out_of_sight_until_turned_on" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), false)?
+            w.poll()
+            assert !w.s.prefs.experimental_notion && !w.g.notion.is_on()
+            w.tx.mods = ui.Mods { cmd: true, shift: true }
+            assert !w.s.on_key(mut w.g, .Char { ch: 'k' }, mut w.tx)
+            assert w.s.quick_open.is_none()
+            w.enable(true)
+            assert w.s.on_key(mut w.g, .Char { ch: 'k' }, mut w.tx)
+            assert w.s.quick_open is .Some(q) && q.notion_only
+            w.s.watcher.close()
+        }
+    }
+}
+
+test "turned_off_it_asks_nothing_and_turned_on_again_it_is_still_connected" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), true)?
+            w.show()
+            w.read()
+            w.enable(false)
+            assert w.g.notion.status() == .Off && w.text().contains("Polling")
+            assert w.g.notion.holds(w.g.notion.page_path(PROPOSAL))
+            w.g.notion.read(PROPOSAL, true)
+            w.g.notion.list()
+            w.g.notion.search("plan")
+            w.g.notion.look_for_ntn()
+            assert w.g.notion.jobs.is_empty() && w.g.notion.titles().entries().is_empty()
+            w.enable(true)
+            w.work()
+            assert w.g.notion.status() == .On && w.g.notion.account().listed
+            w.g.notion.read(PROPOSAL, true)
+            assert !w.g.notion.jobs.is_empty()
+            w.work()
+            assert w.g.notion.reading(PROPOSAL) == .Done
+            w.s.watcher.close()
+        }
+    }
+}
+
+test "turned_off_in_settings_it_leaves_a_quick_open_that_was_open" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), true)?
+            w.s.run(mut w.g, .QuickOpen, mut w.tx)
+            assert w.s.quick_open is .Some(q) && q.titles.get(PROPOSAL).is_some()
+            w.enable(false)
+            assert w.s.quick_open is .Some(q) && q.titles.entries().is_empty()
+            w.enable(true)
+            w.work()
+            w.s.run(mut w.g, .OpenFromNotion, mut w.tx)
+            assert w.s.quick_open is .Some(q) && q.notion_only
+            w.enable(false)
+            assert w.s.quick_open.is_none()
+            w.s.watcher.close()
+        }
+    }
+}
+
+test "without_a_connection_quick_open_leads_to_one" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), false)?
+            w.enable(true)
+            w.s.run(mut w.g, .OpenFromNotion, mut w.tx)
+            assert w.s.quick_open is .Some(q) && q.notion_only && !q.waiting()
+            assert w.g.notion.status() == .Off
+            w.s.run(mut w.g, .ConnectNotion, mut w.tx)
+            assert w.s.quick_open.is_none() && w.g.notion_wanted && w.s.sheet == .Some(.Settings)
             w.s.watcher.close()
         }
     }

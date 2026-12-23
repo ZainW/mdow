@@ -385,11 +385,14 @@ priv fn App.sync_notion(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { s
         if mdow.notion_settings.come_up(mut g, mut s, mut tx) { changed = true }
         g.notion.look_for_ntn()
     }
-    if s.quick_open is .Some(q) && q.notion_only && !g.notion.is_on() {
-        s.quick_open = .None
-        changed = true
+    if s.quick_open.take() is .Some(q) {
+        if q.notion_only && !g.notion.is_on() {
+            changed = true
+        } else {
+            if q.poll(mut g.notion, s.clock, mut tx) { changed = true }
+            s.quick_open = .Some(move q)
+        }
     }
-    if s.quick_open is .Some(q) && q.poll(mut g.notion, s.clock, mut tx) { changed = true }
     if g.notion.login_to_open(false) is .Some(url) { tx.open_url(url) }
     let ids: Vec<str> = []
     for p in s.tab().panes {
