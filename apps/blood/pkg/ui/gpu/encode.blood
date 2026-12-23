@@ -180,7 +180,7 @@ priv fn resolve_backdrop_lin_y(decl: ui.engine.Decl, shown: ui.engine.Shown, the
                         break 0.5 * (lin_y(g.from) + lin_y(g.to))
                     }
                 } else {
-                    let fill = resolve_quad_fill(shown.style[p], pk is ui.engine.Kind.Button, paint_state(shown.state[p], shown.focus_visible), theme)
+                    let fill = resolve_quad_fill(shown.style[p], pk is ui.engine.Kind.Button, paint_state(shown.state[p], shown.focus_visible && !shown.ring_own), theme)
                     if fill.a * pa >= 0.5 {
                         break lin_y(fill)
                     }
@@ -381,6 +381,16 @@ fn apply_quad_clip(q: ui.engine.QuadInst, clip: ui.Rect, radii: [f32; 4], mut fb
     q.with_clip_ix(intern_fb_clip(mut fb, clip, radii))
 }
 
+/// The radii of a picture's own corners once `cut` has taken its part of it: a corner cut off is square.
+@budget(max_heap_allocs: 0)
+priv fn own_corners(at: ui.Rect, cut: ui.Rect, r: f32) -> [f32; 4] {
+    let left = cut.x <= at.x
+    let top = cut.y <= at.y
+    let right = cut.x + cut.w >= at.x + at.w - 0.01
+    let bottom = cut.y + cut.h >= at.y + at.h - 0.01
+    [if left && top { r } else { 0.0 }, if right && top { r } else { 0.0 }, if right && bottom { r } else { 0.0 }, if left && bottom { r } else { 0.0 }]
+}
+
 @budget(max_heap_allocs: 0)
 priv fn apply_image_clip(im: ui.engine.ImageInst, clip: ui.Rect, radii: [f32; 4], mut fb: FrameBuffers) -> ui.engine.ImageInst {
     if !ui.has_clip_radii(radii) || !(clip.w > 0.0 && clip.h > 0.0) { return im }
@@ -462,6 +472,8 @@ fn touches_clip(at: ui.Rect, clip: ui.Rect, pad: f32) -> bool {
 }
 
 const FOCUS_OUTSET: f32 = 3.5
+/// The room a focused quad reserves for its ring: how far out an app may set its own.
+const FOCUS_ROOM: f32 = 4.0
 
 /// Metal's quad_vs pads by 1.5 pt, or 2.4 blur radii + |dy| + 2 pt
 /// for a shadow. Leave room for the border and the outset focus ring too.
@@ -469,7 +481,7 @@ const FOCUS_OUTSET: f32 = 3.5
 @budget(max_heap_allocs: 0)
 fn quad_reach(st: ui.Style, focus: bool) -> f32 {
     let pad: f32 = 1.5
-    if focus { pad += FOCUS_OUTSET }
+    if focus { pad += FOCUS_ROOM }
     if st.shadow_alpha > 0.0 && st.shadow_blur > 0.0 {
         let dy = st.shadow_dy.abs()
         let shadow = st.shadow_blur * 2.5 + std.num.max<f32>(dy, dy.to_f16().to_f32()) + 2.0
@@ -862,7 +874,18 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
                 let flags: u32 = (if overlay { ui.engine.QUAD_OVERLAY } else { 0u32 })
                     | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT)
                 let inst = ui.engine.image_inst(at, clip, im.image, flags, alpha)
-                fb.images.push(apply_image_clip(inst, clip, shown.clip_radii_at(node), mut fb))
+                let radii = shown.clip_radii_at(node)
+                let r = std.num.min<f32>(ui.nonneg_f32(shown.style[node].radius), std.num.min<f32>(at.w, at.h) / 2.0)
+                fb.images.push(if r > 0.0 && !ui.has_clip_radii(radii) {
+                    let cut = at
+                    if !ui.engine.is_no_clip(clip) {
+                        cut.x = std.num.max<f32>(at.x, clip.x)
+                        cut.y = std.num.max<f32>(at.y, clip.y)
+                        cut.w = ui.nonneg_f32(std.num.min<f32>(at.x + at.w, clip.x + clip.w) - cut.x)
+                        cut.h = ui.nonneg_f32(std.num.min<f32>(at.y + at.h, clip.y + clip.h) - cut.y)
+                    }
+                    apply_image_clip(inst, cut, own_corners(at, cut, r), mut fb)
+                } else { apply_image_clip(inst, clip, radii, mut fb) })
             }
         }
     }
@@ -915,7 +938,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
     let (eff_radii, eff_squircle) = resolve_corners(shown.style[i], at)
     let eff_radius: f32 = eff_radii[0u64]
     let asym = shown.style[i].radii is .Some(_)
-    let reach = if draw_focus { at.inset(-FOCUS_OUTSET) } else { at }
+    let reach = if draw_focus { at.inset(-FOCUS_ROOM) } else { at }
     if has_body && !vibrancy && shown.style[i].gradient is .None && !is_glass {
         let sblur_raw = shown.style[i].shadow_blur
         let sblur_q = sblur_raw.to_f16().to_f32()
@@ -1102,7 +1125,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
         bands.icon_cur += 1u64
         if node < pn && node < n && decl.text_len[node] > 0u32 {
             emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
-                shown.style[node], paint_state(shown.state[node], shown.focus_visible), shown.alpha[node], decl.text_at[node], decl.text_len[node], theme, mut bands, mut fb)
+                shown.style[node], paint_state(shown.state[node], shown.focus_visible && !shown.ring_own), shown.alpha[node], decl.text_at[node], decl.text_len[node], theme, mut bands, mut fb)
         }
     }
     let gi_from = shown.ghost_icons_from.to_u64()
@@ -1238,7 +1261,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
         }
         let is_run = (live && (k is ui.engine.Kind.Text || is_btn) && (decl.text_len[i] > 0u32 || has_preedit)) || has_ghost_run
         if !has_surface && !is_run { continue }
-        let state: u8 = if live { paint_state(shown.state[i], shown.focus_visible) } else { 0u8 }
+        let state: u8 = if live { paint_state(shown.state[i], shown.focus_visible && !shown.ring_own) } else { 0u8 }
         emit_sidecars_before(decl, shown, theme, gctx, i, mut bands, mut fb)
         let at = shown.presented[i]
         let clip = safe_clip(shown.clip[i])
@@ -1365,7 +1388,7 @@ fn encode_through(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens
             if cur.row < i { encode_rows(decl, shown, theme, gctx, cur.row, i, mut cur.slide, mut cur.field_slide, mut bands, mut fb) }
             let at = shown.presented[i]
             emit_sidecars_before(decl, shown, theme, gctx, i, mut bands, mut fb)
-            if at.w > 0.0 && at.h > 0.0 && emit_surface(shown, theme, i, false, true, at, safe_clip(shown.clip[i]), shown.clip_radii_at(i), shown.alpha[i], mut bands, mut fb, paint_state(shown.state[i], shown.focus_visible)) {
+            if at.w > 0.0 && at.h > 0.0 && emit_surface(shown, theme, i, false, true, at, safe_clip(shown.clip[i]), shown.clip_radii_at(i), shown.alpha[i], mut bands, mut fb, paint_state(shown.state[i], shown.focus_visible && !shown.ring_own)) {
                 record_live(mut fb, item, shown)
             }
             cur.row = i + 1
@@ -1460,7 +1483,7 @@ pub fn encode_gpu(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens
             let mark = item.mark
             if item.caret_ink && target < shown.style.len() && target < shown.state.len()
                 && shown.style[target].caret_ink is .None {
-                let state = paint_state(shown.state[target], shown.focus_visible)
+                let state = paint_state(shown.state[target], shown.focus_visible && !shown.ring_own)
                 let fill = match resolve_ink_color(shown.style[target], state) {
                     .Some(c) => ui.Color { a: CARET_INK_ALPHA, ..c }
                     .None => caret_ink_for_luma(resolve_backdrop_lin_y(decl, shown, theme, target, true))

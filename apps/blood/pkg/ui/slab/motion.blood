@@ -797,7 +797,8 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
                 t.style_change(id, prev.style[value], style, returning, t_ns)
             }
             .None => {
-                let parent_new = p_node != ui.NO_NODE && prev_p is .None
+                // A new parent brings its children in, but one with a curve of its own comes by itself.
+                let parent_new = p_node != ui.NO_NODE && prev_p is .None && !(style.transition is .Curve(_))
                 if !hand_from(decl, i, l, style.transition, prev, mut t, t_ns) && !parent_new {
                     if style.fade_enter && !t.is_pinned(id, ui.Prop.Alpha) {
                         t.transition(id, ui.Prop.Alpha, ui.motion.Pose { x: 0.0, v: 0.0 }, opacity, t_ns, style.transition)

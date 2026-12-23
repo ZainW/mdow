@@ -100,6 +100,8 @@ pub struct Palette {
     /// `hover` and `selected` on the chrome, and on what floats.
     pub on_chrome: Ground = Ground {}
     pub on_elevated: Ground = Ground {}
+    /// A blinking caret is out just now.
+    pub caret_out: bool = false
 }
 
 /// The id of Mdow's own theme, the default for both light and dark.
@@ -464,7 +466,7 @@ pub fn Palette.token(p: Palette, tok: Tok) -> Option<ui.Color> {
 /// The palette the kit's controls draw with.
 pub fn Palette.kit(p: Palette) -> kit.Pal {
     kit.Pal {
-        dark: p.dark, round: p.r(1.0)
+        dark: p.dark, round: p.r(1.0), caret_out: p.caret_out
         chrome: p.chrome, paper: p.paper, elevated: p.elevated, well: p.well
         text: p.text, secondary: p.secondary, tertiary: p.tertiary
         line: p.line, strong_line: p.strong_line, hover: p.hover, selected: p.selected

@@ -134,8 +134,8 @@ priv fn objects(c: Ctx, flat: reader.inline.Flat, base: kit.Type) -> Vec<(doc.Ra
     out
 }
 
-/// A text with its links, strikes and find highlights, which can be selected.
-pub fn text(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
+/// A text with its links, strikes and find highlights, which can be selected. Returns its height.
+pub fn text(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) -> f32 {
     let index = pen.count()
     let hits: Vec<kit.Hit> = []
     for i in 0..c.hits.len() {
@@ -144,13 +144,13 @@ pub fn text(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mu
     }
     let to: Vec<str> = []
     for l in flat.links { to.push(l.to.clone()) }
-    let _ = pen.text(mut v, c.list, "t", flat.text, spans(c, flat, set.ty, set.ink), to, set.ty, set.ink,
+    pen.text(mut v, c.list, "t", flat.text, spans(c, flat, set.ty, set.ink), to, set.ty, set.ink,
         kit.Wrap { width: set.width, anywhere: set.anywhere, single: set.single, align: set.align }, hits)
 }
 
 priv fn paragraph(c: Ctx, mut pen: kit.Pen, inlines: [doc.Inline], weight: f32, ink: ui.Color, width: f32, mut v: ui.View<reader.Msg>) {
     let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size: c.st.size, base_weight: weight })
-    text(c, mut pen, flat, Setting { ty: c.st.body_type(weight), ink, width }, mut v)
+    let _ = text(c, mut pen, flat, Setting { ty: c.st.body_type(weight), ink, width }, mut v)
 }
 
 /// Blocks inside a quote, list item or footnote, the gaps between them `scale` times the body
@@ -174,7 +174,7 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
             let weight: f32 = if level <= 2 { 700.0 } else { 600.0 }
             let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size, base_weight: weight })
             flat.math_size = .Some(st.heading_size(level))
-            text(c, mut pen, flat, Setting {
+            let _ = text(c, mut pen, flat, Setting {
                 ty: kit.reading(size, weight).lh_pt(st.heading_line(level))
                 ink: if level == 6 { p.secondary } else { ink }, width
             }, mut v)
@@ -199,7 +199,7 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
                 .Some(.Failed(_)) => code(c, mut pen, tex, "latex", .Whole, .None, tex, width, mut v)
                 _ => {
                     let flat = reader.inline.Flat { text: reader.inline.trim(tex).to_owned() }
-                    text(c, mut pen, flat, Setting { ty: st.code_type(st.code_size()), ink: p.secondary, width, align: .Center }, mut v)
+                    let _ = text(c, mut pen, flat, Setting { ty: st.code_type(st.code_size()), ink: p.secondary, width, align: .Center }, mut v)
                 }
             }
         }
@@ -456,7 +456,7 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
 }
 
 priv fn padded(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
-    v.col("lines", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v => text(c, mut pen, flat, set, mut v) }
+    v.col("lines", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v => let _ = text(c, mut pen, flat, set, mut v) }
 }
 
 /// How wide the longest line of `src` is: every letter of a code font is as wide as the next, so
@@ -568,9 +568,11 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
         if s.image is .Some(image) {
             picture(mut v, "picture", image, s.size, p)
             v.decorative()
+            if i.link.is_none() { v.shared(id) }
             if i.link.is_none() {
                 let line = v.style(ui.Style { radius: p.r(2.0), border: .Some(reader.edge(p)), border_w: 1.0 })
                 reader.blocks.slab(mut v, "edge", .Fill, .Fill, line)
+                v.shared("$id-edge")
             }
         } else if !s.missing.is_empty() {
             let gone = v.style(ui.Style { bg: .Some(p.well), radius: p.r(6.0), border: .Some(p.line), border_w: 1.0 })
@@ -586,5 +588,5 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
     if i.link is .Some(link) {
         let none: Vec<str> = []
         kit.tip(mut v, c.tips, link, none) { move act => reader.Msg.Tip(move act) }
-    } else if s.image is .Some(_) { v.shared(id) }
+    }
 }

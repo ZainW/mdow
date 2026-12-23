@@ -100,6 +100,7 @@ pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Wor
     r.wake = .None
     if r.desk.find(r.id) is .Some(i) && r.desk.windows[i].poll(mut r.desk.shared, tx.now, mut tx) { r.scene.invalidate() }
     work(mut r.desk)
+    if r.desk.find(r.id) is .Some(i) && mdow.frame.blink(mut r.desk.windows[i], r.scene, r.desk.shared.reduced_motion, tx.now, mut tx) { r.scene.invalidate() }
     if r.desk.find(r.id) is .Some(i) && mdow.pages.pictures(mut r.desk.windows[i], mut r.sh, r.now, mut tx) { r.scene.invalidate() }
     let changed = !tx.effects.is_empty()
     r.settle(move tx)
@@ -108,7 +109,8 @@ pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Wor
     // What waits for an element to be there may move or focus it, which takes another pass.
     let later = std.mem.take(mut r.later)
     if !later.is_empty() || changed {
-        for e in move later { reach(mut r.scene, e) }
+        // As the app's loop: a focus waits until what it names is drawn.
+        for e in move later { if e is .FocusWhenShown(_, _) && !shown(r.scene, e) { r.later.push(move e) } else { reach(mut r.scene, e) } }
         r.scene.invalidate()
         r.step()
     }
@@ -152,7 +154,10 @@ pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, ui.
     r.mods = ui.Mods {}
 }
 
-pub fn Rig.write(mut r: Rig, text: str) needs { std.sys.Fs } { r.input(.Commit { text: text.clone() }) }
+pub fn Rig.write(mut r: Rig, text: str) needs { std.sys.Fs } {
+    // As the host sends typing: a key for each character, and one of its own for the space bar.
+    for c in text.chars() { r.input(.Key { key: if c == ' ' { ui.KeyIn.Space } else { ui.KeyIn.Char { ch: c } } }) }
+}
 
 pub fn Rig.pointer_move(mut r: Rig, x: f32, y: f32) needs { std.sys.Fs } {
     r.x = x

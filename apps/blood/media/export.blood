@@ -49,7 +49,7 @@ priv fn file_url(path: str) -> Option<str> {
         if segment == "." {
             if last { segments.push("") }
         } else if segment == ".." {
-            let _ = (try segments.pop())
+            let _ = segments.try_pop()
             if last { segments.push("") }
         } else {
             let out = ""
