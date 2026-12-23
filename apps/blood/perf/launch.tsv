@@ -47,3 +47,4 @@ The painter draws glyphs in motion and glyphs of their own colours	found by usin
 The painter draws glyphs in motion and glyphs of their own colours	found by using a window whose card is held back: it stood still while the page scrolled, and a page with an emoji waited for the card	launch Minstr	235.0	235.3	yes
 The companion's strip of documents is looked for only while the companion is open	found in the profile after merging blood/port: mdow.element compares every element with every other, 1.2 Minstr a frame, scrolling too	launch Minstr	249.1	244.0	yes
 GNOME's own dark setting is asked for once the colours depend on it	the merge loads GIO at every launch without a portal, though a theme like Omarchy's decides the colours	launch Minstr	244.0	235.4	yes
+FriBidi loaded for the first text that needs it	one library less for the loader at every start	launch Minstr	235.4	235.3	no
