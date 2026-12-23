@@ -81,7 +81,7 @@ def shape(tag, a):
     return p
 
 
-def outline(elements):
+def outline(elements, stroke_scale=1):
     """The union of everything the body inks, in the icon's own units, y down."""
     parts = []
     for tag, a in elements:
@@ -95,14 +95,14 @@ def outline(elements):
             filled.simplify(fix_winding=True)
             parts.append(filled)
         if a.get("stroke", "none") != "none":
-            stroked = shape(tag, a)
+            stroked = shape(tag, a).transform(stroke_scale, 0, 0, stroke_scale, 0, 0)
             dash = [float(x) for x in a["stroke-dasharray"].split()] if "stroke-dasharray" in a else ()
-            stroked.stroke(float(a.get("stroke-width", 1)), CAPS[a.get("stroke-linecap", "butt")],
+            stroked.stroke(float(a.get("stroke-width", 1)) * stroke_scale, CAPS[a.get("stroke-linecap", "butt")],
                            JOINS[a.get("stroke-linejoin", "miter")], 4.0, dash)
             # Skia rounds a cap with conics, which a font can't hold.
             stroked.convertConicsToQuads(0.01)
             stroked.simplify(fix_winding=True)
-            parts.append(stroked)
+            parts.append(stroked.transform(1 / stroke_scale, 0, 0, 1 / stroke_scale, 0, 0))
     whole = pathops.Path()
     pathops.union(parts, whole.getPen())
     whole.convertConicsToQuads(0.01)
@@ -131,7 +131,8 @@ def main():
         scale = UPM / view
         # SVG's y runs down from the top of the box; a font's runs up from the baseline.
         flip = TransformPen(Cu2QuPen(pen, max_err=0.6, reverse_direction=True), (scale, 0, 0, -scale, 0, UPM))
-        outline(elements).draw(flip)
+        # At the logo's 20-unit size Skia loses the arrow where its three round caps meet.
+        outline(elements, scale if gname == "mdow-logo" else 1).draw(flip)
         glyphs[gname] = pen.glyph()
         order.append(gname)
         cmap[cp] = gname
