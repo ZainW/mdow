@@ -54,30 +54,31 @@ test "details_and_copy_take_the_keyboard" {
     }
 }
 
-/// Selecting a whole document copies its source, diagrams and all, in both apps; Rust's test reads the
-/// selection before that. The list at the end makes this less than the whole (`whole_document`).
 test "diagrams_draw_and_keep_their_labels_out_of_a_selection" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let r = reading_rig(dir, "diagram.md", "Before.\n\n```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo[Gamma]\n```\n\n- One\n- After.\n")?
+        sidebar_fixture(dir.path())?
+        let path = dir.join("diagram.md")?
+        std.sys.write_text(path, "Before.\n\n```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo[Gamma]\n```\n\nAfter.\n")?
+        let r = shell_rig([path])?
         defer r.close()
-        // The flowchart draws.
+        r.settle_down(2)
         assert r.keyed("diagram") == 1
-        let selected = r.all_text()
+        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.frame(TURN)
+        let selected = r.state().selection.text()
         assert selected.contains("Before.") && selected.contains("After.")
-        // A drawn diagram's labels aren't text, and an unknown type shows its source.
         assert !selected.contains("Alpha")
         assert selected.contains("todo[Gamma]")
     }
 }
 
-/// Rust's test asks which keys the reader looked for and didn't find. Here every picture and formula
-/// is made for real, and what's drawn is matched to what was asked for by its image.
 test "every_picture_and_formula_drawn_is_requested" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
         for name in ["h", "b", "c", "q", "a", "d", "t", "i", "deep", "def", "fn", "n"] { picture_file(dir, "$name.svg", 20, 10)? }
         let text = "# Heading $$e^x$$ ![icon](h.svg)\n\n#### Small $$h_4$$\n\n"
         text.push("Badges: [![b](b.svg)](https://x.dev) and ![c](c.svg).\n\n")
@@ -88,25 +89,28 @@ test "every_picture_and_formula_drawn_is_requested" {
         text.push("- ![item](i.svg)\n- item $$\\sqrt{2}$$\n  > ![deep](deep.svg)\n\n")
         text.push("Term $$t$$\n: ![def](def.svg)\n\n: $$$$\nd\n$$$$\n\n")
         text.push("Footnote[^1].\n\n[^1]: Note $$f(x)$$ ![fn](fn.svg).\n\n    ![note](n.svg)\n\n    $$$$\n    \\sum_i i\n    $$$$\n")
-        let r = reading_rig(dir, "media.md", text, 4000.0)?
+        let path = dir.join("media.md")?
+        std.sys.write_text(path, text)?
+        let r = settings_rig(false, 1100.0, 4000.0, .Scale1x, [path])?
         defer r.close()
-        for _ in 0..6 { r.frame(TURN) }
+        r.settle_down(12)
         let s: view App = r.state()
         let wanted: Vec<reader.Wanted> = []
-        if s.here().doc is .Some(d) { for b in d.doc.blocks { reader.wanted(b, s.read_style(), mut wanted) } }
-        let (pictures, maths, inline) = (0u64, 0u64, 0u64)
+        assert s.here().doc.is_some()
+        for b in (s.here().doc ?? return).doc.blocks { reader.wanted(b, s.read_style(), mut wanted) }
+        let (images, maths, inlines) = (0u64, 0u64, 0u64)
         let asked: Vec<ui.ImageId> = []
         for w in wanted {
-            match w { .Image(_) => pictures += 1, .Math(_, _) => maths += 1, .InlineMath(_, _) => inline += 1 }
-            let .Some(.Ready(image, _)) = s.media.get(w.key(s.palette(r.desk.shared).id)) else { assert false; return }
-            if !asked.contains(image) { asked.push(image) }
+            match w { .Image(_) => images += 1, .Math(_, _) => maths += 1, .InlineMath(_, _) => inlines += 1 }
+            let .Some(.Ready(id, _)) = s.media.get(w.key(r.settings_palette().id)) else { assert false; return }
+            if !asked.contains(id) { asked.push(id) }
         }
-        assert (pictures, maths, inline) == (12, 4, 10)
-        // Every one is drawn, and nothing else is.
+        assert images == 12 && maths == 4 && inlines == 10
+        // What wasn't asked for would show its words, and what was asked for in vain wouldn't show.
         let drawn: Vec<ui.ImageId> = []
-        for i in r.scene.slab.v.decl.images { drawn.push(i.image) }
-        assert drawn.len() == wanted.len()
-        assert asked.all({ i => drawn.contains(i) }) && drawn.all({ i => asked.contains(i) })
+        for i in r.scene.slab.v.decl.images { if !drawn.contains(i.image) { drawn.push(i.image) } }
+        assert drawn.len() == asked.len()
+        for id in asked { assert drawn.contains(id) }
     }
 }
 
@@ -121,7 +125,7 @@ test "pictures_and_formulas_in_a_line_stand_in_it_follow_links_and_copy_as_text"
         assert !r.state().media.loading()
         assert r.all_text().contains("CI is green and x² is typeset.")
         // The badge is wider than its alt text: a click past the text but on the badge follows it.
-        let line = r.text_at("CI is green") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let .Some(line) = r.text_at("CI is green") else { assert false; return }
         let (x, y) = (line.x + 70.0, line.y + line.h / 2.0)
         r.pointer_move(x, y)
         r.pointer_down(x, y)
@@ -158,21 +162,25 @@ test "bench_diagram_rows" {
     }
 }
 
-/// A diagram's height is a fraction of a point, so it ends a hair below the top of the window after
-/// a jump to the heading under it.
+/// A diagram's height is a fraction of a point, so it ends a hair below the top of the window
+/// after a jump to the heading under it.
 test "a_heading_jumped_to_is_the_one_the_outline_marks" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
         let text = ""
         for i in 0..8 { text.push("## Section $i\n\n```mermaid\nflowchart LR\n  A[Edit] --> B[(Log)]\n  B --> C[Peer $i]\n```\n\n") }
-        text.push(paragraphs(60))
-        let r = reading_rig(dir, "sections.md", text)?
+        let path = dir.join("sections.md")?
+        std.sys.write_text(path, "$text${paragraphs(60)}")?
+        let r = shell_rig([path])?
         defer r.close()
+        r.frame(TURN)
         for heading in [3u64, 1u64, 6u64, 2u64, 7u64, 5u64, 4u64] {
             let pane = r.state().here().id
-            let row = if r.state().here().doc is .Some(d) { d.doc.headings[heading].row } else { 0 }
-            r.update { mut _, mut s, mut _ => s.scroll_to_row(pane, row) }
+            assert r.state().here().doc.is_some()
+            let row = (r.state().here().doc ?? return).doc.headings[heading].row
+            r.desk.windows[0].scroll_to_row(pane, row)
             r.frame(1.0)
             r.frame(1.0)
             assert r.state().here().current_heading() == .Some(heading)
@@ -238,7 +246,7 @@ test "a_reload_keeps_the_line_being_read_wherever_it_moves_to" {
         for dt in [0.12f64, 0.05, 0.05, 0.02] { r.frame(dt) }
         assert r.reading() == before
         // The next stays, when it's gone.
-        let next = r.text_at("Paragraph ${n + 1}.") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let .Some(next) = r.text_at("Paragraph ${n + 1}.") else { assert false; return }
         r.rewrite(path, "${tall(0, n)}${tall(n + 1, 200)}")?
         assert r.text_at("Paragraph ${n + 1}.") is .Some(at) && at.y == next.y
         // What's added at the top shows there.

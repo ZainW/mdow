@@ -881,3 +881,33 @@ test "a_tab_closes_where_the_pointer_lands_on_its_button" {
         assert r.state().tabs.len() == 1 && r.state().tab().id != first
     }
 }
+
+test "the_sidebar_gives_way_to_the_companion_in_a_narrow_window" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = settings_rig(false, 640.0, 420.0, .Retina2x, [dir.join("README.md")?])?
+        defer r.close()
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_open = true } }
+        r.frame(0.0)
+        r.frame(1.0)
+        assert r.settings_rect("sidebar-slot").w == 240.0
+        r.go(.ToggleCompanion)
+        r.frame(1.0)
+        r.frame(1.0)
+        assert r.presented("sidebar-slot").is_none()
+        assert r.settings_rect("companion-slot").w == 300.0
+        assert r.settings_rect("card").w > 300.0
+        assert r.state().prefs.sidebar_open
+        r.go(.ToggleSidebar)
+        r.frame(1.0)
+        r.frame(1.0)
+        assert r.state().prefs.sidebar_open && !r.state().companion.open
+        assert r.settings_rect("sidebar-slot").w == 240.0
+        r.update { mut _, mut s, mut _ => s.prefs.sidebar_width = 420.0 }
+        r.frame(1.0)
+        assert r.settings_rect("sidebar-slot").w == 280.0
+        assert r.state().prefs.sidebar_width == 420.0
+    }
+}

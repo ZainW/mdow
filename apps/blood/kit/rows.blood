@@ -505,9 +505,6 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
     let again = resized
     if !(l.ask is .None) {
         l.tries += 1u32
-        // The frame drew a document this list isn't told of until the next: it's that one's rows the
-        // ask is for.
-        if l.tries <= TRIES && w.rect_of(l.node.index(l.names[drawn.0].to_u64())).is_none() { return true }
         let (row, within) = l.spot(l.view)
         let moved = l.heights.top(row) + within != l.at()
         let (a, b) = l.built(row, within, l.view)
