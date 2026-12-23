@@ -179,9 +179,16 @@ fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
     }
     r.frame(0.0)
     if opt.settle {
+        let still = false
         for _ in 0..SETTLE {
             r.frame(0.0)
-            if !r.scene.wants_frame_now() && !r.state().media.loading() { break }
+            let ready = !r.state().media.loading() && r.later.is_empty()
+            if ready && !r.scene.wants_frame_now() { break }
+            // With only motion left, draw once more using the row heights just measured
+            // (the scroll thumb depends on them). Time won't advance during settling.
+            let quiet = ready && !r.scene.wants_frame_at_same_time()
+            if still && quiet { break }
+            still = quiet
         }
     }
     if !opt.tree.is_empty() { std.sys.write_text(opt.tree, std.json.encode(tree(r, opt.scale)))? }

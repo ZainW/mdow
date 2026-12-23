@@ -339,15 +339,13 @@ fn Ease.speed(e: kit.Ease) -> f64 {
 fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u64| -> f32) -> kit.Rows {
     let same = if l.version is .Some((_, s)) { s == sizing } else { false }
     let was = Map.new<u32, u64>()
-    for i in 0..l.len() { was.insert(l.names[i], i) }
+    if same { for i in 0..l.len() { was.insert(l.names[i], i) } }
     let n = names.len()
     let heights: Vec<i64> = Vec.with_capacity(n)
     let known: Vec<bool> = Vec.with_capacity(n)
     let own: Vec<u32> = Vec.with_capacity(n)
-    let now = Map.new<u32, u64>()
     for i in 0..n {
         own.push(names[i])
-        now.insert(names[i], i)
         let kept: i64 = -1
         if same && was.get_cloned(names[i]) is .Some(k) && l.known[k] { kept = l.heights.height(k) }
         heights.push(if kept >= 0 { kept } else { ui.engine.height_units(estimate(i)) })
@@ -359,9 +357,15 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
         node: l.node, texts: l.texts.clone(), across: l.across.clone(), current: l.current
         under: l.under, over: l.over, pull: l.pull, pulled: l.pulled, epoch: l.epoch
     }
+    if l.len() == 0 { return out }
+    // Zoom changes heights but leaves the anchor in the same slot.
+    let moved = l.row >= n || names[l.row] != l.names[l.row]
+    let now = Map.new<u32, u64>()
+    if moved { for i in 0..n { now.insert(names[i], i) } }
     let i = l.row
     while i < l.len() {
-        if now.get_cloned(l.names[i]) is .Some(k) {
+        let at: Option<u64> = if moved { now.get_cloned(l.names[i]) } else { .Some(i) }
+        if at is .Some(k) {
             // The row stays where it stands, whatever height it has now.
             if i == l.row && l.within > 0 { out.within = l.within }
             out.row = k
@@ -369,7 +373,7 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
         }
         i += 1
     }
-    if l.len() > 0 { out.put(l.at()) }
+    out.put(l.at())
     out
 }
 

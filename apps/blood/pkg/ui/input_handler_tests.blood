@@ -2188,6 +2188,7 @@ test "Pass and Take Leave after scroll stay Idle and need active disarm" {
         w.input_with(mut app, .Wheel { x: px, y: py, dy: 60.0 }, app_draw, app_on)
         let _ = w.step_with(app, mut sh, text, app_draw)
         assert w.input_pending_leave is .Some(_) && w.wants_frame_now()
+        assert w.wants_frame_at_same_time()
         w.input_with(mut app, .Tick { now_ns: 16_000_000u64 }, app_draw, app_on)
         assert w.pending is ui.engine.FrameKind.Idle
         assert w.input_pending_leave is .None && w.eph.input_hover is .None

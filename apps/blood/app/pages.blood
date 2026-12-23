@@ -76,7 +76,7 @@ pub fn drawn(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -
     }
     if s.prefs.sidebar_open && mdow.sidebar.drawn(mut s, w) { again = true }
     let ids: Vec<u64> = []
-    for p in s.tab().panes { ids.push(p.id) }
+    for p in s.tab().panes.view_of() { ids.push(p.id) }
     for id in ids {
         let rows: Option<doc.Range> = .None
         let _ = s.pane_mut(id) { mut p =>

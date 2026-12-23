@@ -495,7 +495,7 @@ priv fn App.sync_notion(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { s
     }
     if g.notion.login_to_open(false) is .Some(url) { tx.open_url(url) }
     let ids: Vec<str> = []
-    for p in s.tab().panes {
+    for p in s.tab().panes.view_of() {
         if p.path() is .Some(path) && g.notion.page_id(path) is .Some(id) { ids.push(move id) }
     }
     let revision = g.notion.revision()

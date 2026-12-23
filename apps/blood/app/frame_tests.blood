@@ -230,6 +230,9 @@ test "split_view_shows_the_document_twice" {
         r.frame(TURN)
         assert r.state().tab().panes.len() == 2
         for i in 0u64..2u64 { assert r.presented(reader.scroll_key(r.state().tab().panes[i].id)).is_some() }
+        let handle = r.settings_rect("split-handle")
+        r.pointer_move(handle.x + handle.w * 0.5, handle.y + handle.h * 0.5)
+        assert mdow.frame.cursor(r.scene, r.state()) == ui.PointerCursor.ResizeEW
         r.go(.ToggleSplit)
         assert r.state().tab().panes.len() == 1
     }
