@@ -1,0 +1,364 @@
+/// The tests of an open document in `tests.rs` and `reader/mod.rs`, by their names.
+namespace mdow
+
+/// A window on `text`, saved as `name` in `dir`, tall enough to show `h` points of it.
+fn reading_rig(dir: std.r#test.TempDir, name: str, text: str, h: f32 = 800.0) -> Rig
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work } fails { Invalid, std.sys.IoError } {
+    let path = "${dir.path()}/$name"
+    std.sys.write_text(path, text)?
+    let r = settings_rig(false, 1100.0, h, if h > 800.0 { .Scale1x } else { .Retina2x }, [path])?
+    r.frame(0.0)
+    for _ in 0..4 { r.frame(TURN) }
+    r
+}
+
+/// How many elements with this key are drawn.
+fn Rig.keyed(r: Rig, key: str) -> u64 {
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    let n: u64 = 0
+    for i in 1..d.id.len() {
+        if d.parent[i] != ui.NO_NODE && d.id[d.parent[i].to_u64()].child(key) == d.id[i] { n += 1 }
+    }
+    n
+}
+
+fn Rig.all_text(mut r: Rig) -> str needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    r.frame(TURN)
+    r.state().selection.text().to_owned()
+}
+
+test "details_and_copy_take_the_keyboard" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", "<details>\n<summary>More</summary>\n\nhidden\n\n</details>\n\n```rust\nfn a() {}\n```\n")?
+        defer r.close()
+        let pane = r.state().here().id
+        r.update { mut _, mut _, mut tx => tx.focus("details-$pane-1", true) }
+        r.frame(TURN)
+        assert r.has_focus("details-$pane-1")
+        r.press(.Enter)
+        assert r.state().here().doc is .Some(d) && d.toggled.contains(1)
+        r.press(.Enter)
+        // The summary keeps the focus as it opens.
+        assert r.state().here().doc is .Some(d) && d.toggled.is_empty()
+
+        let id: u64 = 0
+        if r.state().here().doc is .Some(d) && d.doc.blocks[1] is .Code(chunk) { id = chunk.source.id } else { assert false }
+        r.update { mut _, mut _, mut tx => tx.focus("copy-$pane-$id", true) }
+        r.frame(TURN)
+        r.press(.Enter)
+        assert r.state().copied_code is .Some((copied, _)) && copied == id
+        assert r.asked.any({ e => e is .Copy(t) && t == "fn a() {}" })
+    }
+}
+
+/// Selecting a whole document copies its source, diagrams and all, in both apps; Rust's test reads the
+/// selection before that. The list at the end makes this less than the whole (`whole_document`).
+test "diagrams_draw_and_keep_their_labels_out_of_a_selection" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "diagram.md", "Before.\n\n```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo[Gamma]\n```\n\n- One\n- After.\n")?
+        defer r.close()
+        // The flowchart draws.
+        assert r.keyed("diagram") == 1
+        let selected = r.all_text()
+        assert selected.contains("Before.") && selected.contains("After.")
+        // A drawn diagram's labels aren't text, and an unknown type shows its source.
+        assert !selected.contains("Alpha")
+        assert selected.contains("todo[Gamma]")
+    }
+}
+
+/// Rust's test asks which keys the reader looked for and didn't find. Here every picture and formula
+/// is made for real, and what's drawn is matched to what was asked for by its image.
+test "every_picture_and_formula_drawn_is_requested" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for name in ["h", "b", "c", "q", "a", "d", "t", "i", "deep", "def", "fn", "n"] { picture_file(dir, "$name.svg", 20, 10)? }
+        let text = "# Heading $$e^x$$ ![icon](h.svg)\n\n#### Small $$h_4$$\n\n"
+        text.push("Badges: [![b](b.svg)](https://x.dev) and ![c](c.svg).\n\n")
+        text.push("> ![quoted](q.svg)\n>\n> Quoted $$q^2$$.\n>\n> $$$$\nq\n$$$$\n\n")
+        text.push("> [!NOTE]\n> ![alert](a.svg)\n>\n> $$n_1$$\n\n")
+        text.push("<details open>\n<summary>Open</summary>\n\n$$$$\n\\int_0^1 x\\,dx\n$$$$\n\n![in](d.svg)\n\n</details>\n\n")
+        text.push("| $$c$$ | b ![t](t.svg) |\n|---|---|\n| $$e^x$$ | [**$$l$$**](https://x.dev) |\n\n")
+        text.push("- ![item](i.svg)\n- item $$\\sqrt{2}$$\n  > ![deep](deep.svg)\n\n")
+        text.push("Term $$t$$\n: ![def](def.svg)\n\n: $$$$\nd\n$$$$\n\n")
+        text.push("Footnote[^1].\n\n[^1]: Note $$f(x)$$ ![fn](fn.svg).\n\n    ![note](n.svg)\n\n    $$$$\n    \\sum_i i\n    $$$$\n")
+        let r = reading_rig(dir, "media.md", text, 4000.0)?
+        defer r.close()
+        for _ in 0..6 { r.frame(TURN) }
+        let s: view App = r.state()
+        let wanted: Vec<reader.Wanted> = []
+        if s.here().doc is .Some(d) { for b in d.doc.blocks { reader.wanted(b, s.read_style(), mut wanted) } }
+        let (pictures, maths, inline) = (0u64, 0u64, 0u64)
+        let asked: Vec<ui.ImageId> = []
+        for w in wanted {
+            match w { .Image(_) => pictures += 1, .Math(_, _) => maths += 1, .InlineMath(_, _) => inline += 1 }
+            let .Some(.Ready(image, _)) = s.media.get(w.key(s.palette(r.desk.shared).id)) else { assert false; return }
+            if !asked.contains(image) { asked.push(image) }
+        }
+        assert (pictures, maths, inline) == (12, 4, 10)
+        // Every one is drawn, and nothing else is.
+        let drawn: Vec<ui.ImageId> = []
+        for i in r.scene.slab.v.decl.images { drawn.push(i.image) }
+        assert drawn.len() == wanted.len()
+        assert asked.all({ i => drawn.contains(i) }) && drawn.all({ i => asked.contains(i) })
+    }
+}
+
+test "pictures_and_formulas_in_a_line_stand_in_it_follow_links_and_copy_as_text" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        picture_file(dir, "badge.svg", 90, 20)?
+        let r = reading_rig(dir, "line.md", "[![CI](badge.svg)](guide/intro.md) is green and $$x^2$$ is typeset.\n")?
+        defer r.close()
+        assert !r.state().media.loading()
+        assert r.all_text().contains("CI is green and x² is typeset.")
+        // The badge is wider than its alt text: a click past the text but on the badge follows it.
+        let line = r.text_at("CI is green") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let (x, y) = (line.x + 70.0, line.y + line.h / 2.0)
+        r.pointer_move(x, y)
+        r.pointer_down(x, y)
+        r.pointer_up(x, y)
+        r.settle_down(2)
+        assert r.now_open() == data.files.normalize("${dir.path()}/guide/intro.md")
+    }
+}
+
+/// How long the frame that first draws twenty Mermaid diagrams takes, and one that draws them again.
+/// On its own it only checks that they're drawn; for the times:
+/// `MDOW_BENCH=1 tools/test.sh mdow.bench_diagram_rows --release`.
+test "bench_diagram_rows" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let timed = std.sys.Env.var("MDOW_BENCH").is_some()
+        let n: u64 = if timed { 20 } else { 3 }
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/diagrams.md"
+        std.sys.write_text(path, "```mermaid\nflowchart TD\n  A[Open] --> B{Markdown?}\n  B -- yes --> C[Parse]\n  B -- no --> D[HTML]\n  C --> E[Rows]\n```\n\n".repeat(n))?
+        let began = std.sys.Clock.now()
+        let r = settings_rig(false, 1100.0, 8000.0, .Scale1x, [path])?
+        defer r.close()
+        r.frame(0.0)
+        if timed { std.sys.Stdio.eprintln("first frame ${(std.sys.Clock.now() - began) / 1000} us, ${r.keyed("diagram")} diagrams") }
+        assert r.keyed("diagram") == n
+        for _ in 0..5 {
+            r.scene.invalidate()
+            let again = std.sys.Clock.now()
+            r.frame(TURN)
+            if timed { std.sys.Stdio.eprintln("drawn again ${(std.sys.Clock.now() - again) / 1000} us") }
+        }
+        assert r.keyed("diagram") == n
+    }
+}
+
+/// A diagram's height is a fraction of a point, so it ends a hair below the top of the window after
+/// a jump to the heading under it.
+test "a_heading_jumped_to_is_the_one_the_outline_marks" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let text = ""
+        for i in 0..8 { text.push("## Section $i\n\n```mermaid\nflowchart LR\n  A[Edit] --> B[(Log)]\n  B --> C[Peer $i]\n```\n\n") }
+        text.push(paragraphs(60))
+        let r = reading_rig(dir, "sections.md", text)?
+        defer r.close()
+        for heading in [3u64, 1u64, 6u64, 2u64, 7u64, 5u64, 4u64] {
+            let pane = r.state().here().id
+            let row = if r.state().here().doc is .Some(d) { d.doc.headings[heading].row } else { 0 }
+            r.update { mut _, mut s, mut _ => s.scroll_to_row(pane, row) }
+            r.frame(1.0)
+            r.frame(1.0)
+            assert r.state().here().current_heading() == .Some(heading)
+        }
+    }
+}
+
+/// The paragraph at the top of the first pane, and how far down the pane it starts.
+fn Rig.reading(r: Rig) -> (str, f32) {
+    let top = if r.presented(reader.scroll_key(r.state().tab().panes[0].id)) is .Some(at) { at.y } else { 0.0 }
+    for (text, at) in r.texts() {
+        if at.y + at.h > top + 1.0 && text.starts_with("Paragraph") { return (text[..text.find(".") ?? 0].clone(), at.y - top) }
+    }
+    ("", 0.0)
+}
+
+fn tall(from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { out.push("Paragraph $i. ${"The tide came in. ".repeat(12 + i * 7 % 40)}\n\n") }
+    out
+}
+
+/// Scrolls to about `y`, and on until that's partway into a paragraph.
+fn Rig.read_into(mut r: Rig, y: f32) -> (str, f32) needs { ui.WindowHost, std.sys.Fs, Work } {
+    for i in 0..10 {
+        r.scroll_to_y(y + i.to_f32() * 15.0)
+        if r.reading().1 < -20.0 { break }
+    }
+    r.reading()
+}
+
+fn Rig.rewrite(mut r: Rig, path: str, text: str) needs { ui.WindowHost, std.sys.Fs, Work } fails { std.sys.IoError } {
+    std.sys.write_text(path, text)?
+    r.update { mut _, mut s, mut tx => let _ = s.handle_changes([path.clone()], mut tx) }
+    for dt in [0.12f64, 0.05, 0.05, 0.02] { r.frame(dt) }
+}
+
+test "a_reload_keeps_the_line_being_read_wherever_it_moves_to" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "long.md", paragraphs(1))?
+        defer r.close()
+        let path = "${dir.path()}/long.md"
+        r.rewrite(path, tall(0, 200))?
+        let before = r.read_into(6130.0)
+        assert before.1 < -20.0
+        let n = std.num.parse_u64(before.0["Paragraph ".len()..]) ?? 0
+        let edited = tall(n, n + 1).replace("$n. The tide", "$n. The slow tide")
+        // Added above; added there and further down; removed above; edited in two places above; and
+        // the paragraph itself.
+        for text in [
+            "New.\n\n- One\n- Two\n\n${tall(0, 200)}"
+            "${tall(0, 190)}New.\n\n${tall(190, 200)}"
+            tall(5, 200)
+            "${tall(5, 9)}Else.\n\n${tall(12, 200)}"
+            "${tall(3, n)}$edited${tall(n + 1, 200)}"
+        ] {
+            r.rewrite(path, text)?
+            assert r.reading() == before
+        }
+        r.go(.Reload)
+        for dt in [0.12f64, 0.05, 0.05, 0.02] { r.frame(dt) }
+        assert r.reading() == before
+        // The next stays, when it's gone.
+        let next = r.text_at("Paragraph ${n + 1}.") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        r.rewrite(path, "${tall(0, n)}${tall(n + 1, 200)}")?
+        assert r.text_at("Paragraph ${n + 1}.") is .Some(at) && at.y == next.y
+        // What's added at the top shows there.
+        r.scroll_to_y(0.0)
+        r.rewrite(path, "Paragraph new. First.\n\n${tall(5, 200)}")?
+        assert r.reading().0 == "Paragraph new"
+    }
+}
+
+test "tabs_history_and_a_split_come_back_to_the_line_being_read" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let other = "${dir.path()}/other.md"
+        std.sys.write_text(other, tall(300, 500))?
+        let r = reading_rig(dir, "long.md", tall(0, 200))?
+        defer r.close()
+        r.open_in(other, false)
+        r.frame(0.02)
+        r.go(.Back)
+        r.frame(0.02)
+        let before = r.read_into(6130.0)
+        assert before.1 < -20.0
+
+        // Another document starts at its top.
+        r.open_in(other, false)
+        r.settle_down()
+        assert r.scrolled() == 0.0
+        r.scroll_to_y(2130.0)
+        let there = r.reading()
+        r.go(.Back)
+        r.settle_down()
+        assert r.reading() == before
+        r.go(.Forward)
+        r.settle_down()
+        assert r.reading() == there
+        r.go(.Back)
+        r.settle_down()
+
+        // So does a new tab, and the first comes forward where it was.
+        let first = r.state().tab().id
+        r.open_in(other, true)
+        r.settle_down()
+        assert r.scrolled() == 0.0
+        assert r.click("t-$first")
+        r.settle_down()
+        assert r.state().tab().id == first
+        assert r.reading() == before
+
+        for panes in [2u64, 1u64] {
+            r.go(.ToggleSplit)
+            r.settle_down()
+            assert r.state().tab().panes.len() == panes
+            assert r.reading() == before
+        }
+    }
+}
+
+/// What has the keyboard, by its name, and whether all of it is in the pane.
+fn Rig.on_keyboard(r: Rig) -> (str, bool) {
+    let pane = r.presented(reader.scroll_key(r.state().here().id)) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    for e in tree(r, 1.0).elements {
+        if e.focused { return (e.label.clone(), e.rect[1].to_f32() >= pane.y - 0.5 && (e.rect[1] + e.rect[3]).to_f32() <= pane.y + pane.h + 0.5) }
+    }
+    ("", false)
+}
+
+/// Twelve links, each with some words before it and code after.
+fn linked_pages() -> str {
+    let out = "# Top\n\n"
+    for i in 0..12 { out.push("${"Some words to fill the page here.\n\n".repeat(6)}See [link $i](l$i.md) now.\n\n```rust\nfn f$i() {}\n```\n\n") }
+    out
+}
+
+test "Tab goes down the page through each link and Copy Code, and back up" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", linked_pages())?
+        defer r.close()
+        r.update { mut _, mut _, mut tx => tx.focus("sidebar-resize", true) }
+        r.frame(TURN)
+        for i in 0..12 {
+            for name in ["link $i", "Copy Code"] {
+                r.press(.Tab)
+                r.frame(TURN)
+                assert r.on_keyboard() == (name.clone(), true)
+            }
+        }
+        let shift = ui.Mods { shift: true }
+        for i in 1..12 {
+            r.press(.Tab, shift)
+            r.frame(TURN)
+            assert r.on_keyboard() == ("link ${12 - i}", true)
+            r.press(.Tab, shift)
+            r.frame(TURN)
+            assert r.on_keyboard() == ("Copy Code", true)
+        }
+    }
+}
+
+test "Tab comes into a scrolled page where the reader is" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", linked_pages())?
+        defer r.close()
+        r.scroll_to_y(1000.0)
+        r.update { mut _, mut _, mut tx => tx.focus("sidebar-resize", true) }
+        r.frame(TURN)
+        r.press(.Tab)
+        assert r.on_keyboard().0 == "link 2"
+        assert r.scrolled() == 1000.0
+        // Scrolled so far on that the link is no longer drawn, it goes on from the first that is.
+        r.scroll_to_y(4000.0)
+        assert r.scene.focused().is_none()
+        r.press(.Tab)
+        r.frame(TURN)
+        let (name, shown) = r.on_keyboard()
+        assert shown && (name.starts_with("link ") || name == "Copy Code") && name != "link 2"
+        assert r.scrolled() > 2000.0
+    }
+}
