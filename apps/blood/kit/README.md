@@ -77,7 +77,7 @@ Weights fall to the nearest of 400, 500, 600, 700. The face slots start at 16 (`
 then raise `RowsLook.sizing`, since every height changes.
 
 A character a font lacks comes from Inter, then from DejaVu Sans, Noto Sans, Noto's two symbol
-fonts and whatever Fontconfig finds; emoji are drawn in colour and mathematical letters in Noto
+fonts, DejaVu Sans Mono and whatever Fontconfig finds; emoji are drawn in colour and mathematical letters in Noto
 Sans Math. In code each takes whole cells. Nothing has to be asked for.
 
 ## Text (`text.blood`)
@@ -99,7 +99,7 @@ Sans Math. In code each takes whole cells. Nothing has to be asked for.
 | `InlineBox`, an inline formula or picture | `kit.Span { object: .Some(kit.Object { w, up, down, image }), .. }` over the words it is read and copied as; `up` and `down` are from the baseline. Without an `image`, `pen.held` says where to draw it once the text is set |
 | `.align(..)` of a paragraph | `kit.Wrap { align: .Center, .. }` |
 | `.strike(range)` | `kit.Span { strike: true, .. }` |
-| a link in a paragraph | `kit.Span { link: n, underline: true, under: line_color, .. }`; in a list `pen.text` follows it, elsewhere `kit.link_at(spans, laid, x, y)` in the group's `on_input` |
+| a link in a paragraph | `kit.Span { link: n, underline: true, under: line_color, .. }`; `pen.text` in a list follows it |
 | `rune::text::measure(s, style)` | `kit.width_of(mut v, s, ty)`; `kit.content_widths(mut v, s, spans, ty)` for a table's column (its widest word, its whole width) |
 | `.help_when_truncated(s)` | compare `kit.width_of` with the room you gave, then add the tip |
 | `.selectable()`, `.selection_group()` | `pen.text` in a `kit.rows`: see "A long page" |
@@ -164,7 +164,7 @@ The rules:
 - **`after_draw` is part of a frame.** It reads heights, lands asks and moves eases. A loop also
   has to look at `scene.next_deadline_ns()`: what a draw tells the list is due at once by it.
 - **The app does the rest:** writes `Selection.text()` to the clipboard, sets the window's cursor
-  from `Rows.cursor()`, and shows `Rows.link_under()` as the tip.
+  from `Rows.cursor()`, and shows `Rows.link_to(rows.pointed())` as the tip.
 
 | Rust | Blood |
 |---|---|
@@ -174,9 +174,9 @@ The rules:
 | `scroll_center`, `scroll_center_highlight` | `list.scroll_center(name)`, `list.scroll_center_highlight(name)` (find's `current` hit in that row) |
 | `scroll_into_view`, to the top, to the end | `list.scroll_into_view(name)`, `list.scroll_top()`, `list.scroll_end()` |
 | `scroll_by(pt)`, a glide | `list.scroll_by(points, now) -> bool` (false at an edge), `list.glide(distance, seconds, now)`; `now` is the scene's clock in seconds; `list.moving()` |
-| `visible_range`, offset, content height | `list.visible() -> (first, last)`, `list.top_row()`, `list.offset()`, `list.total()`, `list.height(row)`, `list.view_height()` |
+| `visible_range`, offset, content height | `list.visible() -> (first, last)`, `list.offset()`, `list.total()`, `list.height(row)`, `list.view_height()` |
 | a page for another document | `list.reset()` |
-| `SelectionState`, `selected_text()` | `sel.text()`, `sel.start()` (the pane and the row's name), `sel.is_empty()`, `sel.dragging()` |
+| `SelectionState`, `selected_text()` | `sel.text()`, `sel.start()` (the pane and the row's name), `sel.dragging()`; no text means nothing is selected |
 | `select_all`, `clear` | `sel.select_all(pane)`, `sel.clear()`; `sel.select_group()` is what ⌘A does where the selection is |
 | `.copy_breaks(before, after)`, `.copy_prefix(s)` | `kit.Piece { before: 2, after: 2, .. }` (an empty line about it), `kit.Piece { prefix: "- ", .. }` |
 | `.not_copied(range)`, cells of a table's row | `kit.Piece { uncopied: [range], .. }`, `kit.Piece { beside: true, .. }` (a tab before it) |
@@ -259,16 +259,16 @@ control's action in `mdow.Msg`. Give the action back to the state in the handler
 
 | Rune | Blood |
 |---|---|
-| `TextEdit::new(text)`, `.text`, `.focused` | `kit.TextEdit.new(text)`, `.text`, `.focused`; also `.replace_text(text)`, `.replace_text_recorded(text)`, `.set_selection(from, to)` and `.selection()` (directional byte offsets in the setters) |
+| `TextEdit::new(text)`, `.text`, `.focused` | `kit.TextEdit.new(text)`, `.text`, `.focused`; also `.replace_text(text)`, `.set_selection(from, to)` and `.selection()` (directional byte offsets in the setters) |
 | `TextInput::new(edit)` | `kit.text_edit_with(mut v, p, key, kit.Field { label, placeholder, width, … }, edit, wrap, keys)`. Specify width in points for the caret to stay visible. `keys` declares `v.on_key` bindings for while it has the keyboard; `kit.on_key_held` binds one whatever modifiers are held |
 | `.on_edit`, `.on_change`, `tx.focus(field, …)` | In the handler `edit.apply(move act)` returns `kit.Edited { changed, copy }`. Queue the clipboard write if `copy` is nonempty. Focus the target with `cmds.focus(kit.text_edit_id(parent_id, key))`; the field sends `EditKind.Focus` for both focus and blur |
 | `SecretInput::empty`, `.as_secure_edit()` | `kit.SecretInput.empty()`, `kit.secret_input(…, secret, wrap)`, `secret.apply(move act)`. Use `secret.with_text` only when the handler needs the token; the display, accessibility value and clipboard never contain it |
 | `rune::text_input`, `auto_grow` | `kit.editor(…, edit: kit.TextEdit, kit.EditorLook { width, min_rows, max_rows, … }, wrap)` |
-| `TabStrip`, `TabDragState` | `kit.tab_strip(mut v, kit.TabLook.of(p), key, items, active_id, drag, width, trailing, wrap)`, `kit.TabDrag.new()`, `drag.apply(act)`; handle `TabDone.Select/Close/Reorder` (indices) and `TabDone.New` |
+| `TabStrip`, `TabDragState` | `kit.tab_strip(mut v, look, key, items, active_id, drag, width, trailing, tips, tell, wrap)`, where `look` is a `kit.TabLook`, `kit.TabDrag.new()`, `drag.apply(act)`; handle `TabDone.Select/Step/Close/Reorder` (indices) |
 | `scroll_tab_into_view` | `drag.reveal(index, kit.tab_layout(width, count, trailing, drag.width_lock))` when the app opens or selects a tab |
 | `SplitPane::horizontal` | `kit.split_pane(mut v, p, key, ratio, kit.split_limits(width, min_first, min_second), wrap, first, second)` |
 | `SplitDragState`, `PanelEdge` | `kit.SplitDrag.new()`, `kit.panel_edge(mut v, p, key, value, kit.EdgeLook { label, handle, … }, wrap)`; `drag.apply(act, value, limits)` returns `EdgeWidth` (`Restore` includes the press value) |
-| `ImageZoom`, `Preview` | `kit.ImageZoom.new()`, `.reset()`, `.shown`, `.gliding()`, `.poll(now_ns)`; `kit.image_preview(mut v, p, photo_key, label, image_id, natural_size, zoom, reduced_motion, wrap)`; `zoom.apply(act)` gives `ZoomDone` for close/previous/next |
+| `ImageZoom`, `Preview` | `kit.ImageZoom.new()`, `.reset()`, `.gliding()`, `.poll(now_ns)`; `kit.image_preview(mut v, p, photo_key, label, image_id, natural_size, zoom, reduced_motion, tips, tell, wrap)`; `zoom.apply(act)` gives `ZoomDone` for close/previous/next |
 | `PopupMenu`, `PopupItem` | `kit.PopupMenu.at(x, y)` or `.under(rect)`; `menu.push(kit.PopupItem.new(id, title))`; `kit.popup_menu(mut v, p, key, label, menu, minimum_width, wrap)`; `menu.apply(act)` returns `PopupDone.Picked(id)` or `.Closed` |
 | `.popup_menu_under` | `kit.opens` sends the control's rect; store a `PopupMenu.under(rect)` in the app in response |
 | `Popover`, `.content_key`, `.layer_box` | `kit.panel`; declare it last and name the content and its focus targets by their stable keys |
@@ -287,7 +287,7 @@ and its buttons in `look/button.blood`.
 |---|---|
 | Open File, Open Folder, Save File | Worker calls `desktop.open_file`, `.open_folder`, `.save_file` with `desktop.FileDialogOptions { title, directory, file_name, parent, filters }`. The portal returns `Some(path)` or `None` for cancel; errors are separate. `options.filter(name, extensions)` adds a named group. |
 | Launch handover | `desktop.single_instance(app, args, cwd)` returns a first-instance `Station` or `None` after forwarding. `Station.serve` on a worker delivers `desktop.Event.OpenArgs(Launch { args, cwd, token })` through `Desk.events()`. Resolve relative paths against `cwd`. This D-Bus service is available independently of Mdow's app-owned socket. |
-| Dark mode and reduced motion | `desktop.appearance()` for a snapshot, or `Event.Dark` / `Event.Reduced` on the desktop line. Apply the theme with `Window.set_theme` and motion with `Scene.prefer`. |
+| Dark mode and reduced motion | `desktop.appearance()` for a snapshot, or `Event.Dark` / `Event.Reduced` on the desktop line. Apply the theme with `Window.set_theme` and motion with `Scene.prefer`. When the portal doesn't say, `desktop.read_color_scheme_fallback()` reads GNOME's setting, then KDE's and GTK's files. |
 | URL, document path, reveal | `desktop.open_url`, `desktop.open_path`, `desktop.reveal_path` from a worker. OpenURI uses the portal; local documents use `xdg-open`; directories and executable files go through FileManager1 reveal. |
 | Clipboard and drop | `Window.clipboard_read`/`clipboard_write`; `Shell.on_drop(msg)` then `Window.take_drop()` or `ui.take_drop_at(Runner.window_handle(id))`. The raw event is `EV_FILE_DROP`. The Wayland host reads the data pipe without waiting for completion. |
 | Raise and opening a link with a token | Call `Window.raise(forwarded_token)` on the target window, or `Window.raise("")` for an in-app press. For a link, call `Window.activation_token()` on the initiating window. If `true`, handle `Shell.on_activation_token(msg)` and drain `Window.take_activation_token()`. When present, set `XDG_ACTIVATION_TOKEN` in the `xdg-open` **child** environment. If `false` or the result is `None`, launch without a token. See [`pkg/ui/PATCHES.md`](../pkg/ui/PATCHES.md) for handle variants. |
@@ -299,14 +299,10 @@ Each of these is something a person would notice.
 - **A paragraph needs its width.** Rune wrapped text at whatever width layout gave it. Here the
   caller passes points. Get it wrong and text wraps short of its card or runs under its edge.
 - **Letter spacing in a one-line label.** `Type.tracked` works in paragraphs, not in `kit.label`.
-- **Text that runs both ways.** A paragraph written from the right aligns right and its words read
-  properly, but one that mixes the two isn't reordered as a whole: a full stop or a Latin word in
-  an Arabic line may stand on the wrong side.
 - **A hair of space by symbols.** Rune keeps arrows and signs from another font from touching the
   letter beside them, by up to about 0.4 points. Here they stand as the font says.
 - **Fallback fonts and coloured emoji are Linux's.** The Mac and Windows hosts do as they did.
   Colour fonts made of outlines (not pictures) draw nothing in colour.
-- **Selecting doesn't scroll sideways** in a wide block, and a wide block shows no bar.
 - **Going to a row far off may take a second frame**: its height was a guess until it was drawn.
 - **A double click takes a whole run of Chinese or Japanese**, which Rune cuts into words. Prose in
   letters and digits divides as Unicode says.

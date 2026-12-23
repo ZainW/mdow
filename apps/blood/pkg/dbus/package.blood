@@ -1,4 +1,4 @@
-/// A D-Bus client: the wire format, the login, and one connection to a bus. See README.md.
+/// A D-Bus client: the wire format, the login, and one connection to a bus.
 Package {
     name: "dbus"
     caps: [.Clock, .Env, .Net]

@@ -44,5 +44,5 @@ one is reached stays:
 - Stylesheets: 64 KiB, 1,024 rules, 2,048 declarations.
 
 `any_tests.blood` draws random documents and sees that all of it is given back; a new kind of
-reference or layer belongs in its lists. How it looks is compared with the Rust app's drawings in
-`data/images_svg_tests.blood`.
+reference or layer belongs in its lists. `draw_tests.blood` checks each element, property and limit
+by its pixels.

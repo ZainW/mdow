@@ -1,5 +1,5 @@
 /// What the app asks of the desktop around it: notifications, the theme, one running copy and the
-/// count on its icon. On Linux that's D-Bus. See README.md.
+/// count on its icon. On Linux that's D-Bus.
 Package {
     name: "desktop"
     caps: [.Clock, .Env, .Net, .Fs, .Process]
