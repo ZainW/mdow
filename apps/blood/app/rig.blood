@@ -115,8 +115,8 @@ pub fn Rig.due(r: Rig) -> Option<u64> {
 }
 
 /// Routes one input through the window.
-pub fn Rig.input(mut r: Rig, move ev: ui.Input) needs { std.sys.Fs } {
-    let (router, next) = r.scene.begin_routing(ev)
+pub fn Rig.input(mut r: Rig, move ev: ui.Input, button: ui.Button = ui.Button.Left) needs { std.sys.Fs } {
+    let (router, next) = r.scene.begin_routing(ev, button)
     loop {
         match move next {
             .Done => break
