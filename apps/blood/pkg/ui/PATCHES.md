@@ -201,7 +201,13 @@ The engine draws the keyboard's focus ring itself: the theme's text at 0.8, 1.5 
 standing 2 points off the control. Mrow's is 2 points of its accent, 1 point off, and nothing in a
 `Style` could say so. `Scene.set_focus_ring(color, width, outset)` sets the ring for a scene
 (`kit.focus_ring` calls it); a scene that never calls it draws the ring it always did. The ring
-stays inside the 3.5 points every focused quad already reserves, so no clip or damage rect moved.
+reaches at most the 4 points every focused quad reserves (it was 3.5).
+A scene with its own ring draws it round every focused control that has a press, without the control's
+style naming itself in `focus_for`, and no longer fills the control as if it were pressed.
+`Style.focus_out` is one control's own distance, 0 for a ring within it. The look is kept when the two
+poses swap (`Shown.keep_ring`): it was set on one of them, so every other frame drew the engine's own.
+A row or column with a press, which Tab reached, was not a control the ring or a focus request would
+have (`is_focusable_node`).
 
 ## A name and a place for a screen reader (`view.blood`, `a11y.blood`)
 
@@ -245,7 +251,8 @@ Blood:
   a `View.scope` goes through its `wrap` like the scope's other messages.
 - `View.pointer_only` (`view.blood`, `routing/routes.blood`): a node with an `on_input` that the pointer
   alone uses, left out of the Tab order. A tip on plain words made them a stop.
-- `Drift.Breathe.behind_ns` (`canvas.blood`): strokes that breathe one after another.
+- `Drift.Breathe.behind_ns` and `Drift.Radar` (`canvas.blood`): strokes that breathe one after another,
+  and the dots of rune-kit's spinner.
 
 `View.scope` hands all four to its body's view and back, wrapping what the body tells.
 

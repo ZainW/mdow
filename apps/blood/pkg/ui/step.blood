@@ -553,10 +553,10 @@ pub fn Scene.a11y_count<Msg>(w: ui.Scene<Msg>) -> u64 {
 }
 
 /// Sets the look of the ring the engine draws round the focused control: `color`, `width` points
-/// wide, its outer edge `outset` points outside the control (clamped to 0.5..3.5, the room a
+/// wide, its outer edge `outset` points outside the control (clamped to 0.5..4, the room a
 /// focused quad reserves). The default is the theme's text at 0.8, 1.5 wide, 3.5 out.
 pub fn Scene.set_focus_ring<Msg>(mut w: ui.Scene<Msg>, color: ui.Color, width: f32, outset: f32) {
-    let out = if outset < 0.5 { 0.5 } else if outset > 3.5 { 3.5 } else { outset }
+    let out = if outset < 0.5 { 0.5 } else if outset > 4.0 { 4.0 } else { outset }
     let wd = if width < 0.5 { 0.5 } else if width > out { out } else { width }
     w.slab.shown.ring_set = true
     w.slab.shown.ring_color = color

@@ -471,7 +471,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
                 node_state = node_state | inherit_hover_bits(decl, i, n, hover_ix, press_ix)
             }
             if has_hop {
-                eff_op = pick_state_opacity(shown.style[i], paint_state(node_state, show_focus), op)
+                eff_op = pick_state_opacity(shown.style[i], paint_state(node_state, show_focus && !shown.ring_set), op)
             }
         }
         let alpha = p_alpha * shown.style[i].opacity_window.apply(eff_op)
@@ -505,9 +505,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             shown.bounds_settled = true
         }
     }
-    if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
-        shown.focus_anchor = ui.NO_NODE
-    }
+    settle_ring(decl, eph, show_focus, mut shown)
 }
 
 @budget(max_heap_allocs: 0)
@@ -806,7 +804,19 @@ priv fn button_covered(d: Decl, s: Shown, i: u64, at: ui.Rect) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn is_focusable_node(d: Decl, i: u64) -> bool {
-    d.kind[i] is .Button || (!(d.kind[i] is .Scroll) && d.has_routes && is_input_handler_node(d, i))
+    d.kind[i] is .Button || d.msg[i] is .Some(_) || (!(d.kind[i] is .Scroll) && d.has_routes && is_input_handler_node(d, i))
+}
+
+/// Ends the choice of the node the focus ring goes round. An app with a ring of its own
+/// (`Scene.set_focus_ring`) has it round whatever has a press and the keyboard's focus, unless a node
+/// asked for it by `focus_for`.
+@budget(max_heap_allocs: 0)
+priv fn settle_ring(decl: Decl, eph: Ephemera, show_focus: bool, mut shown: Shown) {
+    if shown.focus_anchor == ui.NO_NODE && show_focus && shown.ring_set && decl.find(eph.focus) is .Some(node)
+        && decl.msg[node.to_u64()] is .Some(_) { shown.focus_anchor = node }
+    if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
+        shown.focus_anchor = ui.NO_NODE
+    }
 }
 
 /// Choose a focus ring against the same clipped button and modal rules as
@@ -876,9 +886,7 @@ fn sync_focus_shown(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: ui
             shown.focus_anchor = i.to_u32()
         }
     }
-    if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
-        shown.focus_anchor = ui.NO_NODE
-    }
+    settle_ring(decl, eph, show_focus, mut shown)
     shown.cancel_ime = shown.cancel_ime || eph.cancel_ime
 }
 
@@ -909,7 +917,7 @@ fn sync_hover_effects(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: 
         let p_alpha: f32 = if p_node != ui.NO_NODE && p_node.to_u64() < i { shown.alpha[p_node.to_u64()] } else { 1.0 }
         let base_op = shown.style[i].opacity
         let eff_op = if shown.style[i].hover_opacity is .Some(_) || shown.style[i].pressed_opacity is .Some(_) {
-            pick_state_opacity(shown.style[i], paint_state(node_state, show_focus), base_op)
+            pick_state_opacity(shown.style[i], paint_state(node_state, show_focus && !shown.ring_set), base_op)
         } else {
             base_op
         }
@@ -919,9 +927,7 @@ fn sync_hover_effects(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: 
             shown.focus_anchor = i.to_u32()
         }
     }
-    if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
-        shown.focus_anchor = ui.NO_NODE
-    }
+    settle_ring(decl, eph, show_focus, mut shown)
 }
 
 /// Internal to pkg/ui (bare Vis.Public only because priv is file-scoped in Blood; do not call outside pkg/ui).
