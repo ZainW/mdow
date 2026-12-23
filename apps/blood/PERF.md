@@ -147,6 +147,26 @@ Round two of [the build lane](perf/build.md).
 - **`@derive(Eq)` on a recursive tree** cost `blood check media` 86 billion instructions of 183, though
   nothing compared the trees.
 
+### Launch (Blood 0.0.19, glibc 2.44, wgpu-native 29)
+
+[Each change tried](perf/launch.tsv).
+
+- **A release into an empty store doesn't link with GNU ld**: `__blood_heap_deadline` is undefined. It does with
+  lld, and with GNU ld once the store has something in it. `tools/build.sh` uses lld when there is one.
+- **No thread starts while a library loads.** glibc holds the loader's lock across `dlopen`, and a new thread waits
+  for it: 15 to 33 ms beside Mesa's Vulkan driver. Threads a first frame needs are started before the driver loads.
+  Blood's allocator asks the loader once whether there are other threads, at the first buffer of 256 KB, and waits
+  just as long: `warm_up` in `app/main.blood` has it ask early.
+- **The driver looks its symbols up in the whole program.** LLVM, in Mesa's driver, has 20,000 of them. Loading it
+  first with `RTLD_DEEPBIND` took 20 of 254 million instructions off a launch.
+- **WGSL is read and checked at every launch**, 29 million instructions for all the shaders. The card now gets the
+  part a frame draws with. Shaders already compiled when the program is built would cost nothing here.
+- **A first frame needn't wait for the card.** A painter on the processor shows the page while the card gets ready
+  (`linux/paint_linux.c`): the window came in half the time, and any app on the toolkit could have that.
+- **ThreadSanitizer reports `std.sync.Channel` being freed.** `shared_dec` drops its count with `Release` and then
+  has an `Acquire` fence, which is right, but the sanitizer doesn't follow fences. An `AcqRel` decrement under
+  `--tsan` would keep the report clean.
+
 ### Frames
 
 [Results for all three builds](perf/frames.md) and [each change tried](perf/frames.tsv).
