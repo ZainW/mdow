@@ -976,10 +976,10 @@ pub fn objects_of<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], l: kit.Laid) {
 priv fn words_at<Msg>(mut v: ui.View<Msg>, text: str, from: u64, to: u64, ty: kit.Type, ink: ui.Color, f: ui.FontBox, x: f32, base_y: f32, first: bool, lead: f32) {
     let left = if first { lead } else { x }
     let raw: view str = text[from..to]
-    // The host sets a line's baseline `middle` under the middle of its box, up to a whole pixel
-    // from the box's top, and cuts what leaves the box: tall enough for any letter, and as wide as an italic's last one leans.
+    // The host sets a line's baseline `middle` under the middle of its box, and cuts what
+    // leaves the box: tall enough for any letter, and as wide as an italic's last one leans.
     let h = ty.size * 2.0
-    let top = base_y - std.f32.floor((h / 2.0 + f.middle) * f.scale + 0.001) / f.scale
+    let top = base_y - h / 2.0 - f.middle
     if ty.track != 0.0 {
         let at = from
         let pen = left

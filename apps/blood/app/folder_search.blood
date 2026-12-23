@@ -125,7 +125,7 @@ priv fn file_row(s: mdow.App, p: look.Palette, folder: str, f: data.search.FileH
     let room = s.sidebar_width() - 82.0 - kit.width_of(mut v, count, digits)
     let title = std.f32.min(kit.width_of(mut v, label, ty), room)
     let st = v.style(mdow.sidebar.row_style(p, false))
-    mdow.sidebar.pressable(p, key, .Search(.Fold(f.path.clone())), label, if open { ui.EXPANDED } else { 0u8 }, "treeitem, level 1",
+    mdow.sidebar.pressable(s, p, key, .Search(.Fold(f.path.clone())), label, if open { ui.EXPANDED } else { 0u8 }, "treeitem, level 1",
         ui.Box { style: st, h: .Fixed(26.0), gap: 6.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center }, [], mut v) { mut v =>
         kit.icon(mut v, "arrow", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 12.0, p.tertiary)
         kit.icon(mut v, "doc", kit.icons.DOC, 14.0, p.tertiary)
@@ -139,17 +139,21 @@ priv fn hit_row(s: mdow.App, p: look.Palette, path: str, hit: data.search.Hit, k
     let st = v.style(mdow.sidebar.row_style(p, on))
     let room = s.sidebar_width() - 50.0
     let ty = kit.sans(12.0, kit.REGULAR)
-    let shown = kit.fit_end(mut v, hit.snippet, ty, room)
+    let shown = kit.fit_end(mut v, hit.snippet, ty, room + 0.5)
     let cut = shown != hit.snippet
     let end = std.num.min(hit.range.end, if cut { shown.len().saturating_sub(3) } else { shown.len() })
+    let none: Vec<kit.Span> = []
+    let laid = kit.lay(mut v, shown, none, ty, kit.Wrap { width: room + 1.0, single: true })
+    let over = kit.Over { hit_color: if on { p.on_chrome.found_selected } else { p.on_chrome.found }, hit_ink: p.text, radius: p.r(4.0) }
     let keys: Vec<mdow.sidebar.RowKey> = []
     for cmd in [false, true] { keys.push(mdow.sidebar.RowKey { key: .Enter, cmd, msg: .Search(.Hit(path.clone(), hit.ordinal, false)) }) }
-    mdow.sidebar.pressable(p, key, .Search(.Hit(path.clone(), hit.ordinal, true)), hit.snippet, mdow.sidebar.selected(on), "treeitem, level 2",
+    mdow.sidebar.pressable(s, p, key, .Search(.Hit(path.clone(), hit.ordinal, true)), hit.snippet, mdow.sidebar.selected(on), "treeitem, level 2",
         ui.Box { style: st, h: .Fixed(24.0), align: .Center, pad: ui.Insets { left: 26.0, right: 8.0 } }, move keys, mut v) { mut v =>
         if hit.range.start < end {
-            let span = kit.Span { from: hit.range.start, to: end, ty, color: p.text, bg: if on { p.on_chrome.found_selected } else { p.on_chrome.found } }
-            let _ = kit.para_with(mut v, "snippet", shown, [span], ty, p.secondary, kit.Wrap { width: room, single: true })
+            let words = v.open_stack("snippet", ui.Box { w: .Fixed(room), h: .Fixed(laid.height()) })
             v.describe(0u8, hit.snippet)
+            kit.paint_over(mut v, shown, none, ty, p.secondary, laid, 0.0, 0.0, over, [kit.Hit { from: hit.range.start, to: end }])
+            v.end(move words)
         } else { kit.line(mut v, "snippet", hit.snippet, ty, p.secondary, .Fill) }
     }
     if cut { hit.snippet.clone() } else { "" }

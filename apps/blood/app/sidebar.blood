@@ -19,6 +19,8 @@ pub struct State {
     priv until: f64 = 0.0
     priv group: str = ""
     pub reveal: Option<u64> = .None
+    /// The element the keyboard is on, as of the last frame, or none.
+    pub ringed: ui.Id = ui.Id.none()
     /// The scrolling list in front, how far down it is and how tall.
     priv area: ui.Id = ui.Id.none()
     priv top: f32 = 0.0
@@ -399,16 +401,19 @@ pub struct RowKey { pub key: ui.KeyIn, pub cmd: bool = false, pub msg: mdow.Msg 
 /// A row, or a tab, that is one control. The keyboard's ring is drawn just inside its edge, where
 /// the row above and the list's own edge can't cut it: 3 points out from a box 3 points in. `b` is
 /// its face, whose style inherits the hover: the toolkit fills the focused node itself as pressed.
-pub fn pressable(p: look.Palette, key: str, move msg: mdow.Msg, name: str, flags: u8, more: str, b: ui.Box, move keys: Vec<RowKey>,
+pub fn pressable(s: mdow.App, p: look.Palette, key: str, move msg: mdow.Msg, name: str, flags: u8, more: str, b: ui.Box, move keys: Vec<RowKey>,
     mut v: ui.View<mdow.Msg>, body: |mut ui.View<mdow.Msg>| -> ()) {
-    let ring = v.style(ui.Style { focus_for: v.scope_id().child(key), radius: std.f32.max(p.r(6.0) - 3.0, 0.0) })
+    let ringed = s.sidebar.ringed == v.scope_id().child(key)
     v.stack(key, ui.Box { w: b.w, h: b.h }) { mut v =>
         kit.press(mut v, move msg, name, flags, more)
         for k in move keys { v.on_key(k.key, ui.Mods { cmd: k.cmd }, k.msg) }
         v.row("in", ui.Box { w: .Fill, ..b }) { mut v => body(mut v) }
-        v.col("ring", ui.Box { h: .Fill, pad: ui.Insets.xy(3.0, 3.0) }) { mut v =>
-            v.rect("at", ui.Box { h: .Fill, style: ring })
-            v.decorative()
+        if ringed {
+            let ring = v.style(ui.Style { focus_for: v.scope_id(), radius: std.f32.max(p.r(6.0) - 3.0, 0.0) })
+            v.col("ring", ui.Box { h: .Fill, pad: ui.Insets.xy(3.0, 3.0) }) { mut v =>
+                v.rect("at", ui.Box { h: .Fill, style: ring })
+                v.decorative()
+            }
         }
     }
 }
@@ -433,7 +438,7 @@ priv fn tabs(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
                 RowKey { key: .Home, msg: .Sidebar(.Tab(0, true)) }, RowKey { key: .End, msg: .Sidebar(.Tab(3, true)) }
                 RowKey { key: .Enter, msg: .Sidebar(.Tab(i, true)) }, RowKey { key: .Space, msg: .Sidebar(.Tab(i, true)) }
             ]
-            pressable(p, tab_key(mode), .Sidebar(.Tab(i, false)), mode.name(), selected(on), "tab",
+            pressable(s, p, tab_key(mode), .Sidebar(.Tab(i, false)), mode.name(), selected(on), "tab",
                 ui.Box { h: .Fixed(28.0), align: .Center, justify: .Center, style: st }, move keys, mut v) { mut v =>
                 kit.icon(mut v, "icon", glyph, 15.0, if on { p.text } else { p.secondary })
             }
@@ -493,14 +498,17 @@ pub fn viewport(s: mdow.App, mut v: ui.View<mdow.Msg>) -> (f32, f32) {
     (std.f32.max(0.0, y - 0.75 * h), y + 1.75 * h)
 }
 
-/// Notes how far the list in front is scrolled. Whether it needs other rows: it went a quarter of
-/// a view, so there are always some built past its edge.
+/// Notes what the keyboard is on, whose ring a row draws, and how far the list in front is
+/// scrolled. Whether that takes another frame: the ring moved, or the list went a quarter of a view, so there are always some built past its edge.
 pub fn drawn(mut s: mdow.App, w: ui.Scene<mdow.Event>) -> bool {
+    let lit = if w.focus_visible() { w.focused() } else { ui.Id.none() }
+    let again = lit != s.sidebar.ringed
+    s.sidebar.ringed = lit
     let id = s.sidebar.area
-    if id.is_none() { return false }
-    let .Some(at) = w.rect_of(id) else { return false }
+    if id.is_none() { return again }
+    let .Some(at) = w.rect_of(id) else { return again }
     let top = w.scroll_of(id)
-    if at.h == s.sidebar.view && std.f32.abs(top - s.sidebar.top) < at.h * 0.25 { return false }
+    if at.h == s.sidebar.view && std.f32.abs(top - s.sidebar.top) < at.h * 0.25 { return again }
     s.sidebar.top = top
     s.sidebar.view = at.h
     true
@@ -581,7 +589,7 @@ priv fn outline(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
             let ty = kit.sans(12.5, kit.REGULAR)
             let left = 10.0 + depth.to_f32() * 12.0
             let cut = kit.width_of(mut v, h.text, ty) > s.sidebar_width() - left - 24.0
-            pressable(p, "outline-$i", .Sidebar(.Heading(pane.id, h.row)), h.text, selected(on), "treeitem, level ${depth + 1}",
+            pressable(s, p, "outline-$i", .Sidebar(.Heading(pane.id, h.row)), h.text, selected(on), "treeitem, level ${depth + 1}",
                 ui.Box { style: st, h: .Fixed(26.0), align: .Center, pad: ui.Insets { left, right: 8.0 } }, [], mut v) { mut v =>
                 kit.line(mut v, "label", h.text, ty, if on { p.text } else { p.secondary }, .Fill)
             }
@@ -600,7 +608,7 @@ priv fn recents(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
                 let r: view Recent = s.sidebar.recents[i]
                 let (name, dir) = (kit.sans(12.5, kit.MEDIUM), kit.sans(11.0, kit.REGULAR))
                 let b = ui.Box { style: st, h: .Fixed(12.0 + name.line_height() + dir.line_height()), pad: ui.Insets.xy(10.0, 6.0) }
-                pressable(p, "recent-$i", .Run(.Open([r.path.clone()])), r.label, 0, r.detail, b, [], mut v) { mut v =>
+                pressable(s, p, "recent-$i", .Run(.Open([r.path.clone()])), r.label, 0, r.detail, b, [], mut v) { mut v =>
                     // Opened by hand: a closure passed on can't hold others.
                     let words = v.open_col("words", ui.Box {})
                     let first = v.open_row("name", ui.Box { gap: 6.0, align: .Center })
@@ -698,7 +706,7 @@ priv fn tree(s: mdow.App, p: look.Palette, m: TreeModel, mut v: ui.View<mdow.Msg
                 let id = v.scope_id().child(node.entry.path)
                 let cut = kit.width_of(mut v, node.entry.name, ty) > s.sidebar_width() - left - 46.0
                 let flags = selected(on) | (if open { ui.EXPANDED } else { 0u8 })
-                pressable(p, node.entry.path, .Sidebar(.File(i)), node.entry.name, flags, "treeitem, level ${node.depth + 1}",
+                pressable(s, p, node.entry.path, .Sidebar(.File(i)), node.entry.name, flags, "treeitem, level ${node.depth + 1}",
                     ui.Box { style: st, h: .Fixed(26.0), align: .Center, gap: 6.0, pad: ui.Insets { left, right: 8.0 } }, [], mut v) { mut v =>
                     let glyph = if !node.entry.dir { kit.icons.DOC } else if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }
                     kit.icon(mut v, "icon", glyph, 16.0, p.tertiary)
