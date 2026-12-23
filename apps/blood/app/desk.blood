@@ -92,7 +92,10 @@ fn draw(id: u64, d: Desk, mut v: ui.View<Event>) {
 /// The arguments that name something that exists, as paths from `cwd`.
 pub fn paths_in(args: [str], cwd: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
+    let value = false
     for arg in args {
+        if value { value = false; continue }
+        if arg.starts_with("-Apple") || arg.starts_with("-NS") { value = true; continue }
         let path = std.path.join(cwd, arg)
         if !arg.starts_with("--") && data.files.exists(path) { out.push(move path) }
     }

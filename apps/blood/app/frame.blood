@@ -303,7 +303,7 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
             // What the divider, the three buttons and the gaps between them leave.
             let room = wide - 8.0 - 3.0 * 28.0 - 5.0 - 4.0 * 4.0 - (if status.is_empty() { 0.0 } else { said + 4.0 })
             v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0), pad: ui.Insets { left: 8.0 } }) { mut v =>
-                let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.icons.SEARCH), icon_size: 14.0, plain: true }
+                let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true }
                 kit.text_edit_with(mut v, kit.Pal { tertiary: p.secondary, ..pal }, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
                     v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
                     v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))
@@ -321,9 +321,9 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
                 v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: line })
                 v.decorative()
             }
-            chrome_button(tips, p, "prev", Button { glyph: kit.icons.CHEVRON_UP, label: "Previous match", keys: "mod+shift+g", enabled: !missing, floats: true }, .Frame(.FindStep(false)), mut v)
-            chrome_button(tips, p, "next", Button { glyph: kit.icons.CHEVRON_DOWN, label: "Next match", keys: "mod+g", enabled: !missing, floats: true }, .Frame(.FindStep(true)), mut v)
-            chrome_button(tips, p, "close", Button { glyph: kit.icons.CLOSE, label: "Close", keys: "escape", floats: true }, .Frame(.FindClose), mut v)
+            chrome_button(tips, p, "prev", Button { glyph: kit.glyphs.CHEVRON_UP, label: "Previous match", keys: "mod+shift+g", enabled: !missing, floats: true }, .Frame(.FindStep(false)), mut v)
+            chrome_button(tips, p, "next", Button { glyph: kit.glyphs.CHEVRON_DOWN, label: "Next match", keys: "mod+g", enabled: !missing, floats: true }, .Frame(.FindStep(true)), mut v)
+            chrome_button(tips, p, "close", Button { glyph: kit.glyphs.CLOSE, label: "Close", keys: "escape", floats: true }, .Frame(.FindClose), mut v)
         }
     }
 }
