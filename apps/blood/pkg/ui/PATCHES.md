@@ -418,3 +418,6 @@ included from `wayland_linux.c`.
 - `linux/text_linux.c` keeps the runs it shaped (`RunCache`), by slot, size and bytes, and shapes only
   text that wasn't in the frames before. Two arenas of 256 KB take turns. A new scale, face or list of
   features empties it.
+- `View.unasked(key)` (`view.blood`): in a draw made only to ask one node's `on_input`, whether that node is
+  outside child `key`, so that what takes long to declare can be left out. `InputRequest.within` holds the ids
+  the node stood in when last shown.

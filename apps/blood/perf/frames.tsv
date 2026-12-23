@@ -17,3 +17,4 @@ fr12 skip lists after a probe has its answer	hover drew rows mainly in displayed
 fr13 register each outline row style once per draw	style interning repeated for every visible heading	long 40-wheel replay Minstr (fr11 to fr13, median 5)	1989.53	1978.23	yes
 fr14 use str.contains for a tab in a run	a standard substring search might beat the byte loop	features 40-wheel replay Minstr (fr13 to fr14, median 5)	1274.99	1279.30	no
 fr15 keep shaped runs across frames	HarfBuzz shaped every text again each frame, and scrolling and hovering change few	features 40-wheel replay Minstr (g0 to h1, median 3)	1298.00	1056.36	yes
+fr16 leave out what a probed node is not in	a pointer move asks up to nine nodes, and each ask declared the whole window	sidebar sweep with no glide, live, Minstr (h1 to h2, median 3)	199.30	108.05	yes

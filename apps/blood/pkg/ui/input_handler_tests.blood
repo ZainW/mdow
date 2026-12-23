@@ -1005,6 +1005,29 @@ test "View.scope wraps on_input Send and Take/Pass and abort restores input_requ
     }
 }
 
+priv fn two_boxes(mut v: ui.View<Msg>) {
+    v.col("a", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut v => v.rect("in", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0) }) }
+    v.col("b", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut _ => }
+}
+
+test "View.unasked leaves out only what an input probe's node isn't in" {
+    let shown = ui.View.new<Msg>(16u64, 200.0, 100.0)
+    two_boxes(mut shown)
+    let inner = shown.scope_id().child("a").child("in").bits
+    let v = ui.View.new<Msg>(16u64, 200.0, 100.0)
+    assert !v.unasked("a") && !v.unasked("b")
+    v.is_probe = true
+    v.input_request = .Some(ui.engine.InputRequest { key: inner, event: make_ev(1u64), within: ui.trail_of(shown.decl, inner) })
+    assert !v.unasked("a") && v.unasked("b")
+    // One that wasn't shown may be anywhere, and the window's keys are in nothing.
+    v.input_request = .Some(ui.engine.InputRequest { key: 7u64, event: make_ev(1u64), within: ui.trail_of(shown.decl, 7u64) })
+    assert !v.unasked("a") && !v.unasked("b")
+    v.input_request = .Some(ui.engine.InputRequest { key: std.u64.MAX, event: make_ev(1u64), within: ui.trail_of(shown.decl, std.u64.MAX) })
+    assert v.unasked("a") && v.unasked("b")
+    v.input_request = .None
+    assert v.unasked("a")
+}
+
 test "staged text field edits survive interleaved input probes without a step" {
     let text = ui.OutlineText {}
     let sh = ui.Window.headless(.Dark)

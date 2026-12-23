@@ -61,6 +61,7 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
         v.input_pointer_only()
         return
     }
+    if v.unasked(key) { return }
     let view = if l.view > 0.0 { l.view } else { v.vp().h }
     let (top, within) = l.spot(view)
     let (first, end) = l.built(top, within, view)

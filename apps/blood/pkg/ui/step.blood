@@ -861,7 +861,7 @@ fn finish_drag_draft<Msg>(mut w: Scene<Msg>) -> (Option<Msg>, bool, u64) {
 /// Starts a scratch `View.on_input` probe draw without advancing or disturbing the live memo book.
 fn begin_input_request<Msg>(mut w: Scene<Msg>, key: u64, move event: ui.InputEvent) {
     begin_probe_draw(mut w)
-    w.draft.input_request = .Some(ui.engine.InputRequest { key, event: move event })
+    w.draft.input_request = .Some(ui.engine.InputRequest { key, event: move event, within: trail_of(w.slab.v.decl, key) })
 }
 
 /// Finishes a scratch `View.on_input` probe draw and returns `(reply_msg, reply_kind)`.

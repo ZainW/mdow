@@ -238,6 +238,7 @@ priv fn said(caps: [str]) -> str {
 }
 
 priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width: f32, mut v: ui.View<mdow.Msg>) {
+    if v.unasked("header") { return }
     v.row("header", ui.Box { w: .Fill, h: .Fixed(HEADER), gap: 8.0, align: .Center }) { mut v =>
         v.row("leading", ui.Box { w: .Fixed(LEADING + s.controls.start), h: .Fixed(28.0), gap: 2.0, align: .Center, pad: ui.Insets { left: GUTTER + s.controls.start } }) { mut v =>
             let shown = s.sidebar_shown()
@@ -289,7 +290,7 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
     let with = companion_shown(s)
     let open = v.spring("beside", if beside { 1.0 } else { 0.0 }, SLIDE)
     let aside = v.spring("aside", if with { 1.0 } else { 0.0 }, SLIDE)
-    if beside {
+    if beside && !v.unasked("beside") {
         let fade = coming(mut v, open)
         v.row("beside", ui.Box { w: .Fixed(s.sidebar_width() + EDGE), h: .Fill, style: fade }) { mut v =>
             // The theme picker takes the sidebar's place, so the document it dresses is never under it.
@@ -307,7 +308,7 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
             card(g, s, p, pal, ui.Size { w: width, h: std.num.max(size.h - HEADER - GUTTER, 0.0) }, mut v)
         }
     }
-    if with {
+    if with && !v.unasked("aside") {
         let fade = coming(mut v, aside)
         v.row("aside", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
             v.col("companion-slot", ui.Box { w: .Fixed(companion_width(s)), h: .Fill, style: fade }) { mut v => mdow.companion_view.panel(g, s, p, mut v) }
@@ -316,6 +317,7 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
 }
 
 priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: ui.Size, mut v: ui.View<mdow.Msg>) {
+    if v.unasked("card") { return }
     let sheet = v.style(ui.Style {
         bg: .Some(p.paper), radius: p.radius, border_w: 1.0, border: .Some(p.line)
         shadow_dy: 1.0, shadow_blur: 3.0, shadow_alpha: p.shadow.a * 0.5
