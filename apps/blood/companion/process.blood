@@ -226,8 +226,14 @@ pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move R
     let open = true
     let deadline = std.sys.Clock.now() + START_TIMEOUT
     let exit = loop {
-        // Keep draining after start-up so the server never blocks on a full pipe.
-        open = drain(mut child, mut said, open)
+        // Keep draining after start-up so the server never blocks on a full pipe. A timed read
+        // looks fifty times a second, so a server that runs is only looked at now and then.
+        if told {
+            let _ = try std.tasks.sleep(std.time.millis(250))
+            while open && drain(mut child, mut said, mut open, 0) {}
+        } else {
+            let _ = drain(mut child, mut said, mut open, WAIT)
+        }
         if !told && companion.logic.parse_listening_url(said) is .Some(url) {
             told = true
             on(.Started(.{ id, url, password: password.clone() }))
@@ -260,7 +266,7 @@ pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move R
     clear(pid)
     // Let the pipe deliver the last words.
     let until = std.sys.Clock.now() + 300_000_000
-    while open && std.sys.Clock.now() < until { open = drain(mut child, mut said, open) }
+    while open && std.sys.Clock.now() < until { let _ = drain(mut child, mut said, mut open, TICK) }
     child.abort()
     if !told {
         let code: i32 = if exit is .Code { code } { code.to_i32() } else { -1 }
@@ -270,19 +276,22 @@ pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move R
     on(.Exited(id))
 }
 
-/// Waits a while for the server to say something and keeps the end of it. False once it can't say
-/// any more.
-priv fn drain(mut child: std.sys.IoChild, mut said: str, open: bool) -> bool {
+/// Waits up to `within` for the server to say something and keeps the end of it. Whether it did;
+/// `open` is false once it can't say any more.
+priv fn drain(mut child: std.sys.IoChild, mut said: str, mut open: bool, within: u64) -> bool {
     if !open {
         let _ = try child.wait_within(TICK)
         return false
     }
     let got = std.bytes.Bytes.new()
-    let read = try child.read_stdout_within(mut got, WAIT)
+    let read = try child.read_stdout_within(mut got, within)
     match read {
-        .Ok(0) => return false
+        .Ok(0) => { open = false; return false }
         .Ok(_) => ()
-        .Err(e) => return e.kind == .TimedOut || std.tasks.scope_cancelled()
+        .Err(e) => {
+            open = e.kind == .TimedOut || std.tasks.scope_cancelled()
+            return false
+        }
     }
     said.push(std.text.from_utf8_lossy(got.view_of()))
     if said.len() > 8_000 {
