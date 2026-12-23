@@ -22,13 +22,14 @@ fn working_folder() -> str needs { std.sys.Fs } { std.sys.Fs.read_link("/proc/se
 
 fn start(args: Vec<str>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net
-            std.sys.Poll, std.sys.Unix, std.sys.Signals, std.tasks.Tasks, ui.WindowHost, Work, data.platform.Desktop, Wake } fails { Invalid, std.sys.IoError } {
+            std.sys.Poll, std.sys.Unix, std.sys.Signals, std.tasks.Tasks, ui.WindowHost, Work, data.platform.Desktop, Wake, std.os.Libc } fails { Invalid, std.sys.IoError } {
     if args.contains("--version") { std.sys.Stdio.write_out("mdow $VERSION\n")?; return 0 }
     if args.contains("--help") { std.sys.Stdio.write_out("$USAGE\n")?; return 0 }
     if args.contains("--list-scenes") {
         std.sys.Stdio.write_out("${std.text.join(mdow.scenes.NAMES.to_vec(), "\n")}\n")?
         return 0
     }
+    let perf = mdow.perf.Perf.start()
     let opt = parse(args)?
     let headless = opt.headless()
     let fonts = find_fonts()?
@@ -47,7 +48,7 @@ fn start(args: Vec<str>) -> u8
     } else {
         g.notion.start(g.prefs.get().experimental_notion)
     }
-    run(move g, opt, fonts, door)?
+    run(move g, move perf, opt, fonts, door)?
 }
 
 pub fn main() -> u8 {

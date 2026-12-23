@@ -161,3 +161,8 @@ app doesn't do on Linux (printing, PDF export, Share, Look Up, web views, speech
 `~/.cache/mdow-blood-parity/ref/{light,dark}/<name>.{png,json}` is each scene drawn by the Rust app at 2x
 with its element tree: role, label, text and rect in points. The Blood binary takes the same flags.
 `tools/parity.py` draws the same scenes and scores words, roles and places.
+
+**A pattern binds a copy.** `if s.find is .Some(f) { f.current = 1 }` and `let .Some(f) = s.find else`
+check, and the change is lost (`match` refuses it, `is` and `let` don't). Take it and put it back, or
+use `App.find_mut` and its like. `python3 -I tools/copies.py app companion data notion reader media kit look`
+lists the places that look like it.

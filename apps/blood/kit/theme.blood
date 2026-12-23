@@ -62,6 +62,8 @@ pub struct Pal {
     pub removed_line: ui.Color
     pub added_word: ui.Color
     pub removed_word: ui.Color
+    /// How round corners are, of what they'd be: 0 in a theme with square ones.
+    pub round: f32 = 1.0
 }
 
 /// `0xRRGGBB` as a colour.
@@ -105,32 +107,31 @@ fn dec(v: f32) -> f32 {
 /// A translucent colour as it must be painted over the opaque `bg` to look as Rune paints it.
 /// Rune lays one colour over another in sRGB, as CSS does, and Mrow's washes (a hover, a
 /// hairline, a diff tint) were chosen there. Blood lays them in linear light, where white at 12%
-/// over a dark card comes out nearly twice as bright. This solves the opacity again as Rune's
-/// `theme::srgb_equivalent` does, which is exact for greys on grey, and then the colour, so every
-/// channel comes to the one meant. It stays translucent: over anything else, a mark under a
-/// selection say, it is near. Every wash in a `Pal` has been through it, against the paper; a wash
-/// of your own (`alpha(c, 0.2)`) has not, so make it with `on`.
+/// over a dark card comes out nearly twice as bright. This solves the alpha again, as Rune's
+/// `theme::srgb_equivalent` does, and then the colour, so the result over `bg` is exactly the one
+/// meant; over a ground near it, near enough. Every wash in a `Pal` has been through it, against the
+/// paper; a wash of your own (`alpha(c, 0.2)`) has not, so make it with `on`.
 pub fn for_blend(c: ui.Color, bg: ui.Color) -> ui.Color {
     if c.a >= 0.999 || c.a <= 0.0 { return c }
     let cs: [f32; 3] = [c.r, c.g, c.b]
     let bs: [f32; 3] = [bg.r, bg.g, bg.b]
-    let ts: [f32; 3] = [0.0, 0.0, 0.0]
     let w: [f32; 3] = [0.2126, 0.7152, 0.0722]
     let num: f32 = 0.0
     let den: f32 = 0.0
-    // The least opacity that reaches every channel with a colour there is.
+    // How far each channel has to go, and the least alpha some colour could take it there with.
+    let go: [f32; 3] = [0.0; 3]
     let least: f32 = 0.0
     for i in 0u64..3u64 {
-        let t = dec(c.a * enc(cs[i]) + (1.0 - c.a) * enc(bs[i]))
-        ts[i] = t
+        go[i] = dec(c.a * enc(cs[i]) + (1.0 - c.a) * enc(bs[i])) - bs[i]
         let d = cs[i] - bs[i]
-        num += w[i] * d * (t - bs[i])
+        num += w[i] * d * go[i]
         den += w[i] * d * d
-        if t > bs[i] { least = std.num.max<f32>(least, (t - bs[i]) / (1.0 - bs[i])) } else if t < bs[i] { least = std.num.max<f32>(least, (bs[i] - t) / bs[i]) }
+        let room = if go[i] > 0.0 { 1.0 - bs[i] } else { bs[i] }
+        if room > 0.0 { least = std.num.max<f32>(least, std.f32.abs(go[i]) / room) }
     }
     let a = std.num.max<f32>(if den > 0.000000001 { ui.clamp01(num / den) } else { c.a }, least)
     if a <= 0.0 { return c }
-    ui.Color { r: ui.clamp01(bs[0] + (ts[0] - bs[0]) / a), g: ui.clamp01(bs[1] + (ts[1] - bs[1]) / a), b: ui.clamp01(bs[2] + (ts[2] - bs[2]) / a), a }
+    ui.Color { r: ui.clamp01(bs[0] + go[0] / a), g: ui.clamp01(bs[1] + go[1] / a), b: ui.clamp01(bs[2] + go[2] / a), a }
 }
 
 /// `c` at opacity `a` as Rune would show it over the opaque `bg`: `alpha` then `for_blend`.

@@ -75,7 +75,7 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
         bar(mut v, l, look, send)
     }
     if fresh || node != l.node || !texts.is_empty() || !across.is_empty() || (current.is_some() && current != l.current) {
-        v.tell(send(.Rows(.Drawn { rows: if fresh { .Some(l.clone()) } else { .None }, node, texts: move texts, across: move across, current })))
+        v.tell(send(.Rows(.Drawn { epoch: l.epoch, rows: if fresh { .Some(l.clone()) } else { .None }, node, texts: move texts, across: move across, current })))
     }
     follow(mut v, l, sel, look, view, span, pieces, send)
     input(mut v, l, sel, look, send)

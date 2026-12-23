@@ -219,20 +219,22 @@ pub fn items(g: mdow.Shared, s: mdow.App, query: str) -> Vec<Item> {
 pub enum Msg { Edit(kit.EditAct), Step(bool, u64), Choose(u64, bool), Hover(u64), Close }
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
-    let .Some(q) = s.quick_open else { return }
     match move m {
         .Close => s.quick_open = .None
-        .Edit(a) => {
+        .Edit(a) => if s.quick_open.take() is .Some(q) {
             let result = q.query.apply(move a)
             if !result.copy.is_empty() { tx.copy_text(move result.copy) }
             if result.changed { q.query_changed(mut g.notion) }
+            s.quick_open = .Some(move q)
         }
-        .Hover(i) => q.selected = i
-        .Step(forward, n) => {
+        .Hover(i) => if s.quick_open.take() is .Some(q) { q.selected = i; s.quick_open = .Some(move q) }
+        .Step(forward, n) => if s.quick_open.take() is .Some(q) {
             q.selected = if n == 0 { 0 } else if forward { (q.selected + 1) % n } else { (q.selected + n - 1) % n }
             tx.scroll_into_view("qo-${q.selected}")
+            s.quick_open = .Some(move q)
         }
         .Choose(i, cmd) => {
+            let .Some(q) = s.quick_open else { return }
             let query = q.query.text.clone()
             let list = items(g, s, query)
             if list.is_empty() { return }

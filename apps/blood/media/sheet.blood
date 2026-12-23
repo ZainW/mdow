@@ -6,6 +6,10 @@
 ///     sheet gold CORPUS OUT.tsv       each formula's tree or the parser's refusal (`goldsheet.blood`)
 ///     sheet formulas ASSETS CORPUS OUT SIZE [COLOR]
 ///                                     each line of CORPUS parsed, laid out, drawn as SVG and as PNG
+///     sheet page IN.md PATH TITLE OUT.html [drawn]
+///                                     IN.md, as the document at PATH, as the page `media.export` makes of
+///                                     it; its diagrams as their source, as `exportref` prints them, unless
+///                                     `drawn`, which measures their words with `diagrams.fixed`
 ///     sheet draw OUT IN.svg…          each SVG as OUT/<name>.png, and its sizes on standard output
 namespace media.sheet
 
@@ -179,6 +183,8 @@ pub fn main() -> u8 needs { Tools } {
         media.goldsheet.sheet(args[1], args[2], "")
     } else if what == "gold" && args.len() == 4 {
         media.goldsheet.sheet(args[1], args[2], args[3])
+    } else if what == "page" && (args.len() == 5 || args.len() == 6) {
+        page(args[1], args[2], args[3], args[4], args.len() == 6)
     } else if what == "draw" && args.len() >= 3 {
         draw(args[1], args[2..])
     } else if what == "formulas" && args.len() >= 5 {
@@ -186,8 +192,33 @@ pub fn main() -> u8 needs { Tools } {
         let size = read ?? 16.0
         formulas(args[1], args[2], args[3], size, if args.len() > 5 { args[5] } else { "#1f1d1a" })
     } else {
-        std.sys.Stdio.eprintln("sheet glyphs|chars ASSETS OUT, gold CORPUS OUT [FLAGS], formulas ASSETS CORPUS OUT SIZE [COLOR], or draw OUT IN.svg…")
+        std.sys.Stdio.eprintln("sheet glyphs|chars ASSETS OUT, gold CORPUS OUT [FLAGS], formulas ASSETS CORPUS OUT SIZE [COLOR], draw OUT IN.svg…, or page IN.md PATH TITLE OUT.html [drawn]")
         false
     }
     if done { 0 } else { 1 }
+}
+
+/// A label's lines as a measurer that knows no fonts gives them: one for each line of its text.
+priv fn rows(run: diagrams.Run) -> Vec<media.export.Line> {
+    let out: Vec<media.export.Line> = []
+    let at: u64 = 0
+    let n: u64 = 0
+    for line in run.text.split("\n") {
+        out.push(media.export.Line { start: at, end: at + line.len(), baseline: run.font.size + n.to_f32() * run.font.line_height })
+        at += line.len() + 1
+        n += 1
+    }
+    out
+}
+
+priv fn page(from: str, path: str, title: str, out: str, drawn: bool) -> bool needs { Tools } {
+    let read: Option<str> = try std.sys.Fs.read_text(from)
+    let .Some(text) = read else { return false }
+    let document = doc.parse_markdown(text, path)
+    let nowhere: f32 = std.f32.NAN
+    // A measure that isn't a number is one `diagrams` refuses, so each diagram prints as its source.
+    let made = media.export.html(document, title, "Charter", diagrams.Style.light(), { run =>
+        if drawn { diagrams.fixed(run) } else { diagrams.Size { width: nowhere, height: nowhere } }
+    }, { run => rows(run) })
+    save(out, made)
 }

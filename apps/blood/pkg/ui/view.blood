@@ -1219,6 +1219,11 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, 
         request: move req
         drag_request: dreq
         input_request: move ireq
+        asked: std.mem.replace(mut v.asked, [])
+        asked_size: std.mem.replace(mut v.asked_size, [])
+        asked_quiet: std.mem.replace(mut v.asked_quiet, [])
+        placed: std.mem.replace(mut v.placed, [])
+        placed_next: v.placed_next
         input_reply: 0u8
         is_probe: v.is_probe
         request_consumed: false
@@ -1271,6 +1276,11 @@ priv fn scope_restore_buffers<Msg, Child>(
     v.springs = std.mem.replace(mut child.springs, ui.engine.SpringBook {})
     v.fields = std.mem.replace(mut child.fields, [])
     v.field_stops = std.mem.replace(mut child.field_stops, [])
+    v.asked = std.mem.replace(mut child.asked, [])
+    v.asked_size = std.mem.replace(mut child.asked_size, [])
+    v.asked_quiet = std.mem.replace(mut child.asked_quiet, [])
+    v.placed = std.mem.replace(mut child.placed, [])
+    v.placed_next = child.placed_next
     if !had_reply {
         v.request = std.mem.replace(mut child.request, .None)
         v.drag_request = child.drag_request
@@ -1426,10 +1436,10 @@ pub fn View.scope<Msg, Child>(
     require_scope_closed(child.open.len(), start_open, child.memo.stack.len(), child.scopes.len(), start_scopes + 1)
     let child_msgs = move child.msgs
     child.msgs = []
-    let child_told = move child.told
-    child.told = []
     let child_reply = move child.reply
     child.reply = .None
+    let child_told = move child.told
+    child.told = []
     let child_consumed = child.request_consumed
     let child_input_reply = child.input_reply
     let child_last_closed = child.last_closed
@@ -1444,11 +1454,11 @@ pub fn View.scope<Msg, Child>(
             has_reply = true
         }
     }
-    // What the scope told goes last, so that `wrap` is called in one place.
+    let msg_count = if has_reply { child_msgs.len() - 1 } else { child_msgs.len() }
+    // What the body told goes last, through the one call of `wrap` an inlined callback may have.
     let told_from = child_msgs.len()
-    for cm in move child_told { child_msgs.push(move cm) }
+    for told in move child_told { child_msgs.push(move told) }
     if !child_msgs.is_empty() {
-        let msg_count = if has_reply { told_from - 1 } else { told_from }
         if msg_count > 0 {
             require_msg_count(msg_base, msg_count)
             let base_u32 = msg_base.to_u32()

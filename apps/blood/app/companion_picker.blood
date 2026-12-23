@@ -17,6 +17,8 @@ pub enum Msg {
 pub struct Picking {
     pub query: kit.TextEdit = kit.TextEdit.new("")
     pub index: u64 = 0
+    /// It has been opened: searched afresh, with the keyboard in it.
+    pub up: bool = false
     /// Where the control it hangs from was drawn, once a frame has said.
     anchor: Option<ui.Rect> = .None
 }
@@ -69,7 +71,7 @@ priv fn row_key(i: u64) -> str { "companion-pick-$i" }
 /// Opens `target`'s picker with an empty search and the current model lit.
 pub fn open(mut s: mdow.App, target: companion.PickerFor, mut tx: mdow.Tx) {
     let now = chosen(s, target)
-    let picking = Picking {}
+    let picking = Picking { up: true }
     picking.query.focused = true
     s.companion_panel.picking = move picking
     s.companion.picker = .Some(target)
@@ -133,7 +135,7 @@ priv const WIDTH: f32 = 300.0
 priv const MOST: f32 = 378.0
 priv const SEARCH: f32 = 44.0
 priv const ROW: f32 = 26.0
-priv const HEADING: f32 = 27.0
+priv const HEADING: f32 = 26.75
 
 priv fn send(move m: Msg) -> mdow.Msg { mdow.Msg.Companion(.Picker(move m)) }
 
@@ -159,7 +161,7 @@ pub fn overlay(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     let state = kit.Panel { open: true, anchor }
     let up = target == .Composer
     let look = kit.PanelLook {
-        label: "Models", width: WIDTH, side: if up { .Above } else { .Below }, align: if up { .Start } else { .End }
+        label: "Models", width: WIDTH, side: if up { .Above } else { .Below }, align: .End
         gap: 6.0, min_h: SEARCH + 1.0 + std.num.min<f32>(tall, MOST - SEARCH - 1.0), max_h: MOST, pad: 0.0
     }
     kit.panel(mut v, kp, "companion-picker", state, look, send(.Close)) { mut v => body(s, target, list, std.num.min<f32>(tall, MOST - SEARCH - 1.0), p, mut v) }

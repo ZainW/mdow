@@ -244,6 +244,8 @@ Blood:
   with no delay. A draw run to look something up (an input probe) tells nothing. What is told inside
   a `View.scope` goes through its `wrap` like the scope's other messages.
 
+`View.scope` hands all four to its body's view and back, wrapping what the body tells.
+
 `kit.rows` uses the last three: it asks each built row's size, and tells its `Rows` when one differs
 from the index.
 

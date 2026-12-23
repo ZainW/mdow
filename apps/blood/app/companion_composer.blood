@@ -207,7 +207,7 @@ priv fn foot(s: mdow.App, about: companion.Context, p: look.Palette, room: f32, 
     let streaming = c.conversation.streaming
     let documents = s.tab().scan is .Some(scan) && !scan.tree.is_empty()
     v.row("foot", ui.Box { w: .Fixed(room), gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
-        mdow.companion_view.icon_button("companion-mention", kit.companion.icons.AT, "Add a Document", if documents { "Add a Document" } else { "Open a folder to add its documents" }, documents, p.paper, s, p, send(.Mention), mut v)
+        mdow.companion_view.icon_button("companion-mention", kit.companion.icons.AT, if documents { "Add a Document" } else { "Open a folder to add its documents" }, if documents { "Add a Document" } else { "Open a folder to add its documents" }, documents, p.paper, s, p, send(.Mention), mut v)
         // The document's name and the model's give way alike when both don't fit.
         let model = Model.of(c)
         let named = kit.sans(12.0, 500.0)
@@ -240,7 +240,7 @@ priv fn send_button(s: mdow.App, streaming: bool, p: look.Palette, mut v: ui.Vie
     // With nothing to send it is at 0.4.
     let shown = if active { 1.0 } else { 0.4 }
     let ink = mdow.companion_messages.over(look.on_submit, shown, p.paper)
-    let skin = kit.Skin { fill: mdow.companion_messages.over(look.submit, shown, p.paper), hover: look.submit_hover, press: look.submit_hover, ink }
+    let skin = kit.Skin { fill: mdow.companion_messages.over(look.submit, shown, p.paper), hover: look.submit_hover, press: mdow.companion_view.submit_press(p), ink }
     let st = v.style(skin.style(p.r(6.0), active))
     v.row("send", ui.Box { w: .Hug, pad: ui.Insets { left: 4.0 } }) { mut v =>
         v.row("companion-send", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
@@ -299,8 +299,8 @@ priv fn model_button(s: mdow.App, m: Model, width: f32, p: look.Palette, mut v: 
             kit.icon(mut v, "chevron", kit.icons.CHEVRON_DOWN, 8.0, p.tertiary)
         }
     }
-    if m.usable { kit.opens(mut v) { at => send(.Model(at)) } }
-    if !m.help.is_empty() { mdow.companion_messages.tip(s, m.help, mut v) }
+    if m.usable { kit.opens_with_tip(mut v, s.tips, m.help, { move a => mdow.Msg.Tip(move a) }, { at => send(.Model(at)) }) }
+    else if !m.help.is_empty() { mdow.companion_messages.tip(s, m.help, mut v) }
 }
 
 /// The documents attached with @, as small mono pills, on as many lines as they need.
