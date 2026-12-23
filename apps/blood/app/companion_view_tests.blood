@@ -417,6 +417,31 @@ test "a_setup_command_copies_and_its_button_stays_as_it_is" {
     }
 }
 
+test "the_set_up_screens_words_are_selected_one_text_at_a_time" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.companion.status = .Some(companion.types.RuntimeStatus { availability: .Missing }) }
+        for _ in 0..3 { r.frame(0.1) }
+        let message = r.text_at("Install OpenCode 2") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let command = r.text_at("curl") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let title = r.text_at("Connect OpenCode") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert message.w > 0.0 && command.y > message.y && title.y < message.y
+        // Down into the command, a drag that began in the message is still in the message.
+        r.drag((message.x + 1.0, message.y + 9.0), (message.x + 40.0, command.y + 5.0))
+        assert mdow.frame.cursor(r.scene, r.state()) == ui.PointerCursor.Text
+        assert "Install OpenCode 2, then sign in to a provider:".starts_with(r.state().selection.text()) && r.state().selection.text().len() > 3
+        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.frame(0.1)
+        assert r.state().selection.text() == "Install OpenCode 2, then sign in to a provider:"
+        // Two more presses take the whole line of a command, and the title isn't for selecting.
+        for _ in 0..3 { r.drag((command.x + 20.0, command.y + 5.0), (command.x + 20.0, command.y + 5.0)) }
+        assert r.state().selection.text() == "curl -fsSL https://opencode.ai/install | bash"
+        r.drag((title.x + 1.0, title.y + 9.0), (title.x + 60.0, title.y + 9.0))
+        assert r.state().selection.text().is_empty()
+    }
+}
+
 test "the_composers_picker_stands_over_its_button_and_in_the_window" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let r = companion_window()?

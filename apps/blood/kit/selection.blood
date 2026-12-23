@@ -2,13 +2,14 @@
 /// is built. A window keeps one `kit.Selection` for all its lists.
 namespace kit
 
-/// A place in a list's texts: a row by its name, the text in it, a byte of that.
+/// A place in a list's texts: a row by its name, the text in it, a byte of that, and the group the
+/// text is of (`Pen.group`).
 @derive(Copy, Eq)
-pub struct Caret { pub name: u32 = 0u32, pub text: u32 = 0u32, pub at: u32 = 0u32 }
+pub struct Caret { pub name: u32 = 0u32, pub text: u32 = 0u32, pub at: u32 = 0u32, pub group: u32 = 0u32 }
 
 /// A place a comparison can order: the row's place in the list, the text, the byte.
 @derive(Copy, Eq)
-pub struct Point { row: u64 = 0, text: u32 = 0u32, at: u32 = 0u32 }
+pub struct Point { row: u64 = 0, text: u32 = 0u32, at: u32 = 0u32, group: u32 = 0u32 }
 
 pub struct Selection {
     /// The list it is in, or none for nothing selected.
@@ -65,6 +66,18 @@ pub fn Selection.dragging(s: kit.Selection) -> bool { s.held && s.dragged }
 
 /// Selects every text of the list `pane`, drawn or not.
 pub fn Selection.select_all(mut s: kit.Selection, pane: u64) { s = kit.Selection { pane: .Some(pane), all: true, serial: s.serial + 1, read: s.read, text: std.mem.take(mut s.text) } }
+/// Selects all of the group the selection is in, or a click was: the whole list, where its texts
+/// have none.
+pub fn Selection.select_group(mut s: kit.Selection) {
+    let .Some(pane) = s.pane else { return }
+    if s.all || s.a0.group == 0u32 { s.select_all(pane); return }
+    let alone = s.a0.group == ALONE
+    let from = kit.Caret { text: if alone { s.a0.text } else { 0u32 }, at: 0u32, ..s.a0 }
+    let to = kit.Caret { text: if alone { s.a0.text } else { std.u32.MAX }, at: std.u32.MAX, ..s.a0 }
+    s = kit.Selection { pane: .Some(pane), a0: from, a1: from, b0: to, b1: to, serial: s.serial + 1, read: s.read, text: std.mem.take(mut s.text) }
+}
+/// Whether the selection is in the list `pane`, or a click that selected nothing.
+pub fn Selection.is_in(s: kit.Selection, pane: u64) -> bool { s.pane == .Some(pane) }
 pub fn Selection.clear(mut s: kit.Selection) {
     if s.pane.is_none() { return }
     s = kit.Selection { serial: s.serial + 1, read: s.serial + 1 }
@@ -127,10 +140,11 @@ fn Selection.span(s: kit.Selection, pane: u64, l: kit.Rows) -> Option<(kit.Point
     if s.all { return .Some((kit.Point {}, kit.Point { row: l.len() })) }
     let .Some(a) = l.index_of(s.a0.name) else { return .None }
     let .Some(b) = l.index_of(s.b0.name) else { return .None }
-    let from: kit.Point = kit.Point { row: a, text: s.a0.text, at: s.a0.at }
-    let to: kit.Point = kit.Point { row: a, text: s.a1.text, at: s.a1.at }
-    let from2: kit.Point = kit.Point { row: b, text: s.b0.text, at: s.b0.at }
-    let to2: kit.Point = kit.Point { row: b, text: s.b1.text, at: s.b1.at }
+    let group = s.a0.group
+    let from: kit.Point = kit.Point { row: a, text: s.a0.text, at: s.a0.at, group }
+    let to: kit.Point = kit.Point { row: a, text: s.a1.text, at: s.a1.at, group }
+    let from2: kit.Point = kit.Point { row: b, text: s.b0.text, at: s.b0.at, group }
+    let to2: kit.Point = kit.Point { row: b, text: s.b1.text, at: s.b1.at, group }
     let lo = if point_before(from2, from) { from2 } else { from }
     let hi = if point_before(to, to2) { to2 } else { to }
     if point_before(lo, hi) { .Some((lo, hi)) } else { .None }
@@ -139,9 +153,10 @@ fn Selection.span(s: kit.Selection, pane: u64, l: kit.Rows) -> Option<(kit.Point
 /// What is selected of list `pane`, first place and last, each as the row, the text in it and the byte.
 pub fn Selection.ends(s: kit.Selection, pane: u64, l: kit.Rows) -> Option<((u64, u32, u32), (u64, u32, u32))> { if s.span(pane, l) is .Some((a, b)) { .Some(((a.row, a.text, a.at), (b.row, b.text, b.at))) } else { .None } }
 
-/// The bytes of text `index` of row `row`, `len` long, that `span` covers.
-fn covered(span: Option<(kit.Point, kit.Point)>, row: u64, index: u32, len: u64) -> kit.Range {
+/// The bytes of text `index` of row `row`, of `group` and `len` long, that `span` covers.
+fn covered(span: Option<(kit.Point, kit.Point)>, row: u64, index: u32, group: u32, len: u64) -> kit.Range {
     let .Some((lo, hi)) = span else { return kit.Range {} }
+    if group != lo.group { return kit.Range {} }
     if row < lo.row || row > hi.row || (row == lo.row && index < lo.text) || (row == hi.row && index > hi.text) { return kit.Range {} }
     let from: u64 = if row == lo.row && index == lo.text { std.num.min<u64>(lo.at.to_u64(), len) } else { 0 }
     let to: u64 = if row == hi.row && index == hi.text { std.num.min<u64>(hi.at.to_u64(), len) } else { len }
@@ -158,6 +173,8 @@ pub struct Piece {
     pub beside: bool = false
     /// Not drawn (in a closed part), or drawn as a picture: counted, never copied.
     pub hidden: bool = false
+    /// `Pen.group` where it is drawn.
+    pub group: u32 = 0u32
 }
 
 /// Copied text, built a piece at a time: Rune's `CopyJoin`. Texts side by side are joined by a
@@ -194,10 +211,10 @@ fn copied(span: Option<(kit.Point, kit.Point)>, rows: u64, pieces: |u64| -> Vec<
         let all = pieces(row)
         for i in 0..all.len() {
             let p: view kit.Piece = all[i]
-            if p.hidden { continue }
+            if p.hidden || p.group != lo.group { continue }
             let index = i.to_u32()
             if (row == lo.row && index < lo.text) || (row == hi.row && index > hi.text) { continue }
-            let r = covered(span, row, index, p.text.len())
+            let r = covered(span, row, index, p.group, p.text.len())
             let part = ""
             let at = r.from
             for u in p.uncopied {

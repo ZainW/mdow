@@ -112,7 +112,7 @@ pub fn hairline(key: str, p: look.Palette, mut v: ui.View<mdow.Msg>) {
 }
 
 /// Words that can be selected and wrap at `width`.
-priv fn words(key: str, text: str, ty: kit.Type, ink: ui.Color, wrap: kit.Wrap, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+pub fn words(key: str, text: str, ty: kit.Type, ink: ui.Color, wrap: kit.Wrap, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let spans: Vec<kit.Span> = []
     let links: Vec<str> = []
     let hits: Vec<kit.Hit> = []

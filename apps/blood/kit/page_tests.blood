@@ -1,7 +1,7 @@
 namespace kit.page_tests
 
 /// A row's texts: one, or cells side by side.
-struct Block { name: u32, cells: Vec<str>, above: f32 = 0.0, link: str = "", wide: f32 = 0.0, hit: Option<kit.Hit> = .None, boxed: bool = false }
+struct Block { name: u32, cells: Vec<str>, above: f32 = 0.0, link: str = "", wide: f32 = 0.0, hit: Option<kit.Hit> = .None, boxed: bool = false, group: u32 = 0u32 }
 
 struct Side { list: kit.Rows = kit.Rows {}, blocks: Vec<Block> = [], names: Vec<u32> = [], version: u64 = 1 }
 
@@ -33,6 +33,7 @@ fn numbered(n: u64) -> Side {
 
 fn draw_block(mut v: ui.View<Msg>, mut pen: kit.Pen, l: kit.Rows, b: Block) {
     let ty = kit.sans(16.0, kit.REGULAR).lh_pt(24.0)
+    pen.group = b.group
     if b.above > 0.0 { v.spacer("picture", .Fill, .Fixed(b.above)) }
     let spans: Vec<kit.Span> = []
     let links: Vec<str> = []
@@ -85,7 +86,7 @@ fn one(a: App, k: u64, mut v: ui.View<Msg>) {
 
 fn pieces(b: Block) -> Vec<kit.Piece> {
     let out: Vec<kit.Piece> = []
-    for i in 0..b.cells.len() { out.push(kit.Piece { text: b.cells[i].clone(), beside: i > 0 }) }
+    for i in 0..b.cells.len() { out.push(kit.Piece { text: b.cells[i].clone(), beside: i > 0, group: b.group }) }
     out
 }
 
@@ -148,6 +149,36 @@ fn Rig.drag(mut r: Rig, x0: f32, y0: f32, x1: f32, y1: f32) {
     r.send(.Move { x: x1, y: y1 })
     r.send(.Up { x: x1, y: y1 })
     let _ = r.settle()
+}
+
+test "a selection stays in the group it starts in" {
+    let s = side_of(["Zero", "One a", "Two", "Three"])
+    s.blocks[1].cells.push("One b")
+    s.blocks[1].group = 1u32
+    s.blocks[2].group = kit.ALONE
+    let r = rig([s], 600.0)
+    let list: view kit.Rows = r.a.sides[0].list
+    assert list.reach(150.0, 60.0, 1u32, .None) is .Some((c, _)) && c.name == 2u32
+    // The list's own texts pass over the others.
+    r.drag(1.0, 12.0, 199.0, 84.0)
+    assert r.a.sel.text() == "Zero\nThree"
+    // A row's stay in the row, and the pointer beyond it is at its end.
+    r.drag(1.0, 36.0, 199.0, 84.0)
+    assert r.a.sel.text() == "One a\tOne b"
+    // Beside a text by itself the pointer is still level with its letters.
+    r.drag(1.0, 60.0, 14.0, 12.0)
+    assert "Two".starts_with(r.a.sel.text()) && r.a.sel.text().len() < 3 && !r.a.sel.is_empty()
+    // All is all of the group.
+    r.a.sel.select_group()
+    let _ = r.settle()
+    assert r.a.sel.text() == "Two"
+    for (y, all) in [(36.0f32, "One a\tOne b"), (12.0f32, "Zero\nThree")] {
+        r.drag(1.0, y, 1.0, y)
+        assert r.a.sel.is_empty() && r.a.sel.is_in(0)
+        r.a.sel.select_group()
+        let _ = r.settle()
+        assert r.a.sel.text() == all
+    }
 }
 
 test "an object without a picture is its caller's to draw, where the words leave room for it" {
@@ -486,7 +517,7 @@ test "two clicks take a word, three a line, and shift goes on from the press" {
     r.now += 2_000_000_000
     r.send(.Tick { now_ns: r.now })
     // A scene's own input carries no modifiers with a press; this is what the handler sends for one.
-    let .Some((from, to)) = r.a.sides[0].list.reach(199.0, 60.0, 1u32) else { assert false; return }
+    let .Some((from, to)) = r.a.sides[0].list.reach(199.0, 60.0, 1u32, .None) else { assert false; return }
     r.a.sel.apply(0, .Press { from, to, grain: 1u32, extend: true, x: 199.0, y: 60.0, link: "" })
     r.a.sel.apply(0, .Release)
     let _ = r.settle()

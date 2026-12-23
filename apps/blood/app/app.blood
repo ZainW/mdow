@@ -477,12 +477,12 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     // The scroll bars of what is on screen go a while after the last scroll.
     let front = s.front()
     for p in mut s.tabs[front].panes { if rest_bar(mut p.list, now, mut tx) { changed = true } }
-    if s.companion.open && rest_bar(mut s.companion_panel.list, now, mut tx) { changed = true }
+    if mdow.companion_view.rest_bars(mut s, now, mut tx) { changed = true }
     if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(now)) { changed = true }
     changed
 }
 
-priv fn rest_bar(mut list: kit.Rows, now: f64, mut tx: Tx) -> bool {
+fn rest_bar(mut list: kit.Rows, now: f64, mut tx: Tx) -> bool {
     let changed = list.rest_bar(nanoseconds(now))
     if list.bar_due() is .Some(at) { tx.wake_at(at.to_f64() / 1.0e9) }
     changed

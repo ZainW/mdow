@@ -12,8 +12,9 @@ struct Target { from: u32, to_byte: u32, to: str }
 /// same text uses again.
 pub struct RowText {
     name: u32
-    /// Its place among the row's texts.
+    /// Its place among the row's texts, and the group it is of (`Pen.group`).
     index: u32
+    group: u32
     id: ui.Id
     /// Of everything but the text that its setting depends on.
     stamp: u64
@@ -93,6 +94,9 @@ pub struct PageInk {
 @derive(Copy)
 pub struct Held { pub span: u64, pub at: ui.Rect, pub shown: f32 }
 
+/// The group of a text by itself, as Rune's `selectable` texts are outside a `selection_group`.
+pub const ALONE: u32 = 0xFFFFFFFFu32
+
 /// Draws one row's texts. The list hands a new one to each row: it counts the texts, so that find,
 /// selection and copying mean the same one by the same number, and draws the selection.
 pub struct Pen {
@@ -112,6 +116,9 @@ pub struct Pen {
     view: f32
     /// Pixels to a point.
     scale: f32
+    /// The group the next texts are of, which a selection that starts in one of them stays in: Rune's
+    /// `selection_group`. 0 is the list's, from row to row; any other is the row's own, or `kit.ALONE`.
+    pub group: u32 = 0u32
     /// What the next text is ("heading, level 2"), where it isn't only words.
     says: str = ""
     /// How wide the bullet the next text comes after is.
@@ -259,10 +266,10 @@ pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: 
     let had = pen.had
     if had >= l.texts.len() || l.texts[had].name != pen.name || l.texts[had].index != index { had = rows_text(l, pen.name, index) }
     pen.had = had + 1
-    let sel = covered(pen.span, pen.row, index, text.len())
+    let sel = covered(pen.span, pen.row, index, pen.group, text.len())
     let at = if had < l.texts.len() && l.texts[had].placed { (l.texts[had].x, l.texts[had].y) } else { (0.0f32, 0.0f32) }
     let bullet = std.mem.replace(mut pen.bullet, 0.0)
-    if had < l.texts.len() && l.texts[had].stamp == stamp && l.texts[had].bullet == bullet && l.texts[had].text == text {
+    if had < l.texts.len() && l.texts[had].stamp == stamp && l.texts[had].bullet == bullet && l.texts[had].group == pen.group && l.texts[had].text == text {
         let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, l.texts[had].laid, sel, at, hits, links, follow)
         if l.texts[had].id != id { pen.texts.push(kit.RowText { id, ..l.texts[had].clone() }) }
         return l.texts[had].laid.tall
@@ -281,7 +288,7 @@ pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: 
         } }
         to.push(kit.Target { from: from.to_u32(), to_byte: end.to_u32(), to: links[i].clone() })
     }
-    pen.texts.push(kit.RowText { name: pen.name, index, id, stamp, text: text.clone(), laid: move laid, w: wrap.width, bullet, stops: move stops, links: move to })
+    pen.texts.push(kit.RowText { name: pen.name, index, group: pen.group, id, stamp, text: text.clone(), laid: move laid, w: wrap.width, bullet, stops: move stops, links: move to })
     tall
 }
 

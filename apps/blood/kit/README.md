@@ -152,6 +152,9 @@ The rules:
 - **The pen numbers a row's texts** in the order they are drawn, from 0. `pieces(i)` gives the
   same texts in the same order for copying, drawn or not. A text that isn't drawn (a closed
   part, a formula shown as a picture) is `pen.skip(1)` and `kit.Piece { hidden: true, .. }`.
+- **A selection stays in its group:** Rune's `selection_group`. Set `pen.group` before the texts,
+  and `Piece.group` the same: 0, the start, is the list's own and runs from row to row, any other
+  number is the row's own, and `kit.ALONE` is a text by itself (`.selectable(true)` in no group).
 - **`pen.text` needs `l`**, the list `row` was handed, and returns the text's height. A span's
   `link` is one more than the target's place in `links`.
 - **Closures are calls.** Blood refuses a block inside a closure it keeps ("unsupported
@@ -172,7 +175,7 @@ The rules:
 | `visible_range`, offset, content height | `list.visible() -> (first, last)`, `list.top_row()`, `list.offset()`, `list.total()`, `list.height(row)`, `list.view_height()` |
 | a page for another document | `list.reset()` |
 | `SelectionState`, `selected_text()` | `sel.text()`, `sel.start()` (the pane and the row's name), `sel.is_empty()`, `sel.dragging()` |
-| `select_all`, `clear` | `sel.select_all(pane)`, `sel.clear()` |
+| `select_all`, `clear` | `sel.select_all(pane)`, `sel.clear()`; `sel.select_group()` is what ⌘A does where the selection is |
 | `.not_copied(range)`, cells of a table's row | `kit.Piece { uncopied: [range], .. }`, `kit.Piece { beside: true, .. }` (a tab before it) |
 | `.scroll_x()` on wide code or a table | `let part = pen.part(v, l, key, width, inner)`, then `part.show(mut v) { mut v => .. }` with `pen.text` inside |
 | `.scroll_x()` on a row of controls | keep a `kit.Strip`: `kit.strip(mut v, strip, key, width, height, inner, send) { mut v => .. }`, `strip.apply(slide, calm)` when it's told, and `strip.after_draw(mut scene, id)` once a frame; draw again while that's true |
