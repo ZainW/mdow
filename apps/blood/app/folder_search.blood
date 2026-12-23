@@ -1,10 +1,218 @@
 /// The sidebar’s folder search: what it found, by document.
 namespace mdow.folder_search
 
-pub enum Msg { None }
-
-pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
-    match m { .None => {} }
+pub enum Msg {
+    Edit(kit.EditAct)
+    Clear
+    Leave
+    Step(bool)
+    Enter(bool)
+    Fold(str)
+    Hit(str, u64, bool)
+    Focus(u64)
 }
 
-pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {}
+pub fn open_hit(mut g: mdow.Shared, mut s: mdow.App, path: str, ordinal: u64, new_tab: bool) needs { std.sys.Fs } {
+    let .Some(query) = s.folder_search.live_query(s.tab().folder, data.space.trim(s.search_query.text)) else { return }
+    s.open_in_front(mut g, path, new_tab)
+    s.find_unvisited = false
+    s.find = .Some(mdow.FindState { query: kit.TextEdit.new(query), pane: s.here().id })
+    s.refresh_find()
+    if s.find is .Some(f) && !f.matches.is_empty() { f.current = .Some(std.num.min(ordinal, f.matches.len() - 1)) }
+    s.reveal_find = true
+}
+
+priv fn first(fs: data.search.FolderSearch) -> Option<(str, u64)> {
+    if fs.selected.is_some() { return fs.selected.clone() }
+    if fs.results is .Some(r) && !r.files.is_empty() { return .Some((r.files[0].path.clone(), 0)) }
+    .None
+}
+
+priv fn hit_key(path: str, n: u64) -> str { "search-hit-$path-$n" }
+
+pub fn field(s: mdow.App, p: look.Palette, f: kit.Field, mut v: ui.View<mdow.Msg>) {
+    kit.text_edit_with(mut v, p.kit(), "search-field", f, s.search_query, |move a| -> mdow.Msg { .Search(.Edit(move a)) }) { mut v =>
+        v.on_key(.Down, ui.Mods {}, .Search(.Step(true)))
+        v.on_key(.Up, ui.Mods {}, .Search(.Step(false)))
+        v.on_key(.Enter, ui.Mods {}, .Search(.Enter(false)))
+        v.on_key(.Enter, ui.Mods { cmd: true }, .Search(.Enter(true)))
+        v.on_key(.Escape, ui.Mods {}, .Search(if s.search_query.text.is_empty() { Msg.Leave } else { Msg.Clear }))
+        if s.folder_search.selected is .Some((path, n)) { v.describe(0, hit_key(path, n)) }
+    }
+}
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match move m {
+        .Edit(act) => {
+            let result = s.search_query.apply(move act)
+            if !result.copy.is_empty() { tx.copy_text(move result.copy) }
+        }
+        .Clear => {
+            s.search_query.replace_text("")
+            s.search_query.focused = true
+            tx.focus("search-field/f", false)
+        }
+        .Leave => {
+            s.search_query.focused = false
+            tx.focus(reader.scroll_key(s.here().id), false)
+        }
+        .Step(forward) => {
+            s.folder_search.step(forward)
+            if s.folder_search.selected is .Some((path, n)) { tx.scroll_into_view(hit_key(path, n)) }
+        }
+        .Enter(new_tab) => if first(s.folder_search) is .Some((path, n)) { open_hit(mut g, mut s, path, n, new_tab) }
+        .Fold(path) => if !s.folder_search.collapsed.remove(path) { let _ = s.folder_search.collapsed.insert(move path) }
+        .Hit(path, n, pointer) => {
+            open_hit(mut g, mut s, path, n, tx.cmd())
+            if pointer { tx.blur() }
+        }
+        .Focus(row) => if s.folder_search.results is .Some(r) {
+            let lines = flatten(r, s.folder_search.collapsed)
+            if row < lines.len() {
+                let key = lines[row].key(r)
+                s.sidebar.reveal = .Some(row)
+                tx.focus(key, true)
+                tx.scroll_into_view(key)
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Line {
+    file: u64
+    hit: Option<u64> = .None
+    y: f32
+}
+
+priv fn Line.key(l: Line, r: data.search.Results) -> str {
+    let f: view data.search.FileHits = r.files[l.file]
+    if l.hit is .Some(i) { hit_key(f.path, f.hits[i].ordinal) } else { "search-file-${f.path}" }
+}
+
+priv fn flatten(r: data.search.Results, collapsed: Set<str>) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let y: f32 = 0.0
+    for file in 0..r.files.len() {
+        out.push(Line { file, y })
+        y += 26.0
+        if collapsed.contains(r.files[file].path) { continue }
+        for i in 0..r.files[file].hits.len() {
+            out.push(Line { file, hit: .Some(i), y })
+            y += 24.0
+        }
+    }
+    out
+}
+
+priv fn file_row(s: mdow.App, p: look.Palette, folder: str, f: data.search.FileHits, key: str, mut v: ui.View<mdow.Msg>) {
+    let open = !s.folder_search.collapsed.contains(f.path)
+    let dir = data.paths.strip_prefix(data.paths.parent(f.path) ?? "", folder) ?? ""
+    let label = data.files.display_name(f.path)
+    let count = data.search.count(f.hits.len())
+    let ty = kit.sans(12.5, kit.SEMIBOLD)
+    let digits = kit.sans(11.0, kit.MEDIUM).tabular()
+    let room = s.sidebar_width() - 82.0 - kit.width_of(mut v, count, digits)
+    let title = std.f32.min(kit.width_of(mut v, label, ty), room)
+    let st = v.style(mdow.sidebar.row_style(p, false))
+    v.row(key, ui.Box { style: st, h: .Fixed(26.0), gap: 6.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center }) { mut v =>
+        kit.press(mut v, .Search(.Fold(f.path.clone())), label, if open { ui.EXPANDED } else { 0u8 }, "treeitem, level 1")
+        kit.icon(mut v, "arrow", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 12.0, p.tertiary)
+        kit.icon(mut v, "doc", kit.icons.DOC, 14.0, p.tertiary)
+        kit.line(mut v, "title", label, ty, p.text, .Fixed(title))
+        kit.line_middle(mut v, "detail", dir, kit.sans(11.0, kit.REGULAR), p.tertiary, room - title)
+        kit.label(mut v, "count", count, digits, p.tertiary)
+    }
+}
+
+priv fn hit_row(s: mdow.App, p: look.Palette, path: str, hit: data.search.Hit, key: str, on: bool, mut v: ui.View<mdow.Msg>) -> str {
+    let st = v.style(mdow.sidebar.row_style(p, on))
+    let room = s.sidebar_width() - 50.0
+    let ty = kit.sans(12.0, kit.REGULAR)
+    let shown = kit.fit_end(mut v, hit.snippet, ty, room)
+    let cut = shown != hit.snippet
+    let end = std.num.min(hit.range.end, if cut { shown.len().saturating_sub(3) } else { shown.len() })
+    v.row(key, ui.Box { style: st, h: .Fixed(24.0), align: .Center, pad: ui.Insets { left: 26.0, right: 8.0 } }) { mut v =>
+        kit.press(mut v, .Search(.Hit(path.clone(), hit.ordinal, true)), hit.snippet, mdow.sidebar.selected(on), "treeitem, level 2")
+        for cmd in [false, true] { v.on_key(.Enter, ui.Mods { cmd }, .Search(.Hit(path.clone(), hit.ordinal, false))) }
+        if hit.range.start < end {
+            let span = kit.Span { from: hit.range.start, to: end, ty, color: p.text, bg: p.find_match }
+            let _ = kit.rich(mut v, "snippet", shown, [span], ty, p.secondary, room + 1.0)
+        } else { kit.line(mut v, "snippet", hit.snippet, ty, p.secondary, .Fill) }
+    }
+    if cut { hit.snippet.clone() } else { "" }
+}
+
+priv fn list(s: mdow.App, p: look.Palette, folder: str, r: data.search.Results, mut v: ui.View<mdow.Msg>) {
+    let lines = flatten(r, s.folder_search.collapsed)
+    v.scroll("search-results", ui.Box { h: .Fill }) { mut v =>
+        let (top, bottom) = mdow.sidebar.viewport(mut v, "search-rows")
+        v.col("search-rows", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            kit.say(mut v, "Results", 0, "tree")
+            let y: f32 = 0.0
+            for i in 0..lines.len() {
+                let line = lines[i]
+                let f: view data.search.FileHits = r.files[line.file]
+                let on = s.folder_search.selected is .Some((path, n)) && line.hit == .Some(n) && path == f.path
+                if (line.y + 26.0 < top || line.y >= bottom) && !on && s.sidebar.reveal != .Some(i) { continue }
+                if line.y > y { v.spacer("gap-$i", .Fill, .Fixed(line.y - y)) }
+                let key = line.key(r)
+                let id = v.scope_id().child(key)
+                let help = if line.hit is .Some(j) {
+                    y = line.y + 24.0
+                    hit_row(s, p, f.path, f.hits[j], key, on, mut v)
+                } else {
+                    y = line.y + 26.0
+                    file_row(s, p, folder, f, key, mut v)
+                    f.path.clone()
+                }
+                v.on_input { move e =>
+                    match e.kind {
+                        .Key { key, .. } if key is .Down | .Up | .Home | .End | .PageDown | .PageUp =>
+                            ui.Reply.Send(mdow.Msg.Search(.Focus(mdow.sidebar.next_row(i, lines.len(), key, s.window_height - 176.0, 24.0))))
+                        _ => mdow.sidebar.tip(s, id, help, e)
+                    }
+                }
+            }
+            let last = lines[lines.len() - 1]
+            let total = last.y + (if last.hit.is_some() { 24.0 } else { 26.0 })
+            if total > y { v.spacer("after", .Fill, .Fixed(total - y)) }
+        }
+    }
+}
+
+priv fn status(summary: str, running: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    v.row("search-status", ui.Box { h: .Fixed(22.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+        kit.line(mut v, "summary", summary, kit.sans(11.0, kit.MEDIUM).tabular(), p.tertiary, .Fill)
+        if running { kit.spinner(mut v, "progress", 12.0, p.tertiary) }
+    }
+}
+
+pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let fs: view data.search.FolderSearch = s.folder_search
+    v.col("search-panel", ui.Box { h: .Fill }) { mut v =>
+        mdow.sidebar.field(s, p, true, mut v)
+        let .Some(folder) = s.tab().folder else {
+            mdow.sidebar.empty("Open a folder to search its documents.", "search-open-folder", s, p, mut v)
+            return
+        }
+        let .Some(r) = fs.results else {
+            if fs.running { status("Searching…", true, p, mut v) }
+            else { mdow.sidebar.empty("Search the text of every document in this folder.", "", s, p, mut v) }
+            return
+        }
+        let summary = match r.total {
+            0 => "No matches"
+            1 => "1 match"
+            n => "${data.search.count(n)} matches in ${data.search.documents(r.files.len())}"
+        }
+        status(summary, fs.running, p, mut v)
+        if r.total > 0 { list(s, p, folder, r, mut v) }
+        if r.capped { mdow.sidebar.note("cap", "Showing the first ${data.search.count(data.search.MAX_MATCHES)} matches.", s, p, mut v) }
+        if r.too_large > 0 { mdow.sidebar.note("large", data.search.too_large(r.too_large), s, p, mut v) }
+        if r.unread > 0 { mdow.sidebar.note("unread", "${data.search.documents(r.unread)} couldn’t be read.", s, p, mut v) }
+        if s.tab().scan is .Some(scan) && scan.truncated {
+            mdow.sidebar.note("limit", "Only the first ${data.search.count(r.searched)} documents were searched.", s, p, mut v)
+        }
+    }
+}
