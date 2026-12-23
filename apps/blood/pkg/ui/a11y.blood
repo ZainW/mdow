@@ -809,7 +809,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         if origins.sp > 0u64 { origins.pop_to(i) }
         let role: Option<ui.engine.Role> = match role_of(k, seat, clickable || shut) {
             .Some(v) => .Some(v),
-            .None => if !(k is ui.engine.Kind.Scroll) && decl.has_routes && ui.engine.is_input_handler_node(decl, i) && (k is ui.engine.Kind.Spacer | ui.engine.Kind.Icon) { .Some(ui.engine.Role.Group) } else { .None }
+            .None => if (k is ui.engine.Kind.Spacer | ui.engine.Kind.Icon) && decl.has_routes && ui.engine.is_input_handler_node(decl, i) { .Some(ui.engine.Role.Group) } else { .None }
         }
         if role is .Some(value) {
             let p = decl.parent[i]

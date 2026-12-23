@@ -128,7 +128,7 @@ fn role_tag(d: Decl, i: u64) -> Action {
     if d.msg[i] is .Some(_) { return .Press }
     if d.kind[i] is .Button {
         if is_draggable_node(d, i) { .Press } else { .Field }
-    } else if is_draggable_node(d, i) || is_input_handler_node(d, i) {
+    } else if takes_input(d, i) {
         .Press
     } else {
         .Scope

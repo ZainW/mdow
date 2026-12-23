@@ -429,3 +429,4 @@ included from `wayland_linux.c`.
 - `linear_to_srgb_u8` looks a colour up among the bytes' own values before it works one out with `pow`.
 - `blood_ui_trim_memory` (Linux) gives free memory back to the system and has glibc go on doing so. The text atlas
   isn't cleared when it's made: `calloc` and a new texture are clear already.
+- `takes_input` looks a node up in the marks once for what was two searches.
