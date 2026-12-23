@@ -149,9 +149,18 @@ priv fn names_of(segments: Vec<(str, str)>) -> Vec<str> {
     out
 }
 
+test "Thai and Lao names sort by the consonant said first" {
+    // As written: ka, ke, kha. By code point the vowel of ke would put it last.
+    assert compare_names("กา", "เก") == .Less
+    assert compare_names("เก", "ขา") == .Less
+    assert compare_names("ເກ", "ຂາ") == .Less
+}
+
 test "a folder is shown from home" {
     assert display_dir("/home/me/a.md", "/home/me") == "~"
     assert display_dir("/home/me/notes/a.md", "/home/me") == "~/notes"
     assert display_dir("/home/men/a.md", "/home/me") == "/home/men"
     assert display_dir("/", "/home/me") == ""
+    assert display_dir("/.", "/home/me") == ""
+    assert display_dir("/home/me//a//b/c.md", "/home/me") == "~/a//b"
 }
