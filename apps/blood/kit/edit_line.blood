@@ -81,7 +81,7 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
         if !f.plain && !focused && !f.invalid {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-0.5, -0.5, full + 1.0, f.height + 1.0), fill: ui.Color.clear(), radius: 6.5, border_w: 0.5, border_color: p.line })
         }
-        if f.icon is .Some(glyph) { kit.icon(mut v, "i", glyph, f.icon_size, p.tertiary) }
+        if f.icon is .Some(glyph) { kit.icon(mut v, "i", glyph, f.icon_size, p.secondary) }
         let clip = v.style(ui.Style { clip_children: true })
         v.row("f", ui.Box { w: .Fill, h: .Fixed(f.height), style: clip }) { mut v =>
             let lh = f.ty.line_height()
