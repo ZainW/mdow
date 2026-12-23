@@ -318,8 +318,7 @@ priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
     })
     v.stack("card", ui.Box { w: .Fill, h: .Fill, style: sheet }) { mut v =>
         // The clip is on a box inside: on the card itself it would cut the card's shadow off.
-        let clip = v.style(ui.Style { clip_children: true, radius: p.radius })
-        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
+        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true, radius: p.radius }) }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
             let tab: view mdow.Tab = s.tab()
             if tab.panes.len() < 2 { pane(g, s, 0, size, p, pal, mut v) } else {
                 let limits = kit.split_limits(size.w, PANE_MIN, PANE_MIN)

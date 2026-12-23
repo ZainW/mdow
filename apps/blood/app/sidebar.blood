@@ -406,6 +406,8 @@ pub fn pressable(s: mdow.App, p: look.Palette, key: str, move msg: mdow.Msg, nam
     let ringed = s.sidebar.ringed == v.scope_id().child(key)
     v.stack(key, ui.Box { w: b.w, h: b.h }) { mut v =>
         kit.press(mut v, move msg, name, flags, more)
+        // A row of tabs is one Tab stop, the tab in front; the arrows go on from it.
+        if more == "tab" && (flags & ui.SELECTED) == 0u8 { v.pointer_only() }
         for k in move keys { v.on_key(k.key, ui.Mods { cmd: k.cmd }, k.msg) }
         v.row("in", ui.Box { w: .Fill, ..b }) { mut v => body(mut v) }
         if ringed {
