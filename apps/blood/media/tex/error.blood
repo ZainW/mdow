@@ -32,7 +32,7 @@ pub enum ParseError {
 }
 
 /// Font load or glyph lookup failed.
-@derive(Eq)
+@derive(Eq, Copy)
 pub enum FontError {
     /// Bytes are not a usable OpenType face.
     InvalidFace

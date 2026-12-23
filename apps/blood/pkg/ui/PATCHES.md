@@ -109,6 +109,12 @@ the face with the one helper in `face_style_linux.h`, and the measurer's sized-f
 by the style as well as the file, since one variable file is now several faces. System faces
 (slots 0 to 15) have no style and measure and draw exactly as before.
 
+### A clickable box can show the ring (`routing/projection.blood`)
+
+Tab reaches any node with `on_click`, but `is_focusable_node` knew only `button`s and nodes with
+`on_input`, so a `row` or `stack` that is a control had the keyboard and drew no ring. It counts a
+node with a message too.
+
 ### 4,096 wrapped lines
 
 `MAX_LINES` in `text_linux.c` was 64: a wrapped run stopped drawing after its 64th line. A long
@@ -201,7 +207,13 @@ The engine draws the keyboard's focus ring itself: the theme's text at 0.8, 1.5 
 standing 2 points off the control. Mrow's is 2 points of its accent, 1 point off, and nothing in a
 `Style` could say so. `Scene.set_focus_ring(color, width, outset)` sets the ring for a scene
 (`kit.focus_ring` calls it); a scene that never calls it draws the ring it always did. The ring
-stays inside the 3.5 points every focused quad already reserves, so no clip or damage rect moved.
+reaches at most the 4 points every focused quad reserves (it was 3.5).
+A scene with its own ring draws it round every focused control that has a press, without the control's
+style naming itself in `focus_for`, and no longer fills the control as if it were pressed.
+`Style.ring_at` is one control's own distance: 4 points out, or within it. The look is kept when the two
+poses swap (`Shown.keep_ring`): it was set on one of them, so every other frame drew the engine's own.
+A row or column with a press, which Tab reached, was not a control the ring or a focus request would
+have (`is_focusable_node`).
 
 ## A name and a place for a screen reader (`view.blood`, `a11y.blood`)
 
@@ -247,7 +259,8 @@ Blood:
   a `View.scope` goes through its `wrap` like the scope's other messages.
 - `View.input_pointer_only` (`view.blood`, `routing/routes.blood`): a node with an `on_input` that the pointer
   alone uses, left out of the Tab order. A tip on plain words made them a stop.
-- `Drift.Breathe.behind_ns` (`canvas.blood`): strokes that breathe one after another.
+- `Drift.Breathe.behind_ns` and `Drift.Radar` (`canvas.blood`): strokes that breathe one after another,
+  and the dots of rune-kit's spinner.
 
 `View.scope` hands all four to its body's view and back, wrapping what the body tells.
 
@@ -302,6 +315,13 @@ reader either.
 The Tab order held only what was in sight, so nothing below the fold of a scroll view could be
 reached from the keyboard. Tab now stops at such a control too, and scrolls its view to show it
 first. A view behind a modal's backdrop is still left alone.
+
+## The app's ring round a control drawn from several nodes (`routing/projection.blood`, `gpu/encode.blood`)
+
+Only a node whose style says `focus_for` got a ring; a row made a control with `on_click` or
+`on_input` had none, and was filled as if held. Where the app has set its own ring, a focused control
+with a `View.name` wears it and keeps the fill it has at rest. A field shows its caret instead. The
+ring may stand 4 points off now (`FOCUS_ROOM`), as Rune's does; it was 3.5.
 
 ## Hairlines one pixel thick (`linux/shaders.wgsl.inc`)
 

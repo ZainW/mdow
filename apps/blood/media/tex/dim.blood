@@ -327,7 +327,7 @@ pub fn Dim.to_svg_string(d: Dim) -> str { d.to_dec_string() }
 priv fn pow2(bits: u64) -> std.bigint.BigInt { std.bigint.BigInt.one().shl(bits) }
 
 /// Decode IEEE-754 binary32 bits into an exact rational.
-pub fn Dim.from_ieee32_bits(bits: u32) -> Dim {
+priv fn dim_from_ieee32_bits(bits: u32) -> Dim {
     let sign = (bits >> 31) != 0
     let exp = ((bits >> 23) & 0xff).to_i64()
     let frac = (bits & 0x7f_ffff).to_i64()

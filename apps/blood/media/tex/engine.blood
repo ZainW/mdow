@@ -21,7 +21,7 @@ pub fn layout(node: MathNode, font: MathFont, style: MathStyle) -> MathBox fails
 }
 
 /// Lay out `node` with fixed TeX-point dimensions resolved against an explicit root em size.
-pub fn layout_with_em_size_pt(node: MathNode, font: MathFont, style: MathStyle, em_size_pt: Dim) -> MathBox fails { Error } {
+priv fn layout_with_em_size_pt(node: MathNode, font: MathFont, style: MathStyle, em_size_pt: Dim) -> MathBox fails { Error } {
     let state = NumberingState.new(NumberingConfig {})
     layout_impl(node, font, style, mut state, DEFAULT_MAX_NESTING_DEPTH, em_size_pt)?
 }
@@ -37,7 +37,7 @@ pub fn layout_with_numbering_and_em_size_pt(node: MathNode, font: MathFont, styl
 }
 
 /// Like `layout`, with a cap on nesting depth.
-pub fn layout_with_max_depth(node: MathNode, font: MathFont, style: MathStyle, max_depth: u64) -> MathBox fails { Error } {
+priv fn layout_with_max_depth(node: MathNode, font: MathFont, style: MathStyle, max_depth: u64) -> MathBox fails { Error } {
     let state = NumberingState.new(NumberingConfig {})
     layout_impl(node, font, style, mut state, max_depth, Dim.from_i64(DEFAULT_LAYOUT_EM_SIZE_PT))?
 }

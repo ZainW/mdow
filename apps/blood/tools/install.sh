@@ -41,6 +41,8 @@ install -Dm755 pkg/ui/linux/third_party/wgpu/lib/libwgpu_native.so "$HOME_DIR/li
 strip --strip-unneeded "$HOME_DIR/lib/libwgpu_native.so"
 rm -rf -- "${HOME_DIR:?}/assets"
 cp -r kit/assets "$HOME_DIR/assets"
+# The math font, which `media` looks for beside the program.
+install -m644 media/assets/STIXTwoMath-Regular.otf media/assets/STIXTwoMath-OFL.txt "$HOME_DIR/assets/"
 install -d "$(dirname "$BIN")" "$(dirname "$DESKTOP")"
 ln -sf "$HOME_DIR/mdow" "$BIN"
 sed "s|@BINDIR@|$PREFIX/bin|g" "packaging/$APP_ID.desktop.in" >"$DESKTOP"

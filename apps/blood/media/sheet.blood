@@ -100,7 +100,7 @@ priv fn formulas(assets: str, corpus: str, out: str, size: f32, color: str) -> b
     }
     let read: Option<str> = try std.sys.Fs.read_text(corpus)
     let .Some(text) = read else { return false }
-    let _ = (try std.sys.Fs.make_dir_all(out))
+    if (try std.sys.Fs.make_dir_all(out)) is .Err(_) { return false }
     let index = std.bytes.Bytes.new()
     let golds = std.bytes.Bytes.new()
     let typeset: u64 = 0
@@ -153,7 +153,7 @@ priv fn formulas(assets: str, corpus: str, out: str, size: f32, color: str) -> b
 
 /// Draws each SVG as the app would and says how large it came out, in pixels and in points.
 priv fn draw(out: str, files: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
-    let _ = (try std.sys.Fs.make_dir_all(out))
+    if (try std.sys.Fs.make_dir_all(out)) is .Err(_) { return false }
     for path in files {
         let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
         let .Some(bytes) = read else { return false }
@@ -164,9 +164,9 @@ priv fn draw(out: str, files: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio }
                 let png = (try image.png_encode(image.Image { w, h, pixels: rgba }))
                 let .Ok(png) = png else { return false }
                 if !save("$out/$name.png", png) { return false }
-                let _ = (try std.sys.Stdio.write_out("$name\tok\t$w\t$h\t${lsize[0]}\t${lsize[1]}\n"))
+                if (try std.sys.Stdio.write_out("$name\tok\t$w\t$h\t${lsize[0]}\t${lsize[1]}\n")) is .Err(_) { return false }
             }
-            .Err(e) => { let _ = (try std.sys.Stdio.write_out("$name\traster\t$e\n")) }
+            .Err(e) => { if (try std.sys.Stdio.write_out("$name\traster\t$e\n")) is .Err(_) { return false } }
         }
     }
     true
@@ -184,7 +184,7 @@ pub fn main() -> u8 needs { Tools } {
     } else if what == "gold" && args.len() == 4 {
         media.goldsheet.sheet(args[1], args[2], args[3])
     } else if what == "page" && (args.len() == 5 || args.len() == 6) {
-        page(args[1], args[2], args[3], args[4], args.len() == 6)
+        page(args[1..], args.len() == 6)
     } else if what == "draw" && args.len() >= 3 {
         draw(args[1], args[2..])
     } else if what == "formulas" && args.len() >= 5 {
@@ -211,14 +211,15 @@ priv fn rows(run: diagrams.Run) -> Vec<media.export.Line> {
     out
 }
 
-priv fn page(from: str, path: str, title: str, out: str, drawn: bool) -> bool needs { Tools } {
-    let read: Option<str> = try std.sys.Fs.read_text(from)
+/// `said` is the document to read, the path it's said to be at, its title, and the page to write.
+priv fn page(said: [str], drawn: bool) -> bool needs { Tools } {
+    let read: Option<str> = try std.sys.Fs.read_text(said[0])
     let .Some(text) = read else { return false }
-    let document = doc.parse_markdown(text, path)
+    let document = doc.parse_markdown(text, said[1])
     let nowhere: f32 = std.f32.NAN
     // A measure that isn't a number is one `diagrams` refuses, so each diagram prints as its source.
-    let made = media.export.html(document, title, "Charter", diagrams.Style.light(), { run =>
+    let made = media.export.html(document, said[2], "Charter", diagrams.Style.light(), { run =>
         if drawn { diagrams.fixed(run) } else { diagrams.Size { width: nowhere, height: nowhere } }
     }, { run => rows(run) })
-    save(out, made)
+    save(said[3], made)
 }

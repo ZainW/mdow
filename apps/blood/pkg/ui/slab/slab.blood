@@ -331,6 +331,11 @@ pub enum Transition {
     Curve(ui.motion.Spring)
 }
 
+/// Where the focus ring goes round a control: as far out as the scene says, 4 points out, or within
+/// the control's own edge.
+@derive(Eq, Hash, Copy)
+pub enum RingAt { Scene, Wide, Within }
+
 /// Visual, padding, clip, motion, and typography style of a declared node; `Decl.styles[0]` is `Style.plain()`.
 @derive(Eq, Hash, Copy)
 pub struct Style {
@@ -411,6 +416,8 @@ pub struct Style {
     snap_children: bool = false
     /// Draw keyboard focus around this shape instead of the larger action box.
     focus_for: ui.Id = ui.NO_KEY
+    /// Where the focus ring goes round this shape, in a scene with a ring of its own.
+    ring_at: ui.RingAt = ui.RingAt.Scene
     enter_dy: f32 = 0.0
     vibrancy: bool = false
     /// Clips descendants, local group marks, canvas strokes, and attached triangles to the
@@ -1255,9 +1262,10 @@ pub struct Shown {
     focus_anchor: u32 = ui.NO_NODE
     /// True when logical focus should render visible focus chrome on this committed frame.
     focus_visible: bool = false
+    /// The ring goes round the focused control itself, so its fill stays as it is at rest.
     /// The focus ring's look, kept across frames (`Scene.set_focus_ring`): its colour (the
     /// theme's text at 0.8 until one is set), its width, and how far its outer edge stands off
-    /// the control (at most `FOCUS_OUTSET`, the room every focused quad reserves).
+    /// the control (at most `FOCUS_ROOM`, the room every focused quad reserves).
     ring_set: bool = false
     ring_color: ui.Color = ui.Color.clear()
     ring_w: f32 = 1.5
@@ -1274,6 +1282,21 @@ pub struct Shown {
     /// Reserved simultaneous ghost capacity (`cap` live + `cap` ghosts = `2 * cap` rows).
     ghost_cap: u64
 }
+
+/// Takes the look of the focus ring from the frame before, since the two are used in turn.
+@budget(max_heap_allocs: 0)
+fn Shown.keep_ring(mut s: ui.engine.Shown, before: ui.engine.Shown) {
+    s.ring_set = before.ring_set
+    s.ring_color = before.ring_color
+    s.ring_w = before.ring_w
+    s.ring_out = before.ring_out
+}
+
+/// True when the focused control is painted as if pressed: not when the app has a ring of its own,
+/// which says it alone.
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn Shown.focus_fills(s: ui.engine.Shown) -> bool { s.focus_visible && !s.ring_set }
 
 pub fn Shown.new(cap: u64) -> ui.engine.Shown {
     let rows_cap: u64 = cap * 2u64
@@ -1476,6 +1499,7 @@ pub fn Frame.swap_shown<Msg>(mut s: ui.engine.Frame<Msg>) {
     let old = move s.prev
     s.prev = move s.shown
     s.shown = move old
+    s.shown.keep_ring(s.prev)
 }
 
 /// A slab with room for `cap` live nodes (and `cap` simultaneous exiting ghosts), reserved at open.

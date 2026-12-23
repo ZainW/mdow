@@ -1,0 +1,164 @@
+/// The tests of an open picture in `tests.rs`, by their names.
+namespace mdow
+
+fn picture_file(dir: std.r#test.TempDir, name: str, w: u64, h: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("${dir.path()}/$name", "<svg xmlns='http://www.w3.org/2000/svg' width='$w' height='$h'><rect width='$w' height='$h' fill='teal'/></svg>")?
+}
+
+/// A window on `text`, saved beside `a.svg`, `b.svg` and `c.svg`, the first two of them loaded.
+fn with_pictures(dir: std.r#test.TempDir, text: str) -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work } fails { Invalid, std.sys.IoError } {
+    picture_file(dir, "a.svg", 400, 200)?
+    picture_file(dir, "b.svg", 300, 300)?
+    picture_file(dir, "c.svg", 200, 100)?
+    let path = "${dir.path()}/pictures.md"
+    std.sys.write_text(path, text)?
+    let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [path])?
+    let (a, b) = (dir.path().clone(), dir.path().clone())
+    r.update { mut _, mut s, mut _ =>
+        s.media.request_image(.File("$a/a.svg"))
+        s.media.request_image(.File("$b/b.svg"))
+    }
+    for _ in 0..6 { r.frame(1.0 / 60.0) }
+    assert r.loaded("${dir.path()}/a.svg") && r.loaded("${dir.path()}/b.svg")
+    r
+}
+
+fn Rig.loaded(r: Rig, path: str) -> bool { r.state().media.get(media.image_key(.File(path.clone()))) is .Some(.Ready(_, _)) }
+
+fn Rig.picture(r: Rig, row: u64, index: u64 = 0) -> reader.Zoomed { reader.Zoomed { pane: r.state().here().id, row, index } }
+
+fn Rig.tap(mut r: Rig, key: ui.KeyIn) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.key(key, ui.Mods {})
+    for _ in 0..3 { r.frame(1.0 / 60.0) }
+}
+
+/// Presses a picture, and lets it open.
+fn Rig.enlarge(mut r: Rig, z: reader.Zoomed) needs { ui.WindowHost, std.sys.Fs, Work } {
+    assert r.click(z.id())
+    for _ in 0..3 { r.frame(1.0 / 60.0) }
+    assert r.state().zoomed == .Some(z)
+}
+
+test "pictures_open_large_step_and_close" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = with_pictures(dir, "# Pictures\n\n![A](a.svg)\n\nBetween.\n\n![B](b.svg)\n\n[![Linked](a.svg)](https://example.com)\n")?
+        defer r.close()
+        let (a, b) = (r.picture(1), r.picture(3))
+        // A linked picture follows its link instead.
+        assert r.presented(a.id()).is_some()
+        r.enlarge(a)
+        assert r.presented(kit.IMAGE_ZOOM_KEY).is_some()
+        // Its place in the page is kept.
+        assert r.presented("${a.id()}-open").is_some()
+        r.tap(.Right)
+        assert r.state().zoomed == .Some(b)
+        r.tap(.Right)
+        assert r.state().zoomed == .Some(b)
+        r.tap(.Left)
+        assert r.state().zoomed == .Some(a)
+        r.tap(.Escape)
+        assert r.state().zoomed == .None
+        // The keyboard is on the picture again.
+        assert r.has_focus(a.id())
+
+        r.enlarge(a)
+        r.pointer_down(8.0, 400.0)
+        r.pointer_up(8.0, 400.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().zoomed == .None
+    }
+}
+
+test "a_linked_picture_follows_its_link" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = with_pictures(dir, "[![Linked](a.svg)](https://example.com)\n")?
+        defer r.close()
+        let _ = r.click(r.picture(0).id())
+        r.frame(1.0 / 60.0)
+        assert r.state().zoomed == .None
+        assert r.asked.any({ e => e is .OpenUrl(u) && u == "https://example.com" })
+    }
+}
+
+test "pictures_far_down_the_page_are_stops_too" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let filler = ""
+        for i in 0..200 { filler.push("Paragraph $i.\n\n") }
+        let r = with_pictures(dir, "![A](a.svg)\n\n![Gone](gone.svg)\n\n$filler![C](c.svg)\n\n![B](b.svg)\n")?
+        defer r.close()
+        let (first, third, fourth) = (r.picture(0), r.picture(202), r.picture(203))
+        assert r.state().media.get(media.image_key(.File("${dir.path()}/gone.svg"))) is .Some(.Failed(_))
+        r.enlarge(first)
+        assert !r.loaded("${dir.path()}/c.svg")
+        r.key(.Right, ui.Mods {})
+        // It stays until the next one loads.
+        assert r.state().zoomed == .Some(first)
+        for _ in 0..6 { r.frame(1.0 / 60.0) }
+        assert r.state().zoomed == .Some(third)
+        assert r.presented(kit.IMAGE_ZOOM_KEY).is_some()
+        // One already loaded shows at once.
+        r.key(.Right, ui.Mods {})
+        assert r.state().zoomed == .Some(fourth)
+        r.tap(.Left)
+        r.tap(.Left)
+        // One that failed to load isn't a stop.
+        assert r.state().zoomed == .Some(first)
+    }
+}
+
+test "pictures_after_closed_details_open_themselves" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = with_pictures(dir, "<details open>\n<summary>Outer</summary>\n\n<details>\n<summary>Inner</summary>\n\n![X](a.svg)\n\n</details>\n\n![Y](b.svg)\n\n</details>\n")?
+        defer r.close()
+        let y = r.picture(0, 1)
+        r.enlarge(y)
+        assert mdow.zoom.image(r.state(), y) is .Some(i) && i.alt == "Y"
+        r.tap(.Left)
+        // The picture in the closed details isn't a stop.
+        assert r.state().zoomed == .Some(y)
+    }
+}
+
+test "a_picture_lost_in_a_reload_gives_the_window_back" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = with_pictures(dir, "# Pictures\n\n![A](a.svg)\n")?
+        defer r.close()
+        r.enlarge(r.picture(1))
+        let path = "${dir.path()}/pictures.md"
+        std.sys.write_text(path, "# Pictures\n\n![Gone](gone.svg)\n\nMore.\n")?
+        r.update { mut _, mut s, mut tx => let _ = s.handle_changes([path.clone()], mut tx) }
+        for _ in 0..4 { r.frame(0.12) }
+        assert r.state().here().doc is .Some(d) && d.doc.blocks.len() == 3
+        assert r.state().zoomed == .None
+        r.key(.Char { ch: 't' }, ui.Mods { cmd: true })
+        // The shortcuts work again.
+        assert r.state().tabs.len() == 2
+    }
+}
+
+test "escape_closes_an_opened_picture_before_what_is_under_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = with_pictures(dir, "# Pictures\n\n![A](a.svg)\n")?
+        defer r.close()
+        let z = r.picture(1)
+        r.update { mut g, mut s, mut tx =>
+            s.run(mut g, .Find, mut tx)
+            s.zoomed = .Some(z)
+        }
+        r.frame(1.0 / 60.0)
+        r.key(.Escape, ui.Mods {})
+        assert r.state().zoomed == .None && r.state().find.is_some()
+    }
+}

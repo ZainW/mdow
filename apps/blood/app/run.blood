@@ -4,7 +4,7 @@ namespace mdow
 /// The names windows give the loop for what isn't a view's message.
 priv const POLL: str = "poll"
 /// How many frames focus or a scroll waits for what it names to be drawn.
-priv const PATIENCE: u64 = 4
+const PATIENCE: u64 = 4
 
 priv fn size_of(s: App) -> ((f32, f32), (f32, f32)) {
     match s.panel {
@@ -79,11 +79,15 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
         let key = d.windows[i].key
         let tx = Tx { now: now.to_f64() / 1.0e9 }
         if d.windows[i].poll(mut d.shared, tx.now, mut tx) { r.invalidate(key) }
+        let cursor = ui.PointerCursor.Default
         if r.find_slot(key) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
             kit.focus_ring(mut slot.session.scene, d.windows[i].palette(d.shared).kit())
+            cursor = mdow.frame.cursor(slot.session.scene, d.windows[i])
+            if mdow.frame.blink(mut d.windows[i], slot.session.scene, d.shared.reduced_motion, tx.now, mut tx) { d.changed = true }
             r.restore_slot(ix, move slot)
         }
         let _ = r.with_window(key) { sh =>
+            let _ = sh.set_cursor(cursor)
             if mdow.pages.pictures(mut d.windows[i], mut sh, now, mut tx) { d.changed = true }
             let dropped = sh.take_drop()
             if !dropped.is_empty() { d.windows[i].open_paths(mut d.shared, dropped); d.changed = true }
@@ -146,7 +150,7 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
     d.effects = move later
 }
 
-priv fn Effect.is_blur(e: Effect) -> bool { e is .Blur }
+fn Effect.is_blur(e: Effect) -> bool { e is .Blur }
 
 fn shown<M>(w: ui.Scene<M>, e: Effect) -> bool {
     match e {

@@ -12,3 +12,4 @@ live_acp_turn needs a real agent; the same turn runs against a fake one
 recents_with_one_name_show_their_folders only macOS (the menu bar)
 every_shortcut_belongs_to_one_item only macOS (the menu bar)
 an_html_page_fills_its_pane_below_the_find_bar_and_hides_behind_a_layer needs a web view, which Rust Mdow has on macOS and Windows only
+an_html_hit_waits_for_its_page_and_another_document_cancels_it needs a web view, which Rust Mdow has on macOS and Windows only

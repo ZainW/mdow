@@ -64,7 +64,8 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
     let hit: u64 = if v.input_request is .Some(r) && r.key == id.bits {
         line_hit(mut v, words, shown, e.secret, r.event.x + scroll, f.ty)
     } else { 0 }
-    let frame = if f.plain { ui.Style { focus_for: id } } else {
+    // Whoever draws a plain field's box shows that it has the keyboard.
+    let frame = if f.plain { ui.Style {} } else {
         ui.Style {
             // At rest a hairline round the outside and a soft shadow; the border in the accent says
             // the keyboard is here, so it needs no ring as well.
@@ -85,14 +86,14 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
         v.row("f", ui.Box { w: .Fill, h: .Fixed(f.height), style: clip }) { mut v =>
             let lh = f.ty.line_height()
             let y = (f.height - lh) / 2.0
-            v.edit_cursor(ui.Rect.new(caret_x - scroll, y, 1.5, lh))
+            v.edit_cursor(ui.Rect.new(caret_x - scroll, y, 1.5, std.f32.round(lh)))
             if composing {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(edge_a, y + lh - 2.0, std.num.max<f32>(0.0, edge_b - edge_a), 1.0), fill: p.text })
             } else if !sel.is_empty() {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(edge_a, y, std.num.max<f32>(0.0, edge_b - edge_a), lh), fill: p.selection() })
             }
-            if focused && (sel.is_empty() || composing) {
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(caret_x - scroll, y, 1.5, lh), fill: p.text })
+            if focused && !p.caret_out && (sel.is_empty() || composing) {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(caret_x - scroll, y, 1.5, std.f32.round(lh)), fill: p.text })
             }
             let empty = shown.is_empty()
             let placeholder = if f.placeholder.is_empty() { f.label.clone() } else { f.placeholder.clone() }
@@ -190,6 +191,8 @@ priv fn line_key(e: TextEdit, k: ui.KeyIn, mods: ui.Mods) -> Option<EditKind> {
     let before = if edge { 0 } else if word && !e.secret { word_before(e.text, e.caret) } else { caret_step(e.text, e.caret, false) }
     let after = if edge { e.text.len() } else if word && !e.secret { word_after(e.text, e.caret) } else { caret_step(e.text, e.caret, true) }
     match k {
+        // The host sends the space bar as a key, and never as text.
+        .Space if !mods.cmd && !mods.ctrl && !mods.opt => put_line(sel, " ", sel.is_empty())
         .Left => go_to(mods.shift, e.anchor, if !mods.shift && !sel.is_empty() && !word && !edge { sel.from } else { before })
         .Right => go_to(mods.shift, e.anchor, if !mods.shift && !sel.is_empty() && !word && !edge { sel.to } else { after })
         .Home => go_to(mods.shift, e.anchor, 0)
