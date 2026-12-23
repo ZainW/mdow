@@ -32,7 +32,8 @@ pub struct Skin {
     pub border: ui.Color = ui.Color.clear()
 }
 
-/// The box of a control with `skin`: its fill at rest, under the pointer and held. The engine
+/// The box of a control with `skin`, its focus ring 4 points out as rune-kit's controls have it (what
+/// the app makes itself has the window's 3, `focus_ring`): its fill at rest, under the pointer and held. The engine
 /// swaps one fill for another where Rune lays a wash over the fill, so each is worked out here.
 pub fn Skin.style(s: kit.Skin, radius: f32, enabled: bool) -> ui.Style {
     let hover = laid_over(s.hover, s.fill)
@@ -44,13 +45,9 @@ pub fn Skin.style(s: kit.Skin, radius: f32, enabled: bool) -> ui.Style {
         border_w: if s.border.a > 0.0 { 1.0 } else { 0.0 }
         border: if s.border.a > 0.0 { .Some(s.border) } else { .None }
         radius
-        focus_out: .Some(RING_KIT)
+        ring_at: .Wide
     }
 }
-
-/// How far out rune-kit's own controls wear the focus ring; what the app makes itself has it at the
-/// window's 3 points (`focus_ring`).
-pub const RING_KIT: f32 = 4.0
 
 /// Makes the row, column or stack just opened one control that sends `msg` when pressed, and
 /// tells a screen reader about it as `say` does. Call it first in the block, before any child:

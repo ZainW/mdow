@@ -462,8 +462,15 @@ fn touches_clip(at: ui.Rect, clip: ui.Rect, pad: f32) -> bool {
 }
 
 const FOCUS_OUTSET: f32 = 3.5
-/// The most a ring may stand out: `Style.focus_out` and `Scene.set_focus_ring` go no further.
+/// The most a ring may stand out: `RingAt.Wide` and `Scene.set_focus_ring` go no further.
 const FOCUS_ROOM: f32 = 4.0
+
+/// How far outside a control its ring's outer edge is, `scene` being the window's own distance.
+@inline
+@budget(max_heap_allocs: 0)
+priv fn ring_out(at: ui.RingAt, scene: f32) -> f32 {
+    match at { .Scene => scene, .Wide => FOCUS_ROOM, .Within => 0.0 }
+}
 
 /// Metal's quad_vs pads by 1.5 pt, or 2.4 blur radii + |dy| + 2 pt
 /// for a shadow. Leave room for the border and the outset focus ring too.
@@ -950,7 +957,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
         // Leave two points of the surface between the control and its
         // 1.5 pt ring. Both contours have the same corner centers.
         // An app's own ring (`Scene.set_focus_ring`) replaces the colour, width and stand-off.
-        let inset = if shown.ring_set { std.num.min<f32>(std.num.max<f32>(shown.style[i].focus_out ?? shown.ring_out, 0.0), FOCUS_ROOM) } else { FOCUS_OUTSET }
+        let inset = if shown.ring_set { ring_out(shown.style[i].ring_at, shown.ring_out) } else { FOCUS_OUTSET }
         let base_ink = theme_palette(theme).text
         let ink = if shown.ring_set { shown.ring_color } else { ui.Color { a: 0.80, ..base_ink } }
         let ring_w: f32 = if shown.ring_set { shown.ring_w } else { 1.5 }

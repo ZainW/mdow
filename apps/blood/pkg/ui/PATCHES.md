@@ -204,7 +204,7 @@ standing 2 points off the control. Mrow's is 2 points of its accent, 1 point off
 reaches at most the 4 points every focused quad reserves (it was 3.5).
 A scene with its own ring draws it round every focused control that has a press, without the control's
 style naming itself in `focus_for`, and no longer fills the control as if it were pressed.
-`Style.focus_out` is one control's own distance, 0 for a ring within it. The look is kept when the two
+`Style.ring_at` is one control's own distance: 4 points out, or within it. The look is kept when the two
 poses swap (`Shown.keep_ring`): it was set on one of them, so every other frame drew the engine's own.
 A row or column with a press, which Tab reached, was not a control the ring or a focus request would
 have (`is_focusable_node`).

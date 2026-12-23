@@ -331,6 +331,11 @@ pub enum Transition {
     Curve(ui.motion.Spring)
 }
 
+/// Where the focus ring goes round a control: as far out as the scene says, 4 points out, or within
+/// the control's own edge.
+@derive(Eq, Hash, Copy)
+pub enum RingAt { Scene, Wide, Within }
+
 /// Visual, padding, clip, motion, and typography style of a declared node; `Decl.styles[0]` is `Style.plain()`.
 @derive(Eq, Hash, Copy)
 pub struct Style {
@@ -411,9 +416,8 @@ pub struct Style {
     snap_children: bool = false
     /// Draw keyboard focus around this shape instead of the larger action box.
     focus_for: ui.Id = ui.NO_KEY
-    /// How far outside this shape the focus ring's outer edge is, in a scene with a ring of its own
-    /// (0 draws it within the shape). `None` is the scene's own distance.
-    focus_out: Option<f32> = .None
+    /// Where the focus ring goes round this shape, in a scene with a ring of its own.
+    ring_at: ui.RingAt = ui.RingAt.Scene
     enter_dy: f32 = 0.0
     vibrancy: bool = false
     /// Clips descendants, local group marks, canvas strokes, and attached triangles to the
