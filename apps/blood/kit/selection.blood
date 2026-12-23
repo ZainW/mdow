@@ -175,31 +175,57 @@ pub struct Piece {
     pub hidden: bool = false
     /// `Pen.group` where it is drawn.
     pub group: u32 = 0u32
+    /// Line ends between it and the texts around it, two for an empty line. The larger of two
+    /// neighbours' counts.
+    pub before: u64 = 1
+    pub after: u64 = 1
+    /// What copying it from its start writes first, as a list's item has its marker. A part of one
+    /// text alone goes without.
+    pub prefix: str = ""
 }
 
 /// Copied text, built a piece at a time: Rune's `CopyJoin`. Texts side by side are joined by a
-/// tab, others by a line end, and an empty text between two others counts as a line.
-struct Joined { out: str = "", pieces: u64 = 0, breaks: u64 = 0 }
+/// tab, others by line ends, and an empty text between two others counts as a line.
+struct Joined {
+    out: str = ""
+    pieces: u64 = 0
+    /// Empty texts since the last piece, the line ends it and they ask for, and those it does.
+    steps: u64 = 0
+    want: u64 = 0
+    after: u64 = 1
+    /// How long the first piece's prefix is, unless all of its text is there.
+    lead: u64 = 0
+}
 
-fn Joined.add(mut j: Joined, piece: str, empty: bool, beside: bool) {
-    if piece.is_empty() {
-        if empty && j.pieces > 0 && !beside { j.breaks += 1 }
+/// Adds `part`, what bytes `r` of `p` copy as.
+fn Joined.add(mut j: Joined, p: kit.Piece, r: kit.Range, part: str) {
+    let first: u64 = if p.uncopied.is_empty() || p.uncopied[0].from > 0 { 0 } else { p.uncopied[0].to }
+    let led = !p.prefix.is_empty() && !r.is_empty() && r.from <= first
+    if part.is_empty() && !led {
+        if !p.text.is_empty() || j.pieces == 0 { return }
+        if p.beside { j.after = std.num.max<u64>(j.after, p.after); return }
+        j.steps += 1
+        j.want = std.num.max<u64>(j.want, std.num.max<u64>(j.after, p.before))
+        j.after = p.after
         return
     }
-    if j.pieces > 0 {
-        if beside && j.breaks == 0 { j.out.push("\t") } else {
-            let want = std.num.max<u64>(j.breaks + (if beside { 0 } else { 1 }), 1)
-            let have: u64 = 0
-            while have < j.out.len() && j.out.byte(j.out.len() - 1 - have) == 10u8 { have += 1 }
-            while have < want {
-                j.out.push("\n")
-                have += 1
-            }
+    if j.pieces == 0 { if led && r.to < p.text.len() { j.lead = p.prefix.len() } }
+    else if p.beside && j.steps == 0 { j.out.push("\t") } else {
+        let want = std.num.max<u64>(j.want, std.num.max<u64>(p.before, 1))
+        if !p.beside { want = std.num.max<u64>(want, std.num.max<u64>(j.after, j.steps + 1)) } else { want = std.num.max<u64>(want, j.steps) }
+        let have: u64 = 0
+        while have < j.out.len() && j.out.byte(j.out.len() - 1 - have) == 10u8 { have += 1 }
+        while have < want {
+            j.out.push("\n")
+            have += 1
         }
     }
     j.pieces += 1
-    j.breaks = 0
-    j.out.push(piece)
+    j.steps = 0
+    j.want = 0
+    j.after = p.after
+    if led { j.out.push(p.prefix) }
+    j.out.push(part)
 }
 
 /// The text `span` selects, from the rows' pieces.
@@ -223,9 +249,10 @@ fn copied(span: Option<(kit.Point, kit.Point)>, rows: u64, pieces: |u64| -> Vec<
                 at = std.num.min<u64>(u.to, r.to)
             }
             if at < r.to { part.push(p.text[at..r.to]) }
-            j.add(part, p.text.is_empty(), p.beside)
+            j.add(p, r, part)
         }
         row += 1
     }
+    if j.pieces == 1 && j.lead > 0 { return j.out[j.lead..].clone() }
     move j.out
 }

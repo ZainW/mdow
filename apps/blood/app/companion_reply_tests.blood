@@ -202,6 +202,26 @@ test "a_shortcut_in_a_reply_is_keycaps_that_copy_as_it_is_written" {
     assert pieces.len() == 1 && pieces[0].text == "Press ⌘⇧K or code"
 }
 
+test "a_copied_reply_keeps_its_empty_lines_and_its_lists_markers" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("Some words\n\n```rust\nlet a = 1;\n\nlet b = 2;\n```\n\n1. One\n   - Inner\n   - [x] Done\n2. Two\n\n   More of two\n\n> Quoted\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nThe end")?
+        defer r.close()
+        let (first, one, two) = (r.text_at("Some words") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0), r.text_at("One") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0), r.text_at("Two") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0))
+        r.drag((first.x + 5.0, first.y + 8.0), (first.x + 5.0, first.y + 8.0))
+        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.frame(0.1)
+        assert r.state().selection.text() == "Some words\n\nlet a = 1;\n\nlet b = 2;\n\n1. One\n   - Inner\n   - [x] Done\n2. Two\n\nMore of two\n\nQuoted\n\nA\tB\n1\t2\n\nThe end"
+        // A part of one item is only its letters, and all of it has its marker.
+        r.drag((one.x + 0.5, one.y + 8.0), (one.x + 12.0, one.y + 8.0))
+        assert r.state().selection.text() == "O"
+        r.drag((one.x + 0.5, one.y + 8.0), (one.x + 100.0, one.y + 8.0))
+        assert r.state().selection.text() == "1. One"
+        // One entered part way has none.
+        r.drag((one.x + 12.0, one.y + 8.0), (two.x + 100.0, two.y + 8.0))
+        assert r.state().selection.text() == "ne\n   - Inner\n   - [x] Done\n2. Two"
+    }
+}
+
 test "code_still_being_typed_is_not_yet_a_shortcut" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         for (md, code) in [("Press `⌘K", true), ("- a\n- `⌘K", true), ("Press `⌘K`", false)] {

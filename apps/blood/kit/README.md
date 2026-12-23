@@ -176,6 +176,7 @@ The rules:
 | a page for another document | `list.reset()` |
 | `SelectionState`, `selected_text()` | `sel.text()`, `sel.start()` (the pane and the row's name), `sel.is_empty()`, `sel.dragging()` |
 | `select_all`, `clear` | `sel.select_all(pane)`, `sel.clear()`; `sel.select_group()` is what ⌘A does where the selection is |
+| `.copy_breaks(before, after)`, `.copy_prefix(s)` | `kit.Piece { before: 2, after: 2, .. }` (an empty line about it), `kit.Piece { prefix: "- ", .. }` |
 | `.not_copied(range)`, cells of a table's row | `kit.Piece { uncopied: [range], .. }`, `kit.Piece { beside: true, .. }` (a tab before it) |
 | `.scroll_x()` on wide code or a table | `let part = pen.part(v, l, key, width, inner)`, then `part.show(mut v) { mut v => .. }` with `pen.text` inside |
 | `.scroll_x()` on a row of controls | keep a `kit.Strip`: `kit.strip(mut v, strip, key, width, height, inner, send) { mut v => .. }`, `strip.apply(slide, calm)` when it's told, and `strip.after_draw(mut scene, id)` once a frame; draw again while that's true |

@@ -379,20 +379,30 @@ priv fn open_link(text: view str) -> str {
 // MARK: Copying
 
 /// The reply's texts for copying, in the order they are drawn.
-pub fn pieces(r: Reply, mut out: Vec<kit.Piece>) { pieces_in(r.blocks, mut out) }
+pub fn pieces(r: Reply, mut out: Vec<kit.Piece>) { pieces_in(r.blocks, 0, 0, "", 1, mut out) }
 
-priv fn pieces_in(list: [Block], mut out: Vec<kit.Piece>) {
-    for b in list {
-        match b {
-            .Words(t) | .Heading(_, t) => out.push(kit.Piece { text: t.f.text.clone() })
-            .Code { text, .. } => out.push(kit.Piece { text: text.clone() })
-            .Quote(inner) => pieces_in(inner, mut out)
-            .List { items, .. } => { for i in items { pieces_in(i.blocks, mut out) } }
+/// `lists`: how many lists they're in; `indent`: how far the markers of one among them are.
+/// `lead` is the marker of the item they begin, and `before` the line ends over it.
+priv fn pieces_in(list: [Block], lists: u64, indent: u64, lead: str, before: u64, mut out: Vec<kit.Piece>) {
+    for i in 0..list.len() {
+        let mark = if i == 0 { lead } else { "" }
+        match list[i] {
+            .Words(t) | .Heading(_, t) => out.push(if mark.is_empty() { kit.Piece { text: t.f.text.clone(), before: 2, after: 2 } } else { kit.Piece { text: t.f.text.clone(), before, prefix: mark.clone() } })
+            .Code { text, .. } => out.push(kit.Piece { text: text.clone(), before: 2, after: 2 })
+            .Quote(inner) => pieces_in(inner, lists, indent, mark, before, mut out)
+            .List { ordered, start, items } => for n in 0..items.len() {
+                let own = marker_of(ordered, start + n, items[n].task)
+                let room = " ".repeat(indent)
+                pieces_in(items[n].blocks, lists + 1, indent + (if items[n].task.is_some() { 2 } else { own.len() }), "$room$own", if n == 0 && lists == 0 { 2 } else { 1 }, mut out)
+            }
             .Table { rows, .. } => { for r in rows { for i in 0..r.len() { out.push(kit.Piece { text: r[i].f.text.clone(), beside: i > 0 }) } } }
             .Picture(_) | .Rule => {}
         }
     }
 }
+
+/// An item's marker as it's copied: "- ", "3. ", "- [x] ".
+priv fn marker_of(ordered: bool, n: u64, task: Option<bool>) -> str { if task is .Some(done) { if done { "- [x] " } else { "- [ ] " } } else if ordered { "$n. " } else { "- " } }
 
 // MARK: Drawing
 
