@@ -41,7 +41,7 @@ pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) 
     let sizing: u64 = 0xCBF29CE484222325
     for x in [st.size, st.line, st.column] { sizing = (sizing ^ x.to_bits().to_u64()).wrapping_mul(0x100000001B3) }
     let each = if d.doc.blocks.len() > ESTIMATED_ROWS { average_height(d, st) } else { 0.0 }
-    let look = kit.RowsLook { pane: page.pane, version: d.version, sizing, label: d.title(), ink }
+    let look = kit.RowsLook { pane: page.pane, version: d.version, sizing, label: d.label(), ink }
     // All of a document is copied as its text, with what's folded away and drawn as pictures.
     let whole = whole_from(d.doc, page)
     kit.rows(mut v, scroll_key(page.pane), page.list, page.selection, d.rows, look,
