@@ -391,6 +391,27 @@ test "wide code scrolls sideways under its words" {
     assert std.f32.abs(r.a.sides[0].list.texts[0].x + 300.0) < 0.1
 }
 
+test "the bar shows while the page is scrolled or the pointer is on it, and goes after" {
+    let r = rig([numbered(100)], 600.0)
+    assert !r.a.sides[0].list.bar.shown
+    r.send(.Wheel { x: 50.0, y: 10.0, dx: 0.0, dy: 30.0, precise: true })
+    let _ = r.frame(16)
+    assert r.a.sides[0].list.bar.shown
+    let _ = r.frame(700)
+    assert r.a.sides[0].list.bar.shown
+    let _ = r.frame(100)
+    assert !r.a.sides[0].list.bar.shown
+    r.send(.Move { x: 394.0, y: 10.0 })
+    let _ = r.frame(16)
+    let _ = r.frame(2000)
+    assert r.a.sides[0].list.bar.shown && r.a.sides[0].list.bar_due() is .None
+    r.send(.Move { x: 50.0, y: 10.0 })
+    let _ = r.frame(16)
+    assert r.a.sides[0].list.bar.shown
+    let late = r.now + 800_000_000
+    assert r.a.sides[0].list.rest_bar(late) && !r.a.sides[0].list.bar.shown
+}
+
 test "the thumb takes the page with it" {
     let r = rig([numbered(100)], 600.0)
     r.send(.Move { x: 394.0, y: 10.0 })
