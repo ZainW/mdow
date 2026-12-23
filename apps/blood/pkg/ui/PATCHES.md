@@ -367,6 +367,12 @@ a copy of the last frame's instances (`Kept`) and doesn't draw one that equals t
 commits only the request for the next refresh, so an animating app stays in step. X11 windows and
 headless ones draw every frame, as before.
 
+## Shaders by what a frame draws (`linux/shaders.wgsl.inc`, `wgpu_linux.c`)
+
+Checking the whole shader file and making six pipelines took the card's thread longer than anything
+else of ours. Rectangles and letters are made with the card. Strokes, pictures, triangles and holes
+wait for the first frame that has one (`pipeline`), and each is given only its `// part:` of the file.
+
 ## Whether text is in cells (`host/text.blood`, `slab/layout.blood`)
 
 Every layout asked for the metrics of the body font at 13 points to learn whether it was in a

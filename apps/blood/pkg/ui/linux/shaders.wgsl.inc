@@ -9,6 +9,9 @@
 // each f16x4 read as two u32 halves and each f16x2 as one u32, since storage buffers here carry no
 // f16. Colours arrive linear and premultiplied; the sRGB target encodes them.
 
+// A "part" line starts what one pipeline needs besides everything above the first such line:
+// wgpu_linux.c hands the card only the parts it draws with.
+
 struct QuadInst {
     rect: vec4<f32>,
     clip: vec4<f32>,
@@ -133,6 +136,28 @@ fn clip_coverage(cr: ClipRect, pt: vec2<f32>, aa: f32) -> f32 {
     return clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);
 }
 
+// Corner vid of the two triangles (0,0) (1,0) (0,1) and (1,0) (1,1) (0,1) covering a unit square.
+fn unit_quad(vid: u32) -> vec2<f32> {
+    return vec2<f32>(f32((0x1Au >> vid) & 1u), f32((0x34u >> vid) & 1u));
+}
+
+// Jimenez interleaved gradient noise (sub-LSB triangular dither against 8-bit banding).
+fn ign_dither(pixel_pos: vec2<f32>) -> f32 {
+    let n = fract(52.9829189 * fract(dot(pixel_pos, vec2<f32>(0.06711056, 0.00583715))));
+    return (n - 0.5) / 255.0;
+}
+
+// Scale linear-space IGN dither by the local inverse sRGB OETF derivative (dL/dE) so noise
+// stays within +-0.5 sRGB LSB across the ramp instead of amplifying by 12.92x near black.
+fn ign_dither_srgb(pixel_pos: vec2<f32>, premul: vec4<f32>) -> vec3<f32> {
+    let d = ign_dither(pixel_pos);
+    let unpre = premul.rgb / max(premul.a, 1e-6);
+    let slope = clamp(2.27488 * pow(max(unpre, vec3<f32>(0.0031308)), vec3<f32>(7.0 / 12.0)),
+                      vec3<f32>(1.0 / 12.92), vec3<f32>(1.0));
+    return max(premul.rgb + d * slope * premul.a, vec3<f32>(0.0));
+}
+
+// part: quad
 // Abramowitz & Stegun 7.1.26 polynomial erf (max error < 1.5e-7) for Wallace analytical box shadows.
 fn poly_erf(x: f32) -> f32 {
     let s = sign(x);
@@ -207,22 +232,6 @@ fn shadow_corner_radius(sp: vec2<f32>, r: vec4<f32>, sigma: f32) -> f32 {
     return mix(top_r, bot_r, ty);
 }
 
-// Jimenez interleaved gradient noise (sub-LSB triangular dither against 8-bit banding).
-fn ign_dither(pixel_pos: vec2<f32>) -> f32 {
-    let n = fract(52.9829189 * fract(dot(pixel_pos, vec2<f32>(0.06711056, 0.00583715))));
-    return (n - 0.5) / 255.0;
-}
-
-// Scale linear-space IGN dither by the local inverse sRGB OETF derivative (dL/dE) so noise
-// stays within +-0.5 sRGB LSB across the ramp instead of amplifying by 12.92x near black.
-fn ign_dither_srgb(pixel_pos: vec2<f32>, premul: vec4<f32>) -> vec3<f32> {
-    let d = ign_dither(pixel_pos);
-    let unpre = premul.rgb / max(premul.a, 1e-6);
-    let slope = clamp(2.27488 * pow(max(unpre, vec3<f32>(0.0031308)), vec3<f32>(7.0 / 12.0)),
-                      vec3<f32>(1.0 / 12.92), vec3<f32>(1.0));
-    return max(premul.rgb + d * slope * premul.a, vec3<f32>(0.0));
-}
-
 struct QuadVOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) @interpolate(flat) iid: u32,
@@ -276,7 +285,7 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
         let q0 = p - vec2<f32>(0.002);
         fill_cov = select(0.0, 1.0, all(q0 >= -half_sz) && all(q0 < half_sz));
     }
-    // Vibrancy hole (kind 1): handled via vibrancy_fs + vibrancy_pso; discard zero-cov fallback here.
+    // Vibrancy hole (kind 1): drawn by vibrancy_fs; discard zero-cov fallback here.
     if (q.kind == 1u) {
         let vc = fill_cov * clip_cov;
         if (vc <= 0.0005) { discard; }
@@ -395,8 +404,9 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
     return out_col;
 }
 
+// part: hole
 // Vibrancy hole punch (kind 1): clears premultiplied RGB and alpha by (1 - fill_cov) under
-// vibrancy_pso (Zero, OneMinusSrcAlpha) so whatever lies behind the surface shows through cleanly.
+// its blend (Zero, OneMinusSrcAlpha) so whatever lies behind the surface shows through cleanly.
 @fragment
 fn vibrancy_fs(in: QuadVOut) -> @location(0) vec4<f32> {
     let q = quads[in.iid];
@@ -426,6 +436,7 @@ fn vibrancy_fs(in: QuadVOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, fill_cov);
 }
 
+// part: glyph
 struct GlyphVOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -436,11 +447,6 @@ struct GlyphVOut {
     // How far right of and below the pixel grid the glyph sits, 0..1 pixels: zero for text at rest.
     @location(4) @interpolate(flat) frac: vec2<f32>,
     @location(5) @interpolate(flat) size: vec2<f32>,
-}
-
-// Corner vid of the two triangles (0,0) (1,0) (0,1) and (1,0) (1,1) (0,1) covering a unit square.
-fn unit_quad(vid: u32) -> vec2<f32> {
-    return vec2<f32>(f32((0x1Au >> vid) & 1u), f32((0x34u >> vid) & 1u));
 }
 
 @vertex
@@ -546,6 +552,7 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
     return lin * boosted;
 }
 
+// part: stroke
 struct StrokeVOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) pt: vec2<f32>,
@@ -770,6 +777,7 @@ fn stroke_fs(in: StrokeVOut) -> @location(0) vec4<f32> {
     return out_col;
 }
 
+// part: image
 struct ImageVOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) pt: vec2<f32>,
@@ -809,6 +817,7 @@ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
     return out_col;
 }
 
+// part: triangle
 // Premultiplied linear corner colors. Fixed-function rasterization owns shared
 // edges; a diagonal never double blends when a gradient spans two triangles.
 @group(0) @binding(8) var<storage, read> triangles: array<TriInst>;

@@ -66,7 +66,7 @@ typedef struct {
 } Image;
 
 // One step of a frame, in the order it's drawn: 'count' instances of one kind from 'first'.
-typedef enum { DRAW_QUADS, DRAW_HOLES, DRAW_TRIS, DRAW_IMAGES, DRAW_STROKES, DRAW_GLYPHS } DrawKind;
+typedef enum { DRAW_QUADS, DRAW_HOLES, DRAW_TRIS, DRAW_IMAGES, DRAW_STROKES, DRAW_GLYPHS, DRAW_KINDS } DrawKind;
 typedef struct {
     DrawKind kind;
     uint32_t first, count;
@@ -119,22 +119,17 @@ struct UiGpu {
     WGPUAdapter         adapter;
     WGPUDevice          device;
     WGPUQueue           queue;
-    WGPUShaderModule    shader;
     WGPUBindGroupLayout frame_bgl;
     WGPUBindGroupLayout image_bgl;
     WGPUPipelineLayout  frame_pl;
     WGPUPipelineLayout  image_pl;
-    WGPURenderPipeline  quad_pso;
-    WGPURenderPipeline  vibrancy_pso;
-    WGPURenderPipeline  glyph_pso;
-    WGPURenderPipeline  stroke_pso;
-    WGPURenderPipeline  image_pso;
+    // By what they draw: 'pipeline' makes one that isn't there.
+    WGPURenderPipeline  psos[DRAW_KINDS];
     WGPUBuffer          uni_buf;
     WGPUBuffer          quad_buf;
     WGPUBuffer          glyph_buf;
     WGPUBuffer          clip_buf;
     WGPUBuffer          tri_buf;
-    WGPURenderPipeline  tri_pso;
     TriInst            *tris;
     WGPUBuffer          stroke_buf;
     WGPUBuffer          image_buf;
@@ -290,19 +285,58 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
     map_wait_release(w);
 }
 
-static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
+// The part of shaders.wgsl.inc under "// part: NAME", or what's above them all for no name.
+static WGPUStringView shader_part(const char *name) {
+    static const char mark[] = "\n// part: ";
+    const char *at = ui_shaders_wgsl, *next = strstr(at, mark);
+    while (name && next) {
+        at = next + sizeof(mark) - 1u;
+        size_t n = strlen(name);
+        next = strstr(at, mark);
+        if (strncmp(at, name, n) == 0 && at[n] == '\n') { at += n; break; }
+    }
+    return (WGPUStringView){ .data = at, .length = next ? (size_t)(next - at) : strlen(at) };
+}
+
+// A module of the common part and up to two more: checking the whole file takes the card's thread
+// longer than anything else that's ours.
+static WGPUShaderModule make_module(UiGpu *g, const char *part, const char *more) {
+    const char *names[3] = { NULL, part, more };
+    char *code = malloc(sizeof(ui_shaders_wgsl));
+    if (!code) return NULL;
+    size_t len = 0;
+    for (size_t i = 0; i < 3u && (i == 0 || names[i]); i++) {
+        WGPUStringView p = shader_part(names[i]);
+        memcpy(code + len, p.data, p.length);
+        len += p.length;
+    }
+    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+    wgsl.code = (WGPUStringView){ .data = code, .length = len };
+    WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    smd.nextInChain = &wgsl.chain;
+    WGPUShaderModule m = wgpuDeviceCreateShaderModule(g->device, &smd);
+    free(code);
+    return m;
+}
+
+// Everything is blended premultiplied source-over, as metal_mac.m does, but a hole ('src' zero),
+// which only takes away.
+static WGPURenderPipeline make_pso(UiGpu *g, WGPUShaderModule m, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendFactor src) {
+    if (!m) return NULL;
+    WGPUBlendComponent over = { .operation = WGPUBlendOperation_Add, .srcFactor = src, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha };
+    WGPUBlendState blend = { .color = over, .alpha = over };
     WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
     target.format = g->view_fmt;
     target.blend = &blend;
     target.writeMask = WGPUColorWriteMask_All;
     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
-    frag.module = g->shader;
+    frag.module = m;
     frag.entryPoint = sv(fs);
     frag.targetCount = 1;
     frag.targets = &target;
     WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = pl;
-    desc.vertex.module = g->shader;
+    desc.vertex.module = m;
     desc.vertex.entryPoint = sv(vs);
     desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
     desc.primitive.cullMode = WGPUCullMode_None;
@@ -312,13 +346,25 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
     return wgpuDeviceCreateRenderPipeline(g->device, &desc);
 }
 
-// Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
-static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
-    WGPUBlendState blend = {
-        .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
-        .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+// The pipeline that draws 'kind'. What every page needs is made with the card; the rest is here
+// when a frame first has some, a millisecond or two each.
+static WGPURenderPipeline pipeline(UiGpu *g, DrawKind kind) {
+    WGPURenderPipeline *p = &g->psos[kind];
+    if (*p) return *p;
+    static const struct { const char *part, *more, *vs, *fs; } of[DRAW_KINDS] = {
+        [DRAW_QUADS] = { "quad", NULL, "quad_vs", "quad_fs" },
+        [DRAW_HOLES] = { "quad", "hole", "quad_vs", "vibrancy_fs" },
+        [DRAW_TRIS] = { "triangle", NULL, "tri_vs", "tri_fs" },
+        [DRAW_IMAGES] = { "image", NULL, "image_vs", "image_fs" },
+        [DRAW_STROKES] = { "stroke", NULL, "stroke_vs", "stroke_fs" },
+        [DRAW_GLYPHS] = { "glyph", NULL, "glyph_vs", "glyph_fs" },
     };
-    return make_pso_with_blend(g, pl, vs, fs, blend);
+    WGPUShaderModule m = make_module(g, of[kind].part, of[kind].more);
+    *p = make_pso(g, m, kind == DRAW_IMAGES ? g->image_pl : g->frame_pl, of[kind].vs, of[kind].fs,
+        kind == DRAW_HOLES ? WGPUBlendFactor_Zero : WGPUBlendFactor_One);
+    if (m) wgpuShaderModuleRelease(m);
+    if (!*p) fprintf(stderr, "ui wgpu: could not make the pipeline of %s\n", of[kind].fs);
+    return *p;
 }
 
 static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
@@ -408,13 +454,6 @@ static bool configure_targets(UiGpu *g) {
 }
 
 static bool make_pipelines(UiGpu *g) {
-    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-    wgsl.code = (WGPUStringView){ .data = ui_shaders_wgsl, .length = sizeof(ui_shaders_wgsl) - 1 };
-    WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-    smd.nextInChain = &wgsl.chain;
-    g->shader = wgpuDeviceCreateShaderModule(g->device, &smd);
-    if (!g->shader) return false;
-
     // Group 0, every pipeline: uniforms, the six instance and clip buffers, the glyph atlas.
     WGPUBindGroupLayoutEntry fe[10];
     memset(fe, 0, sizeof(fe));
@@ -451,17 +490,12 @@ static bool make_pipelines(UiGpu *g) {
     g->image_pl = wgpuDeviceCreatePipelineLayout(g->device, &pld);
     if (!g->frame_pl || !g->image_pl) return false;
 
-    WGPUBlendState vib_blend = {
-        .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
-        .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
-    };
-    g->quad_pso = make_pso(g, g->frame_pl, "quad_vs", "quad_fs");
-    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
-    g->glyph_pso = make_pso(g, g->frame_pl, "glyph_vs", "glyph_fs");
-    g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
-    g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
-    g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
-    return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso;
+    // Both in one module: what they share is checked once.
+    WGPUShaderModule m = make_module(g, "quad", "glyph");
+    g->psos[DRAW_QUADS] = make_pso(g, m, g->frame_pl, "quad_vs", "quad_fs", WGPUBlendFactor_One);
+    g->psos[DRAW_GLYPHS] = make_pso(g, m, g->frame_pl, "glyph_vs", "glyph_fs", WGPUBlendFactor_One);
+    if (m) wgpuShaderModuleRelease(m);
+    return g->psos[DRAW_QUADS] && g->psos[DRAW_GLYPHS];
 }
 
 static bool make_resources(UiGpu *g) {
@@ -638,7 +672,7 @@ static void drop_card(UiGpu *g) {
     if (g->surface && g->surface_configured) wgpuSurfaceUnconfigure(g->surface);
     for (uint32_t i = 0; i < MAX_IMAGES + UI_MAX_EXTERNAL; i++) drop_image(&g->images[i]);
 #define DROP(what, kind) do { if (g->what) wgpu##kind##Release(g->what); g->what = NULL; } while (0)
-    DROP(tri_buf, Buffer); DROP(tri_pso, RenderPipeline);
+    DROP(tri_buf, Buffer);
     DROP(readback_buf, Buffer);
     g->readback_cap = 0u;
     DROP(target_view, TextureView); DROP(target_tex, Texture);
@@ -648,11 +682,9 @@ static void drop_card(UiGpu *g) {
     DROP(atlas_view, TextureView); DROP(atlas_tex, Texture);
     DROP(uni_buf, Buffer); DROP(quad_buf, Buffer); DROP(glyph_buf, Buffer);
     DROP(clip_buf, Buffer); DROP(stroke_buf, Buffer); DROP(image_buf, Buffer);
-    DROP(quad_pso, RenderPipeline); DROP(vibrancy_pso, RenderPipeline); DROP(glyph_pso, RenderPipeline);
-    DROP(stroke_pso, RenderPipeline); DROP(image_pso, RenderPipeline);
+    for (uint32_t k = 0; k < DRAW_KINDS; k++) DROP(psos[k], RenderPipeline);
     DROP(image_pl, PipelineLayout); DROP(frame_pl, PipelineLayout);
     DROP(image_bgl, BindGroupLayout); DROP(frame_bgl, BindGroupLayout);
-    DROP(shader, ShaderModule);
     DROP(queue, Queue); DROP(device, Device); DROP(adapter, Adapter);
     DROP(surface, Surface); DROP(instance, Instance);
 #undef DROP
@@ -1109,7 +1141,9 @@ static void add_layer(
 // Encodes 'count' image instances from 'first', one draw per run of instances naming the same
 // image; an instance whose image is not uploaded draws nothing.
 static void encode_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
-    wgpuRenderPassEncoderSetPipeline(rp, g->image_pso);
+    WGPURenderPipeline pso = pipeline(g, DRAW_IMAGES);
+    if (!pso) return;
+    wgpuRenderPassEncoderSetPipeline(rp, pso);
     wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
     uint32_t i = first, end = first + count;
     while (i < end) {
@@ -1129,15 +1163,9 @@ static void encode_draws(UiGpu *g, WGPURenderPassEncoder rp) {
     wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
     for (uint32_t i = 0; i < g->draw_n; i++) {
         const Draw *d = &g->draws[i];
-        WGPURenderPipeline pso = NULL;
-        switch (d->kind) {
-        case DRAW_QUADS: pso = g->quad_pso; break;
-        case DRAW_HOLES: pso = g->vibrancy_pso; break;
-        case DRAW_TRIS: pso = g->tri_pso; break;
-        case DRAW_STROKES: pso = g->stroke_pso; break;
-        case DRAW_GLYPHS: pso = g->glyph_pso; break;
-        case DRAW_IMAGES: encode_images(g, rp, d->first, d->count); continue;
-        }
+        if (d->kind == DRAW_IMAGES) { encode_images(g, rp, d->first, d->count); continue; }
+        WGPURenderPipeline pso = pipeline(g, d->kind);
+        if (!pso) continue;
         wgpuRenderPassEncoderSetPipeline(rp, pso);
         wgpuRenderPassEncoderDraw(rp, d->kind == DRAW_TRIS ? 3 : 6, d->count, 0, d->first);
     }
