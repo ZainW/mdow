@@ -1,24 +1,117 @@
-/// A document’s pictures opened large, over the page.
+/// A document’s pictures opened large, over the page: a click lifts one into the kit's preview,
+/// where Ctrl + wheel or a double press zooms it and a drag or the wheel pans it. ← and → step
+/// through the document's other pictures; Escape, a press outside or the close button puts it back.
 namespace mdow.zoom
 
-pub enum Msg { None }
+pub enum Msg { Preview(kit.ZoomAct) }
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
-    match m { .None => {} }
+    match m {
+        .Preview(act) => match s.picture_zoom.apply(act) {
+            .Nothing => {}
+            .Close => s.close_picture(mut tx)
+            .Previous => step(mut s, false)
+            .Next => step(mut s, true)
+        }
+    }
 }
 
+/// The image a picture shows and its size in points, once it's loaded, if it opens large (a
+/// picture that's a link follows the link instead).
+priv fn ready(s: mdow.App, image: doc.Image) -> Option<(ui.ImageId, ui.Size)> {
+    if image.link.is_some() { return .None }
+    match s.media.get(media.image_key(image.src)) {
+        .Some(.Ready(id, size)) if size[0] > 0.0 => .Some((id, ui.Size { w: size[0], h: size[1] }))
+        _ => .None
+    }
+}
+
+/// Whether ← and → stop at `image`: it opens large, and hasn't failed to load.
+priv fn stop(s: mdow.App, image: doc.Image) -> bool {
+    image.link.is_none() && !(s.media.get(media.image_key(image.src)) is .Some(.Failed(_)))
+}
+
+/// The picture `z` names, while its document still has it.
+priv fn image(s: mdow.App, z: reader.Zoomed) -> Option<doc.Image> { reader.image(s.document(z.pane)?, z) }
+
 /// The first picture in pane `pane` that opens large, for the `image-zoom` scene.
-pub fn first(s: mdow.App, pane: u64) -> Option<reader.Zoomed> { .None }
+pub fn first(s: mdow.App, pane: u64) -> Option<reader.Zoomed> {
+    for (z, image) in reader.every_picture(s.document(pane)?, pane) { if image.link.is_none() { return .Some(z) } }
+    .None
+}
 
 /// Whether the picture `z` names is still in its document, and loaded.
-pub fn shows(s: mdow.App, z: reader.Zoomed) -> bool { false }
+pub fn shows(s: mdow.App, z: reader.Zoomed) -> bool {
+    let .Some(i) = image(s, z) else { return false }
+    ready(s, i).is_some()
+}
 
-pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {}
+/// ← and → in the preview: the previous or next picture in the document that opens large, with
+/// the page scrolled to it so it goes back to where it shows. One not loaded yet is asked for, and
+/// shows once it has loaded.
+priv fn step(mut s: mdow.App, forward: bool) {
+    let .Some(z) = s.zoomed else { return }
+    let from = s.zoom_next ?? z
+    let next: Option<(reader.Zoomed, doc.Image)> = .None
+    let row: Option<u32> = .None
+    if s.document(z.pane) is .Some(d) {
+        for (x, i) in reader.every_picture(d, z.pane) {
+            if !stop(s, i) { continue }
+            if forward && x > from { next = .Some((x, i.clone())); break }
+            if !forward && x < from { next = .Some((x, i.clone())) }
+        }
+        if next is .Some(n) { row = d.rows.get_cloned(n.0.row) }
+    }
+    let .Some((next, image)) = next else { return }
+    if row is .Some(name) { let _ = s.pane_mut(next.pane) { mut p => p.list.scroll_into_view(name) } }
+    if ready(s, image).is_some() { show(mut s, next) } else {
+        s.media.request_image(image.src)
+        s.zoom_next = .Some(next)
+    }
+}
+
+priv fn show(mut s: mdow.App, z: reader.Zoomed) {
+    s.picture_zoom.reset()
+    s.zoomed = .Some(z)
+    s.zoom_next = .None
+}
+
+/// The open picture over the page. Draw it above everything but a pop-up, a tip and a message.
+pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let .Some(z) = s.zoomed else { return }
+    let .Some(shown) = image(s, z) else { return }
+    let .Some((id, size)) = ready(s, shown) else { return }
+    kit.image_preview(mut v, p.kit(), z.id(), reader.label(shown.alt), id, size, s.picture_zoom, g.reduced_motion) { act => mdow.Msg.Zoom(.Preview(act)) }
+}
 
 namespace mdow
 
-pub fn App.open_picture(mut s: App, z: reader.Zoomed, mut tx: Tx) {}
+pub fn App.open_picture(mut s: App, z: reader.Zoomed, mut tx: Tx) {
+    mdow.zoom.show(mut s, z)
+    tx.focus(kit.IMAGE_ZOOM_KEY, tx.focus_visible)
+}
+
+/// Puts the open picture back in its page, and the keyboard on it there.
+pub fn App.close_picture(mut s: App, mut tx: Tx) {
+    if std.mem.take(mut s.zoomed) is .Some(z) { tx.focus_when_shown(z.id(), tx.focus_visible) }
+}
 
 /// Closes the picture whose document went away or changed under it, and shows the one ← or → went
 /// to once it has loaded. Whether anything changed.
-pub fn App.sync_zoom(mut s: App) -> bool { false }
+pub fn App.sync_zoom(mut s: App) -> bool {
+    let before = (s.zoomed, s.zoom_next)
+    let there = false
+    if s.zoomed is .Some(z) { there = mdow.zoom.image(s, z).is_some() }
+    if !there {
+        s.zoomed = .None
+        s.zoom_next = .None
+    }
+    if s.zoom_next is .Some(next) {
+        match mdow.zoom.image(s, next) {
+            .Some(i) if mdow.zoom.ready(s, i).is_some() => mdow.zoom.show(mut s, next)
+            .Some(i) if mdow.zoom.stop(s, i) => {}
+            _ => s.zoom_next = .None
+        }
+    }
+    (s.zoomed, s.zoom_next) != before
+}

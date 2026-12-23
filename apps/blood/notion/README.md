@@ -13,6 +13,9 @@ then drain any follow-up jobs. The owner checks the connection epoch before
 writing files. A late search can teach the library a title without replacing a
 newer answer. A page's text arrives before its pictures, in batches of six.
 Watch `revision()` for changes. Call `cancel()` on shutdown to stop login polling.
+Quitting drops answers that haven't landed: the saved page stays as it was, and
+pictures still missing are fetched the next time the page is read. Nothing is ever
+written to Notion, and a saved copy changed by hand is replaced on the next read.
 
 Rust's free functions are methods on `Notion`, except `notion.page_url(id)` and
 `notion.Link.parse(url)`. `account()` and `status()` describe the connection;

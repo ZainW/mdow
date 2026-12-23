@@ -79,6 +79,8 @@ pub fn Rig.update<R>(mut r: Rig, change: |mut Shared, mut App, mut Tx| -> R) -> 
 
 fn Rig.step(mut r: Rig) needs { ui.WindowHost, std.sys.Fs } {
     let id = r.id
+    let pal = r.state().palette(r.desk.shared).kit()
+    kit.focus_ring(mut r.scene, pal)
     let kind = r.scene.step_host_with(r.desk, mut r.sh) { d, v => draw(id, d, mut v) }
     if !(kind is .Idle) { let _ = r.sh.present_offscreen(mut r.scene, kind, false) }
     if r.desk.find(id) is .Some(i) && mdow.pages.drawn(mut r.desk.shared, mut r.desk.windows[i], mut r.scene) { r.scene.invalidate() }
@@ -141,7 +143,8 @@ pub fn Rig.input(mut r: Rig, move ev: ui.Input, button: ui.Button = ui.Button.Le
     }
 }
 
-pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs } {
+pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, ui.WindowHost, Work } {
+    if !r.later.is_empty() { r.frame(0.0) }
     r.mods = mods
     r.input(.Key { key, mods })
     r.mods = ui.Mods {}
@@ -159,9 +162,10 @@ pub fn Rig.pointer_down(mut r: Rig, x: f32, y: f32) needs { std.sys.Fs } {
     r.input(.Down { x, y })
 }
 pub fn Rig.pointer_up(mut r: Rig, x: f32, y: f32) needs { std.sys.Fs } { r.input(.Up { x, y }) }
+/// Scrolls by points, as a touchpad does and Rune's rig.
 pub fn Rig.wheel(mut r: Rig, x: f32, y: f32, dx: f32, dy: f32) needs { std.sys.Fs } {
     r.pointer_move(x, y)
-    r.input(.Wheel { x, y, dx, dy })
+    r.input(.Wheel { x, y, dx, dy, precise: true })
 }
 
 /// Where the element with this key was drawn.
@@ -170,7 +174,8 @@ pub fn Rig.presented(r: Rig, key: str) -> Option<ui.Rect> {
 }
 
 /// Presses the middle of the element with this key. Whether there is one.
-pub fn Rig.click(mut r: Rig, key: str) -> bool needs { std.sys.Fs } {
+pub fn Rig.click(mut r: Rig, key: str) -> bool needs { std.sys.Fs, ui.WindowHost, Work } {
+    if r.scene.needs_routes_step() || !r.later.is_empty() { r.frame(0.0) }
     let .Some(at) = r.presented(key) else { return false }
     let x = at.x + at.w * 0.5
     let y = at.y + at.h * 0.5
@@ -199,8 +204,10 @@ pub fn element<M>(w: ui.Scene<M>, key: str) -> Option<ui.Id> {
     let root = ui.Id.root().child(start)
     if w.rect_of(root).is_some() { return under(w, root, parts) }
     for parent in w.slab.v.decl.id {
-        let id = parent.child(start)
-        if w.rect_of(id).is_some() { return under(w, id, parts) }
+        // A scope is part of the ids in it and is no element: a pane draws its document in "doc".
+        for id in [parent.child(start), parent.child("doc").child(start)] {
+            if w.rect_of(id).is_some() { return under(w, id, parts) }
+        }
     }
     .None
 }

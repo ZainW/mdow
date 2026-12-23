@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Mdow (Blood)
+GenericName=Markdown Viewer
+Comment=A quiet markdown viewer
+Exec=@BINDIR@/mdow-blood %F
+Icon=com.zain.mdow-blood
+Terminal=false
+Categories=Office;Viewer;
+MimeType=text/markdown;text/x-markdown;text/html;
+Keywords=markdown;md;mdx;reader;viewer;notes;docs;
+StartupNotify=true
+StartupWMClass=com.zain.mdow-blood

@@ -1,0 +1,33 @@
+namespace ui.tell_tests
+
+enum Msg { Own(u64), Inner(Child) }
+enum Child { Said(u64), Deep(u64) }
+
+struct App { heard: Vec<u64> = [] }
+
+fn draw(a: App, mut v: ui.View<Msg>) {
+    if a.heard.is_empty() { v.tell(.Own(1)) }
+    v.scope("in", |move m: Child| -> Msg { .Inner(move m) }) { mut v =>
+        v.rect("t", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0) })
+        v.on_click(.Said(9))
+        if a.heard.is_empty() { v.tell(.Said(2)) }
+        v.scope("deeper", |move n: u64| -> Child { .Deep(n) }) { mut v => if a.heard.is_empty() { v.tell(3) } }
+    }
+}
+
+fn on(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    a.heard.push(match m { .Own(n) => n, .Inner(.Said(n)) => n * 10, .Inner(.Deep(n)) => n * 100 })
+    move c
+}
+
+test "what a scope tells goes through its wrap to the app, once" {
+    let w = ui.Scene.open<Msg>(64, 200.0, 200.0)
+    let a = App {}
+    for i in 1u64..4u64 {
+        w.input_with(mut a, .Tick { now_ns: i * 16_000_000 }, draw, on)
+        let _ = w.step_with(a, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+        w.invalidate()
+    }
+    assert a.heard.len() == 3
+    for n in [1u64, 20u64, 300u64] { assert a.heard.contains(n) }
+}

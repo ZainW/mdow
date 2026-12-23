@@ -1,0 +1,103 @@
+/// `MDOW_PERF=1` logs how long opening and switching documents take, from the request to the
+/// frame that shows the result, in the lines Rust Mdow writes; `frames` logs each frame too. Times
+/// are in milliseconds from the start of the program, which `MDOWSTART` gives in Unix nanoseconds.
+/// The host gives no word of when a frame reached the screen, so there is no `MDOWPRESENT`.
+namespace mdow.perf
+
+pub struct Perf {
+    on: bool = false
+    each: bool = false
+    start: u64 = 0
+    drawn: bool = false
+    asked: Option<(str, u64)> = .None
+    bench: Option<Bench> = .None
+}
+
+/// Frames being counted: until when, and when each was done.
+struct Bench { until: u64, stamps: Vec<u64> = [] }
+
+pub fn Perf.start() -> Perf needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let mode = std.sys.Env.var("MDOW_PERF")
+    let start = std.sys.Clock.now()
+    if mode.is_some() { std.sys.Stdio.eprintln("MDOWSTART ${std.sys.Clock.wall().ns}") }
+    Perf { on: mode.is_some(), each: mode == .Some("frames") || mode == .Some("stages"), start }
+}
+
+/// Counts the frames of the next `seconds`.
+pub fn Perf.count(mut p: Perf, seconds: f64) needs { std.sys.Clock } {
+    p.bench = .Some(Bench { until: std.sys.Clock.now() + (seconds * 1.0e9).to_u64() })
+}
+
+/// Starts timing what window `s` was asked at `at` until its next frame.
+pub fn Perf.asked(mut p: Perf, mut s: mdow.App, at: u64) {
+    if s.timed.is_empty() { return }
+    let label = std.mem.take(mut s.timed)
+    if p.on { p.asked = .Some((move label, at)) }
+}
+
+/// Call once the main window has drawn a frame.
+pub fn Perf.frame(mut p: Perf, s: mdow.App) needs { std.sys.Clock, std.sys.Stdio } {
+    if !p.on && p.bench.is_none() { return }
+    let now = std.sys.Clock.now()
+    if p.on && (!p.drawn || p.each) {
+        p.drawn = true
+        let kind = if s.here().doc is .Some(d) { if d.error.is_some() { "error" } else { "document" } } else { "welcome" }
+        let (from, to) = s.here().list.visible()
+        std.sys.Stdio.eprintln("MDOWDRAW ${ms(now - p.start, 3)} $kind ${s.media.loading()} $from $to")
+    }
+    if p.asked.take() is .Some((label, at)) { std.sys.Stdio.eprintln("MDOWPERF $label on screen ${ms(now - at, 1)}ms") }
+    // Taken and put back: `if p.bench is .Some(b)` binds a copy, and what's done to it is lost.
+    if p.bench.take() is .Some(b) {
+        b.stamps.push(now)
+        if now <= b.until { p.bench = .Some(move b) } else if pacing(b.stamps) is .Some(line) { std.sys.Stdio.eprintln(line) }
+    }
+}
+
+/// `x` with `places` decimals, rounded as Rust rounds.
+priv fn fixed(x: f64, places: u8) -> str {
+    let out = ""
+    std.text.push_f64_ties_even(mut out, x, std.num.min(places, 9u8))
+    out
+}
+
+priv fn ms(ns: u64, places: u8) -> str { fixed(ns.to_f64() / 1.0e6, places) }
+
+/// The gap that `p` of them are no longer than. `gaps` are in order.
+priv fn share(gaps: [f64], p: f64) -> str { fixed(gaps[((gaps.len() - 1).to_f64() * p).to_u64()], 2) }
+
+/// How evenly frames came: hitches are those that took over one and a half of the usual interval.
+fn pacing(stamps: [u64]) -> Option<str> {
+    let gaps: Vec<f64> = []
+    for i in 1..stamps.len() { gaps.push((stamps[i] - stamps[i - 1]).to_f64() / 1.0e6) }
+    if gaps.is_empty() { return .None }
+    gaps.sort_by({ a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } })
+    let n = gaps.len()
+    let budget = gaps[n / 2]
+    let (sum, lost, hitches): (f64, f64, u64) = (0.0, 0.0, 0)
+    for g in gaps {
+        sum += g
+        if g > budget * 1.5 { hitches += 1; lost += g - budget }
+    }
+    .Some("MDOWBENCH frames=${n + 1} budget=${fixed(budget, 1)}ms mean=${fixed(sum / n.to_f64(), 2)}ms p50=${share(gaps, 0.5)} p95=${share(gaps, 0.95)} p99=${share(gaps, 0.99)} max=${share(gaps, 1.0)} hitches=$hitches lost=${fixed(lost, 0)}ms")
+}
+
+test "pacing counts the frames that took over half as long again as usual" {
+    let ms: u64 = 1_000_000
+    assert pacing([0, 10 * ms, 20 * ms, 30 * ms, 60 * ms, 70 * ms])
+        == .Some("MDOWBENCH frames=6 budget=10.0ms mean=14.00ms p50=10.00 p95=10.00 p99=10.00 max=30.00 hitches=1 lost=20ms")
+    assert pacing([5]).is_none()
+}
+
+test "a count of frames ends with the first one after its time" {
+    provide { std.sys.Host } {
+        let p = Perf {}
+        let g = mdow.Shared.open(true, false)
+        let s = mdow.App.new(mut g, 0, [])
+        p.count(9.0)
+        p.frame(s)
+        assert p.bench is .Some(b) && b.stamps.len() == 1
+        p.bench = .Some(Bench { until: 0, stamps: [1, 2] })
+        p.frame(s)
+        assert p.bench.is_none()
+    }
+}

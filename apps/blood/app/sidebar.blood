@@ -577,12 +577,13 @@ pub fn field(s: mdow.App, p: look.Palette, search: bool, mut v: ui.View<mdow.Msg
     let key = if search { "search-field" } else { "files-filter" }
     let label = if search { "Search this folder" } else { "Filter documents" }
     let st = v.style(ui.Style {
-        bg: .Some(p.elevated), radius: p.r(6.0), border_w: 1.0
+        bg: .Some(p.elevated), radius: p.r(6.0), border_w: if edit.focused { 1.0 } else { 0.5 }
+        shadow_dy: 1.0, shadow_blur: 2.0, shadow_alpha: if edit.focused { 0.0 } else { 0.12 }
         border: .Some(if edit.focused { p.controls().focus } else { p.line })
     })
     v.col("field", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v =>
-        v.row("shell", ui.Box { style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            let width = s.sidebar_width() - 32.0 - (if clear { 28.0 } else { 0.0 })
+        v.row("shell", ui.Box { style: st, pad: ui.Insets { left: 8.0 } }) { mut v =>
+            let width = s.sidebar_width() - 24.0 - (if clear { 28.0 } else { 8.0 })
             let f = kit.Field { label, width, icon: .Some(kit.icons.SEARCH), plain: true }
             if search { mdow.folder_search.field(s, p, f, mut v) }
             else {

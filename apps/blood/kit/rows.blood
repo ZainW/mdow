@@ -35,13 +35,18 @@ priv struct Ease {
     /// The speed it starts with, against its mean speed.
     slope: f64 = 0.0
     linear: bool = false
-    /// A frame has been drawn of it.
+    /// A frame has moved by it: only the first may put its beginning later.
     seen: bool = false
 }
 
-/// The thumb, under the pointer or held.
+/// The thumb, under the pointer or held. It shows while either is so and `BAR_HOLD` after, as after
+/// any scrolling by hand.
 @derive(Copy)
 priv struct Bar {
+    shown: bool = false
+    /// Something since the last frame showed it, and when it next goes, on the scene's clock.
+    stirred: bool = false
+    until: u64 = 0
     over: bool = false
     held: bool = false
     /// Where on the thumb it is held.
@@ -92,6 +97,8 @@ pub struct Rows {
     /// How far past an edge a drag is, and when it last scrolled the page.
     pull: f32 = 0.0
     pulled: u64 = 0
+    /// Counts the documents shown. What a draw of an earlier one says comes too late.
+    epoch: u64 = 0
 }
 
 /// What the pointer is over: a link by its row, its text there and its place among its links.
@@ -107,7 +114,7 @@ pub enum RowsAct {
     Top
     End
     /// What a frame drew that the list doesn't have yet.
-    Drawn { rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, current: Option<(u32, u32, f32, f32)> }
+    Drawn { epoch: u64, rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, current: Option<(u32, u32, f32, f32)> }
     Pull { far: f32 }
     Bar { y: f32, press: bool, now: u64 }
     BarOver { over: bool }
@@ -126,6 +133,7 @@ priv const NOTCH: f32 = 120.0 / 36.0
 priv const STRIP: f32 = 14.0
 priv const THUMB_LEAST: f32 = 24.0
 priv const BAR_EDGE: f32 = 2.0
+priv const BAR_HOLD: u64 = 750_000_000
 /// How far past each edge of the view rows are built.
 priv const OVER: f32 = 300.0
 /// The most frames an ask waits.
@@ -214,8 +222,8 @@ pub fn Rows.scroll_end(mut l: kit.Rows) { l.want(.End) }
 
 /// Another document: forgets the rows, their heights and the place.
 pub fn Rows.reset(mut l: kit.Rows) {
-    let (view, node) = (l.view, l.node)
-    l = kit.Rows { view, node }
+    let (view, node, epoch) = (l.view, l.node, l.epoch + 1)
+    l = kit.Rows { view, node, epoch }
 }
 
 /// Eases the page `points` down (up below zero), as a key or a notch of the wheel does. Another
@@ -318,7 +326,7 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
         names: move own, heights: ui.engine.Fenwick.from(std.num.max<u64>(n, 1), 0, heights), known: move known
         version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, bar: l.bar
         node: l.node, texts: l.texts.clone(), across: l.across.clone(), current: l.current
-        under: l.under, pull: l.pull, pulled: l.pulled
+        under: l.under, pull: l.pull, pulled: l.pulled, epoch: l.epoch
     }
     let i = l.row
     while i < l.len() {
@@ -393,6 +401,7 @@ fn Rows.highlight_in(l: kit.Rows, name: u32) -> Option<(f32, f32)> {
 
 /// Carries out what the pointer, a key or a frame sent.
 pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
+    if act is .Wheel { .. } || act is .Key { .. } || act is .Top || act is .End || act is .Pull { .. } || act is .Bar { .. } || act is .BarOver { .. } || act is .BarRelease { l.bar.stirred = true }
     match move act {
         .Wheel { dy, precise, now } => if precise {
             l.ask = .None
@@ -402,12 +411,16 @@ pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
         .Key { views, points, now } => { let _ = l.scroll_by(views * l.view + points, now.to_f64() / 1.0e9) }
         .Top => l.scroll_top()
         .End => l.scroll_end()
-        .Drawn { rows, node, texts, across, current } => {
+        .Drawn { epoch, rows, node, texts, across, current } => {
+            if epoch != l.epoch { return }
             if move rows is .Some(named) {
                 // What handlers and frames did since that draw stands.
                 named.bar = l.bar
                 named.pull = l.pull
                 named.under = l.under
+                named.ask = l.ask
+                named.tries = l.tries
+                named.ease = l.ease
                 l = move named
             }
             l.node = node
@@ -428,7 +441,7 @@ pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
         }
         .Bar { y, press, now } => l.drag_bar(y, press, now)
         .BarOver { over } => l.bar.over = over
-        .BarRelease => l.bar = kit.Bar { over: l.bar.over }
+        .BarRelease => l.bar = kit.Bar { over: l.bar.over, shown: l.bar.shown, stirred: true, until: l.bar.until }
         .Across { name, index, dx } => if l.across.find_index({ o => o.name == name && o.index == index }) is .Some(i) {
             l.across[i].x = std.num.min<f32>(std.num.max<f32>(l.across[i].x + dx, 0.0), l.across[i].most)
         }
@@ -475,7 +488,30 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
         l.within = within
     }
     if l.move_on(w.now_ns) { again = true }
+    if l.show_bar(w.now_ns) { again = true }
     again
+}
+
+/// Shows the bar or puts it away. Whether that changed.
+fn Rows.show_bar(mut l: kit.Rows, now: u64) -> bool {
+    let was = l.bar.shown
+    if std.mem.replace(mut l.bar.stirred, false) || l.bar.over || l.bar.held || l.bar.paging != 0.0 || l.pull != 0.0 {
+        l.bar.until = now + BAR_HOLD
+        l.bar.shown = true
+    } else if now >= l.bar.until { l.bar.shown = false }
+    l.bar.shown != was
+}
+
+/// Puts away a bar whose time is up. Whether that changed it. For a window that only draws when
+/// something does, with `bar_due` for when to call it.
+pub fn Rows.rest_bar(mut l: kit.Rows, now: u64) -> bool {
+    if l.bar_due() is .Some(at) && now >= at { l.bar.shown = false; return true }
+    false
+}
+
+/// When a bar nothing holds up goes, on the scene's clock.
+pub fn Rows.bar_due(l: kit.Rows) -> Option<u64> {
+    if l.bar.shown && !l.bar.stirred && !l.bar.over && !l.bar.held { .Some(l.bar.until) } else { .None }
 }
 
 /// Notes where the texts on screen stand, and forgets those of rows no longer built.
