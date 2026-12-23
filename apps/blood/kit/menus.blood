@@ -243,7 +243,7 @@ fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: ki
         subs = subs || i.sub.len() > 0
     }
     let ringed = kit.Placed { x: at.x - RING, y: if at.above { at.y + RING } else { at.y - RING }, ..at }
-    kit.stand(mut v, "at", ringed, false) { mut v =>
+    kit.stand(mut v, "at", ringed) { mut v =>
         let st = v.style(ui.Style { fade_enter: true, ..kit.floating(p, 6.0) })
         v.col("menu", ui.Box { w: .Fixed(w + RING * 2.0), h: .Hug, style: st, pad: ui.Insets.all(MENU_PAD + RING) }) { mut v =>
             v.describe_dialog()
