@@ -509,6 +509,18 @@ An overlay takes the focus from what it covers, and nothing gave it back: after 
 began at the top of the window. The scene remembers what lost it (`Ephemera.covered`) and gives it
 back once it's uncovered, unless something else has had the focus since.
 
+## A caret that blinks (`gpu/paint_rect.blood`, `gpu/encode.blood`, `slab/slab.blood`, `slab/same_decl.blood`, `app/runner.blood`)
+
+`View.paint_caret` marks a rectangle as a caret, and `Scene.hide_caret` takes such marks away and
+brings them back with a paint: nothing is drawn or laid out again. Whether carets are out goes from
+frame to frame with the focus ring's look. `Runner.pass_on` goes on from `.On` without a draw, for a
+message nothing was done for. Every message drew the page anew, and so did the timer of each blink.
+
+## A smaller job for the PNG writer (`linux/wgpu_linux.c`)
+
+A capture's deflate codes are made once and looked up, and opaque pixels change their byte order
+sixteen at a time. The files are the same byte for byte.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't

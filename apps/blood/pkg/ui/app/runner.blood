@@ -2485,6 +2485,13 @@ pub fn Runner.end_on_any<WinId: std.Copy, Msg>(mut r: ui.app.Runner<WinId, Msg>,
     }
 }
 
+/// Goes on from `.On` with a message that nothing was done for, without a draw.
+pub fn Runner.pass_on<WinId: std.Copy, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.TurnPump<Msg> needs { ui.WindowHost } {
+    if !(r.phase is .Shell) { return .Done }
+    commit_inflight_shell(mut r)
+    advance_shell(mut r)
+}
+
 pub fn Runner.begin_windowless_on<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.Cmds<Msg> {
     if !(r.phase is .Shell) {
         r.windowless_later_floor = r.windowless_later.len()

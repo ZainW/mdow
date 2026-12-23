@@ -1847,6 +1847,16 @@ test "Shell every keeps rhythm across sibling changes and at fires once per dead
         let ptd_raw = advance_shell(mut r)
         let ptd = complete_shell_pump(mut r, ptd_raw)
         assert ptd is .Done && r.ats[0u64].fired && pending_msg_count(r, .AtPast) == 0u64
+
+        // What nothing is done for is passed over, and counts as handled.
+        r.sh.clear()
+        r.sh.at("past", 37_000_000u64, .AtPast)
+        reconcile_shell_timers(mut r)
+        fire_due_shell_timers(mut r, 37_000_000u64)
+        let _ = r.take_shell_dirty()
+        assert advance_shell(mut r) is .On { .. } && !r.ats[0u64].fired
+        assert r.pass_on() is .Done && !r.take_shell_dirty()
+        assert r.ats[0u64].fired
     }
 }
 

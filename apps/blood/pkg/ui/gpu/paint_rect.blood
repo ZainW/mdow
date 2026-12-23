@@ -88,13 +88,27 @@ fn emit_paint_rect(p: ui.PaintRect, i: u64, s: ui.engine.Shown, own_clip: bool, 
 
 
 @derive(Copy, Eq)
-pub struct PaintAt { node: u32, mark: ui.PaintRect, caret_ink: bool = false }
+pub struct PaintAt { node: u32, mark: ui.PaintRect, caret_ink: bool = false, blinks: bool = false }
 
 namespace ui
 
 /// Draw on the open row, column or stack, over its background
 /// and before its children. The group owns picking and semantics.
-pub fn View.paint_rect<Msg>(mut v: View<Msg>, mark: ui.PaintRect) -> bool {
+pub fn View.paint_rect<Msg>(mut v: View<Msg>, mark: ui.PaintRect) -> bool { put_rect(mut v, mark, false) }
+
+/// `View.paint_rect` for a caret, which `Scene.hide_caret` takes away and brings back without
+/// another draw.
+pub fn View.paint_caret<Msg>(mut v: View<Msg>, mark: ui.PaintRect) -> bool { put_rect(mut v, mark, true) }
+
+/// Whether carets are out just now, as one that blinks is half the time. Only painting follows.
+@budget(max_heap_allocs: 0)
+pub fn Scene.hide_caret<Msg>(mut w: Scene<Msg>, out: bool) {
+    if w.slab.shown.caret_out == out { return }
+    w.slab.shown.caret_out = out
+    w.pending = w.pending.join(ui.engine.FrameKind.Paint)
+}
+
+priv fn put_rect<Msg>(mut v: View<Msg>, mark: ui.PaintRect, blinks: bool) -> bool {
     let .Some(node) = v.paint_group() else { return false }
     if !mark.valid() { return false }
     // A zero-size or transparent mark still edits the outer group.
@@ -102,7 +116,7 @@ pub fn View.paint_rect<Msg>(mut v: View<Msg>, mark: ui.PaintRect) -> bool {
     let (border_w, border_color) = normalized_border(mark)
     if (mark.fill.a > 0.0 || border_w > 0.0) && mark.at.w > 0.0 && mark.at.h > 0.0 {
         let norm = ui.PaintRect { border_w, border_color, ..mark }
-        v.decl.paints.push(ui.engine.PaintAt { node, mark: norm })
+        v.decl.paints.push(ui.engine.PaintAt { node, mark: norm, blinks })
     }
     true
 }

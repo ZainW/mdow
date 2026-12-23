@@ -359,8 +359,7 @@ pub fn App.document(s: App, id: u64) -> Option<view reader.LoadedDoc> from { s }
 
 /// The palette the window draws in: the settings', or the theme being tried on.
 pub fn App.palette(s: App, g: Shared) -> look.Palette {
-    let p = if s.themes is .Some(picker) { picker.palette(g, s.prefs) } else { g.worn(s.prefs) }
-    look.Palette { caret_out: s.caret.out, ..p }
+    if s.themes is .Some(picker) { picker.palette(g, s.prefs) } else { g.worn(s.prefs) }
 }
 
 /// How long the pointer rests before a tip shows, and how long after one goes the next shows at

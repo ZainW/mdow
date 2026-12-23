@@ -102,7 +102,7 @@ pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Wor
     r.wake = .None
     if r.desk.find(r.id) is .Some(i) && r.desk.windows[i].poll(mut r.desk.shared, tx.now, mut tx) { r.scene.invalidate() }
     work(mut r.desk)
-    if r.desk.find(r.id) is .Some(i) && mdow.frame.blink(mut r.desk.windows[i], r.scene, r.desk.shared.reduced_motion, tx.now, mut tx) { r.scene.invalidate() }
+    if r.desk.find(r.id) is .Some(i) && mdow.frame.blink(mut r.desk.windows[i], mut r.scene, r.desk.shared.reduced_motion, tx.now) is .Some(at) { tx.wake_at(at) }
     if r.desk.find(r.id) is .Some(i) && mdow.pages.pictures(mut r.desk.windows[i], mut r.sh, r.now, mut tx) { r.scene.invalidate() }
     let changed = !tx.effects.is_empty()
     r.settle(move tx)

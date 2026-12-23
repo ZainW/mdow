@@ -1275,6 +1275,8 @@ pub struct Shown {
     ring_color: ui.Color = ui.Color.clear()
     ring_w: f32 = 1.5
     ring_out: f32 = 3.5
+    /// Kept across frames as well: `Scene.hide_caret`.
+    caret_out: bool = false
     /// True when any live node in this committed frame declares `hover_opacity`, `pressed_opacity`, or `inherit_hover`.
     has_hover_effects: bool = false
     cancel_ime: bool = false
@@ -1288,9 +1290,10 @@ pub struct Shown {
     ghost_cap: u64
 }
 
-/// Takes the look of the focus ring from the frame before, since the two are used in turn.
+/// Takes the look of the focus ring, and whether carets are out, from the frame before, since the two are used in turn.
 @budget(max_heap_allocs: 0)
 fn Shown.keep_ring(mut s: ui.engine.Shown, before: ui.engine.Shown) {
+    s.caret_out = before.caret_out
     s.ring_set = before.ring_set
     s.ring_color = before.ring_color
     s.ring_w = before.ring_w

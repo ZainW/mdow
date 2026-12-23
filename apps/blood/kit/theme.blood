@@ -47,8 +47,6 @@ pub struct Pal {
     pub removed_word: ui.Color
     /// How round corners are, of what they'd be: 0 in a theme with square ones.
     pub round: f32 = 1.0
-    /// A blinking caret is out just now.
-    pub caret_out: bool = false
 }
 
 /// `0xRRGGBB` as a colour.

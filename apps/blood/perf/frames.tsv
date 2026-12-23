@@ -32,3 +32,4 @@ fr27 keep a document's short lists in no more room than they take	26,000 lists o
 fr28 tell the host when a frame is the one it shows	the host shaped and sorted every frame before it could see that it equals the last	sidebar sweep, live, Minstr (m2 to s1, median 5)	260.10	240.61	yes
 fr29 look PNG codes up, swap opaque pixels in sixteens	each byte's code was turned round bit by bit and each distance searched for	README snap Minstr (s1 to s2, median 5)	400.21	326.52	yes
 fr30 look tracks up only for nodes that may have one	while anything fades, commit looked up to eight properties for every node	two zooms, live, Minstr (s2 to s3, median 5)	83.48	83.28	no
+fr31 blink a caret with a paint alone	the palette carried the blink, so the page was built for it, and the timer's message built it once more	ten seconds with the find bar open, tools/speak.py --cost --silent, Minstr (p4, merged, after)	199.0	40.5	yes

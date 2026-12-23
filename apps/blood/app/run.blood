@@ -3,6 +3,7 @@ namespace mdow
 
 /// The names windows give the loop for what isn't a view's message.
 priv const POLL: str = "poll"
+priv const BLINK: str = "blink"
 /// How many frames focus or a scroll waits for what it names to be drawn.
 const PATIENCE: u64 = 4
 
@@ -41,6 +42,7 @@ fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
     if d.shared.omarchy.fd() is .Some(fd) { sh.fd(fd, Event { window: mdow.windows.MAIN, msg: .Woken }) }
     if d.signals is .Some(fd) { sh.fd(fd, Event { window: mdow.windows.MAIN, msg: .Woken }) }
     if d.wake is .Some(at) { sh.at(POLL, at, Event { window: mdow.windows.MAIN, msg: .Woken }) }
+    if d.blink is .Some(at) { sh.at(BLINK, at, Event { window: mdow.windows.MAIN, msg: .Blinked }) }
 }
 
 /// Handles a message as the loop hands it over.
@@ -70,6 +72,7 @@ priv fn Desk.keep(mut d: Desk, window: u64, move tx: Tx) {
 priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
     needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll } {
     if d.wake is .Some(at) && at <= now { d.wake = .None }
+    d.blink = .None
     d.shared.notion.tick(now.to_f64() / 1.0e9, std.time.wall_ns() / 1_000_000_000)
     if d.shared.omarchy.poll(now) && d.shared.omarchy.reload() {
         d.shared.dress()
@@ -84,7 +87,10 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
         if r.find_slot(key) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
             kit.focus_ring(mut slot.session.scene, d.windows[i].palette(d.shared).kit())
             cursor = mdow.frame.cursor(slot.session.scene, d.windows[i])
-            if mdow.frame.blink(mut d.windows[i], slot.session.scene, d.shared.reduced_motion, tx.now, mut tx) { d.changed = true }
+            if mdow.frame.blink(mut d.windows[i], mut slot.session.scene, d.shared.reduced_motion, tx.now) is .Some(at) {
+                let due = (at * 1.0e9).to_u64()
+                d.blink = .Some(std.num.min(d.blink ?? due, due))
+            }
             r.restore_slot(ix, move slot)
         }
         let _ = r.with_window(key) { sh =>

@@ -158,3 +158,74 @@ test "only what the last present left on the screen is presented as the same" {
     sh.core.skip_encode()
     assert !sh.core.presents_same(args)
 }
+
+/// A page that looks the same whatever it tells a reader.
+@derive(Copy)
+struct Told { at: f32 = 1.0, busy: bool = false }
+
+priv fn draw_told(p: Told, mut v: ui.View<bool>) {
+    v.row("line", ui.Box { h: .Hug }, |mut v| {
+        v.button_box("a", "Volume", .Fixed(40.0), .Fixed(24.0), v.style(ui.Style {}), true)
+        v.fact_numbers(.Range, [p.at, 0.0, 9.0, 1.0])
+        v.traits(if p.busy { ui.BUSY } else { 0u16 })
+    })
+}
+
+/// Draws again and says whether a reader was told of a change.
+priv fn tells(mut w: ui.Scene<bool>, mut sh: ui.Window, p: Told) -> bool {
+    let before = w.a11y.changes
+    w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
+    w.measures_with = .Some(ui.engine.HostText.headless())
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw_told)
+    w.a11y.changes != before
+}
+
+test "a page that looks the same still tells a reader what is new" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Told {}
+    w.set_heard(true)
+    let _ = tells(mut w, mut sh, p)
+    let _ = tells(mut w, mut sh, p)
+    assert !tells(mut w, mut sh, p) && w.slab.out.stands
+    let moved = Told { at: 2.0 }
+    assert tells(mut w, mut sh, moved) && !tells(mut w, mut sh, moved)
+    let busy = Told { busy: true, ..moved }
+    assert tells(mut w, mut sh, busy) && !tells(mut w, mut sh, busy)
+    // Someone who comes to a page at rest gets it from the next frame, though that draws nothing new.
+    w.set_heard(false)
+    let _ = tells(mut w, mut sh, busy)
+    assert !tells(mut w, mut sh, busy)
+    let nodes = w.a11y.snapshot().nodes.len()
+    w.set_heard(true)
+    let _ = tells(mut w, mut sh, busy)
+    assert w.a11y.snapshot().nodes.len() >= nodes && !w.a11y.stale
+    assert tells(mut w, mut sh, Told { at: 5.0, ..busy })
+}
+
+priv fn draw_caret(p: Page, mut v: ui.View<bool>) {
+    v.row("line", ui.Box { w: .Fixed(p.wide), h: .Fixed(24.0) }, |mut v| {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 9.0, 9.0), fill: ui.Color.from_rgb(0x808080, 1.0) })
+        let _ = v.paint_caret(ui.PaintRect { at: ui.Rect.new(9.0, 0.0, 1.5, 9.0), fill: ui.Color.from_rgb(0xffffff, 1.0) })
+    })
+}
+
+test "a caret goes and comes back with a paint and no draw" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw_caret)
+    let quads = sh.core.fb.quads.len()
+    w.hide_caret(false)
+    assert w.pending is .Idle
+    w.hide_caret(true)
+    assert w.step_with(p, mut sh, ui.OutlineText {}, draw_caret) is .Paint
+    assert sh.core.fb.quads.len() == quads - 1
+    // It stays out over a draw of the page.
+    w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw_caret)
+    assert sh.core.fb.quads.len() == quads - 1
+    w.hide_caret(false)
+    assert w.step_with(p, mut sh, ui.OutlineText {}, draw_caret) is .Paint
+    assert sh.core.fb.quads.len() == quads
+}
