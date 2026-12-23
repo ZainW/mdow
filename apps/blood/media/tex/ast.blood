@@ -110,7 +110,6 @@ pub fn TextStyle.gold(s: TextStyle) -> str {
 }
 
 /// One item of a text-mode body.
-@derive(Eq)
 pub enum TextItem {
     /// Literal characters.
     Str(str)
@@ -132,7 +131,6 @@ pub enum TextItem {
 ///
 /// Built through `TextRun.push`, so every run is in one shape. A run never holds an empty `Str`,
 /// two `Str` in a row, or two `Space` in a row.
-@derive(Eq)
 pub struct TextRun {
     priv run: Vec<TextItem> = []
 }
@@ -292,7 +290,6 @@ pub fn ColSpec.gold(c: ColSpec) -> str {
 pub fn ColSpec.is_rule(c: ColSpec) -> bool { c is .VRule }
 
 /// Equation number control for one row or one display.
-@derive(Eq)
 pub enum EqNumber {
     /// Use the automatic counter when the environment numbers.
     Default
@@ -303,7 +300,6 @@ pub enum EqNumber {
 }
 
 /// One row or `\hline` in a matrix or alignment.
-@derive(Eq)
 pub enum EnvRow {
     /// Cells left to right. Shorter rows pad with empty cells.
     Cells { cells: Vec<MathNode>, number: EqNumber, labels: Vec<str> }
@@ -423,7 +419,6 @@ pub fn FracStyle.gold(s: FracStyle) -> str {
 /// Math AST. Each variant maps to one layout rule.
 ///
 /// Where latex-rust boxes a child, the child is held as it is: a Blood enum may hold itself.
-@derive(Eq)
 pub enum MathNode {
     /// One character with its TeX class.
     Atom(u32, AtomKind)
