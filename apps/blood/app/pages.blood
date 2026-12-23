@@ -22,7 +22,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mu
         }
         .Tip(act) => s.tip(move act, mut tx)
         .Rows(act) => if s.place_of(pane) is .Some((ti, pi)) {
-            let tip: Option<kit.TipAct> = if act is .Under { what, at } { link_tip(s.tabs[ti].panes[pi].list, pane, what, at, tx.now) } else { .None }
+            let tip: Option<kit.TipAct> = if act is .Under { what, at, .. } { link_tip(s.tabs[ti].panes[pi].list, pane, what, at, tx.now) } else { .None }
             s.tabs[ti].panes[pi].list.apply(act)
             if move tip is .Some(tip) { s.tip(move tip, mut tx) }
         }
@@ -39,7 +39,7 @@ priv fn link_tip(list: kit.Rows, pane: u64, what: kit.Under, at: ui.Rect, now: f
     if link_id(pane, what) is .Some(id) {
         return .Some(.Show { id, anchor: at, text: list.link_to(what), keys: [], at_ns, focus: false })
     }
-    .Some(.Hide { id: link_id(pane, list.over())?, at_ns })
+    .Some(.Hide { id: link_id(pane, list.pointed())?, at_ns })
 }
 
 /// What a tip knows link `what` by.
@@ -64,6 +64,12 @@ pub fn unreadable(g: mdow.Shared, d: reader.LoadedDoc, kind: data.files.ErrorKin
 /// and where the selection's text is. Whether another frame is wanted.
 pub fn drawn(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool needs { std.sys.Fs } {
     let again = false
+    // A press takes a tip down as it starts; the message it sends comes with its end.
+    if !w.pressed().is_none() && s.tips.target != 0 && !s.tips.quiet {
+        s.tips.dismiss()
+        again = true
+    }
+    if s.prefs.sidebar_open && mdow.sidebar.drawn(mut s, w) { again = true }
     let ids: Vec<u64> = []
     for p in s.tab().panes { ids.push(p.id) }
     for id in ids {

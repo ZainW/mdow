@@ -304,3 +304,20 @@ test "a capture says what each control is" {
         assert combos >= 2
     }
 }
+
+test "the keyboard's place in Settings always shows" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        for _ in 0..40 {
+            r.key(.Tab, ui.Mods {})
+            r.frame(1.0 / 60.0)
+            let shown = r.scene.slab.shown
+            assert shown.focus_anchor != ui.NO_NODE
+            let at = shown.presented[shown.focus_anchor.to_u64()]
+            let sheet = r.settings_rect("sheet")
+            assert at.y >= sheet.y
+            assert at.y + at.h <= sheet.y + sheet.h
+        }
+    }
+}

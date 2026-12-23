@@ -1262,6 +1262,7 @@ pub struct Shown {
     focus_anchor: u32 = ui.NO_NODE
     /// True when logical focus should render visible focus chrome on this committed frame.
     focus_visible: bool = false
+    /// The ring goes round the focused control itself, so its fill stays as it is at rest.
     /// The focus ring's look, kept across frames (`Scene.set_focus_ring`): its colour (the
     /// theme's text at 0.8 until one is set), its width, and how far its outer edge stands off
     /// the control (at most `FOCUS_ROOM`, the room every focused quad reserves).

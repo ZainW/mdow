@@ -5,10 +5,10 @@
 /// screen reader its name, what it is and how it stands.
 namespace kit
 
-/// Gives the window Mdow's focus ring: 2 points of the accent, 1 point clear of the control.
+/// Gives the window Mdow's focus ring: 2 points of the accent, 2 points clear of the control.
 /// Call it once for a scene, and again when the palette changes.
 pub fn focus_ring<Msg>(mut w: ui.Scene<Msg>, p: kit.Pal) {
-    w.set_focus_ring(p.accent, 2.0, 3.0)
+    w.set_focus_ring(p.accent, 2.0, 4.0)
 }
 
 /// `top` over `bottom`, when `bottom` may be nothing at all.

@@ -40,7 +40,12 @@ test "the_pointer_and_the_keys_move_one_highlight" {
         assert sem.find(field).is_some()
         let node = sem.nodes[sem.find(field) ?? 0]
         let at = node.value_at.to_u64()
-        assert std.text.from_utf8_lossy(sem.bytes[at..at + node.value_len.to_u64()]) == "qo-15"
+        // Rust's field points at `qo-15`; ours says its name.
+        assert sem.find(element(r.scene, "qo-15") ?? ui.Id.none()).is_some()
+        let row = sem.nodes[sem.find(element(r.scene, "qo-15") ?? ui.Id.none()) ?? 0]
+        let name = std.text.from_utf8_lossy(sem.bytes[row.label_at.to_u64()..row.label_at.to_u64() + row.label_len.to_u64()])
+        assert !name.is_empty() && (row.flags & ui.CHECKED) != 0
+        assert std.text.from_utf8_lossy(sem.bytes[at..at + node.value_len.to_u64()]) == name
         r.pointer_move(x, y + 1.0)
         r.frame(1.0 / 60.0)
         assert r.state().quick_open is .Some(q) && q.selected != 15

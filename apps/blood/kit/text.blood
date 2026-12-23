@@ -79,6 +79,14 @@ pub fn fit_end<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> 
     if v.measure_text(text, ty.font()) <= room { return text.clone() }
     let ell = v.measure_text("…", ty.font())
     let keep = fit_prefix(mut v, text, ty, room - ell)
+    // The "…" may tuck in beside the last letter, so the whole is measured for one letter more.
+    if keep < text.len() {
+        let next = next_boundary(text, keep)
+        let more: view str = text[0..next]
+        if v.measure_text("${more}…", ty.font()) <= room { keep = next }
+    }
+    // The space before a word that went goes with it.
+    while keep > 0 && text.byte(keep - 1) == 32u8 { keep -= 1 }
     let head: view str = text[0..keep]
     "${head}…"
 }

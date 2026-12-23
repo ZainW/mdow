@@ -109,6 +109,12 @@ the face with the one helper in `face_style_linux.h`, and the measurer's sized-f
 by the style as well as the file, since one variable file is now several faces. System faces
 (slots 0 to 15) have no style and measure and draw exactly as before.
 
+### A clickable box can show the ring (`routing/projection.blood`)
+
+Tab reaches any node with `on_click`, but `is_focusable_node` knew only `button`s and nodes with
+`on_input`, so a `row` or `stack` that is a control had the keyboard and drew no ring. It counts a
+node with a message too.
+
 ### 4,096 wrapped lines
 
 `MAX_LINES` in `text_linux.c` was 64: a wrapped run stopped drawing after its 64th line. A long
@@ -310,6 +316,13 @@ The Tab order held only what was in sight, so nothing below the fold of a scroll
 reached from the keyboard. Tab now stops at such a control too, and scrolls its view to show it
 first. A view behind a modal's backdrop is still left alone.
 
+## The app's ring round a control drawn from several nodes (`routing/projection.blood`, `gpu/encode.blood`)
+
+Only a node whose style says `focus_for` got a ring; a row made a control with `on_click` or
+`on_input` had none, and was filled as if held. Where the app has set its own ring, a focused control
+with a `View.name` wears it and keeps the fill it has at rest. A field shows its caret instead. The
+ring may stand 4 points off now (`FOCUS_ROOM`), as Rune's does; it was 3.5.
+
 ## Hairlines one pixel thick (`linux/shaders.wgsl.inc`)
 
 A square quad covered both pixels whose centres its edges fell on, so a half-point rule that starts
@@ -342,6 +355,21 @@ One child-launch request can be outstanding per source window. `ui.raise_at`,
 `ui.request_activation_token_at`, and `ui.take_activation_token_at` take `Runner.window_handle(id)`.
 All calls run on the UI thread. The regular Wayland poll delivers replies; no round-trip is used.
 The shared Wayland wait includes the other windows' drop pipes and activation deadlines.
+
+## A picture that flies (`gpu/encode.blood`, `slab/motion.blood`)
+
+Mdow's picture grows out of the page into the preview while the page fades behind it.
+
+- An image is cut to its own `Style.radius`, as a quad is. Only an ancestor's rounded clip rounded it
+  before, and a clip doesn't scale the picture it holds as the picture flies.
+- A node whose parent is new takes its own entrance (`fade_enter`, `enter_dy`) when its transition is
+  a `Curve`. Otherwise the parent brings it in, as before.
+
+## A link in a text (`view.blood`, `routing/routes.blood`)
+
+A page takes the presses and drags on its texts itself, to select them, so a link in one can't be a
+control of its own: it would take the drag. `View.keys_only()` leaves the pointer to what is under
+the node declared last. Tab still stops at it, Enter presses it and a screen reader finds it.
 
 ## Looked at, not patched
 

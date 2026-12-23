@@ -25,6 +25,8 @@ pub struct RowsLook {
     pub sizing: u64 = 0
     /// What a screen reader calls it.
     pub label: str = ""
+    /// What it is, where that isn't a list ("document").
+    pub kind: str = ""
     /// Rows show the pointer is over them (`Rows.over`): crossing into another draws again.
     pub rows_light: bool = false
     pub ink: kit.PageInk
@@ -56,6 +58,7 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
     let at = ui.ListAt { first, end, anchor: top, top: pt(-within), sticky: .None, count: l.len() }
     let texts: Vec<kit.RowText> = []
     let across: Vec<kit.Across> = []
+    let grids: Vec<kit.Grid> = []
     let current: Option<(u32, u32, f32, f32)> = .None
     let node = ui.Id.none()
     let scale = v.font_box(kit.sans(13.0, 400.0).font()).scale
@@ -63,21 +66,24 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
         v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             node = v.scope_id()
             if !look.label.is_empty() { v.name(look.label) }
+            if !look.kind.is_empty() { v.describe(0u8, look.kind) }
             for i in first..end {
-                let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under }
+                let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under, fresh, top: 0.0, view, scale }
                 // Drawn from a whole pixel, as the letters are, so a line under them stays one pixel.
                 let y = pt(l.heights.top(i) - l.heights.top(top) - within)
+                pen.top = y
                 let nudge = v.style(ui.Style { offset_y: std.f32.round(y * scale) / scale - y })
                 v.col_ix(l.names[i].to_u64(), ui.Box { w: .Fill, h: .Hug, style: nudge }) { mut v => row(mut v, mut pen, kept, i) }
                 for t in move pen.texts { texts.push(move t) }
                 for a in pen.across { across.push(a) }
+                for g in move pen.grids { grids.push(move g) }
                 if pen.current.is_some() { current = pen.current }
             }
         }
         bar(mut v, l, look, send)
     }
-    if fresh || node != l.node || !texts.is_empty() || !across.is_empty() || (current.is_some() && current != l.current) {
-        v.tell(send(.Rows(.Drawn { epoch: l.epoch, rows: if fresh { .Some(l.clone()) } else { .None }, node, texts: move texts, across: move across, current })))
+    if fresh || node != l.node || !texts.is_empty() || !across.is_empty() || !grids.is_empty() || (current.is_some() && current != l.current) {
+        v.tell(send(.Rows(.Drawn { epoch: l.epoch, rows: if fresh { .Some(l.clone()) } else { .None }, node, texts: move texts, across: move across, grids: move grids, current })))
     }
     follow(mut v, l, sel, look, view, span, pieces, send)
     input(mut v, l, sel, look, send)
@@ -246,7 +252,7 @@ fn Rows.link_box(l: kit.Rows, what: kit.Under, e: ui.InputEvent) -> ui.Rect {
 }
 
 /// What the pointer was over last.
-pub fn Rows.over(l: kit.Rows) -> kit.Under { l.under }
+pub fn Rows.pointed(l: kit.Rows) -> kit.Under { l.under }
 
 /// The target of the link `what` is, or nothing.
 pub fn Rows.link_to(l: kit.Rows, what: kit.Under) -> str {
