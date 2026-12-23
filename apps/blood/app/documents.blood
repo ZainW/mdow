@@ -208,6 +208,7 @@ pub fn App.select_tab(mut s: App, i: u64) {
     if i < s.tabs.len() {
         s.active = i
         s.close_find()
+        let _ = s.sync_files()
     }
 }
 
