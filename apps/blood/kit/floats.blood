@@ -117,11 +117,10 @@ pub fn floating(p: kit.Pal, radius: f32) -> ui.Style {
 
 /// A window-sized layer that takes no input, padded so what `body` declares lands at `at`.
 @inline
-fn stand<Msg>(mut v: ui.View<Msg>, key: str, at: kit.Placed, layered: bool, body: |mut ui.View<Msg>| -> ()) {
+fn stand<Msg>(mut v: ui.View<Msg>, key: str, at: kit.Placed, body: |mut ui.View<Msg>| -> ()) {
     let vp = v.vp()
-    let st = if layered { v.style(ui.Style { overlay: true, blocks_input: false }) } else { ui.StyleId.none() }
     let pad = if at.above { ui.Insets { left: at.x, bottom: std.num.max<f32>(vp.h - at.y, 0.0) } } else { ui.Insets { left: at.x, top: at.y } }
-    v.col(key, ui.Box { w: .Fill, h: .Fill, style: st, pad, justify: if at.above { .End } else { .Start } }) { mut v => body(mut v) }
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad, justify: if at.above { .End } else { .Start } }) { mut v => body(mut v) }
 }
 
 /// The layer a modal float stands in: it covers the window, takes every press (one outside the
@@ -198,7 +197,7 @@ pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, s: kit.P
     let at = kit.Spot { anchor: s.anchor, side: look.side, align: look.align, gap: look.gap }.place(vp, w, look.min_h)
     let most = if look.max_h > 0.0 { std.num.min<f32>(look.max_h, at.room) } else { at.room }
     kit.modal(mut v, key, ui.Color.clear(), close) { mut v =>
-        kit.stand(mut v, "at", at, false) { mut v =>
+        kit.stand(mut v, "at", at) { mut v =>
             let st = v.style(ui.Style { clip_children: true, fade_enter: true, enter_dy: if at.above { 4.0 } else { -4.0 }, ..kit.surface(p, kit.Raise.Panel) })
             v.col("panel", ui.Box { w: .Fixed(w), h: .Hug, max_h: most, style: st, pad: ui.Insets.all(look.pad) }) { mut v =>
                 v.describe_dialog()
@@ -339,7 +338,7 @@ pub fn help_tip<Msg>(mut v: ui.View<Msg>, look: kit.HelpLook, t: kit.Tips) {
         shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: look.shadow
         offset_x: at.x, offset_y: if at.above { at.y - h } else { at.y }
     })
-    // A fresh node for each control, as in `tips`.
+    // A fresh node for each control, so one tip's wait is never another's.
     v.stack("kit-tip-${t.target}", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
         v.decorative()
         kit.paint_laid(mut v, words, none, ty, look.ink, l, 7.0, 4.0, kit.Range {}, ui.Color.clear())
