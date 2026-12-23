@@ -582,6 +582,9 @@ priv fn outline(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
     let name = data.paths.file_name(d.path) ?? ""
     v.scroll("outline", ui.Box { h: .Fill }) { mut v =>
         rows(s, "outline-rows", heads.len(), mut v) { (i: u64, mut v: ui.View<mdow.Msg>) -> () =>
+            // Only the row itself handles input. Probe draws need no other headings.
+            let key = "outline-$i"
+            if v.input_request is .Some(r) && r.key != v.scope_id().child(key).bits { return }
             let h: view doc.Heading = heads[i]
             let depth = (h.level - level).to_u64()
             let on = current == .Some(i)
@@ -589,7 +592,7 @@ priv fn outline(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
             let ty = kit.sans(12.5, kit.REGULAR)
             let left = 10.0 + depth.to_f32() * 12.0
             let cut = kit.width_of(mut v, h.text, ty) > s.sidebar_width() - left - 24.0
-            pressable(s, p, "outline-$i", .Sidebar(.Heading(pane.id, h.row)), h.text, selected(on), "treeitem, level ${depth + 1}",
+            pressable(s, p, key, .Sidebar(.Heading(pane.id, h.row)), h.text, selected(on), "treeitem, level ${depth + 1}",
                 ui.Box { style: st, h: .Fixed(26.0), align: .Center, pad: ui.Insets { left, right: 8.0 } }, [], mut v) { mut v =>
                 kit.line(mut v, "label", h.text, ty, if on { p.text } else { p.secondary }, .Fill)
             }
