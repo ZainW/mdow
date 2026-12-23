@@ -52,10 +52,9 @@ priv fn LoadedDoc.set(mut d: LoadedDoc, move parsed: doc.Doc) {
     d.doc = move parsed
 }
 
-/// What a screen reader calls it: its own title, its first heading, or the file's name.
+/// A frontmatter or HTML title, falling back to the file's name.
 pub fn LoadedDoc.title(d: LoadedDoc) -> str {
     if d.doc.title is .Some(title) { return title.clone() }
-    if d.doc.headings.len() > 0 { return d.doc.headings[0].text.clone() }
     data.files.display_name(d.path)
 }
 

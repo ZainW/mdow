@@ -185,6 +185,7 @@ pub struct App {
     prefs_revision: u64
     pub media: media.Media = media.Media.new()
     pub files_filter: kit.TextEdit = kit.TextEdit.new("")
+    pub sidebar: mdow.sidebar.State = mdow.sidebar.State.new()
     pub folder_search: data.search.FolderSearch = data.search.FolderSearch.new()
     pub search_query: kit.TextEdit = kit.TextEdit.new("")
     pub find: Option<FindState> = .None
@@ -505,6 +506,7 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
     // The Files tree in front follows the filter and the document; the others catch up as they
     // come forward.
     if s.sync_files() { changed = true }
+    if mdow.sidebar.sync(g, mut s, mut tx) { changed = true }
     let tab: view Tab = s.tabs[front]
     if s.folder_search.poll(tab.folder, data.space.trim(s.search_query.text), g.headless, { =>
         let paths: Vec<str> = []

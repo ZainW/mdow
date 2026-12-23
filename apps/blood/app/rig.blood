@@ -115,8 +115,8 @@ pub fn Rig.due(r: Rig) -> Option<u64> {
 }
 
 /// Routes one input through the window.
-pub fn Rig.input(mut r: Rig, move ev: ui.Input) needs { std.sys.Fs } {
-    let (router, next) = r.scene.begin_routing(ev)
+pub fn Rig.input(mut r: Rig, move ev: ui.Input, button: ui.Button = ui.Button.Left) needs { std.sys.Fs } {
+    let (router, next) = r.scene.begin_routing(ev, button)
     loop {
         match move next {
             .Done => break
@@ -183,6 +183,13 @@ pub fn Rig.has_focus(r: Rig, key: str) -> bool {
 /// The element drawn last with this key: keys are only told apart from their siblings', so a path
 /// (`sidebar/filter`) says which where two share one.
 pub fn element<M>(w: ui.Scene<M>, key: str) -> Option<ui.Id> {
+    // A tree row's key is a path in its own right, including its slashes.
+    if key.contains("/") {
+        for parent in w.slab.v.decl.id {
+            let id = parent.child(key)
+            if w.rect_of(id).is_some() { return .Some(id) }
+        }
+    }
     let parts = key.split("/")
     let start = parts[0]
     let root = ui.Id.root().child(start)
@@ -207,24 +214,14 @@ fn under<M>(w: ui.Scene<M>, start: ui.Id, parts: [str]) -> Option<ui.Id> {
 fn reach<M: std.Clone>(mut w: ui.Scene<M>, e: Effect) {
     match e {
         .Focus(key, ring) | .FocusWhenShown(key, ring) => if element(w, key) is .Some(id) {
-            focus(mut w, id)
+            w.focus_now(id)
             w.eph.pointer_focus = !ring
         }
-        .Blur => focus(mut w, ui.Id.none())
+        .Blur => w.focus_now(ui.Id.none())
         .ScrollIntoView(key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
         .ScrollIntoViewIn(_, key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
         _ => {}
     }
-}
-
-fn focus<M: std.Clone>(mut w: ui.Scene<M>, id: ui.Id) {
-    // `reach` runs outside the input pump, so there is no handler turn to drain Cmds.
-    let right = w.authority.right(id.bits)
-    if !id.is_none() && !(right is .Some(r) && r.enabled) { return }
-    w.eph.caret = .None
-    w.eph.selection = .None
-    let _ = w.eph.focus_to(id)
-    if right is .Some(r) { w.eph.focus_owner = .Some(r.target.owner) }
 }
 
 /// Scrolls the nearest scroll view round `id` just far enough to show it.
