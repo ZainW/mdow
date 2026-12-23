@@ -941,6 +941,41 @@ test "a_right_click_in_a_document_copies_what_is_selected_or_under_it" {
     }
 }
 
+test "a_selection_in_a_document_starts_on_its_words_only" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("words.md")?
+        std.sys.write_text(path, "Alpha beta.\n\nGamma.\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.settle_down(2)
+        let .Some(first) = r.text_at("Alpha") else { assert false; return }
+        let .Some(second) = r.text_at("Gamma") else { assert false; return }
+        // Right of the words is still the paragraph's.
+        r.drag((second.x + second.w - 4.0, second.y + 4.0), (first.x, first.y + 4.0))
+        assert r.state().selection.text() == "Alpha beta.\nGamma."
+        for (x, y) in [(second.x - 20.0, second.y + 4.0), (second.x + 4.0, second.y - 4.0), (second.x + 4.0, second.y + 200.0)] {
+            r.drag((x, y), (first.x, first.y + 4.0))
+            assert r.state().selection.text() == ""
+        }
+        // What's under the pages offers no menu.
+        r.right_click(second.x + 4.0, second.y + 400.0)
+        assert r.state().popup.is_none()
+    }
+}
+
+fn Rig.drag(mut r: Rig, from: (f32, f32), to: (f32, f32)) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.pointer_down(from.0, from.1)
+    r.frame(TURN)
+    r.pointer_move((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0)
+    r.frame(TURN)
+    r.pointer_move(to.0, to.1)
+    r.pointer_up(to.0, to.1)
+    r.settle_down(2)
+}
+
 fn Rig.right_click(mut r: Rig, x: f32, y: f32) needs { ui.WindowHost, std.sys.Fs, Work } {
     r.pointer_move(x, y)
     r.input(.Down { x, y }, .Right)

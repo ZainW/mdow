@@ -29,6 +29,8 @@ pub struct RowsLook {
     pub kind: str = ""
     /// Rows show the pointer is over them (`Rows.over`): crossing into another draws again.
     pub rows_light: bool = false
+    /// A drag may start between the texts too, not only on one.
+    pub from_gaps: bool = false
     pub ink: kit.PageInk
 }
 
@@ -163,6 +165,15 @@ fn Rows.reach(l: kit.Rows, x: f32, y: f32, grain: u32) -> Option<(kit.Caret, kit
     .Some((kit.Caret { name: t.name, text: t.index, at: r.from.to_u32() }, kit.Caret { name: t.name, text: t.index, at: r.to.to_u32() }))
 }
 
+/// Whether a press at `(x, y)` starts a selection: one on a text's box does, and with `gaps` a drag
+/// from between texts, or a double press on what a list marks its first line with.
+fn Rows.starts_at(l: kit.Rows, x: f32, y: f32, grain: u32, gaps: bool) -> bool {
+    let .Some((i, px, py)) = l.text_near(x, y) else { return false }
+    let beside = py >= 0.0 && py < l.texts[i].laid.tall
+    if beside && px >= 0.0 && px < l.texts[i].w { return true }
+    gaps && (grain == 1u32 || (beside && px < 0.0))
+}
+
 /// The line of `text`, between its own line ends, that byte `at` is in.
 fn line_of(text: str, at: u64) -> kit.Range {
     let from = std.num.min<u64>(at, text.len())
@@ -208,6 +219,7 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 if button is .Right { return if l.menu_at(e) is .Some(menu) { ui.Reply.Send(send(menu)) } else { ui.Reply.Pass } }
                 if !(button is .Left) { return ui.Reply.Pass }
                 let grain = if clicks == 0u32 { 1u32 } else { (clicks - 1u32) % 3u32 + 1u32 }
+                if !l.starts_at(e.x, e.y, grain, look.from_gaps) { return ui.Reply.Send(send(.Selection(.Clear))) }
                 let .Some((from, to)) = l.reach(e.x, e.y, grain) else { return ui.Reply.Send(send(.Selection(.Clear))) }
                 let link = if grain == 1u32 && !e.mods.shift { l.link_to(l.what_is_at(e.x, e.y)) } else { "" }
                 ui.Reply.Send(send(.Selection(.Press { from, to, grain, extend: e.mods.shift, x: e.x, y: e.y, link })))

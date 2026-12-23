@@ -19,6 +19,8 @@ pub struct RowText {
     stamp: u64
     text: str
     laid: kit.Laid
+    /// How wide its box is, which may be more than its words are.
+    w: f32
     stops: Vec<kit.Stop>
     links: Vec<kit.Target>
     /// Where it stands: from the view's left, and from its row's top.
@@ -254,7 +256,7 @@ pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: 
         } }
         to.push(kit.Target { from: from.to_u32(), to_byte: end.to_u32(), to: links[i].clone() })
     }
-    pen.texts.push(kit.RowText { name: pen.name, index, id, stamp, text: text.clone(), laid: move laid, stops: move stops, links: move to })
+    pen.texts.push(kit.RowText { name: pen.name, index, id, stamp, text: text.clone(), laid: move laid, w: wrap.width, stops: move stops, links: move to })
     tall
 }
 
