@@ -911,3 +911,43 @@ test "the_sidebar_gives_way_to_the_companion_in_a_narrow_window" {
         assert r.state().prefs.sidebar_width == 420.0
     }
 }
+
+test "a_right_click_in_a_document_copies_what_is_selected_or_under_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("menu.md")?
+        std.sys.write_text(path, "Alpha.\n\n```\nlet tide = 1\n```\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.settle_down(2)
+        let .Some(words) = r.text_at("Alpha") else { assert false; return }
+        r.right_click(words.x + 8.0, words.y + words.h / 2.0)
+        assert r.offered() == ["all"].to_vec()
+        r.press(.Escape)
+        assert r.state().popup.is_none()
+        assert r.all_text().contains("Alpha.")
+        r.right_click(words.x + 8.0, words.y + words.h / 2.0)
+        assert r.state().selection.text().contains("Alpha.")
+        assert r.offered() == ["copy", "google", "all"].to_vec()
+        r.press(.Escape)
+        let .Some(code) = r.text_at("let tide") else { assert false; return }
+        r.right_click(code.x + 8.0, code.y + 6.0)
+        assert r.offered()[0] == "code"
+    }
+}
+
+fn Rig.right_click(mut r: Rig, x: f32, y: f32) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.pointer_move(x, y)
+    r.input(.Down { x, y }, .Right)
+    r.input(.Up { x, y }, .Right)
+    r.frame(TURN)
+}
+
+/// What the menu that's open offers.
+fn Rig.offered(r: Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    if r.state().popup is .Some(p) { for i in p.menu.items { if !i.id.is_empty() { out.push(i.id.clone()) } } }
+    out
+}
