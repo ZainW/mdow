@@ -279,17 +279,28 @@ def lines(folder, ending, skip=()):
     return total
 
 
+def stripped_bytes(path, *flags):
+    with tempfile.TemporaryDirectory() as temp:
+        plain = Path(temp) / path.name
+        subprocess.run(["strip", *flags, "-o", plain, path], check=True)
+        return plain.stat().st_size
+
+
 def size():
     got = {}
     for app, path in APPS.items():
         needs = subprocess.run(["ldd", path], capture_output=True, text=True, env=os.environ | {"LD_LIBRARY_PATH": str(HERE / "bin/lib")}).stdout
-        plain = path.with_suffix(".plain")
-        subprocess.run(["strip", "-o", plain, path], check=True)
-        got[app] = {"bytes": path.stat().st_size, "stripped_bytes": plain.stat().st_size, "libraries": len(needs.splitlines())}
-        plain.unlink()
+        got[app] = {"bytes": path.stat().st_size, "stripped_bytes": stripped_bytes(path), "libraries": len(needs.splitlines())}
     libwgpu = HERE / "bin/lib/libwgpu_native.so"
-    got["blood"]["libwgpu_native_bytes"] = libwgpu.stat().st_size
-    got["blood"]["assets_bytes"] = sum(f.stat().st_size for f in (HERE / "kit/assets").rglob("*") if f.is_file())
+    blood = got["blood"]
+    blood["libwgpu_native_bytes"] = libwgpu.stat().st_size
+    # tools/install.sh strips the GPU library and adds the math font and its licence.
+    blood["installed_libwgpu_bytes"] = stripped_bytes(libwgpu, "--strip-unneeded")
+    assets = [f for f in (HERE / "kit/assets").rglob("*") if f.is_file()]
+    assets.extend(HERE / "media/assets" / name for name in ("STIXTwoMath-Regular.otf", "STIXTwoMath-OFL.txt"))
+    blood["assets_bytes"] = sum(f.stat().st_size for f in assets)
+    blood["payload_bytes"] = blood["bytes"] + blood["installed_libwgpu_bytes"] + blood["assets_bytes"]
+    got["rust"]["payload_bytes"] = got["rust"]["bytes"]
     got["rust"]["crates"] = (RUST / "Cargo.lock").read_text().count("[[package]]")
     own = ["app", "companion", "data", "doc", "kit", "look", "media", "notion", "reader"]
     got["rust"]["source"] = lines(RUST / "src", ".rs")
