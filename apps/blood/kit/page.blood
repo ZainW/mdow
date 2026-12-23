@@ -25,6 +25,8 @@ pub struct RowsLook {
     pub sizing: u64 = 0
     /// What a screen reader calls it.
     pub label: str = ""
+    /// Rows show the pointer is over them (`Rows.over`): crossing into another draws again.
+    pub rows_light: bool = false
     pub ink: kit.PageInk
 }
 
@@ -170,6 +172,15 @@ fn Rows.across_at(l: kit.Rows, x: f32, y: f32) -> Option<u64> {
     .None
 }
 
+/// The row at `y` of the view.
+fn Rows.row_at(l: kit.Rows, y: f32) -> Option<u32> {
+    let at = l.at() + units(y)
+    if y < 0.0 || at >= l.heights.total() { return .None }
+    let (first, end) = l.built(l.row, l.within, l.view)
+    for i in first..end { if at < l.heights.top(i + 1) { return .Some(l.names[i]) } }
+    .None
+}
+
 fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.RowsLook, send: |move kit.PageAct| -> Msg) {
     v.on_input { move e =>
         match e.kind {
@@ -191,11 +202,17 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                     return ui.Reply.Send(send(.Selection(.Drag { from, to, x: e.x, y: e.y })))
                 }
                 let what = l.what_is_at(e.x, e.y)
-                if what == l.under { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what, at: l.link_box(what, e) }))) }
+                let row: Option<u32> = if look.rows_light { l.row_at(e.y) } else { .None }
+                if what == l.under && row == l.over { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what, row, at: l.link_box(what, e) }))) }
             }
             .Up { button: _ } => ui.Reply.Send(send(.Selection(.Release)))
             .Cancel => ui.Reply.Send(send(.Selection(.Release)))
-            .Leave => if l.under == kit.Under.Page { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what: kit.Under.Page }))) }
+            .Leave => {
+                // Onto a button in a row is still over the row.
+                let within = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
+                let row: Option<u32> = if look.rows_light && within { l.row_at(e.y) } else { .None }
+                if l.under == kit.Under.Page && row == l.over { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what: kit.Under.Page, row }))) }
+            }
             .Wheel { dx, dy, precise } => {
                 let side = if e.mods.shift && dx == 0.0 { dy } else { dx }
                 if std.f32.abs(side) > std.f32.abs(dy) || e.mods.shift {

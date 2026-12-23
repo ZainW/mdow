@@ -245,6 +245,9 @@ Blood:
 - `View.tell(msg)` sends `msg` to `on` once the frame is laid out, by the queue `Cmds.after` uses
   with no delay. A draw run to look something up (an input probe) tells nothing. What is told inside
   a `View.scope` goes through its `wrap` like the scope's other messages.
+- `View.input_pointer_only` (`view.blood`, `routing/routes.blood`): a node with an `on_input` that the pointer
+  alone uses, left out of the Tab order. A tip on plain words made them a stop.
+- `Drift.Breathe.behind_ns` (`canvas.blood`): strokes that breathe one after another.
 
 `View.scope` hands all four to its body's view and back, wrapping what the body tells.
 
