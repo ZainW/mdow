@@ -45,6 +45,7 @@ fn board_key(mut w: ui.Scene<BoardMsg>, mut s: Board, key: ui.KeyIn) {
 
 fn board_open() -> (ui.Scene<BoardMsg>, Board) {
     let w = ui.Scene.open<BoardMsg>(128, 500.0, 400.0)
+    w.set_heard(true)
     let s = Board {}
     board_step(mut w, s)
     (move w, s)

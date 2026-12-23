@@ -106,7 +106,7 @@ priv fn rows(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, mut grid: kit
     for i in 0..c.hits.len() { if c.hits[i].current { found = .Some(c.hits[i].text) } }
     let line: u64 = 0
     let gap: f32 = 0.0
-    v.describe(0u8, "table")
+    v.part(.Table)
     for r in 0..t.rows.len() + 1 {
         if r == 0 && t.head.is_empty() { continue }
         line += 1
@@ -123,11 +123,11 @@ priv fn rows(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, mut grid: kit
         }
         let tall: f32 = 0.0
         v.stack_ix(r, ui.Box {}) { mut v =>
-            v.describe(0u8, "row")
+            v.part(.Row)
             v.row("cells", ui.Box {}) { mut v =>
                 for i in 0..count {
                     v.col_ix(i, ui.Box { w: .Fixed(grid.widths[i]), pad: ui.Insets { left: side(i > 0), right: side(i + 1 < count), top: PAD, bottom: PAD } }) { mut v =>
-                        v.describe(0u8, if r == 0 { "columnheader" } else { "cell" })
+                        v.part(if r == 0 { .Columnheader } else { .Cell })
                         let weight: f32 = if r == 0 { 600.0 } else { 400.0 }
                         let cells: view Vec<Vec<doc.Inline>> = if r == 0 { t.head } else { t.rows[r - 1] }
                         let flat = if i < cells.len() {

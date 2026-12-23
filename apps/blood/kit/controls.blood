@@ -60,8 +60,8 @@ pub fn press<Msg>(mut v: ui.View<Msg>, move msg: Msg, name: str, flags: u8, more
 
 /// What a screen reader is told about the node declared last (inside a row's block and before
 /// its first child, that is the row): its `name`, its state `flags`
-/// (`ui.CHECKED`, `ui.EXPANDED`, `ui.SELECTED`, `ui.DISABLED`) and `more`: what kind of control
-/// it is where the engine has no role for that, its shortcut, its description.
+/// (`ui.CHECKED`, `ui.EXPANDED`, `ui.SELECTED`, `ui.DISABLED`) and `more`, its description. What
+/// kind of control it is goes to `v.part` after this, and its shortcut to `v.fact(.Keys, …)`.
 pub fn say<Msg>(mut v: ui.View<Msg>, name: str, flags: u8, more: str) {
     v.name(name)
     if flags != 0u8 || !more.is_empty() { v.describe(flags, more) }
@@ -182,11 +182,11 @@ pub fn chrome_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, b: kit.Chro
     let st = v.style(skin.style(7.0, b.enabled))
     let wide: ui.Sizing = if b.width > 0.0 && !b.has_badge { .Fixed(b.width) } else { .Hug }
     let flags: u8 = (if !b.enabled { ui.DISABLED } else { 0u8 }) | (if b.on && b.style != kit.Chrome.Field { ui.SELECTED } else { 0u8 })
-    let more = if b.says.is_empty() { b.keys_said.clone() } else if b.keys_said.is_empty() { b.says.clone() } else { "${b.says}, ${b.keys_said}" }
     if b.style == kit.Chrome.Icon && !b.has_badge {
         let side: ui.Sizing = if b.width > 0.0 { .Fixed(b.width) } else { .Fixed(CHROME_HEIGHT) }
         v.row(key, ui.Box { w: side, h: .Fixed(CHROME_HEIGHT), style: st, align: .Center, justify: .Center }) { mut v =>
-            kit.press(mut v, move msg, b.title, flags, more)
+            kit.press(mut v, move msg, b.title, flags, b.says)
+            v.fact(.Keys, b.keys_said)
             chrome_glyph(mut v, b, rest, lit)
         }
     } else if b.style == kit.Chrome.Icon {
@@ -195,7 +195,8 @@ pub fn chrome_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, b: kit.Chro
         let left = std.num.max<f32>((CHROME_HEIGHT - b.icon_size) / 2.0, 0.0)
         let shown = if b.badge > 99 { "99+" } else { "${b.badge}" }
         v.row(key, ui.Box { w: .Hug, h: .Fixed(CHROME_HEIGHT), style: st, gap: 4.0, align: .Center, pad: ui.Insets { left, right: 6.0 } }) { mut v =>
-            kit.press(mut v, move msg, b.title, flags, more)
+            kit.press(mut v, move msg, b.title, flags, b.says)
+            v.fact(.Keys, b.keys_said)
             chrome_glyph(mut v, b, rest, lit)
             kit.count_pill(mut v, p, "count", shown, 16.0)
         }
@@ -203,7 +204,8 @@ pub fn chrome_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, b: kit.Chro
         let words = if b.shown.is_empty() { b.title } else { b.shown }
         let ty = kit.sans(13.0, if field { kit.REGULAR } else { weight }).tabular()
         v.row(key, ui.Box { w: wide, h: .Fixed(CHROME_HEIGHT), style: st, gap: 7.0, align: .Center, pad: ui.Insets.xy(b.pad, 0.0) }) { mut v =>
-            kit.press(mut v, move msg, b.title, flags, more)
+            kit.press(mut v, move msg, b.title, flags, b.says)
+            v.fact(.Keys, b.keys_said)
             chrome_glyph(mut v, b, rest, lit)
             if b.width > 0.0 { kit.face_in(mut v, "t", words, ty, rest, lit, .Fill) } else { kit.face(mut v, "t", words, ty, rest, lit) }
             if b.has_count {
@@ -228,7 +230,8 @@ pub fn chrome_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, b: kit.Chro
 pub fn link<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: ui.Color, lit: ui.Color, move msg: Msg) {
     let st = v.style(ui.Style { radius: RADIUS_XS })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(ty.line_height()), style: st, align: .Center }) { mut v =>
-        kit.press(mut v, move msg, text, 0u8, "link")
+        kit.press(mut v, move msg, text, 0u8, "")
+        v.part(.Link)
         kit.face(mut v, "t", text, ty, rest, lit)
     }
 }
@@ -270,6 +273,8 @@ pub fn spinner<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
         }
     }
     v.name("Loading")
+    v.part(.Progress)
+    v.traits(ui.BUSY)
 }
 
 /// Where the dot at `(x, y)` is on its square, clockwise from the top in turns, and how far the dots

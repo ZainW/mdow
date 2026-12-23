@@ -1,0 +1,297 @@
+/// One window as a screen reader sees it.
+namespace atspi
+
+/// Bytes of a [[Tree]]'s `text`.
+@derive(Copy, Eq)
+pub struct Span {
+    pub at: u32 = 0
+    pub len: u32 = 0
+}
+
+/// The parent of a window's first node.
+pub const NONE: u32 = 4294967295
+
+/// Whether a change of an object's name is read out by itself.
+@derive(Copy, Eq)
+pub enum Live { Off, Polite, Assertive }
+
+/// One line of an object's words as it's drawn, in the window's pixels.
+@derive(Copy)
+pub struct Line {
+    /// Its first letter, counted in the object's words.
+    pub from_: u32
+    pub letters: u32
+    pub y: i32
+    pub h: i32
+    /// The first of `letters + 1` places in [[Tree]]'s `stops`: where each letter begins, and the end.
+    pub stops: u32
+}
+
+/// A number someone can read, and move when `step` isn't 0.
+@derive(Copy, Eq)
+pub struct Amount {
+    pub now: f64
+    pub least: f64
+    pub most: f64
+    pub step: f64
+}
+
+/// One object. The app fills it in; the rest is worked out by [[Window]].
+@derive(Copy)
+pub struct Node {
+    /// The same for as long as the object is there. Never 0.
+    pub id: u64
+    /// Where its parent stands in the tree, before it, or [[NONE]].
+    pub parent: u32
+    pub role: u32
+    /// Its [[ENABLED]], [[FOCUSABLE]] and so on. [[FOCUSED]] and [[ACTIVE]] are the tree's to say.
+    pub states: u64 = 0
+    /// Whether it can be pressed.
+    pub presses: bool = false
+    pub name: Span = Span {}
+    pub note: Span = Span {}
+    pub keys: Span = Span {}
+    pub uri: Span = Span {}
+    pub hint: Span = Span {}
+    /// The words for [[amount]], where the number alone says too little.
+    pub said: Span = Span {}
+    /// The words to read letter by letter, and whether it has any (an empty field has).
+    pub words: Span = Span {}
+    pub has_words: bool = false
+    pub amount: Option<Amount> = .None
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
+    /// Its place in a list from 1, and how many there are. 0 where there's no list.
+    pub pos: u32 = 0
+    pub of: u32 = 0
+    /// A heading's.
+    pub level: u32 = 0
+    pub live: Live = .Off
+    /// Its lines in [[Tree]]'s `lines`.
+    pub lines: u32 = 0
+    pub line_count: u32 = 0
+    /// The caret and the other end of the selection, in letters. -1 without one.
+    pub caret: i32 = -1
+    pub anchor: i32 = -1
+}
+
+/// A whole window. Parents come before their children, and a child's children before its sibling.
+pub struct Tree {
+    pub window: u64
+    pub nodes: Vec<Node> = []
+    pub text: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub lines: Vec<Line> = []
+    pub stops: Vec<i32> = []
+    /// What the keyboard is on, or 0 for the window itself.
+    pub focus: u64 = 0
+    /// Whether it's the window in front.
+    pub active: bool = false
+}
+
+/// Adds text to a tree, for its nodes' spans.
+pub fn Tree.put(mut t: Tree, s: str) -> Span { t.put_bytes(std.bytes.of_str(s)) }
+
+pub fn Tree.put_bytes(mut t: Tree, bytes: [u8]) -> Span {
+    if bytes.len() == 0 { return Span {} }
+    let at = t.text.len()
+    if at + bytes.len() > 4294967295 { return Span {} }
+    t.text.push_bytes(bytes)
+    Span { at: at.to_u32(), len: bytes.len().to_u32() }
+}
+
+/// Where an object stands among the others.
+@derive(Copy)
+struct Seat {
+    end: u32
+    index: u32
+    count: u32
+    /// What its words and its descendants' come to, so unchanged text needn't be read again.
+    sum: u64
+}
+
+/// A tree that has been checked and is ready for questions.
+struct Window {
+    tree: Tree
+    seats: Vec<Seat>
+    at: Map<u64, u32>
+    focus: u32
+}
+
+/// Takes a tree in. One that isn't in order is turned down: no node, an id twice or 0, or a parent
+/// that isn't an open one before its child.
+fn Window.new(move t: Tree) -> Option<Window> {
+    let n = t.nodes.len()
+    if n == 0 || n >= 4294967295 { return .None }
+    let seats: Vec<Seat> = Vec.with_capacity(n)
+    let at: Map<u64, u32> = Map.with_capacity(n)
+    let open: Vec<u32> = []
+    for i in 0..n {
+        let node = t.nodes[i]
+        let me = i.to_u32()
+        if node.id == 0 || at.contains(node.id) || (node.parent == NONE) != (i == 0) { return .None }
+        while open.len() > 0 && open[open.len() - 1] != node.parent {
+            seats[open[open.len() - 1].to_u64()].end = me
+            open.truncate(open.len() - 1)
+        }
+        let index: u32 = 0
+        if i > 0 {
+            if open.len() == 0 { return .None }
+            let p = node.parent.to_u64()
+            index = seats[p].count
+            seats[p].count = index + 1
+        }
+        let _ = at.insert(node.id, me)
+        seats.push(Seat { end: n.to_u32(), index, count: 0, sum: hash(t, node) })
+        open.push(me)
+    }
+    for k in 0..n - 1 {
+        let i = n - 1 - k
+        let p = t.nodes[i].parent.to_u64()
+        seats[p].sum = seats[p].sum.wrapping_mul(std.hash.FNV_PRIME) ^ seats[i].sum
+    }
+    let focus = at.get_cloned(t.focus) ?? 0
+    .Some(Window { tree: move t, seats, at, focus })
+}
+
+fn hash(t: Tree, n: Node) -> u64 {
+    if !n.has_words { return std.hash.FNV_BASIS }
+    std.hash.fnv1a_from(std.hash.FNV_BASIS + 1, bytes_of(t, n.words))
+}
+
+/// The bytes of a span, none for one that points outside.
+fn bytes_of(t: Tree, s: Span) -> [u8] from { t } {
+    let from = std.num.min(s.at.to_u64(), t.text.len())
+    let to = std.num.min(from + s.len.to_u64(), t.text.len())
+    t.text.view_range(from, to)
+}
+
+fn Window.str(w: Window, s: Span) -> str { std.text.from_utf8_lossy(bytes_of(w.tree, s)) }
+
+/// The first child of `i`, or [[NONE]].
+fn Window.first(w: Window, i: u32) -> u32 { if w.seats[i.to_u64()].count == 0 { NONE } else { i + 1 } }
+
+/// The sibling after `i`, or [[NONE]].
+fn Window.after(w: Window, i: u32) -> u32 {
+    let p = w.tree.nodes[i.to_u64()].parent
+    if p == NONE { return NONE }
+    let end = w.seats[i.to_u64()].end
+    if end < w.seats[p.to_u64()].end { end } else { NONE }
+}
+
+fn Window.children(w: Window, i: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(w.seats[i.to_u64()].count.to_u64())
+    let c = w.first(i)
+    while c != NONE {
+        out.push(c)
+        c = w.after(c)
+    }
+    out
+}
+
+fn Window.child(w: Window, i: u32, index: u64) -> Option<u32> {
+    if index >= w.seats[i.to_u64()].count.to_u64() { return .None }
+    let c = w.first(i)
+    for _ in 0..index { c = w.after(c) }
+    .Some(c)
+}
+
+/// Whether `i` is `of` or somewhere under it.
+fn Window.within(w: Window, i: u32, of: u32) -> bool { i >= of && i < w.seats[of.to_u64()].end }
+
+/// All of an object's states.
+fn Window.states(w: Window, i: u32) -> u64 {
+    let n = w.tree.nodes[i.to_u64()]
+    let s = n.states & ~(ACTIVE | FOCUSED | DEFUNCT)
+    if w.tree.active {
+        if i == w.focus { s |= FOCUSED }
+        if i == 0 || (n.role == DIALOG && s & MODAL != 0) { s |= ACTIVE }
+    }
+    s
+}
+
+/// Whether an object can hold a selection of its children.
+fn holds_selection(role: u32) -> bool {
+    role == PAGE_TAB_LIST || role == LIST_BOX || role == TREE
+}
+
+/// Whether an object has text to ask for letter by letter.
+fn Window.has_text(w: Window, i: u32) -> bool {
+    let n = w.tree.nodes[i.to_u64()]
+    match n.role {
+        DOCUMENT_FRAME => true
+        LABEL | ENTRY | PASSWORD_TEXT => n.has_words
+        _ => false
+    }
+}
+
+fn collects(role: u32) -> bool {
+    role == DOCUMENT_FRAME || role == FRAME || role == LANDMARK || role == DIALOG || role == SCROLL_PANE || role == TABLE
+        || role == LIST || role == TREE
+}
+
+/// The nearest object above `i` whose text has `i`'s.
+fn Window.text_owner(w: Window, i: u32) -> Option<u32> {
+    let p = w.tree.nodes[i.to_u64()].parent
+    while p != NONE {
+        if w.has_text(p) { return .Some(p) }
+        if w.tree.nodes[p.to_u64()].role == LINK { return .None }
+        p = w.tree.nodes[p.to_u64()].parent
+    }
+    .None
+}
+
+/// The links in an object's text, leaving out those in a text inside it.
+fn Window.links(w: Window, i: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if !w.has_text(i) { return out }
+    let k = i + 1
+    let end = w.seats[i.to_u64()].end
+    while k < end {
+        if w.has_text(k) { k = w.seats[k.to_u64()].end; continue }
+        if w.tree.nodes[k.to_u64()].role == LINK {
+            out.push(k)
+            k = w.seats[k.to_u64()].end
+            continue
+        }
+        k += 1
+    }
+    out
+}
+
+/// Which interfaces an object answers to.
+fn Window.interfaces(w: Window, i: u32) -> u32 {
+    let n = w.tree.nodes[i.to_u64()]
+    let out = ACCESSIBLE | COMPONENT
+    if n.presses { out |= ACTION }
+    if collects(n.role) { out |= COLLECTION }
+    if n.role == DOCUMENT_FRAME { out |= DOCUMENT }
+    if n.role == LINK { out |= HYPERLINK }
+    if n.role == IMAGE { out |= PICTURE }
+    if holds_selection(n.role) { out |= SELECTION }
+    if n.role == TABLE { out |= GRID }
+    if is_cell(n.role) { out |= CELL }
+    if n.amount.is_some() { out |= VALUE }
+    if w.has_text(i) {
+        out |= TEXT
+        if n.states & EDITABLE != 0 { out |= EDITABLE_TEXT }
+        if w.links(i).len() > 0 { out |= HYPERTEXT }
+    }
+    out
+}
+
+fn is_cell(role: u32) -> bool { role == TABLE_CELL || role == COLUMN_HEADER }
+
+/// What an object says about itself besides its name, as names and words.
+fn Window.attributes(w: Window, i: u32) -> Vec<(str, str)> {
+    let n = w.tree.nodes[i.to_u64()]
+    let out: Vec<(str, str)> = []
+    if n.hint.len != 0 { out.push(("placeholder-text", w.str(n.hint))) }
+    if n.said.len != 0 { out.push(("valuetext", w.str(n.said))) }
+    if n.pos != 0 { out.push(("posinset", "${n.pos}")) }
+    if n.of != 0 { out.push(("setsize", "${n.of}")) }
+    if n.keys.len != 0 { out.push(("keyshortcuts", w.str(n.keys))) }
+    if n.role == HEADING { out.push(("level", "${std.num.clamp(n.level, 1, 9)}")) }
+    out
+}

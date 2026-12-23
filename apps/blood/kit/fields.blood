@@ -476,7 +476,23 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
             .None => ui.Reply.Pass
         }
     }
-    kit.say(mut v, look.label, 0u8, if e.text.is_empty() { "text box, ${look.placeholder}" } else { "text box, ${e.text}" })
+    kit.say(mut v, look.label, 0u8, if e.text.is_empty() { look.placeholder } else { e.text })
+    tell_field(mut v, look.placeholder, e, ui.MULTILINE)
+    if v.heard() && !composing { let stops = stops_of(mut v, shown, spans, ty, l); tell_letters(mut v, shown, l, stops, pad, pad - scroll) }
+}
+
+/// Tells whoever listens what's in a field and where its caret is. A secret one has its bullets.
+fn tell_field<Msg>(mut v: ui.View<Msg>, placeholder: str, e: kit.TextEdit, traits: u16) {
+    v.part(.Textbox)
+    v.traits(traits)
+    if !v.heard() { return }
+    v.fact(.Hint, placeholder)
+    if traits & ui.SECRET != 0 {
+        v.fact(.Words, bullets(e.text))
+        return
+    }
+    v.fact(.Words, e.text)
+    v.fact_numbers(.Caret, [e.anchor.to_f32(), e.caret.to_f32()])
 }
 
 fn go_to(extend: bool, anchor: u64, to: u64) -> Option<kit.EditKind> {
@@ -491,3 +507,6 @@ fn clean_typed(text: str) -> str {
     }
     move out
 }
+
+/// `kind` as if the box itself had sent it, for what comes from elsewhere (a screen reader's caret).
+pub fn EditAct.of(e: kit.TextEdit, move kind: kit.EditKind) -> kit.EditAct { kit.EditAct { kind: move kind, seen: e.scroll } }

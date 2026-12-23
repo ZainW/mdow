@@ -608,7 +608,7 @@ test "a table's rows tell a screen reader no place" {
         let sem = r.scene.a11y.curr
         let rows: u64 = 0
         for node in sem.nodes {
-            if std.text.from_utf8_lossy(sem.bytes[node.value_at.to_u64()..(node.value_at + node.value_len).to_u64()]) != "row" { continue }
+            if !(node.part is .Row) { continue }
             rows += 1
             assert node.pos_in_set == 0 && node.set_size == 0
         }

@@ -124,7 +124,7 @@ priv fn words(mut v: ui.View<reader.Msg>, i: u64, l: diagrams.Label, ink: ui.Col
     let at = v.style(ui.Style { offset_x: x, offset_y: y })
     v.col_ix(i, ui.Box { w: .Fixed(l.size.width * scale), h: .Fixed(l.size.height * scale), style: at }) { mut v =>
         v.name(l.text)
-        v.describe(0u8, "text")
+        v.part(.Text)
         label(mut v, l, ink, 0.0, 0.0, scale)
     }
 }

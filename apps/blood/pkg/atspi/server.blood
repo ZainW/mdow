@@ -1,0 +1,951 @@
+/// The app on the accessibility bus: messages come in, answers and events go out. Nothing here
+/// waits or knows of a socket, so every question can be tried in a test.
+namespace atspi
+
+pub const ROOT: str = "/org/a11y/atspi/accessible/root"
+const OBJECTS: str = "/org/a11y/atspi/accessible/"
+const CACHE: str = "/org/a11y/atspi/cache"
+const NOTHING: str = "/org/a11y/atspi/null"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+
+/// What a screen reader wants done. The app does it when it gets to it: the answer that it will
+/// has gone out by then.
+pub enum Ask {
+    Press { window: u64, node: u64 }
+    Focus { window: u64, node: u64 }
+    /// Bring it into view.
+    Reveal { window: u64, node: u64 }
+    /// Move the caret, or select from `anchor` to `caret`, in letters.
+    Caret { window: u64, node: u64, anchor: u64, caret: u64 }
+    Write { window: u64, node: u64, text: str }
+    Set { window: u64, node: u64, value: f64 }
+}
+
+/// Why a call is refused.
+@derive(Eq, Show)
+enum No {
+    Object
+    Interface
+    Method
+    Property
+    ReadOnly
+    Arguments(str)
+    Failed(str)
+    Unsupported(str)
+}
+
+pub struct Server {
+    priv app: str
+    priv version: str
+    /// Our name on the bus.
+    priv me: str
+    priv desktop: (str, str)
+    priv id: i32 = -1
+    priv windows: Vec<Window> = []
+    priv out: Vec<dbus.Message> = []
+    priv asks: Vec<Ask> = []
+}
+
+/// `app` is what the desktop lists it as, `me` its unique name on the bus.
+pub fn Server.new(app: str, version: str, me: str) -> Server {
+    Server { app: app.clone(), version: version.clone(), me: me.clone(), desktop: ("", NOTHING.clone()) }
+}
+
+/// The messages to send, in order.
+pub fn Server.outgoing(mut s: Server) -> Vec<dbus.Message> { std.mem.take(mut s.out) }
+
+pub fn Server.asked(mut s: Server) -> Vec<Ask> { std.mem.take(mut s.asks) }
+
+/// The call that puts the app in the registry's list. Its answer goes to [[Server.embedded]].
+pub fn Server.embed(s: Server) -> dbus.Message fails { dbus.Bad } {
+    dbus.Remote { name: "org.a11y.atspi.Registry", path: ROOT, interface: "org.a11y.atspi.Socket" }
+        .call("Embed").with([.Struct([dbus.text(s.me), .Path(ROOT.clone())])])?
+}
+
+/// Takes the desktop's own object, which is the app's parent.
+pub fn Server.embedded(mut s: Server, answer: dbus.Message) {
+    if answer.signature != "(so)" { return }
+    let values = answer.values() ?? return
+    let .Some(parts) = values[0].items() else { return }
+    s.desktop = (word_at(parts, 0), word_at(parts, 1))
+}
+
+/// Answers a call.
+pub fn Server.answer(mut s: Server, m: dbus.Message) {
+    let done = try s.reply(m)
+    if m.flags & dbus.NO_REPLY != 0 { return }
+    let full = match move done {
+        .Ok(values) => try m.reply().with(values)
+        .Err(why) => refusal(m, why)
+    }
+    match move full {
+        .Ok(answer) => s.out.push(move answer)
+        // Text a message can't hold: a NUL.
+        .Err(_) => if (try m.refuse("org.freedesktop.DBus.Error.Failed", "The answer can't be sent.")) is .Ok(r) { s.out.push(move r) }
+    }
+}
+
+fn refusal(m: dbus.Message, why: No) -> Result<dbus.Message, dbus.Bad> {
+    let what = if m.interface == PROPERTIES { named(m, 1) } else { "" }
+    let iface = if m.interface == PROPERTIES { named(m, 0) } else { m.interface.clone() }
+    let (name, words) = match why {
+        .Object => ("UnknownObject", "No object at ${m.path}")
+        .Interface => ("UnknownInterface", "No interface $iface at ${m.path}")
+        .Method => ("UnknownMethod", m.member.clone())
+        .Property => ("UnknownProperty", "unknown property $what")
+        .ReadOnly => ("PropertyReadOnly", "property $what is read-only")
+        .Arguments(w) => ("InvalidArgs", w.clone())
+        .Failed(w) => ("Failed", w.clone())
+        .Unsupported(w) => ("NotSupported", w.clone())
+    }
+    try m.refuse("org.freedesktop.DBus.Error.$name", words)
+}
+
+/// The text a call has at `i`, or "".
+fn named(m: dbus.Message, i: u64) -> str {
+    let values = m.values() ?? return ""
+    if i >= values.len() { return "" }
+    (values[i].as_str() ?? "").to_owned()
+}
+
+/// What a path is of.
+@derive(Copy, Eq)
+enum Place {
+    Root
+    Cache
+    /// A window's place among them, and an object's in it.
+    Object(u64, u32)
+}
+
+/// A number written the one way it's written, so an object has a single path.
+fn number(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 20 || (s.len() > 1 && s.byte(0) == '0') { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        let d = (c - '0').to_u64()
+        if n > (std.u64.MAX - d) / 10 { return .None }
+        n = n * 10 + d
+    }
+    .Some(n)
+}
+
+fn Server.place(s: Server, path: str) -> Option<Place> {
+    if path == ROOT { return .Some(.Root) }
+    if path == CACHE { return .Some(.Cache) }
+    if !path.starts_with(OBJECTS) { return .None }
+    let rest = path[OBJECTS.len()..].clone()
+    let parts = rest.split("/")
+    if parts.len() != 2 { return .None }
+    let .Some(window) = number(parts[0]) else { return .None }
+    let .Some(node) = number(parts[1]) else { return .None }
+    let .Some(k) = s.slot(window) else { return .None }
+    let .Some(i) = s.windows[k].at.get_cloned(node) else { return .None }
+    .Some(.Object(k, i))
+}
+
+fn Server.slot(s: Server, window: u64) -> Option<u64> {
+    s.windows.find_index { w => w.tree.window == window }
+}
+
+/// A reference to an object, as `(so)`.
+fn Server.ref_(s: Server, path: str) -> dbus.Value { .Struct([dbus.text(s.me), .Path(path.clone())]) }
+
+fn path_of(window: u64, node: u64) -> str { "$OBJECTS$window/$node" }
+
+fn Server.object(s: Server, k: u64, i: u32) -> dbus.Value {
+    let w = s.windows[k]
+    s.ref_(path_of(w.tree.window, w.tree.nodes[i.to_u64()].id))
+}
+
+fn Server.maybe(s: Server, k: u64, i: Option<u32>) -> dbus.Value {
+    match i {
+        .Some(n) => s.object(k, n)
+        .None => .Struct([dbus.text(""), .Path(NOTHING.clone())])
+    }
+}
+
+fn Server.objects(s: Server, k: u64, all: Vec<u32>) -> dbus.Value {
+    .Array { item: "(so)", items: [s.object(k, i) for i in all] }
+}
+
+fn set_of(states: u64) -> dbus.Value {
+    .Array { item: "u", items: [.U32((states & 4294967295).to_u32()), .U32((states >> 32).to_u32())] }
+}
+
+fn pairs(all: Vec<(str, str)>) -> dbus.Value {
+    .Dict { pair: "ss", entries: [dbus.Entry { key: dbus.text(a.0), value: dbus.text(a.1) } for a in all] }
+}
+
+fn listed(interfaces: u32) -> dbus.Value {
+    let out: Vec<dbus.Value> = []
+    for (bit, name) in INTERFACES { if interfaces & bit != 0 { out.push(dbus.text(name)) } }
+    .Array { item: "s", items: move out }
+}
+
+fn count(n: u64) -> i32 { if n > 2147483647 { 2147483647 } else { n.to_i32() } }
+
+fn int(n: u64) -> dbus.Value { .I32(count(n)) }
+
+fn Server.interfaces_at(s: Server, p: Place) -> u32 {
+    match p {
+        .Root => ACCESSIBLE | APP
+        .Cache => 0
+        .Object(k, i) => s.windows[k].interfaces(i)
+    }
+}
+
+fn bit_of(interface: str) -> u32 {
+    for (bit, name) in INTERFACES { if name == interface { return bit } }
+    0
+}
+
+/// The answer to a call, as its values.
+fn Server.reply(mut s: Server, m: dbus.Message) -> Vec<dbus.Value> fails { No } {
+    let .Some(p) = s.place(m.path) else { fail .Object }
+    if m.interface == PROPERTIES { return s.property(m, p)? }
+    if p == .Cache {
+        if m.interface != "org.a11y.atspi.Cache" { fail .Interface }
+        if m.member != "GetItems" { fail .Method }
+        expect(m, "")?
+        return [s.cache()]
+    }
+    let bit = bit_of(m.interface)
+    if bit == 0 || s.interfaces_at(p) & bit == 0 { fail .Interface }
+    let .Some(takes) = signature(bit, m.member) else { fail .Method }
+    expect(m, takes)?
+    let args = m.values() catch { _ => fail No.Arguments("The arguments can't be read.") }
+    match p {
+        .Root => s.root(m.member, args)?
+        .Cache => fail .Method
+        .Object(k, i) => match bit {
+            ACCESSIBLE => s.accessible(k, i, m.member, args)?
+            ACTION => s.action(k, i, m.member, args)?
+            COLLECTION => s.collection(k, i, m.member, args)?
+            COMPONENT => s.component(k, i, m.member, args)?
+            DOCUMENT => s.document(k, i, m.member, args)?
+            EDITABLE_TEXT => s.editable(k, i, m.member, args)?
+            HYPERLINK => s.hyperlink(k, i, m.member, args)?
+            HYPERTEXT => s.hypertext(k, i, m.member, args)?
+            PICTURE => s.picture(k, i, m.member, args)?
+            SELECTION => s.selection(k, i, m.member, args)?
+            GRID => s.table(k, i, m.member, args)?
+            CELL => s.cell(k, i, m.member)?
+            TEXT => s.text(k, i, m.member, args)?
+            _ => fail .Method
+        }
+    }
+}
+
+fn expect(m: dbus.Message, takes: str) fails { No } {
+    if m.signature != takes { fail No.Arguments("signature mismatch: expected \"$takes\", got \"${m.signature}\"") }
+}
+
+/// What a method takes, or none for one there isn't.
+fn signature(interface: u32, member: str) -> Option<str> {
+    let takes = match interface {
+        ACCESSIBLE => match member {
+            "GetChildAtIndex" => "i"
+            "GetChildren" | "GetIndexInParent" | "GetRelationSet" | "GetRole" | "GetRoleName" | "GetLocalizedRoleName" | "GetState"
+                | "GetAttributes" | "GetApplication" | "GetInterfaces" => ""
+            _ => return .None
+        }
+        ACTION => match member {
+            "GetDescription" | "GetName" | "GetLocalizedName" | "GetKeyBinding" | "DoAction" => "i"
+            "GetActions" => ""
+            _ => return .None
+        }
+        COLLECTION => match member {
+            "GetMatches" => "(aiia{ss}iaiiasib)uib"
+            "GetMatchesTo" => "o(aiia{ss}iaiiasib)uubib"
+            "GetMatchesFrom" => "o(aiia{ss}iaiiasib)uuib"
+            "GetActiveDescendant" => ""
+            _ => return .None
+        }
+        COMPONENT => match member {
+            "Contains" | "GetAccessibleAtPoint" => "iiu"
+            "GetExtents" | "GetPosition" | "ScrollTo" => "u"
+            "GetSize" | "GetLayer" | "GetMDIZOrder" | "GetAlpha" | "GrabFocus" => ""
+            "ScrollToPoint" => "uii"
+            _ => return .None
+        }
+        DOCUMENT => match member {
+            "GetAttributeValue" => "s"
+            "GetAttributes" | "GetLocale" | "GetTextSelections" => ""
+            "SetTextSelections" => "a((so)i(so)ib)"
+            _ => return .None
+        }
+        EDITABLE_TEXT => match member {
+            "SetTextContents" => "s"
+            "InsertText" => "isi"
+            "CopyText" | "CutText" | "DeleteText" => "ii"
+            "PasteText" => "i"
+            _ => return .None
+        }
+        HYPERLINK => match member {
+            "GetObject" | "GetURI" => "i"
+            "IsValid" => ""
+            _ => return .None
+        }
+        HYPERTEXT => match member {
+            "GetNLinks" => ""
+            "GetLink" | "GetLinkIndex" => "i"
+            _ => return .None
+        }
+        PICTURE => match member {
+            "GetImageExtents" | "GetImagePosition" => "u"
+            "GetImageSize" => ""
+            _ => return .None
+        }
+        SELECTION => match member {
+            "GetSelectedChild" | "SelectChild" | "DeselectSelectedChild" | "IsChildSelected" | "DeselectChild" => "i"
+            "SelectAll" | "ClearSelection" => ""
+            _ => return .None
+        }
+        GRID => match member {
+            "GetSelectedRows" | "GetSelectedColumns" => ""
+            "GetAccessibleAt" | "GetIndexAt" | "GetRowExtentAt" | "GetColumnExtentAt" | "IsSelected" => "ii"
+            "GetRowAtIndex" | "GetColumnAtIndex" | "GetRowDescription" | "GetColumnDescription" | "GetRowHeader" | "GetColumnHeader"
+                | "IsRowSelected" | "IsColumnSelected" | "AddRowSelection" | "AddColumnSelection" | "RemoveRowSelection"
+                | "RemoveColumnSelection" | "GetRowColumnExtentsAtIndex" => "i"
+            _ => return .None
+        }
+        CELL => match member {
+            "GetRowColumnSpan" | "GetColumnHeaderCells" | "GetRowHeaderCells" => ""
+            _ => return .None
+        }
+        TEXT => match member {
+            "GetStringAtOffset" | "GetCharacterExtents" => "iu"
+            "GetText" | "AddSelection" => "ii"
+            "SetCaretOffset" | "GetAttributes" | "GetSelection" | "RemoveSelection" => "i"
+            "GetAttributeValue" => "is"
+            "GetDefaultAttributes" | "GetNSelections" => ""
+            "GetOffsetAtPoint" | "GetRangeExtents" | "ScrollSubstringTo" => "iiu"
+            "SetSelection" => "iii"
+            "GetAttributeRun" => "ib"
+            "ScrollSubstringToPoint" => "iiuii"
+            _ => return .None
+        }
+        _ => return .None
+    }
+    .Some(takes.clone())
+}
+
+// The signature has been checked by the time these are used.
+fn i32_at(args: [dbus.Value], i: u64) -> i32 { if args[i] is .I32(n) { n } else { 0 } }
+fn u32_at(args: [dbus.Value], i: u64) -> u32 { if args[i] is .U32(n) { n } else { 0 } }
+fn word_at(args: [dbus.Value], i: u64) -> str { (args[i].as_str() ?? "").to_owned() }
+fn bool_at(args: [dbus.Value], i: u64) -> bool { args[i].as_bool() ?? false }
+
+/// An index that has to be one.
+fn index_at(args: [dbus.Value], i: u64) -> u64 fails { No } {
+    let n = i32_at(args, i)
+    if n < 0 { fail No.Arguments("Index can't be negative.") }
+    n.to_i64().to_u64()
+}
+
+fn Server.root(s: Server, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    match member {
+        "GetChildAtIndex" => {
+            let i = index_at(args, 0)?
+            [if i < s.windows.len() { s.object(i, 0) } else { s.maybe(0, .None) }]
+        }
+        "GetChildren" => [.Array { item: "(so)", items: [s.object(k, 0) for k in 0..s.windows.len()] }]
+        "GetIndexInParent" => [.I32(-1)]
+        "GetRelationSet" => [.Array { item: "(ua(so))", items: [] }]
+        "GetRole" => [.U32(APPLICATION)]
+        "GetRoleName" | "GetLocalizedRoleName" => [dbus.text("application")]
+        "GetState" => [set_of(0)]
+        "GetAttributes" => [pairs([])]
+        "GetApplication" => [s.ref_(ROOT)]
+        "GetInterfaces" => [listed(ACCESSIBLE | APP)]
+        _ => fail .Method
+    }
+}
+
+fn Server.accessible(s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    let w = s.windows[k]
+    let n = w.tree.nodes[i.to_u64()]
+    match member {
+        "GetChildAtIndex" => [s.maybe(k, w.child(i, index_at(args, 0)?))]
+        "GetChildren" => [s.objects(k, w.children(i))]
+        "GetIndexInParent" => [int(if i == 0 { k } else { w.seats[i.to_u64()].index.to_u64() })]
+        "GetRelationSet" => [.Array { item: "(ua(so))", items: [] }]
+        "GetRole" => [.U32(n.role)]
+        // The names are the reader's own, in its own language: an empty one says so.
+        "GetRoleName" | "GetLocalizedRoleName" => [dbus.text("")]
+        "GetState" => [set_of(w.states(i))]
+        "GetAttributes" => [pairs(w.attributes(i))]
+        "GetApplication" => [s.ref_(ROOT)]
+        "GetInterfaces" => [listed(w.interfaces(i))]
+        _ => fail .Method
+    }
+}
+
+fn Server.tell(mut s: Server, k: u64, i: u32) -> (u64, u64) {
+    (s.windows[k].tree.window, s.windows[k].tree.nodes[i.to_u64()].id)
+}
+
+fn Server.press(mut s: Server, k: u64, i: u32) {
+    let (window, node) = s.tell(k, i)
+    s.asks.push(.Press { window, node })
+}
+
+fn Server.action(mut s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    let keys = s.windows[k].str(s.windows[k].tree.nodes[i.to_u64()].keys)
+    let first = args.len() > 0 && i32_at(args, 0) == 0
+    match member {
+        "GetDescription" => [dbus.text("")]
+        "GetName" | "GetLocalizedName" => [dbus.text(if first { "click" } else { "" })]
+        "GetKeyBinding" => [dbus.text(if first { keys } else { "" })]
+        "GetActions" => [.Array { item: "(sss)", items: [.Struct([dbus.text("click"), dbus.text(""), dbus.text(keys)])] }]
+        "DoAction" => {
+            if first { s.press(k, i) }
+            [.Bool(first)]
+        }
+        _ => fail .Method
+    }
+}
+
+/// Where a kind of coordinate begins, in the window's pixels. Wayland tells no program where its
+/// windows are, so the screen's are the window's.
+fn Window.origin(w: Window, parent: u32, kind: u32) -> (i32, i32) fails { No } {
+    if kind > 2 { fail No.Arguments("invalid AT-SPI2 CoordType: $kind") }
+    if kind != 2 || parent == NONE { return (0, 0) }
+    let p = w.tree.nodes[parent.to_u64()]
+    (p.x, p.y)
+}
+
+fn moved(b: Box, by: (i32, i32)) -> Box {
+    Box { x: std.i32.saturating_sub(b.x, by.0), y: std.i32.saturating_sub(b.y, by.1), w: b.w, h: b.h }
+}
+
+fn holds(x: i32, y: i32, w: i32, h: i32, px: i32, py: i32) -> bool {
+    px >= x && py >= y && px.to_i64() < x.to_i64() + w.to_i64() && py.to_i64() < y.to_i64() + h.to_i64()
+}
+
+/// The object at a point: the last one drawn there, `i` or under it.
+fn Window.hit(w: Window, i: u32, x: i32, y: i32) -> Option<u32> {
+    let end = w.seats[i.to_u64()].end
+    for back in 0..end - i {
+        let k = end - 1 - back
+        let n = w.tree.nodes[k.to_u64()]
+        if n.states & SHOWING == 0 || !holds(n.x, n.y, n.w, n.h, x, y) { continue }
+        // What has scrolled out of its frame isn't where it says.
+        let seen = true
+        let p = n.parent
+        while p != NONE {
+            let q = w.tree.nodes[p.to_u64()]
+            if (q.role == DOCUMENT_FRAME || q.role == SCROLL_PANE) && !holds(q.x, q.y, q.w, q.h, x, y) { seen = false }
+            p = q.parent
+        }
+        if seen { return .Some(k) }
+    }
+    .None
+}
+
+fn rect(b: Box) -> dbus.Value { .Struct([.I32(b.x), .I32(b.y), .I32(b.w), .I32(b.h)]) }
+
+fn Server.component(mut s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    let n = s.windows[k].tree.nodes[i.to_u64()]
+    let at = Box { x: n.x, y: n.y, w: n.w, h: n.h }
+    match member {
+        "Contains" => {
+            let b = moved(at, s.windows[k].origin(n.parent, u32_at(args, 2))?)
+            [.Bool(holds(b.x, b.y, b.w, b.h, i32_at(args, 0), i32_at(args, 1)))]
+        }
+        "GetAccessibleAtPoint" => {
+            let by = s.windows[k].origin(i, u32_at(args, 2))?
+            let x = std.i32.saturating_add(i32_at(args, 0), by.0)
+            let y = std.i32.saturating_add(i32_at(args, 1), by.1)
+            [s.maybe(k, s.windows[k].hit(i, x, y))]
+        }
+        "GetExtents" => [rect(moved(at, s.windows[k].origin(n.parent, u32_at(args, 0))?))]
+        "GetPosition" => {
+            let b = moved(at, s.windows[k].origin(n.parent, u32_at(args, 0))?)
+            [.I32(b.x), .I32(b.y)]
+        }
+        "GetSize" => [.I32(n.w), .I32(n.h)]
+        "GetLayer" => [.U32(if i == 0 { 7 } else { 3 })]
+        "GetMDIZOrder" => [.I16(0)]
+        "GetAlpha" => [.F64(1.0)]
+        "GrabFocus" => {
+            let (window, node) = s.tell(k, i)
+            let can = n.states & FOCUSABLE != 0
+            if can { s.asks.push(.Focus { window, node }) }
+            [.Bool(can)]
+        }
+        "ScrollTo" => {
+            scroll_kind(u32_at(args, 0))?
+            let (window, node) = s.tell(k, i)
+            s.asks.push(.Reveal { window, node })
+            [.Bool(true)]
+        }
+        "ScrollToPoint" => {
+            let _ = s.windows[k].origin(n.parent, u32_at(args, 0))?
+            let (window, node) = s.tell(k, i)
+            s.asks.push(.Reveal { window, node })
+            [.Bool(true)]
+        }
+        _ => fail .Method
+    }
+}
+
+fn scroll_kind(kind: u32) fails { No } {
+    if kind > 6 { fail No.Arguments("invalid AT-SPI2 ScrollType: $kind") }
+}
+
+fn Server.document(s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    let w = s.windows[k]
+    let n = w.tree.nodes[i.to_u64()]
+    let all: Vec<(str, str)> = [("Title", w.str(n.name))]
+    if n.uri.len != 0 { all.push(("URI", w.str(n.uri))) }
+    match member {
+        "GetAttributes" => [pairs(all)]
+        "GetAttributeValue" => {
+            let want = std.text.ascii_lower_str(word_at(args, 0))
+            for (name, value) in all { if std.text.ascii_lower_str(name) == want { return [dbus.text(value)] } }
+            [dbus.text("")]
+        }
+        _ => fail No.Unsupported("document operation is not supported")
+    }
+}
+
+fn Server.editable(mut s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    if member != "SetTextContents" { fail No.Unsupported("editing operation is not supported") }
+    let can = s.windows[k].tree.nodes[i.to_u64()].states & ENABLED != 0
+    let (window, node) = s.tell(k, i)
+    if can { s.asks.push(.Write { window, node, text: (args[0].as_str() ?? "").to_owned() }) }
+    [.Bool(can)]
+}
+
+fn Server.hyperlink(s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    let w = s.windows[k]
+    let n = w.tree.nodes[i.to_u64()]
+    match member {
+        "GetObject" => [s.maybe(k, if i32_at(args, 0) == 0 { .Some(i) } else { .None })]
+        "GetURI" => [dbus.text(if i32_at(args, 0) == 0 { w.str(n.uri) } else { "" })]
+        "IsValid" => [.Bool(n.uri.len != 0 || n.presses)]
+        _ => fail .Method
+    }
+}
+
+fn Server.hypertext(s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    let w = s.windows[k]
+    let links = w.links(i)
+    match member {
+        "GetNLinks" => [int(links.len())]
+        "GetLink" => {
+            let at = i32_at(args, 0)
+            let ok = at >= 0 && at.to_i64().to_u64() < links.len()
+            [s.maybe(k, if ok { .Some(links[at.to_i64().to_u64()]) } else { .None })]
+        }
+        "GetLinkIndex" => {
+            let at = i32_at(args, 0)
+            for j in 0..links.len() {
+                let .Some((from, to)) = w.span_of(links[j]) else { continue }
+                if at >= 0 && at.to_i64().to_u64() >= from && at.to_i64().to_u64() < to { return [int(j)] }
+            }
+            [.I32(-1)]
+        }
+        _ => fail .Method
+    }
+}
+
+fn Server.picture(s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    let w = s.windows[k]
+    let n = w.tree.nodes[i.to_u64()]
+    if member == "GetImageSize" { return [.I32(n.w), .I32(n.h)] }
+    let b = moved(Box { x: n.x, y: n.y, w: n.w, h: n.h }, w.origin(n.parent, u32_at(args, 0))?)
+    if member == "GetImagePosition" { [.I32(b.x), .I32(b.y)] } else { [rect(b)] }
+}
+
+/// The selected objects under one that holds a selection.
+fn Window.selected(w: Window, i: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let j = i + 1
+    while j < w.seats[i.to_u64()].end {
+        let n = w.tree.nodes[j.to_u64()]
+        if n.states & SELECTED != 0 { out.push(j) }
+        j = if holds_selection(n.role) { w.seats[j.to_u64()].end } else { j + 1 }
+    }
+    out
+}
+
+/// Presses an object to make it selected or not. Whether it is, or will be.
+fn Server.select(mut s: Server, k: u64, i: Option<u32>, want: bool) -> bool {
+    let .Some(c) = i else { return false }
+    let n = s.windows[k].tree.nodes[c.to_u64()]
+    if n.states & SELECTABLE == 0 { return false }
+    if (n.states & SELECTED != 0) == want { return true }
+    if n.presses { s.press(k, c) }
+    n.presses
+}
+
+fn Server.selection(mut s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    match member {
+        "SelectAll" | "ClearSelection" => return [.Bool(false)]
+        _ => {}
+    }
+    let at = index_at(args, 0)?
+    let chosen = s.windows[k].selected(i)
+    let one: Option<u32> = if at < chosen.len() { .Some(chosen[at]) } else { .None }
+    let child = s.windows[k].child(i, at)
+    match member {
+        "GetSelectedChild" => [s.maybe(k, one)]
+        "SelectChild" => [.Bool(s.select(k, child, true))]
+        "DeselectChild" => [.Bool(s.select(k, child, false))]
+        "DeselectSelectedChild" => [.Bool(s.select(k, one, false))]
+        "IsChildSelected" => [.Bool(if child is .Some(c) { s.windows[k].tree.nodes[c.to_u64()].states & SELECTED != 0 } else { false })]
+        _ => fail .Method
+    }
+}
+
+/// A table's rows, not those of a table inside it.
+fn Window.rows(w: Window, table: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let j = table + 1
+    while j < w.seats[table.to_u64()].end {
+        let role = w.tree.nodes[j.to_u64()].role
+        if role == TABLE_ROW { out.push(j) }
+        j = if role == TABLE_ROW || role == TABLE { w.seats[j.to_u64()].end } else { j + 1 }
+    }
+    out
+}
+
+fn Window.cells(w: Window, row: u32) -> Vec<u32> {
+    w.children(row).filter { c => is_cell(w.tree.nodes[c.to_u64()].role) }
+}
+
+/// The table, row and column of a cell.
+fn Window.cell_place(w: Window, cell: u32) -> Option<(u32, u64, u64)> {
+    let row = w.tree.nodes[cell.to_u64()].parent
+    if row == NONE { return .None }
+    let table = w.tree.nodes[row.to_u64()].parent
+    while table != NONE && w.tree.nodes[table.to_u64()].role != TABLE { table = w.tree.nodes[table.to_u64()].parent }
+    if table == NONE { return .None }
+    let .Some(r) = w.rows(table).find_index({ x => x == row }) else { return .None }
+    let .Some(c) = w.cells(row).find_index({ x => x == cell }) else { return .None }
+    .Some((table, r, c))
+}
+
+fn Window.columns(w: Window, table: u32) -> u64 {
+    let most: u64 = 0
+    for r in w.rows(table) { most = std.num.max(most, w.cells(r).len()) }
+    most
+}
+
+fn Window.cell_at(w: Window, table: u32, row: i32, column: i32) -> Option<u32> {
+    if row < 0 || column < 0 { return .None }
+    let rows = w.rows(table)
+    if row.to_i64().to_u64() >= rows.len() { return .None }
+    let cells = w.cells(rows[row.to_i64().to_u64()])
+    if column.to_i64().to_u64() < cells.len() { .Some(cells[column.to_i64().to_u64()]) } else { .None }
+}
+
+/// The heading over a column, if there is one.
+fn Window.over(w: Window, table: u32, column: i32) -> Option<u32> {
+    let .Some(c) = w.cell_at(table, 0, column) else { return .None }
+    if w.tree.nodes[c.to_u64()].role == COLUMN_HEADER { .Some(c) } else { .None }
+}
+
+fn Server.table(s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    let w = s.windows[k]
+    match member {
+        "GetAccessibleAt" => [s.maybe(k, w.cell_at(i, i32_at(args, 0), i32_at(args, 1)))]
+        "GetRowExtentAt" | "GetColumnExtentAt" => [.I32(if w.cell_at(i, i32_at(args, 0), i32_at(args, 1)).is_some() { 1 } else { 0 })]
+        "GetColumnHeader" => [s.maybe(k, w.over(i, i32_at(args, 0)))]
+        "GetColumnDescription" => [dbus.text(if w.over(i, i32_at(args, 0)) is .Some(c) { w.str(w.tree.nodes[c.to_u64()].name) } else { "" })]
+        // Rows have no headings, and nothing in a table can be selected.
+        "GetRowHeader" => [s.maybe(k, .None)]
+        "GetRowDescription" => [dbus.text("")]
+        "GetSelectedRows" | "GetSelectedColumns" => [.Array { item: "i", items: [] }]
+        "IsRowSelected" | "IsColumnSelected" | "IsSelected" | "AddRowSelection" | "AddColumnSelection" | "RemoveRowSelection"
+            | "RemoveColumnSelection" => [.Bool(false)]
+        // A table's children are its rows, so no child has a place as a cell.
+        "GetIndexAt" | "GetRowAtIndex" | "GetColumnAtIndex" => [.I32(-1)]
+        "GetRowColumnExtentsAtIndex" => [.Bool(false), .I32(-1), .I32(-1), .I32(0), .I32(0), .Bool(false)]
+        _ => fail .Method
+    }
+}
+
+fn Server.cell(s: Server, k: u64, i: u32, member: str) -> Vec<dbus.Value> fails { No } {
+    let w = s.windows[k]
+    let place = w.cell_place(i)
+    match member {
+        "GetRowColumnSpan" => {
+            let (_, r, c) = place ?? (0, 0, 0)
+            [int(r), int(c), .I32(1), .I32(1)]
+        }
+        "GetRowHeaderCells" => [s.objects(k, [])]
+        "GetColumnHeaderCells" => {
+            let over: Vec<u32> = []
+            if place is .Some((table, _, c)) && w.over(table, count(c)) is .Some(h) && h != i { over.push(h) }
+            [s.objects(k, over)]
+        }
+        _ => fail .Method
+    }
+}
+
+const TOO_BIG: str = "Index is too big."
+
+fn grain_of(n: u32) -> Grain fails { No } {
+    match n {
+        0 => .Letter
+        1 => .Word
+        2 => fail No.Failed("Unsupported text granularity.")
+        3 => .Line
+        4 => .Paragraph
+        _ => fail No.Arguments("invalid AT-SPI2 Granularity: $n")
+    }
+}
+
+/// The selection in an object's text, in order, or none.
+fn chosen(n: Node, len: u64) -> Option<(u64, u64)> {
+    if n.caret < 0 || n.anchor < 0 || n.caret == n.anchor { return .None }
+    let a = std.num.min(std.num.min(n.caret, n.anchor).to_i64().to_u64(), len)
+    let b = std.num.min(std.num.max(n.caret, n.anchor).to_i64().to_u64(), len)
+    if a == b { .None } else { .Some((a, b)) }
+}
+
+fn Server.text(mut s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    let n = s.windows[k].tree.nodes[i.to_u64()]
+    let p = s.windows[k].passage(i)
+    let (window, node) = s.tell(k, i)
+    // Only a field has a caret to move.
+    let moves = n.states & EDITABLE != 0
+    match member {
+        "GetText" => {
+            let .Some((a, b)) = p.range(i32_at(args, 0), i32_at(args, 1)) else { fail No.Failed(TOO_BIG) }
+            [dbus.text(p.slice(a, b))]
+        }
+        "GetStringAtOffset" => {
+            let grain = grain_of(u32_at(args, 1))?
+            let .Some(at) = p.offset(i32_at(args, 0)) else { fail No.Failed(TOO_BIG) }
+            let (a, b) = s.windows[k].around(p, at, grain)
+            [dbus.text(p.slice(a, b)), int(a), int(b)]
+        }
+        "GetCharacterExtents" => {
+            let by = s.windows[k].origin(i, u32_at(args, 1))?
+            let .Some(at) = p.offset(i32_at(args, 0)) else { fail No.Failed(TOO_BIG) }
+            let b = if s.windows[k].box_of(p, at, at + 1) is .Some(found) { moved(found, by) } else { NOWHERE }
+            [.I32(b.x), .I32(b.y), .I32(b.w), .I32(b.h)]
+        }
+        "GetRangeExtents" => {
+            let by = s.windows[k].origin(i, u32_at(args, 2))?
+            let b = NOWHERE
+            if p.range(i32_at(args, 0), i32_at(args, 1)) is .Some((from, to)) && s.windows[k].box_of(p, from, to) is .Some(found) {
+                b = moved(found, by)
+            }
+            [.I32(b.x), .I32(b.y), .I32(b.w), .I32(b.h)]
+        }
+        "GetOffsetAtPoint" => {
+            let by = s.windows[k].origin(i, u32_at(args, 2))?
+            let x = std.i32.saturating_add(i32_at(args, 0), by.0)
+            let y = std.i32.saturating_add(i32_at(args, 1), by.1)
+            [if s.windows[k].letter_at(p, x, y) is .Some(at) { int(at) } else { .I32(-1) }]
+        }
+        "GetNSelections" => [.I32(if chosen(n, p.len()).is_some() { 1 } else { 0 })]
+        "GetSelection" => {
+            if i32_at(args, 0) == 0 && chosen(n, p.len()) is .Some((a, b)) { return [int(a), int(b)] }
+            [.I32(-1), .I32(-1)]
+        }
+        "SetCaretOffset" => {
+            let .Some(at) = p.offset(i32_at(args, 0)) else { fail No.Failed(TOO_BIG) }
+            if moves { s.asks.push(.Caret { window, node, anchor: at, caret: at }) }
+            [.Bool(moves)]
+        }
+        "AddSelection" | "SetSelection" => {
+            let skip: u64 = if member == "SetSelection" { 1 } else { 0 }
+            if skip == 1 && i32_at(args, 0) != 0 { return [.Bool(false)] }
+            let to = i32_at(args, skip + 1)
+            let .Some(anchor) = p.offset(i32_at(args, skip)) else { fail No.Failed(TOO_BIG) }
+            let .Some(caret) = p.end_offset(to) else { fail No.Failed(TOO_BIG) }
+            if moves { s.asks.push(.Caret { window, node, anchor, caret }) }
+            [.Bool(moves)]
+        }
+        "RemoveSelection" => {
+            let can = moves && i32_at(args, 0) == 0
+            let at = std.num.min(std.num.max(n.caret, 0).to_i64().to_u64(), p.len())
+            if can { s.asks.push(.Caret { window, node, anchor: at, caret: at }) }
+            [.Bool(can)]
+        }
+        "GetDefaultAttributes" => [pairs([])]
+        "GetAttributes" | "GetAttributeRun" => {
+            if p.offset(i32_at(args, 0)).is_none() { fail No.Failed(TOO_BIG) }
+            [pairs([]), .I32(0), int(p.len())]
+        }
+        "GetAttributeValue" => {
+            if p.offset(i32_at(args, 0)).is_none() { fail No.Failed(TOO_BIG) }
+            [dbus.text("")]
+        }
+        "ScrollSubstringTo" | "ScrollSubstringToPoint" => {
+            if member == "ScrollSubstringTo" { scroll_kind(u32_at(args, 2))? } else { let _ = s.windows[k].origin(i, u32_at(args, 2))? }
+            let .Some((from, _)) = p.range(i32_at(args, 0), i32_at(args, 1)) else { return [.Bool(false)] }
+            let holder = if p.piece(from) is .Some(j) { p.pieces[j].node } else { i }
+            let (in_, at) = s.tell(k, holder)
+            s.asks.push(.Reveal { window: in_, node: at })
+            [.Bool(true)]
+        }
+        _ => fail .Method
+    }
+}
+
+/// Reads and sets properties.
+fn Server.property(mut s: Server, m: dbus.Message, p: Place) -> Vec<dbus.Value> fails { No } {
+    let takes = match m.member {
+        "Get" => "ss"
+        "GetAll" => "s"
+        "Set" => "ssv"
+        _ => fail .Method
+    }
+    expect(m, takes)?
+    let args = m.values() catch { _ => fail No.Arguments("The arguments can't be read.") }
+    let iface = args[0].as_str() ?? ""
+    let bit = bit_of(iface)
+    if p == .Cache && iface == "org.a11y.atspi.Cache" {
+        if m.member == "GetAll" { return [dbus.options([])] }
+        fail .Property
+    }
+    if bit == 0 || s.interfaces_at(p) & bit == 0 { fail .Interface }
+    if m.member == "GetAll" {
+        let all: Vec<dbus.Entry> = []
+        for name in names_of(bit) {
+            if (try s.read(p, bit, name)) is .Ok(v) { all.push(dbus.entry(name, v)) }
+        }
+        return [dbus.options(move all)]
+    }
+    let name = args[1].as_str() ?? ""
+    if m.member == "Get" { return [dbus.variant(s.read(p, bit, name)?)] }
+    let value = args[2].bare()
+    if p == .Root && bit == APP && name == "Id" {
+        let .I32(id) = value else { fail No.Arguments("The id is an integer.") }
+        s.id = id
+        return []
+    }
+    if p is .Object(k, i) && bit == VALUE && name == "CurrentValue" {
+        let .F64(v) = value else { fail No.Arguments("The value is a number.") }
+        let n = s.windows[k].tree.nodes[i.to_u64()]
+        if n.amount is .Some(a) && a.step != 0.0 && std.f64.is_finite(v) && n.states & ENABLED != 0 {
+            let (window, node) = s.tell(k, i)
+            s.asks.push(.Set { window, node, value: std.num.max(a.least, std.num.min(a.most, v)) })
+        }
+        return []
+    }
+    let _ = s.read(p, bit, name)?
+    fail .ReadOnly
+}
+
+fn names_of(bit: u32) -> Vec<str> {
+    match bit {
+        ACCESSIBLE => ["Name", "Description", "Parent", "ChildCount", "Locale", "AccessibleId"]
+        APP => ["ToolkitName", "Version", "AtspiVersion", "Id"]
+        ACTION => ["NActions"]
+        COLLECTION => ["version"]
+        HYPERLINK => ["NAnchors", "StartIndex", "EndIndex"]
+        PICTURE => ["ImageDescription"]
+        SELECTION => ["NSelectedChildren"]
+        GRID => ["NRows", "NColumns", "Caption", "Summary", "NSelectedRows", "NSelectedColumns"]
+        CELL => ["ColumnSpan", "RowSpan", "Position", "Table"]
+        TEXT => ["CharacterCount", "CaretOffset"]
+        VALUE => ["MinimumValue", "MaximumValue", "MinimumIncrement", "CurrentValue", "Text"]
+        _ => []
+    }
+}
+
+fn Server.read(s: Server, p: Place, bit: u32, name: str) -> dbus.Value fails { No } {
+    let .Object(k, i) = p else {
+        return match name {
+            "Name" => dbus.text(s.app)
+            "Description" | "Locale" | "AccessibleId" => dbus.text("")
+            "Parent" => .Struct([dbus.text(s.desktop.0), .Path(s.desktop.1.clone())])
+            "ChildCount" => int(s.windows.len())
+            "ToolkitName" => dbus.text("Blood")
+            "Version" => dbus.text(s.version)
+            "AtspiVersion" => dbus.text("2.1")
+            "Id" => .I32(s.id)
+            _ => fail .Property
+        }
+    }
+    let w = s.windows[k]
+    let n = w.tree.nodes[i.to_u64()]
+    match bit {
+        ACCESSIBLE => match name {
+            "Name" => dbus.text(w.str(n.name))
+            "Description" => dbus.text(w.str(n.note))
+            "Parent" => if i == 0 { s.ref_(ROOT) } else { s.object(k, n.parent) }
+            "ChildCount" => int(w.seats[i.to_u64()].count.to_u64())
+            "Locale" | "AccessibleId" => dbus.text("")
+            _ => fail .Property
+        }
+        ACTION => if name == "NActions" { .I32(1) } else { fail .Property }
+        COLLECTION => if name == "version" { .U32(1) } else { fail .Property }
+        HYPERLINK => match name {
+            "NAnchors" => .I16(1)
+            "StartIndex" => if w.span_of(i) is .Some((from, _)) { int(from) } else { .I32(-1) }
+            "EndIndex" => if w.span_of(i) is .Some((_, to)) { int(to) } else { .I32(-1) }
+            _ => fail .Property
+        }
+        PICTURE => if name == "ImageDescription" { dbus.text(w.str(n.note)) } else { fail .Property }
+        SELECTION => if name == "NSelectedChildren" { int(w.selected(i).len()) } else { fail .Property }
+        GRID => match name {
+            "NRows" => int(w.rows(i).len())
+            "NColumns" => int(w.columns(i))
+            "Caption" | "Summary" => s.maybe(k, .None)
+            "NSelectedRows" | "NSelectedColumns" => .I32(0)
+            _ => fail .Property
+        }
+        CELL => match name {
+            "ColumnSpan" | "RowSpan" => .I32(1)
+            "Position" => {
+                let (_, r, c) = w.cell_place(i) ?? (0, 0, 0)
+                .Struct([int(r), int(c)])
+            }
+            "Table" => s.maybe(k, if w.cell_place(i) is .Some((t, _, _)) { .Some(t) } else { .None })
+            _ => fail .Property
+        }
+        TEXT => match name {
+            "CharacterCount" => int(w.passage(i).len())
+            "CaretOffset" => .I32(n.caret)
+            _ => fail .Property
+        }
+        VALUE => {
+            let a = n.amount ?? fail .Property
+            match name {
+                "MinimumValue" => .F64(a.least)
+                "MaximumValue" => .F64(a.most)
+                "MinimumIncrement" => .F64(a.step)
+                "CurrentValue" => .F64(a.now)
+                "Text" => dbus.text(w.str(n.said))
+                _ => fail .Property
+            }
+        }
+        _ => fail .Property
+    }
+}
+
+/// One line of the cache: everything a reader asks of each object first.
+fn Server.item(s: Server, k: u64, i: u32) -> dbus.Value {
+    let w = s.windows[k]
+    let n = w.tree.nodes[i.to_u64()]
+    let seat = w.seats[i.to_u64()]
+    .Struct([
+        s.object(k, i), s.ref_(ROOT), if i == 0 { s.ref_(ROOT) } else { s.object(k, n.parent) }
+        int(if i == 0 { k } else { seat.index.to_u64() }), int(seat.count.to_u64()), listed(w.interfaces(i))
+        dbus.text(w.str(n.name)), .U32(n.role), dbus.text(w.str(n.note)), set_of(w.states(i))
+    ])
+}
+
+const ITEM: str = "((so)(so)(so)iiassusau)"
+
+fn Server.cache(s: Server) -> dbus.Value {
+    let items: Vec<dbus.Value> = [.Struct([
+        s.ref_(ROOT), s.ref_(ROOT), .Struct([dbus.text(s.desktop.0), .Path(s.desktop.1.clone())]), .I32(-1), int(s.windows.len())
+        listed(ACCESSIBLE | APP), dbus.text(s.app), .U32(APPLICATION), dbus.text(""), set_of(0)
+    ])]
+    for k in 0..s.windows.len() {
+        for i in 0..s.windows[k].tree.nodes.len() { items.push(s.item(k, i.to_u32())) }
+    }
+    .Array { item: ITEM, items: move items }
+}

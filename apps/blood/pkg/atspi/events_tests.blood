@@ -1,0 +1,138 @@
+/// The events between two trees, as `kind detail detail value @object`.
+namespace atspi
+
+fn event_shown(m: dbus.Message) -> str {
+    let v = m.values() ?? return "?"
+    let at = m.path.replace(OBJECTS, "")
+    if m.interface == "org.a11y.atspi.Cache" { return "${m.member}" }
+    let kind = v[0].as_str() ?? ""
+    let dot = if kind.is_empty() { "" } else { ":" }
+    "${m.member}$dot$kind ${shown(v[1])} ${shown(v[2])} ${shown(v[3])} @$at"
+}
+
+/// What `next` changes, without the cache's lines.
+fn told(mut s: Server, move next: Tree) -> str {
+    s.update(move next)
+    news(mut s)
+}
+
+fn news(mut s: Server) -> str {
+    let out: Vec<str> = []
+    for m in s.outgoing() {
+        let line = event_shown(m)
+        if line != "AddAccessible" && line != "RemoveAccessible" { out.push(move line) }
+    }
+    std.text.join(out, "\n")
+}
+
+test "a window comes with its activation and focus" {
+    let s = Server.new("mdow", "1", ":1.5")
+    let t = sample()
+    t.focus = 13
+    assert told(mut s, move t) ==
+        "ChildrenChanged:add 0 0 (':1.5' accessible/7/1) @root\nActivate 0 0 'Guide' @7/1\nStateChanged:active 1 0 0u @7/1\nActiveDescendantChanged 0 0 (':1.5' accessible/7/1) @root\nStateChanged:focused 1 0 0u @7/13\nTextSelectionChanged 0 0 0u @7/13\nTextCaretMoved 4 0 0u @7/13"
+}
+
+test "the same tree again tells nothing" {
+    let s = ready()
+    assert told(mut s, sample()) == ""
+}
+
+test "a page that scrolls tells once that it moved" {
+    let s = ready()
+    let t = sample()
+    for i in 2..12 { t.nodes[i].y -= 40 }
+    for i in 0..t.lines.len() { t.lines[i].y -= 40 }
+    // The document's own children moved in it; theirs went along.
+    assert told(mut s, move t) ==
+        "BoundsChanged 0 0 (10 -30 100 20) @7/3\nBoundsChanged 0 0 (10 -30 100 20) @7/4\nBoundsChanged 0 0 (10 -30 100 20) @7/6"
+}
+
+test "focus goes from one object to another, the new one first" {
+    let s = ready()
+    let t = sample()
+    t.focus = 2
+    assert told(mut s, move t) == "StateChanged:focused 1 0 0u @7/2\nStateChanged:focused 0 0 0u @7/1"
+    let away = sample()
+    away.focus = 2
+    away.active = false
+    assert told(mut s, move away) ==
+        "Deactivate 0 0 'Guide' @7/1\nStateChanged:active 0 0 0u @7/1\nStateChanged:focused 0 0 0u @7/2"
+}
+
+test "typing tells the letters, and the caret where the keyboard is" {
+    let s = Server.new("mdow", "1", ":1.5")
+    let t = sample()
+    t.focus = 13
+    s.update(move t)
+    let _ = s.outgoing()
+    let next = sample()
+    next.focus = 13
+    words(mut next, 12, "h\u{e9}xo")
+    next.nodes[12].caret = 3
+    next.nodes[12].anchor = 3
+    assert told(mut s, move next) ==
+        "TextChanged:delete 2 2 'll' @7/13\nTextChanged:insert 2 1 'x' @7/13\nTextSelectionChanged 0 0 0u @7/13\nTextCaretMoved 3 0 0u @7/13"
+}
+
+test "a document tells of its paragraph's words, and the paragraph too" {
+    let s = ready()
+    let t = sample()
+    words(mut t, 3, "See the notes")
+    t.nodes[3].line_count = 0
+    assert told(mut s, move t) == "TextChanged:delete 18 5 ', now' @7/2\nTextChanged:delete 13 5 ', now' @7/4"
+}
+
+test "states, names, numbers and selections that change are told" {
+    let s = ready()
+    let t = sample()
+    t.nodes[4].states |= FOCUSABLE
+    t.nodes[16].amount = .Some(Amount { now: 248.0, least: 180.0, most: 420.0, step: 8.0 })
+    t.nodes[14].states ^= SELECTED
+    t.nodes[15].states ^= SELECTED
+    t.nodes[2].name = t.put("Ebb")
+    assert told(mut s, move t) ==
+        "PropertyChange:accessible-name 0 0 'Ebb' @7/3\nStateChanged:focusable 1 0 0u @7/5\nStateChanged:selected 0 0 0u @7/15\nStateChanged:selected 1 0 0u @7/16\nPropertyChange:accessible-value 0 0 248. @7/17\nSelectionChanged 0 0 0u @7/14"
+}
+
+test "objects that come and go are told to their parent" {
+    let s = ready()
+    let t = sample()
+    let _ = add(mut t, 20, 1, STATUS_BAR, "1 of 3")
+    t.nodes[17].live = .Polite
+    assert told(mut s, move t) == "ChildrenChanged:add 4 0 (':1.5' accessible/7/20) @7/1\nAnnouncement 1 0 '1 of 3' @7/20"
+    assert told(mut s, sample()) == "ChildrenChanged:remove -1 0 (':1.5' accessible/7/20) @7/1\nStateChanged:defunct 1 0 0u @7/20"
+}
+
+test "a live object is read again when its name changes" {
+    let s = ready()
+    let t = sample()
+    t.nodes[14].live = .Assertive
+    t.nodes[14].name = t.put("Uno")
+    assert told(mut s, move t) == "PropertyChange:accessible-name 0 0 'Uno' @7/15\nAnnouncement 2 0 'Uno' @7/15"
+}
+
+test "children that changed places leave and come again" {
+    let s = ready()
+    let t = sample()
+    let a = t.nodes[14]
+    t.nodes[14] = t.nodes[15]
+    t.nodes[15] = a
+    assert told(mut s, move t) ==
+        "ChildrenChanged:remove -1 0 (':1.5' accessible/7/15) @7/14\nChildrenChanged:add 1 0 (':1.5' accessible/7/15) @7/14"
+}
+
+test "a closed window takes its objects along, and others stay" {
+    let s = ready()
+    let small = Tree { window: 9 }
+    let _ = add(mut small, 1, 0, FRAME, "Settings")
+    s.update(move small)
+    let _ = s.outgoing()
+    s.close(9)
+    assert news(mut s) == "ChildrenChanged:remove -1 0 (':1.5' accessible/9/1) @root\nStateChanged:defunct 1 0 0u @9/1"
+    s.close(9)
+    assert news(mut s) == ""
+    s.announce(9, "nobody", false)
+    s.announce(7, "Copied", false)
+    assert news(mut s) == "Announcement 1 0 'Copied' @7/1"
+}

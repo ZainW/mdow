@@ -375,6 +375,7 @@ pub struct Runner<WinId, Msg> {
     priv quit_policy: ui.app.QuitPolicy = .LastWindowClosed
     priv idle_wait_ms: u64 = ui.app.DEFAULT_IDLE_WAIT_MS
     priv shared_wait: bool = false
+    priv heard: bool = true
     priv next_win_seq: u64 = 1u64
     priv last_now_ns: u64 = 0u64
     priv host_clock_ns: u64 = 0u64
@@ -527,6 +528,15 @@ pub fn Runner.set_idle_wait_ms<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, ms:
 /// windows sleep as one does. True of the Wayland host here.
 pub fn Runner.set_shared_wait<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, shared: bool) {
     r.shared_wait = shared
+}
+
+/// Says whether a screen reader or the like listens (`Scene.set_heard`), for the windows there are
+/// and those opened later, and draws them all anew when that changed.
+pub fn Runner.set_heard<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, on: bool) {
+    if r.heard == on { return }
+    r.heard = on
+    for lw in mut r.live { lw.session.scene.set_heard(on) }
+    r.invalidate_all()
 }
 
 /// Registers a font face on every live window and remembers it for windows opened later.
@@ -914,6 +924,7 @@ pub fn Runner.reconcile_windows<WinId: std.Copy + std.Eq, Msg>(mut r: ui.app.Run
                     }
                     copy_bytes(shell_title_slice(r.sh, di), mut lw.title_bytes)
                     apply_initial_props(mut lw, r.fonts)
+                    lw.session.scene.set_heard(r.heard)
                     let open_now = sample_host_clock(mut r)
                     if open_now > 0u64 { lw.session.sync_clock(open_now) }
                     r.live.push(move lw)

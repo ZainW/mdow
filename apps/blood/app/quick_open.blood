@@ -304,7 +304,9 @@ priv fn result(s: mdow.App, p: look.Palette, item: Item, i: u64, on: bool, mut v
             (ui.Rect.new(45.0 + title, (36.0 - detail.line_height()) / 2.0, rest, detail.line_height()), if cut { item.detail.clone() } else { "" })
         }
     v.row("qo-$i", ui.Box { style: st, h: .Fixed(36.0), gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
-        kit.press(mut v, .QuickOpen(.Choose(i, false)), item.title, if on { ui.CHECKED } else { 0u8 }, "option")
+        kit.press(mut v, .QuickOpen(.Choose(i, false)), item.title, if on { ui.CHECKED } else { 0u8 }, "")
+        v.part(.Option)
+        v.traits(if on { ui.LIT } else { 0u16 })
         // The field is the only Tab stop: the arrows move the highlight from there.
         v.pointer_only()
         kit.icon(mut v, "icon", item.glyph, 15.0, if on { p.accent } else { p.tertiary })
@@ -336,13 +338,16 @@ pub fn view(g: mdow.Shared, s: mdow.App, q: mdow.QuickOpen, p: look.Palette, hei
             let st = v.style(ui.Style { bg: .Some(p.elevated), radius, shadow_dy: 18.0, shadow_blur: 48.0, shadow_alpha: p.shadow.a })
             v.col("quick-open", ui.Box { w: .Fixed(600.0), style: st }) { mut v =>
                 v.describe_dialog()
+                v.traits(ui.MODAL)
                 v.name("Quick Open")
                 let clip = v.style(ui.Style { radius, clip_children: true, border_w: 1.0, border: .Some(p.float_line()) })
                 v.col("panel", ui.Box { style: clip }) { mut v =>
                     field(g, q, p, n, selected, if n > 0 { list[selected].title.clone() } else { "" }, mut v)
                     v.scroll("quick-open-list", ui.Box { h: .Fixed(h) }) { mut v =>
                         v.col("rows", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
-                            kit.say(mut v, "Results", 0, "listbox")
+                            kit.say(mut v, "Results", 0, "")
+                            v.part(.Listbox)
+                            v.traits(ui.VERTICAL)
                             if list.is_empty() {
                                 let busy = q.waiting() || (q.notion_only && g.notion.account().listing)
                                 v.row("empty", ui.Box { pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>

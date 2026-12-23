@@ -94,6 +94,7 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
             if !dropped.is_empty() { d.windows[i].open_paths(mut d.shared, dropped); d.changed = true }
         }
         for said in std.mem.take(mut d.windows[i].companion.said) {
+            d.speech.say(key, said.text, said.urgent)
             let _ = r.with_window(key) { sh => let _ = sh.a11y_announce(said.text, !said.urgent) }
         }
         if std.mem.take(mut d.changed) { r.invalidate(key) }
@@ -118,7 +119,7 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
     for (id, effect) in move effects {
         match move effect {
             .Copy(text) => { let _ = r.with_window(id) { sh => let _ = sh.clipboard_write(text) } }
-            .Announce(text) => { let _ = r.with_window(id) { sh => let _ = sh.a11y_announce(text, true) } }
+            .Announce(text) => { d.speech.say(id, text, false); let _ = r.with_window(id) { sh => let _ = sh.a11y_announce(text, true) } }
             .OpenUrl(url) => {
                 let asked = false
                 let _ = r.with_window(id) { sh => asked = sh.activation_token() }
@@ -197,6 +198,10 @@ pub enum Reply {
     LooksDark(bool)
     /// The desktop asks for less motion, or no longer.
     Still(bool)
+    /// Where the accessibility bus is, once someone listens there, or that nobody does any longer.
+    Ears(Option<str>)
+    /// What the one who listens wants.
+    Spoken(mdow.speak.News)
 }
 
 /// The parts of the host the toolkit has no call for. Each may be used off the window's thread.
@@ -266,15 +271,27 @@ priv layer Interface: desktop.GSettings needs { Wake } {
     }
 }
 
-/// Passes on the desktop's light or dark, and whether it asks for less motion, as they change.
+/// Passes on the desktop's light or dark, whether it asks for less motion and whether a screen
+/// reader listens, as they change.
 fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, theme: bool, replies: std.sync.Channel<Reply>, host: u64)
     needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock, Wake } {
     let _: Option<()> = try desktop.follow(over, bells) { move e =>
         match move e {
             .Dark(on) => if theme { let _ = replies.send(.Dark(on)) }
             .Reduced(on) => { let _ = replies.send(.Still(on)) }
+            .Heard(at) => { let _ = replies.send(.Ears(move at)) }
             _ => {}
         }
+        let _ = Wake.post(host, NEWS, 0, 0, 0)
+    }
+}
+
+/// Talks to screen readers. Its thread starts with the first of them, so a launch nobody listens to
+/// has no part in it.
+fn converse(orders: std.sync.Channel<mdow.speak.Order>, bells: std.sync.Channel<std.sys.Waker>, replies: std.sync.Channel<Reply>, host: u64)
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock, Wake } {
+    let _: Option<()> = try mdow.speak.serve(orders, bells) { move n =>
+        let _ = replies.send(.Spoken(move n))
         let _ = Wake.post(host, NEWS, 0, 0, 0)
     }
 }
@@ -328,6 +345,9 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
             .Dark(on) => { d.shared.system_dark = on; d.told = true }
             .LooksDark(on) => if !d.told { d.shared.system_dark = on }
             .Still(on) => d.shared.reduced_motion = on
+            .Ears(.Some(at)) => d.speech.ears(.Some(move at))
+            .Ears(.None) => d.speech.ears(.None)
+            .Spoken(n) => d.speech.take(move n)
         }
     }
     any
@@ -350,13 +370,16 @@ priv fn no_window() -> u8 needs { std.sys.Stdio } {
 /// How the app ends. A window that no graphics card can draw closes as if it had been told to.
 priv fn left(d: Desk) -> u8 needs { Wake, std.sys.Stdio } { if Wake.cardless() != 0 { no_window() } else { d.code } }
 
-/// One turn after another until the main window closes.
+/// The steps of `MDOW_ACTIONS`, a second apart.
+priv struct Script { steps: Vec<mdow.actions.Step>, next: u64 = 0, at: u64 = 1_000_000_000 }
+
+/// One turn after another until the main window closes. None when somebody listens for the first
+/// time: it wants to be called again, with `converse` on a thread of its own.
 priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
               orders: std.sync.Channel<companion.service.Order>
-              replies: std.sync.Channel<Reply>, looks: std.sync.Channel<Option<desktop.Look>>, move steps: Vec<mdow.actions.Step>, signals: std.sys.SignalWatcher) -> u8
+              replies: std.sync.Channel<Reply>, looks: std.sync.Channel<Option<desktop.Look>>
+              spoken: std.sync.Channel<mdow.speak.Order>, gongs: std.sync.Channel<std.sys.Waker>, mut script: Script, signals: std.sys.SignalWatcher, speaking: bool) -> Option<u8>
     needs { std.sys.Signals, ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, Wake } {
-    let next_step: u64 = 0
-    let step_at: u64 = 1_000_000_000
     loop {
         r.sample_clock()
         let now = r.now_ns()
@@ -368,17 +391,19 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
             Wake.trim()
             d.trim_at = .None
         }
-        if next_step < steps.len() && now >= step_at {
+        r.set_heard(d.speech.heard)
+        grant(mut d, mut r)
+        if script.next < script.steps.len() && now >= script.at {
             let asked = std.sys.Clock.now()
             let tx = Tx { now: now.to_f64() / 1.0e9 }
-            if !mdow.actions.run(steps[next_step], mut d.shared, mut d.windows[0], mut tx) {
-                std.sys.Stdio.eprintln("MDOW_ACTIONS: unknown step ${steps[next_step].name}")
+            if !mdow.actions.run(script.steps[script.next], mut d.shared, mut d.windows[0], mut tx) {
+                std.sys.Stdio.eprintln("MDOW_ACTIONS: unknown step ${script.steps[script.next].name}")
             }
             d.keep(mdow.windows.MAIN, move tx)
-            if steps[next_step].name == "glide" { d.perf.count(mdow.actions.glide(steps[next_step].arg).1 + 0.2) }
+            if script.steps[script.next].name == "glide" { d.perf.count(mdow.actions.glide(script.steps[script.next].arg).1 + 0.2) }
             d.perf.asked(mut d.windows[0], asked)
-            next_step += 1
-            step_at = now + 1_000_000_000
+            script.next += 1
+            script.at = now + 1_000_000_000
             r.invalidate_all()
         }
         if (try std.sys.Signals.try_recv(signals)) is .Ok(.Some(s)) {
@@ -401,13 +426,16 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         }
         perform(mut d, mut r, jobs)
         if d.trim_at is .Some(at) { d.wake = .Some(std.num.min(d.wake ?? at, at)) }
-        if next_step < steps.len() { d.wake = .Some(std.num.min(d.wake ?? step_at, step_at)) }
-        if d.quitting { return left(d) }
+        if script.next < script.steps.len() { d.wake = .Some(std.num.min(d.wake ?? script.at, script.at)) }
+        if d.quitting { return .Some(left(d)) }
         if !turn(mut r, mut d, looks) {
-            if d.fontless { return no_fonts() }
-            return left(d)
+            if d.fontless { return .Some(no_fonts()) }
+            return .Some(left(d))
         }
-        if r.open_error_count() != 0 { return no_window() }
+        tell(mut d, mut r)
+        if !speaking && d.speech.has_news() { return .None }
+        d.speech.post(spoken, gongs)
+        if r.open_error_count() != 0 { return .Some(no_window()) }
     }
 }
 
@@ -448,6 +476,8 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     }
     let r = ui.app.Runner.open<u64, Event>()
     defer r.close()
+    // Until someone listens there's no tree to build.
+    r.set_heard(false)
     r.set_idle_wait_ms(2_147_483_647)
     r.set_shared_wait(true)
     let _ = Wake.name(std.bytes.of_str(APP_ID).view_of())
@@ -468,10 +498,12 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     let steps = mdow.actions.steps(std.sys.Env.var("MDOW_ACTIONS") ?? "")
     let over = std.sync.Channel.unbounded<bool>()
     let bells = std.sync.Channel.unbounded<std.sys.Waker>()
+    let spoken = std.sync.Channel.unbounded<mdow.speak.Order>()
+    let gongs = std.sync.Channel.unbounded<std.sys.Waker>()
     let themed = opt.dark.is_some()
     // A theme named on the command line stays, whatever the desktop says.
     if themed { d.told = true }
-    let code = scope(max_concurrency = 7) {
+    let code = scope(max_concurrency = 8) {
         let a = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let b = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let c = fork { worker(jobs, replies, host); let _ = done.send(true) }
@@ -479,14 +511,27 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let service = fork { attend(orders, replies, pages, host) }
         let outside = fork { follow(over, bells, !themed, replies, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }
-        let status = drive(mut d, mut r, jobs, orders, replies, looks, move steps, signals)
+        let script = Script { steps: move steps }
+        let speaker: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        let status: Option<u8> = .None
+        while status.is_none() {
+            status = drive(mut d, mut r, jobs, orders, replies, looks, spoken, gongs, mut script, signals, !speaker.is_empty())
+            if status.is_none() {
+                speaker.push(fork { converse(spoken, gongs, replies, host) })
+                d.speech.post(spoken, gongs)
+            }
+        }
+        let status = status ?? 0
         d.stop()
         jobs.close()
         orders.close()
         // Everything is saved, so the next launch may take the name: no need to wait for the agents.
         if door is .Some(o) { o.ring() }
         desktop.leave(over, bells)
+        spoken.close()
+        if gongs.try_recv() is .Ok(bell) { bell.wake(); bell.release() }
         outside.join_ok()
+        for t in move speaker { t.join_ok() }
         at_door.join_ok()
         let _ = hear(mut d, replies)
         d.quitting = true
@@ -503,6 +548,8 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         status
     }
     over.release()
+    gongs.close_drain { move b => b.release() }
+    spoken.release()
     bells.close_drain { move b => b.release() }
     jobs.release()
     orders.release()
