@@ -274,6 +274,30 @@ fn View.seed_hover<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, hover: ui.Id
     fill_hover_trail(prior, hover, mut v.hover_trail)
 }
 
+/// The node `key` of `shown` and those it is in, for `InputRequest.within`.
+fn trail_of(shown: ui.engine.Decl, key: u64) -> Vec<u64> {
+    // The window's own keys are in no node.
+    if key == std.u64.MAX { return [key] }
+    let id = ui.Id { bits: key }
+    if shown.find(id).is_none() { return [] }
+    let trail: Vec<ui.Id> = []
+    fill_hover_trail(shown, id, mut trail)
+    let out = [key]
+    for at in trail { out.push(at.bits) }
+    out
+}
+
+/// Whether this draw is only to ask one node's `on_input` and that node isn't child `key` or in it
+/// (or has answered), so the child may be left out. For what takes long to declare.
+@budget(max_heap_allocs: 0)
+pub fn View.unasked<Msg>(v: ui.View<Msg>, key: str) -> bool {
+    if !v.is_probe || v.request is .Some(_) || v.drag_request is .Some(_) { return false }
+    let .Some(r) = v.input_request else { return true }
+    if r.within.is_empty() { return false }
+    let id = v.scope_id().child(key).bits
+    !r.within.any({ at => at == id })
+}
+
 /// Where the last layout put node `id`, if the draw before this one asked too. A node's rect is
 /// known only after layout, so the first ask of an id answers `.None`; the scene then draws
 /// again, and that draw has it. The same when an answer turns out wrong (the node grew): one
@@ -394,9 +418,13 @@ fn View.rects_stale<Msg>(v: ui.View<Msg>, laid: ui.engine.Laid) -> bool {
 
 /// Internal to `pkg/ui`: captures `hover`'s strict ancestor trail from `v.decl`, calls `v.begin()`,
 /// and retains the seeded hover state without reallocating the trail buffer on warm frames.
-fn View.begin_with_hover<Msg>(mut v: ui.View<Msg>, hover: ui.Id) {
+/// The declaration `v` had goes to `spare`, and `v` draws into the one there.
+fn View.begin_with_hover<Msg>(mut v: ui.View<Msg>, hover: ui.Id, mut spare: ui.engine.Decl) {
     let trail = std.mem.replace(mut v.hover_trail, [])
     fill_hover_trail(v.decl, hover, mut trail)
+    let shown = move v.decl
+    v.decl = move spare
+    spare = move shown
     v.begin()
     v.hovered = hover
     v.hover_trail = move trail
@@ -454,6 +482,11 @@ pub struct FontBox { pub ascent: f32, pub descent: f32, pub cap: f32, pub strike
 /// with no window, asked of the host otherwise, and right before the frame is shown.
 pub fn View.font_box<Msg>(mut v: ui.View<Msg>, font: ui.Font) -> ui.FontBox {
     let pt = font.effective_pt()
+    if v.measure.font_box(pt, font.face) is .Some(known) {
+        v.reads_measure = true
+        return known
+    }
+    let missed = std.mem.replace(mut v.measure_miss, false)
     let ascent = v.measure_text("\u{1}a", font)
     let descent = v.measure_text("\u{1}d", font)
     let middle = v.measure_text("\u{1}m", font)
@@ -461,11 +494,15 @@ pub fn View.font_box<Msg>(mut v: ui.View<Msg>, font: ui.Font) -> ui.FontBox {
     let strike = v.measure_text("\u{1}k", font)
     let strike_h = v.measure_text("\u{1}K", font)
     let scale = v.measure_text("\u{1}s", font)
+    let known = !v.measure_miss && v.measure.handle != 0u64
+    v.measure_miss = v.measure_miss || missed
     // A headless scene answers all of them alike.
     if ascent == descent || !(ascent > 0.0) || !(pt > 0.0) {
         return ui.FontBox { ascent: pt * 0.96, descent: pt * 0.24, cap: pt * 0.7, strike: pt * 0.3, strike_h: 1.0, middle: pt * 0.36, scale: 1.0 }
     }
-    ui.FontBox { ascent, descent, cap, strike, strike_h, middle, scale }
+    let box = ui.FontBox { ascent, descent, cap, strike, strike_h, middle, scale }
+    if known { v.measure.keep_font_box(pt, font.face, box) }
+    box
 }
 
 /// Which of `text`'s characters come from a face of their own whatever `font` has: bit 0 for emoji,
@@ -1204,7 +1241,7 @@ priv fn clone_input_event(ev: ui.InputEvent) -> ui.InputEvent {
 
 priv fn clone_input_request(req: Option<ui.engine.InputRequest>) -> Option<ui.engine.InputRequest> {
     match req {
-        .Some(r) => .Some(ui.engine.InputRequest { key: r.key, event: clone_input_event(r.event) })
+        .Some(r) => .Some(ui.engine.InputRequest { key: r.key, event: clone_input_event(r.event), within: r.within.clone() })
         .None => .None
     }
 }
@@ -1918,6 +1955,8 @@ pub struct PlacedAt {
 pub struct InputRequest {
     key: u64
     event: ui.InputEvent
+    /// The node `key` and those it stood in when last shown, or none when it wasn't.
+    within: Vec<u64> = []
 }
 
 /// Returns `true` if `d.marks` marks `node` as draggable (O(log M) over preorder `d.marks`).
@@ -1939,6 +1978,22 @@ fn is_draggable_node(d: ui.engine.Decl, node: u64) -> bool {
         if d.marks[i].draggable { return true }
         i = i + 1u64
     }
+}
+
+/// Whether `d.marks` marks `node` as draggable or as an input handler: both of those in one search.
+@budget(max_heap_allocs: 0)
+fn takes_input(d: ui.engine.Decl, node: u64) -> bool {
+    let lo: u64 = 0
+    let hi = d.marks.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if d.marks[mid].node.to_u64() < node { lo = mid + 1 } else { hi = mid }
+    }
+    while lo < d.marks.len() && d.marks[lo].node.to_u64() == node {
+        if d.marks[lo].draggable || d.marks[lo].input_handler { return true }
+        lo += 1
+    }
+    false
 }
 
 /// Returns `true` if `View.pointer_only` marks `node` (O(log M) over preorder `d.marks`).
@@ -3002,7 +3057,7 @@ namespace ui.engine
 
 /// What `View.describe` said about node `node`: its flags, and a value of `value_len` bytes
 /// of `Decl.bytes` from `value_at`.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Mark {
     node: u32
     is_switch: bool = false

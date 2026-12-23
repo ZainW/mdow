@@ -581,12 +581,13 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
     if l.node.is_none() || l.len() == 0 { return false }
     let .Some(box) = w.rect_of(l.node) else { return false }
     let drawn = l.spot(if l.view > 0.0 { l.view } else { w.vp().h })
+    let near: u64 = 0
     let resized = box.h > 0.0 && std.f32.abs(box.h - l.view) > 0.01
     let (first, end) = l.built(drawn.0, drawn.1, if l.view > 0.0 { l.view } else { w.vp().h })
     if resized { l.view = box.h }
     let tops: Vec<(u32, f32)> = []
     for i in first..end {
-        let .Some(at) = w.rect_of(l.node.index(l.names[i].to_u64())) else { continue }
+        let .Some(at) = w.rect_near(l.node.index(l.names[i].to_u64()), mut near) else { continue }
         l.known[i] = true
         let _ = l.heights.set(i, ui.engine.height_units(at.h))
         tops.push((l.names[i], at.y))
@@ -671,12 +672,13 @@ pub fn Rows.bar_due(l: kit.Rows) -> Option<u64> {
 /// Notes where the texts on screen stand, and forgets those of rows no longer built.
 fn Rows.place_texts<M>(mut l: kit.Rows, w: ui.Scene<M>, box: ui.Rect, tops: [(u32, f32)]) {
     let k: u64 = 0
+    let near: u64 = 0
     l.texts.retain { t => tops.any({ o => o.0 == t.name }) }
     l.across.retain { t => t.x > 0.0 || tops.any({ o => o.0 == t.name }) }
     l.zones.retain { t => tops.any({ o => o.0 == t.name }) }
     for t in mut l.texts {
         if k >= tops.len() || tops[k].0 != t.name { k = tops.find_index({ o => o.0 == t.name }) ?? 0 }
-        let .Some(at) = w.rect_of(t.id) else {
+        let .Some(at) = w.rect_near(t.id, mut near) else {
             t.placed = false
             continue
         }
@@ -686,11 +688,11 @@ fn Rows.place_texts<M>(mut l: kit.Rows, w: ui.Scene<M>, box: ui.Rect, tops: [(u3
     }
     for a in mut l.across {
         let top = tops.find_index({ o => o.0 == a.name })
-        a.at = if top is .Some(i) && w.rect_of(a.id) is .Some(at) { ui.Rect.new(at.x - box.x, at.y - tops[i].1, at.w, at.h) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+        a.at = if top is .Some(i) && w.rect_near(a.id, mut near) is .Some(at) { ui.Rect.new(at.x - box.x, at.y - tops[i].1, at.w, at.h) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
     }
     for z in mut l.zones {
         let top = tops.find_index({ o => o.0 == z.name })
-        z.at = if top is .Some(i) && w.rect_of(z.id) is .Some(at) { ui.Rect.new(at.x - box.x, at.y - tops[i].1, at.w, at.h) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+        z.at = if top is .Some(i) && w.rect_near(z.id, mut near) is .Some(at) { ui.Rect.new(at.x - box.x, at.y - tops[i].1, at.w, at.h) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
     }
     for g in mut l.grids {
         if l.texts.find_index({ t => t.name == g.name && t.index == g.first && t.placed }) is .Some(i) { g.y = .Some(l.texts[i].y) }

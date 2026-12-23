@@ -3,6 +3,7 @@ namespace mdow
 
 /// The names windows give the loop for what isn't a view's message.
 priv const POLL: str = "poll"
+priv const BLINK: str = "blink"
 /// How many frames focus or a scroll waits for what it names to be drawn.
 const PATIENCE: u64 = 4
 
@@ -41,6 +42,7 @@ fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
     if d.shared.omarchy.fd() is .Some(fd) { sh.fd(fd, Event { window: mdow.windows.MAIN, msg: .Woken }) }
     if d.signals is .Some(fd) { sh.fd(fd, Event { window: mdow.windows.MAIN, msg: .Woken }) }
     if d.wake is .Some(at) { sh.at(POLL, at, Event { window: mdow.windows.MAIN, msg: .Woken }) }
+    if d.blink is .Some(at) { sh.at(BLINK, at, Event { window: mdow.windows.MAIN, msg: .Blinked }) }
 }
 
 /// Handles a message as the loop hands it over.
@@ -70,6 +72,7 @@ priv fn Desk.keep(mut d: Desk, window: u64, move tx: Tx) {
 priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
     needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll } {
     if d.wake is .Some(at) && at <= now { d.wake = .None }
+    d.blink = .None
     d.shared.notion.tick(now.to_f64() / 1.0e9, std.time.wall_ns() / 1_000_000_000)
     if d.shared.omarchy.poll(now) && d.shared.omarchy.reload() {
         d.shared.dress()
@@ -84,7 +87,10 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
         if r.find_slot(key) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
             kit.focus_ring(mut slot.session.scene, d.windows[i].palette(d.shared).kit())
             cursor = mdow.frame.cursor(slot.session.scene, d.windows[i])
-            if mdow.frame.blink(mut d.windows[i], slot.session.scene, d.shared.reduced_motion, tx.now, mut tx) { d.changed = true }
+            if mdow.frame.blink(mut d.windows[i], mut slot.session.scene, d.shared.reduced_motion, tx.now) is .Some(at) {
+                let due = (at * 1.0e9).to_u64()
+                d.blink = .Some(std.num.min(d.blink ?? due, due))
+            }
             r.restore_slot(ix, move slot)
         }
         let _ = r.with_window(key) { sh =>
@@ -212,6 +218,8 @@ pub shareable extern service Wake {
     fn name(id: [u8]) -> u64 = "blood_ui_set_app_id"
     /// Has Ctrl+Q sent on as a key like any other: the host would only close the window in front.
     fn take_quit_key(on: u64) = "blood_ui_app_takes_quit_key"
+    /// Gives the system back what memory nothing uses.
+    fn trim() = "blood_ui_trim_memory"
     /// Gets the graphics card ready on a thread of its own, for the window that's about to be opened.
     fn warm_up() = "blood_ui_warm_up"
     /// Whether a window closed because no graphics card could draw it.
@@ -351,6 +359,10 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
     any
 }
 
+/// How long after a worker's last answer the memory its work took goes back to the system. A picture
+/// or a page of formulas takes far more to make than to keep, and isn't let go of until it's shown.
+priv const QUIET_NS: u64 = 400_000_000
+
 priv fn no_fonts() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Couldn’t load Mdow’s fonts.")
     2
@@ -377,7 +389,14 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
     loop {
         r.sample_clock()
         let now = r.now_ns()
-        if hear(mut d, replies) { r.invalidate_all() }
+        if hear(mut d, replies) {
+            r.invalidate_all()
+            d.trim_at = .Some(now + QUIET_NS)
+        }
+        if d.trim_at is .Some(at) && at <= now {
+            Wake.trim()
+            d.trim_at = .None
+        }
         r.set_heard(d.speech.heard)
         grant(mut d, mut r)
         if script.next < script.steps.len() && now >= script.at {
@@ -412,6 +431,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
             }
         }
         perform(mut d, mut r, jobs)
+        if d.trim_at is .Some(at) { d.wake = .Some(std.num.min(d.wake ?? at, at)) }
         if script.next < script.steps.len() { d.wake = .Some(std.num.min(d.wake ?? script.at, script.at)) }
         if d.quitting { return .Some(left(d)) }
         if !turn(mut r, mut d, looks) {
@@ -468,6 +488,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     r.set_shared_wait(true)
     let _ = Wake.name(std.bytes.of_str(APP_ID).view_of())
     Wake.take_quit_key(1)
+    Wake.trim()
     // The main window first: workers wake the loop through it.
     r.wake_now()
     let opened = turn(mut r, mut d, looks)

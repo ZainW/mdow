@@ -1,0 +1,231 @@
+/// A rebuild that declares what is on screen is only painted.
+namespace ui.same_decl_tests
+
+@derive(Copy)
+struct Page { wide: f32 = 40.0, word: bool = false, bright: bool = false }
+
+priv fn draw(p: Page, mut v: ui.View<bool>) {
+    let ink = v.style(ui.Style { opacity: if p.bright { 1.0 } else { 0.5 } })
+    v.row("line", ui.Box { h: .Hug }, |mut v| {
+        v.button_box("a", if p.word { "Go" } else { "No" }, .Fixed(p.wide), .Fixed(24.0), ink, p.bright)
+        v.rect("b", ui.Box { w: .Fill, h: .Fixed(24.0) })
+    })
+}
+
+priv fn on(mut p: Page, move msg: bool, move cmds: ui.Cmds<bool>) -> ui.Cmds<bool> {
+    p.bright = msg
+    cmds
+}
+
+/// Asks for another draw and says whether it was laid out.
+priv fn again(mut w: ui.Scene<bool>, mut sh: ui.Window, p: Page, faces: ui.engine.HostText = ui.engine.HostText.headless()) -> bool {
+    w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
+    w.measures_with = .Some(faces)
+    assert w.step_with(p, mut sh, ui.OutlineText {}, draw) is .Rebuild { cause: _ }
+    assert w.slab.shown.presented[1].w == p.wide && w.slab.shown.presented[2].x == p.wide
+    w.slab.ran.any { x => x is .Layout }
+}
+
+test "a draw is laid out unless it declares what the last frame showed" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    assert again(mut w, mut sh, p)
+    assert !again(mut w, mut sh, p) && !again(mut w, mut sh, p)
+    for q in [Page { wide: 60.0 }, Page { word: true }, Page { bright: true }] {
+        // There and back: the frame before last is not the one on screen.
+        assert again(mut w, mut sh, q) && again(mut w, mut sh, p) && again(mut w, mut sh, q)
+        assert !again(mut w, mut sh, q)
+        assert again(mut w, mut sh, p)
+    }
+}
+
+test "what a probe drew is not taken for what is on screen" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let _ = again(mut w, mut sh, p)
+    // The draft has the next page's draw, which no frame has shown.
+    let next = Page { wide: 80.0 }
+    ui.begin_input_request(mut w, 1u64, ui.InputEvent { kind: .Move, x: 0.0, y: 0.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 1u64 })
+    draw(next, mut w.draft)
+    let _ = ui.finish_input_draft(mut w)
+    assert again(mut w, mut sh, next)
+    assert !again(mut w, mut sh, next)
+}
+
+test "another window size is laid out though the same is declared" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let _ = again(mut w, mut sh, p)
+    w.input_with(mut p, .Resize { width: 200.0, height: 160.0 }, draw, on)
+    assert again(mut w, mut sh, p)
+    assert w.slab.shown.presented[2].w == 200.0 - p.wide
+    assert !again(mut w, mut sh, p)
+}
+
+test "other faces are measured though the same is declared" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let _ = again(mut w, mut sh, p)
+    let other = ui.engine.HostText { fontset_rev: 7u64, ..ui.engine.HostText.headless() }
+    assert again(mut w, mut sh, p, other) && !again(mut w, mut sh, p, other)
+    // A step that doesn't say what it measures with is always laid out.
+    w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.ran.any { x => x is .Layout }
+}
+
+/// Whether the window's frame is what encoding the scene now gives.
+priv fn up_to_date(w: ui.Scene<bool>, sh: ui.Window, theme: ui.tokens.Theme) -> bool {
+    let fresh = ui.Window.headless(theme)
+    fresh.core.encode(w.slab.v.decl, w.slab.shown, .Paint)
+    same_look(fresh.core.fb, sh.core.fb)
+}
+
+priv fn same_look(a: ui.engine.FrameBuffers, b: ui.engine.FrameBuffers) -> bool {
+    if a.quads.len() != b.quads.len() || a.runs.len() != b.runs.len() || a.text != b.text { return false }
+    for i in 0u64..a.quads.len() {
+        let (x, y) = (std.simd.f16x4.to_array(a.quads[i].fill), std.simd.f16x4.to_array(b.quads[i].fill))
+        for c in 0u64..4u64 { if x[c].to_f32() != y[c].to_f32() { return false } }
+    }
+    for i in 0u64..a.runs.len() { if a.runs[i].rgba != b.runs[i].rgba { return false } }
+    true
+}
+
+test "a frame handed over again is the one encoding would give" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let _ = again(mut w, mut sh, p)
+    let _ = again(mut w, mut sh, p)
+    assert w.slab.out.stands && up_to_date(w, sh, .Dark)
+    let handed = sh.core.presented
+    let _ = again(mut w, mut sh, p)
+    assert w.slab.out.stands && sh.core.presented == handed + 1u64
+    // The pointer comes over the button, whose look is the shell's to draw.
+    w.input_with(mut p, .Move { x: 10.0, y: 10.0 }, draw, on)
+    let _ = again(mut w, mut sh, p)
+    assert !w.slab.out.stands && up_to_date(w, sh, .Dark)
+    let _ = again(mut w, mut sh, p)
+    assert w.slab.out.stands && up_to_date(w, sh, .Dark)
+    // Another theme colours the same frame another way.
+    sh.core.theme = .Light
+    let _ = again(mut w, mut sh, p)
+    assert up_to_date(w, sh, .Light) && !up_to_date(w, sh, .Dark)
+    // A frame the shell only heard of is not one it has.
+    let _ = sh.swap_defer_encode(true)
+    let _ = again(mut w, mut sh, Page { word: true })
+    let _ = again(mut w, mut sh, Page { word: true })
+    let _ = sh.swap_defer_encode(false)
+    let _ = again(mut w, mut sh, Page { word: true })
+    assert w.slab.out.stands && up_to_date(w, sh, .Light)
+}
+
+test "only what the last present left on the screen is presented as the same" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let args = ui.engine.PresentArgs { flags: 2u64, sidebar_w_milli: 0u64 }
+    let _ = again(mut w, mut sh, p)
+    assert !sh.core.presents_same(args)
+    // The host drew nothing.
+    sh.core.note_presented(args, 0u64)
+    let _ = again(mut w, mut sh, p)
+    assert !sh.core.presents_same(args)
+    sh.core.note_presented(args, 1u64)
+    let _ = again(mut w, mut sh, p)
+    assert sh.core.presents_same(args)
+    assert !sh.core.presents_same(ui.engine.PresentArgs { sidebar_w_milli: 256u64, ..args })
+    // Another page, and back to the first, which isn't on the screen either.
+    let _ = again(mut w, mut sh, Page { word: true })
+    let _ = again(mut w, mut sh, p)
+    assert !sh.core.presents_same(args)
+    // Text on its way is drawn loose, and once it rests it isn't.
+    sh.core.sync_moving_run_loose(true)
+    let r = std.simd.f32x4.to_array(sh.core.fb.runs[0].rect)
+    sh.core.fb.runs[0] = ui.engine.TextRun { rect: std.simd.f32x4.from_array([r[0] + 5.0, r[1], r[2], r[3]]), ..sh.core.fb.runs[0] }
+    sh.core.sync_moving_run_loose(true)
+    assert sh.core.loose_applied
+    sh.core.note_presented(args, 1u64)
+    sh.core.restore_auto_loose()
+    assert !sh.core.presents_same(args)
+    // One that went by unencoded.
+    sh.core.note_presented(args, 1u64)
+    assert sh.core.presents_same(args)
+    sh.core.skip_encode()
+    assert !sh.core.presents_same(args)
+}
+
+/// A page that looks the same whatever it tells a reader.
+@derive(Copy)
+struct Told { at: f32 = 1.0, busy: bool = false }
+
+priv fn draw_told(p: Told, mut v: ui.View<bool>) {
+    v.row("line", ui.Box { h: .Hug }, |mut v| {
+        v.button_box("a", "Volume", .Fixed(40.0), .Fixed(24.0), v.style(ui.Style {}), true)
+        v.fact_numbers(.Range, [p.at, 0.0, 9.0, 1.0])
+        v.traits(if p.busy { ui.BUSY } else { 0u16 })
+    })
+}
+
+/// Draws again and says whether a reader was told of a change.
+priv fn tells(mut w: ui.Scene<bool>, mut sh: ui.Window, p: Told) -> bool {
+    let before = w.a11y.changes
+    w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
+    w.measures_with = .Some(ui.engine.HostText.headless())
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw_told)
+    w.a11y.changes != before
+}
+
+test "a page that looks the same still tells a reader what is new" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Told {}
+    w.set_heard(true)
+    let _ = tells(mut w, mut sh, p)
+    let _ = tells(mut w, mut sh, p)
+    assert !tells(mut w, mut sh, p) && w.slab.out.stands
+    let moved = Told { at: 2.0 }
+    assert tells(mut w, mut sh, moved) && !tells(mut w, mut sh, moved)
+    let busy = Told { busy: true, ..moved }
+    assert tells(mut w, mut sh, busy) && !tells(mut w, mut sh, busy)
+    // Someone who comes to a page at rest gets it from the next frame, though that draws nothing new.
+    w.set_heard(false)
+    let _ = tells(mut w, mut sh, busy)
+    assert !tells(mut w, mut sh, busy)
+    let nodes = w.a11y.snapshot().nodes.len()
+    w.set_heard(true)
+    let _ = tells(mut w, mut sh, busy)
+    assert w.a11y.snapshot().nodes.len() >= nodes && !w.a11y.stale
+    assert tells(mut w, mut sh, Told { at: 5.0, ..busy })
+}
+
+priv fn draw_caret(p: Page, mut v: ui.View<bool>) {
+    v.row("line", ui.Box { w: .Fixed(p.wide), h: .Fixed(24.0) }, |mut v| {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 9.0, 9.0), fill: ui.Color.from_rgb(0x808080, 1.0) })
+        let _ = v.paint_caret(ui.PaintRect { at: ui.Rect.new(9.0, 0.0, 1.5, 9.0), fill: ui.Color.from_rgb(0xffffff, 1.0) })
+    })
+}
+
+test "a caret goes and comes back with a paint and no draw" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw_caret)
+    let quads = sh.core.fb.quads.len()
+    w.hide_caret(false)
+    assert w.pending is .Idle
+    w.hide_caret(true)
+    assert w.step_with(p, mut sh, ui.OutlineText {}, draw_caret) is .Paint
+    assert sh.core.fb.quads.len() == quads - 1
+    // It stays out over a draw of the page.
+    w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw_caret)
+    assert sh.core.fb.quads.len() == quads - 1
+    w.hide_caret(false)
+    assert w.step_with(p, mut sh, ui.OutlineText {}, draw_caret) is .Paint
+    assert sh.core.fb.quads.len() == quads
+}

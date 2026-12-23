@@ -46,6 +46,18 @@ pub fn draws(src: str) -> bool {
     (try diagrams.diagram(src, diagrams.Style.light(), |run| diagrams.Size { width: run.text.len().to_f32() * 8.0, height: 20.0 })).is_ok()
 }
 
+/// What a layout depends on besides its source: the palette by its id, the body's size, the column
+/// and the display's scale. The faces labels are set in never change.
+@derive(Copy, Eq)
+pub struct Setting { pub palette: u32, pub size: f32, pub width: f32, pub scale: f32 }
+
+pub fn setting(c: reader.blocks.Ctx, width: f32, mut v: ui.View<reader.Msg>) -> Setting {
+    Setting { palette: c.p.id, size: c.st.size, width, scale: v.font_box(kit.sans(13.0, kit.REGULAR).font()).scale }
+}
+
+/// `src` as it was laid out: no scene for one `diagrams` doesn't draw.
+pub struct Laid { pub src: str, pub of: Setting, pub scene: Option<diagrams.Scene> }
+
 /// `src` laid out for a column `width` wide; none for one `diagrams` doesn't draw.
 pub fn scene(c: reader.blocks.Ctx, src: str, width: f32, mut v: ui.View<reader.Msg>) -> Option<diagrams.Scene> {
     let made = try diagrams.diagram(src, style(c.p, c.st.size, width), |run| {

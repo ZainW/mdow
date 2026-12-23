@@ -114,7 +114,7 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
             let wide = if empty { kit.width_of(mut v, text, f.ty) } else { span }
             let line = EditLine {
                 text, empty, ty: f.ty, y, wide: std.num.max<f32>(wide + 3.0, inner), scroll, from: edge_a, to: std.num.max<f32>(edge_a, edge_b)
-                composing, selected: !sel.is_empty(), caret: if focused && !p.caret_out && (sel.is_empty() || composing) { .Some(caret_x - scroll) } else { .None }
+                composing, selected: !sel.is_empty(), caret: if focused && (sel.is_empty() || composing) { .Some(caret_x - scroll) } else { .None }
             }
             // Words that fit need nothing round them to cut them off.
             let fits = wide + 2.0 <= inner
@@ -189,7 +189,7 @@ priv fn paint_line<Msg>(mut v: ui.View<Msg>, p: Pal, l: EditLine, x: f32, laid: 
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + l.from, l.y, l.to - l.from, lh), fill: p.selection(), radius: SEL_RADIUS })
     }
     if l.caret is .Some(at) {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + at, l.y, 1.5, std.f32.round(lh)), fill: p.text })
+        let _ = v.paint_caret(ui.PaintRect { at: ui.Rect.new(x + at, l.y, 1.5, std.f32.round(lh)), fill: p.text })
     }
     if !laid.rows.is_empty() { return }
     let _ = v.paint_text(l.text, ui.PaintText {

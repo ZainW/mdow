@@ -4,6 +4,7 @@
 // and public blood_linux_* / blood_ui_* entry points; delegates protocol specifics to
 // wayland_linux.c (Wayland xdg-shell + text-input-v3) and x11_linux.c (XCB + RandR).
 #define _POSIX_C_SOURCE 200809L
+#include <malloc.h>
 #include "ui_linux.h"
 #include "../ui_ime.h"
 #include "../ui_inbox.h"
@@ -1569,7 +1570,8 @@ static uint64_t present_scene(
     uint32_t ic_prefix = 0u;
     LinuxOobFilter oob_owned;
     memset(&oob_owned, 0, sizeof(oob_owned));
-    if (icons && icon_count > 0uLL) {
+    bool again = (flags & UI_PRESENT_SAME) != 0uLL && ui_gpu_show_again(s->gpu);
+    if (!again && icons && icon_count > 0uLL) {
         linux_lower_icons(
             s, icons, icon_count,
             runs, rn, text_bytes, text_len, clips, cn,
@@ -1580,7 +1582,7 @@ static uint64_t present_scene(
         );
     }
     ui_gpu_set_icon_run_prefix(s->gpu, ic_prefix);
-    uint64_t us = ui_gpu_render_scene(
+    uint64_t us = again ? 1uLL : ui_gpu_render_scene(
         s->gpu, eff_tris, eff_tn, eff_quads, eff_qn, eff_runs, eff_rn, eff_text, eff_tlen,
         eff_strokes, eff_sn, eff_images, eff_in, eff_clips, eff_cn, (float)sidebar_w_milli / 256.0f
     );
@@ -2327,6 +2329,19 @@ uint64_t blood_ui_unwatch_fd(uint64_t watch) {
 // Whether Ctrl+Q goes to the app as a key, for one that has several windows and its own way to quit.
 void blood_ui_app_takes_quit_key(uint64_t on) { atomic_store_explicit(&g_app_takes_quit_key, on != 0uLL, memory_order_release); }
 
+// Gives the system back the memory nothing uses, and from the first call on does so as it's freed.
+// glibc keeps what a thread freed at the end of its heap, however much, once anything big was freed.
+void blood_ui_trim_memory(void) {
+#ifdef __GLIBC__
+    static atomic_flag set = ATOMIC_FLAG_INIT;
+    if (!atomic_flag_test_and_set(&set)) {
+        (void)mallopt(M_TRIM_THRESHOLD, 2 << 20);
+        (void)mallopt(M_MMAP_THRESHOLD, 32 << 20);
+    }
+    (void)malloc_trim(0);
+#endif
+}
+
 // Gets the graphics card ready for a window that's about to be opened, while the caller does what
 // else it has to. The window's frames are painted without it until it is.
 void blood_ui_warm_up(void) { ui_gpu_warm(); }
@@ -2689,6 +2704,7 @@ uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
 }
 uint64_t blood_ui_rearm_fd(uint64_t watch) { (void)watch; return 0u; }
 void blood_ui_app_takes_quit_key(uint64_t on) { (void)on; }
+void blood_ui_trim_memory(void) {}
 uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len) { (void)id; (void)len; return 0uLL; }
 void blood_ui_warm_up(void) {}
 uint64_t blood_ui_cardless(void) { return 0uLL; }

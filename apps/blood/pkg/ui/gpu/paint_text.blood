@@ -56,7 +56,7 @@ namespace ui.engine
 priv const PT_FLAG_TRIM_CAP: u8 = 16u8
 
 /// Compact retained-node-free text mark stored in `Decl.paint_texts` (60 bytes, `Copy`).
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct PaintTextAt {
     pub node: u32
     pub byte_off: u32

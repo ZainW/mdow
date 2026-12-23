@@ -112,10 +112,9 @@ const BLINK: f64 = 0.5
 /// A window left alone for this long stops waking for it.
 const BLINK_REST: f64 = 60.0
 
-/// Blinks the caret of the field with the keyboard in the window `s`, drawn as `w`. Whether it
-/// has to be drawn again.
-pub fn blink<M>(mut s: mdow.App, w: ui.Scene<M>, still: bool, now: f64, mut tx: mdow.Tx) -> bool {
-    let was = s.caret.out
+/// Blinks the caret of the field with the keyboard in the window `s`, drawn as `w`. When it does
+/// so next, if it will.
+pub fn blink<M>(mut s: mdow.App, mut w: ui.Scene<M>, still: bool, now: f64) -> Option<f64> {
     let field = w.focused()
     let at: Option<(ui.Id, ui.Rect)> = .None
     for m in w.slab.v.decl.marks {
@@ -123,12 +122,14 @@ pub fn blink<M>(mut s: mdow.App, w: ui.Scene<M>, still: bool, now: f64, mut tx: 
     }
     if at != s.caret.at { s.caret = Caret { at, since: now } }
     let gone = now - s.caret.since
+    let next: Option<f64> = .None
     if at.is_none() || still || !s.watched || gone >= BLINK_REST { s.caret.out = false } else {
         let turns = std.f64.floor(gone / BLINK + 0.001)
         s.caret.out = turns.to_u64() % 2 == 1
-        tx.wake_at(s.caret.since + (turns + 1.0) * BLINK)
+        next = .Some(s.caret.since + (turns + 1.0) * BLINK)
     }
-    was != s.caret.out
+    w.hide_caret(s.caret.out)
+    next
 }
 
 /// The cursor the pointer has where it is in the window `s`, drawn as `w`.
@@ -241,6 +242,7 @@ priv fn said(caps: [str]) -> str {
 }
 
 priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width: f32, mut v: ui.View<mdow.Msg>) {
+    if v.unasked("header") { return }
     v.row("header", ui.Box { w: .Fill, h: .Fixed(HEADER), gap: 8.0, align: .Center }) { mut v =>
         v.row("leading", ui.Box { w: .Fixed(LEADING + s.controls.start), h: .Fixed(28.0), gap: 2.0, align: .Center, pad: ui.Insets { left: GUTTER + s.controls.start } }) { mut v =>
             let shown = s.sidebar_shown()
@@ -292,7 +294,7 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
     let with = companion_shown(s)
     let open = v.spring("beside", if beside { 1.0 } else { 0.0 }, SLIDE)
     let aside = v.spring("aside", if with { 1.0 } else { 0.0 }, SLIDE)
-    if beside {
+    if beside && !v.unasked("beside") {
         let fade = coming(mut v, open)
         v.row("beside", ui.Box { w: .Fixed(s.sidebar_width() + EDGE), h: .Fill, style: fade }) { mut v =>
             // The theme picker takes the sidebar's place, so the document it dresses is never under it.
@@ -310,7 +312,7 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
             card(g, s, p, pal, ui.Size { w: width, h: std.num.max(size.h - HEADER - GUTTER, 0.0) }, mut v)
         }
     }
-    if with {
+    if with && !v.unasked("aside") {
         let fade = coming(mut v, aside)
         v.row("aside", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
             v.col("companion-slot", ui.Box { w: .Fixed(companion_width(s)), h: .Fill, style: fade }) { mut v => mdow.companion_view.panel(g, s, p, mut v) }
@@ -319,6 +321,7 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
 }
 
 priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: ui.Size, mut v: ui.View<mdow.Msg>) {
+    if v.unasked("card") { return }
     let sheet = v.style(ui.Style {
         bg: .Some(p.paper), radius: p.radius, border_w: 1.0, border: .Some(p.line)
         shadow_dy: 1.0, shadow_blur: 3.0, shadow_alpha: p.shadow.a * 0.5

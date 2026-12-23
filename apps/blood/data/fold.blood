@@ -132,7 +132,16 @@ priv fn fold(s: str, strip: bool, turkic: bool) -> Folded {
     let out = Folded {}
     let i: u64 = 0
     let cs: Vec<u32> = []
+    out.text.reserve(s.len())
+    out.offsets.reserve(s.len()+1)
     while i < s.len() {
+        // An ASCII character before another one is a grapheme by itself, but for a line's end.
+        let b = s.byte(i)
+        if b < 128 && b != 13 && !turkic && (i+1 == s.len() || s.byte(i+1) < 128) {
+            emit(mut out, i, (if b >= 65 && b <= 90 { b+32 } else { b }).to_u32())
+            i += 1
+            continue
+        }
         let end = s.next_grapheme(i)
         // Check the whole grapheme: an ASCII letter can carry a combining mark.
         if end == i + 1 && !turkic {

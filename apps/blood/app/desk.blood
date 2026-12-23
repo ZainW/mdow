@@ -17,7 +17,11 @@ pub struct Desk {
     closing: Vec<u64> = []
     /// When something wants the windows looked at next.
     wake: Option<u64> = .None
+    /// When a caret goes out or comes back.
+    blink: Option<u64> = .None
     patience: u64 = 4
+    /// When to give the system back what memory nothing uses.
+    trim_at: Option<u64> = .None
     changed: bool = false
     /// Windows to bring forward, with what the compositor gave for it.
     raise: Vec<(u64, str)> = []

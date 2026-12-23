@@ -186,6 +186,8 @@ uint32_t       ui_text_shape_band(
 bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
 const uint8_t *ui_text_atlas(const UiText *t);
 uint32_t       ui_text_atlas_age(const UiText *t);
+// Whether the next frame starts with an empty atlas.
+bool           ui_text_atlas_spent(const UiText *t);
 // The colour atlas when a glyph was added to it since the last call, NULL otherwise.
 const uint8_t *ui_text_take_color(UiText *t);
 // The same whether it was asked for before or not; NULL before the first such glyph.
@@ -247,6 +249,10 @@ uint64_t ui_gpu_render(
     const ClipRect *clips, uint32_t clip_count,
     float sidebar_w_pt
 );
+// Shows the last frame again without looking at it, for a caller that knows the next one equals it.
+// False when it has to be rendered: the window doesn't hold it, or its glyphs are about to go.
+bool ui_gpu_show_again(UiGpu *g);
+
 uint64_t ui_gpu_render_scene(
     UiGpu *g,
     const TriInst *tris, uint32_t tri_count,

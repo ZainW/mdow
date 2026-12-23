@@ -16,3 +16,20 @@ fr11 probe only the requested outline heading	the outline rebuilt every visible 
 fr12 skip lists after a probe has its answer	hover drew rows mainly in displayed frames, outside that branch	sidebar sweep Minstr (fr11 to fr12, median 5)	207.83	208.11	no
 fr13 register each outline row style once per draw	style interning repeated for every visible heading	long 40-wheel replay Minstr (fr11 to fr13, median 5)	1989.53	1978.23	yes
 fr14 use str.contains for a tab in a run	a standard substring search might beat the byte loop	features 40-wheel replay Minstr (fr13 to fr14, median 5)	1274.99	1279.30	no
+fr15 keep shaped runs across frames	HarfBuzz shaped every text again each frame, and scrolling and hovering change few	features 40-wheel replay Minstr (g0 to h1, median 3)	1298.00	1056.36	yes
+fr16 leave out what a probed node is not in	a pointer move asks up to nine nodes, and each ask declared the whole window	sidebar sweep with no glide, live, Minstr (h1 to h2, median 3)	199.30	108.05	yes
+fr17 keep each font box	every text asked for its font seven times over, by name	features 40-wheel replay Minstr (h2 to h3, median 3)	1042.88	970.90	yes
+fr18 paint a rebuild that declared the same	a glide asks for a full draw every frame, and most declare what is already on screen	sidebar sweep, live, Minstr (h3 to h4b, median 3)	452.72	360.09	yes
+fr19 look a text colour up before pow	every painted text turned its colour back to bytes with three pow calls	features 40 wheels, live, Minstr (h4b to h5, median 3)	830.08	809.03	yes
+fr20 keep glyph sizes as half floats, no libm rounding	six half-float conversions and three libm calls for every glyph every frame	features 40 wheels, live, Minstr (h5 to h6, median 3)	811.68	813.04	no
+fr21 lay a diagram out once, average rows only when naming them	every visible diagram was parsed and laid out each frame, and 64 rows measured by guess	long scroll, live, Minstr (h5 to h9, median 3)	2633.81	2244.26	yes
+fr22 give freed memory back when work goes quiet	glibc kept 17 MB a picture worker had freed, and a clear atlas was cleared into 4 MB of pages	PSS after the action script, MB (h5 to h9, one run each)	82.4	61.3	yes
+fr23 search a node's marks once	draggable and input handler were two searches of the same marks for every node	sidebar sweep with no glide, live, Minstr (h9 to h10, median 3)	82.44	81.32	yes
+fr24 fold ASCII without looking for graphemes	find looked for a grapheme's end at every letter of the texts it folds	long type gauge Minstr (m1 to f1, median 3)	1089.50	1028.78	yes
+fr25 hand over again a frame that looks like the last one	a frame declared the same was still projected and encoded	sidebar sweep, live, Minstr (f1 to f2, median 5)	348.06	290.05	yes
+fr26 look for a row's place from the last one found	each row, text and anchor searched the declaration from its start	sidebar sweep, live, Minstr (f2 to h12, median 5)	290.05	282.50	yes
+fr27 keep a document's short lists in no more room than they take	26,000 lists of one or two inlines each had room for four, 6 MB of the long document	PSS after the long scroll, live, MB (h12 to f5, median 5)	67.8	60.9	yes
+fr28 tell the host when a frame is the one it shows	the host shaped and sorted every frame before it could see that it equals the last	sidebar sweep, live, Minstr (m2 to s1, median 5)	260.10	240.61	yes
+fr29 look PNG codes up, swap opaque pixels in sixteens	each byte's code was turned round bit by bit and each distance searched for	README snap Minstr (s1 to s2, median 5)	400.21	326.52	yes
+fr30 look tracks up only for nodes that may have one	while anything fades, commit looked up to eight properties for every node	two zooms, live, Minstr (s2 to s3, median 5)	83.48	83.28	no
+fr31 blink a caret with a paint alone	the palette carried the blink, so the page was built for it, and the timer's message built it once more	ten seconds with the find bar open, tools/speak.py --cost --silent, Minstr (p4, merged, after)	199.0	40.5	yes

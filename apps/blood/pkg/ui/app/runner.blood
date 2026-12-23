@@ -995,6 +995,7 @@ priv fn advance_step<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.Tur
             r.phase = .StepDraw
             return .Draw { slot: ix }
         }
+        r.live[ix].session.scene.measures_with = .Some(ht)
         let kind = ui.engine.step_finish_host(mut r.live[ix].session.scene, mut r.live[ix].sh, ht, ctx)
         r.live[ix].session.scene.slab.laid.end_host()
         r.live[ix].session.dirty = false
@@ -1029,6 +1030,7 @@ pub fn Runner.after_step_draw<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> u
     r.measure_passes = 0u8
     ui.swap_draw_target(mut r.live[ix].session.scene)
     ui.step_end_draw(mut r.live[ix].session.scene, r.step_ctx.kind)
+    r.live[ix].session.scene.measures_with = .Some(r.step_text)
     let kind = ui.engine.step_finish_host(mut r.live[ix].session.scene, mut r.live[ix].sh, r.step_text, r.step_ctx)
     r.live[ix].session.scene.slab.laid.end_host()
     r.live[ix].session.dirty = false
@@ -2516,6 +2518,13 @@ pub fn Runner.end_on_any<WinId: std.Copy, Msg>(mut r: ui.app.Runner<WinId, Msg>,
         .Some(ix) => r.end_on_pump(ix, move sink)
         .None => r.end_windowless_on(move sink)
     }
+}
+
+/// Goes on from `.On` with a message that nothing was done for, without a draw.
+pub fn Runner.pass_on<WinId: std.Copy, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.TurnPump<Msg> needs { ui.WindowHost } {
+    if !(r.phase is .Shell) { return .Done }
+    commit_inflight_shell(mut r)
+    advance_shell(mut r)
 }
 
 pub fn Runner.begin_windowless_on<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.Cmds<Msg> {

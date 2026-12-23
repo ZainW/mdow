@@ -399,6 +399,13 @@ a copy of the last frame's instances (`Kept`) and doesn't draw one that equals t
 commits only the request for the next refresh, so an animating app stays in step. X11 windows and
 headless ones draw every frame, as before.
 
+A frame the toolkit knows to be the same doesn't get that far. Where a rebuild declared what is on
+screen and is shown as the last frame was (`same_shown`, `slab/same_decl.blood`), it is neither
+projected nor encoded: `ShellCore.encode_again` hands the last buffers over. If those are also what the
+last present left on the screen, `present_frame` has the bit `UI_PRESENT_SAME`, and the host shows its
+frame again (`ui_gpu_show_again`) without shaping or sorting anything to compare. The bit is only a
+hint. Frames that the toolkit can't tell are the same still go through the comparison.
+
 ## Shaders by what a frame draws (`linux/shaders.wgsl.inc`, `wgpu_linux.c`)
 
 Checking the whole shader file and making six pipelines took the card's thread longer than anything
@@ -502,6 +509,18 @@ An overlay takes the focus from what it covers, and nothing gave it back: after 
 began at the top of the window. The scene remembers what lost it (`Ephemera.covered`) and gives it
 back once it's uncovered, unless something else has had the focus since.
 
+## A caret that blinks (`gpu/paint_rect.blood`, `gpu/encode.blood`, `slab/slab.blood`, `slab/same_decl.blood`, `app/runner.blood`)
+
+`View.paint_caret` marks a rectangle as a caret, and `Scene.hide_caret` takes such marks away and
+brings them back with a paint: nothing is drawn or laid out again. Whether carets are out goes from
+frame to frame with the focus ring's look. `Runner.pass_on` goes on from `.On` without a draw, for a
+message nothing was done for. Every message drew the page anew, and so did the timer of each blink.
+
+## A smaller job for the PNG writer (`linux/wgpu_linux.c`)
+
+A capture's deflate codes are made once and looked up, and opaque pixels change their byte order
+sixteen at a time. The files are the same byte for byte.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't
@@ -531,3 +550,20 @@ included from `wayland_linux.c`.
   `end_handling`), so a caller's handlers may touch the outside world. The closures `input_with` takes can't.
 - `Scene.input_mods` (`step.blood`): the modifiers held with the input being routed. A plain press sends its
   message with no word of them, and Mdow opens a link pressed with Control held in a new tab.
+- `linux/text_linux.c` keeps the runs it shaped (`RunCache`), by slot, size and bytes, and shapes only
+  text that wasn't in the frames before. Two arenas of 256 KB take turns. A new scale, face or list of
+  features empties it.
+- `View.unasked(key)` (`view.blood`): in a draw made only to ask one node's `on_input`, whether that node is
+  outside child `key`, so that what takes long to declare can be left out. `InputRequest.within` holds the ids
+  the node stood in when last shown.
+- `View.font_box` keeps each font's finished box in the measure cache until the host's faces change, instead of
+  looking up its seven measures every time.
+- A rebuild that declares exactly what is on screen (`slab/same_decl.blood`) is finished as a paint: no layout, no
+  accessibility tree. Only the runner allows it (`Scene.measures_with`), and only for the same window size and faces
+  with nothing moving, leaving or being edited. The step still reports a rebuild.
+- `linear_to_srgb_u8` looks a colour up among the bytes' own values before it works one out with `pow`.
+- `blood_ui_trim_memory` (Linux) gives free memory back to the system and has glibc go on doing so. The text atlas
+  isn't cleared when it's made: `calloc` and a new texture are clear already.
+- `takes_input` looks a node up in the marks once for what was two searches.
+- `Scene.rect_near` is `rect_of` for many nodes asked for in the order they were drawn: it looks from the last one
+  found on.

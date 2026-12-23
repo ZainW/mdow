@@ -1563,6 +1563,12 @@ static bool frame_shown(const UiGpu *g, const Frame *f) {
     return true;
 }
 
+bool ui_gpu_show_again(UiGpu *g) {
+    if (!g || !g->kept.shown || g->post_next) return false;
+    if (g->kept.atlas_age != ui_text_atlas_age(g->text) || ui_text_atlas_spent(g->text)) return false;
+    return g->window.again(g->window.ctx);
+}
+
 static void keep_frame(UiGpu *g, const Frame *f, bool shown) {
     Kept *k = &g->kept;
     k->shown = false;
@@ -1685,14 +1691,15 @@ typedef struct {
     uint8_t *out;
     size_t   cap;
     size_t   len;
-    uint32_t bits;
+    uint64_t bits;
     uint32_t nbits;
     bool     full;
 } PngBitW;
 
+// At most 32 bits at a time: fewer than 8 are ever left over.
 static void png_bw_put(PngBitW *bw, uint32_t val, uint32_t n) {
     if (bw->full) return;
-    bw->bits |= val << bw->nbits;
+    bw->bits |= (uint64_t)val << bw->nbits;
     bw->nbits += n;
     while (bw->nbits >= 8u) {
         if (bw->len >= bw->cap) { bw->full = true; bw->nbits = 0u; bw->bits = 0u; return; }
@@ -1702,17 +1709,20 @@ static void png_bw_put(PngBitW *bw, uint32_t val, uint32_t n) {
     }
 }
 
-static void png_bw_huff(PngBitW *bw, uint32_t code, uint32_t n) {
+// Bits as they go into the stream, and how many.
+typedef struct { uint32_t bits, n; } PngBits;
+
+static PngBits png_huff(uint32_t code, uint32_t n) {
     uint32_t rev = 0u;
     for (uint32_t i = 0u; i < n; i++) rev = (rev << 1u) | ((code >> i) & 1u);
-    png_bw_put(bw, rev, n);
+    return (PngBits){ rev, n };
 }
 
-static void png_bw_sym(PngBitW *bw, uint32_t sym) {
-    if (sym <= 143u)      png_bw_huff(bw, 0x30u + sym, 8u);
-    else if (sym <= 255u) png_bw_huff(bw, 0x190u + (sym - 144u), 9u);
-    else if (sym <= 279u) png_bw_huff(bw, sym - 256u, 7u);
-    else                  png_bw_huff(bw, 0xC0u + (sym - 280u), 8u);
+static PngBits png_sym(uint32_t sym) {
+    if (sym <= 143u) return png_huff(0x30u + sym, 8u);
+    if (sym <= 255u) return png_huff(0x190u + (sym - 144u), 9u);
+    if (sym <= 279u) return png_huff(sym - 256u, 7u);
+    return png_huff(0xC0u + (sym - 280u), 8u);
 }
 
 static uint32_t adler32_of(const uint8_t *p, size_t n) {
@@ -1767,6 +1777,15 @@ static size_t zlib_deflate_fixed(const uint8_t *src, size_t n, uint8_t *out, siz
     out[0] = 0x78u;
     out[1] = 0x01u;
     PngBitW bw = { .out = out + 2, .cap = cap - 6u };
+    // Every byte's code, every length's with its extra bits, and every distance's without.
+    PngBits lit[256], length[259], away[30];
+    for (uint32_t s = 0u; s < 256u; s++) lit[s] = png_sym(s);
+    for (uint32_t len = 3u, li = 0u; len <= 258u; len++) {
+        while (li < 28u && len >= lbase[li + 1u]) li++;
+        PngBits c = png_sym(257u + li);
+        length[len] = (PngBits){ c.bits | (len - lbase[li]) << c.n, c.n + lext[li] };
+    }
+    for (uint32_t di = 0u; di < 30u; di++) away[di] = png_huff(di, 5u);
     png_bw_put(&bw, 3u, 3u); // BFINAL=1, BTYPE=01 (fixed Huffman)
     size_t i = 0u;
     while (i < n && !bw.full) {
@@ -1785,6 +1804,11 @@ static size_t zlib_deflate_fixed(const uint8_t *src, size_t n, uint8_t *out, siz
                     if (lim > 258u) lim = 258u;
                     // Flat areas after the Sub filter usually fill the entire match.
                     size_t ml = lim == 258u && memcmp(src + p, src + i, 258u) == 0 ? 258u : 3u;
+                    for (uint64_t a, b; ml + 8u <= lim; ml += 8u) {
+                        memcpy(&a, src + p + ml, 8u);
+                        memcpy(&b, src + i + ml, 8u);
+                        if (a != b) break;
+                    }
                     while (ml < lim && src[p + ml] == src[i + ml]) ml++;
                     best_len = ml;
                     best_dist = dist;
@@ -1792,21 +1816,22 @@ static size_t zlib_deflate_fixed(const uint8_t *src, size_t n, uint8_t *out, siz
             }
         }
         if (best_len >= 3u) {
-            uint32_t li = 0u;
-            while (li < 28u && best_len >= (size_t)lbase[li + 1u]) li++;
-            png_bw_sym(&bw, 257u + li);
-            if (lext[li]) png_bw_put(&bw, (uint32_t)(best_len - lbase[li]), lext[li]);
-            uint32_t di = 0u;
-            while (di < 29u && best_dist >= (size_t)dbase[di + 1u]) di++;
-            png_bw_huff(&bw, di, 5u);
-            if (dext[di]) png_bw_put(&bw, (uint32_t)(best_dist - dbase[di]), dext[di]);
+            png_bw_put(&bw, length[best_len].bits, length[best_len].n);
+            // Two codes for each power of two: which one its second bit says.
+            uint32_t d = (uint32_t)best_dist - 1u, di = d;
+            if (d >= 4u) {
+                uint32_t top = 31u - (uint32_t)__builtin_clz(d);
+                di = 2u * top + ((d >> (top - 1u)) & 1u);
+            }
+            png_bw_put(&bw, away[di].bits | ((uint32_t)best_dist - dbase[di]) << 5u, 5u + dext[di]);
             i += best_len;
         } else {
-            png_bw_sym(&bw, src[i++]);
+            PngBits c = lit[src[i++]];
+            png_bw_put(&bw, c.bits, c.n);
         }
     }
     free(ht);
-    png_bw_sym(&bw, 256u);
+    png_bw_put(&bw, png_sym(256u).bits, png_sym(256u).n);
     if (bw.nbits > 0u) png_bw_put(&bw, 0u, 8u - bw.nbits);
     if (bw.full) return 0u;
     size_t total = 2u + bw.len;
@@ -1832,9 +1857,8 @@ static bool write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_
         uint8_t *dst = raw + (size_t)y * row;
         const uint8_t *src = rgba + (size_t)y * bpr;
         dst[0] = 1u;
-        for (size_t x = 0u; x < bpr; x++) {
-            dst[1u + x] = (uint8_t)(src[x] - (x >= 4u ? src[x - 4u] : 0u));
-        }
+        memcpy(dst + 1u, src, 4u);
+        for (size_t x = 4u; x < bpr; x++) dst[1u + x] = (uint8_t)(src[x] - src[x - 4u]);
     }
     uint32_t adler = adler32_of(raw, raw_len);
     size_t o = zlib_deflate_fixed(raw, raw_len, z, z_cap, adler);
@@ -2029,6 +2053,14 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
     bool is_srgb = g->view_fmt == WGPUTextureFormat_BGRA8UnormSrgb ||
                    g->view_fmt == WGPUTextureFormat_RGBA8UnormSrgb;
     for (size_t i = 0; i < (size_t)total; i += 4u) {
+        // Nearly every pixel of a window is opaque, and only has its colours the other way round.
+        for (; is_srgb && i + 64u <= (size_t)total; i += 64u) {
+            uint8_t *q = px + i, solid = 255u;
+            for (uint32_t k = 3u; k < 64u; k += 4u) solid &= q[k];
+            if (solid != 255u) break;
+            for (uint32_t k = 0u; k < 64u; k += 4u) { uint8_t b = q[k]; q[k] = q[k + 2u]; q[k + 2u] = b; }
+        }
+        if (i >= (size_t)total) break;
         uint8_t bl = px[i + 0u];
         uint8_t gr = px[i + 1u];
         uint8_t r  = px[i + 2u];
@@ -2159,6 +2191,7 @@ void ui_gpu_destroy(UiGpu *g) {
 }
 
 void ui_gpu_warm(void) {}
+bool ui_gpu_show_again(UiGpu *g) { (void)g; return false; }
 void ui_gpu_cool(void) {}
 bool ui_gpu_waits(UiGpu *g) { (void)g; return false; }
 bool ui_gpu_settle(UiGpu *g) { (void)g; return true; }

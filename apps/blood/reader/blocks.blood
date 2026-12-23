@@ -16,6 +16,7 @@ pub struct Ctx {
     pub copied: Option<u64>
     /// The `<details>` the reader opened or closed.
     pub toggled: view Set<u64>
+    pub diagrams: view Vec<reader.diagram.Laid>
     /// The picture in this row that's open large.
     pub zoomed: Option<u64>
     pub tips: view kit.Tips
@@ -165,6 +166,14 @@ pub fn blocks(c: Ctx, mut pen: kit.Pen, mut n: u64, list: [doc.Block], width: f3
     }
 }
 
+/// A diagram, or its source when `diagrams` doesn't draw it.
+priv fn diagram(c: Ctx, mut pen: kit.Pen, src: str, scene: Option<diagrams.Scene>, width: f32, mut v: ui.View<reader.Msg>) {
+    if scene is .Some(s) {
+        pen.skip(1)
+        reader.diagram.draw(c, s, width, mut v)
+    } else { code(c, mut pen, src, "mermaid", .Whole, .None, src, width, mut v) }
+}
+
 pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink: ui.Color, depth: u64, mut v: ui.View<reader.Msg>) {
     let p = c.p
     let st = c.st
@@ -182,10 +191,16 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
         }
         .Paragraph(inlines) => paragraph(c, mut pen, inlines, 400.0, ink, width, mut v)
         .Code(chunk) => code(c, mut pen, chunk.text().to_owned(), chunk.source.lang, chunk.part, .Some(chunk.source.id), chunk.source.text, width, mut v)
-        .Mermaid(src) => if reader.diagram.scene(c, src, width, mut v) is .Some(s) {
-            pen.skip(1)
-            reader.diagram.draw(c, s, width, mut v)
-        } else { code(c, mut pen, src, "mermaid", .Whole, .None, src, width, mut v) }
+        .Mermaid(src) => {
+            let of = reader.diagram.setting(c, width, mut v)
+            if c.diagrams.find_index({ l => l.of == of && l.src == src }) is .Some(i) {
+                diagram(c, mut pen, src, c.diagrams[i].scene, width, mut v)
+            } else {
+                let scene = reader.diagram.scene(c, src, width, mut v)
+                diagram(c, mut pen, src, scene, width, mut v)
+                v.tell(.Diagram(reader.diagram.Laid { src: src.clone(), of, scene: move scene }))
+            }
+        }
         .Math(tex) => {
             let size = st.math_size()
             let key = c.media.formula(media.math_key(tex, p.id, size), if c.media.before is .Some(old) { .Some(media.math_key(tex, old, size)) } else { .None })

@@ -68,6 +68,10 @@ pub fn srgb_u8_to_linear(v: u8) -> f32 {
 @budget(max_heap_allocs: 0)
 pub fn linear_to_srgb_u8(v: f32) -> u8 {
     let c: f32 = clamp01(v)
+    // Most colours were bytes to begin with, and `pow` is slow.
+    let at: u64 = 0
+    for step in [128u64, 64, 32, 16, 8, 4, 2, 1] { if SRGB_U8_TO_LINEAR[at + step] <= c { at += step } }
+    if SRGB_U8_TO_LINEAR[at] == c { return at.to_u8() }
     let s: f32 = if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }
     let k: f32 = clamp01(s)
     (k * 255.0 + 0.5).to_u8()

@@ -1275,6 +1275,7 @@ priv fn flush_with_flags(mut sh: ui.Window, text_bytes: [u8], kind: ui.engine.Fr
     let tris = sh.core.fb.tris.len()
     let icons = sh.core.fb.icons.len()
     let args = sh.core.present_args(eff_kind, active)
+    if onscreen && sh.core.presents_same(args) { extra_flags = extra_flags | ui.PRESENT_SAME }
     sh.core.last_present_flags = args.flags | extra_flags
     if onscreen { sh.last_onscreen_active = active }
     let prev = ui.WindowHost.gpu_fence(sh.core.host_handle(), 0)
@@ -1292,7 +1293,10 @@ priv fn flush_with_flags(mut sh: ui.Window, text_bytes: [u8], kind: ui.engine.Fr
         args.flags | extra_flags,
         args.sidebar_w_milli,
     )
-    if onscreen { sh.core.restore_auto_loose() }
+    if onscreen {
+        sh.core.note_presented(args, us)
+        sh.core.restore_auto_loose()
+    }
     sh.core.clear_submit(req_flags)
     let handle = sh.core.host_handle()
     sh.core.gpu.finish(handle, fence, prev)
@@ -1370,8 +1374,10 @@ pub fn Window.close(mut sh: ui.Window) needs { ui.WindowHost } {
 impl ui.engine.Backend for ui.Window {
     fn present(mut sh: ui.Window, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind) {
         if !sh.defer_encode {
-            sh.core.encode(decl, shown, kind)
+            if !(out.stands && sh.core.encode_again(kind)) { sh.core.encode(decl, shown, kind) }
             stage_overlay_hits(mut sh, decl.has_overlay, out.hits.view_of())
+        } else {
+            sh.core.skip_encode()
         }
     }
     fn access(mut sh: ui.Window, a: ui.engine.Access) {

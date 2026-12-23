@@ -116,7 +116,7 @@ priv fn read_range(mut r: Reader, range: md.Span, batch: md.Batch, mut sc: md.In
 priv fn finish_reader(move reader: Reader) -> Vec<Block> {
     paragraph_blocks(std.mem.take(mut reader.paragraph), mut reader.current.blocks)
     if !trim(reader.flat).is_empty() {
-        reader.current.blocks.push(.Paragraph([.Text(std.mem.take(mut reader.flat))]))
+        add(mut reader.current.blocks, .Paragraph([.Text(std.mem.take(mut reader.flat))]))
     }
     close_all(mut reader)
     reader.current.blocks
@@ -126,7 +126,7 @@ priv fn close_details(mut r: Reader) {
     let .Ok(d) = try r.current.disclosures.pop() else { return }
     let blocks = std.mem.replace(mut r.current.blocks, move d.parent)
     let summary: Vec<Inline> = if d.summary.is_empty() { [.Text("Details")] } else { d.summary }
-    r.current.blocks.push(.Details { id: d.id, open: d.open, summary, blocks })
+    add(mut r.current.blocks, .Details { id: d.id, open: d.open, summary, blocks })
     r.nesting -= 1
 }
 
@@ -142,10 +142,10 @@ priv fn start_container(mut r: Reader, move frame: Frame) {
 
 priv fn end_item(mut r: Reader) {
     close_all(mut r)
-    let blocks = std.mem.take(mut r.current.blocks)
+    let blocks = snug(std.mem.take(mut r.current.blocks))
     let n = r.current.defs.len()
     if n > 0 { r.current.defs[n - 1].details.push(move blocks) }
-    else { r.current.list.items.push(Item { blocks, task: r.current.task }) }
+    else { add(mut r.current.list.items, Item { blocks, task: r.current.task }) }
 }
 
 priv fn end_container(mut r: Reader) {
@@ -157,10 +157,14 @@ priv fn end_container(mut r: Reader) {
     let parent = r.frames.pop() ?? Frame {}
     let frame = std.mem.replace(mut r.current, move parent)
     r.nesting -= 1
-    if !frame.defs.is_empty() { r.current.blocks.push(.Definitions(frame.defs)) }
-    else if !frame.quote { r.current.blocks.push(.List(frame.list)) }
-    else if frame.alert is .Some(kind) { r.current.blocks.push(.Alert(kind, frame.title, frame.blocks)) }
-    else { r.current.blocks.push(.Quote(frame.blocks)) }
+    frame.blocks = snug(std.mem.take(mut frame.blocks))
+    if !frame.defs.is_empty() { add(mut r.current.blocks, .Definitions(frame.defs)) }
+    else if !frame.quote {
+        frame.list.items = snug(std.mem.take(mut frame.list.items))
+        add(mut r.current.blocks, .List(frame.list))
+    }
+    else if frame.alert is .Some(kind) { add(mut r.current.blocks, .Alert(kind, frame.title, frame.blocks)) }
+    else { add(mut r.current.blocks, .Quote(frame.blocks)) }
 }
 
 priv fn table_row(mut sc: md.Inlines, text: [u8], n: u64, mut ctx: Ctx) -> Vec<Vec<Inline>> {
@@ -192,6 +196,9 @@ priv fn table_block(mut sc: md.Inlines, text: [u8], cols: [md.TableColumn], star
         t.rows.push(table_row(mut sc, text[at..end], cols.len(), mut ctx))
         at = end + 1
     }
+    t.aligns = snug(std.mem.take(mut t.aligns))
+    t.head = snug(std.mem.take(mut t.head))
+    t.rows = snug(std.mem.take(mut t.rows))
     .Table(t)
 }
 
@@ -254,7 +261,7 @@ priv fn end_containers(mut r: Reader, count: u64) {
     let skip = std.num.min(count, r.overflow)
     r.overflow -= skip
     if skip == count { return }
-    if !trim(r.flat).is_empty() { r.current.blocks.push(.Paragraph([.Text(std.mem.take(mut r.flat))])) }
+    if !trim(r.flat).is_empty() { add(mut r.current.blocks, .Paragraph([.Text(std.mem.take(mut r.flat))])) }
     for _ in skip..count { end_container(mut r) }
 }
 
@@ -299,14 +306,14 @@ priv fn event(mut r: Reader, ev: md.Block, batch: md.Batch, mut sc: md.Inlines, 
         .EndItem => end_item(mut r)
         .Heading { level, text } => {
             let xs = inlines(mut sc, text.slice(batch.text), false, mut ctx)
-            r.current.blocks.push(.Heading { level: level.to_u8(), inlines: xs })
+            add(mut r.current.blocks, .Heading { level: level.to_u8(), inlines: xs })
         }
-        .Code { info, text } => r.current.blocks.push(code_block(info.slice(batch.text), text.slice(batch.text), mut ctx))
+        .Code { info, text } => add(mut r.current.blocks, code_block(info.slice(batch.text), text.slice(batch.text), mut ctx))
         .Table { text, layout } => {
             let cols = batch.columns[layout.start..layout.end]
-            r.current.blocks.push(table_block(mut sc, text.slice(batch.text), cols, layout.body, mut ctx))
+            add(mut r.current.blocks, table_block(mut sc, text.slice(batch.text), cols, layout.body, mut ctx))
         }
-        .Rule => r.current.blocks.push(.Rule)
+        .Rule => add(mut r.current.blocks, .Rule)
         .Raw(text) => disclosures(mut r, std.text.from_utf8_lossy(text.slice(batch.text)), mut ctx)
         _ => ()
     }

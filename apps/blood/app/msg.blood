@@ -25,6 +25,8 @@ pub enum Msg {
     Dropped(Vec<str>)
     /// Something is due: the next pass over the windows sees to it.
     Woken
+    /// A caret's next turn is due. The one wake that no window is built again for.
+    Blinked
 }
 
 /// A message and the window it came from.
@@ -32,7 +34,7 @@ pub struct Event { pub window: u64, pub msg: Msg }
 
 fn handle(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs } {
     // Anything done takes the tip down, until the pointer comes back.
-    if !(m is .Tip(_) | .Changed(_) | .Woken | .Frame(.Tab(.Leave)) | .Themes(.Leave(_)) | .Reader(_, .Tip(_) | .Rows(.Under { .. } | .Drawn { .. }))) { s.tips.dismiss() }
+    if !(m is .Tip(_) | .Changed(_) | .Woken | .Blinked | .Frame(.Tab(.Leave)) | .Themes(.Leave(_)) | .Reader(_, .Tip(_) | .Diagram(_) | .Rows(.Under { .. } | .Drawn { .. }))) { s.tips.dismiss() }
     match move m {
         .Run(cmd) => s.run(mut g, move cmd, mut tx)
         .Key(key, mods, repeat) => {
@@ -73,6 +75,6 @@ fn handle(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs
             g.windows.set_focused(s.key, info.focused)
         }
         .Dropped(paths) => s.open_paths(mut g, paths)
-        .Woken => {}
+        .Woken | .Blinked => {}
     }
 }
