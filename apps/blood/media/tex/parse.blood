@@ -927,7 +927,7 @@ priv fn is_delimiter_name(name: str) -> bool {
 }
 
 priv fn delim_from_text(raw: str) -> Delimiter fails { ParseError } {
-    let s = trim(raw)
+    let s = doc.trim(raw)
     if s.is_empty() || s == "." || s == "\\." { return .Empty }
     let count: u64 = 0
     let only: u32 = 0
@@ -947,7 +947,7 @@ priv fn delim_from_text(raw: str) -> Delimiter fails { ParseError } {
 }
 
 priv fn parse_tex_dim(raw: str) -> Dim fails { ParseError } {
-    let s = trim(raw)
+    let s = doc.trim(raw)
     if s.is_empty() { fail ParseError.Malformed("empty dimension") }
     let i: u64 = 0
     if i < s.len() && (s.byte(i) == '+' || s.byte(i) == '-') { i += 1 }
@@ -961,7 +961,7 @@ priv fn parse_tex_dim(raw: str) -> Dim fails { ParseError } {
     }
     if !has_digit || points > 1 { fail ParseError.Malformed("invalid dimension `$s`") }
     let num = Dim.parse(s[..i])
-    let unit = trim(s[i..])
+    let unit = doc.trim(s[i..])
     // `Dim.in_em` is the one definition of the units (em, mu, pt, bp).
     let .Some(dim) = num.in_em(unit) else { fail ParseError.Unsupported("dimension unit $unit") }
     // A number too large for the exact rational is NaN, which prints as

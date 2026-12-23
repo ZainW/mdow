@@ -194,14 +194,14 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
                     pen.skip(1)
                     v.row("math", ui.Box { w: .Fixed(width), justify: .Center }) { mut v =>
                         v.col("formula", ui.Box { w: .Hug }) { mut v =>
-                            kit.say(mut v, reader.inline.trim(tex).to_owned(), 0u8, "img")
+                            kit.say(mut v, doc.trim(tex).to_owned(), 0u8, "img")
                             picture(mut v, "math", image, fit((at[0], at[1]), width), p)
                         }
                     }
                 }
                 .Some(.Failed(_)) => code(c, mut pen, tex, "latex", .Whole, .None, tex, width, mut v)
                 _ => {
-                    let flat = reader.inline.Flat { text: reader.inline.trim(tex).to_owned() }
+                    let flat = reader.inline.Flat { text: doc.trim(tex).to_owned() }
                     let _ = text(c, mut pen, flat, Setting { ty: st.code_type(st.code_size()), ink: p.secondary, width, align: .Center }, mut v)
                 }
             }
@@ -567,7 +567,7 @@ priv fn pictures(c: Ctx, mut pen: kit.Pen, mut n: u64, images: [doc.Image], widt
 }
 
 priv fn missing(i: doc.Image, width: f32, mut v: ui.View<reader.Msg>) -> Shot {
-    let label = reader.inline.trim(i.alt).to_owned()
+    let label = doc.trim(i.alt).to_owned()
     if label.is_empty() { label = i.src.name() }
     if label.is_empty() { label = "Image" }
     let wide = kit.width_of(mut v, label, kit.sans(12.0, kit.MEDIUM)) + 41.0
@@ -584,7 +584,7 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
         v.col("$id-open", at) { _ => {} }
         return
     }
-    let alt = reader.inline.trim(i.alt).to_owned()
+    let alt = doc.trim(i.alt).to_owned()
     v.stack(id, at) { mut v =>
         if i.link is .Some(link) {
             let said = if !s.missing.is_empty() { "Missing image: ${s.missing}" } else if alt.is_empty() { link.clone() } else { alt.clone() }

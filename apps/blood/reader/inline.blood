@@ -166,7 +166,7 @@ priv fn walk(inlines: [doc.Inline], st: InlineStyle, fmt: Fmt, mut out: Flat) {
                 out.links.push(Target { range: doc.Range { start, end: out.text.len() }, to: url.clone() })
             }
             .Image { src, alt } => {
-                let label = trim(alt).clone()
+                let label = doc.trim(alt).clone()
                 if label.is_empty() { label = src.name() }
                 if label.is_empty() { label = "image" }
                 out.text.push(label)
@@ -238,23 +238,6 @@ priv fn script(c: std.text.Char, sup: bool) -> Option<std.text.Char> {
         at -= 1
     }
     .None
-}
-
-/// Without the white space around it, as Rust's `trim` has it.
-pub fn trim(s: str) -> view str {
-    let start: u64 = 0
-    while start < s.len() {
-        let c = s.decode_char(start)
-        if !std.text.is_whitespace(c.c) { break }
-        start += c.len
-    }
-    let end = s.len()
-    while end > start {
-        let at = std.text.char_start_before(s, end)
-        if !std.text.is_whitespace(s.decode_char(at).c) { break }
-        end = at
-    }
-    s[start..end]
 }
 
 priv const COMMANDS: [(str, str); 118] = [

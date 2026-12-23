@@ -167,14 +167,14 @@ test "a selection stays in the group it starts in" {
     assert r.a.sel.text() == "One a\tOne b"
     // Beside a text by itself the pointer is still level with its letters.
     r.drag(1.0, 60.0, 14.0, 12.0)
-    assert "Two".starts_with(r.a.sel.text()) && r.a.sel.text().len() < 3 && !r.a.sel.is_empty()
+    assert "Two".starts_with(r.a.sel.text()) && r.a.sel.text().len() < 3 && !nothing_selected(r.a.sel)
     // All is all of the group.
     r.a.sel.select_group()
     let _ = r.settle()
     assert r.a.sel.text() == "Two"
     for (y, all) in [(36.0f32, "One a\tOne b"), (12.0f32, "Zero\nThree")] {
         r.drag(1.0, y, 1.0, y)
-        assert r.a.sel.is_empty() && r.a.sel.is_in(0)
+        assert nothing_selected(r.a.sel) && r.a.sel.is_in(0)
         r.a.sel.select_group()
         let _ = r.settle()
         assert r.a.sel.text() == all

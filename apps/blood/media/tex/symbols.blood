@@ -40,7 +40,7 @@ pub struct SymbolEntry {
 pub fn SymbolEntry.command_name(e: SymbolEntry) -> view str { latex_command_name(e.latex) }
 
 priv fn latex_command_name(latex: str) -> view str {
-    let t = trim(latex)
+    let t = doc.trim(latex)
     if t.starts_with("\\") {
         let rest: view str = t[1..]
         let n: u64 = 0
@@ -63,13 +63,13 @@ pub fn symbols() -> Vec<SymbolEntry> {
 }
 
 priv fn is_bare_latex(latex: str, name: str) -> bool {
-    let t = trim(latex)
+    let t = doc.trim(latex)
     t == name || (t.starts_with("\\") && t[1..] == name)
 }
 
 /// Find an entry by LaTeX spelling or command name. A leading backslash is optional.
 pub fn lookup(query: str) -> Option<SymbolEntry> {
-    let q = trim(query)
+    let q = doc.trim(query)
     let q_name = latex_command_name(q)
     for e in CATALOG {
         if e.latex == q { return .Some(e.clone()) }

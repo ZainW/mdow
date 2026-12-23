@@ -60,7 +60,6 @@ pub fn Selection.text(s: kit.Selection) -> view str from { s } { s.text }
 pub fn Selection.start(s: kit.Selection) -> Option<(u64, u32)> {
     if s.pane is .Some(pane) && s.row is .Some(row) { .Some((pane, row)) } else { .None }
 }
-pub fn Selection.is_empty(s: kit.Selection) -> bool { s.pane.is_none() || (!s.all && s.a0 == s.b1 && s.a1 == s.b0) }
 /// Whether the pointer is selecting now.
 pub fn Selection.dragging(s: kit.Selection) -> bool { s.held && s.dragged }
 
