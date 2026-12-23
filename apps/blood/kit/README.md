@@ -12,6 +12,13 @@ blood build kit.gallery.main -o /tmp/kit-gallery
 /tmp/kit-gallery out.png ../rune/assets/fonts kit/assets/mdow-icons.ttf
 ```
 
+The same program draws a page of a document, and times a long one:
+
+```sh
+/tmp/kit-gallery --reading out.png light    # or dark
+/tmp/kit-gallery --time 20000               # rows
+```
+
 Tests: `tools/test.sh kit`, from `apps/blood`.
 
 ## How a view is put together
@@ -73,17 +80,25 @@ Colours are `ui.Color`, linear like Rune's, so `mix` and `over` give Rune's numb
 | `ui(13.0, 400.0)`, `mono(12.0, MEDIUM)`, `serif(16.0, SEMIBOLD)` | `kit.sans(13.0, kit.REGULAR)`, `kit.mono(12.0, kit.MEDIUM)`, `kit.serif(16.0, kit.SEMIBOLD)` |
 | `.lines(1.5)` | `.lines(1.5)` (rounds to half points, as Rust's does) |
 | `.lh(pt)` | `.lh_pt(pt)` |
-| `.italic()` | `.slanted()` (Charis has real italics; Inter and Geist Mono lean 12 degrees, as in Rune) |
+| `.italic()` | `.slanted()` (all three families have italics of their own; a machine's font without one leans 12 degrees, as in Rune) |
 | `.features("'tnum' 1")` | `.tabular()` (Inter only; Geist Mono's figures are tabular already) |
 | `.weight(w)`, `.size(s)` | `.weighted(w)`, `.sized(s)` |
 | `MEDIUM`, `SEMIBOLD`, `BOLD` | `kit.MEDIUM`, `kit.SEMIBOLD`, `kit.BOLD` (and `kit.REGULAR`) |
 | `TextStyle::line_height()` | `ty.line_height()` (1.25 times the size unless set) |
-| `FONTS`, `FAMILIES`, `AppSpec.fonts` | `kit.register_fonts(mut sh, fonts_dir, icons_ttf)` once a window |
-| `.tracking(pt)` | none: see Gaps |
+| the document's font and its code font | `kit.reading(16.0, 400.0)`, `kit.code(14.0)` |
+| `FONTS`, `FAMILIES`, `AppSpec.fonts` | `kit.register_fonts(mut sh, fonts_dir, icons_ttf)` once a window; `fonts_dir` is `kit/assets/fonts` |
+| `BodyFont::family()`, `CodeFont::family()` | `kit.set_reading_fonts(mut sh, fonts_dir, "Georgia, Charter", "SystemMono")`: the first family of each list that Mdow carries or the machine has. False when a list had none, and then it is Charter or Geist Mono |
+| `.tracking(pt)` | `.tracked(pt)`, in anything `kit.lay` sets; not in `kit.label` and `kit.line` |
 
 A `kit.Type` is a value like `TextStyle`; `ty.font()` is the `ui.Font` for a raw `ui.Style`.
-Weights fall to the nearest of 400, 500, 600, 700. The face slots are 16 to 44
-(`kit.FACE_SANS`, `FACE_MONO`, `FACE_SERIF`, `FACE_ICONS`); your own fonts start at `kit.FACE_FREE`.
+Weights fall to the nearest of 400, 500, 600, 700. The face slots start at 16 (`kit.FACE_SANS`,
+`FACE_MONO`, `FACE_SERIF`, `FACE_READING`, `FACE_CODE`, `FACE_ICONS`); your own fonts start at
+`kit.FACE_FREE`. Call `set_reading_fonts` when the person picks a font and for each window opened;
+then raise `RowsLook.sizing`, since every height changes.
+
+A character a font lacks comes from Inter, then from DejaVu Sans, Noto Sans, Noto's two symbol
+fonts and whatever Fontconfig finds; emoji are drawn in colour and mathematical letters in Noto
+Sans Math. In code each takes whole cells. Nothing has to be asked for.
 
 ## Text (`text.blood`)
 
@@ -98,18 +113,106 @@ Weights fall to the nearest of 400, 500, 600, 700. The face slots are 16 to 44
 | `.wrap().max_lines(n)` | `kit.para_clamped(mut v, key, s, ty, c, width_pt, n)` |
 | `.wrap_anywhere()`, `.hanging_indent(pt)` | `kit.para_with(..., kit.Wrap { width, anywhere: true, hang: pt })` |
 | `rich(s, spans)`, `Span::new(range).color(c).font(f)` | `kit.rich(mut v, key, s, spans, ty, c, width_pt)` with `kit.Span { from, to, ty, color }` |
-| `.pill(range, PillStyle)`, markdown's inline code | `kit.Span { bg: fill, pad: 3.0, .. }` |
+| `.pill(range, PillStyle)` | `kit.Span { bg: fill, pad: 3.0, .. }`: the chip takes that room either side |
+| `Span::bg(c, pad)`, markdown's inline code and marks | `kit.Span { bg: fill, halo: 3.0, .. }`: the chip reaches that far and takes none |
+| `.baseline_offset(pt)` (small raised or lowered text) | `kit.Span { raise: pt, .. }`, below zero to lower it |
+| `InlineBox`, an inline formula or picture | `kit.Span { object: .Some(kit.Object { w, up, down, image }), .. }` over the words it is read and copied as; `up` and `down` are from the baseline |
+| `.align(..)` of a paragraph | `kit.Wrap { align: .Center, .. }` |
 | `.strike(range)` | `kit.Span { strike: true, .. }` |
-| a link in a paragraph | `kit.Span { link: n, underline: true, .. }` and `kit.link_at(spans, laid, x, y)` in the group's `on_input` |
-| `rune::text::measure(s, style)` | `kit.width_of(mut v, s, ty)` |
+| a link in a paragraph | `kit.Span { link: n, underline: true, under: line_color, .. }`; in a list `pen.text` follows it, elsewhere `kit.link_at(spans, laid, x, y)` in the group's `on_input` |
+| `rune::text::measure(s, style)` | `kit.width_of(mut v, s, ty)`; `kit.content_widths(mut v, s, spans, ty)` for a table's column (its widest word, its whole width) |
 | `.help_when_truncated(s)` | compare `kit.width_of` with the room you gave, then add the tip |
-| `.selectable()`, `.selection_group()` | `kit.Doc`: see "Selectable text" |
-| `.text_highlights(..)` (find) | `kit.paint_laid`'s `sel` range and colour, one call a highlight |
+| `.selectable()`, `.selection_group()` | `pen.text` in a `kit.rows`: see "A long page" |
+| `.text_highlights(..)` (find) | the `hits` of `pen.text`; outside a list, of `kit.paint_over` |
 
 `kit.para` and friends return the height they took, so a column of them can be laid out by hand.
 The lower layer is `kit.lay(mut v, text, spans, ty, wrap) -> kit.Laid` (lines and runs) and
 `kit.paint_laid(...)` (draws a `Laid` on the open group); `kit.index_at` and `kit.word_at` turn a
 point into a byte and a byte into a word.
+
+Paragraphs wrap as Rune's do, without a last line of one short word (its "pretty" wrap); code and
+`single` text don't. `Laid.width` is the widest line; `Laid.right` is how far right the words reach.
+
+## A long page (`rows.blood`, `page.blood`, `pen.blood`, `selection.blood`)
+
+Rune's `virtual_rows` in a scroll view, with its texts selectable. The app keeps a `kit.Rows` for
+each page and one `kit.Selection` for each window; `kit.rows` draws the rows near the view, takes
+every press, drag, wheel and key, and says what happened as a `kit.PageAct`.
+
+```blood
+fn page(s: State, mut v: ui.View<Msg>) {
+    kit.rows(mut v, "rows", s.list, s.sel, s.names, kit.RowsLook { pane: 1, version: s.version, sizing: s.zoom_steps, label: "notes.md", ink: s.ink },
+        { i => guess(s, i) }, { i => pieces(s, i) }, { move act => Msg.Page(move act) }, { mut v, mut pen, l, i => row(s, mut v, mut pen, l, i) })
+}
+
+fn row(s: State, mut v: ui.View<Msg>, mut pen: kit.Pen, l: kit.Rows, i: u64) {
+    let b: view Block = s.blocks[i]
+    let _ = pen.text(mut v, l, "t", b.text, b.spans, b.links, kit.reading(16.0, 400.0).lh_pt(25.0), s.color, kit.Wrap { width: 720.0 }, b.hits)
+}
+
+fn pieces(s: State, i: u64) -> Vec<kit.Piece> { [kit.Piece { text: s.blocks[i].text.clone() }] }
+
+// in `on`:
+.Page(act) => match move act {
+    .Rows(a) => s.list.apply(move a)
+    .Selection(a) => s.sel.apply(1, move a)
+    .Link(target) => open(mut s, target)
+    .Menu { row, text, at } => s.menu = .Some(kit.PopupMenu.under(at))
+}
+
+// in the run loop, after each step:
+if s.list.after_draw(mut scene) { scene.invalidate() }   // and draw again
+```
+
+The rules:
+
+- **Names.** `names[i]` is row `i`'s own number and stays with the block when others come and go;
+  the place read, heights and the selection follow it. Raise `version` when names or contents
+  change, `sizing` when a zoom, a font or the column's width does.
+- **The pen numbers a row's texts** in the order they are drawn, from 0. `pieces(i)` gives the
+  same texts in the same order for copying, drawn or not. A text that isn't drawn (a closed
+  part, a formula shown as a picture) is `pen.skip(1)` and `kit.Piece { hidden: true, .. }`.
+- **`pen.text` needs `l`**, the list `row` was handed, and returns the text's height. A span's
+  `link` is one more than the target's place in `links`.
+- **Closures are calls.** Blood refuses a block inside a closure it keeps ("unsupported
+  closure"), so write each as a call of a function of yours.
+- **`after_draw` is part of a frame.** It reads heights, lands asks and moves eases. A loop also
+  has to look at `scene.next_deadline_ns()`: what a draw tells the list is due at once by it.
+- **The app does the rest:** writes `Selection.text()` to the clipboard, sets the window's cursor
+  from `Rows.cursor()`, and shows `Rows.link_under()` as the tip.
+
+| Rust | Blood |
+|---|---|
+| `virtual_rows(n, estimate, row)` in `.scroll(..)` | `kit.rows(..)` |
+| `RowAnchor`, `anchors(n)` | `kit.Anchor { name, offset }`, `list.anchors(n)`: the rows at the top of the view, to keep a place across a reload |
+| `scroll_to_anchor`, `scroll_to(row, y)` | `list.scroll_to_anchor(a)`, `list.scroll_to(name, offset)` |
+| `scroll_center`, `scroll_center_highlight` | `list.scroll_center(name)`, `list.scroll_center_highlight(name)` (find's `current` hit in that row) |
+| `scroll_into_view`, to the top, to the end | `list.scroll_into_view(name)`, `list.scroll_top()`, `list.scroll_end()` |
+| `scroll_by(pt)`, a glide | `list.scroll_by(points, now) -> bool` (false at an edge), `list.glide(distance, seconds, now)`; `now` is the scene's clock in seconds; `list.moving()` |
+| `visible_range`, offset, content height | `list.visible() -> (first, last)`, `list.top_row()`, `list.offset()`, `list.total()`, `list.height(row)`, `list.view_height()` |
+| a page for another document | `list.reset()` |
+| `SelectionState`, `selected_text()` | `sel.text()`, `sel.start()` (the pane and the row's name), `sel.is_empty()`, `sel.dragging()` |
+| `select_all`, `clear` | `sel.select_all(pane)`, `sel.clear()` |
+| `.not_copied(range)`, cells of a table's row | `kit.Piece { uncopied: [range], .. }`, `kit.Piece { beside: true, .. }` (a tab before it) |
+| `.scroll_x()` on wide code or a table | `let part = pen.part(v, l, key, width, inner)`, then `part.show(mut v) { mut v => .. }` with `pen.text` inside |
+
+A wheel, Page Up and Down, Space, the arrows, Home and End, the scroll bar, double, triple and
+shift clicks, dragging past an edge and links are all the list's; the app gets no word of them but
+the acts above. `kit.PageInk` holds the colours of what it draws over the texts. Blood blends in
+linear light and Rune in sRGB: take translucent colours from `look.Palette`, which allows for it.
+
+## Pictures (`pictures.blood`)
+
+| Rust | Blood |
+|---|---|
+| `Image::from_rgba(..)` kept by the app | `pictures.put(key, move rgba, w, h) -> bool` on a `kit.Pictures`: straight-alpha RGBA, false when it's the wrong length. The same key again takes the new one's place |
+| dropping the `Image` | `pictures.drop(key)`, `pictures.keep({ key => still_wanted(key) })`, `pictures.close(mut sh)` with the window |
+| the upload | `pictures.sync(mut sh)` in the loop before each frame. Each picture goes up once |
+| `image(&img).radius(r).border(1.0, c)` | `kit.picture(mut v, key, pictures.id(name), ui.Size { w, h }, r, c)` |
+| a picture on a line of text | `pictures.id(name)` as a `kit.Object`'s `image` |
+
+Images belong to a window: keep a `kit.Pictures` for each. `id` is `ui.ImageId.none()` until the
+picture has been through `sync`, and drawing that draws nothing.
 
 ## Icons (`icon.blood`, `icons.blood`)
 
@@ -151,13 +254,13 @@ commit the font and `icons.blood`.
 | `.group_color(c)`, `.hover_group()` | `ui.Style { hover_color: .Some(c), inherit_hover: true }` on the child |
 | `.clip_rounded()`, `.clip_y()` | `ui.Style { clip_children: true }` |
 | `.absolute(x, y)`, `.pin(..)` | a `v.stack`, with the pinned child in a `Fill` box padded to its place; or `v.paint_rect` / `v.paint_text` for marks |
-| `.scroll(ScrollSpec)` | `v.scroll(key, ui.Box {..}) { .. }`; long lists use `kit.vlist` |
+| `.scroll(ScrollSpec)` | `v.scroll(key, ui.Box {..}) { .. }`; long lists use `kit.rows` |
 | `.hidden()` | don't declare it |
 | `.on_press(f)` | `v.on_click(msg)` after the node, or a kit control with a `msg` |
 | `.on_secondary_press`, `.on_middle_press`, `.on_double_press` | `v.on_input(\|e\| match e.kind { .Down { button: .Right, clicks } => .Send(msg), _ => .Pass })` |
 | `.on_drag(f)` | `v.on_drag(\|d\| ..)` |
 | `.on_key(f)` | `v.on_key(key, mods, msg)` on a node, `v.key(key, mods, msg)` for the window |
-| `.label(s)`, `.role(r)`, `.a11y_hidden()` | `v.describe(flags, s)` after the node, `v.decorative()`; roles are in "Accessibility" |
+| `.label(s)`, `.role(r)`, `.a11y_hidden()` | `v.describe(flags, s)` after the node, `v.name(s)`, `v.decorative()` |
 | `.cursor(Cursor::Pointer)` | none in `draw`: `Window.set_cursor` from the loop (see Gaps) |
 | `tx.instant()` | the default: nothing animates unless a `Style.transition` says so |
 | `tx.focus(key, ring)` | `cmds.focus(id)` in `on` |
@@ -196,12 +299,18 @@ Each of these is something a person would notice.
 
 - **A paragraph needs its width.** Rune wrapped text at whatever width layout gave it. Here the
   caller passes points. Get it wrong and text wraps short of its card or runs under its edge.
-- **Letter spacing.** `TextStyle.tracking` has no equivalent. Mrow sets −0.2 on the 5 and 8 point
-  initials in the smallest avatars; they draw a fifth of a point looser.
-- **About a thousand different words a window.** The toolkit's measure cache holds 1,024 strings;
-  a wrapped paragraph measures each word once. A window showing more than that many distinct
-  words at once (a very tall window of dense prose) wraps the overflow by estimated widths, so
-  some lines break a word early or late until it scrolls.
+- **Letter spacing in a one-line label.** `Type.tracked` works in paragraphs, not in `kit.label`.
+- **Text that runs both ways.** A paragraph written from the right aligns right and its words read
+  properly, but one that mixes the two isn't reordered as a whole: a full stop or a Latin word in
+  an Arabic line may stand on the wrong side.
+- **A hair of space by symbols.** Rune keeps arrows and signs from another font from touching the
+  letter beside them, by up to about 0.4 points. Here they stand as the font says.
+- **Fallback fonts and coloured emoji are Linux's.** The Mac and Windows hosts do as they did.
+  Colour fonts made of outlines (not pictures) draw nothing in colour.
+- **Selecting doesn't scroll sideways** in a wide block, and a wide block shows no bar.
+- **Going to a row far off may take a second frame**: its height was a guess until it was drawn.
+- **A double click takes a whole run of Chinese or Japanese**, which Rune cuts into words. Prose in
+  letters and digits divides as Unicode says.
 - **Grow factors and margins.** Blood has `Fill` and `Hug`, no `grow(2.0)` and no margins: two
   fills split evenly. Mrow's `flex_basis` and `w_frac` layouts need the width computed.
 - **One black shadow a node.** Rune stacks coloured shadows. Mrow's are single and black, so
