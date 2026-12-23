@@ -7,6 +7,8 @@ pub enum About {
     Heading(str)
     /// The document: the code block under the pointer, and the text selected.
     Reader { code: Option<str>, selected: Option<str> }
+    /// Words of the companion's: the link under the pointer, and what's selected.
+    Words { link: str, selected: str }
     /// A file in the sidebar, whether from Recents, and its page's address if it's Notion's.
     File { path: str, recent: bool, page: Option<str> }
     More
@@ -33,6 +35,19 @@ pub fn reader(mut s: mdow.App, code: Option<str>, at: ui.Rect) {
     }
     menu.push(item("all", "Select All"))
     s.popup = .Some(Popup { menu: move menu, about: .Reader { code: code.clone(), selected: move selected } })
+}
+
+/// The menu of words in the companion: the link under the pointer, and copying the selection.
+pub fn words(mut s: mdow.App, link: str, at: ui.Rect) {
+    let selected = s.selection.text().to_owned()
+    let menu = kit.PopupMenu.at(at.x, at.y)
+    if !link.is_empty() {
+        menu.push(item("open", "Open Link"))
+        menu.push(item("link", "Copy Link"))
+        menu.push(kit.PopupItem.line())
+    }
+    menu.push(kit.PopupItem { enabled: !selected.is_empty(), ..item("copy", "Copy") })
+    s.popup = .Some(Popup { menu: move menu, about: .Words { link: link.clone(), selected: move selected } })
 }
 
 /// A file's context menu in the sidebar; `recent` adds the Recents items.
@@ -88,6 +103,12 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
                 tx.open_url(url)
             }
             "all" => { let _ = s.select_all() }
+            _ => {}
+        }
+        .Words { link, selected } => match id {
+            "open" => mdow.companion_view.open_link(mut g, mut s, link, mut tx)
+            "link" => tx.copy_text(link.clone())
+            "copy" => tx.copy_text(selected.clone())
             _ => {}
         }
         .File { path, page, .. } => match id {

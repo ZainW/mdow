@@ -94,6 +94,7 @@ fn role_of(s: ui.engine.Sem) -> Option<u32> {
         .Button => .Some(atspi.BUTTON)
         .Cell => .Some(atspi.TABLE_CELL)
         .Checkbox => .Some(atspi.CHECK_BOX)
+        .Code => .Some(atspi.STATIC)
         .Columnheader => .Some(atspi.COLUMN_HEADER)
         .Combobox => .Some(atspi.COMBO_BOX)
         .Complementary | .Search => .Some(atspi.LANDMARK)

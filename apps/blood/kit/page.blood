@@ -10,8 +10,9 @@ pub enum PageAct {
     /// A link was clicked, by its target.
     Link(str)
     /// A secondary press: the row it is in, by its place, the text nearest it, and where, in the
-    /// window, with what the zone it is in holds.
-    Menu { row: u64, text: u32, at: ui.Rect, holds: Option<str> }
+    /// window, with what the zone it is in holds, whether it is on that text's own box, and the target
+    /// of the link it is on.
+    Menu { row: u64, text: u32, at: ui.Rect, holds: Option<str>, on: bool, link: str }
 }
 
 /// What the list is of and how it looks.
@@ -123,7 +124,7 @@ fn follow<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.R
     }
     if sel.held && sel.dragged {
         // The page may have moved under a pointer that stays where it is.
-        if l.reach(sel.x, sel.y, sel.grain) is .Some((from, to)) && (from != sel.b0 || to != sel.b1) {
+        if l.reach(sel.x, sel.y, sel.grain, .Some(sel.a0)) is .Some((from, to)) && (from != sel.b0 || to != sel.b1) {
             v.tell(send(.Selection(.Drag { from, to, x: sel.x, y: sel.y })))
         }
     }
@@ -134,8 +135,9 @@ fn follow<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.R
     }
 }
 
-/// The text nearest `(x, y)` of the view, and that point from its top left.
-fn Rows.text_near(l: kit.Rows, x: f32, y: f32) -> Option<(u64, f32, f32)> {
+/// The text nearest `(x, y)` of the view, and that point from its top left: any, or one that a
+/// selection from `from` may reach.
+fn Rows.text_near(l: kit.Rows, x: f32, y: f32, from: Option<kit.Caret>) -> Option<(u64, f32, f32)> {
     let best: Option<(u64, f32, f32)> = .None
     let least: f32 = 1.0e12
     let name = 0xFFFFFFFFu32
@@ -143,6 +145,7 @@ fn Rows.text_near(l: kit.Rows, x: f32, y: f32) -> Option<(u64, f32, f32)> {
     for i in 0..l.texts.len() {
         let t: view kit.RowText = l.texts[i]
         if !t.placed { continue }
+        if from is .Some(c) && (t.group != c.group || (c.group != 0u32 && t.name != c.name) || (c.group == ALONE && t.index != c.text)) { continue }
         if t.name != name || i == 0 {
             let .Some(k) = l.index_of(t.name) else { continue }
             name = t.name
@@ -161,19 +164,20 @@ fn Rows.text_near(l: kit.Rows, x: f32, y: f32) -> Option<(u64, f32, f32)> {
 }
 
 /// What a press or a drag at `(x, y)` takes: a place, or the word or line around it.
-fn Rows.reach(l: kit.Rows, x: f32, y: f32, grain: u32) -> Option<(kit.Caret, kit.Caret)> {
-    let .Some((i, px, py)) = l.text_near(x, y) else { return .None }
+fn Rows.reach(l: kit.Rows, x: f32, y: f32, grain: u32, from: Option<kit.Caret>) -> Option<(kit.Caret, kit.Caret)> {
+    let .Some((i, px, py)) = l.text_near(x, y, from) else { return .None }
     let t: view kit.RowText = l.texts[i]
-    // Under a row's last text is after it, and over its first before it.
-    let byte = if py >= t.laid.tall { t.text.len().to_u32() } else if py < 0.0 { 0u32 } else { t.byte_at(px, py) }
+    // Under a row's last text is after it, and over its first before it. Beside a text by itself is
+    // still level with the pointer.
+    let byte = if t.group == ALONE { t.byte_at(px, py) } else if py >= t.laid.tall { t.text.len().to_u32() } else if py < 0.0 { 0u32 } else { t.byte_at(px, py) }
     let r = if grain == 2u32 { word_at(t.text, byte.to_u64()) } else if grain > 2u32 { line_of(t.text, byte.to_u64()) } else { kit.Range { from: byte.to_u64(), to: byte.to_u64() } }
-    .Some((kit.Caret { name: t.name, text: t.index, at: r.from.to_u32() }, kit.Caret { name: t.name, text: t.index, at: r.to.to_u32() }))
+    .Some((kit.Caret { name: t.name, text: t.index, at: r.from.to_u32(), group: t.group }, kit.Caret { name: t.name, text: t.index, at: r.to.to_u32(), group: t.group }))
 }
 
 /// Whether a press at `(x, y)` starts a selection: one on a text's box or its bullet does, and with
 /// `gaps` a drag from between texts.
 fn Rows.starts_at(l: kit.Rows, x: f32, y: f32, grain: u32, gaps: bool) -> bool {
-    let .Some((i, px, py)) = l.text_near(x, y) else { return false }
+    let .Some((i, px, py)) = l.text_near(x, y, .None) else { return false }
     let t: view kit.RowText = l.texts[i]
     if py >= 0.0 && py < t.laid.tall && px >= 0.0 && px < t.w { return true }
     if px < 0.0 && px >= -t.bullet && py >= 0.0 && !t.laid.rows.is_empty() && py < t.laid.rows[0].h { return true }
@@ -191,7 +195,7 @@ fn line_of(text: str, at: u64) -> kit.Range {
 
 /// What the pointer is over at `(x, y)` of the view.
 fn Rows.what_is_at(l: kit.Rows, x: f32, y: f32) -> kit.Under {
-    let .Some((i, px, py)) = l.text_near(x, y) else { return kit.Under.Page }
+    let .Some((i, px, py)) = l.text_near(x, y, .None) else { return kit.Under.Page }
     let t: view kit.RowText = l.texts[i]
     if t.link_at(px, py) is .Some(k) { return kit.Under.Link(t.name, t.index, k) }
     if t.covers(px, py) { kit.Under.Text } else { kit.Under.Page }
@@ -242,13 +246,13 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 if !(button is .Left) { return ui.Reply.Pass }
                 let grain = if clicks == 0u32 { 1u32 } else { (clicks - 1u32) % 3u32 + 1u32 }
                 if !l.starts_at(e.x, e.y, grain, look.from_gaps) { return ui.Reply.Send(send(.Selection(.Clear))) }
-                let .Some((from, to)) = l.reach(e.x, e.y, grain) else { return ui.Reply.Send(send(.Selection(.Clear))) }
+                let .Some((from, to)) = l.reach(e.x, e.y, grain, if e.mods.shift && sel.pane == .Some(look.pane) { .Some(sel.a0) } else { .None }) else { return ui.Reply.Send(send(.Selection(.Clear))) }
                 let link = if grain == 1u32 && !e.mods.shift { l.link_to(l.what_is_at(e.x, e.y)) } else { "" }
                 ui.Reply.Send(send(.Selection(.Press { from, to, grain, extend: e.mods.shift, x: e.x, y: e.y, link })))
             }
             .Move => {
                 if sel.held && sel.pane == .Some(look.pane) {
-                    let .Some((from, to)) = l.reach(e.x, e.y, sel.grain) else { return ui.Reply.Take }
+                    let .Some((from, to)) = l.reach(e.x, e.y, sel.grain, .Some(sel.a0)) else { return ui.Reply.Take }
                     return ui.Reply.Send(send(.Selection(.Drag { from, to, x: e.x, y: e.y })))
                 }
                 let what = l.what_is_at(e.x, e.y)
@@ -281,7 +285,7 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
 /// Where the line of a link that the pointer is on stands in the window.
 fn Rows.link_box(l: kit.Rows, what: kit.Under, e: ui.InputEvent) -> ui.Rect {
     let .Link(_, _, link) = what else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
-    let .Some((i, px, py)) = l.text_near(e.x, e.y) else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let .Some((i, px, py)) = l.text_near(e.x, e.y, .None) else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
     let t: view kit.RowText = l.texts[i]
     let to = t.links[link.to_u64()]
     let line = line_at(t.laid, py)
@@ -327,10 +331,10 @@ priv const BAR_WIDEN: ui.motion.Token = ui.motion.Token { enter: ui.motion.Sprin
 /// The menu for a press beside the rows or in them, about the text nearest to it.
 fn Rows.menu_at(l: kit.Rows, e: ui.InputEvent) -> Option<kit.PageAct> {
     if l.row_at(e.y).is_none() { return .None }
-    let .Some((i, _, _)) = l.text_near(e.x, e.y) else { return .None }
+    let .Some((i, _, _)) = l.text_near(e.x, e.y, .None) else { return .None }
     let at = ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)
     let holds: Option<str> = if l.zone_at(e.x, e.y) is .Some(z) { .Some(l.zones[z].holds.clone()) } else { .None }
-    .Some(.Menu { row: l.index_of(l.texts[i].name) ?? 0, text: l.texts[i].index, at, holds })
+    .Some(.Menu { row: l.index_of(l.texts[i].name) ?? 0, text: l.texts[i].index, at, holds, on: l.starts_at(e.x, e.y, 2u32, false), link: l.link_to(l.what_is_at(e.x, e.y)) })
 }
 
 /// The bar over the page's right edge: unseen until the page is scrolled or the pointer is on it.

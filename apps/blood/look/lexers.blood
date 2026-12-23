@@ -4,7 +4,7 @@ namespace look
 
 /// `rune_kit::syntax::Syntax`.
 @derive(Copy, Eq, Hash, Show)
-priv enum Syntax {
+pub enum Syntax {
     Keyword, String, Number, Comment, Type, Function, Property, Punctuation
     Inserted, Deleted, Parameter, Heading, Link, Operator, Regex, Attribute, Variable
 }

@@ -12,8 +12,9 @@ struct Target { from: u32, to_byte: u32, to: str }
 /// same text uses again.
 pub struct RowText {
     name: u32
-    /// Its place among the row's texts.
+    /// Its place among the row's texts, and the group it is of (`Pen.group`).
     index: u32
+    group: u32
     id: ui.Id
     /// Of everything but the text that its setting depends on.
     stamp: u64
@@ -88,6 +89,14 @@ pub struct PageInk {
     pub thumb_rest: ui.Color
 }
 
+/// An object of a text that has no picture: its span's place among the text's spans, where it
+/// stands from the text's top left, and how much of it shows while its words fade in.
+@derive(Copy)
+pub struct Held { pub span: u64, pub at: ui.Rect, pub shown: f32 }
+
+/// The group of a text by itself, as Rune's `selectable` texts are outside a `selection_group`.
+pub const ALONE: u32 = 0xFFFFFFFFu32
+
 /// Draws one row's texts. The list hands a new one to each row: it counts the texts, so that find,
 /// selection and copying mean the same one by the same number, and draws the selection.
 pub struct Pen {
@@ -107,6 +116,9 @@ pub struct Pen {
     view: f32
     /// Pixels to a point.
     scale: f32
+    /// The group the next texts are of, which a selection that starts in one of them stays in: Rune's
+    /// `selection_group`. 0 is the list's, from row to row; any other is the row's own, or `kit.ALONE`.
+    pub group: u32 = 0u32
     /// The next text is a heading of this level, or 0.
     level: u64 = 0
     /// How wide the bullet the next text comes after is.
@@ -123,6 +135,9 @@ pub struct Pen {
     zones: Vec<kit.Zone> = []
     grids: Vec<kit.Grid> = []
     current: Option<(u32, u32, f32, f32)> = .None
+    /// The objects of the last text that have no picture. Its caller draws them, in one stack with it:
+    /// Rune's `El.inline`.
+    pub held: Vec<kit.Held> = []
 }
 
 /// How many texts the row has so far: the number the next one gets.
@@ -260,16 +275,17 @@ pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: 
     let had = pen.had
     if had >= l.texts.len() || l.texts[had].name != pen.name || l.texts[had].index != index { had = rows_text(l, pen.name, index) }
     pen.had = had + 1
-    let sel = covered(pen.span, pen.row, index, text.len())
+    let sel = covered(pen.span, pen.row, index, pen.group, text.len())
+    let at = if had < l.texts.len() && l.texts[had].placed { (l.texts[had].x, l.texts[had].y) } else { (0.0f32, 0.0f32) }
     let bullet = std.mem.replace(mut pen.bullet, 0.0)
-    if had < l.texts.len() && l.texts[had].stamp == stamp && l.texts[had].bullet == bullet && l.texts[had].text == text {
-        let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, l.texts[had].laid, sel, hits, links, follow)
+    if had < l.texts.len() && l.texts[had].stamp == stamp && l.texts[had].bullet == bullet && l.texts[had].group == pen.group && l.texts[had].text == text {
+        let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, l.texts[had].laid, sel, at, hits, links, follow)
         if l.texts[had].id != id { pen.texts.push(kit.RowText { id, ..l.texts[had].clone() }) }
         return l.texts[had].laid.tall
     }
     let laid = lay(mut v, text, spans, ty, wrap)
     let tall = laid.tall
-    let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, laid, sel, hits, links, follow)
+    let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, laid, sel, at, hits, links, follow)
     let stops = stops_of(mut v, text, spans, ty, laid)
     let to: Vec<kit.Target> = []
     for i in 0..links.len() {
@@ -281,12 +297,12 @@ pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: 
         } }
         to.push(kit.Target { from: from.to_u32(), to_byte: end.to_u32(), to: links[i].clone() })
     }
-    pen.texts.push(kit.RowText { name: pen.name, index, id, stamp, text: text.clone(), laid: move laid, w: wrap.width, bullet, stops: move stops, links: move to })
+    pen.texts.push(kit.RowText { name: pen.name, index, group: pen.group, id, stamp, text: text.clone(), laid: move laid, w: wrap.width, bullet, stops: move stops, links: move to })
     tall
 }
 
 fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span], index: u32, ty: kit.Type, color: ui.Color,
-    wrap: kit.Wrap, laid: kit.Laid, sel: kit.Range, hits: [kit.Hit],
+    wrap: kit.Wrap, laid: kit.Laid, sel: kit.Range, at: (f32, f32), hits: [kit.Hit],
     links: [str], follow: |str| -> Option<Msg>) -> ui.Id {
     for h in hits {
         if !h.current || laid.rows.is_empty() { continue }
@@ -296,9 +312,18 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
     }
     let over = kit.Over {
         sel, sel_color: pen.ink.selection, sel_written: pen.ink.selecting, ground: pen.ink.ground, radius: pen.ink.radius, hit_color: pen.ink.hit, current_color: pen.ink.current
-        hit_ink: pen.ink.hit_ink, current_ink: pen.ink.current_ink
+        hit_ink: pen.ink.hit_ink, current_ink: pen.ink.current_ink, x: at.0, y: at.1
     }
     let id = ui.Id.none()
+    if !pen.held.is_empty() { pen.held = [] }
+    for s in laid.segs {
+        if s.span == NO_SPAN { continue }
+        let sp = spans[s.span.to_u64()]
+        let .Some(o) = sp.object else { continue }
+        if !o.image.is_none() { continue }
+        let at = ui.Rect.new(s.x, laid.rows[s.line.to_u64()].base - sp.raise - o.up, o.w, o.up + o.down)
+        pen.held.push(kit.Held { span: s.span.to_u64(), at, shown: part_shown(pen.coming(index), s.from) })
+    }
     v.stack(key, ui.Box { w: .Fixed(if wrap.single { std.num.max<f32>(laid.width, wrap.width) } else { wrap.width }), h: .Fixed(laid.tall) }) { mut v =>
         id = v.scope_id()
         // Before any child: after one, that child would be described.

@@ -159,8 +159,7 @@ pub fn cursor(w: ui.Scene<mdow.Event>, s: mdow.App) -> ui.PointerCursor {
         let shape = pane.list.cursor()
         if shape != .Default { return shape }
     }
-    if s.companion.open { return s.companion_panel.list.cursor() }
-    .Default
+    mdow.companion_view.cursor(s)
 }
 
 /// Everything in the window `s`: its panel, or its header, sidebar, card and what floats over them.

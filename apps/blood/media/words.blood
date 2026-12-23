@@ -421,7 +421,7 @@ priv fn number(s: str) -> Option<f32> {
 
 /// Takes `name: value` into `t` when it's one of the four things words are set by.
 priv fn Type.take(mut t: Type, name: str, value: str) {
-    let v = media.tex.trim(value)
+    let v = doc.trim(value)
     if name == "font-family" {
         t.family = "${v}"
     } else if name == "font-size" {
@@ -442,7 +442,7 @@ priv fn Type.inside(t: Type, token: xml.Token, buf: [u8]) -> Type {
     if token.attr(buf, "style") is .Some(a) {
         for rule in a.value(buf).split(";") {
             let colon: Option<u64> = try rule.find(":")
-            if colon is .Some(at) { own.take(media.tex.trim(rule[..at]), rule[at + 1..]) }
+            if colon is .Some(at) { own.take(doc.trim(rule[..at]), rule[at + 1..]) }
         }
     }
     own

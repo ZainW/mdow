@@ -299,7 +299,7 @@ pub fn App.leave_find(mut s: App, mut tx: Tx) {
 pub fn App.on_key(mut s: App, mut g: Shared, key: ui.KeyIn, mut tx: Tx) -> bool needs { std.sys.Fs } {
     let mods = mdow.menu.chord_mods(tx.mods)
     let plain = !mods.shift && !mods.opt && !mods.ctrl
-    if key is .Char { ch: 'a' } && mods.cmd && plain && !s.covered() { return s.select_all() }
+    if key is .Char { ch: 'a' } && mods.cmd && plain && !s.covered() { return mdow.companion_view.select_all(mut s) || s.select_all() }
     if key is .Escape {
         if std.mem.take(mut s.zoomed) is .Some(z) { tx.focus_when_shown(z.id(), tx.focus_visible) }
         else if s.sheet.is_some() { s.sheet = .None }
