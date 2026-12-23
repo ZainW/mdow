@@ -46,12 +46,11 @@ pub fn Perf.frame(mut p: Perf, s: mdow.App) needs { std.sys.Clock, std.sys.Stdio
         std.sys.Stdio.eprintln("MDOWDRAW ${ms(now - p.start, 3)} $kind ${s.media.loading()} $from $to")
     }
     if p.asked.take() is .Some((label, at)) { std.sys.Stdio.eprintln("MDOWPERF $label on screen ${ms(now - at, 1)}ms") }
-    let done = false
-    if p.bench is .Some(b) {
+    // Taken and put back: `if p.bench is .Some(b)` binds a copy, and what's done to it is lost.
+    if p.bench.take() is .Some(b) {
         b.stamps.push(now)
-        done = now > b.until
+        if now <= b.until { p.bench = .Some(move b) } else if pacing(b.stamps) is .Some(line) { std.sys.Stdio.eprintln(line) }
     }
-    if done && p.bench.take() is .Some(b) && pacing(b.stamps) is .Some(line) { std.sys.Stdio.eprintln(line) }
 }
 
 /// `x` with `places` decimals, rounded as Rust rounds.

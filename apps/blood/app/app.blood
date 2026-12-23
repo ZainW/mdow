@@ -221,6 +221,7 @@ pub struct App {
     pub companion: companion.Companion = companion.Companion {}
     /// What its panel keeps between frames.
     pub companion_panel: mdow.companion_view.Panel = mdow.companion_view.Panel {}
+    pub default_picker: mdow.companion_settings.Picker = mdow.companion_settings.Picker {}
     pub selection: kit.Selection = kit.Selection {}
     pub tips: kit.Tips = kit.Tips {}
     /// When the tip the pointer waits for shows, until it does.
