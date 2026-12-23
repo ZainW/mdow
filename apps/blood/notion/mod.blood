@@ -411,11 +411,24 @@ pub fn Notion.arrived(n: Notion, path: str) -> bool needs { std.sys.Fs } {
 pub fn Notion.title(n: Notion, path: str) -> Option<str> needs { std.sys.Fs } {
     let id = n.page_id(path)?
     if n.library.get(id) is .Some(e) && !e.title.is_empty() { return .Some(e.title.clone()) }
-    if (try std.sys.Fs.read_text(path)).ok() is .Some(text) && text.starts_with("# ") {
-        let line = text[2..text.find("\n") ?? text.len()].clone()
-        return .Some(data.space.trim(line).replace("\\", ""))
+    .Some(saved_title(path) ?? "Notion page")
+}
+
+// At launch the window can open before the library arrives.
+priv fn saved_title(path: str) -> Option<str> needs { std.sys.Fs } {
+    let fd = (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)).ok()?
+    defer std.sys.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let start = bytes.len()
+        let count = (try std.sys.Fs.read_some(fd, mut bytes)).ok()?
+        let end = std.bytes.find_byte(bytes.view_of(), start, bytes.len(), '\n')
+        if count == 0 || end < bytes.len() {
+            let line = (try bytes.to_str_range(0, end)).ok()?
+            if !line.starts_with("# ") { return .None }
+            return .Some(data.space.trim(line[2..]).replace("\\", ""))
+        }
     }
-    .Some("Notion page")
 }
 
 pub fn Notion.place(n: Notion, path: str) -> Option<str> {
