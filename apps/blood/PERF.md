@@ -68,6 +68,8 @@ What we found slow or missing in the compiler, the standard library and the tool
 
 ### Building on Arch Linux (Blood 0.0.19)
 
+[Build and install measurements](perf/build.md) and [each change tried](perf/build.tsv).
+
 `blood --self-profile build mdow.main --release` with an empty store and object cache at
 `9677885` spent 520.5 of 604.8 seconds in Clang, compiling 278 objects. This was during heavy
 contention. The other stages included 2.0 s importing 645 files, 32.0 s checking and specialising
@@ -114,8 +116,8 @@ Arch puts the library in `/usr/lib/libLLVM.so.23.1`, also named `/usr/lib/libLLV
 those paths too, keeping the version and symbol checks when loading it. `BLOOD_TEST_CC=libllvm`
 alone still falls back to Clang when Blood can't find the library.
 
-The release already uses packed relative relocations, section garbage collection and symbol
-stripping. It keeps 972,713 bytes of `.blood_blame` for diagnostics. `nm -S --size-sort` on
+The GNU release already used packed relative relocations, section garbage collection and symbol
+stripping. It kept 972,713 bytes of `.blood_blame` for diagnostics. `nm -S --size-sort` on
 the first release's object files showed 1,157,294 bytes of lexer code and 2,602,316 bytes of
 `std` code before linking. Three large instances stand out: `ui.app.close_live_slot` (50 KB),
 `Vec.swap_remove` (49 KB) and `Vec.swap` (48 KB). Check the cost of emitting moves for large

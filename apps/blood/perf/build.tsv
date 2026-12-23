@@ -15,3 +15,4 @@ BLOOD_LIBLLVM=/usr/lib/libLLVM.so with lld	recheck the 2% cold reduction with th
 BLOOD_QUERY_CACHE_MB=512	keep more of the graph in memory to reduce repeat reads	unchanged release median Ginstr, 5 alternating	18.457	18.484	no: +0.15%, identical bytes
 BLOOD_DIRECT_LD=0	let clang pick the linker arguments to avoid direct linker discovery	unchanged release median Ginstr, 5 alternating	18.457	18.643	no: +1.01%, identical bytes
 BLOOD_THREADS=8	reduce worker overhead on a cached link with no checks	unchanged release median Ginstr, 5 alternating	18.457	18.354	no: -0.56%, identical bytes; third consecutive result below 2%
+Retest lld after merging d7b7983	confirm the same savings on the parent with the full installer	release bytes; unchanged median Ginstr and CPU s; least wall s, 15 alternating	12220552; 19.826; 5.297; 2.144	11377056; 18.692; 4.668; 1.858	yes: 843496 bytes saved; 68 byte-identical PNG and tree pairs, same 14134 diagnostic sites
