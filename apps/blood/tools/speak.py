@@ -4,6 +4,7 @@
   python3 -I tools/speak.py                        every scenario on this build
   python3 -I tools/speak.py --app rust find menu   two of them on the Rust release
   python3 -I tools/speak.py --compare              both, and where they differ
+  python3 -I tools/speak.py --compare --cost       what each does while someone listens; --silent: while nobody does
 
 It starts a session bus, an accessibility bus and a headless sway, runs the app in them with
 folders of its own, and asks through Atspi, as Orca does: the tree, texts, actions, events. Each
@@ -586,6 +587,52 @@ def bus(r):
     r.say(f"it ends: {time.monotonic() - start < 2}")
 
 
+def cost(app, binary, listening):
+    """Instructions the app runs (all its threads, outside the kernel) as it starts, scrolls, types and
+    sits still. A listener here takes every event and asks nothing."""
+    reader = subprocess.Popen([sys.executable, "-I", "-c", """
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+listener = Atspi.EventListener.new(lambda e: None)
+for kind in ["object", "window", "document", "focus"]:
+    listener.register(kind)
+Atspi.event_main()"""]) if listening else None
+    if reader:
+        time.sleep(1.5)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import bench
+    run = bench.Run([str(binary), "README.md"], os.environ, DOCS, os.devnull)
+    counts, before = {}, 0
+
+    def reached(what):
+        nonlocal before
+        now = run.minstr()
+        counts[what], before = now - before, now
+
+    time.sleep(5)
+    reached("start")
+    subprocess.run(["wtype", "-M", "ctrl", "-k", "f", "-m", "ctrl"], check=True)
+    for k in "the harbou":
+        subprocess.run(["wtype", k], check=True)
+        time.sleep(0.15)
+    time.sleep(3)
+    reached("find, 10 letters")
+    time.sleep(10)
+    reached("10 s still")
+    subprocess.run(["wtype", "-k", "Escape"], check=True)
+    time.sleep(1)
+    for _ in range(20):
+        subprocess.run(["wtype", "-k", "Next"], check=True)
+        time.sleep(0.15)
+    time.sleep(2)
+    reached("20 Page Downs")
+    run.stop()
+    if reader:
+        reader.terminate()
+    print(f"{app:6} {'heard' if listening else 'alone':6}" + "".join(f" {what}: {n:7.1f} M;" for what, n in counts.items()), flush=True)
+
+
 SCENARIOS = {f.__name__: f for f in [reader, features, settings, quick, find, companion, demo, toast, menu, asks, hostile, bus]}
 FILES = {"features": ["features.md"], "demo": ["README.md"]}
 FLAGS = {"demo": ["--scene", "companion-demo"]}
@@ -611,6 +658,12 @@ def inside(args):
             session.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
                               GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", GLib.Variant("b", True))), None, 0, 20000, None)
         app = args.app
+        if args.cost:
+            for kept in ["config", "data", "cache", "state"]:
+                shutil.rmtree(work / kept, ignore_errors=True)
+                (work / kept).mkdir(mode=0o700)
+            cost(app, args.binary if args.binary and app == "blood" else APPS[app], not args.silent)
+            return 0
         folder = args.out / app
         folder.mkdir(parents=True, exist_ok=True)
         for name in args.only:
@@ -696,6 +749,7 @@ def main():
     parser.add_argument("--compare", action="store_true")
     parser.add_argument("--diff", action="store_true", help="only compare what earlier runs left in OUT")
     parser.add_argument("--silent", action="store_true", help="leave accessibility off, as without a screen reader")
+    parser.add_argument("--cost", action="store_true", help="count instructions instead; with --silent, those with nobody listening")
     parser.add_argument("--out", type=Path, default=CACHE / "scratch/speak")
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
@@ -708,6 +762,10 @@ def main():
         return compare(args)
     if args.inside:
         return inside(args)
+    if args.cost:
+        for app in ["rust", "blood"] if args.compare else [args.app]:
+            outside(args, app, ["cost"])
+        return 0
     failed = 0
     names = args.scenarios or list(SCENARIOS)
     for app in ["rust", "blood"] if args.compare else [args.app]:
