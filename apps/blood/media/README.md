@@ -53,8 +53,9 @@ thread and loops until `!loading()`. `Works` is files plus `Web` (`Net`, `Clock`
 
 ## Comparing with Rust
 
-`media.sheet.main` writes what this package makes; `tools/compare.py RUST_DIR BLOOD_DIR [SHEETS]`
-sets it beside the reference crate's output and draws side-by-side sheets.
+`media.sheet.main` writes what this package makes; `tools/ref` is a Rust crate that writes the
+same from latex-rust 3.0.3 and resvg 0.50 (`media-ref formulas CORPUS OUT SIZE`), and
+`tools/compare.py RUST_DIR BLOOD_DIR [SHEETS]` sets the two side by side and draws sheets of them.
 
     sheet formulas ASSETS CORPUS OUT SIZE [COLOR]   parse, layout, SVG and PNG of each formula
     sheet gold CORPUS OUT.tsv [FLAGS]               each formula's tree, or the parser's refusal
