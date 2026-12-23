@@ -57,8 +57,11 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
         .Tab(act) => match s.tab_drag.apply(act) {
             .Nothing => {}
             .Select(i) => s.select_tab(i)
+            .Step(i) => {
+                s.select_tab(i)
+                tx.focus("t-${s.tab().id}", true)
+            }
             .Close(i) => s.close_tab(i, mut tx)
-            .New => s.run(mut g, .NewTab, mut tx)
             .Reorder { from, to } => s.move_tab(from, to)
         }
         .Edge(act) => {
@@ -115,16 +118,30 @@ pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
         if s.popup is .Some(popup) {
             kit.popup_menu(mut v, pal, "popup", "Menu", popup.menu, 0.0) { act => mdow.Msg.Popup(act) }
         }
-        kit.tips(mut v, pal, s.tips)
+        if s.tip_due.is_none() {
+            kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.float_line(), radius: p.r(5.0), shadow: p.shadow.a }, s.tips)
+        }
     }
     v.on_window_key { k => Option.Some(mdow.Msg.Key(k.key, k.mods, k.repeat)) }
 }
 
-/// One of the header's buttons: `keys` as `data.platform.keys` takes them.
-priv fn button(s: mdow.App, pal: kit.Pal, key: str, glyph: kit.Icon, label: str, keys: str, on: bool, enabled: bool, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>) {
+/// A button of the window's own: a 17 point icon, quiet until the pointer comes or it's `on`.
+/// `keys` is its shortcut as `data.platform.keycaps` takes it, or empty.
+pub fn chrome_button(tips: kit.Tips, p: look.Palette, key: str, glyph: kit.Icon, label: str, keys: str, on: bool, enabled: bool, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>) {
     let caps: Vec<str> = if keys.is_empty() { [] } else { data.platform.keycaps(keys) }
-    kit.chrome_button(mut v, pal, key, kit.ChromeButton { icon: .Some(glyph), icon_size: 17.0, title: label.clone(), on, enabled, keys_said: said(caps) }, move msg)
-    kit.tip(mut v, s.tips, label, caps) { move act => mdow.Msg.Tip(move act) }
+    let ground = p.on_chrome
+    let st = v.style(ui.Style {
+        radius: p.r(6.0)
+        bg: if on { .Some(ground.selected) } else { .None }
+        hover_bg: if !enabled { .None } else { .Some(if on { ground.lit } else { ground.hover }) }
+        pressed_bg: if !enabled { .None } else { .Some(if on { ground.lit } else { ground.selected }) }
+    })
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.press(mut v, move msg, label, (if on { ui.SELECTED } else { 0u8 }) | (if enabled { 0u8 } else { ui.DISABLED }), said(caps))
+        let rest = if !enabled { kit.on(p.secondary, 0.5, p.chrome) } else if on { p.text } else { p.secondary }
+        kit.icon_lit(mut v, "icon", glyph, 17.0, rest, if enabled { p.text } else { rest })
+    }
+    kit.tip(mut v, tips, label, caps) { move act => mdow.Msg.Tip(move act) }
 }
 
 /// A shortcut as a screen reader hears it: "Ctrl+K".
@@ -141,9 +158,9 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
     v.row("header", ui.Box { w: .Fill, h: .Fixed(HEADER), gap: 8.0, align: .Center }) { mut v =>
         v.row("leading", ui.Box { w: .Fixed(LEADING), h: .Fixed(28.0), gap: 2.0, align: .Center, pad: ui.Insets { left: GUTTER } }) { mut v =>
             let shown = s.sidebar_shown()
-            button(s, pal, "sidebar-toggle", kit.icons.SIDEBAR, if shown { "Hide Sidebar" } else { "Show Sidebar" }, "mod+ctrl+s", shown, true, .Run(.ToggleSidebar), mut v)
-            button(s, pal, "back", kit.icons.BACK, "Back", "mod+[", false, s.can_go(false), .Run(.Back), mut v)
-            button(s, pal, "forward", kit.icons.FORWARD, "Forward", "mod+]", false, s.can_go(true), .Run(.Forward), mut v)
+            chrome_button(s.tips, p, "sidebar-toggle", kit.icons.SIDEBAR, if shown { "Hide Sidebar" } else { "Show Sidebar" }, "mod+ctrl+s", shown, true, .Run(.ToggleSidebar), mut v)
+            chrome_button(s.tips, p, "back", kit.icons.BACK, "Back", "mod+[", false, s.can_go(false), .Run(.Back), mut v)
+            chrome_button(s.tips, p, "forward", kit.icons.FORWARD, "Forward", "mod+]", false, s.can_go(true), .Run(.Forward), mut v)
         }
         let items: Vec<kit.TabItem> = []
         let pending = s.companion.pending_review_paths()
@@ -156,13 +173,19 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
             }
             items.push(kit.TabItem { id: "t-${t.id}", title: t.title(), icon: .Some(if page { kit.icons.NOTION } else { kit.icons.DOC }), attention: waiting })
         }
-        v.col("tabs", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
-            kit.tab_strip(mut v, pal, "tabs", items, "t-${s.tab().id}", s.tab_drag, strip_width(width), true) { act => mdow.Msg.Frame(.Tab(act)) }
+        v.row("tabs", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            let look = kit.TabLook {
+                ground: p.chrome, hover: p.on_chrome.hover, selected: p.on_chrome.selected, lit: p.on_chrome.lit
+                ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0)
+                separator: kit.Pal { paper: p.elevated, ..pal }.layer(if p.dark { 2 } else { 3 })
+            }
+            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(width), true) { act => mdow.Msg.Frame(.Tab(act)) }
+            chrome_button(s.tips, p, "new-tab", kit.icons.PLUS, "New Tab", "mod+t", false, true, .Run(.NewTab), mut v)
         }
         v.row("trailing", ui.Box { w: .Fixed(TRAILING), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
-            button(s, pal, "quick-open", kit.icons.SEARCH, "Quick Open", "mod+k", s.quick_open.is_some(), true, .Run(.QuickOpen), mut v)
-            button(s, pal, "companion", kit.icons.CHAT, if s.companion.open { "Hide Companion" } else { "Show Companion" }, "mod+alt+0", s.companion.open, true, .Run(.ToggleCompanion), mut v)
-            button(s, pal, "more", kit.icons.MORE, "More Actions", "", false, s.here().doc.is_some(), .Frame(.More(ui.Rect.new(width - 36.0, 6.0, 28.0, 28.0))), mut v)
+            chrome_button(s.tips, p, "quick-open", kit.icons.SEARCH, "Quick Open", "mod+k", s.quick_open.is_some(), true, .Run(.QuickOpen), mut v)
+            chrome_button(s.tips, p, "companion", kit.icons.CHAT, if s.companion.open { "Hide Companion" } else { "Show Companion" }, "mod+alt+0", s.companion.open, true, .Run(.ToggleCompanion), mut v)
+            chrome_button(s.tips, p, "more", kit.icons.MORE, "More Actions", "", false, s.here().doc.is_some(), .Frame(.More(ui.Rect.new(width - 36.0, 6.0, 28.0, 28.0))), mut v)
         }
     }
 }

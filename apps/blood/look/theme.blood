@@ -20,6 +20,22 @@ pub const FONTS: [str; 14] = [
     "Charter-Regular.ttf", "Charter-Bold.ttf", "Charter-Italic.ttf", "Charter-BoldItalic.ttf"
 ]
 
+/// What the pointer and being chosen make of a surface, worked out for the ones that aren't the
+/// paper: opaque, so exactly what Rune shows there.
+@derive(Copy, Eq)
+pub struct Ground {
+    pub hover: ui.Color = ui.Color.clear()
+    pub selected: ui.Color = ui.Color.clear()
+    /// `hover` over `selected`.
+    pub lit: ui.Color = ui.Color.clear()
+}
+
+/// `Palette.hover` and `selected` on the opaque `bg`, before `painted` has fitted them to the paper.
+priv fn ground(p: Palette, bg: ui.Color) -> Ground {
+    let selected = over(p.selected, bg)
+    Ground { hover: over(p.hover, bg), selected, lit: over(p.hover, selected) }
+}
+
 /// Every colour a view draws with, as it must be painted: `painted` has been over the washes.
 @derive(Copy, Eq)
 pub struct Palette {
@@ -63,6 +79,9 @@ pub struct Palette {
     pub syntax: [ui.Color; 5]
     /// Alert colours: note, tip, important, warning and caution.
     pub alerts: [ui.Color; 5]
+    /// `hover` and `selected` on the chrome, and on what floats.
+    pub on_chrome: Ground = Ground {}
+    pub on_elevated: Ground = Ground {}
 }
 
 /// The id of Mdow's own theme, the default for both light and dark.
@@ -355,6 +374,8 @@ priv fn fingerprint(p: Palette) -> u32 {
 /// a view's own, Rust's `p.text.alpha(0.1)`, is `p.wash(p.text, 0.1)`.
 priv fn painted(p: Palette) -> Palette {
     let q = p
+    q.on_chrome = ground(p, p.chrome)
+    q.on_elevated = ground(p, p.elevated)
     q.line = kit.for_blend(p.line, p.paper)
     q.strong_line = kit.for_blend(p.strong_line, p.paper)
     q.hover = kit.for_blend(p.hover, p.paper)

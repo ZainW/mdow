@@ -339,6 +339,49 @@ pub fn tips<Msg>(mut v: ui.View<Msg>, p: kit.Pal, t: kit.Tips) {
     }
 }
 
+/// How Mdow draws a tip: one line of plain words, its keys after them.
+@derive(Copy)
+pub struct HelpLook {
+    pub fill: ui.Color
+    pub ink: ui.Color
+    pub ring: ui.Color
+    pub radius: f32
+    pub shadow: f32
+}
+
+/// Draws the window's tip in `look`. When it shows is the app's to say.
+pub fn help_tip<Msg>(mut v: ui.View<Msg>, look: kit.HelpLook, t: kit.Tips) {
+    if t.target == 0 || t.quiet || t.text.is_empty() { return }
+    let words = t.text.clone()
+    for i in 0..t.keys.len() {
+        words.push(if i == 0 { "  " } else { "+" })
+        words.push(t.keys[i])
+    }
+    let ty = kit.sans(12.0, kit.REGULAR).lh_pt(16.0)
+    let most = std.num.max<f32>(std.num.min<f32>(300.0, v.vp().w - 8.0) - 14.0, 1.0)
+    let none: Vec<kit.Span> = []
+    let l = kit.lay(mut v, words, none, ty, kit.Wrap { width: most })
+    let w = std.f32.ceil(l.width) + 14.0
+    let h = l.height() + 8.0
+    // 6 points under its control, or 4 over it.
+    let under = kit.Spot { anchor: t.anchor, side: .Below, align: .Center, gap: 6.0, margin: 4.0 }
+    let at = under.place(v.vp(), w, h)
+    if at.above { at = kit.Spot { side: .Above, gap: 4.0, ..under }.place(v.vp(), w, h) }
+    kit.stand(mut v, "kit-tip", at, true) { mut v =>
+        // The ring goes round the card.
+        let st = v.style(ui.Style {
+            blocks_input: false, bg: .Some(look.fill), radius: look.radius, border_w: 1.0, border: .Some(look.ring)
+            shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: look.shadow
+        })
+        v.row_ix(t.target, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st, pad: ui.Insets.xy(7.0, 4.0) }) { mut v =>
+            v.decorative()
+            v.col("t", ui.Box { w: .Fixed(w - 14.0), h: .Fixed(h - 8.0) }) { mut v =>
+                kit.paint_laid(mut v, words, none, ty, look.ink, l, 0.0, 0.0, kit.Range {}, ui.Color.clear())
+            }
+        }
+    }
+}
+
 // ---- hover cards
 
 /// The window's one hover card: which thing it is about and where that stands.
