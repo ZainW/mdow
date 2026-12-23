@@ -339,8 +339,8 @@ Each of these is something a person would notice.
 
 ## Traps
 
-- Plain `blood test` may refuse to link (`TLS definition ... mismatches non-TLS reference`) or
-  fail to find `libwgpu_native.so`. `tools/test.sh` sets the linker and rpath for native tests.
+- Plain `blood test` may refuse to link (`TLS definition ... mismatches non-TLS reference`).
+  `tools/test.sh` sets the linker for native tests.
 - `str` never copies, so a struct with a `str` field can't derive `Copy`: keep numbers in `Copy`
   structs (`kit.Icon` holds a code point) and make the text when you need it.
 - `block_expand` and `view_escapes` reject some combinations of nested control blocks and

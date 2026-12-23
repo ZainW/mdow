@@ -10,7 +10,6 @@ You need Blood 0.0.19, a C compiler, `pkg-config`, and the development files of 
 xcb (with xcb-randr), FreeType, HarfBuzz, FriBidi and Fontconfig. It draws with Vulkan.
 
 ```sh
-tools/setup.sh      # once: fetches wgpu-native, checked against its digest
 tools/install.sh    # builds the release and installs it for you; --uninstall takes it away
 ```
 

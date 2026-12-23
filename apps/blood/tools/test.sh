@@ -5,4 +5,4 @@
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$here"
-MDOW_RPATH="$here/pkg/ui/linux/third_party/wgpu/lib" BLOOD_CC="$here/tools/cc" exec blood test "$@"
+BLOOD_CC="$here/tools/cc" exec blood test "$@"

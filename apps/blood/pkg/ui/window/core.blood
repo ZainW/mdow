@@ -219,6 +219,7 @@ pub fn ShellCore.is_open(c: ui.engine.ShellCore) -> bool { c.handle != 0u64 }
 /// Opens a native host surface and wraps the resulting handle in a fresh `ShellCore`.
 pub fn ShellCore.open_host(w: u64, h: u64, title: [u8], flags: u64, theme: ui.tokens.Theme) -> ui.engine.ShellCore needs { ui.WindowHost } {
     let open_flags = flags | (if theme is ui.tokens.Theme.Light { ui.WINDOW_LIGHT } else { 0u64 })
+    assert ui.WindowHost.gpu_names_sym().raw() != 0
     let handle = ui.WindowHost.open(w, h, title, open_flags)
     let core = ui.engine.ShellCore.new(0u64, theme)
     core.handle = handle
@@ -262,7 +263,6 @@ pub fn ShellCore.detach_host(mut c: ui.engine.ShellCore) -> u64 {
 /// retry on the owning UI thread). macOS and Windows reject off-thread closes of windowed surfaces
 /// with `CLOSE_WRONG_THREAD` / `UI_CLOSE_WRONG_THREAD` (`1`); Linux still closes on the calling
 /// thread and returns `0`; headless shells may be closed from any thread once externally serialized.
-@budget(max_heap_allocs: 0)
 pub fn ShellCore.close_host(mut c: ui.engine.ShellCore) -> bool needs { ui.WindowHost } {
     let handle = c.handle
     if handle == 0u64 { return false }

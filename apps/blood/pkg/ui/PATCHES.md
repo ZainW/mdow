@@ -567,3 +567,7 @@ included from `wayland_linux.c`.
 - `takes_input` looks a node up in the marks once for what was two searches.
 - `Scene.rect_near` is `rect_of` for many nodes asked for in the order they were drawn: it looks from the last one
   found on.
+- The Linux renderer draws through `bgpu` (`pkg/bgpu-native`, `vendor/bgpu`) in place of `wgpu-native`, and is given
+  SPIR-V made from `shaders.wgsl.inc` ahead of time (`pkg/shaders`). `bgpu` allocates on Blood's heap, so the nine
+  functions that reach it through the host lost `@budget(max_heap_allocs: 0)`. `gpu_names` keeps the linker from
+  dropping what C calls.

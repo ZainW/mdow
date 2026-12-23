@@ -45,7 +45,7 @@ def environment():
     """The app's own folders, never the user's."""
     home = CACHE / "home"
     return dict(os.environ, XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"),
-                XDG_CACHE_HOME=str(home / "cache"), LD_LIBRARY_PATH=str(HERE / "bin/lib"))
+                XDG_CACHE_HOME=str(home / "cache"))
 
 
 def counts(ref, got):

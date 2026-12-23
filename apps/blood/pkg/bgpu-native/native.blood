@@ -1,0 +1,513 @@
+/// What native.c asks of `bgpu`. A card is an instance with one surface at most, one adapter and one device, which is
+/// how Mdow's renderer uses them: one to a window. What the device makes has a number, from 1.
+namespace bgpu_native
+
+linear struct Card {
+    instance: bgpu.Instance
+    surfaces: Vec<bgpu.Surface>
+    adapters: Vec<bgpu.Adapter>
+    devices: Vec<bgpu.Device>
+    /// The window's texture, from when it's asked for until it's shown.
+    frames: Vec<bgpu.SurfaceTexture>
+    things: Vec<Option<bgpu.AnyResource>> = []
+    free: Vec<u32> = []
+    /// What went wrong and wasn't told to C yet.
+    said: str = ""
+}
+
+bundle Calls = { bgpu.Gpu, std.Log }
+
+priv fn Card.new() -> Card needs { Calls } {
+    Card {
+        instance: bgpu.Instance.new(bgpu_types.InstanceDescriptor { backends: bgpu_types.Backends.VULKAN, flags: 0 }),
+        surfaces: Vec.new_linear(), adapters: Vec.new_linear(), devices: Vec.new_linear(), frames: Vec.new_linear(),
+    }
+}
+
+/// The device goes first, and waits for the GPU. The surface goes before the window does.
+priv fn Card.close(move c: Card) needs { Calls } {
+    let Card { instance, surfaces, adapters, devices, frames, .. } = move c
+    frames.drain_with(|move f: bgpu.SurfaceTexture| { f.discard(surfaces[0], devices[0]) })
+    devices.drain_with(|move d: bgpu.Device| { bgpu.Device.close(move d) })
+    surfaces.drain_with(|move s: bgpu.Surface| { bgpu.Surface.close(move s) })
+    adapters.drain_with(|move a: bgpu.Adapter| { bgpu.Adapter.close(move a) })
+    bgpu.Instance.close(move instance)
+}
+
+priv fn Card.discard(mut c: Card) needs { Calls } {
+    let .Ok(f) = (try c.frames.pop_linear()) else { return }
+    f.discard(c.surfaces[0], c.devices[0])
+}
+
+priv fn Card.keep<T: bgpu.Resource>(mut c: Card, x: T) -> u32 {
+    if (try c.free.pop()) is .Ok(i) {
+        c.things[i.to_u64()] = .Some(x.any())
+        return i + 1
+    }
+    c.things.push(.Some(x.any()))
+    c.things.len().to_u32()
+}
+
+priv fn Card.at(c: Card, id: u32) -> Option<bgpu.AnyResource> { if id == 0 || id.to_u64() > c.things.len() { .None } else { c.things[id.to_u64() - 1] } }
+priv fn Card.buffer(c: Card, id: u32) -> Option<bgpu.Buffer> { if c.at(id) is .Some(.Buffer(x)) { .Some(x) } else { .None } }
+priv fn Card.texture(c: Card, id: u32) -> Option<bgpu.Texture> { if c.at(id) is .Some(.Texture(x)) { .Some(x) } else { .None } }
+priv fn Card.view_at(c: Card, id: u32) -> Option<bgpu.TextureView> { if c.at(id) is .Some(.TextureView(x)) { .Some(x) } else { .None } }
+
+/// `webgpu.h`'s numbers for the formats that the renderer has.
+priv fn format_of(n: u32) -> Option<bgpu_types.TextureFormat> {
+    match n {
+        0x01 => .Some(.R8Unorm),
+        0x16 => .Some(.Rgba8Unorm),
+        0x17 => .Some(.Rgba8UnormSrgb),
+        0x1B => .Some(.Bgra8Unorm),
+        0x1C => .Some(.Bgra8UnormSrgb),
+        _ => .None,
+    }
+}
+priv fn number_of(f: bgpu_types.TextureFormat) -> u32 {
+    match f { .R8Unorm => 0x01, .Rgba8Unorm => 0x16, .Rgba8UnormSrgb => 0x17, .Bgra8Unorm => 0x1B, .Bgra8UnormSrgb => 0x1C, _ => 0 }
+}
+
+/// Where native.c finds each function below. A program has only what something in it refers to, and C doesn't count.
+pub extern service Names {
+    @c_symbol("bgpu_native_open") fn open_at() -> std.ffi.CFn<fn() -> u64>
+    @c_symbol("bgpu_native_close") fn close_at() -> std.ffi.CFn<fn(u64)>
+    @c_symbol("bgpu_native_surface") fn surface_at() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> bool>
+    @c_symbol("bgpu_native_adapters") fn adapters_at() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bgpu_native_adapter") fn adapter_at() -> std.ffi.CFn<fn(u64) -> bool>
+    @c_symbol("bgpu_native_capabilities") fn capabilities_at() -> std.ffi.CFn<fn(u64, mut [u32]) -> u32>
+    @c_symbol("bgpu_native_device") fn device_at() -> std.ffi.CFn<fn(u64) -> bool>
+    @c_symbol("bgpu_native_error") fn error_at() -> std.ffi.CFn<fn(u64, mut [u8]) -> u32>
+    @c_symbol("bgpu_native_buffer") fn buffer_at() -> std.ffi.CFn<fn(u64, u64, u64) -> u32>
+    @c_symbol("bgpu_native_write_buffer") fn write_buffer_at() -> std.ffi.CFn<fn(u64, u32, u64, [u8])>
+    @c_symbol("bgpu_native_texture") fn texture_at() -> std.ffi.CFn<fn(u64, u32, u32, u32, u32) -> u32>
+    @c_symbol("bgpu_native_view") fn view_at() -> std.ffi.CFn<fn(u64, u32, u32) -> u32>
+    @c_symbol("bgpu_native_write_texture") fn write_texture_at() -> std.ffi.CFn<fn(u64, u32, u32, u32, u32, u32, [u8])>
+    @c_symbol("bgpu_native_sampler") fn sampler_at() -> std.ffi.CFn<fn(u64, bool) -> u32>
+    @c_symbol("bgpu_native_group_layout") fn group_layout_at() -> std.ffi.CFn<fn(u64, [u32]) -> u32>
+    @c_symbol("bgpu_native_pipeline_layout") fn pipeline_layout_at() -> std.ffi.CFn<fn(u64, [u32]) -> u32>
+    @c_symbol("bgpu_native_group") fn group_at() -> std.ffi.CFn<fn(u64, u32, [u64]) -> u32>
+    @c_symbol("bgpu_native_shader") fn shader_at() -> std.ffi.CFn<fn(u64, [u32], [u8]) -> u32>
+    @c_symbol("bgpu_native_pipeline") fn pipeline_at() -> std.ffi.CFn<fn(u64, u32, u32, u32, u32, u32, u32) -> u32>
+    @c_symbol("bgpu_native_configure") fn configure_at() -> std.ffi.CFn<fn(u64, u32, u32, u32, u32, u32)>
+    @c_symbol("bgpu_native_acquire") fn acquire_at() -> std.ffi.CFn<fn(u64, mut u32) -> u32>
+    @c_symbol("bgpu_native_submit") fn submit_at() -> std.ffi.CFn<fn(u64, u32, [f64], [u32], [u32]) -> bool>
+    @c_symbol("bgpu_native_present") fn present_at() -> std.ffi.CFn<fn(u64) -> bool>
+    @c_symbol("bgpu_native_poll") fn poll_at() -> std.ffi.CFn<fn(u64, bool)>
+    @c_symbol("bgpu_native_map") fn map_at() -> std.ffi.CFn<fn(u64, u32, u64, u64)>
+    @c_symbol("bgpu_native_mapped") fn mapped_at() -> std.ffi.CFn<fn(u64, u32) -> u32>
+    @c_symbol("bgpu_native_read") fn read_at() -> std.ffi.CFn<fn(u64, u32, u64, mut [u8]) -> bool>
+    @c_symbol("bgpu_native_unmap") fn unmap_at() -> std.ffi.CFn<fn(u64, u32)>
+    @c_symbol("bgpu_native_drop") fn drop_at() -> std.ffi.CFn<fn(u64, u32, bool)>
+}
+
+/// Refers to them all, so that they're in the program. Whatever opens a window calls it first.
+pub fn keep() needs { Names } {
+    let all: u64 = 0
+    all |= Names.open_at().raw()
+    all |= Names.close_at().raw()
+    all |= Names.surface_at().raw()
+    all |= Names.adapters_at().raw()
+    all |= Names.adapter_at().raw()
+    all |= Names.capabilities_at().raw()
+    all |= Names.device_at().raw()
+    all |= Names.error_at().raw()
+    all |= Names.buffer_at().raw()
+    all |= Names.write_buffer_at().raw()
+    all |= Names.texture_at().raw()
+    all |= Names.view_at().raw()
+    all |= Names.write_texture_at().raw()
+    all |= Names.sampler_at().raw()
+    all |= Names.group_layout_at().raw()
+    all |= Names.pipeline_layout_at().raw()
+    all |= Names.group_at().raw()
+    all |= Names.shader_at().raw()
+    all |= Names.pipeline_at().raw()
+    all |= Names.configure_at().raw()
+    all |= Names.acquire_at().raw()
+    all |= Names.submit_at().raw()
+    all |= Names.present_at().raw()
+    all |= Names.poll_at().raw()
+    all |= Names.map_at().raw()
+    all |= Names.mapped_at().raw()
+    all |= Names.read_at().raw()
+    all |= Names.unmap_at().raw()
+    all |= Names.drop_at().raw()
+    assert all != 0
+}
+
+/// Runs `f` on a card that no other thread is using meanwhile, or gives `none`.
+priv fn on<R>(card: u64, move none: R, f: |mut Card| -> R from { f }) -> R { std.hot.try_with_box_mut<Card, R>(card, f) ?? none }
+
+@c_fn("bgpu_native_open")
+pub fn open() -> u64 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        match std.hot.try_box_new_shared<Card>(Card.new()) {
+            .Ok(h) => h,
+            .Err(c) => { Card.close(move c); 0 }
+        }
+    } }
+}
+
+@c_fn("bgpu_native_close")
+pub fn close(card: u64) {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        let .Some(c) = std.hot.try_box_into_inner<Card>(card) else { return }
+        Card.close(move c)
+    } }
+}
+
+/// `kind`: 0 for Wayland, 1 for XCB.
+@c_fn("bgpu_native_surface")
+pub fn surface(card: u64, kind: u32, display: u64, window: u64) -> bool {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, false, |mut c: Card| -> bool {
+            let to = if kind == 0 { bgpu_core.WindowHandle { display: .Wayland { display }, window: .Wayland { surface: window } } }
+                else { bgpu_core.WindowHandle { display: .Xcb { connection: display, screen: 0 }, window: .Xcb { window: window.to_u32() } } }
+            try {
+                c.surfaces.push_linear(c.instance.create_surface(to)?)
+                true
+            } catch { e => { c.said = e.text(); false } }
+        })
+    } }
+}
+
+@c_fn("bgpu_native_adapters")
+pub fn adapters(card: u64) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, 0u32, |mut c: Card| -> u32 {
+            let all = c.instance.enumerate_adapters()
+            let n = all.len().to_u32()
+            all.drain_with(|move a: bgpu.Adapter| { bgpu.Adapter.close(move a) })
+            n
+        })
+    } }
+}
+
+/// Finds the adapter for the surface, if there is one.
+@c_fn("bgpu_native_adapter")
+pub fn adapter(card: u64) -> bool {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, false, |mut c: Card| -> bool {
+            try {
+                let found = if c.surfaces.is_empty() { c.instance.request_adapter()? } else { c.instance.request_adapter(.{ compatible_surface: .Some(c.surfaces[0]) })? }
+                c.adapters.push_linear(move found)
+                true
+            } catch { e => { c.said = e.text(); false } }
+        })
+    } }
+}
+
+/// The formats and then the alpha modes the surface takes, each list after its length.
+@c_fn("bgpu_native_capabilities")
+pub fn capabilities(card: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, 0u32, |mut c: Card| -> u32 {
+            if c.surfaces.is_empty() || c.adapters.is_empty() { return 0 }
+            let caps = c.surfaces[0].get_capabilities(c.adapters[0])
+            let all: Vec<u32> = [0]
+            for f in caps.formats { if number_of(f) != 0 { all.push(number_of(f)) } }
+            all[0] = (all.len() - 1).to_u32()
+            all.push(caps.alpha_modes.len().to_u32())
+            for m in caps.alpha_modes { all.push(match m { .Auto => 0, .Opaque => 1, .PreMultiplied => 2, .PostMultiplied => 3, .Inherit => 4 }) }
+            let n = std.num.min(all.len(), out.len())
+            for i in 0..n { out[i] = all[i] }
+            n.to_u32()
+        })
+    } }
+}
+
+@c_fn("bgpu_native_device")
+pub fn device(card: u64) -> bool {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, false, |mut c: Card| -> bool {
+            if c.adapters.is_empty() { return false }
+            try {
+                let d = c.adapters[0].request_device(bgpu_types.DeviceDescriptor { required_features: bgpu_types.Features.PASSTHROUGH_SHADERS })?
+                d.keep_errors()
+                c.devices.push_linear(move d)
+                true
+            } catch { e => { c.said = e.text(); false } }
+        })
+    } }
+}
+
+/// The next error, cut to `out`, or 0.
+@c_fn("bgpu_native_error")
+pub fn error(card: u64, mut out: [u8]) -> u32 {
+    on(card, 0u32, |mut c: Card| -> u32 {
+        if !c.devices.is_empty() { for e in c.devices[0].take_errors() { c.said = "${c.said}${if c.said.is_empty() { "" } else { "\n" }}${e.message}" } }
+        let bytes = std.bytes.of_str(c.said)
+        let n = std.num.min(bytes.len(), out.len())
+        for i in 0..n { out[i] = bytes[i] }
+        c.said = ""
+        n.to_u32()
+    })
+}
+
+@c_fn("bgpu_native_buffer")
+pub fn buffer(card: u64, size: u64, usage: u64) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } { on(card, 0u32, |mut c: Card| -> u32 { c.keep(c.devices[0].create_buffer(size: size, usage: usage)) }) } }
+}
+
+@c_fn("bgpu_native_write_buffer")
+pub fn write_buffer(card: u64, id: u32, offset: u64, data: [u8]) {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, (), |mut c: Card| { if c.buffer(id) is .Some(b) { c.devices[0].write_buffer(b, offset, data) } })
+    } }
+}
+
+@c_fn("bgpu_native_texture")
+pub fn texture(card: u64, width: u32, height: u32, format: u32, usage: u32) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, 0u32, |mut c: Card| -> u32 {
+            let .Some(f) = format_of(format) else { return 0 }
+            c.keep(c.devices[0].create_texture(size: bgpu_types.Extent3d { width, height, depth_or_array_layers: 1 }, format: f, usage: usage))
+        })
+    } }
+}
+
+/// `format` 0 is the texture's own.
+@c_fn("bgpu_native_view")
+pub fn view_of(card: u64, id: u32, format: u32) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, 0u32, |mut c: Card| -> u32 {
+            let .Some(t) = c.texture(id) else { return 0 }
+            c.keep(c.devices[0].create_view(t, .{ format: format_of(format) }))
+        })
+    } }
+}
+
+/// Whole rows, from `y` on.
+@c_fn("bgpu_native_write_texture")
+pub fn write_texture(card: u64, id: u32, y: u32, width: u32, height: u32, bytes_per_row: u32, data: [u8]) {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, (), |mut c: Card| {
+            let .Some(t) = c.texture(id) else { return }
+            c.devices[0].write_texture(.{ texture: t, origin: .{ x: 0, y, z: 0 } }, data, .{ bytes_per_row: .Some(bytes_per_row), rows_per_image: .Some(height) }, .{ width, height, depth_or_array_layers: 1 })
+        })
+    } }
+}
+
+@c_fn("bgpu_native_sampler")
+pub fn sampler(card: u64, linear_filter: bool) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, 0u32, |mut c: Card| -> u32 {
+            let f: bgpu_types.FilterMode = if linear_filter { .Linear } else { .Nearest }
+            c.keep(c.devices[0].create_sampler(mag_filter: f, min_filter: f))
+        })
+    } }
+}
+
+/// Three numbers to an entry: its binding, who sees it and what it is (0 a uniform, 1 storage to read, 2 a texture, 3 a sampler).
+@c_fn("bgpu_native_group_layout")
+pub fn group_layout(card: u64, entries: [u32]) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, 0u32, |mut c: Card| -> u32 {
+            let all: Vec<bgpu_types.BindGroupLayoutEntry> = []
+            for i in 0..entries.len() / 3 {
+                let ty: bgpu_types.BindingType = match entries[i * 3 + 2] {
+                    0 => .Buffer { ty: .Uniform, has_dynamic_offset: false, min_binding_size: .None },
+                    1 => .Buffer { ty: .Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: .None },
+                    2 => .Texture { sample_type: .Float { filterable: true }, view_dimension: .D2, multisampled: false },
+                    _ => .Sampler(.Filtering),
+                }
+                all.push(bgpu_types.BindGroupLayoutEntry { binding: entries[i * 3], visibility: entries[i * 3 + 1].to_u64(), ty })
+            }
+            c.keep(c.devices[0].create_bind_group_layout(entries: all))
+        })
+    } }
+}
+
+@c_fn("bgpu_native_pipeline_layout")
+pub fn pipeline_layout(card: u64, layouts: [u32]) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, 0u32, |mut c: Card| -> u32 {
+            let all: Vec<Option<bgpu.BindGroupLayout>> = []
+            for id in layouts { all.push(if c.at(id) is .Some(.BindGroupLayout(l)) { .Some(l) } else { .None }) }
+            c.keep(c.devices[0].create_pipeline_layout(bind_group_layouts: all))
+        })
+    } }
+}
+
+/// Four numbers to an entry: its binding, what is there, and of a buffer the offset and the size.
+@c_fn("bgpu_native_group")
+pub fn group(card: u64, layout: u32, entries: [u64]) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, 0u32, |mut c: Card| -> u32 {
+            let .Some(.BindGroupLayout(l)) = c.at(layout) else { return 0 }
+            let all: Vec<bgpu.BindGroupEntry> = []
+            for i in 0..entries.len() / 4 {
+                let resource: bgpu.BindingResource = match c.at(entries[i * 4 + 1].to_u32()) {
+                    .Some(.Buffer(b)) => .Buffer(bgpu.BufferBinding { buffer: b, offset: entries[i * 4 + 2], size: .Some(entries[i * 4 + 3]) }),
+                    .Some(.Sampler(s)) => .Sampler(s),
+                    .Some(.TextureView(v)) => .TextureView(v),
+                    _ => return 0,
+                }
+                all.push(bgpu.BindGroupEntry { binding: entries[i * 4].to_u32(), resource })
+            }
+            c.keep(c.devices[0].create_bind_group(layout: l, entries: all))
+        })
+    } }
+}
+
+/// SPIR-V that was checked when it was made, with the name of its one entry point.
+@c_fn("bgpu_native_shader")
+pub fn shader(card: u64, code: [u32], entry: [u8]) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, 0u32, |mut c: Card| -> u32 {
+            let point = bgpu_types.PassthroughShaderEntryPoint { name: std.text.from_utf8_lossy(entry), workgroup_size: (0, 0, 0) }
+            c.keep(c.devices[0].create_shader_module_passthrough(bgpu_types.CreateShaderModuleDescriptorPassthrough { entry_points: [point], spirv: .Some(code.to_vec()) }))
+        })
+    } }
+}
+
+priv fn factor_of(n: u32) -> bgpu_types.BlendFactor {
+    match n { 1 => .Zero, 3 => .Src, 4 => .OneMinusSrc, 5 => .SrcAlpha, 6 => .OneMinusSrcAlpha, _ => .One }
+}
+
+/// Triangles that are blended by adding. The factors are `webgpu.h`'s, for colour and alpha alike.
+@c_fn("bgpu_native_pipeline")
+pub fn pipeline(card: u64, layout: u32, vertex: u32, fragment: u32, format: u32, src: u32, dst: u32) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, 0u32, |mut c: Card| -> u32 {
+            let .Some(.PipelineLayout(l)) = c.at(layout) else { return 0 }
+            let .Some(.ShaderModule(vs)) = c.at(vertex) else { return 0 }
+            let .Some(.ShaderModule(fs)) = c.at(fragment) else { return 0 }
+            let .Some(f) = format_of(format) else { return 0 }
+            let over = bgpu_types.BlendComponent { src_factor: factor_of(src), dst_factor: factor_of(dst) }
+            let target = bgpu_types.ColorTargetState { format: f, blend: .Some(bgpu_types.BlendState { color: over, alpha: over }) }
+            c.keep(c.devices[0].create_render_pipeline(
+                layout: .Some(l),
+                vertex: bgpu.VertexState { module: vs },
+                fragment: .Some(bgpu.FragmentState { module: fs, targets: [.Some(target)] }),
+            ))
+        })
+    } }
+}
+
+/// `seen_as` is the format that views have, if it isn't `format`.
+@c_fn("bgpu_native_configure")
+pub fn configure(card: u64, width: u32, height: u32, format: u32, seen_as: u32, alpha: u32) {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, (), |mut c: Card| {
+            let .Some(f) = format_of(format) else { return }
+            let config = bgpu_types.SurfaceConfiguration { format: f, width, height, alpha_mode: match alpha { 1 => .Opaque, 2 => .PreMultiplied, 3 => .PostMultiplied, 4 => .Inherit, _ => .Auto } }
+            if seen_as != format && format_of(seen_as) is .Some(v) { config.view_formats = [v] }
+            c.discard()
+            c.surfaces[0].configure(c.devices[0], config)
+        })
+    } }
+}
+
+/// The window's next texture. `status` is `webgpu.h`'s.
+@c_fn("bgpu_native_acquire")
+pub fn acquire(card: u64, mut status: u32) -> u32 {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        let (id, how) = on(card, (0u32, 6u32), |mut c: Card| -> (u32, u32) {
+            try {
+                let f = c.surfaces[0].get_current_texture(c.devices[0])?
+                let (t, again) = (f.texture(), f.is_suboptimal())
+                c.frames.push_linear(move f)
+                (c.keep(t), if again { 2 } else { 1 })
+            } catch { why => (0, match why { .Timeout | .Occluded => 3, .Outdated => 4, .Lost => 5, .Validation => 6 }) }
+        })
+        status = how
+        id
+    } }
+}
+
+/// Records and submits one encoder's work: a pass that clears `view` to `clear` and does `steps`, and then a copy of a texture
+/// to a buffer, each if there is one. A step is six numbers: 0 and a pipeline; 1, an index and a group; or 2, the
+/// vertices, the instances and the first of each. `copy` is the texture, the buffer, the bytes to a row, the width and the height.
+@c_fn("bgpu_native_submit")
+pub fn submit(card: u64, view_id: u32, clear: [f64], steps: [u32], copy: [u32]) -> bool {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, false, |mut c: Card| -> bool {
+            let e = c.devices[0].create_command_encoder()
+            if c.view_at(view_id) is .Some(v) {
+                let on_it = bgpu.RenderPassColorAttachment { view: v, ops: .{ load: .Clear(bgpu_types.Color { r: clear[0], g: clear[1], b: clear[2], a: clear[3] }) } }
+                let p = e.begin_render_pass(color_attachments: [.Some(on_it)])
+                for i in 0..steps.len() / 6 {
+                    let s = steps[i * 6..i * 6 + 6]
+                    match s[0] {
+                        0 => if c.at(s[1]) is .Some(.RenderPipeline(x)) { p.set_pipeline(x) },
+                        1 => if c.at(s[2]) is .Some(.BindGroup(x)) { p.set_bind_group(s[1], x) },
+                        _ => p.draw(s[3].to_u64()..s[3].to_u64() + s[1].to_u64(), s[4].to_u64()..s[4].to_u64() + s[2].to_u64()),
+                    }
+                }
+                p.end(mut e)
+            }
+            if copy.len() == 5 && c.texture(copy[0]) is .Some(t) && c.buffer(copy[1]) is .Some(b) {
+                e.copy_texture_to_buffer(.{ texture: t }, .{ buffer: b, layout: .{ bytes_per_row: .Some(copy[2]), rows_per_image: .Some(copy[4]) } }, .{ width: copy[3], height: copy[4], depth_or_array_layers: 1 })
+            }
+            c.devices[0].submit([e.finish()]) is .Some(_)
+        })
+    } }
+}
+
+@c_fn("bgpu_native_present")
+pub fn present(card: u64) -> bool {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, false, |mut c: Card| -> bool {
+            let .Ok(f) = (try c.frames.pop_linear()) else { return false }
+            f.present(c.surfaces[0], c.devices[0])
+            true
+        })
+    } }
+}
+
+@c_fn("bgpu_native_poll")
+pub fn poll(card: u64, wait: bool) {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, (), |mut c: Card| { if !c.devices.is_empty() { let _ = try c.devices[0].poll(if wait { bgpu.WAIT } else { .Poll }) } })
+    } }
+}
+
+@c_fn("bgpu_native_map")
+pub fn map(card: u64, id: u32, offset: u64, size: u64) {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, (), |mut c: Card| { if c.buffer(id) is .Some(b) { let _ = c.devices[0].map_async(b, .Read, offset, .Some(size)) } })
+    } }
+}
+
+/// 0 while it's asked for, 1 once it's mapped, 2 when it failed.
+@c_fn("bgpu_native_mapped")
+pub fn mapped(card: u64, id: u32) -> u32 {
+    on(card, 2u32, |mut c: Card| -> u32 {
+        let .Some(b) = c.buffer(id) else { return 2 }
+        match c.devices[0].map_status(b) { .Pending => 0, .Mapped(_) => 1, _ => 2 }
+    })
+}
+
+@c_fn("bgpu_native_read")
+pub fn read(card: u64, id: u32, offset: u64, mut out: [u8]) -> bool {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, false, |mut c: Card| -> bool {
+            let .Some(b) = c.buffer(id) else { return false }
+            try {
+                let bytes = c.devices[0].read_mapped(b, offset, .Some(out.len()))?
+                out.copy_from(bytes)
+                true
+            } catch { e => { c.said = e.message.clone(); false } }
+        })
+    } }
+}
+
+@c_fn("bgpu_native_unmap")
+pub fn unmap(card: u64, id: u32) {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } { on(card, (), |mut c: Card| { if c.buffer(id) is .Some(b) { c.devices[0].unmap(b) } }) } }
+}
+
+/// Lets go of a thing. What came with the window's texture went when that was shown.
+@c_fn("bgpu_native_drop")
+pub fn drop_thing(card: u64, id: u32, is_frames: bool) {
+    provide { std.Unsafe } { provide { bgpu.Gpu, std.Log.Null } {
+        on(card, (), |mut c: Card| {
+            let .Some(x) = c.at(id) else { return }
+            if !is_frames && !c.devices.is_empty() { c.devices[0].drop(x) }
+            c.things[id.to_u64() - 1] = .None
+            c.free.push(id - 1)
+        })
+    } }
+}

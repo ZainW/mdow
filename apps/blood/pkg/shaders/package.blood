@@ -1,0 +1,10 @@
+/// `shaders`: turns the renderer's WGSL into the SPIR-V that the card takes, before the program is built.
+Package {
+    name: "shaders"
+    src: "."
+    deps: [
+        Dep { name: "bnaga" }
+    ]
+    caps: [.Fs, .Stdio]
+    test_caps: [.Fs]
+}

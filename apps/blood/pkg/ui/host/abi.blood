@@ -445,6 +445,9 @@ pub extern service WindowHost {
     fn wait(wait_ms: u64) = "blood_ui_wait"
     @c_symbol("blood_ui_live_relayout_cb")
     fn live_relayout_sym() -> std.ffi.CFn<ui.LiveEventCAbi>
+    /// Asked for so that the program has what the renderer calls: see `gpu_names`.
+    @c_symbol("blood_ui_gpu_names")
+    fn gpu_names_sym() -> std.ffi.CFn<fn() -> u64>
     /// Submits a frame; hosts without `CAP_TRIS` / `CAP_ICONS` drop those lanes cleanly.
     fn present_frame(
         host: u64,
@@ -543,7 +546,7 @@ priv fn host_abi_c_protos() -> str {
     let out: str = ""
     for line in std.text.lines(ui.C_for_WindowHost()) {
         if !line.starts_with("extern ") { continue }
-        if line == "extern void blood_ui_live_relayout_cb(void);" { continue }
+        if line == "extern void blood_ui_live_relayout_cb(void);" || line.contains(" blood_ui_gpu_names(") { continue }
         if line.starts_with("extern uint64_t blood_ui_take_drop(") { continue }
         if line.starts_with("extern void blood_ui_raise(") { continue }
         if line.starts_with("extern uint64_t blood_ui_request_activation_token(") { continue }

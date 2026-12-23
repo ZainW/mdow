@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Mdow written in Blood and installs it for the current user, beside the Rust one: the
-# program, its GPU library and its fonts under ~/.local/lib/mdow-blood (or $PREFIX), a command
+# program and its fonts under ~/.local/lib/mdow-blood (or $PREFIX), a command
 # `mdow-blood`, a desktop entry and an icon.
 #   tools/install.sh
 #   PREFIX=/usr/local sudo -E tools/install.sh
@@ -32,14 +32,12 @@ if [[ "${1:-}" == "--uninstall" ]]; then
 fi
 
 command -v blood >/dev/null || { echo "Install Blood first: https://github.com/anomalyco/blood" >&2; exit 1; }
-[[ -f pkg/ui/linux/third_party/wgpu/lib/libwgpu_native.so ]] || tools/setup.sh
+tools/setup.sh
 echo "Building Mdow (release)…"
 tools/build.sh --release -o bin/mdow-release
 
 install -Dm755 bin/mdow-release "$HOME_DIR/mdow"
-install -Dm755 pkg/ui/linux/third_party/wgpu/lib/libwgpu_native.so "$HOME_DIR/lib/libwgpu_native.so"
-strip --strip-unneeded "$HOME_DIR/lib/libwgpu_native.so"
-rm -rf -- "${HOME_DIR:?}/assets"
+rm -rf -- "${HOME_DIR:?}/assets" "${HOME_DIR:?}/lib"
 cp -R kit/assets "$HOME_DIR/assets"
 # The math font, which `media` looks for beside the program.
 install -m644 media/assets/STIXTwoMath-Regular.otf media/assets/STIXTwoMath-OFL.txt "$HOME_DIR/assets/"

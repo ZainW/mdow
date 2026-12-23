@@ -1,0 +1,7 @@
+namespace shaders
+
+test "the prepared shaders are those of the WGSL" {
+    provide { std.sys.SystemFs } {
+        assert header(std.sys.Fs.read_text(FROM)?)? == std.sys.Fs.read_text(TO)?
+    }
+}

@@ -193,7 +193,6 @@ pub fn Window.set_window_level(mut sh: ui.Window, level: ui.WindowLevel) -> bool
 }
 
 /// Updates logical viewport size in points.
-@budget(max_heap_allocs: 0)
 pub fn Window.set_logical_size(mut sh: ui.Window, w_pt: u32, h_pt: u32) needs { ui.WindowHost } {
     if sh.core.host_handle() != 0u64 && w_pt >= 10u32 && h_pt >= 10u32 {
         ui.WindowHost.set_logical_size(sh.core.host_handle(), w_pt, h_pt)
@@ -201,7 +200,6 @@ pub fn Window.set_logical_size(mut sh: ui.Window, w_pt: u32, h_pt: u32) needs { 
 }
 
 /// Sets the window's minimum content size in logical points (`0.0` = unconstrained along that axis).
-@budget(max_heap_allocs: 0)
 pub fn Window.set_min_size(mut sh: ui.Window, min_w_pt: f32, min_h_pt: f32) -> bool needs { ui.WindowHost } {
     sh.core.host_handle() != 0u64
         && ui.WindowHost.set_min_size(sh.core.host_handle(), clamp_min_pt(min_w_pt), clamp_min_pt(min_h_pt)) == 1u64
@@ -264,7 +262,6 @@ pub fn FdWake.close(mut w: ui.FdWake) needs { ui.WindowHost } {
 }
 
 /// Drains pending `HostEvent`s for this window into `ev`, waiting up to `wait_ms`.
-@budget(max_heap_allocs: 0)
 pub fn Window.poll(sh: ui.Window, wait_ms: u64, mut ev: [ui.engine.HostEvent]) -> u64 needs { ui.WindowHost } {
     if sh.core.host_handle() == 0u64 || ev.len == 0u64 { 0u64 } else {
         ui.WindowHost.poll(sh.core.host_handle(), wait_ms, mut ev)
@@ -351,6 +348,13 @@ priv fn swap_shown(mut st: LiveRelayoutBox) {
 @budget(max_heap_allocs: 0)
 priv fn pop_live_box(mut boxes: Vec<LiveRelayoutBox>) -> Option<LiveRelayoutBox> {
     try { Option<LiveRelayoutBox>.Some(boxes.pop()?) } catch { std.NotFound {} => .None }
+}
+
+/// Refers to the functions that wgpu_linux.c reaches `bgpu` by. The linker only keeps what Blood code refers to.
+@c_fn("blood_ui_gpu_names")
+pub fn gpu_names() -> u64 {
+    provide { bgpu_native.Names } { bgpu_native.keep() }
+    1
 }
 
 @c_fn("blood_ui_live_relayout_cb")
@@ -922,7 +926,6 @@ pub fn Window.replace_image(mut sh: ui.Window, id: ui.ImageId, rgba: [u8], w: u6
 }
 
 /// Frees uploaded image `id`.
-@budget(max_heap_allocs: 0)
 pub fn Window.release_image(mut sh: ui.Window, id: ui.ImageId) needs { ui.WindowHost } {
     if sh.core.host_handle() != 0u64 && !id.is_none() { let _ = ui.WindowHost.release_image(sh.core.host_handle(), id.raw.to_u64()) }
 }
@@ -936,7 +939,6 @@ pub fn Window.screenshot(sh: ui.Window, path: str) -> bool needs { ui.WindowHost
 
 /// Queries the backing target's physical pixel dimensions `(w, h)` with zero allocations
 /// (`PixelSize { w: 0, h: 0 }` when closed or headless without a GPU).
-@budget(max_heap_allocs: 0)
 pub fn Window.pixel_size(sh: ui.Window) -> ui.PixelSize needs { ui.WindowHost } {
     if sh.core.host_handle() == 0u64 { return ui.PixelSize { w: 0u32, h: 0u32 } }
     let empty_buf: buf<u8> = std.buf.new<u8>()
@@ -946,7 +948,6 @@ pub fn Window.pixel_size(sh: ui.Window) -> ui.PixelSize needs { ui.WindowHost } 
 
 /// Copies the latest offscreen-rendered frame into `dst` as tight `px_w * 4`-stride `BGRA8` sRGB
 /// bytes (`0` `malloc`s, `0` PNGs); returns bytes written (`0` when closed, empty, or undersized).
-@budget(max_heap_allocs: 0)
 pub fn Window.read_pixels(sh: ui.Window, mut dst: [u8]) -> u64 needs { ui.WindowHost } {
     if sh.core.host_handle() == 0u64 || dst.len == 0u64 { 0u64 } else {
         ui.WindowHost.read_pixels(sh.core.host_handle(), mut dst)
@@ -979,7 +980,6 @@ pub fn Window.window_display(sh: ui.Window) -> Option<ui.DisplayMetrics> needs {
 
 /// Sets logical-to-window UI scale in milli-units (`1000` = `1.0x`; clamped to `750..1600` on
 /// Linux, Windows, and macOS panels, and `750..2000` on macOS document windows).
-@budget(max_heap_allocs: 0)
 pub fn Window.set_ui_scale(mut sh: ui.Window, scale_milli: u64) -> bool needs { ui.WindowHost } {
     let ok = sh.core.host_handle() != 0u64 && sh.caps.has(ui.CAP_UI_SCALE) && scale_milli != 0u64
         && ui.WindowHost.set_ui_scale(sh.core.host_handle(), scale_milli) == 1u64
@@ -1357,7 +1357,6 @@ fn Window.needs_active_disarm(sh: ui.Window, active: bool) -> bool {
 /// Closes the native window if open. When the host rejects close (for example
 /// `ui.engine.CLOSE_WRONG_THREAD`), `is_open()` remains `true` and live frame state,
 /// `live_box`, staged accessibility updates, overlay hits, and cursor stay intact for retry.
-@budget(max_heap_allocs: 0)
 pub fn Window.close(mut sh: ui.Window) needs { ui.WindowHost } {
     if sh.core.close_host() || !sh.core.is_open() {
         retire_live_state(mut sh)

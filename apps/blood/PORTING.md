@@ -67,7 +67,7 @@ agents: read them, never write to them.
 - Handlers change state and ask for the rest through `tx` (`tx.focus(key, ring)`, `tx.scroll_into_view(key)`, `tx.copy_text`).
   A text field's state is a `kit.TextEdit` in the app; `apply` its `EditAct` in `on`.
 - Draw one scene and look at it: `tools/build.sh --dev -o bin/mdow`, then from `parity/docs`:
-  `LD_LIBRARY_PATH=$B/bin/lib $B/bin/mdow --snap out.png --tree out.json --theme dark --settle --scene settings README.md`
+  `$B/bin/mdow --snap out.png --tree out.json --theme dark --settle --scene settings README.md`
   (`B` is `apps/blood`). `tools/parity.py settings` scores it. Put the two pictures side by side, crop, and look:
   a score doesn't see a wrong icon. Both themes, and hover, focus and pressed where Rust has them.
 - Tests: `app/rig.blood` is Rune's headless `Runtime` (`Rig.key`, `Rig.presented`, `Rig.update`; `Rig.click("sidebar-toggle")` is in `rig_tests.blood`).
@@ -87,7 +87,7 @@ agents: read them, never write to them.
 Use as much Blood as possible: look in `/tmp/opencode/blood/pkg` for a package, then write it. Compiling
 the Rust to something and running that isn't a port. What isn't Blood is listed here with its reason:
 
-- `pkg/ui/linux`, `wgpu-native`, HarfBuzz, FreeType, FriBidi and Fontconfig: the host under Blood's own toolkit.
+- `pkg/ui/linux`, HarfBuzz, FreeType, FriBidi and Fontconfig: the host under Blood's own toolkit.
 - Programs the Rust app starts too (`opencode`, `claude`, `codex`, `cursor-agent`, `ntn`, `xdg-open`, `xdg-mime`,
   `gtk-launch`, `omarchy-launch-editor`, `ps`, `env` and your login shell).
 - `curl`, for HTTPS that carries a token (Notion). Blood's TLS says it is unaudited and not for
@@ -118,8 +118,7 @@ app doesn't do on Linux (printing, PDF export, Share, Look Up, web views, speech
 - Read `~/.blood/default/share/skill/SKILL.md` and its `references/` first; `blood guide <topic>`,
   `blood map --sig 'std.text.*'` and `blood show --docs NAME` answer the rest. Blood's source is in
   `/tmp/opencode/blood`. Don't write to it.
-- Tests run through `tools/test.sh` (same arguments as `blood test`), which links with lld and finds
-  `libwgpu_native.so`. Don't work round a failure with `--release` or `BLOOD_TEST_VM=1`.
+- Tests run through `tools/test.sh` (same arguments as `blood test`), which links with lld. Don't work round a failure with `--release` or `BLOOD_TEST_VM=1`.
 - The machine is shared and busy: check and test only what you own while you work, one command at a
   time, and don't build the Rust app. Its release build is `~/.cache/mdow-blood-parity/rust-target/release/mdow`.
 - Before handing over: `blood check` and `blood lint` on what you own with nothing refused, and tests
