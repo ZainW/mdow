@@ -18,7 +18,7 @@ pub fn open_hit(mut g: mdow.Shared, mut s: mdow.App, path: str, ordinal: u64, ne
     s.find_unvisited = false
     s.find = .Some(mdow.FindState { query: kit.TextEdit.new(query), pane: s.here().id })
     s.refresh_find()
-    if s.find is .Some(f) && !f.matches.is_empty() { f.current = .Some(std.num.min(ordinal, f.matches.len() - 1)) }
+    let _ = s.find_mut { mut f => if !f.matches.is_empty() { f.current = .Some(std.num.min(ordinal, f.matches.len() - 1)) } }
     s.reveal_find = true
 }
 

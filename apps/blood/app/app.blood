@@ -292,6 +292,24 @@ pub fn App.pane_mut(mut s: App, id: u64, change: |mut Pane| -> ()) -> bool {
     true
 }
 
+/// Changes find, while it's open. Whether it is.
+///
+/// Through this and nothing else: `if s.find is .Some(f)` binds a copy, and what's done to it is lost.
+pub fn App.find_mut(mut s: App, change: |mut FindState| -> ()) -> bool {
+    let .Some(f) = std.mem.take(mut s.find) else { return false }
+    change(mut f)
+    s.find = .Some(move f)
+    true
+}
+
+/// Changes the document of a pane that has one, for the reason `App.find_mut` gives.
+pub fn Pane.doc_mut(mut p: Pane, change: |mut reader.LoadedDoc| -> ()) -> bool {
+    let .Some(d) = std.mem.take(mut p.doc) else { return false }
+    change(mut d)
+    p.doc = .Some(move d)
+    true
+}
+
 /// Gives pane `id` of the tab in front the commands.
 pub fn App.focus_pane(mut s: App, id: u64) {
     let ti = s.front()
@@ -509,7 +527,7 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
     let id = s.tabs[front].id
     if s.shown_tab != .Some(id) {
         s.shown_tab = .Some(id)
-        s.tab_drag.show(front, s.tabs.len(), mdow.frame.strip_width(s.window_width), true)
+        s.tab_drag.reveal(front, kit.tab_layout(mdow.frame.strip_width(s.window_width), s.tabs.len(), true, s.tab_drag.width_lock))
         changed = true
     }
     if s.find is .Some(f) && !s.tabs[front].panes.any({ p => p.id == f.pane }) {
