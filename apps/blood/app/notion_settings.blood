@@ -110,7 +110,7 @@ priv fn ntn_row(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, a: notion
         v.row("connect", ui.Box { gap: 16.0, align: .Center }) { mut v =>
             let room = width - 44.0 - mdow.sheets.button_width(mut v, title)
             mdow.sheets.setting(mut v, p, label, detail, room)
-            mdow.sheets.button(mut v, p, "notion-ntn", title, .Submit, !connecting, .NotionSettings(.Ntn))
+            mdow.sheets.button(mut v, p, "notion-ntn", title, .Default, !connecting, .NotionSettings(.Ntn))
         }
         if a.trying_ntn && a.problem is .Some(why) { problem(mut v, p, width, why) }
     }
@@ -151,9 +151,10 @@ priv fn token_row(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, a: noti
             let title = if connecting && !by_ntn { "Connecting…" } else { "Connect" }
             let room = width - 36.0 - mdow.sheets.button_width(mut v, title)
             let field = kit.Field { label: "Notion token", placeholder: "Paste the token", width: room }
-            kit.secret_input(mut v, p.kit(), FIELD, field, token) { move act => mdow.Msg.NotionSettings(.Edit(move act)) }
+            let pal = kit.Pal { paper: p.elevated, strong_line: p.line, ..p.kit() }
+            kit.secret_input(mut v, pal, FIELD, field, token) { move act => mdow.Msg.NotionSettings(.Edit(move act)) }
             if token.focused { v.key(.Enter, ui.Mods {}, .NotionSettings(.Connect)) }
-            mdow.sheets.button(mut v, p, "notion-connect", title, .Submit, !connecting && !token.is_empty(), .NotionSettings(.Connect))
+            mdow.sheets.button(mut v, p, "notion-connect", title, .Default, !connecting && !token.is_empty(), .NotionSettings(.Connect))
         }
         if !by_ntn && a.problem is .Some(why) { problem(mut v, p, width, why) }
     }
