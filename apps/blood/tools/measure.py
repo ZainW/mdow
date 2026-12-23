@@ -13,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import re
-import resource
 import shutil
 import statistics
 import subprocess
@@ -27,6 +26,7 @@ CACHE = Path.home() / ".cache/mdow-blood-parity"
 DOCS = HERE / "parity/docs"
 OUT = CACHE / "measure.json"
 TARGET = CACHE / "rust-target"
+ROUNDS = 20
 APPS = {"rust": TARGET / "release/mdow", "blood": HERE / "bin/mdow-release"}
 
 
@@ -127,7 +127,7 @@ def run():
             sway.start(app, "README.md")[0].kill()  # Fills the disk cache and the shader cache.
             time.sleep(1)
             starts = []
-            for _ in range(20):
+            for _ in range(ROUNDS):
                 p, took = sway.start(app, "README.md")
                 starts.append(took)
                 stop(p)
@@ -173,16 +173,19 @@ def run():
 
 def timed(command, cwd, env=None):
     began = time.perf_counter()
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    done = subprocess.run(["/usr/bin/time", "-f", "PEAK %M", *map(str, command)], cwd=cwd, env=os.environ | (env or {}), capture_output=True, text=True)
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    peak = re.findall(r"PEAK (\d+)", done.stderr)
+    with tempfile.TemporaryFile("w+") as said:
+        p = subprocess.Popen([str(c) for c in command], cwd=cwd, env=os.environ | (env or {}), stdout=said, stderr=said)
+        _, status, used = os.wait4(p.pid, 0)
+        p.returncode = os.waitstatus_to_exitcode(status)
+        took = time.perf_counter() - began
+        said.seek(0)
+        text = said.read()
     return {
-        "seconds": round(time.perf_counter() - began, 2),
-        "cpu_seconds": round(after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime, 1),
-        "largest_process_mb": round(int(peak[-1]) / 1024) if peak else None,
-        "ok": done.returncode == 0,
-    } | ({} if done.returncode == 0 else {"said": (done.stdout + done.stderr)[-600:]})
+        "seconds": round(took, 2),
+        "cpu_seconds": round(used.ru_utime + used.ru_stime, 1),
+        "largest_process_mb": round(used.ru_maxrss / 1024),
+        "ok": p.returncode == 0,
+    } | ({} if p.returncode == 0 else {"said": text[-600:]})
 
 
 def folder_mb(path):
@@ -210,8 +213,8 @@ def build():
     env = {"CARGO_TARGET_DIR": str(target)}
     store = CACHE / "scratch/measure-store"
     blood = lambda verb, *args: ["blood", "--db", store, verb, *args]
-    leaf = Edited(RUST / "src/sidebar.rs", "No headings", "No headings yet")
-    leaf_blood = Edited(HERE / "app/sidebar.blood", "No headings", "No headings yet")
+    leaf = Edited(RUST / "src/sidebar.rs", "see its outline", "see its headings")
+    leaf_blood = Edited(HERE / "app/sidebar.blood", "see its outline", "see its headings")
 
     steps = {
         "rust": [

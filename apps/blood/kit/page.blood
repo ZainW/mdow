@@ -25,6 +25,10 @@ pub struct RowsLook {
     pub sizing: u64 = 0
     /// What a screen reader calls it.
     pub label: str = ""
+    /// What it is, where that isn't a list ("document").
+    pub kind: str = ""
+    /// Rows show the pointer is over them (`Rows.over`): crossing into another draws again.
+    pub rows_light: bool = false
     pub ink: kit.PageInk
 }
 
@@ -54,6 +58,7 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
     let at = ui.ListAt { first, end, anchor: top, top: pt(-within), sticky: .None, count: l.len() }
     let texts: Vec<kit.RowText> = []
     let across: Vec<kit.Across> = []
+    let grids: Vec<kit.Grid> = []
     let current: Option<(u32, u32, f32, f32)> = .None
     let node = ui.Id.none()
     let scale = v.font_box(kit.sans(13.0, 400.0).font()).scale
@@ -61,25 +66,34 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
         v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             node = v.scope_id()
             if !look.label.is_empty() { v.name(look.label) }
+            if !look.kind.is_empty() { v.describe(0u8, look.kind) }
             for i in first..end {
-                let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under }
+                let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under, fresh, top: 0.0, view, scale }
                 // Drawn from a whole pixel, as the letters are, so a line under them stays one pixel.
                 let y = pt(l.heights.top(i) - l.heights.top(top) - within)
-                let nudge = v.style(ui.Style { offset_y: std.f32.round(y * scale) / scale - y })
+                pen.top = y
+                let nudge = v.style(ui.Style { offset_y: to_pixel(y, scale) - y })
                 v.col_ix(l.names[i].to_u64(), ui.Box { w: .Fill, h: .Hug, style: nudge }) { mut v => row(mut v, mut pen, kept, i) }
                 for t in move pen.texts { texts.push(move t) }
                 for a in pen.across { across.push(a) }
+                for g in move pen.grids { grids.push(move g) }
                 if pen.current.is_some() { current = pen.current }
             }
         }
         bar(mut v, l, look, send)
     }
-    if fresh || node != l.node || !texts.is_empty() || !across.is_empty() || (current.is_some() && current != l.current) {
-        v.tell(send(.Rows(.Drawn { epoch: l.epoch, rows: if fresh { .Some(l.clone()) } else { .None }, node, texts: move texts, across: move across, current })))
+    if fresh || node != l.node || !texts.is_empty() || !across.is_empty() || !grids.is_empty() || (current.is_some() && current != l.current) {
+        v.tell(send(.Rows(.Drawn { epoch: l.epoch, rows: if fresh { .Some(l.clone()) } else { .None }, node, texts: move texts, across: move across, grids: move grids, current })))
     }
     follow(mut v, l, sel, look, view, span, pieces, send)
     input(mut v, l, sel, look, send)
+    // A press gives it the keyboard; Tab goes to what is in it.
+    v.input_pointer_only()
 }
+
+/// `y` on a whole pixel. Half of one goes down, over the page's top too, where `round` would go up:
+/// a line mustn't move by a pixel as it scrolls past it.
+fn to_pixel(y: f32, scale: f32) -> f32 { std.f32.floor(y * scale + 0.5) / scale }
 
 /// Says what a drag, a click or a new selection makes of the frame being drawn.
 fn follow<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.RowsLook, view: f32, span: Option<(kit.Point, kit.Point)>,
@@ -170,6 +184,15 @@ fn Rows.across_at(l: kit.Rows, x: f32, y: f32) -> Option<u64> {
     .None
 }
 
+/// The row at `y` of the view.
+fn Rows.row_at(l: kit.Rows, y: f32) -> Option<u32> {
+    let at = l.at() + units(y)
+    if y < 0.0 || at >= l.heights.total() { return .None }
+    let (first, end) = l.built(l.row, l.within, l.view)
+    for i in first..end { if at < l.heights.top(i + 1) { return .Some(l.names[i]) } }
+    .None
+}
+
 fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.RowsLook, send: |move kit.PageAct| -> Msg) {
     v.on_input { move e =>
         match e.kind {
@@ -191,11 +214,17 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                     return ui.Reply.Send(send(.Selection(.Drag { from, to, x: e.x, y: e.y })))
                 }
                 let what = l.what_is_at(e.x, e.y)
-                if what == l.under { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what }))) }
+                let row: Option<u32> = if look.rows_light { l.row_at(e.y) } else { .None }
+                if what == l.under && row == l.over { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what, row, at: l.link_box(what, e) }))) }
             }
             .Up { button: _ } => ui.Reply.Send(send(.Selection(.Release)))
             .Cancel => ui.Reply.Send(send(.Selection(.Release)))
-            .Leave => if l.under == kit.Under.Page { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what: kit.Under.Page }))) }
+            .Leave => {
+                // Onto a button in a row is still over the row.
+                let within = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
+                let row: Option<u32> = if look.rows_light && within { l.row_at(e.y) } else { .None }
+                if l.under == kit.Under.Page && row == l.over { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what: kit.Under.Page, row }))) }
+            }
             .Wheel { dx, dy, precise } => {
                 let side = if e.mods.shift && dx == 0.0 { dy } else { dx }
                 if std.f32.abs(side) > std.f32.abs(dy) || e.mods.shift {
@@ -210,7 +239,29 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
     }
 }
 
-fn Rows.link_to(l: kit.Rows, what: kit.Under) -> str {
+/// Where the line of a link that the pointer is on stands in the window.
+fn Rows.link_box(l: kit.Rows, what: kit.Under, e: ui.InputEvent) -> ui.Rect {
+    let .Link(_, _, link) = what else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let .Some((i, px, py)) = l.text_near(e.x, e.y) else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let t: view kit.RowText = l.texts[i]
+    let to = t.links[link.to_u64()]
+    let line = line_at(t.laid, py)
+    let x0: f32 = 1.0e9
+    let x1: f32 = 0.0
+    for s in t.laid.segs {
+        if s.line != line || s.from < to.from.to_u64() || s.from >= to.to_byte.to_u64() { continue }
+        x0 = std.num.min<f32>(x0, s.x)
+        x1 = std.num.max<f32>(x1, s.x + s.w)
+    }
+    let row = t.laid.rows[line.to_u64()]
+    ui.Rect.new(e.rect.x + e.x - px + x0, e.rect.y + e.y - py + row.top, x1 - x0, row.h)
+}
+
+/// What the pointer was over last.
+pub fn Rows.pointed(l: kit.Rows) -> kit.Under { l.under }
+
+/// The target of the link `what` is, or nothing.
+pub fn Rows.link_to(l: kit.Rows, what: kit.Under) -> str {
     let .Link(name, index, link) = what else { return "" }
     let i = rows_text(l, name, index)
     if i < l.texts.len() && link.to_u64() < l.texts[i].links.len() { l.texts[i].links[link.to_u64()].to.clone() } else { "" }
@@ -243,7 +294,7 @@ fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move ki
     v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
         v.col("track", ui.Box { w: .Fixed(STRIP), h: .Fill, align: .End, pad: ui.Insets { top: y, right: BAR_EDGE } }) { mut v =>
             v.decorative()
-            let fill = v.style(ui.Style { bg: .Some(look.ink.thumb), radius: wide / 2.0, opacity: seen })
+            let fill = v.style(ui.Style { bg: .Some(if l.bar.over || l.bar.held { look.ink.thumb } else { look.ink.thumb_rest }), radius: wide / 2.0, opacity: seen })
             v.rect("thumb", ui.Box { w: .Fixed(wide), h: .Fixed(h), style: fill })
         }
         v.on_input { move e =>
@@ -257,5 +308,6 @@ fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move ki
                 _ => ui.Reply.Pass
             }
         }
+        v.input_pointer_only()
     }
 }

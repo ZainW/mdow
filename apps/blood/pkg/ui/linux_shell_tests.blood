@@ -1336,7 +1336,9 @@ test "X11 and Linux key repeat classification helpers match UI_MOD_REPEAT contra
         let cpath: str = td.join("repeat_classify.c")?
         let exe: str = td.join(bin_name("repeat_classify"))?
 
-        let c_src: str = r##"#include <stdbool.h>
+        let c_src: str = r##"#include <stdatomic.h>
+#include <stdbool.h>
+static _Atomic bool g_app_takes_quit_key;
 #include <stdint.h>
 #include <stdio.h>
 #include "pkg/ui/ui_host_abi.h"
@@ -2525,7 +2527,9 @@ int main(void) {
         assert ks_start > 0 && ks_stop > ks_start
         let kpath: str = td.join("kdsym.c")?
         let kbin: str = td.join(bin_name("kdsym"))?
-        let ksrc: str = r##"#include <stdbool.h>
+        let ksrc: str = r##"#include <stdatomic.h>
+#include <stdbool.h>
+static _Atomic bool g_app_takes_quit_key;
 #include <stdint.h>
 #include "pkg/ui/ui_host_abi.h"
 #define UI_LINUX_INTERNAL static

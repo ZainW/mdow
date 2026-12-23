@@ -23,6 +23,7 @@ struct State {
     copied: Option<u64> = .None
     zoomed: Option<(u64, u64)> = .None
     followed: str = ""
+    tips: kit.Tips = kit.Tips {}
 }
 
 @derive(std.Json)
@@ -46,7 +47,7 @@ fn style_of(prefs: data.prefs.Prefs) -> reader.ReadStyle {
 fn draw(s: State, mut v: ui.View<reader.Msg>) {
     let p = look.Palette.get(s.dark)
     let page = reader.Page {
-        pane: 1, width: s.w, height: s.h, prefs: s.prefs, list: s.list, selection: s.selection, media: s.media
+        pane: 1, width: s.w, height: s.h, prefs: s.prefs, list: s.list, selection: s.selection, media: s.media, tips: s.tips
         copied: s.copied, zoomed: s.zoomed, matches: s.matches, current: if s.matches.is_empty() { .None } else { .Some(0) }
         style: style_of(s.prefs)
     }
@@ -58,6 +59,7 @@ fn on(mut s: State, move msg: reader.Msg, move cmds: ui.Cmds<reader.Msg>) -> ui.
     match move msg {
         .Rows(act) => s.list.apply(move act)
         .Selection(act) => s.selection.apply(1, move act)
+        .Tip(act) => s.tips.apply(move act)
         .CopyCode(id, _) => s.copied = .Some(id)
         .Picture(row, index) => s.zoomed = .Some((row, index))
         .Link(to) => s.followed = move to

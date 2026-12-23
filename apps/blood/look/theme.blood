@@ -28,12 +28,28 @@ pub struct Ground {
     pub selected: ui.Color = ui.Color.clear()
     /// `hover` over `selected`.
     pub lit: ui.Color = ui.Color.clear()
+    /// Pressed under the pointer: `selected` over `hover`, and over `lit`.
+    pub pressed: ui.Color = ui.Color.clear()
+    pub held: ui.Color = ui.Color.clear()
+    /// `Palette.accent_soft`, at rest and pressed, `find_match` and `line` here, and `find_match` on
+    /// `selected`.
+    pub soft: ui.Color = ui.Color.clear()
+    pub soft_pressed: ui.Color = ui.Color.clear()
+    pub found: ui.Color = ui.Color.clear()
+    pub found_selected: ui.Color = ui.Color.clear()
+    pub line: ui.Color = ui.Color.clear()
 }
 
-/// `Palette.hover` and `selected` on the opaque `bg`, before `painted` has fitted them to the paper.
+/// `p`'s washes on the opaque `bg`, before `painted` has fitted them to the paper.
 priv fn ground(p: Palette, bg: ui.Color) -> Ground {
     let selected = over(p.selected, bg)
-    Ground { hover: over(p.hover, bg), selected, lit: over(p.hover, selected) }
+    let hover = over(p.hover, bg)
+    let lit = over(p.hover, selected)
+    let soft = over(p.accent_soft, bg)
+    Ground {
+        hover, selected, lit, pressed: over(p.selected, hover), held: over(p.selected, lit)
+        soft, soft_pressed: over(p.selected, soft), found: over(p.find_match, bg), found_selected: over(p.find_match, selected), line: over(p.line, bg)
+    }
 }
 
 /// Every colour a view draws with, as it must be painted: `painted` has been over the washes.
@@ -84,6 +100,8 @@ pub struct Palette {
     /// `hover` and `selected` on the chrome, and on what floats.
     pub on_chrome: Ground = Ground {}
     pub on_elevated: Ground = Ground {}
+    /// A blinking caret is out just now.
+    pub caret_out: bool = false
 }
 
 /// The id of Mdow's own theme, the default for both light and dark.
@@ -393,6 +411,17 @@ priv fn painted(p: Palette) -> Palette {
     q
 }
 
+/// Black at opacity `a` over the whole window. One opacity can't darken both the paper and the
+/// words on it as Rune does in sRGB, so this is the grey and the opacity that get both right.
+pub fn Palette.scrim(p: Palette, a: f32) -> ui.Color {
+    let veil = kit.shade(a)
+    let (low, high) = (kit.luminance(p.chrome), kit.luminance(p.text))
+    let (under, above) = (kit.luminance(over(veil, p.chrome)), kit.luminance(over(veil, p.text)))
+    let kept = (above - under) / (high - low)
+    let grey = ui.clamp01((under - kept * low) / std.f32.max(1.0 - kept, 0.001))
+    ui.Color { r: grey, g: grey, b: grey, a: ui.clamp01(1.0 - kept) }
+}
+
 /// `c` at opacity `a`, as Rust's `c.alpha(a)` shows on the paper.
 pub fn Palette.wash(p: Palette, c: ui.Color, a: f32) -> ui.Color { kit.on(c, a, p.paper) }
 
@@ -437,7 +466,7 @@ pub fn Palette.token(p: Palette, tok: Tok) -> Option<ui.Color> {
 /// The palette the kit's controls draw with.
 pub fn Palette.kit(p: Palette) -> kit.Pal {
     kit.Pal {
-        dark: p.dark, round: p.r(1.0)
+        dark: p.dark, round: p.r(1.0), caret_out: p.caret_out
         chrome: p.chrome, paper: p.paper, elevated: p.elevated, well: p.well
         text: p.text, secondary: p.secondary, tertiary: p.tertiary
         line: p.line, strong_line: p.strong_line, hover: p.hover, selected: p.selected

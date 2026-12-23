@@ -553,10 +553,10 @@ pub fn Scene.a11y_count<Msg>(w: ui.Scene<Msg>) -> u64 {
 }
 
 /// Sets the look of the ring the engine draws round the focused control: `color`, `width` points
-/// wide, its outer edge `outset` points outside the control (clamped to 0.5..3.5, the room a
+/// wide, its outer edge `outset` points outside the control (clamped to 0.5..4, the room a
 /// focused quad reserves). The default is the theme's text at 0.8, 1.5 wide, 3.5 out.
 pub fn Scene.set_focus_ring<Msg>(mut w: ui.Scene<Msg>, color: ui.Color, width: f32, outset: f32) {
-    let out = if outset < 0.5 { 0.5 } else if outset > 3.5 { 3.5 } else { outset }
+    let out = if outset < 0.5 { 0.5 } else if outset > ui.engine.FOCUS_ROOM { ui.engine.FOCUS_ROOM } else { outset }
     let wd = if width < 0.5 { 0.5 } else if width > out { out } else { width }
     w.slab.shown.ring_set = true
     w.slab.shown.ring_color = color
@@ -1946,7 +1946,9 @@ priv fn route_final_key<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>
     let native = ui.engine.focused_single_field(w).is_some()
     let field_key = native && (!(ui.edit_key(key, mods) is .Pass) || key is .Char { .. } | .Space | .Escape)
     let plan = ui.input_begin(mut w, ui.Input.Key { key, mods }, d.input_serial)
-    if w.slab.v.decl.window_key && !field_key && !(key is .Tab | .Hotkey { .. })
+    // Plain Tab moves the focus; with Control, Command or Option it's the window's to use.
+    let moves_focus = key is .Tab && !mods.cmd && !mods.ctrl && !mods.opt
+    if w.slab.v.decl.window_key && !field_key && !moves_focus && !(key is .Hotkey { .. })
         && plan is .Ready { need, action: .Done } {
         d.need = d.need.join(need)
         let meta = d.input_meta
@@ -2501,6 +2503,7 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
     let has_any = w.has_input_handlers() || w.eph.input_grip is .Some(_) || w.eph.input_hover is .Some(_)
         || w.eph.input_focused is .Some(_) || !(w.routing.displayed.inputs.is_empty())
         || w.routing.displayed.focused_input is .Some(_)
+        || (ev is .Key { .. } && w.slab.v.decl.window_key)
     if !has_any {
         if ev is ui.Input.Down { .. } | ui.Input.Cancel {
             w.eph.input_clicks.reset()
@@ -3508,6 +3511,45 @@ fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id {
     first
 }
 
+/// How much of a scroll view is left between its edge and a control Tab brought into it.
+priv const TAB_MARGIN: f32 = 8.0
+
+/// Scrolls the view at node `at` just far enough to show all of node `i`.
+@budget(max_heap_allocs: 0)
+priv fn tab_reveal<Msg>(mut w: Scene<Msg>, i: u64, at: u64) -> bool {
+    let view_id = w.slab.v.decl.id[at]
+    let .Some(range) = w.scroll_range_for(view_id.bits) else { return false }
+    let (rect, port) = (w.slab.shown.presented[i], w.slab.shown.presented[at])
+    let above = rect.y - TAB_MARGIN - port.y
+    let below = rect.y + rect.h + TAB_MARGIN - port.y - port.h
+    let by = if above < 0.0 { above } else if below > 0.0 { std.num.min(below, above) } else { return false }
+    if !w.eph.scroll_by(view_id, by, range.most, w.now_ns) { return false }
+    w.scroll_moved = true
+    true
+}
+
+/// Where Tab goes when `next` is the control in sight it would go to: one before it that's scrolled
+/// out of its view comes first. Whichever it is, its view shows all of it.
+@budget(max_heap_allocs: 0)
+priv fn tab_scrolled<Msg>(mut w: Scene<Msg>, next: ui.Id, reverse: bool) -> ui.Id {
+    let n = w.slab.v.decl.len()
+    if n != w.slab.shown.exiting_from.to_u64() { return next }
+    if w.slab.v.decl.find(w.eph.focus) is .Some(from) {
+        for k in 1..n {
+            let i = (from.to_u64() + if reverse { n - k } else { k }) % n
+            let id = w.slab.v.decl.id[i]
+            if id == next { break }
+            let .Some(at) = ui.engine.scrolled_away(w.slab.v.decl, w.slab.shown, i) else { continue }
+            if tab_reveal(mut w, i, at) { return id }
+        }
+    }
+    if w.slab.v.decl.find(next) is .Some(node) {
+        let i = node.to_u64()
+        if ui.engine.scroll_round(w.slab.v.decl, i) is .Some(at) { let _ = tab_reveal(mut w, i, at) }
+    }
+    next
+}
+
 /// Initial pose for an `Effect.Animate` track that has no prior motion track yet: reads the
 /// node's current displayed value from `shown` so size/style springs leave from what is on screen.
 @budget(max_heap_allocs: 0)
@@ -3650,7 +3692,8 @@ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mo
     match key {
         ui.KeyIn.Tab => {
             clear_pending_focus(mut w)
-            let target = tab_focus(w, mods.shift)
+            let seen = tab_focus(w, mods.shift)
+            let target = tab_scrolled(mut w, seen, mods.shift)
             let moved = focus_button(mut w.eph, target)
             let field_moved = ui.engine.place_field_focus(mut w, target)
             (paint_if(moved || field_moved), .Done)

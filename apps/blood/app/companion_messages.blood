@@ -44,8 +44,8 @@ pub fn row(s: mdow.App, k: Look, mut pen: kit.Pen, l: kit.Rows, i: u64, mut v: u
     // The gap between messages is each row's own space under it.
     v.col("m", ui.Box { w: .Fill, pad: ui.Insets { left: LEADING, right: TRAILING, top: if i == 0 { 10.0 } else { 0.0 }, bottom: 16.0 } }) { mut v =>
         if i < c.messages.len() {
-            if c.messages[i].role == .User { user_message(c.messages[i], k, mut pen, l, mut v) }
-            else { reply(s, c.messages[i], i + 1 == c.messages.len(), k, mut pen, l, mut v) }
+            if c.messages[i].role == .User { user_message(s, c.messages[i], k, mut pen, l, mut v) }
+            else { reply(s, c.messages[i], i + 1 == c.messages.len() || l.over == .Some(s.companion_panel.names[i]), k, mut pen, l, mut v) }
         } else {
             let n = i - c.messages.len()
             if failed(c) && n == 0 { turn_error(s, c, k, mut pen, l, mut v) } else {
@@ -120,7 +120,7 @@ priv fn words(key: str, text: str, ty: kit.Type, ink: ui.Color, wrap: kit.Wrap, 
 }
 
 /// The question as a card across the transcript, with what it carried on a strip above it.
-priv fn user_message(m: companion.types.Message, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn user_message(s: mdow.App, m: companion.types.Message, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let card = v.style(ui.Style { bg: .Some(over(p.well, 0.55, p.chrome)), border: .Some(p.line), border_w: 1.0, radius: p.r(10.0) })
     v.col("companion-m-${m.id}", ui.Box { w: .Fixed(k.width), style: card }) { mut v =>
@@ -130,6 +130,7 @@ priv fn user_message(m: companion.types.Message, k: Look, mut pen: kit.Pen, l: k
                 kit.icon(mut v, "icon", kit.icons.DOC, 11.0, p.accent)
                 kit.line(mut v, "t", carried, kit.mono(11.0, 500.0), p.secondary, .Fill)
             }
+            hint(s, "Sent with this message: $carried", mut v)
             hairline("line", p, mut v)
         }
         v.col("words", ui.Box { w: .Fill, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
@@ -284,6 +285,12 @@ pub fn tip(s: mdow.App, text: str, mut v: ui.View<mdow.Msg>) {
     kit.tip(mut v, s.tips, text, none) { move a => mdow.Msg.Tip(move a) }
 }
 
+/// The tip of something that is only read, so not a stop for the keyboard.
+pub fn hint(s: mdow.App, text: str, mut v: ui.View<mdow.Msg>) {
+    tip(s, text, mut v)
+    v.input_pointer_only()
+}
+
 priv fn glyph_of(x: companion.types.Part) -> kit.Icon {
     let .Tool(t) = x else { return kit.companion.icons.THOUGHT }
     match tool_kind(t) {
@@ -384,6 +391,7 @@ priv fn tool(s: mdow.App, m: companion.types.Message, i: u64, t: companion.types
                 }
             }
         }
+        if more.is_empty() { hint(s, t.name, mut v) } else { tip(s, t.name, mut v) }
         if open { for d in more { detail_box(d.0, d.1, d.2, width, p, mut pen, l, mut v) } }
     }
 }
@@ -437,9 +445,9 @@ priv fn working(s: mdow.App, label: str, k: Look, mut v: ui.View<mdow.Msg>) {
     }
 }
 
-priv fn reply(s: mdow.App, m: companion.types.Message, latest: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+/// `lit`: its copy button shows, as it is the latest or the pointer is over it.
+priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
-    let c: view companion.Companion = s.companion
     let streaming = m.status == .Some(.Streaming)
     v.col("companion-m-${m.id}", ui.Box { w: .Fixed(k.width), gap: 12.0 }) { mut v =>
         let i: u64 = 0
@@ -470,11 +478,9 @@ priv fn reply(s: mdow.App, m: companion.types.Message, latest: bool, k: Look, mu
         if !m.citations.is_empty() { sources(s, m, k, mut v) }
         if m.status == .Some(.Complete) && !data.space.trim(m.content).is_empty() {
             let copied = s.companion_panel.copied is .Some(x) && x.0 == m.id
-            copy_reply(m, copied, latest || copied, p, mut v)
+            copy_reply(m, copied, lit || copied, p, mut v)
         }
     }
-    // The copy button of an older reply shows while the pointer is over the reply.
-    v.on_input { move _ => ui.Reply.Pass }
 }
 
 /// Copies the reply's Markdown, ready to paste.
@@ -500,12 +506,12 @@ priv fn turn_error(s: mdow.App, c: companion.conversation.Conversation, k: Look,
     let look = p.controls()
     let retry = ""
     for m in c.messages { if m.role == .User { retry = m.content.clone() } }
-    let card = v.style(ui.Style { bg: .Some(look.danger_bg), border: .Some(look.danger_border), border_w: 1.0, radius: p.r(8.0) })
-    v.row("companion-error", ui.Box { w: .Fixed(k.width), gap: 10.0, pad: ui.Insets.all(12.0), style: card }) { mut v =>
+    let card = v.style(ui.Style { bg: .Some(over(p.removed, 0.07, p.chrome)), border: .Some(over(p.removed, 0.22, over(p.removed, 0.07, p.chrome))), border_w: 1.0, radius: p.r(8.0) })
+    v.row("companion-error", ui.Box { w: .Fixed(k.width), gap: 10.0, pad: ui.Insets.xy(13.0, 11.0), style: card }) { mut v =>
         kit.say(mut v, why(c), 0u8, "alert")
-        v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(18.0), align: .Center }) { mut v => kit.icon(mut v, "icon", kit.companion.icons.WARNING, 16.0, look.danger_icon) }
-        v.col("in", ui.Box { w: .Fixed(k.width - 50.0), gap: 8.0 }) { mut v =>
-            words("t", why(c), kit.sans(12.5, 400.0).lh_pt(18.0), p.text, kit.Wrap { width: k.width - 50.0 }, mut pen, l, mut v)
+        v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), align: .Center }) { mut v => kit.icon(mut v, "icon", kit.companion.icons.WARNING, 16.0, look.danger_icon) }
+        v.col("in", ui.Box { w: .Fixed(k.width - 52.0), gap: 8.0 }) { mut v =>
+            words("t", why(c), kit.sans(12.5, 400.0).lh_pt(18.0), p.text, kit.Wrap { width: k.width - 52.0 }, mut pen, l, mut v)
             mdow.companion_view.pill("companion-retry", "Try Again", .Secondary, p, send(.Retry(retry)), mut v)
         }
     }
@@ -579,6 +585,7 @@ priv fn change_card(s: mdow.App, ch: companion.types.ChangePart, k: Look, mut pe
         v.row("head", ui.Box { w: .Fixed(k.width), h: .Fixed(34.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             kit.icon(mut v, "icon", if added { kit.companion.icons.DOC_PLUS } else { kit.companion.icons.PENCIL }, 13.0, p.tertiary)
             kit.line_middle(mut v, "title", title, kit.mono(11.5, 500.0), if settled { p.secondary } else { p.text }, room)
+            hint(s, title, mut v)
             v.spacer("room", .Fill, .Fixed(1.0))
             if plus > 0 || minus > 0 {
                 v.row("counts", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>

@@ -98,6 +98,69 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
     }
 }
 
+/// The caret being typed at, which blinks until it moves and rests after a while: half a second
+/// there, half a second out.
+@derive(Copy)
+pub struct Caret {
+    /// The field, and where in it the caret stands.
+    at: Option<(ui.Id, ui.Rect)> = .None
+    since: f64 = 0.0
+    pub out: bool = false
+}
+
+const BLINK: f64 = 0.5
+/// A window left alone for this long stops waking for it.
+const BLINK_REST: f64 = 60.0
+
+/// Blinks the caret of the field with the keyboard in the window `s`, drawn as `w`. Whether it
+/// has to be drawn again.
+pub fn blink<M>(mut s: mdow.App, w: ui.Scene<M>, still: bool, now: f64, mut tx: mdow.Tx) -> bool {
+    let was = s.caret.out
+    let field = w.focused()
+    let at: Option<(ui.Id, ui.Rect)> = .None
+    for m in w.slab.v.decl.marks {
+        if m.edit_rect is .Some(place) && w.slab.v.decl.id[m.node.to_u64()] == field { at = .Some((field, place)) }
+    }
+    if at != s.caret.at { s.caret = Caret { at, since: now } }
+    let gone = now - s.caret.since
+    if at.is_none() || still || !s.focused || gone >= BLINK_REST { s.caret.out = false } else {
+        let turns = std.f64.floor(gone / BLINK + 0.001)
+        s.caret.out = turns.to_u64() % 2 == 1
+        tx.wake_at(s.caret.since + (turns + 1.0) * BLINK)
+    }
+    was != s.caret.out
+}
+
+/// The cursor the pointer has where it is in the window `s`, drawn as `w`.
+pub fn cursor(w: ui.Scene<mdow.Event>, s: mdow.App) -> ui.PointerCursor {
+    if s.edge_drag.is_dragging() || s.split_drag.is_dragging() || s.companion_panel.drag.is_dragging() { return .ResizeEW }
+    let at = w.hovered()
+    let d = w.slab.v.decl
+    let .Some(i) = d.id.find_index({ id => id == at }) else { return .Default }
+    let above = d.parent[i].to_u64()
+    if above < d.id.len() {
+        let by = d.id[above]
+        // An edge may be found by its line, which is all it draws.
+        for id in [at, by] {
+            if mdow.element(w, "sidebar-resize") == .Some(id) || mdow.element(w, "split-handle") == .Some(id) || mdow.element(w, "companion-resize") == .Some(id) { return .ResizeEW }
+        }
+    }
+    // Where a field is typed in is where it says its caret stands.
+    if d.marks.any({ m => m.node.to_u64() == i && m.edit_rect.is_some() }) { return .Text }
+    if s.covered() { return .Default }
+    // In a document, what follows a link, opens a picture or shows details has a hand over it.
+    if d.msg[i] is .Some(m) && w.routing.displayed.block is .Some(b) {
+        let sent: view Vec<mdow.Event> = w.bindings[b].msgs
+        if m.to_u64() < sent.len() && sent[m.to_u64()].msg is .Reader(_, .Link(_) | .Picture(_, _) | .Details(_)) { return .Pointer }
+    }
+    for pane in s.tab().panes {
+        let shape = pane.list.cursor()
+        if shape != .Default { return shape }
+    }
+    if s.companion.open { return s.companion_panel.list.cursor() }
+    .Default
+}
+
 /// Everything in the window `s`: its panel, or its header, sidebar, card and what floats over them.
 pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
     let p = s.palette(g)
@@ -108,9 +171,10 @@ pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
         if s.panel is .Some(kind) {
             v.col("window", ui.Box { w: .Fill, h: .Fill }) { mut v => mdow.sheets.window_view(g, s, kind, p, mut v) }
         } else {
+            kit.image_backdrop(mut v, pal, s.zoomed.is_some())
             v.col("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 header(g, s, p, pal, size.w, mut v)
-                v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v => body(g, s, p, pal, size, mut v) }
+                v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v => body(g, s, p, pal, size, mut v) }
             }
             kit.toasts(mut v, pal, s.toasts)
             if s.quick_open is .Some(q) { mdow.quick_open.view(g, s, q, p, size.h, mut v) }
@@ -205,22 +269,45 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
     }
 }
 
+/// How the card moves over when what stands beside it comes or goes.
+priv const SLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.28, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.28, bounce: 0.0 } }
+
+/// The look of what is `open` of the way in. Never wholly clear: the toolkit gives nothing unseen
+/// the keyboard, and a field is typed in from its first frame.
+priv fn coming(mut v: ui.View<mdow.Msg>, open: f32) -> ui.StyleId {
+    v.style(ui.Style { opacity: std.num.max<f32>(open, 0.01), fade_exit: true, transition: .Curve(SLIDE.exit) })
+}
+
+/// The sidebar, the card and the companion. The document is laid out for its new width at once;
+/// the card's edges glide there while what's beside it fades in or out.
 priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: ui.Size, mut v: ui.View<mdow.Msg>) {
     let beside = s.sidebar_shown() || s.themes.is_some()
+    let with = companion_shown(s)
+    let open = v.spring("beside", if beside { 1.0 } else { 0.0 }, SLIDE)
+    let aside = v.spring("aside", if with { 1.0 } else { 0.0 }, SLIDE)
     if beside {
-        // The theme picker takes the sidebar's place, so the document it dresses is never under it.
-        v.col("sidebar-slot", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill }) { mut v =>
-            if s.themes is .Some(picker) { mdow.themes.view(g, s, picker, p, size.h, mut v) }
-            else { mdow.sidebar.view(g, s, p, mut v) }
+        let fade = coming(mut v, open)
+        v.row("beside", ui.Box { w: .Fixed(s.sidebar_width() + EDGE), h: .Fill, style: fade }) { mut v =>
+            // The theme picker takes the sidebar's place, so the document it dresses is never under it.
+            v.col("sidebar-slot", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill }) { mut v =>
+                if s.themes is .Some(picker) { mdow.themes.view(g, s, picker, p, size.h, mut v) }
+                else { mdow.sidebar.view(g, s, p, mut v) }
+            }
+            kit.panel_edge(mut v, pal, "sidebar-resize", s.sidebar_width(), kit.EdgeLook { label: "Sidebar width" }) { act => mdow.Msg.Frame(.Edge(act)) }
         }
-        kit.panel_edge(mut v, pal, "sidebar-resize", s.sidebar_width(), kit.EdgeLook { label: "Sidebar width" }) { act => mdow.Msg.Frame(.Edge(act)) }
     }
     let width = card_width(s, size.w)
-    v.col("card-column", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: if beside { 0.0 } else { GUTTER }, right: GUTTER, bottom: GUTTER } }) { mut v =>
-        card(g, s, p, pal, ui.Size { w: width, h: std.num.max(size.h - HEADER - GUTTER, 0.0) }, mut v)
+    let room = ui.Insets { left: open * (s.sidebar_width() + EDGE), right: aside * companion_width(s) }
+    v.col("card-room", ui.Box { w: .Fill, h: .Fill, pad: room }) { mut v =>
+        v.col("card-column", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (1.0 - open) * GUTTER, right: GUTTER, bottom: GUTTER } }) { mut v =>
+            card(g, s, p, pal, ui.Size { w: width, h: std.num.max(size.h - HEADER - GUTTER, 0.0) }, mut v)
+        }
     }
-    if companion_shown(s) {
-        v.col("companion-slot", ui.Box { w: .Fixed(companion_width(s)), h: .Fill }) { mut v => mdow.companion_view.panel(g, s, p, mut v) }
+    if with {
+        let fade = coming(mut v, aside)
+        v.row("aside", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.col("companion-slot", ui.Box { w: .Fixed(companion_width(s)), h: .Fill, style: fade }) { mut v => mdow.companion_view.panel(g, s, p, mut v) }
+        }
     }
 }
 
@@ -232,7 +319,7 @@ priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
     v.stack("card", ui.Box { w: .Fill, h: .Fill, style: sheet }) { mut v =>
         // The clip is on a box inside: on the card itself it would cut the card's shadow off.
         let clip = v.style(ui.Style { clip_children: true, radius: p.radius })
-        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
             let tab: view mdow.Tab = s.tab()
             if tab.panes.len() < 2 { pane(g, s, 0, size, p, pal, mut v) } else {
                 let limits = kit.split_limits(size.w, PANE_MIN, PANE_MIN)
@@ -242,7 +329,7 @@ priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
                     { mut v => pane(g, s, 0, ui.Size { w: (size.w - 1.0) * at, h: size.h }, p, pal, mut v) },
                     { mut v => pane(g, s, 1, ui.Size { w: (size.w - 1.0) * (1.0 - at), h: size.h }, p, pal, mut v) })
             }
-        }
+        } }
     }
 }
 
@@ -261,7 +348,7 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
             let none: Vec<reader.Match> = []
             let page = reader.Page {
                 pane: id, width: size.w, height: size.h, prefs: s.prefs, style: s.read_style()
-                list: here.list, selection: s.selection, media: s.media
+                list: here.list, selection: s.selection, media: s.media, tips: s.tips
                 matches: matches(s, id, none)
                 current: if s.find is .Some(f) && f.pane == id { f.current } else { .None }
                 copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }

@@ -254,7 +254,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
     }
 }
 
-priv fn field(g: mdow.Shared, q: mdow.QuickOpen, p: look.Palette, n: u64, selected: u64, mut v: ui.View<mdow.Msg>) {
+priv fn field(g: mdow.Shared, q: mdow.QuickOpen, p: look.Palette, n: u64, selected: u64, chosen: str, mut v: ui.View<mdow.Msg>) {
     let waiting = "Searching Notion…"
     let ty = kit.sans(11.5, kit.REGULAR)
     let trailing = if q.waiting() { kit.width_of(mut v, waiting, ty) + 6.0 } else { 0.0 }
@@ -268,7 +268,7 @@ priv fn field(g: mdow.Shared, q: mdow.QuickOpen, p: look.Palette, n: u64, select
     v.row("query", ui.Box { pad: ui.Insets.xy(18.0, 6.0), align: .Center }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 42.25, 600.0, 0.5), fill: p.line })
         kit.text_edit_with(mut v, p.kit(), "quick-open-field", f, q.query, |move a| -> mdow.Msg { .QuickOpen(.Edit(move a)) }) { mut v =>
-            if n > 0 { v.describe(0, "qo-$selected") }
+            v.describe(0, mdow.folder_search.spoken(q.query.text, chosen))
             v.on_key(.Escape, ui.Mods {}, .QuickOpen(.Close))
             for cmd in [false, true] {
                 v.on_key(.Up, ui.Mods { cmd }, .QuickOpen(.Step(false, n)))
@@ -282,8 +282,8 @@ priv fn field(g: mdow.Shared, q: mdow.QuickOpen, p: look.Palette, n: u64, select
 
 priv fn result(s: mdow.App, p: look.Palette, item: Item, i: u64, on: bool, mut v: ui.View<mdow.Msg>) {
     let st = v.style(ui.Style {
-        radius: p.r(6.0), bg: if on { .Some(p.accent_soft) } else { .None }
-        pressed_bg: .Some(if on { kit.over(p.selected, p.accent_soft) } else { p.selected })
+        radius: p.r(6.0), bg: if on { .Some(p.on_elevated.soft) } else { .None }
+        pressed_bg: .Some(if on { p.on_elevated.soft_pressed } else { p.on_elevated.selected })
     })
     let ty = kit.sans(13.5, kit.MEDIUM)
     let detail = kit.sans(11.5, kit.REGULAR)
@@ -328,7 +328,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, q: mdow.QuickOpen, p: look.Palette, hei
                 v.name("Quick Open")
                 let clip = v.style(ui.Style { radius, clip_children: true, border_w: 1.0, border: .Some(p.float_line()) })
                 v.col("panel", ui.Box { style: clip }) { mut v =>
-                    field(g, q, p, n, selected, mut v)
+                    field(g, q, p, n, selected, if n > 0 { list[selected].title.clone() } else { "" }, mut v)
                     v.scroll("quick-open-list", ui.Box { h: .Fixed(h) }) { mut v =>
                         v.col("rows", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
                             kit.say(mut v, "Results", 0, "listbox")

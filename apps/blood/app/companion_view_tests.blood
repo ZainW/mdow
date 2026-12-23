@@ -1,0 +1,375 @@
+/// `companion/view.rs`'s tests, by their names. No agent is started and nothing is sent to one: the
+/// windows' work goes to `SettingsWork`, which only loads pictures.
+namespace mdow
+
+fn companion_rig(width: f32, height: f32) -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost } fails { Invalid } {
+    settings_rig(false, width, height, .Retina2x, [])?
+}
+
+/// A window with the sample conversation, whose last edit waits.
+fn companion_window() -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work } fails { Invalid } {
+    let r = companion_rig(1100.0, 800.0)?
+    r.update { mut _, mut s, mut _ => s.companion.demo() }
+    r.frame(0.0)
+    r.frame(0.1)
+    r
+}
+
+/// Gives the keyboard to the message box, or to nothing.
+fn Rig.in_field(mut r: Rig, on: bool) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.update { mut _, mut _, mut tx => if on { tx.focus(mdow.companion_composer.INPUT, false) } else { tx.blur() } }
+    r.frame(0.1)
+    r.frame(0.1)
+    assert r.state().companion_panel.input.focused == on
+}
+
+fn Rig.companion_key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.key(key, mods)
+    r.frame(0.1)
+}
+
+fn Rig.edit_waits(r: Rig) -> bool { r.state().companion.conversation.pending_change().is_some() }
+
+test "finds_the_mention_being_typed" {
+    assert mdow.companion_composer.mention_query("@") == .Some("")
+    assert mdow.companion_composer.mention_query("look at @no") == .Some("no")
+    assert mdow.companion_composer.mention_query("mail me@x") == .None
+    assert mdow.companion_composer.mention_query("@notes done") == .None
+    assert mdow.companion_composer.mention_query("plain") == .None
+}
+
+test "escape_stops_a_reply_but_never_declines_an_edit" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        for field in [true, false] {
+            r.in_field(field)
+            r.companion_key(.Escape, ui.Mods {})
+            assert r.state().companion.conversation.streaming && r.edit_waits()
+        }
+        for field in [true, false] {
+            r.update { mut _, mut s, mut _ =>
+                s.companion.conversation.reset()
+                s.companion.conversation.append_user_message("Hello")
+                s.companion.conversation.begin_request(0)
+            }
+            r.frame(0.1)
+            r.in_field(field)
+            assert r.state().companion.conversation.streaming
+            r.companion_key(.Escape, ui.Mods {})
+            assert !r.state().companion.conversation.streaming
+        }
+        assert !(r.update { mut _, mut s, mut _ => s.companion.escape() })
+    }
+}
+
+test "reply_links_to_documents_scroll_to_their_heading" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let filler = ""
+        for i in 0..100 { filler.push("Paragraph $i.\n\n") }
+        let path = temp.join("long.md")?
+        std.sys.write_text(path, "# Long\n\n$filler## Setup\n\n$filler")?
+        let r = companion_rig(1100.0, 800.0)?
+        defer r.close()
+        let dir = temp.path().clone()
+        r.update { mut g, mut s, mut tx =>
+            s.companion.directory = dir.clone()
+            mdow.companion_view.on(mut g, mut s, .Rows(.Link("long.md#setup")), mut tx)
+        }
+        for _ in 0..10 { r.frame(1.0 / 60.0) }
+        assert r.state().here().path() == .Some(path)
+        assert r.state().here().visible.start == 101
+    }
+}
+
+test "reply_links_open_web_pages_and_documents_only" {
+    assert mdow.companion_view.reply_link("https://opencode.ai/docs", "/docs") is .Some(.External(u)) && u == "https://opencode.ai/docs"
+    assert mdow.companion_view.reply_link("guide/intro.md#setup", "/docs") is .Some(.Document(p, _)) && p == "/docs/guide/intro.md"
+    for href in ["run.sh", "file:///etc/passwd", "x-apple.systempreferences:com.apple", "#top"] {
+        assert mdow.companion_view.reply_link(href, "/docs") is .None
+    }
+}
+
+test "deciding_an_edit_leaves_the_keyboard_in_the_message_field" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for button in ["companion-review-accept", "companion-review-decline"] {
+            let r = companion_window()?
+            defer r.close()
+            r.in_field(false)
+            assert r.click(button)
+            r.frame(0.1)
+            r.frame(0.1)
+            assert r.presented(button).is_none()
+            assert r.state().companion_panel.input.focused
+        }
+    }
+}
+
+test "a_failed_accept_says_why_and_offers_it_again" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        assert r.presented("companion-notice").is_none()
+        r.update { mut _, mut s, mut _ => s.companion.conversation.error = .Some("Couldn’t save.") }
+        r.frame(0.1)
+        assert r.presented("companion-notice").is_some()
+        assert r.presented("companion-review-accept").is_some()
+        assert r.click("companion-review-accept")
+        r.frame(0.1)
+        assert r.presented("companion-notice").is_none()
+    }
+}
+
+/// What the service says, kept for the window.
+priv layer Heard(said: std.sync.Channel<companion.Landed>): companion.service.Teller {
+    fn tell(_: u64, move l: companion.Landed) { let _ = said.send(move l) }
+}
+
+test "accepting_an_edit_that_no_longer_waits_fails_it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, SettingsWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let r = companion_window()?
+        defer r.close()
+        assert r.click("companion-review-accept")
+        // The service itself answers, in a home with no agent in it to find.
+        let env = std.sys.EnvMap.from([("HOME", temp.path().clone()), ("PATH", "")])?
+        let orders = std.sync.Channel.unbounded<companion.service.Order>()
+        let said = std.sync.Channel.unbounded<companion.Landed>()
+        let jobs = std.mem.take(mut r.desk.windows[0].companion.jobs)
+        assert jobs.len() == 1 && jobs[0] is .Review { .. }
+        scope {
+            let service = fork { provide { std.sys.Env.Fixed(env.clone()), Heard(said) } { companion.service.serve(orders, "") } }
+            for job in move jobs { let _ = orders.send(.{ window: 1, job: move job }) }
+            // What it says ends with why.
+            loop {
+                let .Ok(l) = move said.recv_timeout(15_000_000_000) else { break }
+                let last = l is .Chat { reply: .Update(.Error(_)), .. }
+                r.desk.windows[0].companion.land(move l)
+                if last { break }
+            }
+            orders.close()
+            std.tasks.Task.join_ok(move service)
+        }
+        orders.release()
+        said.release()
+        r.frame(0.1)
+        r.frame(0.1)
+        assert r.presented("companion-notice").is_some()
+        assert r.presented("companion-review").is_none()
+        let failed = false
+        for m in r.state().companion.conversation.messages {
+            for x in m.parts { if x is .Change(c) && c.status == .Failed { failed = true } }
+        }
+        assert failed
+    }
+}
+
+test "enter_while_an_edit_waits_keeps_the_message" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.in_field(true)
+        r.write("And the title?")
+        r.companion_key(.Enter, ui.Mods {})
+        assert r.state().companion_panel.input.text == "And the title?"
+        assert r.edit_waits()
+        assert r.state().toasts.due().is_some()
+    }
+}
+
+test "escape_keeps_a_mention_closed_until_the_next_one" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.in_field(true)
+        r.write("see @zz")
+        r.frame(0.1)
+        assert r.state().companion_panel.mention == .Some("zz")
+        assert r.presented("companion-mentions").is_some()
+        r.companion_key(.Escape, ui.Mods {})
+        assert r.state().companion_panel.mention == .None
+        r.write("q")
+        assert r.state().companion_panel.input.text == "see @zzq"
+        assert r.state().companion_panel.mention == .None
+        r.write(" and @n")
+        assert r.state().companion_panel.mention == .Some("n")
+    }
+}
+
+test "arrow_keys_resize_the_panel_within_its_limits" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut tx =>
+            s.companion.width = 380.0
+            tx.focus("companion-resize", true)
+        }
+        r.frame(0.1)
+        r.companion_key(.Left, ui.Mods {})
+        assert r.state().companion.width == 388.0
+        r.companion_key(.Right, ui.Mods {})
+        r.companion_key(.Right, ui.Mods {})
+        assert r.state().companion.width == 372.0
+        r.update { mut _, mut s, mut _ => s.companion.width = companion.MIN_WIDTH }
+        r.frame(0.1)
+        r.companion_key(.Right, ui.Mods {})
+        assert r.state().companion.width == companion.MIN_WIDTH
+    }
+}
+
+test "a_narrow_window_keeps_the_wider_setting" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_rig(820.0, 600.0)?
+        defer r.close()
+        r.update { mut g, mut s, mut tx =>
+            s.prefs = g.prefs.update { mut p =>
+                p.sidebar_open = false
+                p.companion_width = 520.0
+            }
+            s.companion.demo()
+            s.companion.width = 520.0
+            tx.focus("companion-resize", true)
+        }
+        r.frame(0.0)
+        r.frame(0.1)
+        assert mdow.frame.companion_width(r.state()) == 460.0
+        r.companion_key(.Left, ui.Mods {})
+        // There is no room to widen into.
+        assert r.state().companion.width == 520.0
+        assert r.desk.shared.prefs.get().companion_width == 520.0
+        r.companion_key(.Right, ui.Mods {})
+        assert r.state().companion.width == 452.0
+        assert r.desk.shared.prefs.get().companion_width == 452.0
+    }
+}
+
+test "a_held_key_decides_no_edit" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let keys: [ui.KeyIn] = [.Enter, .Backspace]
+        for key in keys {
+            let r = companion_window()?
+            defer r.close()
+            r.in_field(false)
+            // Held from before the edit came.
+            r.update { mut g, mut s, mut tx => mdow.handle(mut g, mut s, .Key(key, ui.Mods { cmd: true }, true), mut tx) }
+            r.frame(0.1)
+            assert r.edit_waits()
+            r.companion_key(key, ui.Mods { cmd: true })
+            assert !r.edit_waits()
+        }
+    }
+}
+
+test "the_pointer_is_a_hand_over_a_link_in_a_reply_and_a_bar_over_its_words" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.companion_panel.follow = true }
+        r.frame(0.1)
+        // Down the replies, a point at a time: words, and the links in them.
+        let shapes = Set.new<ui.PointerCursor>()
+        let list = r.presented("companion-scroll") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let y = list.y + 2.0
+        while y < list.y + list.h {
+            let x = list.x + 20.0
+            while x < list.x + list.w {
+                r.pointer_move(x, y)
+                let _ = shapes.insert(mdow.frame.cursor(r.scene, r.state()))
+                x += 24.0
+            }
+            y += 10.0
+        }
+        assert shapes.contains(.Pointer) && shapes.contains(.Text) && shapes.contains(.Default)
+    }
+}
+
+/// How long a frame takes while a reply streams into a long chat. On its own it only checks that the
+/// words arrive; for the times: `MDOW_BENCH=1 tools/test.sh mdow.bench_companion_frame --release`.
+test "bench_companion_frame" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let timed = std.sys.Env.var("MDOW_BENCH").is_some()
+        let turns: Vec<u64> = if timed { [1u64, 20u64, 100u64] } else { [2u64] }
+        for n in turns {
+            let r = settings_rig(false, 1100.0, 800.0, .Retina2x, ["parity/docs/README.md"])?
+            defer r.close()
+            r.update { mut _, mut s, mut _ => s.companion.bench_transcript(n) }
+            for _ in 0..10 { r.frame(1.0 / 60.0) }
+            let took: Vec<u64> = []
+            for _ in 0..60 {
+                r.update { mut _, mut s, mut _ => s.companion.bench_word() }
+                let began = std.sys.Clock.now()
+                r.frame(1.0 / 60.0)
+                took.push(std.sys.Clock.now() - began)
+            }
+            took.sort()
+            if timed { std.sys.Stdio.eprintln("$n turns: median ${took[30] / 1000} us, worst ${took[59] / 1000} us a frame") }
+            let c: view companion.conversation.Conversation = r.state().companion.conversation
+            let .Text(t) = c.messages[c.messages.len() - 1].parts[0] else { assert false; return }
+            assert t.ends_with("word word ")
+            // It followed them down.
+            let list: view kit.Rows = r.state().companion_panel.list
+            assert list.total() - list.view_height() - list.offset() < 1.0
+        }
+    }
+}
+
+test "tab_reaches_a_link_in_a_reply_and_return_opens_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("next.md")?
+        std.sys.write_text(path, "# Next\n")?
+        let r = companion_window()?
+        defer r.close()
+        let dir = temp.path().clone()
+        r.update { mut _, mut s, mut _ =>
+            s.companion.directory = dir.clone()
+            s.companion.conversation = companion.conversation.Conversation.new()
+            s.companion.conversation.append_user_message("Where next?")
+            s.companion.conversation.begin_request(0)
+            s.companion.conversation.apply(.Delta("Read [the next page](next.md)."), 0)
+            s.companion.conversation.apply(.Done("x"), 0)
+        }
+        for _ in 0..10 { r.frame(1.0 / 60.0) }
+        r.update { mut _, mut _, mut tx => mdow.companion_view.focus_input(mut tx) }
+        for _ in 0..5 { r.frame(1.0 / 60.0) }
+        let found = false
+        for _ in 0..20 {
+            if found { break }
+            r.key(.Tab, ui.Mods { shift: true })
+            r.frame(1.0 / 60.0)
+            let d: view ui.engine.Decl = r.scene.slab.v.decl
+            if d.find(r.scene.focused()) is .Some(node) { found = ui.engine.is_keys_only(d, node.to_u64()) }
+        }
+        assert found
+        r.key(.Enter, ui.Mods {})
+        for _ in 0..10 { r.frame(1.0 / 60.0) }
+        assert r.state().here().path() == .Some(path)
+    }
+}
+
+test "tab_goes_round_the_companion_as_it_does_in_rust" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        for _ in 0..5 { r.frame(1.0 / 60.0) }
+        r.update { mut _, mut _, mut tx => mdow.companion_view.focus_input(mut tx) }
+        for _ in 0..5 { r.frame(1.0 / 60.0) }
+        // Back from the message box: the review bar's three buttons, what was read, the document,
+        // the two links in the reply, then the header.
+        for key in ["companion-review-accept", "companion-review-decline", "companion-review-open"] {
+            r.key(.Tab, ui.Mods { shift: true })
+            r.frame(1.0 / 60.0)
+            assert r.has_focus(key)
+        }
+        for _ in 0..5 {
+            assert !r.has_focus("companion-new-chat")
+            r.key(.Tab, ui.Mods { shift: true })
+            r.frame(1.0 / 60.0)
+        }
+        assert r.has_focus("companion-new-chat")
+    }
+}

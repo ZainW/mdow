@@ -345,6 +345,7 @@ priv fn swap_shown(mut st: LiveRelayoutBox) {
     let old = move st.prev
     st.prev = move st.shown
     st.shown = move old
+    st.shown.keep_ring(st.prev)
 }
 
 @budget(max_heap_allocs: 0)

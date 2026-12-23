@@ -34,7 +34,7 @@ struct Look { ink: ui.Color, soft: ui.Color, link: ui.Color, well: ui.Color, lin
 fn look_of(p: kit.Pal) -> Look {
     let page = kit.PageInk {
         selection: kit.alpha(p.accent, 0.25), hit: kit.alpha(kit.hex(0xFFD54Fu32), 0.6), hit_ink: p.text
-        current: kit.hex(0xFF9800u32), current_ink: kit.hex(0x1E1C19u32), link: p.accent, thumb: kit.alpha(p.text, 0.25)
+        current: kit.hex(0xFF9800u32), current_ink: kit.hex(0x1E1C19u32), link: p.accent, thumb: kit.alpha(p.text, 0.25), thumb_rest: p.line
     }
     Look { ink: p.text, soft: p.secondary, link: p.accent, well: p.well, line: p.line, page }
 }

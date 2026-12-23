@@ -50,7 +50,6 @@ priv struct Construction {
 }
 
 /// The font's MATH constants, in font units.
-@derive(Copy)
 pub struct MathConstants {
     pub script_percent_scale_down: i16
     pub script_script_percent_scale_down: i16
@@ -488,7 +487,7 @@ priv fn alternate_slot(entries: Vec<ScriptAlternateEntry>, glyph_id: u16) -> (u6
 priv fn insert_alternate(mut entries: Vec<ScriptAlternateEntry>, entry: ScriptAlternateEntry) {
     let slot = alternate_slot(entries, entry.glyph_id)
     if slot.1 { return }
-    if slot.0 == entries.len() { entries.push(entry) } else { let _ = try entries.insert_copy(slot.0, entry) }
+    if slot.0 == entries.len() || (try entries.insert_copy(slot.0, entry)) is .Err(_) { entries.push(entry) }
 }
 
 /// Parse OpenType bytes.

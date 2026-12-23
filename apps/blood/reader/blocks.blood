@@ -18,6 +18,7 @@ pub struct Ctx {
     pub toggled: view Set<u64>
     /// The picture in this row that's open large.
     pub zoomed: Option<u64>
+    pub tips: view kit.Tips
 }
 
 /// A plain box: a rule, or the bar beside a quote.
@@ -133,8 +134,8 @@ priv fn objects(c: Ctx, flat: reader.inline.Flat, base: kit.Type) -> Vec<(doc.Ra
     out
 }
 
-/// A text with its links, strikes and find highlights, which can be selected.
-pub fn text(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
+/// A text with its links, strikes and find highlights, which can be selected. Returns its height.
+pub fn text(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) -> f32 {
     let index = pen.count()
     let hits: Vec<kit.Hit> = []
     for i in 0..c.hits.len() {
@@ -143,13 +144,13 @@ pub fn text(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mu
     }
     let to: Vec<str> = []
     for l in flat.links { to.push(l.to.clone()) }
-    let _ = pen.text(mut v, c.list, "t", flat.text, spans(c, flat, set.ty, set.ink), to, set.ty, set.ink,
-        kit.Wrap { width: set.width, anywhere: set.anywhere, single: set.single, align: set.align }, hits)
+    pen.linked(mut v, c.list, "t", flat.text, spans(c, flat, set.ty, set.ink), to, set.ty, set.ink,
+        kit.Wrap { width: set.width, anywhere: set.anywhere, single: set.single, align: set.align }, hits) { to => .Some(reader.Msg.Link(to.clone())) }
 }
 
 priv fn paragraph(c: Ctx, mut pen: kit.Pen, inlines: [doc.Inline], weight: f32, ink: ui.Color, width: f32, mut v: ui.View<reader.Msg>) {
     let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size: c.st.size, base_weight: weight })
-    text(c, mut pen, flat, Setting { ty: c.st.body_type(weight), ink, width }, mut v)
+    let _ = text(c, mut pen, flat, Setting { ty: c.st.body_type(weight), ink, width }, mut v)
 }
 
 /// Blocks inside a quote, list item or footnote, the gaps between them `scale` times the body
@@ -173,7 +174,8 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
             let weight: f32 = if level <= 2 { 700.0 } else { 600.0 }
             let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size, base_weight: weight })
             flat.math_size = .Some(st.heading_size(level))
-            text(c, mut pen, flat, Setting {
+            pen.say("heading, level $level")
+            let _ = text(c, mut pen, flat, Setting {
                 ty: kit.reading(size, weight).lh_pt(st.heading_line(level))
                 ink: if level == 6 { p.secondary } else { ink }, width
             }, mut v)
@@ -191,20 +193,23 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
                 .Some(.Ready(image, at)) => {
                     pen.skip(1)
                     v.row("math", ui.Box { w: .Fixed(width), justify: .Center }) { mut v =>
-                        picture(mut v, "math", image, fit((at[0], at[1]), width), p)
-                        v.name(reader.inline.trim(tex).to_owned())
+                        v.col("formula", ui.Box { w: .Hug }) { mut v =>
+                            kit.say(mut v, reader.inline.trim(tex).to_owned(), 0u8, "img")
+                            picture(mut v, "math", image, fit((at[0], at[1]), width), p)
+                        }
                     }
                 }
                 .Some(.Failed(_)) => code(c, mut pen, tex, "latex", .Whole, .None, tex, width, mut v)
                 _ => {
                     let flat = reader.inline.Flat { text: reader.inline.trim(tex).to_owned() }
-                    text(c, mut pen, flat, Setting { ty: st.code_type(st.code_size()), ink: p.secondary, width, align: .Center }, mut v)
+                    let _ = text(c, mut pen, flat, Setting { ty: st.code_type(st.code_size()), ink: p.secondary, width, align: .Center }, mut v)
                 }
             }
         }
         .Quote(list) => {
             let bar = v.style(ui.Style { bg: .Some(p.quote_bar), radius: p.r(1.5) })
             v.row("quote", ui.Box { w: .Fixed(width) }) { mut v =>
+                v.describe(0u8, "blockquote")
                 reader.blocks.slab(mut v, "bar", .Fixed(3.0), .Fill, bar)
                 v.col("in", ui.Box { pad: ui.Insets { left: 15.0, top: 2.0, bottom: 2.0 } }) { mut v =>
                     blocks(c, mut pen, mut n, list, width - 18.0, p.secondary, depth, reader.BLOCK_GAP, mut v)
@@ -335,21 +340,25 @@ priv fn list_of(c: Ctx, mut pen: kit.Pen, mut n: u64, l: doc.List, width: f32, i
     let gap = if l.tight { std.f32.round(st.size * 0.25) } else { st.block_spacing() }
     let scale: f32 = if l.tight { 0.25 } else { reader.BLOCK_GAP }
     v.col("list", ui.Box { w: .Fixed(width), gap }) { mut v =>
+        v.describe(0u8, "list")
         for i in 0..l.items.len() {
             v.row_ix(i, ui.Box {}) { mut v =>
+                v.describe(0u8, "listitem")
+                v.position(i + 1, l.items.len())
                 v.row("marker", ui.Box { w: .Fixed(marker), h: .Fixed(line), align: .Center }) { mut v =>
                     if l.items[i].task is .Some(done) {
                         let size = std.f32.round(st.size * 0.95)
                         let tick = v.style(if done { ui.Style { bg: .Some(p.accent), radius: p.r(4.0) } }
                             else { ui.Style { border: .Some(p.tertiary), border_w: 1.5, radius: p.r(4.0) } })
                         v.row("task", ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: tick }) { mut v =>
-                            kit.say(mut v, if done { "Done" } else { "Not done" }, 0u8, "")
+                            kit.say(mut v, if done { "Done" } else { "Not done" }, 0u8, "img")
                             if done { kit.icon(mut v, "check", kit.icons.CHECK, size - 3.0, p.on_accent) }
                         }
                     } else if l.ordered {
                         let number = "${l.start + i}."
                         let ty = st.body_type(400.0).tabular()
                         kit.line_aligned(mut v, "number", number, ty, p.secondary, .Fixed(marker - 6.0), .Right)
+                        v.describe(0u8, "list-marker")
                     } else {
                         let bullet = if depth == 0 { "•" } else if depth == 1 { "◦" } else { "▪" }
                         // Charter has only the first of them, and Blood doesn't look for the others elsewhere.
@@ -455,7 +464,7 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
 }
 
 priv fn padded(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
-    v.col("lines", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v => text(c, mut pen, flat, set, mut v) }
+    v.col("lines", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v => let _ = text(c, mut pen, flat, set, mut v) }
 }
 
 /// How wide the longest line of `src` is: every letter of a code font is as wide as the next, so
@@ -479,7 +488,8 @@ priv fn copy_button(c: Ctx, id: u64, whole: str, mut v: ui.View<reader.Msg>) {
     let p = c.p
     let copied = c.copied == .Some(id)
     let skin = kit.Skin { fill: p.elevated, hover: p.hover, press: p.selected, ink: p.secondary, border: p.line }
-    let st = v.style(ui.Style { opacity: if copied { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true, ..skin.style(p.r(3.0), true) })
+    // All but unseen, not hidden: Tab and a screen reader pass over what is hidden.
+    let st = v.style(ui.Style { opacity: if copied { 1.0 } else { 0.004 }, hover_opacity: .Some(1.0), inherit_hover: true, ..skin.style(p.r(3.0), true) })
     v.row("copy-${c.pane}-$id", ui.Box { w: .Fixed(70.0), h: .Fixed(reader.COPY_HEIGHT), gap: 4.0, align: .Center, justify: .Center, style: st }) { mut v =>
         kit.press(mut v, reader.Msg.CopyCode(id, whole.clone()), "Copy Code", 0u8, "")
         kit.icon(mut v, "icon", if copied { kit.icons.CHECK } else { kit.icons.COPY }, 13.0, p.secondary)
@@ -560,16 +570,18 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
     v.stack(id, at) { mut v =>
         if i.link is .Some(link) {
             let said = if !s.missing.is_empty() { "Missing image: ${s.missing}" } else if alt.is_empty() { link.clone() } else { alt.clone() }
-            kit.press(mut v, reader.Msg.Link(link.clone()), said, 0u8, "")
+            kit.press(mut v, reader.Msg.Link(link.clone()), said, 0u8, "link")
         } else if s.image is .Some(_) {
             kit.press(mut v, reader.Msg.Picture(c.row, index), reader.label(i.alt), 0u8, "")
         } else if !s.missing.is_empty() { kit.say(mut v, "Missing image: ${s.missing}", 0u8, "") }
         if s.image is .Some(image) {
             picture(mut v, "picture", image, s.size, p)
             v.decorative()
+            if i.link.is_none() { v.shared_above(id) }
             if i.link.is_none() {
                 let line = v.style(ui.Style { radius: p.r(2.0), border: .Some(reader.edge(p)), border_w: 1.0 })
                 reader.blocks.slab(mut v, "edge", .Fill, .Fill, line)
+                v.shared_above("$id-edge")
             }
         } else if !s.missing.is_empty() {
             let gone = v.style(ui.Style { bg: .Some(p.well), radius: p.r(6.0), border: .Some(p.line), border_w: 1.0 })
@@ -581,5 +593,9 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
             let empty = v.style(ui.Style { bg: .Some(p.well), radius: p.r(4.0) })
             reader.blocks.slab(mut v, "empty", .Fill, .Fill, empty)
         }
+    }
+    if i.link is .Some(link) {
+        let none: Vec<str> = []
+        kit.tip(mut v, c.tips, link, none) { move act => reader.Msg.Tip(move act) }
     }
 }

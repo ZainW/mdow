@@ -265,7 +265,10 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
     // opaque panes keep alpha 1.0 with no translucent AA seams.
     var fill_cov = clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);
     if (max_rad <= 0.01) {
-        fill_cov = select(0.0, 1.0, abs(p.x) <= half_sz.x && abs(p.y) <= half_sz.y);
+        // Half open, so an edge on a pixel's centre belongs to one side: a hairline that starts
+        // between two pixels is one pixel thick, not two.
+        let q0 = p - vec2<f32>(0.002);
+        fill_cov = select(0.0, 1.0, all(q0 >= -half_sz) && all(q0 < half_sz));
     }
     // Vibrancy hole (kind 1): handled via vibrancy_fs + vibrancy_pso; discard zero-cov fallback here.
     if (q.kind == 1u) {

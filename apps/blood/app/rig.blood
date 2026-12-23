@@ -15,6 +15,7 @@ pub struct Rig {
     pub asked: Vec<Effect> = []
     /// Focus and scrolling wait for the frame that shows what they name.
     later: Vec<Effect> = []
+    patience: u64 = PATIENCE
     wake: Option<u64> = .None
     x: f32 = 0.0
     y: f32 = 0.0
@@ -29,6 +30,7 @@ pub fn Rig.open(move desk: Desk, id: u64, w: f32, h: f32, dark: bool, scale: ui.
         sh.close()
         fail Invalid { message: "Couldn’t load Mdow’s fonts." }
     }
+    desk.shared.fonts = fonts.dir.clone()
     let r = Rig { desk: move desk, id, scene: ui.Scene.open<Event>(1024, w, h), sh }
     if r.desk.find(id) is .Some(i) {
         r.desk.windows[i].window_width = w
@@ -79,6 +81,7 @@ pub fn Rig.update<R>(mut r: Rig, change: |mut Shared, mut App, mut Tx| -> R) -> 
 
 fn Rig.step(mut r: Rig) needs { ui.WindowHost, std.sys.Fs } {
     let id = r.id
+    if r.desk.find(id) is .Some(i) { r.desk.windows[i].set_faces(mut r.sh, r.desk.shared.fonts) }
     let pal = r.state().palette(r.desk.shared).kit()
     kit.focus_ring(mut r.scene, pal)
     let kind = r.scene.step_host_with(r.desk, mut r.sh) { d, v => draw(id, d, mut v) }
@@ -98,6 +101,7 @@ pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Wor
     r.wake = .None
     if r.desk.find(r.id) is .Some(i) && r.desk.windows[i].poll(mut r.desk.shared, tx.now, mut tx) { r.scene.invalidate() }
     work(mut r.desk)
+    if r.desk.find(r.id) is .Some(i) && mdow.frame.blink(mut r.desk.windows[i], r.scene, r.desk.shared.reduced_motion, tx.now, mut tx) { r.scene.invalidate() }
     if r.desk.find(r.id) is .Some(i) && mdow.pages.pictures(mut r.desk.windows[i], mut r.sh, r.now, mut tx) { r.scene.invalidate() }
     let changed = !tx.effects.is_empty()
     r.settle(move tx)
@@ -106,7 +110,11 @@ pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Wor
     // What waits for an element to be there may move or focus it, which takes another pass.
     let later = std.mem.take(mut r.later)
     if !later.is_empty() || changed {
-        for e in move later { reach(mut r.scene, e) }
+        for e in move later {
+            if e.is_blur() || shown(r.scene, e) { reach(mut r.scene, e) } else if r.patience > 0 { r.later.push(move e) }
+        }
+        // As the app does, give up on a key that never shows.
+        r.patience = if r.later.is_empty() { PATIENCE } else { r.patience - 1 }
         r.scene.invalidate()
         r.step()
     }
@@ -121,8 +129,8 @@ pub fn Rig.due(r: Rig) -> Option<u64> {
 }
 
 /// Routes one input through the window.
-pub fn Rig.input(mut r: Rig, move ev: ui.Input, button: ui.Button = ui.Button.Left) needs { std.sys.Fs } {
-    let (router, next) = r.scene.begin_routing(ev, button)
+pub fn Rig.input(mut r: Rig, move ev: ui.Input, button: ui.Button = ui.Button.Left, repeat: bool = false) needs { std.sys.Fs } {
+    let (router, next) = r.scene.begin_routing(ev, button, repeat)
     loop {
         match move next {
             .Done => break
@@ -143,14 +151,19 @@ pub fn Rig.input(mut r: Rig, move ev: ui.Input, button: ui.Button = ui.Button.Le
     }
 }
 
-pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, ui.WindowHost, Work } {
+pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods, repeat: bool = false) needs { std.sys.Fs, ui.WindowHost, Work } {
     if !r.later.is_empty() { r.frame(0.0) }
     r.mods = mods
-    r.input(.Key { key, mods })
+    r.input(.Key { key, mods }, .Left, repeat)
     r.mods = ui.Mods {}
 }
 
-pub fn Rig.write(mut r: Rig, text: str) needs { std.sys.Fs } { r.input(.Commit { text: text.clone() }) }
+pub fn Rig.write(mut r: Rig, text: str) needs { std.sys.Fs } {
+    // As the host sends typing: text for each character, and a key for the space bar.
+    for c in text.chars() {
+        if c == ' ' { r.input(.Key { key: .Space }) } else { r.input(.Commit { text: std.text.from_scalar(c) }) }
+    }
+}
 
 pub fn Rig.pointer_move(mut r: Rig, x: f32, y: f32) needs { std.sys.Fs } {
     r.x = x

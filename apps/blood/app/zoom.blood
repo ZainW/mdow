@@ -3,9 +3,10 @@
 /// through the document's other pictures; Escape, a press outside or the close button puts it back.
 namespace mdow.zoom
 
+@derive(Copy)
 pub enum Msg { Preview(kit.ZoomAct) }
 
-pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+pub fn on(mut s: mdow.App, m: Msg, mut tx: mdow.Tx) {
     match m {
         .Preview(act) => match s.picture_zoom.apply(act) {
             .Nothing => {}
@@ -32,7 +33,7 @@ priv fn stop(s: mdow.App, image: doc.Image) -> bool {
 }
 
 /// The picture `z` names, while its document still has it.
-priv fn image(s: mdow.App, z: reader.Zoomed) -> Option<doc.Image> { reader.image(s.document(z.pane)?, z) }
+fn image(s: mdow.App, z: reader.Zoomed) -> Option<doc.Image> { reader.image(s.document(z.pane)?, z) }
 
 /// The first picture in pane `pane` that opens large, for the `image-zoom` scene.
 pub fn first(s: mdow.App, pane: u64) -> Option<reader.Zoomed> {

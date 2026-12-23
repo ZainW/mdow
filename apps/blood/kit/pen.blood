@@ -80,6 +80,8 @@ pub struct PageInk {
     pub link: ui.Color
     /// The scroll bar's thumb.
     pub thumb: ui.Color
+    /// The scroll bar's thumb while the pointer isn't on it.
+    pub thumb_rest: ui.Color
 }
 
 /// Draws one row's texts. The list hands a new one to each row: it counts the texts, so that find,
@@ -89,12 +91,24 @@ pub struct Pen {
     row: u64
     next: u32 = 0u32
     regions: u32 = 0u32
+    /// Where the next text probably is among those the list kept.
+    had: u64 = 0
     ink: kit.PageInk
     span: Option<(kit.Point, kit.Point)>
     under: kit.Under
+    /// Whether the rows were named anew, so that nothing known of a grid holds.
+    fresh: bool
+    /// The row's top in the view, and how high the view is.
+    top: f32
+    view: f32
+    /// Pixels to a point.
+    scale: f32
+    /// What the next text is ("heading, level 2"), where it isn't only words.
+    says: str = ""
     /// What was made for the list to know.
     texts: Vec<kit.RowText> = []
     across: Vec<kit.Across> = []
+    grids: Vec<kit.Grid> = []
     current: Option<(u32, u32, f32, f32)> = .None
 }
 
@@ -102,8 +116,44 @@ pub struct Pen {
 pub fn Pen.count(pen: kit.Pen) -> u64 { pen.next.to_u64() }
 /// Texts are drawn on `ground` from here on, which is opaque. Returns what they were on.
 pub fn Pen.on(mut pen: kit.Pen, ground: ui.Color) -> ui.Color { std.mem.replace(mut pen.ink.ground, ground) }
+/// Says what the next text is to a screen reader: "heading, level 2".
+pub fn Pen.say(mut pen: kit.Pen, what: str) { pen.says = what.clone() }
 /// Counts `n` texts that aren't drawn as text: a closed part's, a formula drawn as a picture.
 pub fn Pen.skip(mut pen: kit.Pen, n: u64) { pen.next += n.to_u32() }
+
+/// The table that begins with the row's next text, `pad` under its top, as the last draw set it at
+/// `width` in `ty`, or a new one without columns.
+pub fn Pen.grid<Msg>(pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, ty: kit.Type, width: f32, pad: f32) -> kit.Grid {
+    let none: Vec<kit.Span> = []
+    let stamp = stamp_of(mut v, none, ty, kit.Wrap { width })
+    if !pen.fresh {
+        for g in l.grids { if g.name == pen.name && g.first == pen.next && g.stamp == stamp { return g.clone() } }
+    }
+    kit.Grid { name: pen.name, first: pen.next, stamp, pad, widths: [] }
+}
+
+/// Keeps a table for the next draw, once its lines are noted.
+pub fn Pen.keep(mut pen: kit.Pen, move g: kit.Grid) { pen.grids.push(move g) }
+
+/// Whether line `r` of a table is in the view or near it. The first always is: the others are
+/// placed by it. A table no taller than the view is drawn whole.
+pub fn Pen.near(pen: kit.Pen, g: kit.Grid, r: u64) -> bool {
+    let .Some(y) = g.y else { return true }
+    if r == 0 || r + 1 >= g.tops.len() || pt(g.tops[g.tops.len() - 1]) <= pen.view { return true }
+    let top = pen.top + y - g.pad
+    top + pt(g.tops[r + 1]) > -beyond(pen.view) && top + pt(g.tops[r]) < pen.view + beyond(pen.view)
+}
+
+/// The rule along the foot of line `r` of a table, `h` thick, on whole pixels and never less than
+/// one: its thickness, and how far to move it from the foot.
+pub fn Pen.rule(pen: kit.Pen, g: kit.Grid, r: u64, h: f32) -> (f32, f32) {
+    let foot = ((g.y ?? g.pad) - g.pad + pt(g.tops[r + 1])) * pen.scale
+    let thick = std.num.max<f32>(std.f32.round(h * pen.scale), 1.0)
+    (thick / pen.scale, (std.f32.round(foot) - foot) / pen.scale)
+}
+
+/// How high line `r` of a table is.
+pub fn Grid.height(g: kit.Grid, r: u64) -> f32 { pt(g.tops[r + 1] - g.tops[r]) }
 
 fn mix_in(h: u64, x: u64) -> u64 { (h ^ x).wrapping_mul(0x100000001B3) }
 fn mix_f(h: u64, x: f32) -> u64 { mix_in(h, x.to_bits().to_u64()) }
@@ -171,19 +221,28 @@ fn rows_text(l: kit.Rows, name: u32, index: u32) -> u64 { l.texts.find_index({ t
 /// `l` is the list being drawn. Returns its height.
 pub fn Pen.text<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: str, text: str, spans: [kit.Span], links: [str],
     ty: kit.Type, color: ui.Color, wrap: kit.Wrap, hits: [kit.Hit]) -> f32 {
+    pen.linked(mut v, l, key, text, spans, links, ty, color, wrap, hits) { _ => .None }
+}
+
+/// `Pen.text` whose links Tab reaches: `follow` makes the message of pressing one from its target.
+pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: str, text: str, spans: [kit.Span], links: [str],
+    ty: kit.Type, color: ui.Color, wrap: kit.Wrap, hits: [kit.Hit], follow: |str| -> Option<Msg>) -> f32 {
     let index = pen.next
     pen.next += 1u32
     let stamp = stamp_of(mut v, spans, ty, wrap)
-    let had = rows_text(l, pen.name, index)
+    // The texts were kept in the order they were drawn, so this one mostly follows the last.
+    let had = pen.had
+    if had >= l.texts.len() || l.texts[had].name != pen.name || l.texts[had].index != index { had = rows_text(l, pen.name, index) }
+    pen.had = had + 1
     let sel = covered(pen.span, pen.row, index, text.len())
     if had < l.texts.len() && l.texts[had].stamp == stamp && l.texts[had].text == text {
-        let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, l.texts[had].laid, sel, hits)
+        let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, l.texts[had].laid, sel, hits, links, follow)
         if l.texts[had].id != id { pen.texts.push(kit.RowText { id, ..l.texts[had].clone() }) }
         return l.texts[had].laid.tall
     }
     let laid = lay(mut v, text, spans, ty, wrap)
     let tall = laid.tall
-    let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, laid, sel, hits)
+    let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, laid, sel, hits, links, follow)
     let stops = stops_of(mut v, text, spans, ty, laid)
     let to: Vec<kit.Target> = []
     for i in 0..links.len() {
@@ -200,7 +259,8 @@ pub fn Pen.text<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: st
 }
 
 fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span], index: u32, ty: kit.Type, color: ui.Color,
-    wrap: kit.Wrap, laid: kit.Laid, sel: kit.Range, hits: [kit.Hit]) -> ui.Id {
+    wrap: kit.Wrap, laid: kit.Laid, sel: kit.Range, hits: [kit.Hit],
+    links: [str], follow: |str| -> Option<Msg>) -> ui.Id {
     for h in hits {
         if !h.current || laid.rows.is_empty() { continue }
         let line: u64 = 0
@@ -214,15 +274,42 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
     let id = ui.Id.none()
     v.stack(key, ui.Box { w: .Fixed(if wrap.single { std.num.max<f32>(laid.width, wrap.width) } else { wrap.width }), h: .Fixed(laid.tall) }) { mut v =>
         id = v.scope_id()
+        // Before any child: after one, that child would be described.
+        v.name(text)
+        v.describe(0u8, if pen.says.is_empty() { "text" } else { pen.says })
         if pen.under is .Link(name, i, link) && name == pen.name && i == index {
             let lit: Vec<kit.Span> = []
             for s in spans { lit.push(if s.link == link + 1u32 { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
             paint_over(mut v, text, lit, ty, color, laid, 0.0, 0.0, over, hits)
         } else { paint_over(mut v, text, spans, ty, color, laid, 0.0, 0.0, over, hits) }
         objects_of(mut v, spans, laid)
+        for i in 0..links.len() { link_of(mut v, text, spans, laid, i, follow(links[i])) }
     }
-    v.describe(0u8, text)
+    pen.says = ""
     id
+}
+
+/// Where link `i` stands, for Tab and a screen reader. The page takes the pointer.
+priv fn link_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], laid: kit.Laid, i: u64, move go: Option<Msg>) {
+    let .Some(msg) = move go else { return }
+    let words = ""
+    for s in spans { if s.link.to_u64() == i + 1 { words.push(text[s.from..s.to]) } }
+    let (x0, y0, x1, y1): (f32, f32, f32, f32) = (1.0e9, 1.0e9, 0.0, 0.0)
+    for s in laid.segs {
+        if s.span == NO_SPAN || spans[s.span.to_u64()].link.to_u64() != i + 1 { continue }
+        let row = laid.rows[s.line.to_u64()]
+        x0 = std.num.min<f32>(x0, s.x)
+        x1 = std.num.max<f32>(x1, s.x + s.w)
+        y0 = std.num.min<f32>(y0, row.top)
+        y1 = std.num.max<f32>(y1, row.top + row.h)
+    }
+    if x1 <= x0 { return }
+    v.col_ix(i, ui.Box { w: .Fixed(x1 - x0), h: .Fixed(y1 - y0), style: v.style(ui.Style { offset_x: x0, offset_y: y0, radius: 3.0 }) }) { mut v =>
+        v.on_click(move msg)
+        v.keys_only()
+        v.name(words)
+        v.describe(0u8, "link")
+    }
 }
 
 /// A part of a row that the wheel moves sideways when what it shows doesn't fit: Rune's

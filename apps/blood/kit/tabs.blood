@@ -149,7 +149,7 @@ pub fn tab_strip<Msg>(mut v: ui.View<Msg>, look: TabLook, key: str, items: [TabI
     v.stack(key, ui.Box { w: .Fixed(layout.viewport), h: .Fixed(TAB_H), style: clip }) { mut v =>
         let slid = v.style(ui.Style { offset_x: -scroll })
         v.stack("list", ui.Box { w: .Fixed(layout.content), h: .Fixed(TAB_H), style: slid }) { mut v =>
-            v.name("Tabs")
+            kit.say(mut v, "Tabs", 0u8, "tablist")
             // The one being dragged goes over the others.
             let lifted: Option<u64> = if drag.grab is .Some(g) { .Some(g.from) } else { .None }
             for i in 0..n {
@@ -213,7 +213,7 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
     })
     let key = item.id.clone()
     v.stack(key, ui.Box { w: .Fixed(layout.width), h: .Fixed(TAB_H), style: place }) { mut v =>
-        kit.press(mut v, wrap(.Select(i)), item.title, if on { ui.SELECTED } else { 0u8 }, if item.attention { "Needs attention" } else { "" })
+        kit.press(mut v, wrap(.Select(i)), item.title, if on { ui.SELECTED } else { 0u8 }, if item.attention { "tab, Needs attention" } else { "tab" })
         v.position(i + 1, n)
         v.on_drag { event => .Some(wrap(.Drag { index: i, event, pitch, count: n })) }
         let ink = if on { look.ink } else { look.title }
@@ -227,7 +227,7 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
             v.row("avatar", ui.Box { w: .Fixed(start - 6.0), h: .Fixed(16.0) }) { mut v =>
                 if item.icon is .Some(glyph) { kit.icon(mut v, "icon", glyph, 16.0, if on { look.ink } else { look.icon }) }
             }
-            let clip = v.style(ui.Style { clip_children: true, offset_y: -0.5 })
+            let clip = v.style(ui.Style { clip_children: true })
             v.stack("title", ui.Box { w: .Fixed(room), h: .Fixed(16.0), style: clip }) { mut v =>
                 kit.line(mut v, "label", item.title, ty, ink, .Fixed(wide))
                 v.decorative()

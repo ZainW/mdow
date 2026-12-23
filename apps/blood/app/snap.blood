@@ -43,6 +43,23 @@ priv fn role_of(role: ui.engine.Role) -> str {
     }
 }
 
+/// What a control says it is, for the kinds the toolkit has no role for: its description starts with
+/// the kind ("option", "treeitem, level 2").
+priv fn said_role(description: str) -> Option<str> {
+    let end = description.find(",") ?? description.len()
+    let kind: view str = description[0..end]
+    for known in ["blockquote", "button", "cell", "checkbox", "columnheader", "document", "heading", "img", "combobox", "link", "list", "list-marker", "listbox", "listitem", "menu", "menuitem", "note", "option", "radio", "radiogroup", "row", "separator", "slider", "tab", "table", "tablist", "tabpanel", "text", "tree", "treeitem"] {
+        if kind == known { return .Some(known.clone()) }
+    }
+    if kind == "menu item" { return .Some("menuitem") }
+    .None
+}
+
+/// Whether `text` is a glyph of the icon font.
+priv fn is_glyph(text: str) -> bool {
+    text.len() == 3 && text.byte(0) == 0xEE
+}
+
 priv fn span(bytes: Vec<u8>, at: u32, len: u32) -> str {
     std.text.from_utf8_lossy(bytes[at.to_u64()..at.to_u64() + len.to_u64()])
 }
@@ -56,15 +73,24 @@ fn tree(r: Rig, scale: f64) -> Tree {
     }
     let d = w.slab.v.decl
     let sem = w.a11y.curr
+    // What a screen reader is kept from, as everything behind a dialog, is drawn all the same: its
+    // name and description are what the view said of it.
+    let names: Vec<(u32, u32)> = Vec.filled(d.id.len(), (0u32, 0u32))
+    let says: Vec<(u32, u32, u8)> = Vec.filled(d.id.len(), (0u32, 0u32, 0u8))
+    for m in d.marks {
+        let i = m.node.to_u64()
+        if m.name is .Some(at) { names[i] = at }
+        if m.value_len > 0 || m.flags != 0u8 { says[i] = (m.value_at, m.value_len, m.flags) }
+    }
     for i in 0..d.id.len() {
         let id = d.id[i]
         let rect = w.slab.shown.presented[i]
         let p = d.parent[i].to_u64()
         let path = if p < i { "${out.elements[p].path}/#${id.bits}" } else { "root" }
-        let role = if d.kind[i] is .Icon { "icon" } else { "group" }
-        let flags: u8 = 0
-        let label = ""
-        let description = ""
+        let role = match d.kind[i] { .Icon => "icon", .Text => "text", .Button => "button", _ => "group" }
+        let (said, said_len, flags) = says[i]
+        let label = span(d.bytes, names[i].0, names[i].1)
+        let description = span(d.bytes, said, said_len)
         let text = span(d.bytes, d.text_at[i], d.text_len[i])
         if sem.find(id) is .Some(ix) {
             let node = sem.nodes[ix]
@@ -72,9 +98,30 @@ fn tree(r: Rig, scale: f64) -> Tree {
             flags = node.flags
             if !(node.role is .Label) { label = span(sem.bytes, node.label_at, node.label_len) }
             description = span(sem.bytes, node.value_at, node.value_len)
+        } else if d.msg[i] is .Some(_) { role = "button" }
+        if role == "scrollview" { role = "group" }
+        if role == "group" && !label.is_empty() && (flags & ui.DISABLED) != 0 { role = "button" }
+        if is_glyph(text) {
+            role = "icon"
+            text = ""
         }
-        let focusable = (flags & ui.DISABLED) == 0 && (d.kind[i] is .Button ||
-            (!(d.kind[i] is .Scroll) && d.has_routes && ui.engine.is_input_handler_node(d, i)))
+        // A page's rows are its own affair, not a list's.
+        if role == "listitem" && d.kind[p] is .List { if out.elements[p].role == "document" { role = "group" } }
+        if said_role(description) is .Some(kind) {
+            role = kind
+            // Words are a text's own, not what it's called. A link in one is both.
+            if role == "text" || role == "heading" { text = std.mem.replace(mut label, "") }
+            else if role == "link" && ui.engine.is_keys_only(d, i) { text = label.clone() }
+        } else if role == "text" && !description.is_empty() {
+            // The whole of a line that's drawn cut.
+            text = description.clone()
+        } else if role == "group" && label.is_empty() && !description.is_empty() {
+            // A paragraph is painted, not a node of text: its words are its description.
+            role = "text"
+            text = description.clone()
+        } else if role == "group" && !text.is_empty() { role = "text" }
+        let focusable = !ui.engine.is_pointer_only(d, i) && (flags & ui.DISABLED) == 0 && (d.kind[i] is .Button ||
+            (!(d.kind[i] is .Scroll) && d.has_routes && (d.msg[i] is .Some(_) || ui.engine.is_input_handler_node(d, i))))
         out.elements.push(Element {
             path, role, label, text, description, focusable, focused: id == w.focused()
             rect: [rect.x.to_f64(), rect.y.to_f64(), rect.w.to_f64(), rect.h.to_f64()]

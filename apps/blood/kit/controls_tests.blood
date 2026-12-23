@@ -98,7 +98,8 @@ test "a disabled button and one that waits take no press, and say why" {
     assert s.presses == 0 && s.waiting == 0
     let said = w.a11y.speak(ui.key("root").child("waits"))
     assert said.starts_with("Approve") && said.contains("still loading") && said.contains("dimmed")
-    assert w.a11y.speak(ui.key("root").child("gone")).contains("dimmed")
+    let gone = w.a11y.speak(ui.key("root").child("gone"))
+    assert gone.contains("dimmed") && gone.contains("button")
 }
 
 test "a button says its name, what it is and its keys" {
@@ -138,4 +139,19 @@ test "a switch, a checkbox and a disclosure turn over and say how they stand" {
     assert s.on && s.ticked && s.open
     assert w.a11y.speak(cb).contains("checked") && w.a11y.speak(cb).contains("window of its own")
     assert w.a11y.speak(more).contains("expanded")
+}
+
+test "the app's own ring goes round a button the keyboard is on, which keeps its fill" {
+    let (w, s) = board_open()
+    let p = kit.Pal.new(false)
+    let id = ui.key("root").child("refresh")
+    kit.focus_ring(mut w, p)
+    board_key(mut w, mut s, .Tab)
+    assert w.eph.focus == id
+    let .Some(node) = w.slab.v.decl.find(id) else { assert false; return }
+    assert w.slab.shown.focus_anchor == node
+    assert !w.slab.shown.focus_fills()
+    // The pointer's press takes it off again.
+    board_click(mut w, mut s, id, 0.5)
+    assert w.slab.shown.focus_anchor == ui.NO_NODE
 }

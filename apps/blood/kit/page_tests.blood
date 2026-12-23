@@ -13,7 +13,7 @@ const INK: kit.PageInk = kit.PageInk {
     selection: ui.Color { r: 0.0, g: 0.0, b: 1.0, a: 0.3 }, hit: ui.Color { r: 1.0, g: 1.0, b: 0.0, a: 1.0 }
     hit_ink: ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, current: ui.Color { r: 1.0, g: 0.5, b: 0.0, a: 1.0 }
     current_ink: ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, link: ui.Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }
-    thumb: ui.Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }
+    thumb: ui.Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }, thumb_rest: ui.Color { r: 0.7, g: 0.7, b: 0.7, a: 1.0 }
 }
 
 fn side_of(texts: Vec<str>) -> Side {
@@ -427,4 +427,40 @@ test "the thumb takes the page with it" {
     r.send(.Up { x: 394.0, y: 700.0 })
     let _ = r.settle()
     assert r.a.sides[0].list.visible().1 == 100
+}
+
+priv enum ScopedMsg { Inner(u64) }
+
+test "what a view tells inside a scope reaches the app wrapped" {
+    let w = ui.Scene.new<ScopedMsg>(100.0, 100.0)
+    let heard: Vec<u64> = []
+    let draw: u64 = 0
+    let _ = w.step_with(draw, mut ui.FakeShell {}, ui.OutlineText {}) { _, mut v =>
+        v.scope("inner", |move n: u64| -> ScopedMsg { .Inner(n) }) { mut v =>
+            v.rect("r", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0) })
+            v.tell(7u64)
+        }
+    }
+    for l in w.later { if l.msg is .Inner(n) { heard.push(n) } }
+    assert heard == [7u64]
+}
+
+test "a scroll ends exactly as far on as it was asked to go" {
+    for rate in [60.0f64, 90.0f64, 144.0f64] {
+        let l = numbered(300).list
+        l.names = numbered(300).names
+        l.view = 600.0
+        let heights: Vec<i64> = []
+        for _ in 0..300 { heights.push(ui.engine.units(24.0)) }
+        l.heights = ui.engine.Fenwick.from(300, 0, heights)
+        assert l.scroll_by(40.0, 1.0)
+        let now: f64 = 1.0
+        for _ in 0..60 { now += 1.0 / rate; let _ = l.move_on((now * 1.0e9).to_u64()) }
+        assert l.offset() == 40.0
+    }
+}
+
+test "a line half a pixel down goes down, whichever side of the page's top it's on" {
+    assert kit.to_pixel(271.75, 2.0) == 272.0
+    assert kit.to_pixel(-928.25, 2.0) == -928.0
 }

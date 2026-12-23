@@ -35,9 +35,6 @@ pub enum Job {
     Math { key: str, tex: str, color: str, size: f32, display: bool, weights: Vec<u8> }
 }
 
-/// Remote files go to workers of their own.
-pub fn Job.remote(j: Job) -> bool { j is .Remote { .. } }
-
 /// A picture's frames after its first, each as large as the picture and straight RGBA, and the
 /// nanoseconds from the start of a play to the end of each frame, the first frame's first.
 pub struct Motion {

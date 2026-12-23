@@ -1,0 +1,648 @@
+/// The shell's tests, by the sentences they have in `apps/rune/src/tests.rs`.
+namespace mdow
+
+const TURN: f64 = 1.0 / 60.0
+
+fn shell_rig(paths: [str]) -> Rig needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work } fails { Invalid } {
+    let r = settings_rig(false, 1100.0, 800.0, .Retina2x, paths)?
+    r.frame(0.0)
+    r
+}
+
+fn Rig.go(mut r: Rig, move cmd: Cmd) needs { std.sys.Fs } {
+    let tx = r.tx()
+    r.desk.windows[0].run(mut r.desk.shared, move cmd, mut tx)
+    r.settle(move tx)
+}
+
+fn Rig.press(mut r: Rig, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.key(key, mods)
+    r.frame(TURN)
+}
+
+fn Rig.settle_down(mut r: Rig, frames: u64 = 30) needs { ui.WindowHost, std.sys.Fs, Work } {
+    for _ in 0..frames { r.frame(TURN) }
+}
+
+fn Rig.open_in(mut r: Rig, path: str, new_tab: bool) needs { std.sys.Fs } {
+    r.desk.windows[0].open_in_front(mut r.desk.shared, path, new_tab)
+}
+
+fn Rig.search_for(mut r: Rig, words: str) {
+    let _ = r.desk.windows[0].find_mut { mut f => f.query.replace_text(words) }
+    r.desk.windows[0].find_changed()
+}
+
+fn Rig.now_open(r: Rig) -> str { (r.state().here().path() ?? "").to_owned() }
+fn Rig.find_at(r: Rig) -> Option<u64> { if r.state().find is .Some(f) { f.current } else { .None } }
+fn Rig.scrolled(r: Rig) -> f32 { r.state().here().list.offset() }
+
+fn Rig.scroll_to_y(mut r: Rig, y: f32) needs { ui.WindowHost, std.sys.Fs, Work } {
+    let by = y - r.scrolled()
+    r.wheel(700.0, 500.0, 0.0, by)
+    r.frame(1.0)
+    r.frame(TURN)
+}
+
+/// Every paragraph drawn, and where.
+fn Rig.texts(r: Rig) -> Vec<(str, ui.Rect)> {
+    let out: Vec<(str, ui.Rect)> = []
+    let d = r.scene.slab.v.decl
+    for m in d.marks {
+        if m.value_len == 0u32 { continue }
+        let at = m.value_at.to_u64()
+        let text = std.text.from_utf8_lossy(d.bytes[at..at + m.value_len.to_u64()])
+        out.push((move text, r.scene.slab.shown.presented[m.node.to_u64()]))
+    }
+    out
+}
+
+fn Rig.text_at(r: Rig, words: str) -> Option<ui.Rect> {
+    for (text, at) in r.texts() { if text.starts_with(words) { return .Some(at) } }
+    .None
+}
+
+fn paragraphs(n: u64) -> str {
+    let out = ""
+    for i in 0..n { out.push("Paragraph $i.\n\n") }
+    out
+}
+
+test "links_open_documents_in_place_and_back_returns" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let readme = data.files.normalize(dir.join("README.md")?)
+        let intro = data.files.normalize(dir.join("guide/intro.md")?)
+        let r = shell_rig([readme.clone()])?
+        defer r.close()
+        let pane = r.state().here().id
+        r.update { mut g, mut s, mut tx => s.open_link(mut g, pane, "guide/intro.md#setup", mut tx) }
+        r.frame(TURN)
+        assert r.now_open() == intro
+        assert r.state().can_go(false)
+        r.go(.Back)
+        r.frame(TURN)
+        assert r.now_open() == readme
+        assert r.state().can_go(true)
+        // With ⌘, in a new tab.
+        r.update { mut g, mut s, mut tx => tx.mods = ui.Mods { cmd: true }; s.open_link(mut g, pane, "guide/intro.md", mut tx) }
+        assert r.state().tabs.len() == 2 && r.state().active == 1
+        assert r.now_open() == intro
+        assert !r.state().can_go(false)
+    }
+}
+
+test "find_ignores_case_and_accents" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("cafe.md")?
+        std.sys.write_text(path, "# Café\n\nThe CAFE and the café.\n\n- a `Cafe` item\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.go(.Find)
+        r.search_for("CAF")
+        let found: Vec<(u64, u64, u64, u64)> = []
+        if r.state().find is .Some(f) { for m in f.matches { found.push((m.row, m.text, m.range.start, m.range.end)) } }
+        assert found == [(0u64, 0u64, 0u64, 3u64), (1u64, 0u64, 4u64, 7u64), (1u64, 0u64, 17u64, 20u64), (2u64, 0u64, 5u64, 8u64)]
+        r.search_for("cafe")
+        assert (r.state().find ?? return).matches.len() == 4
+        r.search_for("café")
+        assert (r.state().find ?? return).matches.len() == 2
+    }
+}
+
+test "formulas_are_made_as_their_rows_come_near" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("math.md")?
+        std.sys.write_text(path, "${paragraphs(300)}```math\nx^2\n```\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.frame(TURN)
+        let key = media.math_key("x^2", r.settings_palette().id, r.state().prefs.font_size() * 1.1)
+        assert r.state().media.get(key).is_none()
+        let pane = r.state().here().id
+        r.update { mut g, mut s, mut _ => let _ = s.rows_visible(g, pane, doc.Range { start: 270, end: 290 }) }
+        assert r.state().media.get(key).is_some()
+    }
+}
+
+test "tabs_open_close_and_switch" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let intro = data.files.normalize(dir.join("guide/intro.md")?)
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        r.open_in(intro, true)
+        assert r.state().tabs.len() == 2 && r.state().active == 1
+        r.go(.SelectTab(0))
+        assert r.state().active == 0
+        r.go(.CloseTab)
+        assert r.state().tabs.len() == 1
+        assert r.now_open() == intro
+        r.frame(TURN)
+    }
+}
+
+test "the_tab_strip_scrolls_to_the_tab_in_front" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let paths: Vec<str> = []
+        for i in 0..12 {
+            let p = dir.join("doc$i.md")?
+            std.sys.write_text(p, "# Doc $i\n")?
+            paths.push(move p)
+        }
+        let r = shell_rig(paths)?
+        defer r.close()
+        r.settle_down(60)
+        assert r.state().active == 11
+        assert r.tab_shows(11)
+        assert !r.tab_shows(0)
+        r.go(.SelectTab(0))
+        r.settle_down(60)
+        assert r.tab_shows(0)
+    }
+}
+
+/// Whether the middle of tab `i` is between the Forward and New Tab buttons.
+fn Rig.tab_shows(r: Rig, i: u64) -> bool {
+    let at = r.settings_rect("t-${r.state().tabs[i].id}")
+    let x = at.x + at.w * 0.5
+    let left = r.settings_rect("forward")
+    let right = r.settings_rect("new-tab")
+    x >= left.x + left.w * 0.5 && x < right.x + right.w * 0.5
+}
+
+test "split_view_shows_the_document_twice" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        r.go(.ToggleSplit)
+        r.frame(TURN)
+        assert r.state().tab().panes.len() == 2
+        for i in 0u64..2u64 { assert r.presented(reader.scroll_key(r.state().tab().panes[i].id)).is_some() }
+        r.go(.ToggleSplit)
+        assert r.state().tab().panes.len() == 1
+    }
+}
+
+test "a_document_that_goes_away_shows_why" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("README.md")?
+        let r = shell_rig([path.clone()])?
+        defer r.close()
+        std.sys.Fs.remove(path)?
+        assert r.reloaded() == .Some(data.files.ErrorKind.NotFound)
+        std.sys.Fs.make_dir_all(path)?
+        assert r.reloaded() == .Some(data.files.ErrorKind.ReadError)
+        std.sys.Fs.remove(path)?
+        std.sys.write_text(path, "# Back\n")?
+        assert r.reloaded().is_none()
+        assert r.state().window_title() == "README.md"
+    }
+}
+
+fn Rig.reloaded(mut r: Rig) -> Option<data.files.ErrorKind> needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.go(.Reload)
+    r.frame(TURN)
+    if r.state().here().doc is .Some(d) { d.error } else { .None }
+}
+
+test "opened_details_stay_open_while_the_document_has_as_many" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("details.md")?
+        let two = "<details><summary>A</summary>a</details>\n\n<details><summary>B</summary>b</details>\n"
+        std.sys.write_text(path, two)?
+        let first = reader.LoadedDoc.load(path, 0)
+        let _ = first.toggled.insert(2)
+        std.sys.write_text(path, two.replace("b<", "bee<"))?
+        let second = reader.LoadedDoc.load(path, 1).keeping(.Some(move first))
+        assert second.toggled.len() == 1 && second.toggled.contains(2)
+        std.sys.write_text(path, "<details><summary>New</summary>n</details>\n\n$two")?
+        let third = reader.LoadedDoc.load(path, 2).keeping(.Some(move second))
+        assert third.toggled.is_empty()
+    }
+}
+
+test "a_selection_inside_one_block_copies_only_itself" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("list.md")?
+        std.sys.write_text(path, "- Alpha\n- Bravo\n- Delta\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.frame(TURN)
+        let at = r.text_at("Delta") ?? return
+        let y = at.y + at.h / 2.0
+        r.pointer_down(at.x - 1.0, y)
+        r.pointer_move(at.x + 80.0, y)
+        r.pointer_up(at.x + 80.0, y)
+        r.settle_down(2)
+        assert r.state().selection.text() == "Delta"
+    }
+}
+
+test "select_all_copies_every_row_when_the_last_block_has_no_text" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("ruled.md")?
+        std.sys.write_text(path, "${paragraphs(11000)}---\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.frame(TURN)
+        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.frame(TURN)
+        let n: u64 = 0
+        let text = r.state().selection.text().to_owned()
+        for _ in text.split("Paragraph") { n += 1 }
+        assert n == 11_001
+    }
+}
+
+test "select_all_copies_rows_that_were_never_on_screen" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("long.md")?
+        std.sys.write_text(path, paragraphs(400))?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.frame(TURN)
+        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.frame(TURN)
+        assert r.state().selection.text().starts_with("Paragraph 0.")
+        assert r.state().selection.text().ends_with("Paragraph 399.")
+    }
+}
+
+test "a_drag_keeps_the_rows_it_scrolls_past" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("long.md")?
+        std.sys.write_text(path, paragraphs(400))?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.frame(TURN)
+        let at = r.text_at("Paragraph 1.") ?? return
+        let (x, y) = (at.x + 30.0, at.y + at.h / 2.0)
+        r.pointer_down(x, y)
+        for _ in 0..40 {
+            r.pointer_move(x, y + 200.0)
+            r.wheel(x, y + 200.0, 0.0, 200.0)
+            r.frame(TURN)
+        }
+        r.pointer_move(x, y + 210.0)
+        r.pointer_up(x, y + 210.0)
+        r.settle_down(2)
+        let text = r.state().selection.text()
+        assert text.contains("Paragraph 5.") && text.contains("Paragraph 100.")
+    }
+}
+
+test "try_again_reloads_the_pane_it_is_in" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let gone = dir.join("README.md")?
+        let r = shell_rig([gone.clone()])?
+        defer r.close()
+        r.go(.ToggleSplit)
+        r.frame(TURN)
+        r.open_in(dir.join("guide/intro.md")?, false)
+        let focused = r.state().here().id
+        let panes: view Vec<Pane> = r.state().tab().panes
+        let left = if panes[0].id == focused { panes[1].id } else { panes[0].id }
+        std.sys.Fs.remove(gone)?
+        r.go(.ReloadPane(left))
+        r.frame(TURN)
+        assert (r.state().document(left) ?? return).error.is_some()
+        std.sys.write_text(gone, "# Readme\n")?
+        assert r.click("error-retry")
+        r.frame(TURN)
+        r.frame(TURN)
+        assert (r.state().document(left) ?? return).error.is_none()
+        assert r.state().here().id == focused
+    }
+}
+
+test "deeply_nested_documents_draw" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        // A few hundred nested quotes overflowed the stack laying the row out.
+        std.sys.write_text(dir.join("quotes.md")?, "${">".repeat(1000)} deep\n")?
+        let list = ""
+        for i in 0u64..1000u64 { list.push("${"    ".repeat(i)}- > item $i\n") }
+        std.sys.write_text(dir.join("list.md")?, list)?
+        std.sys.write_text(dir.join("page.html")?, "${"<div>".repeat(5000)}<p>inside</p>${"</div>".repeat(5000)}")?
+        for name in ["quotes.md", "list.md", "page.html"] {
+            let r = shell_rig([dir.join(name)?])?
+            defer r.close()
+            r.frame(TURN)
+            assert !(r.state().here().doc ?? return).doc.blocks.is_empty()
+        }
+    }
+}
+
+test "the_sidebar_gives_way_to_the_companion_in_a_narrow_window" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = settings_rig(false, 640.0, 420.0, .Retina2x, [dir.join("README.md")?])?
+        defer r.close()
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_open = true } }
+        r.frame(0.0)
+        r.frame(1.0)
+        assert r.settings_rect("sidebar-slot").w == 240.0
+        r.go(.ToggleCompanion)
+        r.frame(1.0)
+        r.frame(1.0)
+        assert r.presented("sidebar-slot").is_none()
+        assert r.settings_rect("companion-slot").w == 300.0
+        assert r.settings_rect("card").w > 300.0
+        assert r.state().prefs.sidebar_open
+        r.go(.ToggleSidebar)
+        r.frame(1.0)
+        r.frame(1.0)
+        assert r.state().prefs.sidebar_open && !r.state().companion.open
+        assert r.settings_rect("sidebar-slot").w == 240.0
+        r.update { mut _, mut s, mut _ => s.prefs.sidebar_width = 420.0 }
+        r.frame(1.0)
+        assert r.settings_rect("sidebar-slot").w == 280.0
+        assert r.state().prefs.sidebar_width == 420.0
+    }
+}
+
+test "return_presses_the_focused_button" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        r.update { mut _, mut _, mut tx => tx.focus("quick-open", true) }
+        r.frame(TURN)
+        r.press(.Enter)
+        assert r.state().quick_open.is_some()
+    }
+}
+
+test "escape_closes_find_and_leaves_no_link_to_press" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        let readme = r.now_open()
+        for from_field in [true, false] {
+            r.press(.Char { ch: 'f' }, ui.Mods { cmd: true })
+            assert r.state().find.is_some()
+            if !from_field {
+                r.update { mut _, mut _, mut tx => tx.blur() }
+                r.frame(TURN)
+            }
+            r.press(.Escape)
+            assert r.state().find.is_none()
+            r.press(.Enter)
+            assert r.now_open() == readme
+        }
+    }
+}
+
+test "find_searches_from_where_it_opened_and_remembers_its_search" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("find.md")?
+        let filler = paragraphs(60)
+        std.sys.write_text(path, "cat\n\n${filler}cat\n\n${filler}cable\n\ncat\n")?
+        let r = shell_rig([path.clone()])?
+        defer r.close()
+        r.go(.Find)
+        r.search_for("ca")
+        r.settle_down(60)
+        assert r.find_at() == .Some(0u64)
+        r.search_for("cab")
+        r.settle_down(60)
+        assert r.state().here().visible.start > 60
+        r.search_for("ca")
+        r.settle_down(60)
+        assert r.find_at() == .Some(0u64)
+        r.desk.windows[0].find_step(true)
+        assert r.find_at() == .Some(1u64)
+        r.desk.windows[0].close_find()
+        r.frame(TURN)
+        r.go(.FindNext)
+        assert (r.state().find ?? return).query.text == "ca"
+        assert r.find_at() == .Some(2u64)
+        r.open_in(path, true)
+        r.desk.windows[0].close_find()
+        r.go(.FindNext)
+        assert r.find_at() == .Some(0u64)
+    }
+}
+
+test "find_stays_on_the_pane_it_opened_in" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        r.go(.ToggleSplit)
+        let first = r.state().tab().panes[0].id
+        let second = r.state().tab().panes[1].id
+        r.desk.windows[0].focus_pane(first)
+        r.go(.Find)
+        r.frame(TURN)
+        r.desk.windows[0].focus_pane(second)
+        r.search_for("thing")
+        r.frame(TURN)
+        assert (r.state().find ?? return).pane == first
+        let bar = r.settings_rect("find-bar/bar")
+        let pane = r.settings_rect("pane-$first")
+        assert bar.x >= pane.x && bar.x + bar.w <= pane.x + pane.w + 0.5
+        r.go(.NewTab)
+        r.frame(TURN)
+        r.frame(TURN)
+        assert r.state().find.is_none()
+    }
+}
+
+test "find_starts_over_from_the_readers_place_in_another_pane" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("long.md")?
+        std.sys.write_text(path, paragraphs(60))?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.go(.ToggleSplit)
+        let first = r.state().tab().panes[0].id
+        let second = r.state().tab().panes[1].id
+        r.desk.windows[0].focus_pane(first)
+        r.go(.Find)
+        r.search_for("Paragraph")
+        r.desk.windows[0].find_step(true)
+        r.desk.windows[0].find_step(true)
+        r.frame(TURN)
+        assert r.find_at() == .Some(2u64)
+        r.desk.windows[0].focus_pane(second)
+        r.go(.Find)
+        assert (r.state().find ?? return).pane == second
+        assert r.find_at() == .Some(0u64)
+        r.desk.windows[0].find_step(true)
+        assert r.find_at() == .Some(0u64)
+    }
+}
+
+test "holding_a_shortcut_repeats_only_what_moves" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?, dir.join("guide/intro.md")?])?
+        defer r.close()
+        r.hold(.Char { ch: 't' }, ui.Mods { cmd: true })
+        assert r.state().tabs.len() == 3
+        r.hold(.Char { ch: 'w' }, ui.Mods { cmd: true })
+        assert r.state().tabs.len() == 2
+        let from = r.state().active
+        r.hold(.Tab, ui.Mods { ctrl: true })
+        assert r.state().active == (from + 3) % 2
+    }
+}
+
+/// Presses a key and has it repeat twice.
+fn Rig.hold(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.press(key, mods)
+    for _ in 0..2 {
+        r.key(key, mods, true)
+        r.frame(TURN)
+    }
+}
+
+test "up_and_down_scroll_the_document_when_nothing_else_takes_them" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("long.md")?
+        std.sys.write_text(path, paragraphs(300))?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.frame(TURN)
+        r.press(.Down)
+        r.press(.Down)
+        r.settle_down()
+        assert r.scrolled() == 80.0
+        r.press(.Up)
+        r.settle_down()
+        assert r.scrolled() == 40.0
+        r.go(.Find)
+        r.frame(TURN)
+        r.press(.Down)
+        r.settle_down()
+        assert r.scrolled() == 40.0
+    }
+}
+
+fn Rig.toast(r: Rig) -> str { r.state().toasts.text.clone() }
+
+test "a_toast_goes_on_its_own_but_waits_for_the_window" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        // A test's window is looked at whether it has the focus or not, so this one isn't a test's.
+        r.desk.shared.headless = false
+        r.desk.windows[0].focused = true
+        r.go(.CopyPath)
+        r.frame(TURN)
+        r.frame(3.0)
+        assert r.toast() != ""
+        r.desk.windows[0].focused = false
+        r.frame(0.01)
+        r.frame(10.0)
+        assert r.toast() != ""
+        r.desk.windows[0].focused = true
+        r.frame(0.01)
+        r.frame(0.5)
+        assert r.toast() != ""
+        r.frame(0.6)
+        assert r.toast() == ""
+        let pane = r.state().here().id
+        r.update { mut g, mut s, mut tx => s.open_link(mut g, pane, "gone.md", mut tx) }
+        assert r.toast() == "Couldn’t find gone.md."
+        r.frame(0.01)
+        r.frame(5.0)
+        assert r.toast() != ""
+        r.frame(1.1)
+        assert r.toast() == ""
+    }
+}
+
+/// Presses the control a screen reader calls `name`.
+fn Rig.click_called(mut r: Rig, name: str) -> bool needs { ui.WindowHost, std.sys.Fs, Work } {
+    let d = r.scene.slab.v.decl
+    let at: Option<ui.Rect> = .None
+    for m in d.marks {
+        if m.name is .Some((from, len)) && std.text.from_utf8_lossy(d.bytes[from.to_u64()..from.to_u64() + len.to_u64()]) == name { at = .Some(r.scene.slab.shown.presented[m.node.to_u64()]) }
+    }
+    let .Some(box) = at else { return false }
+    r.pointer_down(box.x + box.w * 0.5, box.y + box.h * 0.5)
+    r.pointer_up(box.x + box.w * 0.5, box.y + box.h * 0.5)
+    true
+}
+
+test "the_more_menu_opens_picks_and_closes" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        assert r.click("more")
+        r.frame(TURN)
+        assert r.state().popup.is_some()
+        assert r.click_called("Split View")
+        r.frame(1.0)
+        assert r.state().tab().panes.len() == 2
+        assert r.state().popup.is_none()
+    }
+}

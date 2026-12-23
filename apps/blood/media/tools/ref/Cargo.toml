@@ -1,0 +1,16 @@
+[package]
+name = "media-ref"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+latex-rust = "=3.0.3"
+skrifa = "=0.39.0"
+resvg = { version = "=0.50.0", default-features = false, features = ["text", "raster-images", "system-fonts"] }
+png = "0.17"
+
+[profile.release]
+opt-level = 2
+debug = false
+
+[workspace]

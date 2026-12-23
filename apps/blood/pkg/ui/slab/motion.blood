@@ -136,7 +136,12 @@ pub struct Moving {
 
 /// The rect a shared tag's last holder was shown at, which node `id` grows out of.
 @derive(Eq, Copy)
-pub struct Handoff { id: ui.Id, from: ui.Rect }
+pub struct Handoff {
+    id: ui.Id
+    from: ui.Rect
+    /// What clipped the tag's last holder.
+    clip: ui.Rect = ui.Rect.zero()
+}
 
 pub const NO_SLOT: u32 = 4294967295u32
 
@@ -628,14 +633,14 @@ priv fn has_tag(shares: Vec<ui.engine.Share>, tag: ui.Id) -> bool {
 }
 
 /// Records or replaces `id`'s active handoff origin without creating stale duplicate entries.
-priv fn put_handoff(mut t: ui.engine.Tracks, id: ui.Id, from: ui.Rect) {
+priv fn put_handoff(mut t: ui.engine.Tracks, id: ui.Id, from: ui.Rect, clip: ui.Rect) {
     for k in 0..t.handoffs.len() {
         if t.handoffs[k].id == id {
-            t.handoffs[k] = ui.engine.Handoff { id, from }
+            t.handoffs[k] = ui.engine.Handoff { id, from, clip }
             return
         }
     }
-    t.handoffs.push(ui.engine.Handoff { id, from })
+    t.handoffs.push(ui.engine.Handoff { id, from, clip })
 }
 
 /// Starts node `i`'s handoff when its shared tag was another node's last frame; true when it did.
@@ -673,7 +678,7 @@ priv fn hand_from(decl: ui.engine.Decl, i: u64, to: ui.Rect, custom: ui.Transiti
         let raw = (vx * dx + vy * dy) / len2
         if !std.f32.is_finite(raw) { 0.0 } else if raw > 20.0 { 20.0 } else if raw < -20.0 { -20.0 } else { raw }
     } else { 0.0 }
-    put_handoff(mut t, id, from)
+    put_handoff(mut t, id, from, prev.clip[j])
     t.transition(id, ui.Prop.Shared, ui.motion.Pose { x: 0.0, v: v_prog }, 1.0, t_ns, custom)
     true
 }
@@ -797,7 +802,8 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
                 t.style_change(id, prev.style[value], style, returning, t_ns)
             }
             .None => {
-                let parent_new = p_node != ui.NO_NODE && prev_p is .None
+                // A new parent brings its children in, but one with a curve of its own comes by itself.
+                let parent_new = p_node != ui.NO_NODE && prev_p is .None && !(style.transition is .Curve(_))
                 if !hand_from(decl, i, l, style.transition, prev, mut t, t_ns) && !parent_new {
                     if style.fade_enter && !t.is_pinned(id, ui.Prop.Alpha) {
                         t.transition(id, ui.Prop.Alpha, ui.motion.Pose { x: 0.0, v: 0.0 }, opacity, t_ns, style.transition)
@@ -810,6 +816,18 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
             }
         }
     }
+}
+
+/// The clip `p` of the way from `a` to `b`, where no clip is all of `window`.
+@budget(max_heap_allocs: 0)
+priv fn clip_between(a: ui.Rect, b: ui.Rect, window: ui.Rect, p: f32) -> ui.Rect {
+    let from = if ui.engine.is_no_clip(a) { window } else { a }
+    let to = if ui.engine.is_no_clip(b) { window } else { b }
+    let x = from.x + (to.x - from.x) * p
+    let y = from.y + (to.y - from.y) * p
+    let right = from.x + from.w + (to.x + to.w - from.x - from.w) * p
+    let bottom = from.y + from.h + (to.y + to.h - from.y - from.h) * p
+    ui.Rect { x, y, w: ui.nonneg_f32(right - x), h: ui.nonneg_f32(bottom - y) }
 }
 
 /// Moves each node handed a shared rect from that rect toward where it is shown, by its `Shared`
@@ -832,6 +850,14 @@ pub fn hand_off(decl: ui.engine.Decl, t: ui.engine.Tracks, t_ns: u64, mut shown:
                 shown.presented[i] = ui.Rect { x: nx, y: ny, w: nw, h: nh }
                 let end = decl.end[i].to_u64()
                 let limit = if end < shown.presented.len() { end } else { shown.presented.len() }
+                if s.above && p < 0.999 {
+                    let clip = clip_between(h.clip, shown.clip[i], shown.presented[0], p)
+                    for d in i..limit {
+                        shown.style[d].overlay = true
+                        shown.clip[d] = clip
+                        if d < shown.clip_radii.len() { shown.clip_radii[d] = [0.0, 0.0, 0.0, 0.0] }
+                    }
+                }
                 if (dx != 0.0 || dy != 0.0) && i + 1u64 < limit {
                     for d in (i + 1u64)..limit {
                         let dr = shown.presented[d]
