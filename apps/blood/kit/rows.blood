@@ -35,6 +35,8 @@ priv struct Ease {
     /// The speed it starts with, against its mean speed.
     slope: f64 = 0.0
     linear: bool = false
+    /// A frame has moved by it: only the first may put its beginning later.
+    seen: bool = false
 }
 
 /// The thumb, under the pointer or held.
@@ -522,13 +524,13 @@ fn Rows.move_on(mut l: kit.Rows, now: u64) -> bool {
     }
     if l.ease is .Some(e) {
         // A clock that isn't this scene's, or a first frame that came late, starts it here.
-        let e = if e.began == 0 || e.began > now || (e.done == 0.0 && now - e.began > 50_000_000) { kit.Ease { began: std.num.max<u64>(now, 1), ..e } } else { e }
+        let e = if e.began == 0 || e.began > now || (!e.seen && now - e.began > 50_000_000) { kit.Ease { began: std.num.max<u64>(now, 1), ..e } } else { e }
         let (reach, over) = e.reach(now)
         let was = l.at()
         l.put(was + units((reach - e.done).to_f32()))
         // At an end of the page there is nowhere left to go.
         let stuck = reach != e.done && l.at() == was && (was == 0 || was >= l.heights.total() - units(l.view))
-        l.ease = if over || stuck { .None } else { .Some(kit.Ease { done: reach, ..e }) }
+        l.ease = if over || stuck { .None } else { .Some(kit.Ease { done: reach, seen: true, ..e }) }
         again = true
     }
     again

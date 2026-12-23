@@ -281,11 +281,14 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         let now = r.now_ns()
         if hear(mut d, replies) { r.invalidate_all() }
         if next_step < steps.len() && now >= step_at {
+            let asked = std.sys.Clock.now()
             let tx = Tx { now: now.to_f64() / 1.0e9 }
             if !mdow.actions.run(steps[next_step], mut d.shared, mut d.windows[0], mut tx) {
                 std.sys.Stdio.eprintln("MDOW_ACTIONS: unknown step ${steps[next_step].name}")
             }
             d.keep(mdow.windows.MAIN, move tx)
+            if steps[next_step].name == "glide" { d.perf.count(mdow.actions.glide(steps[next_step].arg).1 + 0.2) }
+            d.perf.asked(mut d.windows[0], asked)
             next_step += 1
             step_at = now + 1_000_000_000
             r.invalidate_all()
@@ -315,13 +318,13 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
 }
 
 /// Opens the windows and runs the app until it's closed. `door` is where other launches come.
-fn run(move g: Shared, opt: Options, fonts: Fonts, door: Option<mdow.launch.Door>) -> u8
+fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, door: Option<mdow.launch.Door>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Unix
             std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks } fails { std.sys.IoError } {
     // Before anything starts a thread: they all have to leave these signals to the loop.
     let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
     defer { let _ = try signals.close() }
-    let d = Desk { shared: move g }
+    let d = Desk { shared: move g, perf }
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { d.signals = .Some(fd.raw_fd()) }
     d.open(mdow.windows.MAIN, paths_in(opt.rest, working_folder()))
     if !opt.scene.is_empty() {

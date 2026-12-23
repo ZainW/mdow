@@ -161,8 +161,9 @@ pub fn Rig.play(mut r: Rig, e: Timed) needs { std.sys.Fs } fails { Invalid } {
                 py = at.y + at.h * 0.5
             }
             match kind {
-                // A script's delta is how far the content moves, the toolkit's how far the view does.
-                "wheel" | "scroll" => r.wheel(px, py, 0.0 - dx, 0.0 - dy)
+                // A script's delta is how far the content moves in points, the toolkit's how far the view
+                // does in notches of 36.
+                "wheel" | "scroll" => r.wheel(px, py, dx * -0.3, dy * -0.3)
                 "move" => r.pointer_move(px + dx, py + dy)
                 "down" => r.pointer_down(px + dx, py + dy)
                 _ => r.pointer_up(px + dx, py + dy)

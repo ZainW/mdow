@@ -127,6 +127,7 @@ priv fn Pane.retrace(mut p: Pane, forward: bool) -> Option<Location> {
 
 /// Shows `path` in pane `id`, keeping history.
 priv fn App.navigate(mut s: App, mut g: Shared, id: u64, path: str) needs { std.sys.Fs } {
+    s.timed = "open ${data.files.display_name(path)}"
     let path = data.files.normalize(path)
     let version = s.id()
     let .Some((ti, pi)) = s.place_of(id) else { return }
@@ -206,6 +207,7 @@ pub fn App.scroll_to_row(mut s: App, pane: u64, row: u64) {
 
 pub fn App.select_tab(mut s: App, i: u64) {
     if i < s.tabs.len() {
+        s.timed = "switch to tab ${i + 1}"
         s.active = i
         s.close_find()
     }

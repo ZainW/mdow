@@ -29,6 +29,7 @@ fn start(args: Vec<str>) -> u8
         std.sys.Stdio.write_out("${std.text.join(mdow.scenes.NAMES.to_vec(), "\n")}\n")?
         return 0
     }
+    let perf = mdow.perf.Perf.start()
     let opt = parse(args)?
     let headless = opt.headless()
     let fonts = find_fonts()?
@@ -47,7 +48,7 @@ fn start(args: Vec<str>) -> u8
     } else {
         g.notion.start(g.prefs.get().experimental_notion)
     }
-    run(move g, opt, fonts, door)?
+    run(move g, move perf, opt, fonts, door)?
 }
 
 pub fn main() -> u8 {

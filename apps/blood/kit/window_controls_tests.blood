@@ -26,7 +26,7 @@ priv fn window_draw(s: WindowControls, mut v: ui.View<WindowControlMsg>) {
             kit.TabItem { id: "two", title: "Two" },
             kit.TabItem { id: "three", title: "Three" },
         ]
-        kit.tab_strip(mut v, p, "tabs", items, items[s.selected].id, s.tab, 360.0, false) { act => WindowControlMsg.Tab(act) }
+        kit.tab_strip(mut v, kit.gallery.tab_look(p), "tabs", items, items[s.selected].id, s.tab, 360.0, false) { act => WindowControlMsg.Tab(act) }
         if !s.find_closed {
             kit.find_bar(mut v, p, "find", s.find, kit.FindLook { width: 340.0, current: .Some(1), count: 4 }) { move act =>
                 WindowControlMsg.Find(move act)
@@ -127,7 +127,7 @@ test "unhandled native window keys preserve modifiers and auto-repeat" {
 test "the tab strip selects on click and reorders through a real captured drag" {
     let (w, s) = (ui.Scene.new<WindowControlMsg>(380.0, 200.0), WindowControls {})
     controls_step(mut w, s)
-    let id = ui.key("root").child("tabs").child("viewport").child("tablist").child("one")
+    let id = ui.key("root").child("tabs").child("list").child("one")
     let .Some(box) = w.rect_of(id) else { assert false; return }
     let x = box.x + 10.0
     let y = box.y + 10.0

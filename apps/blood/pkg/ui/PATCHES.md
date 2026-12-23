@@ -210,6 +210,8 @@ Blood:
 - `View.tell(msg)` sends `msg` to `on` once the frame is laid out, by the queue `Cmds.after` uses
   with no delay. A draw run to look something up (an input probe) tells nothing.
 
+`View.scope` hands all four to its body's view and back, wrapping what the body tells.
+
 `kit.rows` uses the last three: it asks each built row's size, and tells its `Rows` when one differs
 from the index.
 
