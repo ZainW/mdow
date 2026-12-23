@@ -351,7 +351,7 @@ priv fn chip(s: mdow.App, t: companion.types.ContextTag, w: f32, p: look.Palette
 
 /// Reads back what the last frame drew of the attached documents. Whether another frame is wanted.
 fn drawn(mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool {
-    let id = mdow.element(w, TAGS)
+    let id = if s.companion.open && !s.companion.conversation.tags.is_empty() { mdow.element(w, TAGS) } else { Option<ui.Id>.None }
     s.companion_panel.tags.after_draw(mut w, id)
 }
 
