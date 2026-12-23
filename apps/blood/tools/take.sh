@@ -3,7 +3,7 @@
 # the member list and the lock file, which are put right here; anything else stops.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
-[ $# -gt 0 ] || set -- doc data companion agents notion media reader controls document
+[ $# -gt 0 ] || set -- doc data companion agents notion media reader controls document view-shell view-sidebar view-settings view-companion-view
 for b in "$@"; do
   n=$(git rev-list --count "HEAD..blood/$b"); [ "$n" -gt 0 ] || continue
   if ! said=$(git merge -q --no-edit "blood/$b" 2>&1); then

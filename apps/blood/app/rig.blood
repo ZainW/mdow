@@ -86,8 +86,12 @@ fn Rig.step(mut r: Rig) needs { ui.WindowHost, std.sys.Fs } {
 
 /// Draws the frame `secs` after the last.
 pub fn Rig.frame(mut r: Rig, secs: f64) needs { ui.WindowHost, std.sys.Fs, Work } {
-    // Rounded: cut short, a capture a nanosecond before its end would step by nothing for ever.
-    r.now += std.f64.round(secs * 1.0e9).to_u64()
+    r.frame_at(r.now + (secs * 1.0e9 + 0.5).to_u64())
+}
+
+/// Draws the frame at `now`, in nanoseconds.
+pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.now = now
     let tx = r.tx()
     r.wake = .None
     if r.desk.find(r.id) is .Some(i) && r.desk.windows[i].poll(mut r.desk.shared, tx.now, mut tx) { r.scene.invalidate() }
@@ -183,6 +187,13 @@ pub fn Rig.has_focus(r: Rig, key: str) -> bool {
 /// The element drawn last with this key: keys are only told apart from their siblings', so a path
 /// (`sidebar/filter`) says which where two share one.
 pub fn element<M>(w: ui.Scene<M>, key: str) -> Option<ui.Id> {
+    // A tree row's key is a path in its own right, including its slashes.
+    if key.contains("/") {
+        for parent in w.slab.v.decl.id {
+            let id = parent.child(key)
+            if w.rect_of(id).is_some() { return .Some(id) }
+        }
+    }
     let parts = key.split("/")
     let start = parts[0]
     let root = ui.Id.root().child(start)
