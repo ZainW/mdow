@@ -46,7 +46,7 @@ pub fn Token.to_str(t: Token) -> str {
 }
 
 /// Format a token stream as a gold-stable string.
-pub fn format_tokens(tokens: [Token]) -> str {
+priv fn format_tokens(tokens: [Token]) -> str {
     let out = ""
     for i in 0..tokens.len() {
         if i > 0 { out.push(" ") }

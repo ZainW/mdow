@@ -125,33 +125,33 @@ pub fn is_white(c: u32) -> bool {
 ///
 /// `table` supplies names for model `named`. Pass `None` to use only built-ins.
 pub fn color_spec(model: str, spec: str, table: Option<view ColorTable>) -> Color fails { Error } {
-    let model = trim(model)
-    let spec = trim(spec)
-    match model {
+    let kind = trim(model)
+    let said = trim(spec)
+    match kind {
         "named" => {
-            if table is .Some(t) { return t.get(spec)? }
-            if builtin(spec) is .Some(c) { return c }
-            fail Error.Unsupported("named color $spec")
+            if table is .Some(t) { return t.get(said)? }
+            if builtin(said) is .Some(c) { return c }
+            fail Error.Unsupported("named color $said")
         }
         "rgb" => {
-            let v = unit_components(spec, 3)?
+            let v = unit_components(said, 3)?
             Color.rgb(unit_to_u8(v[0])?, unit_to_u8(v[1])?, unit_to_u8(v[2])?)
         }
         "RGB" => {
-            let v = unit_components(spec, 3)?
+            let v = unit_components(said, 3)?
             Color.rgb(byte_channel(v[0])?, byte_channel(v[1])?, byte_channel(v[2])?)
         }
-        "HTML" => parse_html(spec)?
+        "HTML" => parse_html(said)?
         "cmyk" => {
-            let v = unit_components(spec, 4)?
+            let v = unit_components(said, 4)?
             cmyk_to_rgb(v[0], v[1], v[2], v[3])?
         }
         "gray" => {
-            let v = unit_components(spec, 1)?
+            let v = unit_components(said, 1)?
             let g = unit_to_u8(v[0])?
             Color.rgb(g, g, g)
         }
-        _ => fail Error.Unsupported("color model $model")
+        _ => fail Error.Unsupported("color model $kind")
     }
 }
 

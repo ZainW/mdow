@@ -154,6 +154,7 @@ priv fn side(attr: Option<str>, boxed: Option<f32>) -> f32 {
 
 /// An SVG's size in points, and the pixels to draw it with: `SCALE` to a point, or as near that as
 /// `MAX_PIXELS` allows.
+@derive(Copy)
 priv struct Sized {
     lw: f32
     lh: f32
