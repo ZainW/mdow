@@ -448,7 +448,6 @@ priv fn working(s: mdow.App, label: str, k: Look, mut v: ui.View<mdow.Msg>) {
 /// `lit`: its copy button shows, as it is the latest or the pointer is over it.
 priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
-    let c: view companion.Companion = s.companion
     let streaming = m.status == .Some(.Streaming)
     v.col("companion-m-${m.id}", ui.Box { w: .Fixed(k.width), gap: 12.0 }) { mut v =>
         let i: u64 = 0

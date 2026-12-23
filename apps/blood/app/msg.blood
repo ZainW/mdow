@@ -49,7 +49,7 @@ fn handle(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs
         .Sheets(m) => mdow.sheets.on(mut g, mut s, move m, mut tx)
         .Themes(m) => mdow.themes.on(mut g, mut s, move m, mut tx)
         .Welcome(m) => mdow.welcome.on(mut g, mut s, move m, mut tx)
-        .Zoom(m) => mdow.zoom.on(mut g, mut s, move m, mut tx)
+        .Zoom(m) => mdow.zoom.on(mut s, m, mut tx)
         .NotionSettings(m) => mdow.notion_settings.on(mut g, mut s, move m, mut tx)
         .Companion(m) => mdow.companion_view.on(mut g, mut s, move m, mut tx)
         .Popup(act) => {
