@@ -73,10 +73,12 @@ fn tree(r: Rig, scale: f64) -> Tree {
     let names: Vec<(u32, u32)> = Vec.filled(d.id.len(), (0u32, 0u32))
     let says: Vec<(u32, u32, u8)> = Vec.filled(d.id.len(), (0u32, 0u32, 0u8))
     let parts: Vec<ui.Part> = Vec.filled(d.id.len(), ui.Part.Plain)
+    let drawn: Vec<bool> = Vec.filled(d.id.len(), false)
     for m in d.marks {
         let i = m.node.to_u64()
         if m.name is .Some(at) { names[i] = at }
         if m.part != .Plain { parts[i] = m.part }
+        if m.decorative { drawn[i] = true }
         if m.fact is .None && (m.value_len > 0 || m.flags != 0u8) { says[i] = (m.value_at, m.value_len, m.flags) }
     }
     for i in 0..d.id.len() {
@@ -117,6 +119,8 @@ fn tree(r: Rig, scale: f64) -> Tree {
             role = "text"
             text = description.clone()
         } else if role == "group" && !text.is_empty() { role = "text" }
+        // A paragraph's lines are only drawn: it has said their words.
+        if drawn[i] && p < i && out.elements[p].role == "text" { text = "" }
         let focusable = !ui.engine.is_pointer_only(d, i) && (flags & ui.DISABLED) == 0 && (d.kind[i] is .Button ||
             (!(d.kind[i] is .Scroll) && d.has_routes && (d.msg[i] is .Some(_) || ui.engine.is_input_handler_node(d, i))))
         out.elements.push(Element {
