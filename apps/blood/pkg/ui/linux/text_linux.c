@@ -1088,6 +1088,12 @@ uint32_t ui_text_shape_band(
         // A slanted face leans its last glyph past the advance the rect was measured from.
         const UiFaceStyle *lean_st = ui_text_face_style(t, tr->face);
         if (lean_st && lean_st->oblique) cw += (float)tr->size_milli / 16.0f * 0.22f;
+        // One line isn't cut at its own top and bottom: letters reach past a line about as tall as they are.
+        bool wrapped = (tr->align & UI_RUN_TRIM_CAP) == 0u && tr->rect[3] > (float)tr->size_milli / 16.0f * 2.2f;
+        if (!wrapped) {
+            float past = (float)tr->size_milli / 16.0f * 0.5f;
+            cy -= past; ch += past * 2.0f;
+        }
         if (clip_indexed) {
             uint32_t ref_ix = 0u;
             memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
@@ -1143,8 +1149,7 @@ uint32_t ui_text_shape_band(
             (_Float16)(srgb_to_lin(tr->rgba[2]) * a), (_Float16)a,
         };
         const uint8_t *s = text_bytes + tr->byte_off;
-        float size_pt = (float)tr->size_milli / 16.0f;
-        if ((tr->align & UI_RUN_TRIM_CAP) == 0u && tr->rect[3] > size_pt * 2.2f) emit_wrapped(t, &em, f, s, tr->byte_len, tr);
+        if (wrapped) emit_wrapped(t, &em, f, s, tr->byte_len, tr);
         else emit_line(t, &em, f, s, tr->byte_len, tr);
     }
     return em.n - start;
