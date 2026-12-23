@@ -93,6 +93,11 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
             v.edit_cursor(ui.Rect.new(lead + caret_x - scroll, y, 1.5, std.f32.round(lh)))
             v.name(f.label)
             if !e.secret { v.describe(0u8, e.text) }
+            tell_field(mut v, f.placeholder, e, (if e.secret { ui.SECRET } else { 0u16 }) | (if f.invalid { ui.INVALID } else { 0u16 }))
+            if v.heard() && !composing {
+                let laid = kit.lay(mut v, shown, [], f.ty, kit.Wrap { width: span + 1.0, single: true })
+                tell_letters(mut v, shown, [], f.ty, laid, lead - scroll, y)
+            }
             keys(mut v)
             // The field's own use of these comes after what `keys` declared, which wins.
             for shift in [false, true] {

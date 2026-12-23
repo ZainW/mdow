@@ -107,8 +107,8 @@ pub struct Pen {
     view: f32
     /// Pixels to a point.
     scale: f32
-    /// What the next text is ("heading, level 2"), where it isn't only words.
-    says: str = ""
+    /// The next text is a heading of this level, or 0.
+    level: u64 = 0
     /// How wide the bullet the next text comes after is.
     bullet: f32 = 0.0
     /// Which of the row's texts have words fading in, and how much of each shows.
@@ -129,8 +129,8 @@ pub struct Pen {
 pub fn Pen.count(pen: kit.Pen) -> u64 { pen.next.to_u64() }
 /// Texts are drawn on `ground` from here on, which is opaque. Returns what they were on.
 pub fn Pen.on(mut pen: kit.Pen, ground: ui.Color) -> ui.Color { std.mem.replace(mut pen.ink.ground, ground) }
-/// Says what the next text is to a screen reader: "heading, level 2".
-pub fn Pen.say(mut pen: kit.Pen, what: str) { pen.says = what.clone() }
+/// The next text is a heading of this level.
+pub fn Pen.heading(mut pen: kit.Pen, level: u64) { pen.level = level }
 /// The next text comes after a bullet `w` wide, a press on which starts at its first letter; 0 for none.
 pub fn Pen.after_bullet(mut pen: kit.Pen, w: f32) { pen.bullet = w }
 /// The text `after` the next one has words that are fading in: `Reveal.shown`.
@@ -294,16 +294,17 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
         id = v.scope_id()
         // Before any child: after one, that child would be described.
         v.name(text)
-        v.describe(0u8, if pen.says.is_empty() { "text" } else { pen.says })
+        v.part(if pen.level > 0 { .Heading } else { .Text }, pen.level)
+        if v.heard() { tell_letters(mut v, text, spans, ty, laid, 0.0, 0.0) }
         if pen.under is .Link(name, i, link) && name == pen.name && i == index {
             let lit: Vec<kit.Span> = []
             for s in spans { lit.push(if s.link == link + 1u32 { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
             paint_coming(mut v, text, lit, ty, color, laid, 0.0, 0.0, over, hits, pen.coming(index))
         } else { paint_coming(mut v, text, spans, ty, color, laid, 0.0, 0.0, over, hits, pen.coming(index)) }
         objects_of(mut v, spans, laid)
-        for i in 0..links.len() { link_of(mut v, text, spans, laid, i, follow(links[i])) }
+        for i in 0..links.len() { link_of(mut v, text, spans, laid, i, links[i], follow(links[i])) }
     }
-    pen.says = ""
+    pen.level = 0
     id
 }
 
@@ -313,11 +314,48 @@ priv fn Pen.coming(pen: kit.Pen, index: u32) -> Vec<kit.Shown> {
     []
 }
 
+/// Tells whoever listens where the letters of a text stand, line after line. The text is `dx` and
+/// `dy` into the element declared last.
+fn tell_letters<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], ty: kit.Type, laid: kit.Laid, dx: f32, dy: f32) {
+    let stops = stops_of(mut v, text, spans, ty, laid)
+    let out: Vec<f32> = Vec.with_capacity(text.len() + 1 + laid.rows.len() * 4)
+    let k: u64 = 0
+    for i in 0..laid.rows.len() {
+        let row = laid.rows[i]
+        let from = row.from
+        let to = if i + 1 < laid.rows.len() { laid.rows[i + 1].from } else { text.len() }
+        let head = out.len()
+        out.push(0.0)
+        out.push(row.top + dy)
+        out.push(row.h)
+        let x = row.x
+        let letters: u64 = 0
+        let at = from
+        while at < to {
+            // A letter without a stop of its own (part of a cluster) stands where the last one does.
+            while k < stops.len() && stops[k].line.to_u64() == i && stops[k].at.to_u64() <= at { x = stops[k].x; k += 1 }
+            out.push(x + dx)
+            letters += 1
+            at += std.text.decode_char(text, at).len
+        }
+        let edge = std.num.max<f32>(x, row.x + row.w)
+        while k < stops.len() && stops[k].line.to_u64() <= i { edge = std.num.max<f32>(edge, stops[k].x); k += 1 }
+        out.push(edge + dx)
+        out[head] = letters.to_f32()
+    }
+    v.fact_numbers(.Letters, out)
+}
+
 /// Where link `i` stands, for Tab and a screen reader. The page takes the pointer.
-priv fn link_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], laid: kit.Laid, i: u64, move go: Option<Msg>) {
+priv fn link_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], laid: kit.Laid, i: u64, to: str, move go: Option<Msg>) {
     let .Some(msg) = move go else { return }
     let words = ""
-    for s in spans { if s.link.to_u64() == i + 1 { words.push(text[s.from..s.to]) } }
+    let (from, end) = (text.len(), 0u64)
+    for s in spans { if s.link.to_u64() == i + 1 {
+        words.push(text[s.from..s.to])
+        from = std.num.min<u64>(from, s.from)
+        end = std.num.max<u64>(end, s.to)
+    } }
     let (x0, y0, x1, y1): (f32, f32, f32, f32) = (1.0e9, 1.0e9, 0.0, 0.0)
     for s in laid.segs {
         if s.span == NO_SPAN || spans[s.span.to_u64()].link.to_u64() != i + 1 { continue }
@@ -332,7 +370,10 @@ priv fn link_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], laid: ki
         v.on_click(move msg)
         v.keys_only()
         v.name(words)
-        v.describe(0u8, "link")
+        v.part(.Link)
+        // A place in the document has no address outside it.
+        if !to.starts_with("#") { v.fact(.Uri, to) }
+        v.fact_numbers(.Covers, [from.to_f32(), end.to_f32()])
     }
 }
 

@@ -174,7 +174,7 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
             let weight: f32 = if level <= 2 { 700.0 } else { 600.0 }
             let flat = reader.inline.flatten(inlines, reader.inline.InlineStyle { size, base_weight: weight })
             flat.math_size = .Some(st.heading_size(level))
-            pen.say("heading, level $level")
+            pen.heading(level.to_u64())
             let _ = text(c, mut pen, flat, Setting {
                 ty: kit.reading(size, weight).lh_pt(st.heading_line(level))
                 ink: if level == 6 { p.secondary } else { ink }, width
@@ -194,7 +194,8 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
                     pen.skip(1)
                     v.row("math", ui.Box { w: .Fixed(width), justify: .Center }) { mut v =>
                         v.col("formula", ui.Box { w: .Hug }) { mut v =>
-                            kit.say(mut v, reader.inline.trim(tex).to_owned(), 0u8, "img")
+                            kit.say(mut v, reader.inline.trim(tex).to_owned(), 0u8, "")
+                            v.part(.Img)
                             picture(mut v, "math", image, fit((at[0], at[1]), width), p)
                         }
                     }
@@ -209,7 +210,7 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
         .Quote(list) => {
             let bar = v.style(ui.Style { bg: .Some(p.quote_bar), radius: p.r(1.5) })
             v.row("quote", ui.Box { w: .Fixed(width) }) { mut v =>
-                v.describe(0u8, "blockquote")
+                v.part(.Blockquote)
                 reader.blocks.slab(mut v, "bar", .Fixed(3.0), .Fill, bar)
                 v.col("in", ui.Box { pad: ui.Insets { left: 15.0, top: 2.0, bottom: 2.0 } }) { mut v =>
                     blocks(c, mut pen, mut n, list, width - 18.0, p.secondary, depth, reader.BLOCK_GAP, mut v)
@@ -241,6 +242,7 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
             v.col("details-${c.pane}-$id-group", ui.Box { w: .Fixed(width) }) { mut v =>
                 v.row("details-${c.pane}-$id", ui.Box { style: head }) { mut v =>
                     kit.press(mut v, reader.Msg.Details(id), reader.inline.plain(summary), if shown { ui.EXPANDED } else { 0u8 }, "")
+                    v.traits(ui.FOLDS)
                     v.row("mark", ui.Box { w: .Fixed(indent), h: .Fixed(line), align: .Center }) { mut v =>
                         kit.icon(mut v, "chevron", if shown { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT },
                             std.f32.round(st.size * 0.9), p.secondary)
@@ -294,7 +296,8 @@ priv fn alert(c: Ctx, mut pen: kit.Pen, mut n: u64, kind: doc.AlertKind, title: 
     let card = v.style(ui.Style { bg: .Some(ground), radius: p.r(6.0), clip_children: true })
     let bar = v.style(ui.Style { bg: .Some(tint) })
     v.row("note", ui.Box { w: .Fixed(width), style: card }) { mut v =>
-        kit.say(mut v, label, 0u8, "note")
+        kit.say(mut v, label, 0u8, "")
+        v.part(.Note)
         reader.blocks.slab(mut v, "bar", .Fixed(3.0), .Fill, bar)
         v.col("in", ui.Box { gap: 6.0, pad: ui.Insets { left: 15.0, right: 16.0, top: 12.0, bottom: 12.0 } }) { mut v =>
             if !icon_only {
@@ -340,10 +343,10 @@ priv fn list_of(c: Ctx, mut pen: kit.Pen, mut n: u64, l: doc.List, width: f32, i
     let gap = if l.tight { std.f32.round(st.size * 0.25) } else { st.block_spacing() }
     let scale: f32 = if l.tight { 0.25 } else { reader.BLOCK_GAP }
     v.col("list", ui.Box { w: .Fixed(width), gap }) { mut v =>
-        v.describe(0u8, "list")
+        v.part(.List)
         for i in 0..l.items.len() {
             v.row_ix(i, ui.Box {}) { mut v =>
-                v.describe(0u8, "listitem")
+                v.part(.Listitem)
                 v.position(i + 1, l.items.len())
                 v.row("marker", ui.Box { w: .Fixed(marker), h: .Fixed(line), align: .Center }) { mut v =>
                     if l.items[i].task is .Some(done) {
@@ -351,14 +354,15 @@ priv fn list_of(c: Ctx, mut pen: kit.Pen, mut n: u64, l: doc.List, width: f32, i
                         let tick = v.style(if done { ui.Style { bg: .Some(p.accent), radius: p.r(4.0) } }
                             else { ui.Style { border: .Some(p.tertiary), border_w: 1.5, radius: p.r(4.0) } })
                         v.row("task", ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: tick }) { mut v =>
-                            kit.say(mut v, if done { "Done" } else { "Not done" }, 0u8, "img")
+                            kit.say(mut v, if done { "Done" } else { "Not done" }, 0u8, "")
+                            v.part(.Img)
                             if done { kit.icon(mut v, "check", kit.icons.CHECK, size - 3.0, p.on_accent) }
                         }
                     } else if l.ordered {
                         let number = "${l.start + i}."
                         let ty = st.body_type(400.0).tabular()
                         kit.line_aligned(mut v, "number", number, ty, p.secondary, .Fixed(marker - 6.0), .Right)
-                        v.describe(0u8, "list-marker")
+                        v.part(.Marker)
                     } else {
                         let bullet = if depth == 0 { "•" } else if depth == 1 { "◦" } else { "▪" }
                         // Charter has only the first of them, and Blood doesn't look for the others elsewhere.
@@ -397,7 +401,8 @@ priv fn footnotes(c: Ctx, mut pen: kit.Pen, mut n: u64, notes: [doc.Footnote], w
                 let ty = kit.sans(small.st.size, kit.MEDIUM).lh_pt(line)
                 v.row("back", ui.Box { w: .Fixed(28.0), justify: .End }) { mut v =>
                     v.stack("link", ui.Box { w: .Hug, h: .Fixed(line), style: v.style(ui.Style { radius: 3.0 }) }) { mut v =>
-                        kit.press(mut v, reader.Msg.Link("#fnref-${notes[i].label}"), "Back to reference", 0u8, "link")
+                        kit.press(mut v, reader.Msg.Link("#fnref-${notes[i].label}"), "Back to reference", 0u8, "")
+                        v.part(.Link)
                         kit.face(mut v, "mark", "↩", ty, p.accent_text, p.accent_text)
                         kit.hover_line(mut v, "line", ty, p.accent_text)
                     }
@@ -589,7 +594,9 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
     v.stack(id, at) { mut v =>
         if i.link is .Some(link) {
             let said = if !s.missing.is_empty() { "Missing image: ${s.missing}" } else if alt.is_empty() { link.clone() } else { alt.clone() }
-            kit.press(mut v, reader.Msg.Link(link.clone()), said, 0u8, "link")
+            kit.press(mut v, reader.Msg.Link(link.clone()), said, 0u8, "")
+            v.part(.Link)
+            v.fact(.Uri, link)
         } else if s.image is .Some(_) {
             kit.press(mut v, reader.Msg.Picture(c.row, index), reader.label(i.alt), 0u8, "")
         } else if !s.missing.is_empty() { kit.say(mut v, "Missing image: ${s.missing}", 0u8, "") }

@@ -1,0 +1,474 @@
+/// What a screen reader on Linux gets: the window's tree as `pkg/atspi` has it, and the thread that
+/// talks to the accessibility bus.
+///
+/// The window hands over a copy of its tree after a frame that changed it, and goes on. Whatever the
+/// bus does, or doesn't, happens on the other thread.
+namespace mdow.speak
+
+/// A window as its last frame left it.
+pub struct Page {
+    pub window: u64
+    pub title: str
+    /// Pixels to a point.
+    pub scale: f32
+    pub size: ui.Size
+    /// Whether it's the window in front.
+    pub active: bool
+    pub sem: ui.engine.SemCopy
+}
+
+/// What the thread is told.
+pub enum Order {
+    /// Someone listens, on the bus at this address.
+    Join(str)
+    /// Nobody does any longer.
+    Leave
+    Page(Page)
+    Closed(u64)
+    Say { window: u64, words: str, urgent: bool }
+}
+
+/// What it tells the window.
+pub enum News {
+    /// Whether anyone hears what windows send.
+    Heard(bool)
+    Asked(atspi.Ask)
+}
+
+/// The window's own object. The toolkit's ids are hashes, so none is this.
+const FRAME_ID: u64 = 1
+
+/// Whether `text` is a glyph of the icon font.
+fn is_glyph(text: [u8]) -> bool { text.len() == 3 && text[0] == 0xEE }
+
+/// Whether a thin space is at `i`: the room round inline code, which is no letter to anyone.
+fn is_thin(text: [u8], i: u64) -> bool { i + 2 < text.len() && text[i] == 0xE2 && text[i + 1] == 0x80 && text[i + 2] == 0x89 }
+
+/// The number of letters in the first `end` bytes.
+fn letters(text: [u8], end: f32) -> i32 {
+    let n: i32 = 0
+    for i in 0..std.num.min<u64>(std.num.max<f32>(end, 0.0).to_u64(), text.len()) { if text[i] & 0xC0 != 0x80 && !is_thin(text, i) { n += 1 } }
+    n
+}
+
+/// Adds words without their thin spaces.
+priv fn put_words(mut t: atspi.Tree, text: [u8]) -> atspi.Span {
+    let any = false
+    for i in 0..text.len() { if is_thin(text, i) { any = true; break } }
+    if !any { return t.put_bytes(text) }
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() { if is_thin(text, i) { i += 3 } else { out.push(text[i]); i += 1 } }
+    t.put_bytes(out)
+}
+
+/// The byte where letter `n` begins, or the end.
+pub fn byte_of(text: str, n: u64) -> u64 {
+    let k: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) & 0xC0 == 0x80 { continue }
+        if k == n { return i }
+        k += 1
+    }
+    text.len()
+}
+
+/// AT-SPI's role, or none for an element that only holds others.
+fn role_of(s: ui.engine.Sem) -> Option<u32> {
+    let named = s.label_len > 0
+    match s.part {
+        .Plain => match s.role {
+            .Button => .Some(if s.traits & ui.TOGGLES != 0 { atspi.TOGGLE_BUTTON } else { atspi.BUTTON })
+            .Switch => .Some(atspi.TOGGLE_BUTTON)
+            .TextField => .Some(atspi.ENTRY)
+            .Dialog => .Some(atspi.DIALOG)
+            .Label => if named { .Some(atspi.LABEL) } else { .None }
+            .List => if named { .Some(atspi.LIST) } else { .None }
+            .Heading => .Some(atspi.HEADING)
+            // A paragraph is painted, not a node of text: its words are its description.
+            .Group => if named { .Some(atspi.PANEL) } else if s.value_len > 0 { .Some(atspi.LABEL) } else { .None }
+            _ => if named { .Some(atspi.PANEL) } else { .None }
+        }
+        .Alert => .Some(atspi.NOTIFICATION)
+        .Blockquote => .Some(atspi.BLOCK_QUOTE)
+        .Button => .Some(atspi.BUTTON)
+        .Cell => .Some(atspi.TABLE_CELL)
+        .Checkbox => .Some(atspi.CHECK_BOX)
+        .Columnheader => .Some(atspi.COLUMN_HEADER)
+        .Combobox => .Some(atspi.COMBO_BOX)
+        .Complementary | .Search => .Some(atspi.LANDMARK)
+        .Document => .Some(atspi.DOCUMENT_FRAME)
+        .Heading => .Some(atspi.HEADING)
+        .Img => .Some(atspi.IMAGE)
+        .Link => .Some(atspi.LINK)
+        .List => .Some(atspi.LIST)
+        .Listbox => .Some(atspi.LIST_BOX)
+        .Listitem | .Option => .Some(atspi.LIST_ITEM)
+        .Marker => .Some(atspi.STATIC)
+        .Log => .Some(atspi.LOG)
+        .Menu => .Some(atspi.MENU)
+        .Menuitem => .Some(atspi.MENU_ITEM)
+        .Note => .Some(atspi.COMMENT)
+        .Progress => .Some(atspi.PROGRESS_BAR)
+        .Radio => .Some(atspi.RADIO_BUTTON)
+        .Radiogroup => .Some(atspi.PANEL)
+        .Row => .Some(atspi.TABLE_ROW)
+        .Separator => .Some(atspi.SEPARATOR)
+        .Slider => .Some(atspi.SLIDER)
+        .Status => .Some(atspi.STATUS_BAR)
+        .Tab => .Some(atspi.PAGE_TAB)
+        .Table => .Some(atspi.TABLE)
+        .Tablist => .Some(atspi.PAGE_TAB_LIST)
+        .Tabpanel => .Some(atspi.SCROLL_PANE)
+        .Text => .Some(atspi.LABEL)
+        .Textbox => .Some(if s.traits & ui.SECRET != 0 { atspi.PASSWORD_TEXT } else { atspi.ENTRY })
+        .Tree => .Some(atspi.TREE)
+        .Treeitem => .Some(atspi.TREE_ITEM)
+    }
+}
+
+fn states_of(s: ui.engine.Sem) -> u64 {
+    let out = atspi.VISIBLE
+    let off = s.flags & ui.DISABLED != 0
+    if !off { out |= atspi.ENABLED | atspi.SENSITIVE }
+    let roving = s.presses && s.part is .Tab | .Treeitem | .Radio | .Menuitem
+    if !off && (s.focusable || roving) { out |= atspi.FOCUSABLE }
+    let checked = s.flags & ui.CHECKED != 0
+    let selected = s.flags & ui.SELECTED != 0
+    match s.part {
+        .Radio | .Checkbox => out |= atspi.CHECKABLE | (if checked { atspi.CHECKED } else { 0 })
+        .Menuitem => if checked { out |= atspi.CHECKABLE | atspi.CHECKED }
+        .Option | .Tab | .Treeitem => out |= atspi.SELECTABLE | (if checked || selected { atspi.SELECTED } else { 0 })
+        .Textbox => {
+            out |= if s.traits & ui.MULTILINE != 0 { atspi.MULTI_LINE } else { atspi.SINGLE_LINE }
+            out |= atspi.SELECTABLE_TEXT | (if s.flags & ui.READ_ONLY != 0 { atspi.READ_ONLY } else { atspi.EDITABLE })
+        }
+        _ => if checked || selected { out |= atspi.PRESSED }
+    }
+    for (bit, state) in [
+        (ui.OPENS, atspi.HAS_POPUP), (ui.FOLDS, atspi.EXPANDABLE), (ui.VERTICAL, atspi.VERTICAL), (ui.HORIZONTAL, atspi.HORIZONTAL)
+        (ui.MODAL, atspi.MODAL), (ui.INVALID, atspi.INVALID), (ui.BUSY, atspi.BUSY)
+    ] { if s.traits & bit != 0 { out |= state } }
+    if s.flags & ui.EXPANDED != 0 { out |= atspi.EXPANDABLE | atspi.EXPANDED }
+    out
+}
+
+/// Where an element stands while the tree is made.
+@derive(Copy)
+priv struct Spot {
+    /// Its own node, or the one its children go under.
+    priv node: u32
+    priv x: f32
+    priv y: f32
+    /// What it's seen through.
+    priv clip: ui.Rect
+    /// The element above whose words it's in, or itself.
+    priv words: u64
+    /// Whether it's in a document, whose every word can be read letter by letter.
+    priv document: bool
+    /// Whether something at or above it takes the keyboard.
+    priv keyed: bool
+    /// Whether the element with the keyboard is it or above it.
+    priv held: bool
+}
+
+priv const NO_WORDS: u64 = 18446744073709551615
+
+priv fn pixels(v: f32, scale: f32) -> i32 { std.f32.round(v * scale).to_i32() }
+
+/// The window as `atspi` has it.
+pub fn tree_of(p: Page) -> atspi.Tree {
+    let t = atspi.Tree { window: p.window, active: p.active }
+    let whole = ui.Rect.new(0.0, 0.0, p.size.w, p.size.h)
+    let title = t.put(p.title)
+    t.nodes.push(atspi.Node {
+        id: FRAME_ID, parent: atspi.NONE, role: atspi.FRAME, name: title, states: atspi.VISIBLE | atspi.SHOWING | atspi.ENABLED | atspi.SENSITIVE
+        w: pixels(p.size.w, p.scale), h: pixels(p.size.h, p.scale)
+    })
+    t.focus = p.sem.focus.bits
+    let typing = false
+    for s in p.sem.nodes { if s.id == p.sem.focus && s.role is .TextField { typing = true } }
+    let spots: Vec<Spot> = Vec.with_capacity(p.sem.nodes.len())
+    let at: Map<u64, u64> = Map.with_capacity(p.sem.nodes.len())
+    let top = Spot { node: 0, x: 0.0, y: 0.0, clip: whole, words: NO_WORDS, document: false, keyed: false, held: false }
+    for i in 0..p.sem.nodes.len() {
+        let s = p.sem.nodes[i]
+        let up = if at.get_cloned(s.parent.bits) is .Some(k) { spots[k] } else { top }
+        let me = Spot {
+            x: up.x + s.bounds.x, y: up.y + s.bounds.y, keyed: up.keyed || (s.focusable && !(s.role is .TextField)), held: up.held || s.id == p.sem.focus, ..up
+        }
+        let box = ui.Rect.new(me.x, me.y, s.bounds.w, s.bounds.h)
+        let seen = ui.engine.clip_to(up.clip, box)
+        if s.role is .ScrollView | .List { me.clip = seen }
+        let label = p.sem.text(s.label_at, s.label_len)
+        let role = role_of(s)
+        // Rows of a page hold its blocks, and a document's own are no list.
+        if s.role is .ListItem && s.part is .Plain && label.len() == 0 { role = .None }
+        if s.id.bits <= FRAME_ID || is_glyph(label) { role = .None }
+        if role is .Some(r) {
+            let value = p.sem.text(s.value_at, s.value_len)
+            // The whole of a line that's drawn cut is its description.
+            let named = if (r == atspi.LABEL && s.part is .Plain && value.len() > 0) || label.len() == 0 { value } else { label }
+            let n = atspi.Node { id: s.id.bits, parent: up.node, role: r, states: states_of(s), x: pixels(me.x, p.scale), y: pixels(me.y, p.scale), w: pixels(s.bounds.w, p.scale), h: pixels(s.bounds.h, p.scale) }
+            if seen.w > 0.0 && seen.h > 0.0 { n.states |= atspi.SHOWING }
+            n.name = put_words(mut t, named)
+            // A single choice under the arrows, a press on what listens by itself: the window sees to both.
+            n.presses = s.flags & ui.DISABLED == 0 && (s.presses || s.part is .Radio | .Combobox | .Button | .Textbox)
+            n.level = if s.part is .Heading | .Treeitem { s.level.to_u32() } else { 0 }
+            if s.set_size > 0 && s.set_size < 4294967295 { n.pos = s.pos_in_set.to_u32(); n.of = s.set_size.to_u32() }
+            // A number that says it all needs no words.
+            if s.part is .Separator | .Progress { if value.len() > 0 && !(value[value.len() - 1] >= 48 && value[value.len() - 1] <= 57) { n.said = t.put_bytes(value) } }
+            else if !(s.role is .TextField) && !(s.part is .Textbox) && named != value { n.note = t.put_bytes(value) }
+            if s.part is .Document { me.document = true }
+            if s.part is .Text | .Heading || (r == atspi.LABEL && me.document) {
+                n.words = n.name
+                n.has_words = true
+                me.words = i
+            }
+            for k in s.facts_at..s.facts_at + s.facts { put_fact(p, s, up, p.sem.facts[k.to_u64()], me, mut n, mut t) }
+            me.node = t.nodes.len().to_u32()
+            // Where the arrows are, while a field or the list round it has the keyboard.
+            if s.traits & ui.LIT != 0 && (s.part is .Menuitem || (typing && !up.keyed) || up.held) { t.focus = s.id.bits }
+            t.nodes.push(n)
+        }
+        let _ = at.insert(s.id.bits, i)
+        spots.push(me)
+    }
+    name_cells(mut t)
+    t
+}
+
+priv fn put_fact(p: Page, s: ui.engine.Sem, up: Spot, f: ui.engine.SemFact, me: Spot, mut n: atspi.Node, mut t: atspi.Tree) {
+    let said = p.sem.text(f.at, f.len)
+    match f.fact {
+        .None => {}
+        .Keys => n.keys = t.put_bytes(said)
+        .Uri => n.uri = t.put_bytes(said)
+        .Hint => n.hint = t.put_bytes(said)
+        .Words => { n.words = t.put_bytes(said); n.has_words = true }
+        .Range => {
+            let v = p.sem.numbers(f)
+            if v.len() == 4 { n.amount = .Some(atspi.Amount { now: v[0].to_f64(), least: v[1].to_f64(), most: v[2].to_f64(), step: v[3].to_f64() }) }
+        }
+        .Caret | .Covers => {
+            let v = p.sem.numbers(f)
+            if v.len() != 2 { return }
+            let of = if f.fact is .Caret { t.text.view_range(n.words.at.to_u64(), n.words.at.to_u64() + n.words.len.to_u64()) } else {
+                if up.words == NO_WORDS { return }
+                let host = p.sem.nodes[up.words]
+                p.sem.text(host.label_at, host.label_len)
+            }
+            let (from, to) = (letters(of, v[0]), letters(of, v[1]))
+            // A field's are its anchor and its caret, a link's its first letter and its last.
+            if f.fact is .Caret { n.anchor = from; n.caret = to } else { n.caret = from; n.anchor = to }
+        }
+        .Letters => {
+            let v = p.sem.numbers(f)
+            n.lines = t.lines.len().to_u32()
+            let k: u64 = 0
+            let from: u32 = 0
+            let of = if s.part is .Textbox { t.text.view_range(n.words.at.to_u64(), n.words.at.to_u64() + n.words.len.to_u64()) } else { p.sem.text(s.label_at, s.label_len) }
+            let byte: u64 = 0
+            while k + 3 < v.len() {
+                let count = std.num.max<f32>(v[k], 0.0).to_u64()
+                let kept: u64 = 0
+                if k + 3 + count + 1 > v.len() { break }
+                let top = std.f32.round((me.y + v[k + 1]) * p.scale).to_i32()
+                let foot = std.f32.round((me.y + v[k + 1] + v[k + 2]) * p.scale).to_i32()
+                t.lines.push(atspi.Line { from_: from, letters: 0, y: top, h: foot - top, stops: t.stops.len().to_u32() })
+                for j in 0..count + 1 {
+                    if j < count {
+                        // The words the letters are of go along, to pass over the thin spaces.
+                        let thin = is_thin(of, byte)
+                        byte += 1
+                        while byte < of.len() && of[byte] & 0xC0 == 0x80 { byte += 1 }
+                        if thin { continue }
+                        kept += 1
+                    }
+                    t.stops.push(pixels(me.x + v[k + 3 + j], p.scale))
+                }
+                t.lines[t.lines.len() - 1].letters = kept.to_u32()
+                from += kept.to_u32()
+                k += 3 + count + 1
+                n.line_count += 1
+            }
+        }
+    }
+}
+
+/// A row or a cell is called by the words in it.
+priv fn name_cells(mut t: atspi.Tree) {
+    for i in 0..t.nodes.len() {
+        let role = t.nodes[i].role
+        if !(role == atspi.TABLE_ROW || role == atspi.TABLE_CELL || role == atspi.COLUMN_HEADER) || t.nodes[i].name.len > 0 { continue }
+        let words = std.bytes.Bytes.new()
+        for k in i + 1..t.nodes.len() {
+            let n = t.nodes[k]
+            if n.parent.to_u64() < i { break }
+            if !n.has_words || n.words.len == 0 { continue }
+            if words.len() > 0 { words.push_str(" ") }
+            words.push_bytes(t.text.view_range(n.words.at.to_u64(), n.words.at.to_u64() + n.words.len.to_u64()))
+        }
+        t.nodes[i].name = t.put_bytes(words)
+    }
+}
+
+// MARK: The thread
+
+priv const SECOND: u64 = 1_000_000_000
+/// How long the bus may take to log us in, or to answer.
+priv const ANSWER_NS: u64 = 5 * SECOND
+/// The longest message taken. Questions are short.
+priv const LONGEST: u64 = 1_048_576
+/// With this much still to send, no more news is made: the newest tree waits.
+priv const ENOUGH: u64 = 1_048_576
+/// The longest wait before trying the bus again after losing it.
+priv const PATIENCE: u64 = 60 * SECOND
+
+/// How things stand with the bus.
+priv struct Talk {
+    priv client: dbus.Client
+    priv server: Option<atspi.Server> = .None
+    /// Where the bus is, while someone listens.
+    priv place: str = ""
+    priv retry: Option<u64> = .None
+    priv pause: u64 = SECOND
+    priv embed: u32 = 0
+    priv embedded: bool = false
+    /// The newest page of each window that isn't told yet.
+    priv pages: Vec<Page> = []
+}
+
+/// Talks to the accessibility bus until `orders` closes, sleeping in between. The first order wakes
+/// it, `bells` gives out what does from then on. `tell` hands news to the window.
+pub fn serve(orders: std.sync.Channel<Order>, bells: std.sync.Channel<std.sys.Waker>, tell: |move News| -> ())
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    // Until someone listens there's nothing here but this wait.
+    let first = orders.recv() catch { std.sync.ChannelClosed {} => return }
+    let link = dbus.Link.open()?
+    defer link.close()
+    let bell = link.waker()?
+    defer bell.release()
+    match bells.send(bell.share()) {
+        .Ok(_) => {}
+        .Err(.Full { item }) | .Err(.Closed { item }) => { item.release(); return }
+    }
+    let t = Talk { client: idle_client() }
+    t.take(mut link, move first, tell)?
+    while !orders.is_closed() {
+        while orders.try_recv() is .Ok(o) { t.take(mut link, move o, tell)? }
+        if t.retry is .Some(at) && at <= std.sys.Clock.now() { t.dial(mut link)? }
+        t.catch_up()
+        link.turn(mut t.client, t.retry)?
+        for e in move t.client.events() { t.hear(move e, tell) }
+        t.pass_on(tell)
+    }
+}
+
+/// A connection that is over, for waiting with none.
+priv fn idle_client() -> dbus.Client needs { std.sys.Clock } {
+    let c = dbus.Client.new(0, std.sys.Clock.now(), ANSWER_NS, LONGEST)
+    c.close(.Asked)
+    let _ = c.events()
+    c
+}
+
+priv fn Talk.take(mut t: Talk, mut link: dbus.Link, move o: Order, tell: |move News| -> ())
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    match move o {
+        .Join(at) => {
+            t.place = move at
+            t.pause = SECOND
+            t.dial(mut link)?
+        }
+        .Leave => {
+            t.place = ""
+            t.retry = .None
+            t.drop_all(mut link, tell)
+        }
+        .Page(p) => {
+            if t.server.is_none() { return }
+            if t.pages.find_index({ q => q.window == p.window }) is .Some(i) { t.pages[i] = move p } else { t.pages.push(move p) }
+        }
+        .Closed(window) => {
+            t.pages.retain { p => p.window != window }
+            if t.server.take() is .Some(s) { s.close(window); t.server = .Some(move s) }
+        }
+        .Say { window, words, urgent } => {
+            t.catch_up()
+            if t.server.take() is .Some(s) { s.announce(window, words, urgent); t.server = .Some(move s) }
+        }
+    }
+}
+
+priv fn Talk.drop_all(mut t: Talk, mut link: dbus.Link, tell: |move News| -> ()) needs { std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    link.detach()
+    t.client = idle_client()
+    t.forget(tell)
+}
+
+priv fn Talk.forget(mut t: Talk, tell: |move News| -> ()) {
+    if t.server.is_some() { tell(.Heard(false)) }
+    t.server = .None
+    t.embedded = false
+    t.pages = []
+}
+
+priv fn Talk.dial(mut t: Talk, mut link: dbus.Link) needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    t.retry = .None
+    if t.place.is_empty() { return }
+    let now = std.sys.Clock.now()
+    let .Some(fd) = dbus.Dial.dial(dbus.places(t.place)) else {
+        t.retry = .Some(now + t.pause)
+        t.pause = std.num.min<u64>(t.pause * 2, PATIENCE)
+        return
+    }
+    link.attach(move fd)?
+    t.client = dbus.Client.new(std.os.current_euid() ?? 0, now, ANSWER_NS, LONGEST)
+}
+
+/// Tells the bus what the newest pages changed, unless it's still busy with what it was told.
+priv fn Talk.catch_up(mut t: Talk) needs { std.sys.Clock } {
+    if t.pages.is_empty() || t.client.unsent().len() > ENOUGH { return }
+    let .Some(s) = t.server.take() else { return }
+    for p in std.mem.take(mut t.pages) { s.update(tree_of(p)) }
+    if !t.embedded && (try s.embed()) is .Ok(m) {
+        // The registry asks us things before it answers, and by now there's something to tell it.
+        t.embedded = true
+        t.embed = t.client.call(m, std.sys.Clock.now(), ANSWER_NS) catch { _ => 0u32 }
+    }
+    t.send(mut s)
+    t.server = .Some(move s)
+}
+
+priv fn Talk.send(mut t: Talk, mut s: atspi.Server) {
+    // What can't be written can't be sent, and the rest can.
+    for m in s.outgoing() { let _ = try t.client.send(m) }
+}
+
+priv fn Talk.hear(mut t: Talk, move e: dbus.Event, tell: |move News| -> ()) needs { std.sys.Clock } {
+    match move e {
+        .Ready(me) => {
+            t.pause = SECOND
+            t.server = .Some(atspi.Server.new("mdow", mdow.VERSION, me))
+            tell(.Heard(true))
+        }
+        .Called(m) => if t.server.take() is .Some(s) { s.answer(m); t.send(mut s); t.server = .Some(move s) }
+        .Answered { id, answer: .Reply(m) } if id == t.embed => if t.server.take() is .Some(s) { s.embedded(m); t.server = .Some(move s) }
+        .Closed(_) => {
+            t.forget(tell)
+            if !t.place.is_empty() {
+                t.retry = .Some(std.sys.Clock.now() + t.pause)
+                t.pause = std.num.min<u64>(t.pause * 2, PATIENCE)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn Talk.pass_on(mut t: Talk, tell: |move News| -> ()) {
+    if t.server.take() is .Some(s) {
+        for a in move s.asked() { tell(.Asked(move a)) }
+        t.server = .Some(move s)
+    }
+}

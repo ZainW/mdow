@@ -288,6 +288,16 @@ pub fn App.scroll_document(mut s: App, by: f32) -> bool {
     moved
 }
 
+/// Does with the document in front what a key would do on it. Whether there's one.
+fn App.scroll_document_with(mut s: App, move act: kit.RowsAct) -> bool {
+    let .Some(d) = s.here().doc else { return false }
+    if d.error.is_some() { return false }
+    let id = s.here().id
+    let held: Option<kit.RowsAct> = .Some(move act)
+    let _ = s.pane_mut(id) { mut p => if held.take() is .Some(a) { p.list.apply(move a) } }
+    true
+}
+
 /// Splits the current tab with `path` in the second pane (the `split` scene).
 pub fn App.open_split_of(mut s: App, path: str) needs { std.sys.Fs } {
     let id = s.id()

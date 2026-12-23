@@ -200,15 +200,15 @@ class Reader:
                 parts.append(f"selection={chosen.start_offset}..{chosen.end_offset}")
         if "Hypertext" in faces:
             links = [node.get_link(i) for i in range(node.get_n_links())]
-            parts.append("links=" + ", ".join(f"{l.get_start_index()}..{l.get_end_index()}" for l in links if l))
+            parts.append("links=" + ", ".join(f"{l.get_start_index()}..{l.get_end_index()}" for l in map(self.link, links) if l))
         if "Hyperlink" in faces:
-            link = node.get_hyperlink()
+            link = self.link(node.get_hyperlink())
             if link:
                 parts.append(f"uri={link.get_uri(0)!r} span={link.get_start_index()}..{link.get_end_index()}")
         if "Table" in faces:
             parts.append(f"table={node.get_n_rows()}x{node.get_n_columns()}")
         if "TableCell" in faces:
-            _, row, column = node.get_position()
+            _, row, column = A.TableCell.get_position(node)
             heads = [h.get_name() or self.words(h) for h in node.get_column_header_cells()]
             parts.append(f"cell={row},{column} under={heads}")
         if "Selection" in faces:
@@ -218,6 +218,10 @@ class Reader:
             parts.append(f"{relation.get_relation_type().value_nick}->"
                          f"{[relation.get_target(i).get_name() for i in range(relation.get_n_targets())]}")
         return " ".join(parts)
+
+    def link(self, it):
+        """libatspi hands out the object it already has at a link's path, which may be of the other type."""
+        return it.get_hyperlink() if it and not hasattr(it, "get_start_index") else it
 
     def words(self, node):
         if "Text" in node.get_interfaces():
@@ -264,8 +268,8 @@ class Reader:
         subprocess.run(["wtype", *keys], check=True)
         self.pump(1.2)
 
-    def press(self, role, name):
-        node = self.find(role, name)
+    def press(self, role, name, node=None):
+        node = self.find(role, name, node)
         if not node:
             self.say(f"  no {role} {name!r} to press")
             return
@@ -329,11 +333,12 @@ def settings(r):
     r.told("Settings opens")
     r.say(f"\n{len(r.windows())} windows: {[w.get_name() for w in r.windows()]}")
     r.tree("Settings", r.windows()[-1])
-    r.press("combo box", "Dark theme|Theme")
+    sheet = r.windows()[-1]
+    r.press("combo box", ".", sheet)
     r.told("a choice opens")
     r.key("-k", "Escape")
     r.told("and closes")
-    r.press("toggle button", ".")
+    r.press("toggle button", ".", sheet)
     r.told("a switch")
     r.key("-M", "ctrl", "-k", "w", "-m", "ctrl")
     r.told("Settings closes")
@@ -488,6 +493,7 @@ def inside(args):
     run = work / "run"
     sway = subprocess.Popen(["sway", "-c", str(work / "sway.cfg")], stdout=open(work / "sway.log", "w"), stderr=subprocess.STDOUT)
     failed = 0
+    keyboard = None
     try:
         for _ in range(200):
             if (run / "wayland-1").exists():
@@ -508,6 +514,10 @@ def inside(args):
                 with open(folder / f"{name}.txt", "w") as out:
                     print(f"{app} {name}", flush=True)
                     r = None
+                    # What the last run kept (recents, the sidebar) isn't this one's.
+                    for kept in ["config", "data", "cache", "state"]:
+                        shutil.rmtree(work / kept, ignore_errors=True)
+                        (work / kept).mkdir(mode=0o700)
                     try:
                         r = Reader(app, args.binary if args.binary and app == "blood" else APPS[app],
                                    FILES.get(name, ["README.md"]), out, FLAGS.get(name, ()))
@@ -520,7 +530,8 @@ def inside(args):
                         if r:
                             r.close()
     finally:
-        keyboard.terminate()
+        if keyboard:
+            keyboard.terminate()
         sway.terminate()
         sway.wait()
     if args.compare:
@@ -528,13 +539,52 @@ def inside(args):
     return int(failed > 0)
 
 
+BARE = re.compile(r"^panel ''(?: \[not-showing\])?(?: \{setsize=\d+\})?(?: \(\w+\))?(?: @\S+)?(?: actions=click)?$")
+PLACE = re.compile(r" @(-?\d+),(-?\d+),(-?\d+)x(-?\d+)")
+
+
+def plain(text):
+    """What was said, without what only one of the toolkits has: boxes with nothing to say, a list's
+    length on what isn't in it, libatspi's own events. Its lines, and where each object stands."""
+    lines, places, stack, tree = [], [], [], False
+    for line in text.splitlines():
+        if line.startswith("=="):
+            tree = line.startswith("== tree")
+            stack = []
+        elif ":defunct" in line or "(n x" in line or re.match(r"  \(\d+ x ", line):
+            continue
+        elif tree and line.strip():
+            depth = (len(line) - len(line.lstrip())) // 2
+            while stack and stack[-1] >= depth:
+                stack.pop()
+            if BARE.match(line.strip()):
+                continue
+            line = "  " * len(stack) + line.strip()
+            stack.append(depth)
+        if "posinset" not in line:
+            line = re.sub(r", setsize=\d+|setsize=\d+, | ?\{setsize=\d+\}", "", line)
+        place = PLACE.search(line)
+        places.append([int(n) for n in place.groups()] if place else None)
+        lines.append(PLACE.sub("", line))
+    return lines, places
+
+
 def compare(args):
     for name in args.scenarios or SCENARIOS:
-        a, b = ((args.out / app / f"{name}.txt").read_text().splitlines() for app in ["rust", "blood"])
+        (a, at), (b, bt) = (plain((args.out / app / f"{name}.txt").read_text()) for app in ["rust", "blood"])
         diff = list(difflib.unified_diff(a, b, "rust", "blood", lineterm="", n=1))
-        (args.out / f"{name}.diff").write_text("\n".join(diff) + "\n")
-        same = sum(m.size for m in difflib.SequenceMatcher(None, a, b, False).get_matching_blocks())
-        print(f"{name:10} {len(a):5} lines from Rust, {len(b):5} from Blood, {same:5} the same")
+        same, off, far = 0, 0, []
+        for m in difflib.SequenceMatcher(None, a, b, False).get_matching_blocks():
+            for k in range(m.size):
+                same += 1
+                p, q = at[m.a + k], bt[m.b + k]
+                if p and q:
+                    d = max(abs(x - y) for x, y in zip(p, q))
+                    off = max(off, d)
+                    if d > 8:
+                        far.append(f"{a[m.a + k].strip()[:80]}: {p} {q}")
+        (args.out / f"{name}.diff").write_text("\n".join([*diff, "", "more than 8 pixels apart:", *far]) + "\n")
+        print(f"{name:10} {len(a):5} lines from Rust, {len(b):5} from Blood, {same:5} the same; places {off} pixels apart at most")
 
 
 def main():
@@ -543,6 +593,7 @@ def main():
     parser.add_argument("--app", choices=APPS, default="blood")
     parser.add_argument("--binary", type=Path, help="another build of this app")
     parser.add_argument("--compare", action="store_true")
+    parser.add_argument("--diff", action="store_true", help="only compare what earlier runs left in OUT")
     parser.add_argument("--silent", action="store_true", help="leave accessibility off, as without a screen reader")
     parser.add_argument("--out", type=Path, default=CACHE / "scratch/speak")
     parser.add_argument("--timeout", type=int, default=900)
@@ -551,6 +602,8 @@ def main():
     unknown = [s for s in args.scenarios if s not in SCENARIOS]
     if unknown:
         parser.error(f"no scenario {unknown[0]!r}; there are {', '.join(SCENARIOS)}")
+    if args.diff:
+        return compare(args)
     return inside(args) if args.inside else outside(args)
 
 

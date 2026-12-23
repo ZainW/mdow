@@ -106,12 +106,24 @@ pub struct Sem {
     pos_in_set: u64
     set_size: u64
     bounds: ui.Rect
+    part: ui.Part = .Plain
+    level: u8 = 0
+    traits: u16 = 0
+    /// Whether it can be pressed, and whether it can have the keyboard.
+    presses: bool = false
+    focusable: bool = false
+    /// `View.fact`: this many of the tree's `facts`, and a hash of them.
+    facts_at: u32 = 0
+    facts: u32 = 0
+    told: u64 = 0
 }
 
 @budget(max_heap_allocs: 0)
 priv fn same_sem(a: ui.engine.Sem, b: ui.engine.Sem) -> bool {
     a.parent == b.parent && a.role == b.role && a.label == b.label && a.value == b.value && a.flags == b.flags
         && a.pos_in_set == b.pos_in_set && a.set_size == b.set_size && a.bounds == b.bounds
+        && a.part == b.part && a.level == b.level && a.traits == b.traits && a.presses == b.presses && a.focusable == b.focusable
+        && a.told == b.told
 }
 
 /// FNV-1a over `len` bytes of `bytes` from `at`: what the diff compares labels and values by.
@@ -127,7 +139,7 @@ priv fn text_hash(bytes: Vec<u8>, at: u32, len: u32) -> u64 {
 }
 
 /// One frame's semantic nodes, their ids (which `index` finds them by) and their text.
-pub struct SemTree { priv nodes: Vec<ui.engine.Sem>, priv ids: Vec<ui.Id>, priv bytes: Vec<u8>, priv index: ui.engine.IdIndex }
+pub struct SemTree { priv nodes: Vec<ui.engine.Sem>, priv ids: Vec<ui.Id>, priv bytes: Vec<u8>, priv index: ui.engine.IdIndex, priv facts: Vec<ui.engine.SemFact> = [] }
 
 pub fn SemTree.new(cap: u64) -> ui.engine.SemTree {
     ui.engine.SemTree {
@@ -143,6 +155,7 @@ priv fn clear_tree(mut t: ui.engine.SemTree) {
     t.nodes.clear()
     t.ids.clear()
     t.bytes.clear()
+    t.facts.clear()
 }
 
 priv fn seal(mut t: ui.engine.SemTree) { t.index.fill(t.ids) }
@@ -231,6 +244,11 @@ pub struct Access {
     scrolling: bool = false
     scroll_clock: u64 = 0
     priv defer_sync: bool = false
+    /// How often a sync found something to tell.
+    changes: u64 = 0
+    /// `Access.set_heard`.
+    asleep: bool = false
+    priv stale: bool = false
 }
 
 pub fn Access.new(cap: u64) -> ui.engine.Access {
@@ -322,7 +340,8 @@ priv fn a11y_covered_by_backdrop(
     area: ui.Rect,
 ) -> bool {
     let test_area = backdrop_area(shown, i, area)
-    if !(test_area.w > 0.0 && test_area.h > 0.0) { return true }
+    // What a scroll view has out of sight in a clipped box isn't behind anything.
+    if !(test_area.w > 0.0 && test_area.h > 0.0) { return false }
     let own_overlay = shown.style[i].overlay
     let i_end = decl.end[i].to_u64()
     for ov in overlays {
@@ -729,6 +748,11 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         let flags: u8 = 0u8
         let vat: u32 = 0u32
         let vlen: u32 = 0u32
+        let part = ui.Part.Plain
+        let level: u8 = 0
+        let traits: u16 = 0
+        let first_mark = m
+        let keys = false
         m = loop (q: u64 = m) {
             if q < decl.marks.len() && decl.marks[q].node.to_u64() == i {
                 let mk = decl.marks[q]
@@ -747,7 +771,10 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                     mark_of = mk.of.to_u64()
                 }
                 flags = flags | mk.flags
-                if mk.value_len > 0u32 {
+                if mk.part != .Plain { part = mk.part; level = mk.level }
+                traits |= mk.traits
+                keys = keys || mk.input_handler
+                if mk.value_len > 0u32 && mk.fact is .None {
                     vat = mk.value_at
                     vlen = mk.value_len
                 }
@@ -834,6 +861,15 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             let of: u64 = if mark_pos != 0u64 { mark_of } else if seat is ui.engine.Seat.Row { pos: _, of } { of } else { 0 }
             let id = decl.id[i]
             if id == voice { saw_voice = true }
+            let facts_at = a.curr.facts.len()
+            let told: u64 = std.hash.FNV_BASIS
+            for q in first_mark..m {
+                let mk = decl.marks[q]
+                if mk.fact is .None { continue }
+                let (at, len) = put_text(mut a.curr, decl.bytes, mk.value_at, mk.value_len)
+                a.curr.facts.push(ui.engine.SemFact { fact: mk.fact, at, len })
+                told = (told ^ text_hash(decl.bytes, mk.value_at, mk.value_len)).wrapping_mul(std.hash.FNV_PRIME) + 1
+            }
             a.curr.ids.push(id)
             a.curr.nodes.push(ui.engine.Sem {
                 id
@@ -849,6 +885,10 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 pos_in_set: pos
                 set_size: of
                 bounds: ui.Rect { x: r.x - o.x, y: r.y - o.y, w: r.w, h: r.h }
+                part, level, traits
+                presses: decl.has_routes && decl.msg[i] is .Some(_)
+                focusable: !pointer_only && (flags & ui.DISABLED) == 0 && !(k is ui.engine.Kind.Scroll) && decl.has_routes && (decl.msg[i] is .Some(_) || keys)
+                facts_at: facts_at.to_u32(), facts: (a.curr.facts.len() - facts_at).to_u32(), told
             })
             let end = decl.end[i].to_u64()
             if end > i + 1u64 {
@@ -874,6 +914,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             s.label_len = llen
             s.value_at = vat
             s.value_len = vlen
+            s.facts = 0
             a.curr.ids.push(voice)
             a.curr.nodes.push(s)
         }
@@ -968,6 +1009,9 @@ fn mark_signature(decl: Decl) -> u64 {
         if mark.pos != 0u32 {
             h = (h ^ ((mark.pos.to_u64() << 32u64) | mark.of.to_u64())).wrapping_mul(std.hash.FNV_PRIME)
         }
+        if mark.part != .Plain || mark.traits != 0 {
+            h = (h ^ (mark.part.hash().wrapping_mul(31) ^ ((mark.level.to_u64() << 16) | mark.traits.to_u64()))).wrapping_mul(std.hash.FNV_PRIME)
+        }
         if mark.value_len != 0 {
             h = (h ^ text_hash(decl.bytes, mark.value_at, mark.value_len)).wrapping_mul(std.hash.FNV_PRIME)
         }
@@ -979,15 +1023,16 @@ fn mark_signature(decl: Decl) -> u64 {
 /// tree is parent-relative; a translated group moves as a unit. Motion
 /// publishes its final coordinates once, instead of speaking every sample.
 pub fn Access.sync(mut a: ui.engine.Access, decl: ui.engine.Decl, shown: ui.engine.Shown, eph: ui.engine.Ephemera, laid_out: bool) {
-    if a.defer_sync { return }
+    if a.defer_sync || a.asleep { return }
     let marks = mark_signature(decl)
     collect_overlays(decl, shown, mut a.overlays)
     // A sprung scroll settling is its own event: another busy track must not hide it.
     let settled = shown.bounds_settled || (a.moving && !shown.moving) || (a.scrolling && !shown.scrolling)
     a.moving = shown.moving
     a.scrolling = shown.scrolling
-    let forced = laid_out || eph.voice != a.voice || marks != a.marks || settled || a.scroll_clock != eph.scroll_clock
+    let forced = laid_out || a.stale || eph.voice != a.voice || marks != a.marks || settled || a.scroll_clock != eph.scroll_clock
     if forced || visibility_signature(decl, shown, a.overlays) != a.vis_sig {
+        a.stale = false
         a.marks = marks
         a.scroll_clock = eph.scroll_clock
         swap_trees(mut a)
@@ -1002,6 +1047,7 @@ pub fn Access.sync(mut a: ui.engine.Access, decl: ui.engine.Decl, shown: ui.engi
         a.update.focus = Option<ui.Id>.Some { value: eph.focus }
         a.focus = eph.focus
     }
+    if !a.update.is_empty() { a.changes += 1 }
 }
 
 /// Converts `s` to its 64-byte C ABI wire record using rebased text offsets `label_at`/`value_at`.
@@ -1045,11 +1091,24 @@ priv fn pack_bytes(mut dst: Vec<u8>, src: Vec<u8>, at: u32, len: u32) -> (u32, u
     (start, len)
 }
 
+/// A node's value for a host that has no word for its part: "treeitem, level 2, README.md".
+priv fn pack_value(mut bytes: Vec<u8>, src: Vec<u8>, s: ui.engine.Sem) -> (u32, u32) {
+    if s.part is .Plain | .Text { return pack_bytes(mut bytes, src, s.value_at, s.value_len) }
+    let at = bytes.len()
+    let said: str = s.part.name().clone()
+    if s.level > 0 { said.push(", level ${s.level}") }
+    if s.value_len > 0 { said.push(", ") }
+    if at + said.len() > 4294967295 { return (0, 0) }
+    std.buf.push_str(mut bytes.items, said)
+    let _ = pack_bytes(mut bytes, src, s.value_at, s.value_len)
+    (at.to_u32(), (bytes.len() - at).to_u32())
+}
+
 priv fn pack_slice(src_nodes: Vec<ui.engine.Sem>, src_bytes: Vec<u8>, mut nodes: Vec<ui.engine.A11yNode>, mut bytes: Vec<u8>) {
     for k in 0..src_nodes.len() {
         let s = src_nodes[k]
         let (lat, llen) = pack_bytes(mut bytes, src_bytes, s.label_at, s.label_len)
-        let (vat, vlen) = pack_bytes(mut bytes, src_bytes, s.value_at, s.value_len)
+        let (vat, vlen) = pack_value(mut bytes, src_bytes, s)
         let node = s.to_abi(lat, vat)
         nodes.push(ui.engine.A11yNode { label_len: llen, value_len: vlen, ..node })
     }
@@ -1145,6 +1204,12 @@ pub fn Access.speak(a: ui.engine.Access, id: ui.Id) -> str {
         say_text(mut out, a.curr.bytes, value.label_at, value.label_len)
         if value.label_len > 0u32 { out.push(", ") }
         out.push(value.role.name())
+        if !(value.part is .Plain | .Text) { out.push(", "); out.push(value.part.name()) }
+        if value.level > 0u8 { out.push(", level ${value.level}") }
+        for k in value.facts_at..value.facts_at + value.facts {
+            let f = a.curr.facts[k.to_u64()]
+            if f.fact is .Keys { out.push(", "); say_text(mut out, a.curr.bytes, f.at, f.len) }
+        }
         if value.value_len > 0u32 {
             out.push(", ")
             say_text(mut out, a.curr.bytes, value.value_at, value.value_len)

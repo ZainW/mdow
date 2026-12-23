@@ -266,6 +266,7 @@ priv fn activity(s: mdow.App, m: companion.types.Message, from: u64, end: u64, l
     v.col("act$from", ui.Box { w: .Fixed(k.width) }) { mut v =>
         v.row("companion-$id", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 6.0, align: .Center }) { mut v =>
             kit.press(mut v, send(.Toggle(id.clone())), label, if open { ui.EXPANDED } else { 0u8 }, if open { "Hide the steps" } else { "Show the steps" })
+            v.traits(ui.FOLDS)
             if live { dots(p, mut v) }
             kit.face_in(mut v, "t", label, ty, p.secondary, p.text, .Fixed(wide))
             if !since.is_empty() { kit.line(mut v, "since", since, elapsed_type(), p.tertiary, .Fixed(since_w)) }
@@ -437,7 +438,8 @@ priv fn detail_words(body: str, ty: kit.Type, ink: ui.Color, inner: f32, mut pen
 /// "Thinking…" with its dots and how long it has been.
 priv fn working(s: mdow.App, label: str, k: Look, mut v: ui.View<mdow.Msg>) {
     v.row("companion-working", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        kit.say(mut v, "$label…", 0u8, "status")
+        kit.say(mut v, "$label…", 0u8, "")
+        v.part(.Status)
         dots(k.p, mut v)
         kit.label(mut v, "t", "$label…", kit.sans(12.5, 500.0), k.p.secondary)
         let since = elapsed(s, k.now)
@@ -509,7 +511,8 @@ priv fn turn_error(s: mdow.App, c: companion.conversation.Conversation, k: Look,
     for m in c.messages { if m.role == .User { retry = m.content.clone() } }
     let card = v.style(ui.Style { bg: .Some(over(p.removed, 0.07, p.chrome)), border: .Some(over(p.removed, 0.22, over(p.removed, 0.07, p.chrome))), border_w: 1.0, radius: p.r(10.0) })
     v.row("companion-error", ui.Box { w: .Fixed(k.width), gap: 10.0, pad: ui.Insets.xy(13.0, 11.0), style: card }) { mut v =>
-        kit.say(mut v, why(c), 0u8, "alert")
+        kit.say(mut v, why(c), 0u8, "")
+        v.part(.Alert)
         v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), align: .Center }) { mut v => kit.icon(mut v, "icon", kit.companion.icons.WARNING, 16.0, look.danger_icon) }
         v.col("in", ui.Box { w: .Fixed(k.width - 52.0), gap: 8.0 }) { mut v =>
             words("t", why(c), kit.sans(12.5, 400.0).lh_pt(18.0), p.text, kit.Wrap { width: k.width - 52.0 }, mut pen, l, mut v)
@@ -545,7 +548,8 @@ priv fn source(s: mdow.App, c: companion.types.Citation, i: u64, k: Look, mut v:
     let ty = kit.mono(11.0, 400.0)
     let shown = kit.fit_middle(mut v, c.label, ty, k.width - 18.0)
     v.row("companion-source-$i-${c.source_id}", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 6.0, align: .Center }) { mut v =>
-        kit.press(mut v, send(.Open(c.path.clone())), c.label, 0u8, "link")
+        kit.press(mut v, send(.Open(c.path.clone())), c.label, 0u8, "")
+        v.part(.Link)
         kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.tertiary)
         kit.face(mut v, "t", shown, ty, p.secondary, p.accent_text)
     }

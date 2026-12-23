@@ -310,7 +310,10 @@ pub fn App.on_key(mut s: App, mut g: Shared, key: ui.KeyIn, mut tx: Tx) -> bool 
         return true
     }
     if s.companion.open && !s.covered() && mdow.companion_view.window_key(mut g, mut s, key, mut tx) { return true }
-    // PageUp, PageDown, Home and End are the list's own.
+    // With the keyboard on something else, or on nothing, these still go to the document.
+    if key is .PageUp | .PageDown | .Home | .End && !s.covered() && kit.key_act(key, mods, (tx.now * 1.0e9).to_u64()) is .Some(act) {
+        return s.scroll_document_with(move act)
+    }
     if key is .Up | .Down && plain && !mods.cmd && !s.covered() {
         return s.scroll_document(if key is .Up { 0.0 - LINE } else { LINE })
     }

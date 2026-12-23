@@ -296,7 +296,9 @@ priv fn model_button(s: mdow.App, m: Model, width: f32, p: look.Palette, mut v: 
     let open = s.companion.picker == .Some(.Composer)
     v.row("companion-model", ui.Box { w: .Fixed(width), h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
         let flags = (if m.usable { 0u8 } else { ui.DISABLED }) | (if open { ui.EXPANDED } else { 0u8 })
-        kit.press(mut v, send(.Model(ui.Rect.new(s.window_width - 160.0, s.window_height - 42.0, width, 24.0))), "Model: ${m.label}", flags, "combobox, ${m.help}")
+        kit.press(mut v, send(.Model(ui.Rect.new(s.window_width - 160.0, s.window_height - 42.0, width, 24.0))), "Model: ${m.label}", flags, m.help)
+        v.part(.Combobox)
+        v.traits(ui.OPENS | ui.FOLDS)
         kit.line(mut v, "t", kit.fit_end(mut v, m.label, named, left + 0.5), named, ink, .Fixed(std.num.max<f32>(left, 0.0)))
         if m.effort is .Some(e) {
             v.spacer("gap", .Fixed(5.0), .Fixed(1.0))
@@ -373,7 +375,9 @@ priv fn mentions(s: mdow.App, results: [str], folder: Option<str>, p: look.Palet
     let lit = if results.is_empty() { 0 } else { std.num.min(s.companion_panel.mention_index, results.len() - 1) }
     v.col("over", ui.Box { w: .Fixed(room), pad: ui.Insets { bottom: 6.0 } }) { mut v =>
         v.col("companion-mentions", ui.Box { w: .Fixed(room), gap: 1.0, pad: ui.Insets.all(4.0), style: float }) { mut v =>
-            kit.say(mut v, "Documents", 0u8, "list box")
+            kit.say(mut v, "Documents", 0u8, "")
+            v.part(.Listbox)
+            v.traits(ui.VERTICAL)
             if results.is_empty() {
                 v.row("none", ui.Box { h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => kit.label(mut v, "t", "No matching documents", ty, p.secondary) }
             }
@@ -388,6 +392,8 @@ priv fn mentions(s: mdow.App, results: [str], folder: Option<str>, p: look.Palet
                 let fit = std.num.min<f32>(free / (a + b), 1.0)
                 v.row("companion-mention-$i", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
                     kit.press(mut v, send(.Pick(path.clone())), name, if i == lit { ui.CHECKED } else { 0u8 }, from)
+                    v.part(.Option)
+                    v.traits(if i == lit { ui.LIT } else { 0u16 })
                     kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.tertiary)
                     kit.line(mut v, "t", kit.fit_end(mut v, name, ty, a * fit + 0.5), ty, p.text, .Fixed(a * fit))
                     v.spacer("room", .Fill, .Fixed(1.0))

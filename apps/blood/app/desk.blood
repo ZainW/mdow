@@ -25,6 +25,7 @@ pub struct Desk {
     /// Other launches whose files wait to be opened here.
     callers: Vec<mdow.launch.Launch> = []
     perf: mdow.perf.Perf = mdow.perf.Perf {}
+    speech: Speech = Speech {}
 }
 
 /// A document window's size, where the screen has room.

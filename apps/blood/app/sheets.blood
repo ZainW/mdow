@@ -163,6 +163,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, hei
             })
             v.col("sheet", ui.Box { w: .Fixed(560.0), h: .Fixed(h), style: st }) { mut v =>
                 v.describe_dialog()
+                v.traits(ui.MODAL)
                 v.name(title(sheet))
                 v.row("header", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
                     kit.line(mut v, "title", title(sheet), kit.sans(15.0, kit.SEMIBOLD), p.text, .Fill)
@@ -271,7 +272,9 @@ pub fn dropdown(mut v: ui.View<mdow.Msg>, p: look.Palette, key: str, name: str, 
     let skin = kit.Skin { fill: p.well, hover: p.hover, press: p.selected, ink: p.text, border: p.line }
     let st = v.style(skin.style(p.r(6.0), true))
     v.row(key, ui.Box { w: .Hug, max_w: 280.0, h: .Fixed(28.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
-        kit.say(mut v, "$name: $shown", if expanded { ui.EXPANDED } else { 0 }, "combobox")
+        kit.say(mut v, "$name: $shown", if expanded { ui.EXPANDED } else { 0 }, "")
+        v.part(.Combobox)
+        v.traits(ui.OPENS | ui.FOLDS)
         let ty = kit.sans(12.5, kit.MEDIUM)
         let width = std.num.min(kit.width_of(mut v, shown, ty), 242.0)
         kit.line(mut v, "value", shown, ty, p.text, .Fixed(width))
@@ -287,7 +290,8 @@ priv fn step_button(mut v: ui.View<mdow.Msg>, s: mdow.App, p: look.Palette, key:
     let held = if s.held_step is .Some(h) { h.step == step } else { false }
     let st = v.style(ui.Style { radius: p.r(6.0), bg: if held { .Some(p.selected) } else { .None }, hover_bg: if held { .Some(p.selected) } else if enabled { .Some(p.hover) } else { .None } })
     v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
-        kit.say(mut v, label, if enabled { 0 } else { ui.DISABLED }, "button")
+        kit.say(mut v, label, if enabled { 0 } else { ui.DISABLED }, "")
+        v.part(.Button)
         let rest = if enabled { p.secondary } else { kit.on(p.secondary, 0.5, p.paper) }
         kit.icon_lit(mut v, "icon", icon, 17.0, rest, if enabled { p.text } else { rest })
     }
@@ -328,7 +332,8 @@ priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: 
         setting(mut v, p, label, detail, width - 44.0 - cell * n.to_f32())
         let track = v.style(ui.Style { radius: p.r(6.0) })
         v.row("segments", ui.Box { w: .Fixed(cell * n.to_f32()), h: .Fixed(28.0), style: track }) { mut v =>
-            kit.say(mut v, label, 0, "radiogroup")
+            kit.say(mut v, label, 0, "")
+            v.part(.Radiogroup)
             look.ringed(mut v, ui.Rect.new(0.0, 0.0, cell * n.to_f32(), 28.0), p.r(6.0), c.track, 0.5, p.line)
             look.ringed(mut v, ui.Rect.new(cell * selected.to_f32(), 0.0, cell, 28.0), p.r(6.0), c.segment, 0.5, kit.on(p.text, 0.2, p.paper))
             let whole = v.scope_id()
@@ -337,7 +342,8 @@ priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: 
                 // The ring goes round the segment chosen.
                 let st = v.style(ui.Style { radius: p.r(6.0), focus_for: if here { whole } else { ui.Id.none() } })
                 v.row("segment$i", ui.Box { w: .Fixed(cell), h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
-                    kit.say(mut v, names[i], if here { ui.CHECKED } else { 0 }, "radio")
+                    kit.say(mut v, names[i], if here { ui.CHECKED } else { 0 }, "")
+                    v.part(.Radio)
                     v.position(i + 1, n)
                     kit.label(mut v, "label", names[i], ty, if here { p.text } else { p.secondary })
                 }

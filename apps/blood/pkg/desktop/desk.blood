@@ -40,6 +40,9 @@ pub enum Event {
     Dark(bool)
     /// Whether to go without motion.
     Reduced(bool)
+    /// Where the accessibility bus is, once a screen reader or the like asks apps to join it, or
+    /// none when they needn't any longer.
+    Heard(Option<str>)
     /// `token` is what the compositor wants before a window may come forward. It can be empty.
     Clicked { request: str, token: str }
     /// The app was started again, or asked for by name.

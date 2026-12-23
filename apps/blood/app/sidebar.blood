@@ -387,17 +387,23 @@ pub fn row_style(p: look.Palette, selected: bool) -> ui.Style {
     }
 }
 
+/// What a `pressable` is to a screen reader, besides its name.
+pub struct What { pub part: ui.Part = .Plain, pub level: u64 = 0, pub more: str = "", pub traits: u16 = 0, pub pos: u64 = 0, pub of: u64 = 0 }
+
 /// What a key does while a `pressable` has the keyboard.
 pub struct RowKey { pub key: ui.KeyIn, pub cmd: bool = false, pub msg: mdow.Msg }
 
 /// A row, or a tab, that is one control. The keyboard's ring is drawn just inside its edge, where
 /// the row above and the list's own edge can't cut it: 3 points out from a box 3 points in. `b` is
 /// its face, whose style inherits the hover: the toolkit fills the focused node itself as pressed.
-pub fn pressable(s: mdow.App, p: look.Palette, key: str, move msg: mdow.Msg, name: str, flags: u8, more: str, stop: bool, b: ui.Box, move keys: Vec<RowKey>,
+pub fn pressable(s: mdow.App, p: look.Palette, key: str, move msg: mdow.Msg, name: str, flags: u8, what: What, stop: bool, b: ui.Box, move keys: Vec<RowKey>,
     mut v: ui.View<mdow.Msg>, body: |mut ui.View<mdow.Msg>| -> ()) {
     let ringed = s.sidebar.ringed == v.scope_id().child(key)
     v.stack(key, ui.Box { w: b.w, h: b.h }) { mut v =>
-        kit.press(mut v, move msg, name, flags, more)
+        kit.press(mut v, move msg, name, flags, what.more)
+        if what.part != .Plain { v.part(what.part, what.level) }
+        v.traits(what.traits)
+        if what.of > 0 { v.position(what.pos, what.of) }
         if !stop { v.pointer_only() }
         for k in move keys { v.on_key(k.key, ui.Mods { cmd: k.cmd }, k.msg) }
         v.row("in", ui.Box { w: .Fill, ..b }) { mut v => body(mut v) }
@@ -415,7 +421,9 @@ pub fn selected(on: bool) -> u8 { if on { ui.SELECTED } else { 0 } }
 
 priv fn tabs(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     v.row("sidebar-modes-tablist", ui.Box { gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v =>
-        kit.say(mut v, "Sidebar", 0, "tablist")
+        kit.say(mut v, "Sidebar", 0, "")
+        v.part(.Tablist)
+        v.traits(ui.HORIZONTAL)
         for i in 0..4 {
             let mode = data.prefs.SIDEBAR_MODES[i]
             let glyph = match mode {
@@ -431,7 +439,7 @@ priv fn tabs(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
                 RowKey { key: .Home, msg: .Sidebar(.Tab(0, true)) }, RowKey { key: .End, msg: .Sidebar(.Tab(3, true)) }
                 RowKey { key: .Enter, msg: .Sidebar(.Tab(i, true)) }, RowKey { key: .Space, msg: .Sidebar(.Tab(i, true)) }
             ]
-            pressable(s, p, tab_key(mode), .Sidebar(.Tab(i, false)), mode.name(), selected(on), "tab", on,
+            pressable(s, p, tab_key(mode), .Sidebar(.Tab(i, false)), mode.name(), selected(on), What { part: .Tab, pos: i + 1, of: 4 }, on,
                 ui.Box { h: .Fixed(28.0), align: .Center, justify: .Center, style: st }, move keys, mut v) { mut v =>
                 kit.icon(mut v, "icon", glyph, 15.0, if on { p.text } else { p.secondary })
             }
@@ -508,7 +516,7 @@ priv fn rows(s: mdow.App, key: str, n: u64, mut v: ui.View<mdow.Msg>, draw: |u64
     let start = std.num.min(n, (top / 26.0).to_u64())
     let end = std.num.min(n, (bottom / 26.0).to_u64() + 1)
     let group = v.open_col(key, ui.Box { pad: ui.Insets.xy(if key == "rows" { 0.0 } else { 8.0 }, 0.0) })
-        if key == "outline-rows" { kit.say(mut v, "Outline", 0, "tree") }
+        if key == "outline-rows" { kit.say(mut v, "Outline", 0, ""); v.part(.Tree) }
         let from: u64 = 0
         let target = std.num.min(s.sidebar.reveal ?? n, n)
         while from < end || (target >= from && target < n) {
@@ -598,7 +606,7 @@ priv fn outline(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
             let ty = kit.sans(12.5, kit.REGULAR)
             let left = 10.0 + depth.to_f32() * 12.0
             let cut = kit.width_of(mut v, h.text, ty) > s.sidebar_width() - left - 24.0
-            pressable(s, p, key, .Sidebar(.Heading(pane.id, h.row)), h.text, selected(on), "treeitem, level ${depth + 1}", stop == i,
+            pressable(s, p, key, .Sidebar(.Heading(pane.id, h.row)), h.text, selected(on), What { part: .Treeitem, level: depth + 1, pos: i + 1, of: heads.len() }, stop == i,
                 ui.Box { style: st, h: .Fixed(26.0), align: .Center, pad: ui.Insets { left, right: 8.0 } }, [], mut v) { mut v =>
                 kit.line(mut v, "label", h.text, ty, if on { p.text } else { p.secondary }, .Fill)
             }
@@ -612,7 +620,8 @@ priv fn recents(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
     if s.sidebar.recents.is_empty() { empty("Documents and folders you open appear here.", "", s, p, mut v); return }
     v.scroll("recents", ui.Box { h: .Fill }) { mut v =>
         v.col("items", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            kit.say(mut v, "Recents", 0, "list")
+            kit.say(mut v, "Recents", 0, "")
+            v.part(.List)
             let st = v.style(row_style(p, false))
             let stop = std.num.min(s.sidebar.reveal ?? 0, s.sidebar.recents.len() - 1)
             for i in 0..s.sidebar.recents.len() {
@@ -620,7 +629,7 @@ priv fn recents(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
                 let (name, dir) = (kit.sans(12.5, kit.MEDIUM), kit.sans(11.0, kit.REGULAR))
                 let b = ui.Box { style: st, h: .Fixed(12.0 + name.line_height() + dir.line_height()), pad: ui.Insets.xy(10.0, 6.0) }
                 let help = if g.notion.page_id(r.path).is_some() { r.label.clone() } else { r.path.clone() }
-                pressable(s, p, "recent-$i", .Run(.Open([r.path.clone()])), r.label, 0, help, stop == i, b, [], mut v) { mut v =>
+                pressable(s, p, "recent-$i", .Run(.Open([r.path.clone()])), r.label, 0, What { more: help.clone(), pos: i + 1, of: s.sidebar.recents.len() }, stop == i, b, [], mut v) { mut v =>
                     // Opened by hand: a closure passed on can't hold others.
                     let words = v.open_col("words", ui.Box {})
                     let first = v.open_row("name", ui.Box { gap: 6.0, align: .Center })
@@ -703,7 +712,8 @@ priv fn tree_input(mut v: ui.View<mdow.Msg>) {
 priv fn tree(s: mdow.App, p: look.Palette, m: TreeModel, mut v: ui.View<mdow.Msg>) {
     let ring = v.style(ui.Style { focus_for: v.scope_id().child("files") })
     v.col("files", ui.Box { h: .Fill, style: ring }) { mut v =>
-        kit.say(mut v, "Files", 0, "tree")
+        kit.say(mut v, "Files", 0, "")
+        v.part(.Tree)
         v.scroll("viewport", ui.Box { h: .Fill }) { mut v =>
             rows(s, "rows", m.visible_len(), mut v) { (row: u64, mut v: ui.View<mdow.Msg>) -> () =>
                 let i = m.visible[row]
@@ -718,7 +728,7 @@ priv fn tree(s: mdow.App, p: look.Palette, m: TreeModel, mut v: ui.View<mdow.Msg
                 let id = v.scope_id().child(node.entry.path)
                 let cut = kit.width_of(mut v, node.entry.name, ty) > s.sidebar_width() - left - 46.0
                 let flags = selected(on) | (if open { ui.EXPANDED } else { 0u8 })
-                pressable(s, p, node.entry.path, .Sidebar(.File(i)), node.entry.name, flags, "treeitem, level ${node.depth + 1}", false,
+                pressable(s, p, node.entry.path, .Sidebar(.File(i)), node.entry.name, flags, What { part: .Treeitem, level: node.depth + 1, pos: row + 1, of: m.visible_len(), traits: (if node.entry.dir { ui.FOLDS } else { 0u16 }) | (if on { ui.LIT } else { 0u16 }) }, false,
                     ui.Box { style: st, h: .Fixed(26.0), align: .Center, gap: 6.0, pad: ui.Insets { left, right: 8.0 } }, [], mut v) { mut v =>
                     let glyph = if !node.entry.dir { kit.icons.DOC } else if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }
                     kit.icon(mut v, "icon", glyph, 16.0, p.tertiary)
@@ -772,7 +782,8 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Ms
     v.col("sidebar", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill, pad: ui.Insets { top: 2.0 } }) { mut v =>
         tabs(s, p, mut v)
         v.col("sidebar-panel", ui.Box { h: .Fill }) { mut v =>
-            kit.say(mut v, s.prefs.sidebar_mode.name(), 0, "tabpanel")
+            kit.say(mut v, s.prefs.sidebar_mode.name(), 0, "")
+            v.part(.Tabpanel)
             match s.prefs.sidebar_mode {
                 .Outline => outline(g, s, p, mut v)
                 .Files => files_view(s, p, mut v)

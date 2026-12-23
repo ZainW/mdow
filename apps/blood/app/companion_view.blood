@@ -350,7 +350,8 @@ pub fn panel(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.M
     let ground = v.style(ui.Style { bg: .Some(p.chrome) })
     v.stack("companion", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
         v.col("in", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
-            kit.say(mut v, "Companion", 0u8, "complementary")
+            kit.say(mut v, "Companion", 0u8, "")
+            v.part(.Complementary)
             header(s, p, width, mut v)
             let asked = !c.conversation.messages.is_empty()
             if !c.is_available() { setup(s, p, width, mut v) }
@@ -374,7 +375,7 @@ pub fn panel(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.M
         let out = v.style(ui.Style { offset_x: -5.0 })
         v.col("edge", ui.Box { w: .Fixed(10.0), h: .Fill, style: out }) { mut v =>
             let bare = kit.Pal { accent_soft: ui.Color.clear(), ..p.kit() }
-            kit.panel_edge(mut v, bare, "companion-resize", width, kit.EdgeLook { label: "Companion width", handle: 10.0 }) { a => send(.Edge(a)) }
+            kit.panel_edge(mut v, bare, "companion-resize", width, kit.EdgeLook { label: "Companion width", handle: 10.0, least: companion.MIN_WIDTH, most: mdow.frame.companion_max_width(s) }) { a => send(.Edge(a)) }
         }
     }
 }
@@ -428,7 +429,8 @@ priv fn header(s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg
         let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.text }
         let st = v.style(ui.Style { offset_x: -6.0, ..skin.style(p.r(7.0), true) })
         v.row("companion-agent", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
-            kit.press(mut v, send(.Agent(ui.Rect.new(s.window_width - width, 46.0, 94.0, 28.0))), "Agent: $name", 0u8, "menu button, $help")
+            kit.press(mut v, send(.Agent(ui.Rect.new(s.window_width - width, 46.0, 94.0, 28.0))), "Agent: $name", 0u8, help)
+            v.traits(ui.OPENS)
             kit.face(mut v, "t", name, kit.sans(13.0, 600.0), p.text, p.text)
             kit.icon(mut v, "chevron", kit.icons.CHEVRON_DOWN, 9.0, p.tertiary)
         }

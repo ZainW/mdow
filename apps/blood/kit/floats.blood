@@ -202,6 +202,7 @@ pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, s: kit.P
             let st = v.style(ui.Style { clip_children: true, fade_enter: true, enter_dy: if at.above { 4.0 } else { -4.0 }, ..kit.surface(p, kit.Raise.Panel) })
             v.col("panel", ui.Box { w: .Fixed(w), h: .Hug, max_h: most, style: st, pad: ui.Insets.all(look.pad) }) { mut v =>
                 v.describe_dialog()
+                v.traits(ui.MODAL)
                 v.name(look.label)
                 body(mut v)
             }

@@ -54,10 +54,13 @@ fn Rig.texts(r: Rig) -> Vec<(str, ui.Rect)> {
     let named = (0u32, "")
     for m in d.marks {
         if m.name is .Some((at, len)) { named = (m.node, std.text.from_utf8_lossy(d.bytes[at.to_u64()..(at + len).to_u64()])) }
-        if m.value_len == 0u32 { continue }
+        if named.0 == m.node && m.part is .Text | .Heading {
+            out.push((named.1.clone(), r.scene.slab.shown.presented[m.node.to_u64()]))
+            continue
+        }
+        if m.value_len == 0u32 || !(m.fact is .None) { continue }
         let at = m.value_at.to_u64()
         let text = std.text.from_utf8_lossy(d.bytes[at..at + m.value_len.to_u64()])
-        if named.0 == m.node && (text == "text" || text.starts_with("heading")) { text = named.1.clone() }
         out.push((move text, r.scene.slab.shown.presented[m.node.to_u64()]))
     }
     out

@@ -176,6 +176,7 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
     let act = ZoomAct { kind: .Close, bounds: b, now: v.now_ns, reduced }
     v.stack(IMAGE_ZOOM_KEY, ui.Box { h: .Fill, style }) { mut v =>
         v.describe_dialog()
+        v.traits(ui.MODAL)
         v.name(label)
         v.key(.Escape, ui.Mods {}, wrap(ZoomAct { kind: .Escape, ..act }))
         v.key(.Left, ui.Mods {}, wrap(ZoomAct { kind: .Previous, ..act }))

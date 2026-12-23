@@ -71,6 +71,7 @@ fn deck_step(mut w: ui.Scene<DeckMsg>, s: Deck) {
 
 fn deck_open() -> (ui.Scene<DeckMsg>, Deck) {
     let w = ui.Scene.open<DeckMsg>(256, 600.0, 400.0)
+    w.set_heard(true)
     w.prefer(.Instant)
     let s = Deck {}
     deck_step(mut w, s)

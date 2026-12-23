@@ -74,6 +74,9 @@ pub struct EdgeLook {
     pub divider: Option<ui.Color> = .None
     /// Where it stands, as a screen reader says it; empty is `value` in whole points.
     pub at: str = ""
+    /// How far it goes, for a screen reader; nothing when both are 0.
+    pub least: f32 = 0.0
+    pub most: f32 = 0.0
     /// Home and End go to the limits, and Return and Space do what a double click does.
     pub jumps: bool = false
 }
@@ -83,7 +86,10 @@ pub fn panel_edge<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, value: f32, lo
     let ring = v.style(ui.Style { focus_for: v.scope_id().child(key), ring_at: .Within })
     v.row(key, ui.Box { w: .Fixed(look.handle), h: .Fill, justify: .Center, style: ring }) { mut v =>
         // Said before the line is drawn, which would take the name.
-        kit.say(mut v, look.label, 0u8, "separator, ${if look.at.is_empty() { "${std.f32.round(value).to_u64()}" } else { look.at.clone() }}")
+        kit.say(mut v, look.label, 0u8, if look.at.is_empty() { "${std.f32.round(value).to_u64()}" } else { look.at.clone() })
+        v.part(.Separator)
+        v.traits(ui.VERTICAL)
+        if look.most > look.least { v.fact_numbers(.Range, [value, look.least, look.most, if look.most > 1.0 { look.fine } else { 0.02 }]) }
         v.on_drag { d =>
             .Some(wrap(match d.kind {
                 .Start => .Begin(value)
@@ -135,7 +141,7 @@ pub fn split_pane<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, ratio: f32, li
         }
         v.row("split-handle-track", ui.Box { h: .Fill, pad: ui.Insets { left: std.num.max<f32>(at - 3.5, 0.0) } }) { mut v =>
             panel_edge(mut v, p, "split-handle", ratio,
-                EdgeLook { label: "Resize panes", at: "${std.f32.round(clamp(ratio, limits.min, limits.max) * 100.0).to_u64()}%", handle: 7.0, fine: 0.02 * limits.points, coarse: 0.1 * limits.points, divider: .Some(p.line), jumps: true }, wrap)
+                EdgeLook { label: "Resize panes", at: "${std.f32.round(clamp(ratio, limits.min, limits.max) * 100.0).to_u64()}%", handle: 7.0, least: limits.min, most: limits.max, fine: 0.02 * limits.points, coarse: 0.1 * limits.points, divider: .Some(p.line), jumps: true }, wrap)
         }
     }
 }

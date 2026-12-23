@@ -201,6 +201,8 @@ pub struct Button {
     pub keys: str = ""
     pub on: bool = false
     pub enabled: bool = true
+    /// It stays down while it's `on`.
+    pub toggles: bool = false
     /// It opens a menu.
     pub menu: bool = false
     /// On something that floats, not on the window's own chrome.
@@ -220,7 +222,9 @@ pub fn chrome_button(tips: kit.Tips, p: look.Palette, key: str, b: Button, move 
         pressed_bg: if !enabled { .None } else { .Some(if on { ground.lit } else { ground.selected }) }
     })
     v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
-        kit.press(mut v, move msg, b.label, (if on { ui.SELECTED } else { 0u8 }) | (if enabled { 0u8 } else { ui.DISABLED }), if b.menu { "menu button" } else { said(caps) })
+        kit.press(mut v, move msg, b.label, (if on { ui.SELECTED } else { 0u8 }) | (if enabled { 0u8 } else { ui.DISABLED }), "")
+        v.traits((if b.menu { ui.OPENS } else { 0u16 }) | (if b.toggles { ui.TOGGLES } else { 0u16 }))
+        if !caps.is_empty() && v.heard() { v.fact(.Keys, said(caps)) }
         let rest = if !enabled { kit.on(p.secondary, 0.5, if b.floats { p.elevated } else { p.chrome }) } else if on { p.text } else { p.secondary }
         kit.icon_lit(mut v, "icon", b.glyph, 17.0, rest, if enabled { p.text } else { rest })
     }
@@ -241,7 +245,7 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
     v.row("header", ui.Box { w: .Fill, h: .Fixed(HEADER), gap: 8.0, align: .Center }) { mut v =>
         v.row("leading", ui.Box { w: .Fixed(LEADING + s.controls.start), h: .Fixed(28.0), gap: 2.0, align: .Center, pad: ui.Insets { left: GUTTER + s.controls.start } }) { mut v =>
             let shown = s.sidebar_shown()
-            chrome_button(s.tips, p, "sidebar-toggle", Button { glyph: kit.icons.SIDEBAR, label: if shown { "Hide Sidebar" } else { "Show Sidebar" }, keys: "mod+ctrl+s", on: shown }, .Run(.ToggleSidebar), mut v)
+            chrome_button(s.tips, p, "sidebar-toggle", Button { glyph: kit.icons.SIDEBAR, label: if shown { "Hide Sidebar" } else { "Show Sidebar" }, keys: "mod+ctrl+s", on: shown, toggles: true }, .Run(.ToggleSidebar), mut v)
             chrome_button(s.tips, p, "back", Button { glyph: kit.icons.BACK, label: "Back", keys: "mod+[", enabled: s.can_go(false) }, .Run(.Back), mut v)
             chrome_button(s.tips, p, "forward", Button { glyph: kit.icons.FORWARD, label: "Forward", keys: "mod+]", enabled: s.can_go(true) }, .Run(.Forward), mut v)
         }
@@ -266,8 +270,8 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
             chrome_button(s.tips, p, "new-tab", Button { glyph: kit.icons.PLUS, label: "New Tab", keys: "mod+t" }, .Run(.NewTab), mut v)
         }
         v.row("trailing", ui.Box { w: .Fixed(TRAILING + s.controls.end), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
-            chrome_button(s.tips, p, "quick-open", Button { glyph: kit.icons.SEARCH, label: "Quick Open", keys: "mod+k", on: s.quick_open.is_some() }, .Run(.QuickOpen), mut v)
-            chrome_button(s.tips, p, "companion", Button { glyph: kit.icons.CHAT, label: if s.companion.open { "Hide Companion" } else { "Show Companion" }, keys: "mod+alt+0", on: s.companion.open }, .Run(.ToggleCompanion), mut v)
+            chrome_button(s.tips, p, "quick-open", Button { glyph: kit.icons.SEARCH, label: "Quick Open", keys: "mod+k", on: s.quick_open.is_some(), toggles: true }, .Run(.QuickOpen), mut v)
+            chrome_button(s.tips, p, "companion", Button { glyph: kit.icons.CHAT, label: if s.companion.open { "Hide Companion" } else { "Show Companion" }, keys: "mod+alt+0", on: s.companion.open, toggles: true }, .Run(.ToggleCompanion), mut v)
             chrome_button(s.tips, p, "more", Button { glyph: kit.icons.MORE, label: "More Actions", menu: true, enabled: s.here().doc.is_some() }, .Frame(.More(ui.Rect.new(width - s.controls.end - GUTTER - 28.0, 6.0, 28.0, 28.0))), mut v)
         }
     }
@@ -297,7 +301,7 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
                 if s.themes is .Some(picker) { mdow.themes.view(g, s, picker, p, size.h, mut v) }
                 else { mdow.sidebar.view(g, s, p, mut v) }
             }
-            kit.panel_edge(mut v, pal, "sidebar-resize", s.sidebar_width(), kit.EdgeLook { label: "Sidebar width" }) { act => mdow.Msg.Frame(.Edge(act)) }
+            kit.panel_edge(mut v, pal, "sidebar-resize", s.sidebar_width(), kit.EdgeLook { label: "Sidebar width", least: data.prefs.SIDEBAR_WIDTHS.0, most: s.sidebar_max_width() }) { act => mdow.Msg.Frame(.Edge(act)) }
         }
     }
     let width = card_width(s, size.w)
@@ -383,7 +387,8 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
         let wide = std.num.clamp(width - 28.0, 160.0, 380.0)
         let bar = v.style(kit.floating(pal, 6.0))
         v.row("bar", ui.Box { w: .Fixed(wide + kit.RING * 2.0), h: .Fixed(36.0 + kit.RING * 2.0), gap: 4.0, align: .Center, style: bar, pad: ui.Insets.xy(4.0 + kit.RING, 0.0) }) { mut v =>
-            kit.say(mut v, "Find in document", 0u8, "search")
+            kit.say(mut v, "Find in document", 0u8, "")
+            v.part(.Search)
             let missing = f.matches.is_empty()
             let status = f.status()
             let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()
@@ -400,6 +405,7 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
             if !status.is_empty() {
                 v.row("status", ui.Box { w: .Fixed(said), h: .Fixed(12.0), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                     v.name(status)
+                    v.part(.Status)
                     kit.label(mut v, "label", status, ty, if missing { p.removed } else { p.secondary })
                     v.decorative()
                 }
@@ -415,3 +421,6 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
         }
     }
 }
+
+/// How many points the split is wide.
+fn split_points(s: mdow.App) -> f32 { kit.split_limits(card_width(s, s.window_width), PANE_MIN, PANE_MIN).points }
