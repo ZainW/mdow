@@ -191,7 +191,7 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                     return ui.Reply.Send(send(.Selection(.Drag { from, to, x: e.x, y: e.y })))
                 }
                 let what = l.what_is_at(e.x, e.y)
-                if what == l.under { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what }))) }
+                if what == l.under { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what, at: l.link_box(what, e) }))) }
             }
             .Up { button: _ } => ui.Reply.Send(send(.Selection(.Release)))
             .Cancel => ui.Reply.Send(send(.Selection(.Release)))
@@ -210,7 +210,29 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
     }
 }
 
-fn Rows.link_to(l: kit.Rows, what: kit.Under) -> str {
+/// Where the line of a link that the pointer is on stands in the window.
+fn Rows.link_box(l: kit.Rows, what: kit.Under, e: ui.InputEvent) -> ui.Rect {
+    let .Link(_, _, link) = what else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let .Some((i, px, py)) = l.text_near(e.x, e.y) else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let t: view kit.RowText = l.texts[i]
+    let to = t.links[link.to_u64()]
+    let line = line_at(t.laid, py)
+    let x0: f32 = 1.0e9
+    let x1: f32 = 0.0
+    for s in t.laid.segs {
+        if s.line != line || s.from < to.from.to_u64() || s.from >= to.to_byte.to_u64() { continue }
+        x0 = std.num.min<f32>(x0, s.x)
+        x1 = std.num.max<f32>(x1, s.x + s.w)
+    }
+    let row = t.laid.rows[line.to_u64()]
+    ui.Rect.new(e.rect.x + e.x - px + x0, e.rect.y + e.y - py + row.top, x1 - x0, row.h)
+}
+
+/// What the pointer was over last.
+pub fn Rows.over(l: kit.Rows) -> kit.Under { l.under }
+
+/// The target of the link `what` is, or nothing.
+pub fn Rows.link_to(l: kit.Rows, what: kit.Under) -> str {
     let .Link(name, index, link) = what else { return "" }
     let i = rows_text(l, name, index)
     if i < l.texts.len() && link.to_u64() < l.texts[i].links.len() { l.texts[i].links[link.to_u64()].to.clone() } else { "" }
