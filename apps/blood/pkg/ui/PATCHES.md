@@ -267,6 +267,7 @@ requests a token for a child launch from the current window's input. If it retur
 One child-launch request can be outstanding per source window. `ui.raise_at`,
 `ui.request_activation_token_at`, and `ui.take_activation_token_at` take `Runner.window_handle(id)`.
 All calls run on the UI thread. The regular Wayland poll delivers replies; no round-trip is used.
+The shared Wayland wait includes the other windows' drop pipes and activation deadlines.
 
 ## Looked at, not patched
 
