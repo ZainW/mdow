@@ -531,7 +531,7 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
     let id = s.tabs[front].id
     if s.shown_tab != .Some(id) {
         s.shown_tab = .Some(id)
-        s.tab_drag.show(front, s.tabs.len(), mdow.frame.strip_width(s.window_width), true)
+        s.tab_drag.reveal(front, kit.tab_layout(mdow.frame.strip_width(s.window_width), s.tabs.len(), true, s.tab_drag.width_lock))
         changed = true
     }
     if s.find is .Some(f) && !s.tabs[front].panes.any({ p => p.id == f.pane }) {

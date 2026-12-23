@@ -90,8 +90,24 @@ pub fn surface(p: kit.Pal, raise: kit.Raise) -> ui.Style {
     }
     ui.Style {
         overlay: true, blocks_input: true
-        bg: .Some(p.elevated), border_w: 1.0, border: .Some(over(p.line, p.elevated)), radius
+        bg: .Some(p.elevated), border_w: 1.0, border: .Some(over(p.line, p.elevated)), radius: radius * p.round
         shadow_blur: blur, shadow_dy: dy, shadow_alpha: shade
+    }
+}
+
+/// How wide the ring round a floating card is.
+pub const RING: f32 = 1.0
+
+/// The surface of a menu and of find: rune-kit's `elevation.floating`, a hairline ring over a
+/// short shadow, the same in every theme. Rune's ring lies outside its card and a border here
+/// inside its box, so give it a box `RING` larger on every side.
+pub fn floating(p: kit.Pal, radius: f32) -> ui.Style {
+    // The ring lies round the card, on what's under it.
+    let ring = if p.dark { on(hex(0xFFFFFF), 0.05, p.paper) } else { on(hex(0x000000), 0.1, p.paper) }
+    ui.Style {
+        overlay: true, blocks_input: true
+        bg: .Some(p.elevated), border_w: 1.0, border: .Some(over(ring, p.paper)), radius: if p.round > 0.0 { radius * p.round + RING } else { 0.0 }
+        shadow_blur: 8.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.42 } else { 0.16 }
     }
 }
 
