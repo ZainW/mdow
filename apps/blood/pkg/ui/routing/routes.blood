@@ -285,7 +285,10 @@ fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, sh
     let .Some(target) = m.projected(h) else { return }
     if target.window != r.window { return }
     let lane: ui.authority.Lane = if h.kind is .Scroll { .Scroll } else { .Control }
-    if !ui.engine.is_keys_only(decl, h.node.to_u64()) { add_region(mut r, h.overlay, ui.authority.Region { lane, target: .Some(target), ..area }) }
+    // One for the keyboard only is found by its id, and stands where no pointer comes: a region
+    // with no room wouldn't be found.
+    if ui.engine.is_keys_only(decl, h.node.to_u64()) { add_region(mut r, h.overlay, ui.authority.Region { lane, target: .Some(target), x: -1.0e6, w: 1.0, h: 1.0, ..area }) }
+    else { add_region(mut r, h.overlay, ui.authority.Region { lane, target: .Some(target), ..area }) }
     if h.kind is .Button && !ui.engine.is_pointer_only(decl, h.node.to_u64()) { r.staged.tabs.push(target) }
     if h.kind is .Scroll {
         let i = h.node.to_u64()

@@ -33,3 +33,28 @@ test "Tab passes by what only the pointer uses, and the pointer still reaches it
     w.input_with(mut a, .Move { x: 10.0, y: 30.0 }, draw, on)
     assert a.over == 1
 }
+
+fn draw_link(a: App, mut v: ui.View<Msg>) {
+    let _ = a
+    v.stack("page", ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }) { mut v =>
+        v.rect("link", ui.Box { w: .Fixed(50.0), h: .Fixed(20.0) })
+        v.on_click(.Go(1))
+        v.keys_only()
+    }
+    v.on_input { move e => if e.kind is .Down { .. } { ui.Reply.Send(.Over) } else { ui.Reply.Pass } }
+}
+
+test "a press goes through what only the keyboard uses, and Tab still reaches it" {
+    let w = ui.Scene.open<Msg>(64, 200.0, 200.0)
+    let a = App {}
+    let _ = w.step_with(a, mut ui.FakeShell {}, ui.OutlineText {}, draw_link)
+    w.input_with(mut a, .Down { x: 10.0, y: 10.0 }, draw_link, on)
+    w.input_with(mut a, .Up { x: 10.0, y: 10.0 }, draw_link, on)
+    assert a.over == 1
+    assert a.went.is_empty()
+    for _ in 0..2 {
+        w.input_with(mut a, .Key { key: .Tab }, draw_link, on)
+        w.input_with(mut a, .Key { key: .Enter }, draw_link, on)
+    }
+    assert a.went == [1u64]
+}

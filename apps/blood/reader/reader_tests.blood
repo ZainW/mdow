@@ -1,5 +1,12 @@
 namespace reader
 
+/// Markdown that isn't a file on this disk, as a document.
+fn of_text(text: str) -> LoadedDoc {
+    let d = LoadedDoc { path: "/a.md", version: 0 }
+    d.set(doc.parse_markdown(text, d.path))
+    d
+}
+
 
 test "reload keeps row names on both sides of an edit" {
     let old = of_text("One\n\nTwo\n\nTwo\n\nThree")
@@ -93,8 +100,7 @@ test "pictures keep their numbers inside closed details" {
 }
 
 test "a row's name comes back out of its key" {
-    assert row_name(row_key(3, 41)) == .Some(41)
-    assert row_name("rows").is_none()
+    assert row_key(3, 41) == "p3r41"
 }
 
 test "pictures in a line keep to it" {

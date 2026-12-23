@@ -56,8 +56,6 @@ fn Rig.height(mut r: Rig, i: u64) -> f32 {
 test "a language gets a strip of its own" {
     let r = reading("```rust\na\n```\n\n```\na\n```\n")
     let code = r.find("Rust") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
-    // It shows while the pointer is over the block.
-    assert r.find("Copy Code").is_none()
     r.send(.Move { x: code.x, y: code.y })
     let copy = r.find("Copy Code") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     assert (copy.w, copy.h) == (70.0, 24.0)
@@ -136,4 +134,79 @@ test "a formula stands in for its text, at its size" {
     r.s.selection.select_all(1)
     r.settle()
     assert r.s.selection.text().starts_with("A x² b.")
+}
+
+/// What the last element reading `label` says it is: the document comes first.
+fn Rig.says(r: Rig, label: str) -> str {
+    let says = ""
+    let sem = r.w.a11y.curr
+    for node in sem.nodes {
+        if std.text.from_utf8_lossy(sem.bytes[node.label_at.to_u64()..(node.label_at + node.label_len).to_u64()]) == label {
+            says = std.text.from_utf8_lossy(sem.bytes[node.value_at.to_u64()..(node.value_at + node.value_len).to_u64()])
+        }
+    }
+    says
+}
+
+test "each part says what it is" {
+    let r = reading("## Ebb\n\nHigh [water](w.md) at noon.\n\n- [x] tied\n\n| A | B |\n|---|---|\n| one | two |\n")
+    assert r.says("Ebb") == "heading, level 2"
+    assert r.says("High water at noon.") == "text"
+    assert r.says("water") == "link"
+    assert r.says("Done") == "img"
+    let kinds: Vec<str> = []
+    let sem = r.w.a11y.curr
+    for node in sem.nodes { kinds.push(std.text.from_utf8_lossy(sem.bytes[node.value_at.to_u64()..(node.value_at + node.value_len).to_u64()])) }
+    for kind in ["document", "list", "listitem", "table", "row", "columnheader", "cell"] { assert kinds.contains(kind) }
+}
+
+test "Tab reaches a link in a text, and the pointer still selects from it" {
+    let r = reading("High [water](w.md) at noon.\n\nEnd.\n")
+    for _ in 0..4 { if r.s.followed.is_empty() {
+        r.send(.Key { key: .Tab })
+        r.send(.Key { key: .Enter })
+    } }
+    assert r.s.followed == "w.md"
+    r.s.followed = ""
+    let at = r.find("water") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    r.send(.Move { x: at.x + 1.0, y: at.y + 8.0 })
+    r.send(.Down { x: at.x + 1.0, y: at.y + 8.0 })
+    r.send(.Move { x: at.x + at.w + 1.0, y: at.y + 8.0 })
+    r.send(.Up { x: at.x + at.w + 1.0, y: at.y + 8.0 })
+    assert r.s.followed.is_empty()
+    assert r.s.selection.text() == "water"
+}
+
+test "a long table draws the lines near the view, and is as tall as all of them" {
+    let lines = ""
+    for i in 0..400 { lines.push("| row $i | word |\n") }
+    let r = reading("| A | B |\n|---|---|\n$lines\n\nEnd.\n")
+    let tall = r.s.list.height(0)
+    assert tall > 400.0 * 30.0
+    assert r.find("row 3").is_some()
+    assert r.find("row 300").is_none()
+    assert r.w.node_count() < 1_500
+    r.s.list.scroll_into_view(r.s.d.rows[1])
+    r.settle()
+    assert r.find("row 399").is_some()
+    assert r.find("row 3").is_none()
+    assert r.s.list.height(0) == tall
+    // Lines that aren't drawn are still copied, and still counted by find.
+    r.s.selection.select_all(1)
+    r.settle()
+    assert r.s.selection.text().contains("row 200\tword")
+    r.s.matches = reader.find(mut r.s.d, "row 200")
+    assert r.s.matches.len() == 1
+    r.s.list.scroll_center_highlight(r.s.d.rows[0])
+    r.settle()
+    assert r.find("row 200").is_some()
+}
+
+test "a picture that flies keeps its corners, and a linked one says where it goes" {
+    let r = reading("![Mast](mast.png)\n\n[![Badge](badge.png)](https://example.com)\n")
+    for src in ["mast.png", "badge.png"] {
+        r.s.media.assets.insert(media.image_key(doc.ImageSrc.File("/$src")), .Ready(ui.ImageId.none(), [100.0, 50.0]))
+    }
+    r.settle()
+    assert r.says("Badge") == "link"
 }

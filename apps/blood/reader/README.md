@@ -10,7 +10,7 @@ In the pane's box, `width` by `height` points:
 ```blood
 let page = reader.Page {
     pane: pane.id, width, height, prefs: s.prefs, style: s.read_style()
-    list: pane.list, selection: s.selection, media: s.media
+    list: pane.list, selection: s.selection, media: s.media, tips: s.tips
     matches, current        // find's, when its bar is open on this pane
     copied, zoomed          // the block just copied, the picture open large
 }
@@ -34,6 +34,7 @@ lists what to ask `media` for. A picture or formula that arrives changes its row
 | `CopyCode(id, code)` | copy `code`, and set `copied` to `id` for a moment |
 | `Details(id)` | flip `id` in `doc.toggled` and give `doc.version` a new number |
 | `Picture(row, index)` | open the picture large |
+| `Tip(act)` | `tips.apply(act)`: a linked picture's target. A text link's comes with `Rows(.Under { .. })`, and `app/pages.blood` makes its tip |
 | `Menu(code, at)` | the menu at `at`; `code` is the block under it |
 | `TryAgain`, `ConnectNotion`, `OpenInNotion` | the buttons of `error` and `unread` |
 | `Rows(act)` | `pane.list.apply(act)` |
@@ -41,11 +42,24 @@ lists what to ask `media` for. A picture or formula that arrives changes its row
 
 `doc.version` must change with anything that changes the rows, or the list keeps its old names.
 
+## What a screen reader is told
+
+A part says what it is at the start of its description, as `kit`'s controls do: "document", "heading, level 2", "list",
+"listitem", "table", "row", "cell", "blockquote", "note", "img", "link", and "text" for plain words, whose name is the words.
+A caller names what the next text is with `pen.say(..)`. Tab stops at the links in a text (`Pen.linked`); the pointer goes
+through them to the page.
+
+## Long tables
+
+The list keeps a table's columns and the top of each of its lines (`kit.Grid`), so that once a table has been drawn only its
+lines near the view are. That holds unless a cell has a formula or a picture, which may still change width: such a table is
+set whole each time.
+
 ## The rest
 
-- `LoadedDoc.load`, `.keeping(old)`, `.title()`, `modified(path)`, `of_text(text)`
+- `LoadedDoc.load`, `.keeping(old)`, `.title()`, `modified(path)`
 - `find(mut doc, query)`, `details_around(block, text)`, `row_texts`, `kept_rows`
-- `scroll_key`, `rows_key`, `row_key`, `row_name`: the names scripts and focus use
+- `scroll_key`, `rows_key`, `row_key`: the names scripts and focus use
 - `Zoomed`, `every_picture`, `image`, `label`, `edge`: for the picture preview
 - `Wanted.key(palette)`: where `media` keeps it
 
