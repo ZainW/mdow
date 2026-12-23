@@ -232,6 +232,7 @@ pub fn Notion.follow(mut n: Notion, on: bool) -> bool needs { std.sys.Fs } {
 
 pub fn Notion.turn_on(mut n: Notion) { n.st.on = true }
 pub fn Notion.is_on(n: Notion) -> bool { n.st.on }
+pub fn Notion.now(n: Notion) -> i64 { n.unix }
 pub fn Notion.revision(n: Notion) -> u64 { n.revision }
 pub fn Notion.status(n: Notion) -> Status { n.st.status }
 pub fn Notion.library(n: Notion) -> view library.Library { n.library }
