@@ -866,7 +866,7 @@ priv fn Actor.ensure_session(mut a: Actor, w: World, ears: Ears, client: compani
     let rules = companion.logic.session_permissions(directory, w.pages)
     let id = client.create_session(directory, model, rules) catch { companion.client.HttpError { message, .. } => fail companion.types.Failed { message } }
     // Older 2.x servers may lack session instructions; the permission rules still apply.
-    let _ = (try client.set_instructions(id, "mdow", companion.logic.instructions(.OpenCode, directory, w.pages))).is_ok()
+    let _ = (try client.set_instructions(id, "mdow", companion.logic.session_instructions(directory, w.pages))).is_ok()
     a.generation += 1
     let generation = a.generation
     let _ = ears.listen.send(.To { client: client.clone(), directory: directory.clone(), generation })
@@ -1158,6 +1158,7 @@ priv fn Actor.begin_chat(mut a: Actor, w: World, ears: Ears, agent: companion.ag
     // The mode that keeps the agent to reading and reviewed edits, where it has modes.
     if agent.mode() is .Some(mode) {
         let modes = [companion.acp.string(m, "id") for m in companion.acp.array(companion.acp.field(reply, "modes"), "availableModes")]
+        modes.retain { id => !id.is_empty() }
         if !modes.is_empty() && !modes.contains(mode) {
             fail companion.types.Failed { message: "This version of ${agent.name()} has no read-only mode, so Mdow won’t run it." }
         }

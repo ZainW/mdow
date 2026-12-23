@@ -64,6 +64,7 @@ fn Rig.settle(mut r: Rig, move tx: Tx) {
             .Blur => r.later.push(.Blur)
             .ScrollIntoView(key) => r.later.push(.ScrollIntoView(move key))
             .ScrollIntoViewIn(view_key, key) => r.later.push(.ScrollIntoViewIn(move view_key, move key))
+            .ScrollTo(key, y) => r.later.push(.ScrollTo(move key, y))
             other => r.asked.push(move other)
         }
     }
@@ -244,6 +245,9 @@ fn reach<M: std.Clone>(mut w: ui.Scene<M>, e: Effect) {
         .Blur => w.focus_now(ui.Id.none())
         .ScrollIntoView(key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
         .ScrollIntoViewIn(_, key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
+        .ScrollTo(key, y) => if element(w, key) is .Some(id) && w.scroll_range_for(id.bits) is .Some(range) {
+            if w.eph.scroll_by(id, y - w.scroll_of(id), range.most, w.now_ns) { w.scroll_moved = true }
+        }
         _ => {}
     }
 }

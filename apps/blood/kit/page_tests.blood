@@ -266,6 +266,55 @@ test "find's match is centred inside a row taller than the view" {
     assert near(r.top(0, 30), 288.0 - 1680.0)
 }
 
+test "a jump to the middle glides, from two views away at most, and lands on the row" {
+    let r = rig([numbered(500)], 600.0)
+    r.a.sides[0].list.scroll_center(300)
+    let _ = r.frame(16)
+    // By rows: how far down the page they are changes as they turn out lower than the guess of 30.
+    let from = r.a.sides[0].list.top_row()
+    let was = from
+    let frames: u64 = 0
+    while r.frame(16) && frames < 100 {
+        let now = r.a.sides[0].list.top_row()
+        assert now >= was
+        was = now
+        frames += 1
+    }
+    assert near(r.top(0, 300), 288.0)
+    assert was == 288
+    // Two views of 600.
+    assert from > 230 && from < 260
+    assert frames > 10 && frames < 60
+    // The wheel takes over from where it is.
+    r.a.sides[0].list.scroll_center(0)
+    for _ in 0..4 { let _ = r.frame(16) }
+    let there = r.a.sides[0].list.offset()
+    r.send(.Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: 24.0, precise: true })
+    let _ = r.settle()
+    assert std.f32.abs(r.a.sides[0].list.offset() - there - 24.0) < 0.6
+}
+
+test "a window that moves nothing jumps there, and so does a page told to arrive" {
+    let r = rig([numbered(500)], 600.0)
+    r.w.prefer(.Instant)
+    r.a.sides[0].list.scroll_center(300)
+    for _ in 0..4 { let _ = r.frame(0) }
+    assert near(r.top(0, 300), 288.0)
+    r.w.prefer(.Full)
+    r.a.sides[0].list.scroll_center(100)
+    r.a.sides[0].list.arrive()
+    for _ in 0..4 { let _ = r.frame(0) }
+    assert near(r.top(0, 100), 288.0)
+}
+
+test "a step moves the page at once" {
+    let r = rig([numbered(500)], 600.0)
+    assert r.a.sides[0].list.step_by(40.0)
+    assert r.a.sides[0].list.offset() == 40.0
+    assert r.a.sides[0].list.step_by(-100.0)
+    assert !r.a.sides[0].list.step_by(-40.0)
+}
+
 test "two lists scroll and select apart" {
     let r = rig([numbered(400), numbered(400)], 600.0)
     r.send(.Wheel { x: 450.0, y: 50.0, dx: 0.0, dy: 240.0, precise: true })

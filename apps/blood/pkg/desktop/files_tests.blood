@@ -25,7 +25,7 @@ priv fn portal_address(path: str) -> str needs { std.sys.Fs, std.sys.Clock } fai
 }
 
 test "file actions and launch handover go through a private D-Bus session" {
-    provide { std.sys.Host, std.os.Libc, dbus.Kernel, dbus.Dial.Live } {
+    provide { std.sys.Host, std.os.Libc, dbus.Kernel, dbus.Dial.Live, std.tasks.PoolTasks } {
         let folder = std.r#test.TempDir.with_prefix("mdow-portal")?
         defer folder.close_quiet()
         let child = std.sys.command("dbus-run-session")
@@ -49,11 +49,31 @@ test "file actions and launch handover go through a private D-Bus session" {
             reveal_path("/fictional/a #+.md")?
             let look = appearance()?
             assert look.dark() == .Some(true) && look.reduced() == .Some(true)
+            assert followed() == [.Dark(true), .Reduced(true), .Dark(false)]
             let second = single_instance(App { id: "com.example.Existing", name: "Existing" }, ["--new-window", "a b.md"], "/fictional/launch")?
             assert reject_second(move second)
             assert std.sys.Fs.read_text(folder.join("handover")?)? == "handed over"
         }
     }
+}
+
+/// What following the desktop's look tells until it goes light, told to stop from another thread.
+priv fn followed() -> Vec<Event>
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let over = std.sync.Channel.unbounded<bool>()
+    let bells = std.sync.Channel.unbounded<std.sys.Waker>()
+    let said = std.sync.Channel.unbounded<Event>()
+    let out: Vec<Event> = []
+    scope {
+        let bus = fork { let _: Option<()> = try follow(over, bells) { move e => let _ = said.send(move e) } }
+        for _ in 0..3 { if said.recv_timeout(5 * SECOND) is .Ok(e) { out.push(move e) } }
+        leave(over, bells)
+        bus.join_ok()
+    }
+    over.release()
+    said.release()
+    bells.close_drain { move b => b.release() }
+    out
 }
 
 priv fn reject_second(move station: Option<Station>) -> bool needs { std.os.Libc, std.sys.Poll, std.sys.Net } {

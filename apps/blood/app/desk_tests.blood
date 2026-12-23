@@ -13,3 +13,40 @@ test "a closed window's last job still reaches the companion's service" {
         assert d.jobs().is_empty()
     }
 }
+
+test "the Settings window is put away and comes back as it was" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        d.open(mdow.windows.MAIN, [])
+        d.shared.windows.open_panel(.Settings)
+        assert d.open_asked().is_empty()
+        let .Some(i) = d.find(mdow.windows.SETTINGS) else { assert false; return }
+        d.windows[i].notion_token = kit.SecretInput.new("ntn_half")
+        d.windows[i].themes_shown = .Some(true)
+        d.windows[i].stood = 240.0
+        d.close(mdow.windows.SETTINGS)
+        assert d.windows[i].hidden
+        assert !d.quitting
+
+        d.shared.windows.open_panel(.Settings)
+        // A window that has to open can't come forward yet.
+        assert d.open_asked().is_empty()
+        assert d.windows.len() == 2
+        assert !d.windows[i].hidden
+        assert d.windows[i].notion_token.with_text({ t => t == "ntn_half" }) && d.windows[i].themes_shown == .Some(true)
+        assert d.effects.len() == 1 && d.effects[0].0 == mdow.windows.SETTINGS && d.effects[0].1 is .ScrollTo(_, _)
+        d.shared.windows.open_panel(.Settings)
+        assert d.open_asked() == [mdow.windows.SETTINGS]
+    }
+}
+
+test "last session's tabs come back, but for files that are gone" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let here = temp.join("here.md")?
+        std.sys.write_text(here, "# Here\n")?
+        assert last_session(data.prefs.Prefs {}).is_empty()
+        assert last_session(data.prefs.Prefs { session: [[here.clone(), temp.join("gone.md")?]] }) == [here]
+    }
+}

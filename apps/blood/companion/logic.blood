@@ -27,6 +27,11 @@ pub const NOTION_INSTRUCTIONS: str = """
     - Reply concisely in Markdown.
     """
 
+/// The instructions a session of OpenCode's gets.
+pub fn session_instructions(directory: str, notion: str) -> str {
+    if about_notion(directory, notion) { NOTION_INSTRUCTIONS } else { INSTRUCTIONS }
+}
+
 /// The instructions an ACP agent gets with its first prompt: it has no other way to take them.
 pub fn instructions(agent: companion.agents.Agent, directory: str, notion: str) -> str {
     if about_notion(directory, notion) {

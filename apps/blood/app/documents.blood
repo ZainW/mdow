@@ -280,9 +280,8 @@ pub fn App.scroll_document(mut s: App, by: f32) -> bool {
     let .Some(d) = s.here().doc else { return false }
     if d.error.is_some() { return false }
     let id = s.here().id
-    let now = s.clock
     let moved = false
-    let _ = s.pane_mut(id) { mut p => moved = p.list.scroll_by(by, now) }
+    let _ = s.pane_mut(id) { mut p => moved = p.list.step_by(by) }
     moved
 }
 
