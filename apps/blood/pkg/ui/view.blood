@@ -1426,6 +1426,8 @@ pub fn View.scope<Msg, Child>(
     require_scope_closed(child.open.len(), start_open, child.memo.stack.len(), child.scopes.len(), start_scopes + 1)
     let child_msgs = move child.msgs
     child.msgs = []
+    let child_told = move child.told
+    child.told = []
     let child_reply = move child.reply
     child.reply = .None
     let child_consumed = child.request_consumed
@@ -1442,8 +1444,11 @@ pub fn View.scope<Msg, Child>(
             has_reply = true
         }
     }
+    // What the scope told goes last, so that `wrap` is called in one place.
+    let told_from = child_msgs.len()
+    for cm in move child_told { child_msgs.push(move cm) }
     if !child_msgs.is_empty() {
-        let msg_count = if has_reply { child_msgs.len() - 1 } else { child_msgs.len() }
+        let msg_count = if has_reply { told_from - 1 } else { told_from }
         if msg_count > 0 {
             require_msg_count(msg_base, msg_count)
             let base_u32 = msg_base.to_u32()
@@ -1455,7 +1460,9 @@ pub fn View.scope<Msg, Child>(
         let i: u64 = 0
         for cm in move child_msgs {
             let wrapped = wrap(move cm)
-            if has_reply && i == msg_count {
+            if i >= told_from {
+                v.told.push(move wrapped)
+            } else if has_reply && i == msg_count {
                 v.reply = .Some(move wrapped)
             } else {
                 v.msgs.push(move wrapped)

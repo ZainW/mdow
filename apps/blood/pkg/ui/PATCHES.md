@@ -241,7 +241,8 @@ Blood:
 - `View.last_rect(id)` answers like `rect_of` and never asks for a draw: `kit.rows` notes with it
   where each row's texts stand, for finding the letter under the pointer.
 - `View.tell(msg)` sends `msg` to `on` once the frame is laid out, by the queue `Cmds.after` uses
-  with no delay. A draw run to look something up (an input probe) tells nothing.
+  with no delay. A draw run to look something up (an input probe) tells nothing. What is told inside
+  a `View.scope` goes through its `wrap` like the scope's other messages.
 
 `kit.rows` uses the last three: it asks each built row's size, and tells its `Rows` when one differs
 from the index.
