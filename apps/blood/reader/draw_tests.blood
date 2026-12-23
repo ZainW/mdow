@@ -99,12 +99,19 @@ test "details and copy answer a press" {
 }
 
 test "a link is followed and all of a document is copied as its text" {
-    let r = reading("[Tides](tides.md)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n<details>\n<summary>More</summary>\n\nhidden\n\n</details>\n\nEnd.\n")
+    let text = "[Tides](tides.md)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n<details>\n<summary>More</summary>\n\nhidden\n\n</details>\n\n"
+    let r = reading("${text}End.\n")
     r.click("Tides")
     assert r.s.followed == "tides.md"
     r.s.selection.select_all(1)
     r.settle()
-    assert r.s.selection.text() == "Tides\nA\nB\n1\n2\nMore\nhidden\nEnd."
+    assert r.s.selection.text() == "Tides\nA\tB\n1\t2\nMore\nEnd."
+
+    // When some rows are offscreen, Select All uses the entire document's plain text.
+    let long = reading("${text}${"---\n\n".repeat(100)}End.\n")
+    long.s.selection.select_all(1)
+    long.settle()
+    assert long.s.selection.text() == "Tides\nA\nB\n1\n2\nMore\nhidden\nEnd."
 }
 
 test "part of a document is copied as it's drawn" {
