@@ -323,6 +323,32 @@ first. A view behind a modal's backdrop is still left alone.
 A square quad covered both pixels whose centres its edges fell on, so a half-point rule that starts
 between two pixels was drawn two pixels thick. The test is half open now: each edge goes to one side.
 
+## A window before its graphics card (`linux/paint_linux.c`, `wgpu_linux.c`, `wayland_linux.c`, `shell_linux.c`)
+
+Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the first frame.
+
+- `blood_ui_warm_up`, which an app calls as soon as it knows it will open a window, starts a thread
+  that makes the instance, then waits for the window and makes the rest. `ui_gpu_create` takes that
+  thread over; an app that never calls it gets its card the old way, before the window's first frame.
+- Until the card is ready, frames are painted on the processor into `wl_shm` pages by
+  `paint_linux.c`: the shaders' own arithmetic, blended as the card blends into an sRGB target.
+  `ui_gpu_render_scene` is in two halves for it, so both follow one list of draws.
+- `paint_can` says which frames it paints: plain rectangles with their corners, borders and shadows,
+  and letters. Strokes, pictures, triangles, colour glyphs, letters on the move, scales under 1 and
+  very large shadows make a frame wait for the card, as every frame did.
+- The hand-over is in the window's poll (`settle_gpu`): the card draws the frame that's on the screen
+  again, and no page is attached after that.
+- With no card for the window it closes, and `blood_ui_cardless` tells why. A painted page isn't
+  shown until it's known that there is a card (`card_is_sure`, `card_found`).
+- `shaders.wgsl.inc`: a pixel's point comes from its own position, not from a varying, which each
+  card rounds its own way; and a letter's full coverage is exactly full.
+- X11 windows wait for the card as before.
+
+## Whether text is in cells (`host/text.blood`, `slab/layout.blood`)
+
+Every layout asked for the metrics of the body font at 13 points to learn whether it was in a
+terminal. In a window that's known, and asking loaded the system's font, and Fontconfig to find it.
+
 ## Descriptors, several windows and the app id on Linux (`linux/shell_linux.c`, `wayland_linux.c`, `app/runner.blood`)
 
 - `blood_ui_watch_fd` returned 0, so `Shell.fd` fell back to waking the app every 4 ms, and each wake

@@ -90,6 +90,13 @@ fn to_ndc(pt: vec2<f32>) -> vec4<f32> {
     return vec4<f32>((pt.x / vp.x) * 2.0 - 1.0, 1.0 - (pt.y / vp.y) * 2.0, 0.0, 1.0);
 }
 
+// The point at a pixel's centre. A varying would be off by however far the card moved the corners to
+// its own grid, and rounded its own way: too little to see, but enough to dither a pixel or not, and
+// paint_linux.c, which draws the same, could follow no card in it.
+fn point_at(pos: vec4<f32>) -> vec2<f32> {
+    return pos.xy * (1.0 / max(u.scale, 1e-4));
+}
+
 // Per-instance scissor clip in points: all-zero is none, and one with no area hides the instance.
 fn clipped(c: vec4<f32>, pt: vec2<f32>) -> bool {
     if (all(c == vec4<f32>(0.0))) { return false; }
@@ -218,8 +225,7 @@ fn ign_dither_srgb(pixel_pos: vec2<f32>, premul: vec4<f32>) -> vec3<f32> {
 
 struct QuadVOut {
     @builtin(position) pos: vec4<f32>,
-    @location(0) pt: vec2<f32>,
-    @location(1) @interpolate(flat) iid: u32,
+    @location(0) @interpolate(flat) iid: u32,
 }
 
 @vertex
@@ -235,8 +241,7 @@ fn quad_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
         vec2<f32>(hi.x, lo.y), vec2<f32>(hi.x, hi.y), vec2<f32>(lo.x, hi.y),
     );
     var out: QuadVOut;
-    out.pt = corners[vid];
-    out.pos = to_ndc(out.pt);
+    out.pos = to_ndc(corners[vid]);
     out.iid = iid;
     return out;
 }
@@ -244,19 +249,20 @@ fn quad_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
 @fragment
 fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
     let q = quads[in.iid];
+    let pt = point_at(in.pos);
     let fill = f16x4(q.fill);
     let aa = 0.5 / max(u.scale, 1.0);
     var clip_cov = 1.0;
     if ((q.flags & 32u) != 0u) {
         let cslot = q.flags >> 16u;
         if (cslot >= arrayLength(&clips)) { discard; }
-        clip_cov = clip_coverage(clips[cslot], in.pt, aa);
+        clip_cov = clip_coverage(clips[cslot], pt, aa);
         if (clip_cov <= 0.0005) { discard; }
-    } else if (clipped(q.clip, in.pt)) {
+    } else if (clipped(q.clip, pt)) {
         discard;
     }
     let half_sz = q.rect.zw * 0.5;
-    let p = in.pt - (q.rect.xy + half_sz);
+    let p = pt - (q.rect.xy + half_sz);
     let r4 = f16x4(q.radii);
     let rad = quad_corner_radius(p, r4);
     let max_rad = max(max(r4.x, r4.y), max(r4.z, r4.w));
@@ -316,7 +322,7 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
         }
         var col = fill * fill_cov;
         if (lit.z > 0.0005) {
-            let ny = clamp((in.pt.y - q.rect.y) / max(q.rect.w, 1.0), 0.0, 1.0);
+            let ny = clamp((pt.y - q.rect.y) / max(q.rect.w, 1.0), 0.0, 1.0);
             let sheen = exp(-ny * 5.2) * lit.z * fill_cov;
             col = vec4<f32>(col.rgb + hi * sheen, clamp(col.a + sheen * 0.4, 0.0, 1.0));
         }
@@ -348,8 +354,8 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
         if (fill_cov <= 0.0005) { discard; }
         let gsh = f16x4(q.shadow);
         let gb = f16x4(q.border);
-        let tx = clamp((in.pt.x - q.rect.x) / max(q.rect.z, 1.0), 0.0, 1.0);
-        let ty = clamp((in.pt.y - q.rect.y) / max(q.rect.w, 1.0), 0.0, 1.0);
+        let tx = clamp((pt.x - q.rect.x) / max(q.rect.z, 1.0), 0.0, 1.0);
+        let ty = clamp((pt.y - q.rect.y) / max(q.rect.w, 1.0), 0.0, 1.0);
         let t = select(tx, ty, gsh.x > 0.5);
         let grad = mix(fill, f16x4(q.second_ink), t);
         var ra = 0.0;
@@ -394,18 +400,19 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
 @fragment
 fn vibrancy_fs(in: QuadVOut) -> @location(0) vec4<f32> {
     let q = quads[in.iid];
+    let pt = point_at(in.pos);
     let aa = 0.5 / max(u.scale, 1.0);
     var clip_cov = 1.0;
     if ((q.flags & 32u) != 0u) {
         let cslot = q.flags >> 16u;
         if (cslot >= arrayLength(&clips)) { discard; }
-        clip_cov = clip_coverage(clips[cslot], in.pt, aa);
+        clip_cov = clip_coverage(clips[cslot], pt, aa);
         if (clip_cov <= 0.0005) { discard; }
-    } else if (clipped(q.clip, in.pt)) {
+    } else if (clipped(q.clip, pt)) {
         discard;
     }
     let half_sz = q.rect.zw * 0.5;
-    let p = in.pt - (q.rect.xy + half_sz);
+    let p = pt - (q.rect.xy + half_sz);
     let r4 = f16x4(q.radii);
     let rad = quad_corner_radius(p, r4);
     let max_rad = max(max(r4.x, r4.y), max(r4.z, r4.w));
@@ -422,14 +429,13 @@ fn vibrancy_fs(in: QuadVOut) -> @location(0) vec4<f32> {
 struct GlyphVOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) pt: vec2<f32>,
-    @location(2) @interpolate(flat) color: vec4<f32>,
-    @location(3) @interpolate(flat) clip_ix: u32,
+    @location(1) @interpolate(flat) color: vec4<f32>,
+    @location(2) @interpolate(flat) clip_ix: u32,
     // The pixel's place in the glyph's bitmap, in texels from its top left.
-    @location(4) cell: vec2<f32>,
+    @location(3) cell: vec2<f32>,
     // How far right of and below the pixel grid the glyph sits, 0..1 pixels: zero for text at rest.
-    @location(5) @interpolate(flat) frac: vec2<f32>,
-    @location(6) @interpolate(flat) size: vec2<f32>,
+    @location(4) @interpolate(flat) frac: vec2<f32>,
+    @location(5) @interpolate(flat) size: vec2<f32>,
 }
 
 // Corner vid of the two triangles (0,0) (1,0) (0,1) and (1,0) (1,1) (0,1) covering a unit square.
@@ -451,8 +457,7 @@ fn glyph_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) 
     let uvs = unpack2x16float(g.uv_size);
     var out: GlyphVOut;
     out.cell = o * sz + o * grow;
-    out.pt = (px0 + out.cell) / max(u.scale, 1e-4);
-    out.pos = to_ndc(out.pt);
+    out.pos = to_ndc((px0 + out.cell) / max(u.scale, 1e-4));
     out.uv = unpack2x16float(g.uv_pos) + o * uvs + o * grow * (uvs / max(sz, vec2<f32>(1.0)));
     out.color = f16x4(g.color);
     out.clip_ix = g.clip_ix;
@@ -481,6 +486,8 @@ fn txb_srgb_cov(a: f32, ink_lin: f32, ink_srgb: f32, bg_srgb: f32) -> f32 {
 // sRGB-blend inverse across light backdrops (pol == 1) and dark backdrops (pol == 2).
 fn txb_text_coverage(cov: f32, luminance: f32, pol: u32) -> f32 {
     let a = clamp(cov, 0.0, 1.0);
+    // All ink is all ink: worked out below it's a hair more or less, as a card rounds.
+    if (a >= 1.0) { return 1.0; }
     let ink_lin = clamp(luminance, 0.0, 1.0);
     let ink_srgb = txb_srgb_encode(ink_lin);
     if (pol == 1u) { return txb_srgb_cov(a, ink_lin, ink_srgb, 0.94); }
@@ -492,17 +499,18 @@ fn txb_text_coverage(cov: f32, luminance: f32, pol: u32) -> f32 {
 @fragment
 fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
     var coverage_scale = 1.0;
+    let pt = point_at(in.pos);
     let pol = in.clip_ix >> 30u;
     let slot = in.clip_ix & 0xFFFFu;
     if (slot < arrayLength(&clips)) {
         let cr = clips[slot];
-        let cc = clip_coverage(cr, in.pt, 0.5 / max(u.scale, 1.0));
+        let cc = clip_coverage(cr, pt, 0.5 / max(u.scale, 1.0));
         if (cc <= 0.0005) { discard; }
         coverage_scale = cc;
         let box = cr.rect;
         let feather = (in.clip_ix >> 16u) & 0x3FFFu;
         if (feather != 0u) {
-            let edge = min(in.pt.y - box.y, box.y + box.w - in.pt.y);
+            let edge = min(pt.y - box.y, box.y + box.w - pt.y);
             coverage_scale = coverage_scale * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
         }
     }

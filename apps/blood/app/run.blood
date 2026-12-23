@@ -190,6 +190,10 @@ pub shareable extern service Wake {
     fn name(id: [u8]) -> u64 = "blood_ui_set_app_id"
     /// Has Ctrl+Q sent on as a key like any other: the host would only close the window in front.
     fn take_quit_key(on: u64) = "blood_ui_app_takes_quit_key"
+    /// Gets the graphics card ready on a thread of its own, for the window that's about to be opened.
+    fn warm_up() = "blood_ui_warm_up"
+    /// Whether a window closed because no graphics card could draw it.
+    fn cardless() -> u64 = "blood_ui_cardless"
 }
 
 /// An event the toolkit has no meaning for, so it only wakes the loop.
@@ -267,11 +271,16 @@ priv fn no_fonts() -> u8 needs { std.sys.Stdio } {
     2
 }
 
+priv fn no_window() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Couldn’t open a window.")
+    2
+}
+
 /// One turn after another until the main window closes.
 priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
               orders: std.sync.Channel<companion.service.Order>
               replies: std.sync.Channel<Reply>, move steps: Vec<mdow.actions.Step>, signals: std.sys.SignalWatcher) -> u8
-    needs { std.sys.Signals, ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll } {
+    needs { std.sys.Signals, ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, Wake } {
     let next_step: u64 = 0
     let step_at: u64 = 1_000_000_000
     loop {
@@ -310,11 +319,11 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         perform(mut d, mut r, jobs)
         if next_step < steps.len() { d.wake = .Some(std.num.min(d.wake ?? step_at, step_at)) }
         if d.quitting { return d.code }
-        if !turn(mut r, mut d) { return if d.fontless { no_fonts() } else { 0 } }
-        if r.open_error_count() != 0 {
-            std.sys.Stdio.eprintln("Couldn’t open a window.")
-            return 2
+        if !turn(mut r, mut d) {
+            if d.fontless { return no_fonts() }
+            return if Wake.cardless() != 0 { no_window() } else { 0 }
         }
+        if r.open_error_count() != 0 { return no_window() }
     }
 }
 
@@ -349,10 +358,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     r.wake_now()
     let opened = turn(mut r, mut d)
     if d.fontless { return no_fonts() }
-    if !opened || !r.is_open(mdow.windows.MAIN) {
-        std.sys.Stdio.eprintln("Couldn’t open a window.")
-        return 2
-    }
+    if !opened || !r.is_open(mdow.windows.MAIN) { return no_window() }
     let host = r.window_handle(mdow.windows.MAIN)
     let jobs = std.sync.Channel.unbounded<Errand>()
     let replies = std.sync.Channel.unbounded<Reply>()

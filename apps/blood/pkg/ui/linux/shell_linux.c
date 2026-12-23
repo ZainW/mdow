@@ -453,6 +453,27 @@ UI_LINUX_INTERNAL void set_size(LinuxShell *s, uint32_t w, uint32_t h) {
     push(s, (HostEvent){ .kind = EV_RESIZE, .a = (int32_t)(w * 16u), .b = (int32_t)(h * 16u), .t_ns = mono_ns() });
 }
 
+// A window was opened that no card could draw: it closed before it showed anything.
+static atomic_bool g_cardless;
+uint64_t blood_ui_cardless(void) { return atomic_load_explicit(&g_cardless, memory_order_acquire) ? 1uLL : 0uLL; }
+
+// The renderer's own thread is done: the loop wakes, and settles it.
+UI_LINUX_INTERNAL void ui_linux_card_ready(void *ctx) { signal_wake((LinuxShell *)ctx); }
+
+// Hands the window over to its card as soon as that's ready, with the frame that's on the screen.
+static void settle_gpu(LinuxShell *s) {
+    if (!s->gpu || !ui_gpu_waits(s->gpu) || atomic_load_explicit(&s->dead, memory_order_acquire)) return;
+    if (!ui_gpu_settle(s->gpu)) {
+        fprintf(stderr, "ui linux: no graphics card can draw this window\n");
+        atomic_store_explicit(&g_cardless, true, memory_order_release);
+        shell_die(s);
+        return;
+    }
+    if (ui_gpu_waits(s->gpu)) return;
+    wayland_drop_pages(s, false);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+}
+
 // The compositor or X server has gone: tell the host to quit, once, and never poll the dead fd again.
 UI_LINUX_INTERNAL void shell_die(LinuxShell *s) {
     pthread_mutex_lock(&s->mu);
@@ -711,6 +732,8 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
         const char *wl = getenv("WAYLAND_DISPLAY");
         const char *x = getenv("DISPLAY");
         ok = (wl && wl[0] && open_wayland(s)) || (x && x[0] && open_x11(s));
+        // Nothing may be left running that no window will ever join.
+        if (!ok) ui_gpu_cool();
         if (!ok) fprintf(stderr, "ui linux: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) display to open a window on\n");
     }
     if (!ok) {
@@ -946,6 +969,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
     if (!s->dead) {
         if (s->kind == UI_SURFACE_WAYLAND) {
             wayland_dispatch_pending(s);
+            settle_gpu(s);
         } else {
             pump_x11(s);
             if (xcb_connection_has_error(s->xcb)) shell_die(s);
@@ -1527,6 +1551,7 @@ static uint64_t present_scene(
     linux_oob_filter_free(&oob_owned);
     // No frame, no commit: the compositor will never answer this request.
     if (us == 0 && s->kind == UI_SURFACE_WAYLAND) wayland_drop_frame(s);
+    if (s->pages && !ui_gpu_waits(s->gpu)) wayland_drop_pages(s, false);
     if (s->kind == UI_SURFACE_WAYLAND && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
         shell_die(s);
     }
@@ -2318,6 +2343,10 @@ uint64_t blood_ui_unwatch_fd(uint64_t watch) {
 // Whether Ctrl+Q goes to the app as a key, for one that has several windows and its own way to quit.
 void blood_ui_app_takes_quit_key(uint64_t on) { atomic_store_explicit(&g_app_takes_quit_key, on != 0uLL, memory_order_release); }
 
+// Gets the graphics card ready for a window that's about to be opened, while the caller does what
+// else it has to. The window's frames are painted without it until it is.
+void blood_ui_warm_up(void) { ui_gpu_warm(); }
+
 // The id every window opened from now on gives its desktop, which finds the app's name and icon by it.
 uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len) {
     if (!id || len >= sizeof(g_app_id)) return 0uLL;
@@ -2666,6 +2695,8 @@ uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
 uint64_t blood_ui_rearm_fd(uint64_t watch) { (void)watch; return 0u; }
 void blood_ui_app_takes_quit_key(uint64_t on) { (void)on; }
 uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len) { (void)id; (void)len; return 0uLL; }
+void blood_ui_warm_up(void) {}
+uint64_t blood_ui_cardless(void) { return 0uLL; }
 uint64_t blood_ui_unwatch_fd(uint64_t watch) { (void)watch; return 0u; }
 uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;

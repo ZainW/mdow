@@ -1077,6 +1077,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         uint32_t bind_ver = ver < 4u ? ver : 4u;
         s->wl_comp = wl_registry_bind(reg, name, &wl_compositor_interface, bind_ver);
         if (s->wl_comp) s->wl_comp_ver = bind_ver;
+    } else if (strcmp(iface, wl_shm_interface.name) == 0 && !s->wl_shm) {
+        s->wl_shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
     } else if (strcmp(iface, xdg_wm_base_interface.name) == 0 && !s->xdg_base) {
         s->xdg_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, ver < 2u ? ver : 2u);
         if (s->xdg_base) xdg_wm_base_add_listener(s->xdg_base, &wm_l, s);
@@ -1140,6 +1142,80 @@ static void app_id_of(const char *title, char *out, size_t cap) {
     out[o] = 0;
 }
 
+// ---- Frames painted on the processor ------------------------------------------------------------
+
+// Frees the pages the compositor is done with, and the ones it isn't when the window is going.
+UI_LINUX_INTERNAL void wayland_drop_pages(LinuxShell *s, bool lent_too) {
+    for (WlPage **at = &s->pages; *at;) {
+        WlPage *p = *at;
+        if (p->lent && !lent_too) { at = &p->next; continue; }
+        *at = p->next;
+        wl_buffer_destroy(p->buf);
+        munmap(p->px, (size_t)p->w * p->h * 4u);
+        free(p);
+    }
+}
+
+static void page_release(void *d, struct wl_buffer *buf) {
+    (void)buf;
+    WlPage *p = d;
+    LinuxShell *s = p->shell;
+    p->lent = false;
+    if (s->gpu && !ui_gpu_waits(s->gpu)) wayland_drop_pages(s, false);
+}
+static const struct wl_buffer_listener page_l = { .release = page_release };
+
+// The page to paint next, first in the list: one of the right size that nobody reads, or a new one.
+static uint32_t *wayland_page(void *ctx, uint32_t w, uint32_t h) {
+    LinuxShell *s = ctx;
+    for (WlPage **at = &s->pages; *at; at = &(*at)->next) {
+        WlPage *p = *at;
+        if (p->lent || p->w != w || p->h != h) continue;
+        *at = p->next;
+        p->next = s->pages;
+        s->pages = p;
+        return p->px;
+    }
+    // Pages of a size the window no longer has.
+    wayland_drop_pages(s, false);
+    size_t len = (size_t)w * h * 4u;
+    if (!s->wl_shm || len > INT32_MAX) return NULL;
+    WlPage *p = calloc(1, sizeof(WlPage));
+    if (!p) return NULL;
+    *p = (WlPage){ .shell = s, .w = w, .h = h, .px = MAP_FAILED };
+    int fd = memfd_create("ui-frame", MFD_CLOEXEC);
+    if (fd >= 0 && ftruncate(fd, (off_t)len) == 0) {
+        p->px = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        struct wl_shm_pool *pool = p->px != MAP_FAILED ? wl_shm_create_pool(s->wl_shm, fd, (int32_t)len) : NULL;
+        if (pool) {
+            p->buf = wl_shm_pool_create_buffer(pool, 0, (int32_t)w, (int32_t)h, (int32_t)(w * 4u), WL_SHM_FORMAT_XRGB8888);
+            wl_shm_pool_destroy(pool);
+        }
+    }
+    if (fd >= 0) close(fd);
+    if (!p->buf) {
+        if (p->px != MAP_FAILED) munmap(p->px, len);
+        free(p);
+        return NULL;
+    }
+    wl_buffer_add_listener(p->buf, &page_l, p);
+    p->next = s->pages;
+    s->pages = p;
+    return p->px;
+}
+
+static bool wayland_show_page(void *ctx) {
+    LinuxShell *s = ctx;
+    WlPage *p = s->pages;
+    if (!p) return false;
+    p->lent = true;
+    wl_surface_attach(s->wl_surf, p->buf, 0, 0);
+    if (s->wl_comp_ver >= 4u) wl_surface_damage_buffer(s->wl_surf, 0, 0, INT32_MAX, INT32_MAX);
+    else wl_surface_damage(s->wl_surf, 0, 0, INT32_MAX, INT32_MAX);
+    wl_surface_commit(s->wl_surf);
+    return true;
+}
+
 UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     while (s->activation_requests) wl_activation_destroy(&s->activation_requests);
     free(s->activation_ready);
@@ -1190,6 +1266,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     s->out_n = 0;
     s->active_out = 0;
     s->has_active_out = false;
+    wayland_drop_pages(s, true);
+    if (s->wl_shm) { wl_shm_destroy(s->wl_shm); s->wl_shm = NULL; }
     if (s->deco_mgr) { zxdg_decoration_manager_v1_destroy(s->deco_mgr); s->deco_mgr = NULL; }
     if (s->xdg_base) { xdg_wm_base_destroy(s->xdg_base); s->xdg_base = NULL; }
     if (s->wl_comp) { wl_compositor_destroy(s->wl_comp); s->wl_comp = NULL; }
@@ -1286,7 +1364,10 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     float es = effective_scale(s);
     uint32_t gw = s->w_pt, gh = s->h_pt;
     ui_linux_wayland_gpu_dims(s, es, &gw, &gh, &es);
-    UiSurface sd = { .kind = UI_SURFACE_WAYLAND, .display = s->wl_dpy, .wl_surface = s->wl_surf };
+    UiSurface sd = {
+        .kind = UI_SURFACE_WAYLAND, .display = s->wl_dpy, .wl_surface = s->wl_surf,
+        .page = s->wl_shm ? wayland_page : NULL, .show = wayland_show_page, .ready = ui_linux_card_ready, .ctx = s,
+    };
     s->gpu = ui_gpu_create(&sd, gw, gh, es);
     if (!s->gpu) goto fail;
     s->kind = UI_SURFACE_WAYLAND;

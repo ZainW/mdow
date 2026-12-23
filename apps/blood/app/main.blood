@@ -20,6 +20,16 @@ fn find_fonts() -> Fonts needs { std.sys.Fs } fails { Invalid } {
 /// The folder paths on the command line are from.
 fn working_folder() -> str needs { std.sys.Fs } { std.sys.Fs.read_link("/proc/self/cwd") ?? "/" }
 
+/// Starts getting the graphics card ready while the settings and the document are read.
+fn warm_up() needs { Wake } {
+    Wake.warm_up()
+    // At its first large buffer the runtime asks the loader, once, whether there are other threads.
+    // Asked any later it would wait there until the card's drivers are loaded.
+    let first = Vec<u8>.with_capacity(262_144)
+    first.push(0)
+    assert first.len() == 1
+}
+
 fn start(args: Vec<str>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net
             std.sys.Poll, std.sys.Unix, std.sys.Signals, std.tasks.Tasks, ui.WindowHost, Work, data.platform.Desktop, Wake, std.os.Libc } fails { Invalid, std.sys.IoError } {
@@ -40,6 +50,7 @@ fn start(args: Vec<str>) -> u8
             .First(d) => door = move d
         }
     }
+    if !headless { warm_up() }
     let g = Shared.open(headless, opt.dark ?? false)
     if headless { return capture(move g, opt, fonts, std.sys.Env.var("MDOW_THEME") ?? "")? }
     if opt.scene.starts_with("notion") {
