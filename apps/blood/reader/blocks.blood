@@ -460,6 +460,7 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
                 ui.Reply.Send(reader.Msg.Menu(.Some(whole.clone()), ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)))
             } else { ui.Reply.Pass }
         }
+        v.input_pointer_only()
     }
 }
 

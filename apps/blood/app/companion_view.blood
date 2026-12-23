@@ -320,6 +320,7 @@ pub fn drawn(mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool {
     let again = mdow.companion_picker.drawn(mut s, w)
     if !s.companion.open || s.companion_panel.names.is_empty() { return again }
     if s.companion_panel.list.after_draw(mut w) { again = true }
+    if s.companion_panel.list.tabbed { s.companion_panel.follow = false }
     let at_end = s.companion_panel.list.total() - s.companion_panel.list.view_height() - s.companion_panel.list.offset() < 1.0
     if at_end && !s.companion_panel.list.moving() { s.companion_panel.follow = true }
     else if s.companion_panel.follow && !at_end { s.companion_panel.list.scroll_end(); again = true }

@@ -116,6 +116,8 @@ pub struct Rows {
     under: kit.Under = kit.Under.Page
     /// The row the pointer is over, for a list whose rows light (`RowsLook.rows_light`).
     pub over: Option<u32> = .None
+    /// The last frame scrolled to show what Tab went to.
+    pub tabbed: bool = false
     /// How far past an edge a drag is, and when it last scrolled the page.
     pull: f32 = 0.0
     pulled: u64 = 0
@@ -522,6 +524,20 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
         if l.heights.top(row) + within != l.at() { again = true }
         l.row = row
         l.within = within
+    }
+    // What Tab went to is brought into view, now and no further than it takes.
+    l.tabbed = false
+    if w.tabbed_into(l.node) is .Some(at) {
+        let above = at.y - box.y
+        let below = at.y + at.h - box.y - box.h
+        let by = if above < 0.0 { above } else if below > 0.0 { std.num.min<f32>(below, above) } else { 0.0 }
+        if by != 0.0 {
+            l.ask = .None
+            l.ease = .None
+            l.put(l.at() + units(by))
+            l.tabbed = true
+            again = true
+        }
     }
     if l.move_on(w.now_ns) { again = true }
     if l.show_bar(w.now_ns) { again = true }
