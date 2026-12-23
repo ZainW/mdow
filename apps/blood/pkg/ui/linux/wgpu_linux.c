@@ -1735,10 +1735,7 @@ typedef struct {
     uint32_t   px_q4;
     // ui_face_style_key of the slot it was made for: one file is many faces once it is variable.
     uint64_t   style_key;
-    FT_Face    ft;
-    hb_font_t *hb;
-    // SizedFont.fix (text_linux.c).
-    float      fix;
+    UiSizedFace face;
     uint64_t   last_use;
     bool       used;
 } MeasureSizedFont;
@@ -1746,9 +1743,11 @@ typedef struct {
 typedef struct {
     bool              inited;
     bool              failed;
-    FT_Library        ft;
+    UiOpenFaces       files;
     hb_buffer_t      *buf;
+    // Found when a text in one is first measured (find_system in text_linux.c).
     MeasureFaceFile   sys_faces[UI_FACE_USER];
+    bool              asked[UI_FACE_USER];
     MeasureRegFace    reg_faces[MEASURE_REG_CAP];
     MeasureSizedFont  fonts[MEASURE_FONT_CAP];
     uint64_t          clock;
@@ -1801,12 +1800,10 @@ static bool ui_measure_fc_find(const char *object, const char *name, int weight,
     return ok;
 }
 
-static bool ui_measure_resolve_spec(FT_Library ft, const char *name, size_t len, uint32_t weight, bool allow_alias, MeasureFaceFile *out) {
+static bool ui_measure_resolve_spec(const char *name, size_t len, uint32_t weight, bool allow_alias, MeasureFaceFile *out) {
     memset(out, 0, sizeof(*out));
     if (memchr(name, '/', len) != NULL) {
-        FT_Face probe = NULL;
-        if (FT_New_Face(ft, name, 0, &probe) == 0) {
-            FT_Done_Face(probe);
+        if (ui_face_opens(&g_measure.files, name)) {
             if (len < sizeof(out->path)) {
                 memcpy(out->path, name, len);
                 out->path[len] = '\0';
@@ -1829,23 +1826,23 @@ static bool ui_measure_ensure_init_locked(void) {
     if (g_measure.inited) return !g_measure.failed;
     g_measure.inited = true;
     g_measure.buf = hb_buffer_create();
-    if (!hb_buffer_allocation_successful(g_measure.buf) || FT_Init_FreeType(&g_measure.ft) != 0 || !FcInit()) {
+    if (!hb_buffer_allocation_successful(g_measure.buf) || FT_Init_FreeType(&g_measure.files.ft) != 0) {
         if (g_measure.buf) { hb_buffer_destroy(g_measure.buf); g_measure.buf = NULL; }
-        if (g_measure.ft) { FT_Done_FreeType(g_measure.ft); g_measure.ft = NULL; }
-        g_measure.failed = true;
-        return false;
-    }
-    for (uint32_t w = 0; w < 4u; w++) {
-        ui_measure_fc_find(FC_FAMILY, "sans-serif", ui_measure_fc_weight(w), false, &g_measure.sys_faces[w]);
-    }
-    ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
-    ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
-    ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
-    if (!g_measure.sys_faces[0].set) {
+        g_measure.files.ft = NULL;
         g_measure.failed = true;
         return false;
     }
     return true;
+}
+
+static const MeasureFaceFile *ui_measure_system_locked(uint32_t slot) {
+    MeasureFaceFile *ff = &g_measure.sys_faces[slot];
+    if (!g_measure.asked[slot]) {
+        g_measure.asked[slot] = true;
+        if (slot < 4u || slot == UI_FACE_LIGHT) ui_measure_fc_find(FC_FAMILY, "sans-serif", ui_measure_fc_weight(slot), false, ff);
+        else if (slot == UI_FACE_MONO || slot == UI_FACE_TABULAR_MONO) ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, ff);
+    }
+    return ff;
 }
 
 static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, uint32_t px_q4, const UiFaceStyle *st, float size_pt) {
@@ -1868,31 +1865,15 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, 
     }
     MeasureSizedFont *slot = &g_measure.fonts[free_ix < MEASURE_FONT_CAP ? free_ix : cold];
     if (slot->used) {
-        if (slot->hb) hb_font_destroy(slot->hb);
-        if (slot->ft) FT_Done_Face(slot->ft);
+        ui_face_drop(&slot->face);
         memset(slot, 0, sizeof(*slot));
     }
-    FT_Face ft_face = NULL;
-    if (FT_New_Face(g_measure.ft, ff->path, ff->face_ix, &ft_face) != 0) return NULL;
-    float fix = ui_face_set_size(ft_face, px_q4);
-    if (!(fix > 0.0f)) {
-        FT_Done_Face(ft_face);
-        return NULL;
-    }
-    ui_face_apply_axes(g_measure.ft, ft_face, st, size_pt);
-    hb_font_t *hb = hb_ft_font_create_referenced(ft_face);
-    if (!hb) {
-        FT_Done_Face(ft_face);
-        return NULL;
-    }
+    if (!ui_face_sized(&g_measure.files, ff->path, ff->face_ix, px_q4, st, size_pt, &slot->face)) return NULL;
     slot->style_key = style_key;
     memcpy(slot->path, ff->path, sizeof(slot->path));
     slot->path_hash = ff->path_hash;
     slot->face_ix = ff->face_ix;
     slot->px_q4 = px_q4;
-    slot->ft = ft_face;
-    slot->fix = fix;
-    slot->hb = hb;
     slot->last_use = ++g_measure.clock;
     slot->used = true;
     return slot;
@@ -2047,7 +2028,7 @@ float ui_text_measure(
         uint32_t cw = weight == UI_FACE_LIGHT ? UI_FACE_LIGHT : (weight <= 3u ? weight : 0u);
         bool is_generic = strcasecmp(fname, "monospace") == 0 || strcasecmp(fname, "sans-serif") == 0 ||
                           strcasecmp(fname, "serif") == 0 || strcasecmp(fname, "system-ui") == 0;
-        if (ui_measure_resolve_spec(g_measure.ft, fname, (size_t)family_len, cw, is_generic, &custom_ff)) {
+        if (ui_measure_resolve_spec(fname, (size_t)family_len, cw, is_generic, &custom_ff)) {
             ff = &custom_ff;
         }
     }
@@ -2059,10 +2040,10 @@ float ui_text_measure(
                     break;
                 }
             }
-        } else if (g_measure.sys_faces[face].set) {
-            ff = &g_measure.sys_faces[face];
+        } else {
+            ff = ui_measure_system_locked(face);
         }
-        if (!ff) ff = &g_measure.sys_faces[0];
+        if (!ff || !ff->set) ff = ui_measure_system_locked(0u);
     }
 
     // A registered slot measures in its own style: its weight, optical size and features.
@@ -2074,19 +2055,20 @@ float ui_text_measure(
         pthread_mutex_unlock(&g_measure_mu);
         return 0.0f;
     }
+    ui_face_use(&f->face);
     // View.font_box and View.font_routes ask by the byte 1 and a letter.
     uint8_t metric = text_len >= 2 && text[0] == 1u ? text[1] : 0u;
     if (metric != 0u && metric != 'r') {
         float m = 0.0f;
         uint32_t route = metric == 'A' || metric == 'D' ? UI_ROUTE_EMOJI : (metric == 'B' || metric == 'E' ? UI_ROUTE_MATHS : 0u);
         if (metric == 's') m = sc;
-        else if (route == 0u) m = ui_measure_metric_px(f->ft, metric) / sc;
+        else if (route == 0u) m = ui_measure_metric_px(f->face.ft, metric) / sc;
         else {
             uint32_t slot = ui_text_route_slot(t, route);
             MeasureFaceFile other;
             if (slot != UI_NO_FALLBACK && ui_measure_slot_file(t, slot, &other)) {
                 MeasureSizedFont *with = ui_measure_get_sized_locked(&other, px_q4, NULL, real_pt);
-                if (with) m = ui_measure_line_px(with->ft, px_q4, metric == 'D' || metric == 'E') / sc;
+                if (with) m = ui_measure_line_px(with->face.ft, px_q4, metric == 'D' || metric == 'E') / sc;
             }
         }
         pthread_mutex_unlock(&g_measure_mu);
@@ -2100,7 +2082,7 @@ float ui_text_measure(
         // f is asked for again: making another face may have taken its place.
         f = ui_measure_get_sized_locked(ff, px_q4, st, real_pt);
         if (!f) break;
-        UiStretch part = ui_text_stretch(t, face, f->hb, text, len, at);
+        UiStretch part = ui_text_stretch(t, face, f->face.hb, text, len, at);
         if (metric == 'r') {
             routes |= ui_text_route(t, part.slot);
             at = part.end;
@@ -2110,7 +2092,8 @@ float ui_text_measure(
         const UiFaceStyle *with_st = st;
         float own_cell = 0.0f;
         if (part.slot != face) {
-            own_cell = ui_face_cell(f->ft, text, len, at);
+            ui_face_use(&f->face);
+            own_cell = ui_face_cell(f->face.ft, text, len, at);
             MeasureFaceFile other;
             int ix = 0;
             ui_text_slot_file(t, part.slot, &ix, &with_st);
@@ -2122,16 +2105,17 @@ float ui_text_measure(
                 if (!with) break;
             }
         }
+        ui_face_use(&with->face);
         hb_buffer_clear_contents(g_measure.buf);
         hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)len, at, (int)(part.end - at));
         hb_buffer_guess_segment_properties(g_measure.buf);
-        hb_shape(with->hb, g_measure.buf, with_st ? with_st->feats : NULL, with_st ? with_st->nfeat : 0u);
+        hb_shape(with->face.hb, g_measure.buf, with_st ? with_st->feats : NULL, with_st ? with_st->nfeat : 0u);
         unsigned int count = 0;
         const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
         const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
         float cell = part.slot == face || with == f ? 0.0f : own_cell;
         for (unsigned int i = 0; i < count; i++) {
-            float adv = (float)pos[i].x_advance / 64.0f * with->fix;
+            float adv = (float)pos[i].x_advance / 64.0f * with->face.fix;
             w_px += (double)(cell > 0.0f ? ui_face_celled(adv, cell, ui_utf8_scalar_at(text, len, info[i].cluster)) : adv);
         }
         at = part.end;
