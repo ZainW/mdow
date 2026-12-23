@@ -105,6 +105,8 @@ struct UiText {
     uint8_t     *atlas;
     uint32_t     shelf_x, shelf_y, shelf_h;
     uint32_t     dirty_y0, dirty_y1;
+    // Any glyph was ever made.
+    bool         drew;
     // Colour glyphs, made on the first: sRGB texels, premultiplied in linear light.
     uint8_t     *color_atlas;
     uint32_t     color_x, color_y, color_h;
@@ -186,9 +188,12 @@ static bool fc_find(const char *object, const char *name, int weight, bool exact
 
 static void forget_glyphs(UiText *t) {
     memset(t->glyphs, 0, sizeof(t->glyphs));
-    memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
+    // Only the rows that hold something: the rest was never written.
+    uint32_t used = t->shelf_y + t->shelf_h + 1u;
+    if (used > UI_ATLAS_DIM) used = UI_ATLAS_DIM;
+    memset(t->atlas, 0, (size_t)used * UI_ATLAS_DIM);
     t->shelf_x = 1; t->shelf_y = 1; t->shelf_h = 0;
-    t->dirty_y0 = 0; t->dirty_y1 = UI_ATLAS_DIM;
+    t->dirty_y0 = 0; t->dirty_y1 = used;
     if (t->color_atlas) memset(t->color_atlas, 0, (size_t)UI_COLOR_ATLAS_DIM * UI_COLOR_ATLAS_DIM * 4u);
     t->color_x = 1; t->color_y = 1; t->color_h = 0;
     t->color_dirty = t->color_atlas != NULL;
@@ -225,7 +230,10 @@ UiText *ui_text_create(float scale) {
         return NULL;
     }
     t->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
-    forget_glyphs(t);
+    // All of it is zero, as a new texture is: emptying it would only take 4 MB before it's needed.
+    t->shelf_x = t->shelf_y = 1;
+    t->color_x = t->color_y = 1;
+    t->dirty_y0 = UI_ATLAS_DIM;
     return t;
 }
 
@@ -252,7 +260,7 @@ void ui_text_set_scale(UiText *t, float scale) {
     for (uint32_t i = 0; i < FONT_CACHE; i++) {
         if (t->fonts[i].used) drop_font(&t->fonts[i]);
     }
-    t->atlas_full = true;
+    t->atlas_full = t->drew;
 }
 
 void ui_text_begin_frame(UiText *t) {
@@ -457,6 +465,7 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t 
     // 64 occupied probes is a saturated map, not a missing glyph: start over on the next frame.
     if (ix == GLYPH_CAP) { t->atlas_full = true; return NULL; }
     GlyphEntry *e = &t->glyphs[ix];
+    t->drew = true;
 
     ui_face_use(&f->face);
     FT_Vector delta = { (FT_Pos)(subbin * 16u), 0 };

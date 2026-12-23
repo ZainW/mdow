@@ -357,6 +357,8 @@ Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the fi
 - `shaders.wgsl.inc`: a pixel's point comes from its own position, not from a varying, which each
   card rounds its own way; and a letter's full coverage is exactly full.
 - X11 windows wait for the card as before.
+- The glyph atlas is neither emptied nor uploaded before it holds a glyph: `ui_text_create` and the
+  first `ui_text_set_scale` each wrote 4 MB of zeros.
 
 ## Whether text is in cells (`host/text.blood`, `slab/layout.blood`)
 
