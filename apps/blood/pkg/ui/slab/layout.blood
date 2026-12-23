@@ -1189,10 +1189,14 @@ fn place_axes<T: TextSystem>(decl: Decl, widths: Vec<ui.Sizing>, heights: Vec<ui
 
 /// The node declared with `id`, if this frame has one.
 @budget(max_heap_allocs: 0)
-pub fn Decl.find(d: ui.engine.Decl, id: ui.Id) -> Option<u32> {
-    let found = Option<u32>.None
-    for i in 0..d.len() {
-        if d.id[i] == id { found = Option<u32>.Some { value: i.to_u32() }; break }
-    }
-    found
+pub fn Decl.find(d: ui.engine.Decl, id: ui.Id) -> Option<u32> { d.find_near(id, 0u64) }
+
+/// `find`, looking from the node `near` on and then from the start.
+@budget(max_heap_allocs: 0)
+fn Decl.find_near(d: ui.engine.Decl, id: ui.Id, near: u64) -> Option<u32> {
+    let n = d.id.len()
+    let from = if near < n { near } else { 0u64 }
+    for i in from..n { if d.id[i] == id { return .Some(i.to_u32()) } }
+    for i in 0u64..from { if d.id[i] == id { return .Some(i.to_u32()) } }
+    .None
 }

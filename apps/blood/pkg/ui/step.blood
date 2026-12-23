@@ -419,9 +419,18 @@ pub fn Scene.lookup_style<Msg>(w: ui.Scene<Msg>, id: ui.StyleId) -> ui.Style {
 /// `id` is absent from the current declaration or has not yet been stepped into `shown`.
 @budget(max_heap_allocs: 0)
 pub fn Scene.rect_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    let near: u64 = 0
+    w.rect_near(id, mut near)
+}
+
+/// `rect_of` for one asked of many in the order they were drawn: it looks from `near` on, round to
+/// the start, and leaves `near` at the one it found.
+@budget(max_heap_allocs: 0)
+pub fn Scene.rect_near<Msg>(w: ui.Scene<Msg>, id: ui.Id, mut near: u64) -> Option<ui.Rect> {
     if id.is_none() { return .None }
-    let .Some(ix) = w.slab.v.decl.find(id) else { return .None }
+    let .Some(ix) = w.slab.v.decl.find_near(id, near) else { return .None }
     let u = ix.to_u64()
+    near = u
     if u >= w.slab.shown.presented.len() || u >= w.slab.shown.id.len() || w.slab.shown.id[u] != id {
         return .None
     }
