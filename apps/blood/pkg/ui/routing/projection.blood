@@ -819,15 +819,26 @@ fn scroll_round(d: Decl, i: u64) -> Option<u64> {
 }
 
 /// Ends the choice of the node the focus ring goes round. An app with a ring of its own
-/// (`Scene.set_focus_ring`) has it round whatever has a press and the keyboard's focus, unless a node
-/// asked for it by `focus_for`.
+/// (`Scene.set_focus_ring`) has it round whatever has the keyboard's focus and either a press or a
+/// name, unless a node asked for it by `focus_for`. A field shows the keyboard by its caret.
 @budget(max_heap_allocs: 0)
 priv fn settle_ring(decl: Decl, eph: Ephemera, show_focus: bool, mut shown: Shown) {
     if shown.focus_anchor == ui.NO_NODE && show_focus && shown.ring_set && decl.find(eph.focus) is .Some(node)
-        && decl.msg[node.to_u64()] is .Some(_) { shown.focus_anchor = node }
+        && wears_ring(decl, node) { shown.focus_anchor = node }
     if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
         shown.focus_anchor = ui.NO_NODE
     }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wears_ring(d: Decl, node: u32) -> bool {
+    let wears = d.msg[node.to_u64()] is .Some(_)
+    for m in d.marks {
+        if m.node != node { continue }
+        if m.decorative || m.edit_rect.is_some() { return false }
+        wears = wears || m.name.is_some()
+    }
+    wears
 }
 
 /// Whether node `i` is a Tab stop that only a scroll view hides, and that view's node. The view
