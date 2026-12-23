@@ -39,7 +39,7 @@ fn Rig.side_folder(mut r: Rig, dir: str) needs { std.sys.Fs } {
 }
 
 fn Rig.side_mode(mut r: Rig, mode: data.prefs.SidebarMode) needs { ui.WindowHost, std.sys.Fs, Work } {
-    r.update { mut g, mut s, mut tx =>
+    r.update { mut g, mut s, mut _ =>
         s.prefs = g.prefs.update { mut p => p.sidebar_open = true; p.sidebar_mode = mode }
     }
     r.frame(0.0)
@@ -51,7 +51,7 @@ fn Rig.side_press(mut r: Rig, key: ui.KeyIn, cmd: bool = false) needs { ui.Windo
 }
 
 fn Rig.side_focus(mut r: Rig, key: str) needs { ui.WindowHost, std.sys.Fs, Work } {
-    r.update { mut g, mut s, mut tx => tx.focus(key, true) }
+    r.update { mut _, mut _, mut tx => tx.focus(key, true) }
     r.frame(1.0 / 60.0)
     assert r.has_focus(key)
 }
@@ -112,7 +112,7 @@ test "the_tabs_share_the_width_and_stay_put" {
         r.side_mode(.Outline)
         let tabs = ["sidebar-outline", "sidebar-files", "sidebar-recents", "sidebar-search"]
         for width in [240.0f32, 180.0f32] {
-            r.update { mut g, mut s, mut tx => s.prefs = g.prefs.update { mut p => p.sidebar_width = width } }
+            r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_width = width } }
             r.frame(1.0)
             let before: Vec<ui.Rect> = []
             for t in tabs { before.push(r.side_rect(t)) }
@@ -541,7 +541,7 @@ test "the_sidebar_edge_takes_the_keyboard_and_escape_undoes_a_drag" {
         sidebar_fixture(temp.path())?
         let r = sidebar_rig([temp.join("README.md")?])?
         defer r.close()
-        r.update { mut g, mut s, mut tx =>
+        r.update { mut g, mut s, mut _ =>
             s.prefs = g.prefs.update { mut p => p.sidebar_open = true; p.sidebar_width = 240.0 }
         }
         r.frame(1.0 / 60.0)

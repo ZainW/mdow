@@ -161,19 +161,6 @@ priv fn opening(e: ui.InputEvent) -> bool {
     }
 }
 
-/// Makes the node declared just before this one answer the secondary button: `open` gets a rect
-/// of no size at the pointer, to hang a menu from.
-pub fn opens_at_pointer<Msg>(mut v: ui.View<Msg>, open: |ui.Rect| -> Msg) {
-    v.on_input { move e =>
-        match e.kind {
-            .Down { button, clicks: _ } => if button is .Right { ui.Reply.Send(open(ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0))) } else { ui.Reply.Pass }
-            _ => ui.Reply.Pass
-        }
-    }
-}
-
-// ---- panels and sheets
-
 /// A panel hung from a control: whether it is open, and from where. Keep one for each panel.
 @derive(Copy)
 pub struct Panel {
@@ -221,56 +208,6 @@ pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, s: kit.P
         }
     }
 }
-
-/// A sheet centred over a scrim: `overlay::sheet` (Settings, What's New). `height` 0 takes the
-/// height of what is in it, up to the window less 16 points each side. A press on the scrim or
-/// Escape sends `close`. Draw it last in the window's root stack.
-@inline
-pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, title: str, width: f32, height: f32, close: Msg, body: |mut ui.View<Msg>| -> ()) {
-    let tint = kit.shade(if p.dark { 0.35 } else { 0.12 })
-    let look = kit.DialogLook { title: title.clone(), width, height, tint, radius: 14.0, padding: 16.0, shadow_y: 20.0, shadow_blur: 60.0 }
-    dialog(mut v, p, key, look, close) { mut v => body(mut v) }
-}
-
-pub struct DialogLook {
-    pub title: str
-    pub width: f32
-    pub height: f32 = 0.0
-    /// `None` centres the dialog. Quick Open supplies 72 points.
-    pub top: Option<f32> = .None
-    pub tint: ui.Color = ui.Color.clear()
-    pub radius: f32 = 12.0
-    pub padding: f32 = 0.0
-    pub shadow_y: f32 = 12.0
-    pub shadow_blur: f32 = 40.0
-}
-
-/// A dialog at a known height or fitted to its content. The caller supplies its inside,
-/// including any scroll container and header.
-@inline
-pub fn dialog<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, look: kit.DialogLook, close: Msg, body: |mut ui.View<Msg>| -> ()) {
-    let vp = v.vp()
-    let w = std.num.min<f32>(look.width, std.num.max<f32>(vp.w - 32.0, 1.0))
-    let top = clamp(look.top ?? 0.0, 0.0, std.num.max<f32>(vp.h - 32.0, 0.0))
-    let most = std.num.max<f32>(vp.h - (if look.top.is_some() { top + 16.0 } else { 32.0 }), 1.0)
-    let tall: ui.Sizing = if look.height > 0.0 { .Fixed(std.num.min<f32>(look.height, most)) } else { .Hug }
-    kit.modal(mut v, key, look.tint, close) { mut v =>
-        v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: if look.top.is_some() { .Start } else { .Center },
-            pad: ui.Insets { top } }) { mut v =>
-            let st = v.style(ui.Style {
-                clip_children: true, fade_enter: true, radius: look.radius, shadow_dy: look.shadow_y, shadow_blur: look.shadow_blur,
-                ..kit.surface(p, kit.Raise.Sheet)
-            })
-            v.col("sheet", ui.Box { w: .Fixed(w), h: tall, max_h: most, style: st, pad: ui.Insets.all(look.padding) }) { mut v =>
-                v.describe_dialog()
-                v.name(look.title)
-                body(mut v)
-            }
-        }
-    }
-}
-
-// ---- tips
 
 priv const TIP_DELAY_NS: u64 = 500_000_000
 priv const TIP_WARM_NS: u64 = 300_000_000
@@ -327,11 +264,6 @@ pub fn Tips.dismiss(mut t: kit.Tips) {
     if t.target != 0 { t.quiet = true }
 }
 
-/// The clock deadline for the pending tip. Invalidate the view once at this time.
-pub fn Tips.due(t: kit.Tips, now: u64) -> Option<u64> {
-    if t.target != 0 && !t.quiet && now < t.show_ns { .Some(t.show_ns) } else { .None }
-}
-
 /// Gives the control declared just before this one a tip: `text`, then `keys` as keycaps (one
 /// string a cap, from the command's shortcut). It shows 0.5 s after the pointer rests on the
 /// control, at once when the keyboard lands on it, and never tells a screen reader, which has
@@ -369,34 +301,6 @@ fn caps_of(keys: [str]) -> Vec<str> {
     let out: Vec<str> = []
     for k in keys { out.push(k.clone()) }
     move out
-}
-
-/// Draws the window's tip, if one is up: rune-kit's compact tooltip look. Call it last in the
-/// window's root stack, after every other float.
-pub fn tips<Msg>(mut v: ui.View<Msg>, p: kit.Pal, t: kit.Tips) {
-    if t.target == 0 || t.quiet || v.now_ns < t.show_ns || (t.text.is_empty() && t.keys.len() == 0) { return }
-    let ty = kit.sans(12.0, kit.MEDIUM).lh_pt(16.0)
-    let caps_w = kit.keycaps_width(mut v, t.keys)
-    let room = 300.0 - 16.0 - (if caps_w > 0.0 { caps_w + 6.0 } else { 0.0 })
-    let none: Vec<kit.Span> = []
-    let l = kit.lay(mut v, t.text, none, ty, kit.Wrap { width: std.num.max<f32>(room, 40.0) })
-    let text_w = std.f32.ceil(l.width)
-    let w = text_w + (if caps_w > 0.0 { caps_w + (if text_w > 0.0 { 6.0 } else { 0.0 }) } else { 0.0 }) + 16.0
-    let h = std.num.max<f32>(l.height(), 16.0) + 10.0
-    let at = kit.Spot { anchor: t.anchor, side: kit.Side.Below, align: kit.Align.Center, gap: 4.0, margin: 4.0 }.place(v.vp(), w, h)
-    kit.stand(mut v, "kit-tip", at, true) { mut v =>
-        let st = v.style(ui.Style { radius: 5.0, blocks_input: false, ..kit.surface(p, kit.Raise.Tip) })
-        // A fresh node for each control, so one tip's wait is never another's.
-        v.row_ix(t.target, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
-            v.decorative()
-            if text_w > 0.0 {
-                v.col("t", ui.Box { w: .Fixed(text_w), h: .Fixed(l.height()) }) { mut v =>
-                    kit.paint_laid(mut v, t.text, none, ty, p.text, l, 0.0, 0.0, kit.Range {}, ui.Color.clear())
-                }
-            }
-            kit.keycaps(mut v, p, "k", t.keys, false)
-        }
-    }
 }
 
 /// How Mdow draws a tip: one line of plain words, its keys after them.
@@ -458,45 +362,3 @@ pub struct Hover {
 pub fn Hover.over(mut h: kit.Hover, target: ui.Id, anchor: ui.Rect, what: u64) { h.target = target; h.anchor = anchor; h.what = what }
 /// Takes the card down: on a press, a scroll, a key or a change of review.
 pub fn Hover.clear(mut h: kit.Hover) { h.target = ui.NO_KEY }
-
-/// Makes the node declared just before this one show the hover card for `what` while the
-/// pointer rests on it. `over(id, rect, what)` is the message that says so; give its three to
-/// `Hover.over`.
-pub fn hovers<Msg>(mut v: ui.View<Msg>, h: kit.Hover, what: u64, over: |ui.Id, ui.Rect, u64| -> Msg) {
-    let id = closed_id(v)
-    let mine = h.target == id && h.what == what
-    v.on_input { move e =>
-        match e.kind {
-            .Move => if mine { ui.Reply.Pass } else { ui.Reply.Send(over(id, e.rect, what)) }
-            _ => ui.Reply.Pass
-        }
-    }
-}
-
-/// Draws the hover card `width` wide over its anchor, while the pointer is on the anchor or
-/// on the card itself (it can travel from one to the other): rune-kit's `HoverCard`. It opens
-/// 0.3 s after the pointer rests. Draw it in the root stack, under the tips.
-@inline
-pub fn hover_card<Msg>(mut v: ui.View<Msg>, p: kit.Pal, h: kit.Hover, width: f32, min_h: f32, body: |mut ui.View<Msg>| -> ()) {
-    if h.target == ui.NO_KEY { return }
-    let card = v.scope_id().child("kit-hover-at").index(h.what)
-    if !v.is_hovered(h.target) && !v.hover_within(card) { return }
-    // The gutter between the two is part of the card's layer, so crossing it keeps the card.
-    let gutter: f32 = 6.0
-    let at = kit.Spot { anchor: h.anchor, side: kit.Side.Above, align: kit.Align.Start, gap: 0.0 }.place(v.vp(), width, min_h + gutter)
-    kit.stand(mut v, "kit-hover-at", at, true) { mut v =>
-        let wait = v.style(ui.Style {
-            overlay: true, blocks_input: true, fade_enter: true
-            transition: .Curve(ui.motion.Spring { duration: 0.55, bounce: 0.0 }), opacity_window: ui.OpacityWindow.new(0.85, 0.97)
-        })
-        v.col_ix(h.what, ui.Box { w: .Fixed(width), h: .Hug, style: wait, pad: if at.above { ui.Insets { bottom: gutter } } else { ui.Insets { top: gutter } } }) { mut v =>
-            let st = v.style(ui.Style { overlay: false, clip_children: true, ..kit.surface(p, kit.Raise.Panel) })
-            v.col("card", ui.Box { w: .Fill, h: .Hug, style: st, pad: ui.Insets.all(4.0) }) { mut v =>
-                v.describe(0u8, "note")
-                body(mut v)
-            }
-        }
-        // Something the pointer can be on, so the card knows it is under it.
-        v.on_input { move e => ui.Reply.Pass }
-    }
-}

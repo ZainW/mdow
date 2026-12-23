@@ -21,15 +21,6 @@ pub struct MenuItem {
     pub rule: bool = false
 }
 
-/// A row that says `id` when picked.
-pub fn MenuItem.new(id: u32, title: str) -> kit.MenuItem { kit.MenuItem { id, title: title.clone() } }
-/// A row that is one of several choices, ticked or not.
-pub fn MenuItem.choice(id: u32, title: str, ticked: bool) -> kit.MenuItem { kit.MenuItem { id, title: title.clone(), tickable: true, ticked } }
-/// A line between groups.
-pub fn MenuItem.line() -> kit.MenuItem { kit.MenuItem { rule: true } }
-/// A row that opens `sub`.
-pub fn MenuItem.more(title: str, move sub: Vec<kit.MenuItem>) -> kit.MenuItem { kit.MenuItem { title: title.clone(), sub: move sub } }
-
 fn MenuItem.takes(i: kit.MenuItem) -> bool { !i.rule && i.enabled }
 
 pub const NO_ROW: u64 = 0xFFFFFFFFFFFFFFFFu64

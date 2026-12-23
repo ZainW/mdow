@@ -1,0 +1,5 @@
+/// Nothing runs this. Blood lets a package's tests reach the machine's own fonts, through the window
+/// host, only when the package has an entry.
+namespace kit.entry
+
+pub fn main() {}

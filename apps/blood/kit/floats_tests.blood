@@ -2,78 +2,63 @@ namespace kit.tests
 
 struct Deck {
     panel: kit.Panel = kit.Panel {}
-    sheet: bool = false
     menu: kit.MenuState = kit.MenuState {}
     tips: kit.Tips = kit.Tips {}
     toasts: kit.Toasts = kit.Toasts.new()
-    hover: kit.Hover = kit.Hover {}
     picked: u32 = 0u32
     inside: u64 = 0
 }
 
-enum DeckMsg { Panel(ui.Rect), PanelClose, Sheet, SheetClose, Menu(kit.MenuAct), Tip(kit.TipAct), Inside, Over(ui.Id, ui.Rect, u64), Say, Nop }
+enum DeckMsg { Panel(ui.Rect), PanelClose, Menu(kit.MenuAct), Tip(kit.TipAct), Inside, Say, Nop }
 
 fn deck_items() -> Vec<kit.MenuItem> {
-    let sub: Vec<kit.MenuItem> = [kit.MenuItem.new(21u32, "Tomorrow"), kit.MenuItem.new(22u32, "Next week")]
+    let sub: Vec<kit.MenuItem> = [item(21u32, "Tomorrow"), item(22u32, "Next week")]
     [
-        kit.MenuItem.choice(1u32, "Unified", true),
-        kit.MenuItem.choice(2u32, "Split", false),
-        kit.MenuItem.line(),
-        kit.MenuItem { enabled: false, ..kit.MenuItem.new(3u32, "Inline") },
-        kit.MenuItem.more("Snooze", move sub),
-        kit.MenuItem { keys: "Ctrl+W", ..kit.MenuItem.new(5u32, "Close") },
+        choice(1u32, "Unified", true),
+        choice(2u32, "Split", false),
+        kit.MenuItem { rule: true },
+        kit.MenuItem { enabled: false, ..item(3u32, "Inline") },
+        kit.MenuItem { title: "Snooze", sub: move sub },
+        kit.MenuItem { keys: "Ctrl+W", ..item(5u32, "Close") },
     ]
 }
 
 fn deck_draw(s: Deck, mut v: ui.View<DeckMsg>) {
-    let p = kit.Pal.new(true)
+    let p = pal(true)
     v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 40.0, top: 30.0 }, gap: 10.0, align: .Start }) { mut v =>
             kit.chrome_button(mut v, p, "inbox", kit.ChromeButton { title: "Inbox", style: kit.Chrome.Text }, DeckMsg.Nop)
             kit.opens(mut v) { r => DeckMsg.Panel(r) }
             kit.chrome_button(mut v, p, "layout", kit.ChromeButton { title: "Layout", style: kit.Chrome.Text }, DeckMsg.Nop)
             kit.opens(mut v) { r => DeckMsg.Menu(kit.MenuAct.Open { anchor: r }) }
-            kit.chrome_button(mut v, p, "settings", kit.ChromeButton { title: "Settings", style: kit.Chrome.Text }, DeckMsg.Sheet)
             let keys: Vec<str> = ["Ctrl", "R"]
             kit.chrome_button(mut v, p, "refresh", kit.ChromeButton { title: "Refresh", icon: .Some(kit.icons.BACK) }, DeckMsg.Inside)
             kit.tip(mut v, s.tips, "Refresh", keys) { move a => DeckMsg.Tip(move a) }
-            kit.chrome_button(mut v, p, "who", kit.ChromeButton { title: "Mara", style: kit.Chrome.Text }, DeckMsg.Nop)
-            kit.hovers(mut v, s.hover, 7) { id, r, what => DeckMsg.Over(id, r, what) }
             kit.chrome_button(mut v, p, "say", kit.ChromeButton { title: "Snooze", style: kit.Chrome.Text }, DeckMsg.Say)
-        }
-        if s.sheet {
-            kit.sheet(mut v, p, "sheet", "Settings", 300.0, 200.0, DeckMsg.SheetClose) { mut v =>
-                kit.chrome_button(mut v, p, "in-sheet", kit.ChromeButton { title: "Layout", style: kit.Chrome.Text }, DeckMsg.Nop)
-                kit.opens(mut v) { r => DeckMsg.Menu(kit.MenuAct.Open { anchor: r }) }
-            }
         }
         kit.panel(mut v, p, "panel", s.panel, kit.PanelLook { label: "Inbox", width: 200.0 }, DeckMsg.PanelClose) { mut v =>
             kit.chrome_button(mut v, p, "row", kit.ChromeButton { title: "A request", style: kit.Chrome.Text }, DeckMsg.Inside)
+            kit.chrome_button(mut v, p, "in-panel", kit.ChromeButton { title: "Layout", style: kit.Chrome.Text }, DeckMsg.Nop)
+            kit.opens(mut v) { r => DeckMsg.Menu(kit.MenuAct.Open { anchor: r }) }
         }
         let items = deck_items()
         kit.menu(mut v, p, "menu", "Diff layout", s.menu, items, 0.0) { a => DeckMsg.Menu(a) }
-        kit.hover_card(mut v, p, s.hover, 220.0, 60.0) { mut v =>
-            kit.label(mut v, "name", "Mara Lindqvist", kit.sans(13.0, kit.MEDIUM), p.text)
-        }
         kit.toasts(mut v, p, s.toasts)
-        kit.tips(mut v, p, s.tips)
+        if v.now_ns >= s.tips.show_ns { kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.line, radius: 5.0, shadow: 0.1 }, s.tips) }
     }
 }
 
 fn deck_on(mut s: Deck, move m: DeckMsg, move c: ui.Cmds<DeckMsg>) -> ui.Cmds<DeckMsg> {
     if !(m is .Tip(_)) { s.tips.dismiss() }
     match move m {
-        .Panel(r) => s.panel.turn(r)
-        .PanelClose => s.panel.hide()
-        .Sheet => { s.sheet = true }
-        .SheetClose => { s.sheet = false }
+        .Panel(r) => s.panel = kit.Panel { open: !s.panel.open, anchor: r }
+        .PanelClose => s.panel.open = false
         .Menu(a) => {
             let items = deck_items()
             if s.menu.apply(a, items) is .Picked(id) { s.picked = id }
         }
         .Tip(a) => s.tips.apply(move a)
         .Inside => { s.inside += 1 }
-        .Over(id, r, what) => s.hover.over(id, r, what)
         .Say => s.toasts.show("Link copied", 2.5, 0)
         .Nop => {}
     }
@@ -153,14 +138,14 @@ test "a press on a control hands its place to the panel it opens, and outside or
 
 test "Escape closes the float in front first" {
     let (w, s) = deck_open()
-    deck_click(mut w, mut s, page("settings"))
-    assert s.sheet
-    deck_click(mut w, mut s, ui.key("root").child("sheet").child("mid").child("sheet").child("in-sheet"))
+    deck_click(mut w, mut s, page("inbox"))
+    assert s.panel.open
+    deck_click(mut w, mut s, ui.key("root").child("panel").child("at").child("panel").child("in-panel"))
     assert s.menu.open
     deck_key(mut w, mut s, .Escape)
-    assert !s.menu.open && s.sheet
+    assert !s.menu.open && s.panel.open
     deck_key(mut w, mut s, .Escape)
-    assert !s.sheet
+    assert !s.panel.open
 }
 
 test "a menu is worked by the arrows, Return and a letter, and skips what can't be picked" {
@@ -220,12 +205,12 @@ test "a tip follows the pointer onto a control and goes with a press or the poin
     deck_step(mut w, s)
     assert s.tips.target == id.bits && s.tips.anchor == r && s.tips.text == "Refresh" && s.tips.keys.len() == 2 && !s.tips.at_once
     let tip = ui.key("root").child("kit-tip").index(id.bits)
-    assert w.rect_of(tip) is .None && s.tips.due(0) == .Some(500_000_000)
+    assert w.rect_of(tip) is .None && s.tips.show_ns == 500_000_000
     w.input_with(mut s, .Tick { now_ns: 500_000_000 }, deck_draw, deck_on)
     w.invalidate()
     deck_step(mut w, s)
     let .Some(tr) = w.rect_of(tip) else { assert false; return }
-    assert tr.y == r.y + r.h + 4.0
+    assert tr.y == r.y + r.h + 6.0
     // A press takes it down, and it stays down while the pointer stays.
     deck_press(mut w, mut s, r.x + 6.0, r.y + 6.0)
     assert s.inside == 1 && s.tips.quiet && w.rect_of(tip) is .None
@@ -240,26 +225,8 @@ test "a tip comes at once with the keyboard's focus" {
     w.input_with(mut s, .Focus { id: page("refresh") }, deck_draw, deck_on)
     deck_step(mut w, s)
     assert s.tips.target == page("refresh").bits && s.tips.at_once && s.tips.by_focus
-    w.input_with(mut s, .Focus { id: page("who") }, deck_draw, deck_on)
+    w.input_with(mut s, .Focus { id: page("say") }, deck_draw, deck_on)
     assert s.tips.target == 0
-}
-
-test "a hover card shows while the pointer is on its anchor or on the card" {
-    let (w, s) = deck_open()
-    let .Some(r) = w.rect_of(page("who")) else { assert false; return }
-    w.input_with(mut s, .Move { x: r.x + 5.0, y: r.y + 5.0 }, deck_draw, deck_on)
-    deck_step(mut w, s)
-    assert s.hover.what == 7 && s.hover.anchor == r
-    let card = ui.key("root").child("kit-hover-at").index(7)
-    let .Some(cr) = w.rect_of(card) else { assert false; return }
-    // It stands over its anchor, and reaches down to it so the pointer can cross.
-    assert std.f32.abs(cr.y + cr.h - r.y) < 0.5
-    w.input_with(mut s, .Move { x: cr.x + 20.0, y: cr.y + 10.0 }, deck_draw, deck_on)
-    deck_step(mut w, s)
-    assert w.rect_of(card) is .Some(_)
-    w.input_with(mut s, .Move { x: 500.0, y: 380.0 }, deck_draw, deck_on)
-    deck_step(mut w, s)
-    assert w.rect_of(card) is .None
 }
 
 test "a message replaces the previous one and its timer pauses while hidden" {

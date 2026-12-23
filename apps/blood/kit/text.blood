@@ -1070,16 +1070,6 @@ pub fn place_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
     (x, line.to_u32())
 }
 
-/// The link under the point, or 0.
-pub fn link_at(spans: [kit.Span], l: kit.Laid, px: f32, py: f32) -> u32 {
-    if py < 0.0 || py >= l.tall { return 0u32 }
-    let line = line_at(l, py)
-    for s in l.segs {
-        if s.line == line && s.span != NO_SPAN && px >= s.x && px < s.x + s.w { return spans[s.span.to_u64()].link }
-    }
-    0u32
-}
-
 /// The word at byte `at`, as Unicode divides them: letters, digits and `_`, with a mark that stands
 /// between two of them (`don't`, `example.com`, `3,000`). Between words, the run of spaces or the
 /// one sign there. A run of Chinese or Japanese is one word, where Unicode cuts it.
@@ -1144,16 +1134,6 @@ priv fn ascii_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
 /// `width` wide. Returns its height.
 pub fn para<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32) -> f32 {
     para_with(mut v, key, text, [], ty, color, kit.Wrap { width })
-}
-
-/// A wrapped paragraph of at most `max_lines` lines, the last ending in "…": `.max_lines(n)`.
-pub fn para_clamped<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32, max_lines: u32) -> f32 {
-    para_with(mut v, key, text, [], ty, color, kit.Wrap { width, max_lines })
-}
-
-/// A paragraph with styled runs: Rune's `rich(s, spans)`. Returns its height.
-pub fn rich<Msg>(mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span], ty: kit.Type, color: ui.Color, width: f32) -> f32 {
-    para_with(mut v, key, text, spans, ty, color, kit.Wrap { width })
 }
 
 /// Any paragraph. The node is `wrap.width` wide and as tall as its lines; a screen reader hears

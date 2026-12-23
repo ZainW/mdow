@@ -81,7 +81,7 @@ test "an object stands on the baseline and makes room for itself" {
 fn pictured(mut v: ui.View<Msg>, image: ui.ImageId) {
     let thing = [kit.Span { from: 2, to: 4, ty: body(), color: kit.hex(0u32), object: .Some(kit.Object { w: 40.0, up: 30.0, down: 10.0, image }) }]
     v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        let _ = kit.rich(mut v, "p", "a xx b", thing, body(), kit.hex(0u32), 300.0)
+        let _ = kit.para_with(mut v, "p", "a xx b", thing, body(), kit.hex(0u32), kit.Wrap { width: 300.0 })
     }
 }
 
@@ -113,39 +113,6 @@ test "the machine's own fonts have all the document's looks" {
         assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", "SF Pro Text, system-ui, Inter Variable", "SystemMono")
         assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", "No Such Family, Charter", "Geist Mono")
         assert !kit.set_reading_fonts(mut sh, "kit/assets/fonts", "No Such Family", "Geist Mono")
-    }
-}
-
-fn texels(n: u64) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
-    for _ in 0..n * 4 { out.push_byte(200u8) }
-    out
-}
-
-test "pictures go to the window once, keep their place when changed and are freed when let go" {
-    provide { ui.WindowHost } {
-        if ui.host_capabilities().is_empty() { return }
-        let sh = ui.Window.open(40.0, 30.0, "pictures", .Light, .Headless {})
-        defer sh.close()
-        let p = kit.Pictures {}
-        assert !p.put("bad", texels(3), 2, 2)
-        assert p.put("a", texels(4), 2, 2) && p.put("b", texels(4), 2, 2) && p.put("c", texels(4), 2, 2)
-        assert p.id("a").is_none()
-        p.sync(mut sh)
-        let (a, b, c) = (p.id("a"), p.id("b"), p.id("c"))
-        assert !a.is_none() && !b.is_none() && a != b && b != c
-        p.sync(mut sh)
-        assert p.id("a") == a
-        assert p.put("a", texels(6), 3, 2)
-        p.sync(mut sh)
-        assert !p.id("a").is_none()
-        p.drop("a")
-        assert p.id("a").is_none() && p.id("b") == b && p.id("c") == c && p.len() == 2
-        p.keep({ k => k == "c" })
-        p.sync(mut sh)
-        assert !p.has("b") && p.id("c") == c
-        p.close(mut sh)
-        assert p.len() == 0
     }
 }
 

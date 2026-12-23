@@ -126,7 +126,7 @@ test "settings_connect_with_it_and_say_which_way_failed" {
             r.frame(0.1)
             r.frame(1.0)
             assert r.click("notion-token")
-            r.desk.windows[0].notion_token.replace_text("nonsense")
+            r.desk.windows[0].notion_token = kit.SecretInput.new("nonsense")
             r.frame(0.1)
             assert r.click("notion-connect")
             r.frame(0.1)

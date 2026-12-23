@@ -1,0 +1,24 @@
+/// What only tests ask of a `Rig`.
+namespace mdow
+
+pub fn Rig.write(mut r: Rig, text: str) needs { std.sys.Fs } {
+    // As the host sends typing: text for each character, and a key for the space bar.
+    for c in text.chars() {
+        if c == ' ' { r.input(.Key { key: .Space }) } else { r.input(.Commit { text: std.text.from_scalar(c) }) }
+    }
+}
+
+pub fn Rig.click(mut r: Rig, key: str) -> bool needs { std.sys.Fs, ui.WindowHost, Work } {
+    if r.scene.needs_routes_step() || !r.later.is_empty() { r.frame(0.0) }
+    let .Some(at) = r.presented(key) else { return false }
+    let x = at.x + at.w * 0.5
+    let y = at.y + at.h * 0.5
+    r.pointer_down(x, y)
+    r.pointer_up(x, y)
+    true
+}
+
+pub fn Rig.has_focus(r: Rig, key: str) -> bool {
+    if element(r.scene, key) is .Some(id) { r.scene.focused() == id } else { false }
+}
+

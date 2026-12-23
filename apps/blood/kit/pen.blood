@@ -371,10 +371,3 @@ pub fn Part.show<Msg>(p: kit.Part, mut v: ui.View<Msg>, body: |mut ui.View<Msg>|
         v.col("in", ui.Box { w: .Fixed(p.inner), style: moved }) { mut v => body(mut v) }
     }
 }
-
-/// A part drawn where it's made: `body` declares children of a column `inner` wide.
-@inline
-pub fn Pen.sideways<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: str, w: f32, inner: f32, body: |mut kit.Pen, mut ui.View<Msg>| -> ()) {
-    let part = pen.part(v, l, key, w, inner)
-    part.show(mut v) { mut v => body(mut pen, mut v) }
-}
