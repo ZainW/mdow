@@ -7,6 +7,44 @@
 #include "ui_linux.h"
 #include "../ui_ime.h"
 #include "../ui_inbox.h"
+#include <dlfcn.h>
+#include <string.h>
+
+// GIO retains callbacks on its backend threads. Keep the library mapped.
+uint64_t blood_ui_interface_setting(const uint8_t *key, size_t n, uint8_t *out, size_t cap) {
+    const char *name = n == 12 && !memcmp(key, "color-scheme", 12) ? "color-scheme" :
+                       n == 9 && !memcmp(key, "gtk-theme", 9) ? "gtk-theme" : NULL;
+    if (!name) return 0;
+    void *gio = dlopen("libgio-2.0.so.0", RTLD_LOCAL | RTLD_LAZY | RTLD_NODELETE);
+    if (!gio) return 0;
+    void *(*source)(void) = dlsym(gio, "g_settings_schema_source_get_default");
+    void *(*lookup)(void *, const char *, int) = dlsym(gio, "g_settings_schema_source_lookup");
+    int (*has)(void *, const char *) = dlsym(gio, "g_settings_schema_has_key");
+    void *(*create)(void *, void *, const char *) = dlsym(gio, "g_settings_new_full");
+    char *(*get)(void *, const char *) = dlsym(gio, "g_settings_get_string");
+    void (*drop_schema)(void *) = dlsym(gio, "g_settings_schema_unref");
+    void (*drop_object)(void *) = dlsym(gio, "g_object_unref");
+    void (*release)(void *) = dlsym(gio, "g_free");
+    size_t len = 0;
+    if (source && lookup && has && create && get && drop_schema && drop_object && release) {
+        void *db = source();
+        void *schema = db ? lookup(db, "org.gnome.desktop.interface", 1) : NULL;
+        // g_settings_new aborts on a missing schema; check the key first too.
+        void *settings = schema && has(schema, name) ? create(schema, NULL, NULL) : NULL;
+        if (schema) drop_schema(schema);
+        if (settings) {
+            char *value = get(settings, name);
+            if (value) {
+                len = strlen(value);
+                if (len && len <= cap) memcpy(out, value, len);
+                release(value);
+            }
+            drop_object(settings);
+        }
+    }
+    dlclose(gio);
+    return len;
+}
 
 #if UI_LINUX_HAS_SHELL
 UI_LINUX_DEP_LIB("wayland-client");

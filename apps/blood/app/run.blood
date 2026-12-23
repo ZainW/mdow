@@ -197,6 +197,7 @@ pub enum Reply {
 
 /// The parts of the host the toolkit has no call for. Each may be used off the window's thread.
 pub shareable extern service Wake {
+    fn setting(key: [u8], mut out: [u8]) -> u64 = "blood_ui_interface_setting"
     fn post(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
     /// The id every window opened from now on gives the desktop, which finds the app's name and icon by it.
     fn name(id: [u8]) -> u64 = "blood_ui_set_app_id"
@@ -241,10 +242,28 @@ fn stand(gate: mdow.launch.Gate, replies: std.sync.Channel<Reply>, host: u64)
     }
 }
 
+priv layer Interface: desktop.GSettings needs { Wake } {
+    fn interface(key: str) -> str {
+        let bytes = Vec.filled(256, 0u8)
+        let n = Wake.setting(key, mut bytes)
+        if n > bytes.len() {
+            bytes.resize_u8(n, 0)
+            if Wake.setting(key, mut bytes) != n { return "" }
+        }
+        std.text.from_utf8_lossy(bytes[..n])
+    }
+}
+
 /// Passes on the desktop's light or dark, and whether it asks for less motion, as they change.
-fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, theme: bool, replies: std.sync.Channel<Reply>, host: u64)
-    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock, Wake } {
-    // Without a desktop that says, things stay as they are.
+fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, theme: bool, fallback: bool, replies: std.sync.Channel<Reply>, host: u64)
+    needs { dbus.Dial, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock, Wake } {
+    if fallback {
+        let dark = provide { Interface } { desktop.read_color_scheme_fallback() }
+        if dark is .Some(on) {
+            let _ = replies.send(.Dark(on))
+            let _ = Wake.post(host, NEWS, 0, 0, 0)
+        }
+    }
     let _: Option<()> = try desktop.follow(over, bells) { move e =>
         match move e {
             .Dark(on) => if theme { let _ = replies.send(.Dark(on)) }
@@ -258,15 +277,17 @@ fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, 
 /// How long the first frame waits for the desktop to say whether it's dark.
 priv const DARK_NS: u64 = 50_000_000
 
-/// Asks whether the desktop is dark before the first window shows, where that decides its colours.
-fn ask_dark(mut g: Shared) needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+/// True when the portal gave an authoritative answer before the first frame.
+fn ask_dark(mut g: Shared) -> bool needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock } {
     let prefs = g.prefs.get()
-    if prefs.appearance != .System || g.worn(prefs) == look.current(prefs, true, g.omarchy_palette) { return }
+    if prefs.appearance != .System || g.worn(prefs) == look.current(prefs, true, g.omarchy_palette) { return false }
     let said: Option<desktop.Look> = try desktop.appearance(DARK_NS)
     if said is .Some(l) {
         g.system_dark = l.dark() ?? false
         g.reduced_motion = l.reduced() ?? false
+        return l.dark().is_some()
     }
+    false
 }
 
 /// Does one errand.
@@ -385,7 +406,8 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     d.shared.fonts = fonts.dir.clone()
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { d.signals = .Some(fd.raw_fd()) }
     let paths = paths_in(opt.rest, working_folder())
-    if opt.dark.is_none() { ask_dark(mut d.shared) }
+    let automatic = opt.dark.is_none() && d.shared.prefs.get().appearance == .System
+    let fallback = automatic && !ask_dark(mut d.shared)
     if paths.is_empty() && data.platform.keeps_windows() { paths = last_session(d.shared.prefs.get()) }
     d.open(mdow.windows.MAIN, paths)
     if !opt.scene.is_empty() {
@@ -426,7 +448,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let c = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let e = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let service = fork { attend(orders, replies, pages, host) }
-        let outside = fork { follow(over, bells, !themed, replies, host) }
+        let outside = fork { follow(over, bells, !themed, fallback, replies, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }
         let status = drive(mut d, mut r, jobs, orders, replies, fonts, move steps, signals)
         d.stop()

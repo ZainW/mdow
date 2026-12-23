@@ -10,6 +10,9 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
 
 ## The app shell
 
+- `linux/shell_linux.c`: `blood_ui_interface_setting` reads the two GNOME theme
+  keys through optional libgio, checking the schema before opening settings.
+
 - `linux/wayland_linux.c`: the pointer's place is told as it enters, so a window that opens under a
   resting pointer scrolls and lights without a motion first; and a touchpad's deltas get the gain of
   12 that Chromium and Rune give them on Wayland.
