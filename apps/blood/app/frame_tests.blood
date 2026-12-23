@@ -18,7 +18,7 @@ fn Rig.go(mut r: Rig, move cmd: Cmd) needs { std.sys.Fs } {
     r.settle(move tx)
 }
 
-fn Rig.strike(mut r: Rig, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { ui.WindowHost, std.sys.Fs, Work } {
+fn Rig.press(mut r: Rig, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { ui.WindowHost, std.sys.Fs, Work } {
     r.key(key, mods)
     r.frame(TURN)
 }
@@ -63,11 +63,9 @@ fn Rig.texts(r: Rig) -> Vec<(str, ui.Rect)> {
     out
 }
 
-/// Where the text starting with these words was drawn. There must be one.
-fn Rig.text_at(r: Rig, words: str) -> ui.Rect {
-    for (text, at) in r.texts() { if text.starts_with(words) { return at } }
-    assert words == ""
-    ui.Rect.zero()
+fn Rig.text_at(r: Rig, words: str) -> Option<ui.Rect> {
+    for (text, at) in r.texts() { if text.starts_with(words) { return .Some(at) } }
+    .None
 }
 
 fn paragraphs(n: u64) -> str {
@@ -98,7 +96,7 @@ test "the_header_stays_clear_of_the_windows_own_buttons" {
             r.frame(TURN)
             let menu = r.settings_rect("menu")
             assert menu.x < more.x + more.w && menu.x + menu.w > more.x && menu.x + menu.w <= 1100.0
-            r.strike(.Escape)
+            r.press(.Escape)
         }
     }
 }
@@ -294,7 +292,7 @@ test "a_selection_inside_one_block_copies_only_itself" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        let at = r.text_at("Delta")
+        let .Some(at) = r.text_at("Delta") else { assert false; return }
         let y = at.y + at.h / 2.0
         r.pointer_down(at.x - 1.0, y)
         r.pointer_move(at.x + 80.0, y)
@@ -314,7 +312,7 @@ test "select_all_copies_every_row_when_the_last_block_has_no_text" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        r.strike(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
         r.frame(TURN)
         let n: u64 = 0
         let text = r.state().selection.text().to_owned()
@@ -333,7 +331,7 @@ test "select_all_copies_rows_that_were_never_on_screen" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        r.strike(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
         r.frame(TURN)
         assert r.state().selection.text().starts_with("Paragraph 0.")
         assert r.state().selection.text().ends_with("Paragraph 399.")
@@ -350,7 +348,7 @@ test "a_drag_keeps_the_rows_it_scrolls_past" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        let at = r.text_at("Paragraph 1.")
+        let .Some(at) = r.text_at("Paragraph 1.") else { assert false; return }
         let (x, y) = (at.x + 30.0, at.y + at.h / 2.0)
         r.pointer_down(x, y)
         for _ in 0..40 {
@@ -425,7 +423,7 @@ test "return_presses_the_focused_button" {
         defer r.close()
         r.update { mut _, mut _, mut tx => tx.focus("quick-open", true) }
         r.frame(TURN)
-        r.strike(.Enter)
+        r.press(.Enter)
         assert r.state().quick_open.is_some()
     }
 }
@@ -439,15 +437,15 @@ test "escape_closes_find_and_leaves_no_link_to_press" {
         defer r.close()
         let readme = r.now_open()
         for from_field in [true, false] {
-            r.strike(.Char { ch: 'f' }, ui.Mods { cmd: true })
+            r.press(.Char { ch: 'f' }, ui.Mods { cmd: true })
             assert r.state().find.is_some()
             if !from_field {
                 r.update { mut _, mut _, mut tx => tx.blur() }
                 r.frame(TURN)
             }
-            r.strike(.Escape)
+            r.press(.Escape)
             assert r.state().find.is_none()
-            r.strike(.Enter)
+            r.press(.Enter)
             assert r.now_open() == readme
         }
     }
@@ -564,7 +562,7 @@ test "holding_a_shortcut_repeats_only_what_moves" {
 
 /// Presses a key and has it repeat twice.
 fn Rig.hold(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { ui.WindowHost, std.sys.Fs, Work } {
-    r.strike(key, mods)
+    r.press(key, mods)
     for _ in 0..2 {
         r.key(key, mods, true)
         r.frame(TURN)
@@ -581,16 +579,16 @@ test "up_and_down_scroll_the_document_when_nothing_else_takes_them" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        r.strike(.Down)
-        r.strike(.Down)
+        r.press(.Down)
+        r.press(.Down)
         r.settle_down()
         assert r.scrolled() == 80.0
-        r.strike(.Up)
+        r.press(.Up)
         r.settle_down()
         assert r.scrolled() == 40.0
         r.go(.Find)
         r.frame(TURN)
-        r.strike(.Down)
+        r.press(.Down)
         r.settle_down()
         assert r.scrolled() == 40.0
     }
@@ -734,7 +732,7 @@ test "an_unreadable_file_takes_the_focus_as_a_document_does" {
         assert r.state().here().doc.is_some()
         assert (r.state().here().doc ?? return).error.is_some()
         assert r.has_focus(reader.scroll_key(pane))
-        r.strike(.Right)
+        r.press(.Right)
         assert r.state().prefs.sidebar_width == width
         assert r.has_focus(reader.scroll_key(pane))
     }
@@ -855,14 +853,14 @@ test "a_row_of_tabs_is_one_stop_and_the_arrows_go_along_it" {
         let second = r.state().tab().id
         for stop in ["sidebar-toggle", "back", "t-$second", "new-tab", "quick-open"] {
             if stop == "back" && !r.state().can_go(false) { continue }
-            r.strike(.Tab)
+            r.press(.Tab)
             assert r.has_focus(stop)
         }
-        r.strike(.Tab, ui.Mods { shift: true })
-        r.strike(.Tab, ui.Mods { shift: true })
-        r.strike(.Left)
+        r.press(.Tab, ui.Mods { shift: true })
+        r.press(.Tab, ui.Mods { shift: true })
+        r.press(.Left)
         assert r.state().tab().id == first && r.has_focus("t-$first")
-        r.strike(.Tab)
+        r.press(.Tab)
         assert r.has_focus("new-tab")
     }
 }

@@ -23,7 +23,7 @@ fn Rig.keyed(r: Rig, key: str) -> u64 {
 }
 
 fn Rig.all_text(mut r: Rig) -> str needs { ui.WindowHost, std.sys.Fs, Work } {
-    r.strike(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
     r.frame(TURN)
     r.state().selection.text().to_owned()
 }
@@ -38,9 +38,9 @@ test "details_and_copy_take_the_keyboard" {
         r.update { mut _, mut _, mut tx => tx.focus("details-$pane-1", true) }
         r.frame(TURN)
         assert r.has_focus("details-$pane-1")
-        r.strike(.Enter)
+        r.press(.Enter)
         assert r.state().here().doc is .Some(d) && d.toggled.contains(1)
-        r.strike(.Enter)
+        r.press(.Enter)
         // The summary keeps the focus as it opens.
         assert r.state().here().doc is .Some(d) && d.toggled.is_empty()
 
@@ -48,7 +48,7 @@ test "details_and_copy_take_the_keyboard" {
         if r.state().here().doc is .Some(d) && d.doc.blocks[1] is .Code(chunk) { id = chunk.source.id } else { assert false }
         r.update { mut _, mut _, mut tx => tx.focus("copy-$pane-$id", true) }
         r.frame(TURN)
-        r.strike(.Enter)
+        r.press(.Enter)
         assert r.state().copied_code is .Some((copied, _)) && copied == id
         assert r.asked.any({ e => e is .Copy(t) && t == "fn a() {}" })
     }
@@ -58,17 +58,13 @@ test "diagrams_draw_and_keep_their_labels_out_of_a_selection" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
-        sidebar_fixture(dir.path())?
-        let path = dir.join("diagram.md")?
-        std.sys.write_text(path, "Before.\n\n```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo[Gamma]\n```\n\nAfter.\n")?
-        let r = shell_rig([path])?
+        let r = reading_rig(dir, "diagram.md", "Before.\n\n```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo[Gamma]\n```\n\n- One\n- After.\n")?
         defer r.close()
-        r.settle_down(2)
+        // The flowchart draws.
         assert r.keyed("diagram") == 1
-        r.strike(.Char { ch: 'a' }, ui.Mods { cmd: true })
-        r.frame(TURN)
-        let selected = r.state().selection.text()
+        let selected = r.all_text()
         assert selected.contains("Before.") && selected.contains("After.")
+        // A drawn diagram's labels aren't text, and an unknown type shows its source.
         assert !selected.contains("Alpha")
         assert selected.contains("todo[Gamma]")
     }
@@ -125,7 +121,7 @@ test "pictures_and_formulas_in_a_line_stand_in_it_follow_links_and_copy_as_text"
         assert !r.state().media.loading()
         assert r.all_text().contains("CI is green and x² is typeset.")
         // The badge is wider than its alt text: a click past the text but on the badge follows it.
-        let line = r.text_at("CI is green")
+        let .Some(line) = r.text_at("CI is green") else { assert false; return }
         let (x, y) = (line.x + 70.0, line.y + line.h / 2.0)
         r.pointer_move(x, y)
         r.pointer_down(x, y)
@@ -246,9 +242,9 @@ test "a_reload_keeps_the_line_being_read_wherever_it_moves_to" {
         for dt in [0.12f64, 0.05, 0.05, 0.02] { r.frame(dt) }
         assert r.reading() == before
         // The next stays, when it's gone.
-        let next = r.text_at("Paragraph ${n + 1}.")
+        let .Some(next) = r.text_at("Paragraph ${n + 1}.") else { assert false; return }
         r.rewrite(path, "${tall(0, n)}${tall(n + 1, 200)}")?
-        assert r.text_at("Paragraph ${n + 1}.").y == next.y
+        assert r.text_at("Paragraph ${n + 1}.") is .Some(at) && at.y == next.y
         // What's added at the top shows there.
         r.scroll_to_y(0.0)
         r.rewrite(path, "Paragraph new. First.\n\n${tall(5, 200)}")?
@@ -331,17 +327,17 @@ test "Tab goes down the page through each link and Copy Code, and back up" {
         r.frame(TURN)
         for i in 0..12 {
             for name in ["link $i", "Copy Code"] {
-                r.strike(.Tab)
+                r.press(.Tab)
                 r.frame(TURN)
                 assert r.on_keyboard() == (name.clone(), true)
             }
         }
         let shift = ui.Mods { shift: true }
         for i in 1..12 {
-            r.strike(.Tab, shift)
+            r.press(.Tab, shift)
             r.frame(TURN)
             assert r.on_keyboard() == ("link ${12 - i}", true)
-            r.strike(.Tab, shift)
+            r.press(.Tab, shift)
             r.frame(TURN)
             assert r.on_keyboard() == ("Copy Code", true)
         }
@@ -357,13 +353,13 @@ test "Tab comes into a scrolled page where the reader is" {
         r.scroll_to_y(1000.0)
         r.update { mut _, mut _, mut tx => tx.focus("sidebar-resize", true) }
         r.frame(TURN)
-        r.strike(.Tab)
+        r.press(.Tab)
         assert r.on_keyboard().0 == "link 2"
         assert r.scrolled() == 1000.0
         // Scrolled so far on that the link is no longer drawn, it goes on from the first that is.
         r.scroll_to_y(4000.0)
         assert r.scene.focused().is_none()
-        r.strike(.Tab)
+        r.press(.Tab)
         r.frame(TURN)
         let (name, shown) = r.on_keyboard()
         assert shown && (name.starts_with("link ") || name == "Copy Code") && name != "link 2"

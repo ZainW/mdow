@@ -410,12 +410,6 @@ fn Rows.spot(l: kit.Rows, view: f32) -> (u64, i64) {
     }
 }
 
-/// Whether every row is built where the page stands, a short page's as a rule.
-pub fn Rows.all_built(l: kit.Rows) -> bool {
-    let (row, within) = l.spot(l.view)
-    l.view > 0.0 && l.built(row, within, l.view) == (0, l.len())
-}
-
 /// The rows built for a page that stands at `(row, within)`: those in the view and near it.
 fn Rows.built(l: kit.Rows, row: u64, within: i64, view: f32) -> (u64, u64) {
     let n = l.len()

@@ -80,6 +80,8 @@ pub struct EdgeLook {
 pub fn panel_edge<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, value: f32, look: EdgeLook, wrap: SplitAct -> Msg) {
     let ring = v.style(ui.Style { focus_for: v.scope_id().child(key), ring_at: .Within })
     v.row(key, ui.Box { w: .Fixed(look.handle), h: .Fill, justify: .Center, style: ring }) { mut v =>
+        // Said before the line is drawn, which would take the name.
+        kit.say(mut v, look.label, 0u8, "separator")
         v.on_drag { d =>
             .Some(wrap(match d.kind {
                 .Start => .Begin(value)
@@ -94,7 +96,6 @@ pub fn panel_edge<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, value: f32, lo
             v.decorative()
         }
     }
-    kit.say(mut v, look.label, 0u8, "separator")
     let fine = look.fine
     let coarse = look.coarse
     let jumps = look.jumps
