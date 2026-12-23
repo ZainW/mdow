@@ -30,8 +30,9 @@ pub enum Job {
     File { key: str, path: str }
     Remote { key: str, url: str }
     /// A formula in `color` (`#rrggbb`), set at `size` points; `depth` when its reach below the
-    /// baseline is wanted too.
-    Math { key: str, tex: str, color: str, size: f32, display: bool }
+    /// baseline is wanted too. `weights` is `look.Palette.weights`: Blood blends in linear light,
+    /// where thin dark strokes come out fainter than Rune's.
+    Math { key: str, tex: str, color: str, size: f32, display: bool, weights: Vec<u8> }
 }
 
 /// Remote files go to workers of their own.
@@ -229,7 +230,7 @@ priv fn opaque(c: ui.Color) -> str { look.to_hex(c)[..7].clone() }
 pub fn Media.request_math(mut m: Media, tex: str, palette: look.Palette, size: f32) {
     let key = math_key(tex, palette.id, size)
     if !m.start(key) { return }
-    m.jobs.push(.Math { key, tex: tex.clone(), color: opaque(palette.text), size, display: true })
+    m.jobs.push(.Math { key, tex: tex.clone(), color: opaque(palette.text), size, display: true, weights: palette.weights() })
 }
 
 /// An inline formula, typeset in text style at `size`.
@@ -238,7 +239,7 @@ pub fn Media.request_inline_math(mut m: Media, tex: str, palette: look.Palette, 
     if !m.start(key) { return }
     // STIX Two's x-height is larger than the body faces', so formulas set a little smaller.
     let set = std.f32.round(size * 0.92)
-    m.jobs.push(.Math { key, tex: tex.clone(), color: opaque(palette.text), size: set, display: false })
+    m.jobs.push(.Math { key, tex: tex.clone(), color: opaque(palette.text), size: set, display: false, weights: palette.weights() })
 }
 
 /// Something requested is still on its way.
@@ -328,6 +329,15 @@ pub fn Media.due(m: Media, now: u64) -> Option<u64> {
     soonest
 }
 
+/// Gives every pixel the opacity `weights` has for its own.
+priv fn weigh(mut rgba: Vec<u8>, weights: [u8]) {
+    let i: u64 = 3
+    while i < rgba.len() {
+        rgba[i] = weights[rgba[i].to_u64()]
+        i += 4
+    }
+}
+
 /// What a worker needs to do a job: files, and the network for a remote one.
 pub bundle Works = { std.sys.Fs, Web }
 
@@ -346,7 +356,7 @@ pub fn run(move job: Job, mut out: Vec<Landed>) needs { Works } {
                 .Err(e) => out.push(.Failed(move key, move e))
             }
         }
-        .Math { key, tex, color, size, display } => {
+        .Math { key, tex, color, size, display, weights } => {
             let .Some(font) = math_font() else {
                 out.push(.Failed(move key, "No math font"))
                 return
@@ -354,7 +364,14 @@ pub fn run(move job: Job, mut out: Vec<Landed>) needs { Works } {
             match math_svg(font, tex, color, size, display) {
                 .Ok((svg, depth)) => {
                     if !display { out.push(.Depth(key.clone(), depth)) }
-                    out.push(raster(move key, svg, .None))
+                    out.push(match raster(move key, svg, .None) {
+                        .Raster { key, w, h, rgba, size, motion } => {
+                            let own = move rgba
+                            weigh(mut own, weights)
+                            .Raster { key, w, h, rgba: move own, size, motion }
+                        }
+                        other => move other
+                    })
                 }
                 .Err(e) => out.push(.Failed(move key, move e))
             }
