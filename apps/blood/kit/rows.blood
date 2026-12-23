@@ -68,6 +68,25 @@ pub struct Across {
     at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 }
 
+/// How a table in a row was set. The next draw takes its columns from here and leaves out the lines
+/// of it that are far from the view.
+pub struct Grid {
+    name: u32
+    /// The first text in it, by its place among the row's.
+    first: u32
+    stamp: u64
+    /// The room over that text in its line.
+    pad: f32
+    pub widths: Vec<f32>
+    /// The top of each line, from the first one's, and the end of the last.
+    tops: Vec<i64> = [0]
+    /// Where the first text stands under the row's top, once a frame has said.
+    y: Option<f32> = .None
+}
+
+/// Notes a line `h` high.
+pub fn Grid.line(mut g: kit.Grid, h: f32) { g.tops.push(g.tops[g.tops.len() - 1] + units(h)) }
+
 /// A list of rows, where it is scrolled, and what the last frame drew of it. See the file's top.
 pub struct Rows {
     names: Vec<u32> = []
@@ -91,6 +110,7 @@ pub struct Rows {
     /// The texts on screen as they were set: what a press is matched against.
     texts: Vec<kit.RowText> = []
     across: Vec<kit.Across> = []
+    grids: Vec<kit.Grid> = []
     /// Where find's current match stands in its text: row, text, top, height.
     current: Option<(u32, u32, f32, f32)> = .None
     under: kit.Under = kit.Under.Page
@@ -116,7 +136,7 @@ pub enum RowsAct {
     Top
     End
     /// What a frame drew that the list doesn't have yet.
-    Drawn { epoch: u64, rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, current: Option<(u32, u32, f32, f32)> }
+    Drawn { epoch: u64, rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, grids: Vec<kit.Grid>, current: Option<(u32, u32, f32, f32)> }
     Pull { far: f32 }
     Bar { y: f32, press: bool, now: u64 }
     BarOver { over: bool }
@@ -139,7 +159,7 @@ priv const THUMB_LEAST: f32 = 24.0
 priv const BAR_EDGE: f32 = 2.0
 priv const BAR_HOLD: u64 = 750_000_000
 /// How far past each edge of the view rows are built.
-priv const OVER: f32 = 300.0
+const OVER: f32 = 300.0
 /// The most frames an ask waits.
 priv const TRIES: u32 = 12u32
 
@@ -423,7 +443,7 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
         .Key { views, points, now } => { let _ = l.scroll_by(views * l.view + points, now.to_f64() / 1.0e9) }
         .Top => l.scroll_top()
         .End => l.scroll_end()
-        .Drawn { epoch, rows, node, texts, across, current } => {
+        .Drawn { epoch, rows, node, texts, across, grids, current } => {
             if epoch != l.epoch { return }
             if move rows is .Some(named) {
                 // What handlers and frames did since that draw stands.
@@ -440,6 +460,9 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
             if current.is_some() { l.current = current }
             for t in move texts {
                 if l.texts.find_index({ o => o.name == t.name && o.index == t.index }) is .Some(i) { l.texts[i] = move t } else { l.texts.push(move t) }
+            }
+            for g in move grids {
+                if l.grids.find_index({ o => o.name == g.name && o.first == g.first }) is .Some(i) { l.grids[i] = move g } else { l.grids.push(move g) }
             }
             for a in across {
                 if l.across.find_index({ o => o.name == a.name && o.index == a.index }) is .Some(i) {
@@ -545,6 +568,9 @@ fn Rows.place_texts<M>(mut l: kit.Rows, w: ui.Scene<M>, box: ui.Rect, tops: [(u3
     for a in mut l.across {
         let top = tops.find_index({ o => o.0 == a.name })
         a.at = if top is .Some(i) && w.rect_of(a.id) is .Some(at) { ui.Rect.new(at.x - box.x, at.y - tops[i].1, at.w, at.h) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    }
+    for g in mut l.grids {
+        if l.texts.find_index({ t => t.name == g.name && t.index == g.first && t.placed }) is .Some(i) { g.y = .Some(l.texts[i].y) }
     }
 }
 

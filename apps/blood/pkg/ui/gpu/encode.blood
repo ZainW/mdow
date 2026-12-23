@@ -381,6 +381,16 @@ fn apply_quad_clip(q: ui.engine.QuadInst, clip: ui.Rect, radii: [f32; 4], mut fb
     q.with_clip_ix(intern_fb_clip(mut fb, clip, radii))
 }
 
+/// The radii of a picture's own corners once `cut` has taken its part of it: a corner cut off is square.
+@budget(max_heap_allocs: 0)
+priv fn own_corners(at: ui.Rect, cut: ui.Rect, r: f32) -> [f32; 4] {
+    let left = cut.x <= at.x
+    let top = cut.y <= at.y
+    let right = cut.x + cut.w >= at.x + at.w - 0.01
+    let bottom = cut.y + cut.h >= at.y + at.h - 0.01
+    [if left && top { r } else { 0.0 }, if right && top { r } else { 0.0 }, if right && bottom { r } else { 0.0 }, if left && bottom { r } else { 0.0 }]
+}
+
 @budget(max_heap_allocs: 0)
 priv fn apply_image_clip(im: ui.engine.ImageInst, clip: ui.Rect, radii: [f32; 4], mut fb: FrameBuffers) -> ui.engine.ImageInst {
     if !ui.has_clip_radii(radii) || !(clip.w > 0.0 && clip.h > 0.0) { return im }
@@ -862,7 +872,18 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
                 let flags: u32 = (if overlay { ui.engine.QUAD_OVERLAY } else { 0u32 })
                     | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT)
                 let inst = ui.engine.image_inst(at, clip, im.image, flags, alpha)
-                fb.images.push(apply_image_clip(inst, clip, shown.clip_radii_at(node), mut fb))
+                let radii = shown.clip_radii_at(node)
+                let r = std.num.min<f32>(ui.nonneg_f32(shown.style[node].radius), std.num.min<f32>(at.w, at.h) / 2.0)
+                fb.images.push(if r > 0.0 && !ui.has_clip_radii(radii) {
+                    let cut = at
+                    if !ui.engine.is_no_clip(clip) {
+                        cut.x = std.num.max<f32>(at.x, clip.x)
+                        cut.y = std.num.max<f32>(at.y, clip.y)
+                        cut.w = ui.nonneg_f32(std.num.min<f32>(at.x + at.w, clip.x + clip.w) - cut.x)
+                        cut.h = ui.nonneg_f32(std.num.min<f32>(at.y + at.h, clip.y + clip.h) - cut.y)
+                    }
+                    apply_image_clip(inst, cut, own_corners(at, cut, r), mut fb)
+                } else { apply_image_clip(inst, clip, radii, mut fb) })
             }
         }
     }

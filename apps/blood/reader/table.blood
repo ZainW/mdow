@@ -55,8 +55,22 @@ priv fn sum(xs: [f32]) -> f32 {
 
 /// Draws `t`. One whose columns can't narrow enough scrolls sideways inside the text column.
 pub fn draw(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, width: f32, ink: ui.Color, mut v: ui.View<reader.Msg>) {
+    let grid = pen.grid(mut v, c.list, cell_type(c.st, 400.0), width, PAD)
+    let known = !grid.widths.is_empty()
+    let steady = known
+    if !known { grid.widths = measured(c, t, width, ink, mut steady, mut v) }
+    let total = sum(grid.widths)
+    let part = pen.part(v, c.list, "table", if total > width + 0.5 { width } else { total }, total)
+    part.show(mut v) { mut v => rows(c, mut pen, t, mut grid, known, ink, mut v) }
+    if !known && steady { pen.keep(move grid) }
+}
+
+/// Each column's width. `steady` says that no cell has a formula or a picture, which are another
+/// width once they're ready.
+priv fn measured(c: reader.blocks.Ctx, t: doc.Table, width: f32, ink: ui.Color, mut steady: bool, mut v: ui.View<reader.Msg>) -> Vec<f32> {
     let st = c.st
     let count = columns(t)
+    steady = true
     // Each column's min- and max-content width, as a browser's automatic table layout reads them.
     // A long unbreakable run (a URL) counts for at most `min_cap` and breaks anywhere.
     let min_cap = std.f32.round(st.size * 12.0)
@@ -67,6 +81,7 @@ pub fn draw(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, width: f32, in
         let weight: f32 = if r == 0 { 600.0 } else { 400.0 }
         for i in 0..std.num.min(cells.len(), count) {
             let flat = reader.inline.flatten(cells[i], reader.inline.InlineStyle { size: st.size, base_weight: weight })
+            if !flat.maths.is_empty() || !flat.images.is_empty() { steady = false }
             let ty = cell_type(st, weight)
             let looks = reader.blocks.spans(c, flat, ty, ink)
             let (a, b) = kit.content_widths(mut v, flat.text, looks, ty)
@@ -79,24 +94,37 @@ pub fn draw(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, width: f32, in
         hi[i] = std.num.max(hi[i], lo[i]) + pad
         lo[i] += pad
     }
-    let widths = column_widths(lo, hi, width)
-    let total = sum(widths)
-    let part = pen.part(v, c.list, "table", if total > width + 0.5 { width } else { total }, total)
-    part.show(mut v) { mut v => rows(c, mut pen, t, widths, ink, mut v) }
+    column_widths(lo, hi, width)
 }
 
-priv fn rows(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, widths: [f32], ink: ui.Color, mut v: ui.View<reader.Msg>) {
+/// Draws the lines of `t`, only those near the view once `grid` is `known`.
+priv fn rows(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, mut grid: kit.Grid, known: bool, ink: ui.Color, mut v: ui.View<reader.Msg>) {
     let p = c.p
     let st = c.st
-    let count = widths.len()
-    let strong = v.style(ui.Style { bg: .Some(p.strong_line) })
-    let faint = v.style(ui.Style { bg: .Some(p.line) })
+    let count = grid.widths.len()
+    let found: Option<u64> = .None
+    for i in 0..c.hits.len() { if c.hits[i].current { found = .Some(c.hits[i].text) } }
+    let line: u64 = 0
+    let gap: f32 = 0.0
     for r in 0..t.rows.len() + 1 {
         if r == 0 && t.head.is_empty() { continue }
+        line += 1
+        if known {
+            // Find goes to where its match stands, so that one is drawn wherever it is.
+            let here = found is .Some(at) && at >= pen.count() && at < pen.count() + count
+            if !here && !pen.near(grid, line - 1) {
+                gap += grid.height(line - 1)
+                pen.skip(count)
+                continue
+            }
+            if gap > 0.0 { v.col_ix(t.rows.len() + 1 + r, ui.Box { h: .Fixed(gap) }) { _ => {} } }
+            gap = 0.0
+        }
+        let tall: f32 = 0.0
         v.stack_ix(r, ui.Box {}) { mut v =>
             v.row("cells", ui.Box {}) { mut v =>
                 for i in 0..count {
-                    v.col_ix(i, ui.Box { w: .Fixed(widths[i]), pad: ui.Insets { left: side(i > 0), right: side(i + 1 < count), top: 7.0, bottom: 7.0 } }) { mut v =>
+                    v.col_ix(i, ui.Box { w: .Fixed(grid.widths[i]), pad: ui.Insets { left: side(i > 0), right: side(i + 1 < count), top: PAD, bottom: PAD } }) { mut v =>
                         let weight: f32 = if r == 0 { 600.0 } else { 400.0 }
                         let cells: view Vec<Vec<doc.Inline>> = if r == 0 { t.head } else { t.rows[r - 1] }
                         let flat = if i < cells.len() {
@@ -105,23 +133,29 @@ priv fn rows(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, widths: [f32]
                         let align: ui.TextAlign = if i >= t.aligns.len() { .Left } else {
                             match t.aligns[i] { .Center => .Center, .Right => .Right, _ => .Left }
                         }
-                        reader.blocks.text(c, mut pen, flat, reader.blocks.Setting {
+                        tall = std.num.max(tall, reader.blocks.text(c, mut pen, flat, reader.blocks.Setting {
                             ty: cell_type(st, weight), ink, align, anywhere: true
-                            width: widths[i] - side(i > 0) - side(i + 1 < count)
-                        }, mut v)
+                            width: grid.widths[i] - side(i > 0) - side(i + 1 < count)
+                        }, mut v))
                     }
                 }
             }
+            if !known { grid.line(tall + PAD * 2.0) }
             // The line under a row lies on it, taking no room.
             if r < t.rows.len() || r == 0 {
                 v.col("foot", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-                    if r == 0 { reader.blocks.slab(mut v, "edge", .Fill, .Fixed(1.0), strong) }
-                    else { reader.blocks.slab(mut v, "edge", .Fill, .Fixed(0.5), faint) }
+                    let (h, by) = pen.rule(grid, line - 1, if r == 0 { 1.0 } else { 0.5 })
+                    let rule = v.style(ui.Style { bg: .Some(if r == 0 { p.strong_line } else { p.line }), offset_y: by })
+                    reader.blocks.slab(mut v, "edge", .Fill, .Fixed(h), rule)
                 }
             }
         }
     }
+    if gap > 0.0 { v.col("rest", ui.Box { h: .Fixed(gap) }) { _ => {} } }
 }
+
+/// The room over and under a cell's text.
+priv const PAD: f32 = 7.0
 
 /// A cell's padding beside another column.
 priv fn side(inner: bool) -> f32 { if inner { 10.0 } else { 0.0 } }
