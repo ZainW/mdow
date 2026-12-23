@@ -89,7 +89,7 @@ priv const SETTLE: u64 = 64
 
 /// Draws the window as `opt` asks, playing its script, and writes what it asks for.
 fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
-    needs { ui.WindowHost, std.sys.Fs, Work } fails { Invalid, std.sys.IoError } {
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, Work } fails { Invalid, std.sys.IoError } {
     let scale: ui.BackingScale = if opt.scale == 1.0 { .Scale1x } else if opt.scale == 2.0 { .Retina2x }
         else { fail Invalid { message: "A capture is drawn at --scale 1 or 2." } }
     let (w, h) = opt.size ?? WINDOW
@@ -109,7 +109,11 @@ fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
     defer r.close()
     if !r.sh.is_open() { fail Invalid { message: "Couldn’t open an offscreen window." } }
     if !opt.scene.is_empty() {
-        let known = r.update { mut g, mut s, mut tx => mdow.scenes.apply(opt.scene, theme, mut g, mut s, mut tx) }
+        let sample = companion.Sample.from_env()
+        let known = r.update { mut g, mut s, mut tx =>
+            s.companion.sample = sample.clone()
+            mdow.scenes.apply(opt.scene, theme, mut g, mut s, mut tx)
+        }
         if !known { fail Invalid { message: "Unknown scene: ${opt.scene} (see --list-scenes)" } }
     }
     r.frame(0.0)

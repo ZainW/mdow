@@ -20,11 +20,6 @@ test "an orphan is a server whose Mdow is gone" {
     }
 }
 
-/// An environment whose home and cache are `home`, with programs in `home`/bin first.
-priv fn at_home(home: str) -> std.sys.EnvMap fails { std.Malformed } {
-    companion.testing.env([("HOME", home.clone()), ("XDG_CACHE_HOME", "$home/cache"), ("PATH", "$home/bin:/usr/bin:/bin"), ("SHELL", "/bin/sh")])?
-}
-
 test "a program is run with its input, and ended when it isn't wanted" {
     provide { std.sys.Host } {
         let cat = std.sys.command("/bin/sh")
@@ -55,7 +50,7 @@ test "OpenCode is found, and its version checked" {
         defer std.r#test.TempDir.close_quiet(move temp)
         let bin = "${temp.path()}/bin"
         std.sys.Fs.make_dir_all(bin)?
-        provide { std.sys.Env.Fixed(at_home(temp.path())?) } {
+        provide { std.sys.Env.Fixed(companion.testing.at_home(temp.path())?) } {
             let dirs: Vec<str> = [bin.clone()]
             assert detect(dirs).0.availability == .Missing
             companion.testing.program("$bin/opencode", "echo opencode v2.1.0")?
@@ -102,7 +97,7 @@ test "the server says where it listens, and ends when it's stopped" {
         let home = temp.path().clone()
         let binary = "$home/opencode"
         companion.testing.program(binary, SERVES)?
-        let env = at_home(home)?
+        let env = companion.testing.at_home(home)?
         let running = Running.new()
         let reports = std.sync.Channel.unbounded<Report>()
         let seen: Vec<Report> = []
@@ -132,7 +127,7 @@ test "a server that stops before it listens says why" {
         defer std.r#test.TempDir.close_quiet(move temp)
         let home = temp.path().clone()
         companion.testing.program("$home/opencode", "for i in 1 2 3 4; do echo line $$i; done >&2; exit 9")?
-        provide { std.sys.Env.Fixed(at_home(home)?) } {
+        provide { std.sys.Env.Fixed(companion.testing.at_home(home)?) } {
             let running = Running.new()
             let seen: Vec<Report> = []
             serve(1, "$home/opencode", [], running, { move r => seen.push(r) })
@@ -154,7 +149,7 @@ test "only a server of Mdow's own is stopped as an orphan" {
         companion.testing.program("$home/other", "sleep 60 & wait")?
         std.sys.Fs.make_dir_all("$home/cache/mdow-blood")?
         let file = "$home/cache/mdow-blood/opencode-server.pid"
-        provide { std.sys.Env.Fixed(at_home(home)?) } {
+        provide { std.sys.Env.Fixed(companion.testing.at_home(home)?) } {
             for (name, args, stopped) in [("other", "serve --hostname=127.0.0.1 --port=0", false), ("opencode", "serve --port=0", false), ("opencode", "serve --hostname=127.0.0.1 --port=0", true)] {
                 let command = std.sys.command("$home/$name")
                 command.args = args.split(" ")

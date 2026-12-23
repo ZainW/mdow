@@ -1,0 +1,15 @@
+namespace mdow
+
+test "a closed window's last job still reaches the companion's service" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        d.open(mdow.windows.MAIN, [])
+        d.open(7, [])
+        let _ = d.jobs()
+        d.close(7)
+        assert d.find(7).is_none()
+        let closing = d.jobs()
+        assert closing.any({ j => j is .Companion(7, .Close) })
+        assert d.jobs().is_empty()
+    }
+}

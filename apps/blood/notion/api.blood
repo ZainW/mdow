@@ -238,7 +238,7 @@ priv fn finish_curl(move child: std.sys.IoChild) -> Reply needs { std.sys.Proces
     if !(exit is .Code(0)) { fail .Offline }
     let raw = bytes.view_of()
     let end = std.bytes.rfind(raw, b"\n") ?? (fail .Offline)
-    if end < 5 || raw[end - 4] != '\n' || end - 4 > MAX_BYTES { fail .Offline }
+    if end < 4 || raw[end - 4] != '\n' || end - 4 > MAX_BYTES { fail .Offline }
     let code = std.text.from_utf8_lossy(raw[end - 3..end])
     let status = std.num.parse_u64(code) ?? (fail .Offline)
     let wait = (try std.num.parse_u64(std.text.from_utf8_lossy(raw[end + 1..]).trim())).ok()

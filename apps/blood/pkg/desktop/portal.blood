@@ -121,13 +121,19 @@ pub fn reveal_path(path: str) needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.
         name: "org.freedesktop.FileManager1", path: "/org/freedesktop/FileManager1", interface: "org.freedesktop.FileManager1"
     }
     let call = peer.call("ShowItems").with([dbus.strings([uri]), dbus.text("")])?
+    let _ = remote_call(call)?
+}
+
+priv fn remote_call(call: dbus.Message) -> dbus.Message
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { Error, std.sys.IoError, dbus.Bad } {
     let link = dbus.Link.open()?
     defer link.close()
     let .Some(fd) = dbus.Dial.dial(dbus.session()) else { fail Error.NoBus }
     link.attach(move fd)?
     let client = dbus.Client.new(std.os.current_euid() ?? 0, std.sys.Clock.now(), LOGIN, LONGEST)
     let serial = client.call(call, std.sys.Clock.now(), CALL_NS)?
-    let _ = wait_reply(mut link, mut client, serial)?
+    wait_reply(mut link, mut client, serial)?
 }
 
 /// Opens a URL with the default application, using the desktop portal.

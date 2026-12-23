@@ -100,9 +100,14 @@ test "a helper is started, or said not to be there, and isn't waited out" {
         assert !run("mdow-no-such-program", [])
         // One that stays, as an editor does, goes on after it's been let go of.
         let late = data.paths.join(root, "late")
+        let watcher = data.watch.Watcher.new()
+        defer watcher.close()
+        let late_only = Set.new<str>()
+        late_only.insert(late.clone())
+        watcher.set(move late_only, Set.new<str>())
         assert run("sh", ["-c", "sleep 3; touch \"$0\"", late.clone()])
         assert !data.paths.exists(late)
-        std.time.sleep(std.time.millis(1500))
+        assert watcher.wait(10_000)
         assert data.paths.exists(late)
     }
 }

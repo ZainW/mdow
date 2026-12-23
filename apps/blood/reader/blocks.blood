@@ -22,7 +22,7 @@ pub struct Ctx {
 
 /// A plain box: a rule, or the bar beside a quote.
 pub fn slab(mut v: ui.View<reader.Msg>, key: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId) {
-    v.col(key, ui.Box { w, h, style }) { mut v => {} }
+    v.col(key, ui.Box { w, h, style }) { _ => {} }
     v.decorative()
 }
 
@@ -288,7 +288,8 @@ priv fn alert(c: Ctx, mut pen: kit.Pen, mut n: u64, kind: doc.AlertKind, title: 
             if !icon_only {
                 v.row("title", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                     kit.icon(mut v, "icon", alert_icon(kind), std.f32.round(st.size * 0.95), tint)
-                    kit.label(mut v, "name", named, kit.sans(size, kit.SEMIBOLD), tint)
+                    let ty = kit.sans(size, kit.SEMIBOLD).tracked(0.6)
+                    let _ = kit.para_with(mut v, "name", named, [], ty, tint, kit.Wrap { width: std.num.min(kit.width_of(mut v, named, ty) + 1.0, width - 54.0 - size), single: true })
                 }
             }
             v.row("body", ui.Box {}) { mut v =>
@@ -343,8 +344,10 @@ priv fn list_of(c: Ctx, mut pen: kit.Pen, mut n: u64, l: doc.List, width: f32, i
                     } else {
                         let bullet = if depth == 0 { "•" } else if depth == 1 { "◦" } else { "▪" }
                         // Charter has only the first of them, and Blood doesn't look for the others elsewhere.
-                        let ty = if depth == 0 { st.body_type(400.0) } else { kit.sans(st.size, kit.REGULAR).lh_pt(line) }
-                        kit.line_aligned(mut v, "bullet", bullet, ty, p.secondary, .Fixed(marker), .Center)
+                        let ty = st.body_type(400.0)
+                        let other = kit.Span { from: 0, to: bullet.len(), ty: kit.sans(st.size, kit.REGULAR).lh_pt(line), color: p.secondary }
+                        let own: Vec<kit.Span> = if depth == 0 { [] } else { [other] }
+                        let _ = kit.para_with(mut v, "bullet", bullet, own, ty, p.secondary, kit.Wrap { width: marker, align: .Center })
                         v.decorative()
                     }
                 }
@@ -422,13 +425,13 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
             v.col("src", ui.Box { pad: ui.Insets {
                 top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 }
             } }) { mut v =>
-                let part = pen.part(v, c.list, "wide", width, inner)
-                part.show(mut v) { mut v => padded(c, mut pen, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, mut v) }
+                let wide = pen.part(v, c.list, "wide", width, inner)
+                wide.show(mut v) { mut v => padded(c, mut pen, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, mut v) }
             }
         }
-        if top && id is .Some(id) {
+        if top && id is .Some(block) {
             let inset: f32 = if label.is_some() { (reader.CODE_STRIP - reader.COPY_HEIGHT) / 2.0 } else { 6.0 }
-            v.row("over", ui.Box { justify: .End, pad: ui.Insets { top: inset, right: 8.0 } }) { mut v => copy_button(c, id, whole, mut v) }
+            v.row("over", ui.Box { justify: .End, pad: ui.Insets { top: inset, right: 8.0 } }) { mut v => copy_button(c, block, whole, mut v) }
         }
     }
     if top && id.is_some() {
@@ -528,7 +531,7 @@ priv fn missing(i: doc.Image, width: f32, mut v: ui.View<reader.Msg>) -> Shot {
     let label = reader.inline.trim(i.alt).to_owned()
     if label.is_empty() { label = i.src.name() }
     if label.is_empty() { label = "Image" }
-    let wide = std.f32.ceil(kit.width_of(mut v, label, kit.sans(12.0, kit.MEDIUM))) + 43.0
+    let wide = kit.width_of(mut v, label, kit.sans(12.0, kit.MEDIUM)) + 41.0
     Shot { size: (std.num.min(wide, width), 30.0), missing: move label }
 }
 
@@ -539,7 +542,7 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
     let id = reader.Zoomed { pane: c.pane, row: c.row, index }.id()
     let at = ui.Box { w: .Fixed(std.num.max(s.size.0, 1.0)), h: .Fixed(std.num.max(s.size.1, 1.0)) }
     if s.image is .Some(_) && i.link.is_none() && c.zoomed == .Some(index) {
-        v.col("$id-open", at) { mut v => {} }
+        v.col("$id-open", at) { _ => {} }
         return
     }
     let alt = reader.inline.trim(i.alt).to_owned()

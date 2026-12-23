@@ -1,0 +1,135 @@
+/// The page as drawn, with no window: letters are as wide as `ui.OutlineText` makes them, wider
+/// than the fonts' own. `reader/tools/parity.py` checks the guessed heights with those.
+namespace reader.draw_tests
+
+struct Rig { w: ui.Scene<reader.Msg>, s: reader.gallery.State, now: u64 = 1_000_000_000 }
+
+fn reading(text: str) -> Rig {
+    let r = Rig {
+        w: ui.Scene.open<reader.Msg>(65536, 816.0, 748.0)
+        s: reader.gallery.State { d: reader.of_text(text), prefs: data.prefs.Prefs {}, media: media.Media {}, w: 816.0, h: 748.0 }
+    }
+    r.settle()
+    r
+}
+
+fn Rig.settle(mut r: Rig) {
+    let still: u64 = 0
+    for _ in 0..100 {
+        r.now += 16_000_000
+        r.w.input_with(mut r.s, .Tick { now_ns: r.now }, reader.gallery.draw, reader.gallery.on)
+        let _ = r.w.step_with(r.s, mut ui.FakeShell {}, ui.OutlineText {}, reader.gallery.draw)
+        still = if r.s.list.after_draw(mut r.w) { 0 } else { still + 1 }
+        r.w.invalidate()
+        if still == 3 { return }
+    }
+}
+
+fn Rig.send(mut r: Rig, move ev: ui.Input) {
+    r.w.input_with(mut r.s, ev, reader.gallery.draw, reader.gallery.on)
+    r.settle()
+}
+
+/// Where the element named `label`, or that reads it, is.
+fn Rig.find(r: Rig, label: str) -> Option<ui.Rect> {
+    for e in reader.gallery.tree(r.s, r.w).elements {
+        if e.label == label || e.text == label { return .Some(ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32())) }
+    }
+    .None
+}
+
+fn Rig.click(mut r: Rig, label: str) {
+    let .Some(at) = r.find(label) else { return }
+    let (x, y) = (at.x + std.num.min(at.w / 2.0, 20.0), at.y + std.num.min(at.h / 2.0, 10.0))
+    r.send(.Move { x, y })
+    r.send(.Down { x, y })
+    r.send(.Up { x, y })
+}
+
+/// The height of row `i`, once it's drawn.
+fn Rig.height(mut r: Rig, i: u64) -> f32 {
+    r.s.list.scroll_into_view(r.s.d.rows[i])
+    r.settle()
+    r.s.list.height(i)
+}
+
+test "a language gets a strip of its own" {
+    let r = reading("```rust\na\n```\n\n```\na\n```\n")
+    let code = r.find("Rust") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    // It shows while the pointer is over the block.
+    assert r.find("Copy Code").is_none()
+    r.send(.Move { x: code.x, y: code.y })
+    let copy = r.find("Copy Code") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    assert (copy.w, copy.h) == (70.0, 24.0)
+    let gap = std.f32.round(1.25 * 16.0 * reader.BLOCK_GAP)
+    assert r.height(0) - reader.TOP == r.height(1) - reader.BOTTOM - gap + 32.0 - 12.0
+}
+
+test "a long page of tall rows still fills its short first screen" {
+    let code = "```\n${"example\n".repeat(16)}```\n\n"
+    let r = reading("${"Short.\n\n".repeat(100)}${code.repeat(4_000)}")
+    let (_, end) = r.s.list.visible()
+    let down: f32 = 0.0
+    for i in 0..end { down += r.s.list.height(i) }
+    assert down >= 747.0
+    assert r.w.node_count() < 2_000
+}
+
+test "a row's height is guessed close to how it draws" {
+    let long = "The tide came in over the flats and the boats swung round. ".repeat(9)
+    let r = reading("# A title\n\n$long\n\n## A heading\n\nShort.\n\n```rust\nfn a() {\n}\n```\n\n```\nplain\n```\n\n- One\n- Two\n- $long\n\n> $long\n\n> [!NOTE]\n> $long\n\n1. One\n\n   $long\n\n2. Two\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n---\n\nEnd.\n")
+    assert r.s.d.doc.blocks.len() == 13
+    let st = reader.ReadStyle { column: reader.measure(r.s.prefs, 816.0).1, ..reader.gallery.style_of(r.s.prefs) }
+    for i in 0..13 {
+        let drawn = r.height(i)
+        let off = reader.row_estimate(r.s.d, i, st) - drawn
+        assert off < 4.0 && off > -0.3 * drawn - 4.0
+    }
+}
+
+test "details and copy answer a press" {
+    let r = reading("<details>\n<summary>More</summary>\n\nhidden\n\n</details>\n\n```rust\nfn a() {}\n```\n")
+    assert r.find("hidden").is_none()
+    r.click("More")
+    assert r.s.d.toggled.contains(1) && r.find("hidden").is_some()
+    r.send(.Key { key: .Enter })
+    assert r.s.d.toggled.is_empty()
+    let code = r.find("fn a() {}") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    r.send(.Move { x: code.x, y: code.y })
+    r.click("Copy Code")
+    assert r.s.copied.is_some()
+}
+
+test "a link is followed and all of a document is copied as its text" {
+    let r = reading("[Tides](tides.md)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n<details>\n<summary>More</summary>\n\nhidden\n\n</details>\n\nEnd.\n")
+    r.click("Tides")
+    assert r.s.followed == "tides.md"
+    r.s.selection.select_all(1)
+    r.settle()
+    assert r.s.selection.text() == "Tides\nA\nB\n1\n2\nMore\nhidden\nEnd."
+}
+
+test "part of a document is copied as it's drawn" {
+    let r = reading("| A | B |\n|---|---|\n| 1 | `2` |\n\n<details>\n<summary>More</summary>\n\nhidden\n\n</details>\n\nEnd.\n")
+    r.s.selection.select_all(1)
+    r.settle()
+    assert r.s.selection.text() == "A\tB\n1\t2\nMore\nEnd."
+}
+
+test "a formula stands in for its text, at its size" {
+    let r = reading("A $$x^2$$ b.\n\n$$$$\ny\n$$$$\n\nEnd.\n")
+    let line = r.height(0)
+    // What a worker and the window would leave: 50 points tall, 30 of them under the line.
+    let id = look.Palette.get(false).id
+    let inline = media.inline_math_key("x^2", id, 16.0)
+    r.s.media.assets.insert(inline.clone(), .Ready(ui.ImageId.none(), [40.0, 50.0]))
+    r.s.media.land(.Depth(move inline, 30.0))
+    let tex: str = if r.s.d.doc.blocks[1] is .Math(t) { t.clone() } else { "" }
+    r.s.media.assets.insert(media.math_key(tex, id, 16.0 * 1.1), .Ready(ui.ImageId.none(), [1440.0, 200.0]))
+    r.settle()
+    assert r.height(0) > line + 20.0
+    // As wide as the column, and as much less tall.
+    let gap = std.f32.round(r.s.d.gaps[1].to_f32() * 16.0 * reader.BLOCK_GAP)
+    assert r.height(1) == 100.0 + gap
+    assert r.find("A x² b.").is_some()
+}
