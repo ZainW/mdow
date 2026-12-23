@@ -6,7 +6,7 @@ test "the link and caret follow the drawn run; copying uses its original bytes" 
     let latin = Seg { from: 5, to: 8, line: 0u32, span: 0u32, x: 0.0, w: 30.0, level: 2u8 }
     let hebrew = Seg { from: 0, to: 5, line: 0u32, span: NO_SPAN, x: 30.0, w: 30.0, level: 1u8 }
     let t = RowText {
-        name: 0, index: 0, id: ui.Id.none(), stamp: 0, text: text.clone(), w: 60.0, bullet: 0.0
+        name: 0, index: 0, group: 0u32, id: ui.Id.none(), stamp: 0, text: text.clone(), w: 60.0, bullet: 0.0
         laid: Laid { rows: [row], segs: [latin, hebrew], tall: 20.0 }
         links: [Target { from: 5, to_byte: 8, to: "#sample" }], stops: []
     }

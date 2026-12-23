@@ -13,13 +13,18 @@ pub struct Reply {
     coming: Vec<kit.Reveal> = []
 }
 
+/// A text of a reply, and the shortcuts in it.
+struct Text { f: reader.inline.Flat = reader.inline.Flat {}, keys: Vec<mdow.companion_keys.Keys> = [] }
+
 priv enum Block {
-    Words(reader.inline.Flat)
-    Heading(u8, reader.inline.Flat)
-    Code { text: str, spans: Vec<look.Span>, lang: str }
+    Words(Text)
+    Heading(u8, Text)
+    Code { text: str, spans: Vec<look.Token>, lang: str }
+    /// A fence of `diff` or `patch`, by its lines.
+    Diff(Vec<str>)
     Quote(Vec<Block>)
     List { ordered: bool, start: u64, items: Vec<Item> }
-    Table { aligns: Vec<doc.Align>, rows: Vec<Vec<reader.inline.Flat>>, columns: u64, headed: bool }
+    Table { aligns: Vec<doc.Align>, rows: Vec<Vec<Text>>, columns: u64, headed: bool }
     /// What a picture shows: a reply's are never fetched, so its words stand beside a glyph.
     Picture(str)
     Rule
@@ -41,7 +46,55 @@ priv const CELL: (f32, f32) = (10.0, 6.0)
 pub fn read(markdown: str, live: bool) -> Reply {
     let text = if live { settled(markdown) } else { markdown.clone() }
     let d = doc.parse_markdown(text, "/reply.md")
-    Reply { len: markdown.len(), live, blocks: blocks_of(d.blocks) }
+    let blocks = blocks_of(d.blocks)
+    // Code still being typed may yet be more than the shortcut it is so far.
+    if text.count("`") > markdown.count("`") { plain_end(mut blocks) }
+    if live && !markdown.ends_with("\n") && in_fence(markdown) { plain_line(mut blocks) }
+    Reply { len: markdown.len(), live, blocks: move blocks }
+}
+
+/// Makes a shortcut that ends the last text of `list` code.
+priv fn plain_end(mut list: Vec<Block>) {
+    if list.is_empty() { return }
+    let .Ok(last) = try list.pop() else { return }
+    let shut: Block = match move last {
+        .Words(t) => .Words(code_at_end(move t))
+        .Heading(level, t) => .Heading(level, code_at_end(move t))
+        .Quote(inner) => { plain_end(mut inner); .Quote(move inner) }
+        .List { ordered, start, items } => {
+            let n = items.len()
+            if n > 0 { plain_end(mut items[n - 1].blocks) }
+            .List { ordered, start, items: move items }
+        }
+        other => move other
+    }
+    list.push(move shut)
+}
+
+/// Leaves the last line of the code that ends `list` without colours: they'd change as it's typed.
+priv fn plain_line(mut list: Vec<Block>) {
+    if list.is_empty() { return }
+    let .Ok(last) = try list.pop() else { return }
+    let whole: Block = match move last {
+        .Code { text, lang, .. } => {
+            let done = text.len()
+            while done > 0 && text.byte(done - 1) != 10u8 { done -= 1 }
+            .Code { spans: look.kinds(lang, text[..done].clone()), text: move text, lang: move lang }
+        }
+        .Quote(inner) => { plain_line(mut inner); .Quote(move inner) }
+        .List { ordered, start, items } => {
+            let n = items.len()
+            if n > 0 { plain_line(mut items[n - 1].blocks) }
+            .List { ordered, start, items: move items }
+        }
+        other => move other
+    }
+    list.push(move whole)
+}
+
+priv fn code_at_end(move t: Text) -> Text {
+    t.keys.retain({ k => k.to < t.f.text.len() })
+    t
 }
 
 /// Whether `markdown` is what was read.
@@ -64,15 +117,28 @@ pub fn Reply.grow(mut r: Reply, was: Reply, now: f64, calm: bool, mut newest: f6
 fn words(inlines: [doc.Inline], weight: f32) -> reader.inline.Flat {
     let st = reader.inline.InlineStyle { size: SIZE, base_weight: weight }
     let f = if pictured(inlines) { reader.inline.flatten(unpictured(inlines), st) } else { reader.inline.flatten(inlines, st) }
-    // Code in a link is drawn as the link's words are, with no box and no room about it.
     for i in 0..f.spans.len() {
         let s = f.spans[i]
-        if !s.boxed || !f.links.any({ x => within(x.range, s.start) }) { continue }
-        f.spans[i].boxed = false
+        if !s.boxed { continue }
+        // Code in a link is drawn as the link's words are, with no box.
+        if f.links.any({ x => within(x.range, s.start) }) { f.spans[i].boxed = false }
+        // The room about it is its box's own here, so that it goes with it to the next line.
         cut(mut f, s.end, s.end + THIN)
         cut(mut f, s.start - THIN, s.start)
     }
+    f.uncopied = []
     f
+}
+
+/// `words` with their shortcuts.
+fn text_of(inlines: [doc.Inline], weight: f32) -> Text {
+    let f = words(inlines, weight)
+    let keys: Vec<mdow.companion_keys.Keys> = []
+    for s in f.spans {
+        if !s.boxed { continue }
+        if mdow.companion_keys.strokes_of(f.text[s.start..s.end].clone()) is .Some(strokes) { keys.push(mdow.companion_keys.Keys { from: s.start, to: s.end, strokes }) }
+    }
+    Text { f, keys }
 }
 
 /// The thin space `flatten` puts either side of code, in bytes.
@@ -87,8 +153,6 @@ priv fn cut(mut f: reader.inline.Flat, from: u64, to: u64) {
     for x in mut f.raised { x.range = left_by(x.range, from, to) }
     for x in mut f.images { x.range = left_by(x.range, from, to) }
     for r in mut f.strikes { r = left_by(r, from, to) }
-    for r in mut f.uncopied { r = left_by(r, from, to) }
-    f.uncopied.retain({ r => r.end > r.start })
 }
 
 priv fn left_by(r: doc.Range, from: u64, to: u64) -> doc.Range { doc.Range { start: after_cut(r.start, from, to), end: after_cut(r.end, from, to) } }
@@ -96,13 +160,14 @@ priv fn left_by(r: doc.Range, from: u64, to: u64) -> doc.Range { doc.Range { sta
 /// Where byte `at` is once `from..to` are gone.
 priv fn after_cut(at: u64, from: u64, to: u64) -> u64 { if at <= from { at } else if at >= to { at - (to - from) } else { from } }
 
-priv fn said(text: str) -> reader.inline.Flat { reader.inline.Flat { text: text.clone() } }
+priv fn said(text: str) -> Text { Text { f: reader.inline.Flat { text: text.clone() } } }
 
 /// Code, its colours worked out here so that a frame doesn't.
 priv fn code(lang: str, text: str) -> Block {
     let text = text.clone()
     while text.ends_with("\n") { text = text[..text.len() - 1].clone() }
-    Block.Code { spans: look.highlight(lang, text), text, lang: lang.clone() }
+    if lang.lower() == "diff" || lang.lower() == "patch" { return .Diff(text.split("\n")) }
+    Block.Code { spans: look.kinds(lang, text), text, lang: lang.clone() }
 }
 
 priv fn blocks_of(list: [doc.Block]) -> Vec<Block> {
@@ -116,10 +181,10 @@ priv fn blocks_of(list: [doc.Block]) -> Vec<Block> {
 priv fn add(b: doc.Block, mut out: Vec<Block>) {
     match b {
         .Paragraph(inlines) => paragraph(inlines, mut out)
-        .Heading { level, inlines, .. } => out.push(.Heading(level, words(inlines, 600.0)))
+        .Heading { level, inlines, .. } => out.push(.Heading(level, text_of(inlines, 600.0)))
         .Code(chunk) => if chunk.part is .Whole | .First { out.push(code(chunk.source.lang, chunk.source.text)) }
         .Mermaid(src) => out.push(code("mermaid", src))
-        .Math(tex) => out.push(code("latex", tex))
+        .Math(tex) => out.push(code("latex", if tex.starts_with("\n") { tex[1..].clone() } else { tex.clone() }))
         .Quote(inner) => out.push(.Quote(blocks_of(inner)))
         .Alert(_, title, inner) => {
             let all: Vec<Block> = []
@@ -140,7 +205,7 @@ priv fn add(b: doc.Block, mut out: Vec<Block>) {
         }
         .Table(t) => {
             let columns = reader.table.columns(t)
-            let rows: Vec<Vec<reader.inline.Flat>> = []
+            let rows: Vec<Vec<Text>> = []
             if !t.head.is_empty() { rows.push(cells(t.head, columns, 600.0)) }
             for r in t.rows { rows.push(cells(r, columns, 400.0)) }
             out.push(.Table { aligns: t.aligns.clone(), rows: move rows, columns, headed: !t.head.is_empty() })
@@ -155,12 +220,12 @@ priv fn add(b: doc.Block, mut out: Vec<Block>) {
         }
         .Rule => out.push(.Rule)
         .Details { summary, blocks, .. } => {
-            out.push(.Heading(3, words(summary, 600.0)))
+            out.push(.Heading(3, text_of(summary, 600.0)))
             for x in blocks { add(x, mut out) }
         }
         .Definitions(defs) => {
             for d in defs {
-                out.push(.Heading(3, words(d.term, 600.0)))
+                out.push(.Heading(3, text_of(d.term, 600.0)))
                 for detail in d.details { for x in detail { add(x, mut out) } }
             }
         }
@@ -183,13 +248,13 @@ priv fn paragraph(inlines: [doc.Inline], mut out: Vec<Block>) {
         out.push(.Picture(alt.clone()))
         from = i + 1
     }
-    if from == 0 { out.push(.Words(words(inlines, 400.0))) } else { words_before(inlines[from..], mut out) }
+    if from == 0 { out.push(.Words(text_of(inlines, 400.0))) } else { words_before(inlines[from..], mut out) }
 }
 
 priv fn words_before(inlines: [doc.Inline], mut out: Vec<Block>) {
     if inlines.is_empty() { return }
-    let f = words(inlines, 400.0)
-    if !data.space.trim(f.text).is_empty() { out.push(.Words(move f)) }
+    let t = text_of(inlines, 400.0)
+    if !data.space.trim(t.f.text).is_empty() { out.push(.Words(move t)) }
 }
 
 /// Whether there's a picture among `list` or inside one of them.
@@ -240,13 +305,23 @@ priv fn picture_in(list: [Block]) -> bool {
     false
 }
 
-priv fn cells(row: [Vec<doc.Inline>], columns: u64, weight: f32) -> Vec<reader.inline.Flat> {
-    let out: Vec<reader.inline.Flat> = []
-    for i in 0..columns { out.push(if i < row.len() { words(row[i], weight) } else { reader.inline.Flat {} }) }
+priv fn cells(row: [Vec<doc.Inline>], columns: u64, weight: f32) -> Vec<Text> {
+    let out: Vec<Text> = []
+    for i in 0..columns { out.push(if i < row.len() { text_of(row[i], weight) } else { Text {} }) }
     out
 }
 
 // MARK: What is still arriving
+
+/// Whether `text` ends inside a fence.
+priv fn in_fence(text: str) -> bool {
+    let fenced = false
+    for line in text.split("\n") {
+        let words = data.space.trim(line)
+        if words.starts_with("```") || words.starts_with("~~~") { fenced = !fenced }
+    }
+    fenced
+}
 
 /// `text` as it is about to be: a code span, emphasis or link half typed at its end is closed, so
 /// that no markup shows as words, and a line that may yet begin a table waits until it is one.
@@ -339,24 +414,31 @@ priv fn open_link(text: view str) -> str {
 // MARK: Copying
 
 /// The reply's texts for copying, in the order they are drawn.
-pub fn pieces(r: Reply, mut out: Vec<kit.Piece>) { pieces_in(r.blocks, mut out) }
+pub fn pieces(r: Reply, mut out: Vec<kit.Piece>) { pieces_in(r.blocks, 0, 0, "", 1, mut out) }
 
-priv fn piece(f: reader.inline.Flat, beside: bool) -> kit.Piece {
-    kit.Piece { text: f.text.clone(), uncopied: [kit.Range { from: r.start, to: r.end } for r in f.uncopied], beside }
-}
-
-priv fn pieces_in(list: [Block], mut out: Vec<kit.Piece>) {
-    for b in list {
-        match b {
-            .Words(f) | .Heading(_, f) => out.push(piece(f, false))
-            .Code { text, .. } => out.push(kit.Piece { text: text.clone() })
-            .Quote(inner) => pieces_in(inner, mut out)
-            .List { items, .. } => { for i in items { pieces_in(i.blocks, mut out) } }
-            .Table { rows, .. } => { for r in rows { for i in 0..r.len() { out.push(piece(r[i], i > 0)) } } }
+/// `lists`: how many lists they're in; `indent`: how far the markers of one among them are.
+/// `lead` is the marker of the item they begin, and `before` the line ends over it.
+priv fn pieces_in(list: [Block], lists: u64, indent: u64, lead: str, before: u64, mut out: Vec<kit.Piece>) {
+    for i in 0..list.len() {
+        let mark = if i == 0 { lead } else { "" }
+        match list[i] {
+            .Words(t) | .Heading(_, t) => out.push(if mark.is_empty() { kit.Piece { text: t.f.text.clone(), before: 2, after: 2 } } else { kit.Piece { text: t.f.text.clone(), before, prefix: mark.clone() } })
+            .Code { text, .. } => out.push(kit.Piece { text: text.clone(), before: 2, after: 2 })
+            .Diff(lines) => for n in 0..lines.len() { out.push(kit.Piece { text: lines[n].clone(), before: if n == 0 { 2 } else { 1 }, after: if n + 1 == lines.len() { 2 } else { 1 } }) }
+            .Quote(inner) => pieces_in(inner, lists, indent, mark, before, mut out)
+            .List { ordered, start, items } => for n in 0..items.len() {
+                let own = marker_of(ordered, start + n, items[n].task)
+                let room = " ".repeat(indent)
+                pieces_in(items[n].blocks, lists + 1, indent + (if items[n].task.is_some() { 2 } else { own.len() }), "$room$own", if n == 0 && lists == 0 { 2 } else { 1 }, mut out)
+            }
+            .Table { rows, .. } => { for r in rows { for i in 0..r.len() { out.push(kit.Piece { text: r[i].f.text.clone(), beside: i > 0 }) } } }
             .Picture(_) | .Rule => {}
         }
     }
 }
+
+/// An item's marker as it's copied: "- ", "3. ", "- [x] ".
+priv fn marker_of(ordered: bool, n: u64, task: Option<bool>) -> str { if task is .Some(done) { if done { "- [x] " } else { "- [ ] " } } else if ordered { "$n. " } else { "- " } }
 
 // MARK: Drawing
 
@@ -365,7 +447,7 @@ priv fn space(b: Block, i: u64, item: bool) -> (f32, f32) {
     match b {
         .Words(_) => if !item { (0.0, 9.0) } else if i == 0 { (0.0, 0.0) } else { (8.0, 12.0) }
         .Heading(_, _) => (13.0, 9.0)
-        .Code { .. } => (9.0, 9.0)
+        .Code { .. } | .Diff(_) => (9.0, 9.0)
         .List { .. } => if item { (4.0, 4.0) } else { (8.0, 12.0) }
         .Quote(_) => (16.0, 16.0)
         .Rule => (32.0, 32.0)
@@ -425,13 +507,14 @@ priv fn draw_in(list: [Block], k: Look, width: f32, item: bool, mut pen: kit.Pen
 priv fn block(b: Block, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     match b {
-        .Words(f) => text(f, p, kit.serif(SIZE, 400.0).lh_pt(LINE), p.text, width, .Left, mut pen, l, mut v)
-        .Heading(level, f) => {
+        .Words(t) => text(t, p, kit.serif(SIZE, 400.0).lh_pt(LINE), p.text, width, .Left, mut pen, l, mut v)
+        .Heading(level, t) => {
             let ty = if level <= 2 { kit.serif(16.0, 600.0).lh_pt(22.0) } else { kit.serif(SIZE, 600.0).lh_pt(LINE) }
             pen.say("heading, level $level")
-            text(f, p, ty, if level <= 3 { p.text } else { p.secondary }, width, .Left, mut pen, l, mut v)
+            text(t, p, ty, if level <= 3 { p.text } else { p.secondary }, width, .Left, mut pen, l, mut v)
         }
-        .Code { text, spans, .. } => code_block(text, spans, p, width, mut pen, l, mut v)
+        .Code { text, spans, lang } => code_block(text, spans, lang, p, width, mut pen, l, mut v)
+        .Diff(lines) => diff_block(lines, p, width, mut pen, l, mut v)
         .Quote(inner) => {
             let bar = v.style(ui.Style { bg: .Some(own(p).layer(3u8)) })
             v.row("quote", ui.Box { w: .Fixed(width) }) { mut v =>
@@ -452,14 +535,56 @@ priv fn block(b: Block, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut 
     }
 }
 
-priv fn text(f: reader.inline.Flat, p: look.Palette, ty: kit.Type, ink: ui.Color, width: f32, align: ui.TextAlign, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn text(t: Text, p: look.Palette, ty: kit.Type, ink: ui.Color, width: f32, align: ui.TextAlign, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let to: Vec<str> = []
-    for x in f.links { to.push(x.to.clone()) }
+    for x in t.f.links { to.push(x.to.clone()) }
+    if t.keys.is_empty() { line_of(t, looks(t.f, p, ty, ink), to, ty, ink, width, align, mut pen, l, mut v); return }
+    let spans = shown(t, p, ty, ink, mut v)
+    // Clear, so that a selection shows through the caps.
+    let fill = kit.on(p.text, 0.08, p.chrome)
+    v.stack("keyed", ui.Box { w: .Fixed(width) }) { mut v =>
+        line_of(t, spans, to, ty, ink, width, align, mut pen, l, mut v)
+        for o in pen.held {
+            for i in 0..t.keys.len() {
+                if t.keys[i].from != spans[o.span].from { continue }
+                let struck = t.f.strikes.any({ r => within(r, t.keys[i].from) })
+                t.keys[i].draw(mut v, "k$i", o.at, ty, kit.alpha(fill, fill.a * o.shown), kit.alpha(p.text, o.shown), struck)
+            }
+        }
+    }
+}
+
+priv fn line_of(t: Text, spans: [kit.Span], to: [str], ty: kit.Type, ink: ui.Color, width: f32, align: ui.TextAlign, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let none: Vec<kit.Hit> = []
-    let _ = pen.linked(mut v, l, "t", f.text, looks(f, p, ty, ink), to, ty, ink, kit.Wrap { width, anywhere: true, align, greedy: true }, none) { to =>
+    let _ = pen.linked(mut v, l, "t", t.f.text, spans, to, ty, ink, kit.Wrap { width, anywhere: true, align, greedy: true }, none) { to =>
         .Some(mdow.Msg.Companion(.Rows(.Link(to.clone()))))
     }
 }
+
+/// `t`'s looks, with a shortcut's caps in place of its words.
+priv fn shown(t: Text, p: look.Palette, ty: kit.Type, ink: ui.Color, mut v: ui.View<mdow.Msg>) -> Vec<kit.Span> {
+    let had = looks(t.f, p, ty, ink)
+    if t.keys.is_empty() { return had }
+    let out: Vec<kit.Span> = []
+    let i: u64 = 0
+    for s in had {
+        let from = s.from
+        while i < t.keys.len() && t.keys[i].from < s.to {
+            let k = t.keys[i]
+            if from < k.from { out.push(kit.Span { from, to: k.from, ..s }) }
+            // One that goes on past this look has its caps once the looks under it are over.
+            if k.to > s.to { from = s.to; break }
+            out.push(caps(k, ty, mut v))
+            from = std.num.max<u64>(from, k.to)
+            i += 1
+        }
+        if from < s.to { out.push(kit.Span { from, ..s }) }
+    }
+    while i < t.keys.len() { out.push(caps(t.keys[i], ty, mut v)); i += 1 }
+    out
+}
+
+priv fn caps(k: mdow.companion_keys.Keys, ty: kit.Type, mut v: ui.View<mdow.Msg>) -> kit.Span { kit.Span { from: k.from, to: k.to, ty, color: ui.Color.clear(), object: .Some(k.object(mut v, ty)) } }
 
 priv fn within(r: doc.Range, at: u64) -> bool { at >= r.start && at < r.end }
 
@@ -502,7 +627,7 @@ priv fn dress(s: reader.inline.Span, p: look.Palette, ty: kit.Type, mut out: kit
     }
     if s.boxed {
         out.bg = mdow.companion_messages.over(p.text, 0.08, p.chrome)
-        out.halo = 3.5
+        out.pad = 3.5
     }
     if s.marked { out.bg = p.mark }
 }
@@ -539,9 +664,10 @@ priv fn said_as(list: [Block]) -> str {
     let out = ""
     for b in list {
         let part = match b {
-            .Words(f) | .Heading(_, f) => spoken(f)
+            .Words(t) | .Heading(_, t) => t.f.text.clone()
             .Picture(alt) => alt.clone()
             .Code { text, .. } => if out.is_empty() { text.clone() } else { "" }
+            .Diff(lines) => if out.is_empty() { if lines.is_empty() { "" } else { lines[0].clone() } } else { "" }
             _ => ""
         }
         if data.space.trim(part).is_empty() { continue }
@@ -549,18 +675,6 @@ priv fn said_as(list: [Block]) -> str {
         out.push(part)
     }
     if out.is_empty() { "Task" } else { out }
-}
-
-/// `f`'s text without the room about its code.
-fn spoken(f: reader.inline.Flat) -> str {
-    let out = ""
-    let from: u64 = 0
-    for r in f.uncopied {
-        out.push(f.text[from..r.start])
-        from = r.end
-    }
-    out.push(f.text[from..])
-    out
 }
 
 /// The kit's own colours are made from the ground of its menus and fields, not from the paper.
@@ -587,66 +701,114 @@ priv fn task(done: bool, label: str, p: look.Palette, inset: f32, mut v: ui.View
     }
 }
 
-priv fn code_block(src: str, spans: [look.Span], p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
-    let ty = kit.mono(11.5, 400.0).lh_pt(16.0)
+/// What code is on.
+priv fn card(p: look.Palette, mut v: ui.View<mdow.Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(p.paper), border: .Some(p.line), border_w: 0.5, radius: p.r(8.0), clip_children: true })
+}
+
+/// Code as it is written, a line wider than the card fading at its ends as it scrolls sideways.
+/// It is named by its language, where the fence says one.
+priv fn code_block(src: str, spans: [look.Token], lang: str, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let ty = code_type()
     let widest: f32 = 0.0
     for line in src.split("\n") { widest = std.num.max<f32>(widest, kit.width_of(mut v, line, ty)) }
     let inner = std.num.max<f32>(std.f32.ceil(widest) + 22.0, width)
-    let card = v.style(ui.Style { bg: .Some(p.paper), border: .Some(p.line), border_w: 1.0, radius: p.r(8.0), clip_children: true })
-    v.col("code", ui.Box { w: .Fixed(width), style: card }) { mut v =>
+    v.stack("code", ui.Box { w: .Fixed(width), style: card(p, mut v) }) { mut v =>
+        if lang.is_empty() { v.describe(0u8, "code") } else { kit.say(mut v, lang, 0u8, "group") }
         let part = pen.part(v, l, "scroll", width, inner)
-        part.show(mut v) { mut v => code_lines(src, spans, p, ty, inner, mut pen, l, mut v) }
+        part.show(mut v) { mut v => code_lines(src, spans, !lang.is_empty(), p, ty, inner, mut pen, l, mut v) }
+        part.fade(mut v, p.paper, 12.0)
     }
 }
 
-/// A reply's code has the colours Rune Kit makes from a theme, which a document's doesn't: hues at
-/// one lightness, and names a quarter of the way to the paper.
-@derive(Copy)
-struct Inks { comment: ui.Color, keyword: ui.Color, string: ui.Color, number: ui.Color, function: ui.Color, name: ui.Color }
+priv fn code_type() -> kit.Type { kit.mono(11.5, 400.0).lh_pt(16.0) }
 
-priv fn reads(p: look.Palette, x: ui.Color) -> ui.Color { look.legible_on_all(x, [p.elevated, p.track], 4.5) }
-
-fn Inks.of(p: look.Palette) -> Inks {
-    let (at, _, _) = look.lch(p.text)
-    let l = if p.dark { std.num.clamp(at - 0.16, 0.62, 0.84) } else { std.num.clamp(at + 0.3, 0.38, 0.52) }
-    let c: f32 = if p.dark { 0.1 } else { 0.12 }
-    Inks {
-        comment: reads(p, kit.mix(p.secondary, p.tertiary, 0.4)), keyword: reads(p, look.oklch_mapped(l, c, 305.0))
-        string: reads(p, look.oklch_mapped(l, c, 145.0)), number: reads(p, look.oklch_mapped(l, c, 60.0))
-        function: reads(p, look.oklch_mapped(l, c, 255.0)), name: reads(p, kit.mix(p.text, p.elevated, 0.25))
+/// A diff's lines, each wrapping by itself, those added and removed tinted from edge to edge.
+priv fn diff_block(lines: [str], p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let inner = width - 1.0
+    let none: Vec<kit.Span> = []
+    let to: Vec<str> = []
+    let hits: Vec<kit.Hit> = []
+    v.col("diff", ui.Box { w: .Fixed(width), pad: ui.Insets.xy(0.5, 9.5), style: card(p, mut v) }) { mut v =>
+        v.describe(0u8, "code")
+        for i in 0..lines.len() {
+            let line: view str = lines[i]
+            let words = if line.is_empty() { " " } else { lines[i].clone() }
+            let head = ["@@", "diff ", "index ", "--- ", "+++ "].any({ s => line.starts_with(s) })
+            let tint = if head { ui.Color.clear() } else if line.starts_with("+") { kit.mix(p.paper, p.added, 0.12) } else if line.starts_with("-") { kit.mix(p.paper, p.removed, 0.12) } else { ui.Color.clear() }
+            let under = pen.on(if tint.a > 0.0 { tint } else { p.paper })
+            v.col_ix(i, ui.Box { w: .Fixed(inner), pad: ui.Insets.xy(11.0, 0.0), style: v.style(ui.Style { bg: .Some(tint) }) }) { mut v =>
+                let _ = pen.text(mut v, l, "t", words, none, to, code_type(), if head { p.secondary } else { p.text }, kit.Wrap { width: inner - 22.0, anywhere: true, greedy: true }, hits)
+            }
+            let _ = pen.on(under)
+        }
     }
 }
 
-fn Inks.token(k: Inks, tok: look.Tok) -> ui.Color {
-    match tok {
-        .Plain => k.name
-        .Comment => k.comment
-        .Keyword => k.keyword
-        .String => k.string
-        .Entity => k.function
-        .Constant => k.number
+/// The colour of a kind of token in a reply's code: Rune Kit's, made from the theme, which a
+/// document's code doesn't use.
+fn token_ink(p: look.Palette, kind: look.Syntax) -> ui.Color {
+    let ink = match kind {
+        .Comment => kit.mix(p.secondary, p.tertiary, 0.4)
+        .Punctuation => p.secondary
+        .Operator => kit.mix(p.secondary, p.text, 0.5)
+        .Variable => kit.mix(p.text, p.elevated, 0.25)
+        .Parameter => p.text
+        .Inserted => look.oklch(if p.dark { 0.75 } else { 0.5 }, 0.15, 150.0)
+        .Deleted => p.removed
+        .Property => hue(p, 15.0)
+        .Attribute => hue(p, 40.0)
+        .Number => hue(p, 60.0)
+        .String => hue(p, 145.0)
+        .Regex => hue(p, 170.0)
+        .Type => hue(p, 195.0)
+        .Link => hue(p, 225.0)
+        .Function => hue(p, 255.0)
+        .Keyword => hue(p, 305.0)
+        .Heading => hue(p, 335.0)
     }
+    look.legible_on_all(ink, [p.elevated, p.track], 4.5)
 }
 
-priv fn code_lines(src: str, spans: [look.Span], p: look.Palette, ty: kit.Type, inner: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+/// Hue `h` at the one lightness all of them have, a step from the text's.
+priv fn hue(p: look.Palette, h: f32) -> ui.Color {
+    let at = look.lch(p.text).0
+    if p.dark { look.oklch(std.num.clamp(at - 0.16, 0.62, 0.84), 0.1, h) } else { look.oklch(std.num.clamp(at + 0.3, 0.38, 0.52), 0.12, h) }
+}
+
+/// The colours a block has used, each worked out once.
+priv struct Inks { had: Vec<(look.Syntax, ui.Color)> = [] }
+
+priv fn Inks.of(mut k: Inks, p: look.Palette, kind: look.Syntax) -> ui.Color {
+    for (at, ink) in k.had { if at == kind { return ink } }
+    let ink = token_ink(p, kind)
+    k.had.push((kind, ink))
+    ink
+}
+
+priv fn code_lines(src: str, spans: [look.Token], named: bool, p: look.Palette, ty: kit.Type, inner: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let inks: Vec<kit.Span> = []
-    let colours = Inks.of(p)
-    for s in spans { inks.push(kit.Span { from: s.start.to_u64(), to: s.end.to_u64(), ty, color: colours.token(s.tok) }) }
+    let known = Inks {}
+    for s in spans { inks.push(kit.Span { from: s.start.to_u64(), to: s.end.to_u64(), ty, color: known.of(p, s.kind) }) }
     let none: Vec<str> = []
     let hits: Vec<kit.Hit> = []
+    let under = pen.on(p.paper)
     v.col("lines", ui.Box { w: .Fixed(inner), pad: ui.Insets.xy(11.0, 9.0) }) { mut v =>
-        let _ = pen.text(mut v, l, "t", if src.is_empty() { " " } else { src }, inks, none, ty, if spans.is_empty() { p.text } else { colours.name }, kit.Wrap { width: inner - 22.0, single: true }, hits)
+        // A name goes on a group: `code` can have none.
+        if named { v.describe(0u8, "code") }
+        let _ = pen.text(mut v, l, "t", if src.is_empty() { " " } else { src }, inks, none, ty, p.text, kit.Wrap { width: inner - 22.0, single: true }, hits)
     }
+    let _ = pen.on(under)
 }
 
 /// A table as wide as its words are: no cell wraps, and one wider than the reply scrolls sideways, its ends
 /// fading into the panel.
-priv fn table(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], columns: u64, headed: bool, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn table(aligns: [doc.Align], rows: [Vec<Text>], columns: u64, headed: bool, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let widths: Vec<f32> = Vec.filled(columns, CELL.0 * 2.0)
     for r in 0..rows.len() {
         let ty = cell_type(headed && r == 0)
         for i in 0..columns {
-            let across = kit.content_widths(mut v, rows[r][i].text, looks(rows[r][i], p, ty, p.text), ty).1
+            let across = kit.content_widths(mut v, rows[r][i].f.text, shown(rows[r][i], p, ty, p.text, mut v), ty).1
             widths[i] = std.num.max<f32>(widths[i], across + CELL.0 * 2.0)
         }
     }
@@ -663,7 +825,7 @@ priv fn table(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], columns: u64
 
 fn cell_type(head: bool) -> kit.Type { kit.serif(SIZE, if head { 670.0 } else { 400.0 }).lh_pt(LINE).tabular() }
 
-priv fn table_rows(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], widths: [f32], total: f32, headed: bool, p: look.Palette, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn table_rows(aligns: [doc.Align], rows: [Vec<Text>], widths: [f32], total: f32, headed: bool, p: look.Palette, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let head = v.style(ui.Style { bg: .Some(p.well) })
     let line = v.style(ui.Style { bg: .Some(p.line) })
     let frame = v.style(ui.Style { border: .Some(p.line), border_w: 0.5, radius: p.r(6.0), clip_children: true })
@@ -671,6 +833,9 @@ priv fn table_rows(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], widths:
         for r in 0..rows.len() {
             if r > 0 { v.rect("s$r", ui.Box { w: .Fill, h: .Fixed(0.5), style: line }); v.decorative() }
             let top = headed && r == 0
+            // Chips and lines are mixed over what they're on.
+            let on = if top { look.Palette { chrome: p.well, ..p } } else { p }
+            let under = pen.on(on.chrome)
             v.row("r$r", ui.Box { w: .Hug, style: if top { head } else { ui.StyleId.none() } }) { mut v =>
                 v.describe(0u8, "row")
                 v.position(r + 1, rows.len())
@@ -678,10 +843,11 @@ priv fn table_rows(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], widths:
                     v.col_ix(i, ui.Box { w: .Fixed(widths[i]), pad: ui.Insets.xy(CELL.0, CELL.1) }) { mut v =>
                         v.describe(0u8, if top { "columnheader" } else { "cell" })
                         let align: ui.TextAlign = if i >= aligns.len() { .Left } else { match aligns[i] { .Center => .Center, .Right => .Right, _ => .Left } }
-                        text(rows[r][i], p, cell_type(top), p.text, widths[i] - CELL.0 * 2.0, align, mut pen, l, mut v)
+                        text(rows[r][i], on, cell_type(top), p.text, widths[i] - CELL.0 * 2.0, align, mut pen, l, mut v)
                     }
                 }
             }
+            let _ = pen.on(under)
         }
     }
 }

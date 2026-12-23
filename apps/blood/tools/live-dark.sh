@@ -9,7 +9,7 @@ for shade in Dark Light; do
     printf '[General]\nColorScheme=Breeze%s\n' "$shade" > "$XDG_CONFIG_HOME/kdeglobals"
     export shade
     dbus-run-session --config-file="$out/bus.conf" -- sh -eu -c '
-        "$app" bidi.md >"$out/$shade.log" 2>&1 &
+        "$app" ../more/bidi.md >"$out/$shade.log" 2>&1 &
         pid=$!
         trap "kill $pid 2>/dev/null || true" EXIT
         for n in $(seq 1 100); do

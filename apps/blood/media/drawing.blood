@@ -86,7 +86,7 @@ priv enum Unit { None, Em, Ex, Px, In, Cm, Mm, Pt, Pc, Percent }
 
 /// A length as SVG writes one: a number and its unit.
 priv fn length(text: str) -> Option<(f64, Unit)> {
-    let s = media.tex.trim(text)
+    let s = doc.trim(text)
     let end = number_end(s)
     if end == 0 { return .None }
     let read: Option<f64> = try std.num.parse_f64(s[..end])
@@ -125,7 +125,7 @@ priv fn pixels(n: f64, unit: Unit) -> f32 {
 /// The width and height a `viewBox` names, when it has both.
 priv fn view_box(text: str) -> Option<(f32, f32)> {
     let found: Vec<f64> = []
-    let rest: str = "${media.tex.trim(text)}"
+    let rest: str = "${doc.trim(text)}"
     while !rest.is_empty() {
         let end = number_end(rest)
         if end == 0 { return .None }

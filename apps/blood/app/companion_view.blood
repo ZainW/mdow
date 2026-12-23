@@ -24,12 +24,16 @@ pub enum Msg {
     Review(str, companion.types.Decision)
     /// The conversation's list, and the links and words in it.
     Rows(kit.PageAct)
+    /// The same of the set-up screen.
+    Setup(kit.PageAct)
     Compose(mdow.companion_composer.Msg)
     Picker(mdow.companion_picker.Msg)
 }
 
 /// The conversation's pane, to the window's one selection. No document's pane is numbered so high.
 pub const PANE: u64 = 0xC0000001
+/// The set-up screen's.
+pub const SETUP: u64 = 0xC0000002
 /// Space between the panel's content and the document card (whose own gutter adds 8 points).
 const LEADING: f32 = mdow.companion_messages.LEADING
 const TRAILING: f32 = mdow.companion_messages.TRAILING
@@ -58,6 +62,8 @@ pub struct Panel {
     /// The reply or command copied a moment ago, and until when it says so.
     pub copied: Option<(str, f64)> = .None
     pub list: kit.Rows = kit.Rows {}
+    /// The set-up screen, which is one row.
+    pub setup: kit.Rows = kit.Rows {}
     /// The conversation stays at its newest words until it is scrolled away from them.
     pub follow: bool = true
     pub drag: kit.SplitDrag = kit.SplitDrag.new()
@@ -132,7 +138,13 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
             }
             .Selection(a) => s.selection.apply(PANE, move a)
             .Link(href) => open_link(mut g, mut s, href, mut tx)
-            .Menu { at, .. } => mdow.popups.reader(mut s, .None, at)
+            .Menu { at, on, link, .. } => if on { mdow.popups.words(mut s, link, at) }
+        }
+        .Setup(act) => match move act {
+            .Rows(a) => s.companion_panel.setup.apply(move a)
+            .Selection(a) => s.selection.apply(SETUP, move a)
+            .Link(_) => {}
+            .Menu { at, on, link, .. } => if on { mdow.popups.words(mut s, link, at) }
         }
         .Compose(m) => mdow.companion_composer.on(mut g, mut s, move m, mut tx)
         .Picker(m) => mdow.companion_picker.on(mut g, mut s, move m, mut tx)
@@ -166,7 +178,7 @@ fn reply_link(href: str, directory: str) -> Option<data.files.LinkTarget> {
     }
 }
 
-priv fn open_link(mut g: mdow.Shared, mut s: mdow.App, href: str, mut tx: mdow.Tx) needs { std.sys.Fs } {
+pub fn open_link(mut g: mdow.Shared, mut s: mdow.App, href: str, mut tx: mdow.Tx) needs { std.sys.Fs } {
     match reply_link(href, directory(g, s)) {
         .Some(.External(url)) => tx.open_url(url)
         .Some(.Document(path, anchor)) => {
@@ -329,7 +341,9 @@ priv fn read(mut panel: Panel, c: companion.Companion, now: f64, calm: bool) -> 
 pub fn drawn(mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool {
     let again = mdow.companion_picker.drawn(mut s, w)
     if mdow.companion_composer.drawn(mut s, mut w) { again = true }
-    if !s.companion.open || s.companion_panel.names.is_empty() { return again }
+    if !s.companion.open { return again }
+    if s.companion_panel.setup.after_draw(mut w) { again = true }
+    if s.companion_panel.names.is_empty() { return again }
     if s.companion_panel.list.after_draw(mut w) { again = true }
     if s.companion_panel.list.tabbed { s.companion_panel.follow = false }
     let at_end = s.companion_panel.list.total() - s.companion_panel.list.view_height() - s.companion_panel.list.offset() < 1.0
@@ -338,6 +352,27 @@ pub fn drawn(mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool {
     // Words are fading in.
     if s.clock - s.companion_panel.newest_word < kit.REVEAL.to_f64() { again = true }
     again
+}
+
+/// The pointer's shape over the words that can be selected.
+pub fn cursor(s: mdow.App) -> ui.PointerCursor {
+    if !s.companion.open { .Default } else if to_set_up(s.companion).is_some() { s.companion_panel.setup.cursor() } else { s.companion_panel.list.cursor() }
+}
+
+/// ⌘A where the selection is in the panel, or the last click was on words there: all of the text or
+/// the message it is in. Whether it is.
+pub fn select_all(mut s: mdow.App) -> bool {
+    if !s.companion.open || !(s.selection.is_in(PANE) || s.selection.is_in(SETUP)) { return false }
+    s.selection.select_group()
+    true
+}
+
+/// The bar beside either page goes a while after the last scroll. Whether one went.
+pub fn rest_bars(mut s: mdow.App, now: f64, mut tx: mdow.Tx) -> bool {
+    if !s.companion.open { return false }
+    let changed = mdow.rest_bar(mut s.companion_panel.list, now, mut tx)
+    if mdow.rest_bar(mut s.companion_panel.setup, now, mut tx) { changed = true }
+    changed
 }
 
 // MARK: The panel
@@ -353,11 +388,13 @@ pub fn panel(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.M
             kit.say(mut v, "Companion", 0u8, "complementary")
             header(s, p, width, mut v)
             let asked = !c.conversation.messages.is_empty()
-            if !c.is_available() { setup(s, p, width, mut v) }
-            else if !asked && !c.models.stale && c.models.options.is_empty() && !c.agent.is_acp() {
-                let nothing: Option<str> = .None
-                setup_message(s, "Connect a model provider", "OpenCode has no models yet. Sign in to a provider, then check again:", nothing, ["opencode auth login"], p, width, mut v)
+            if !c.is_available() && c.status.is_none() {
+                v.row("companion-starting", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                    mdow.companion_messages.dots(p, mut v)
+                    kit.label(mut v, "t", "Starting ${c.agent.name()}…", kit.sans(12.5, 500.0), p.secondary)
+                }
             }
+            else if to_set_up(c) is .Some(steps) { setup(Setup { s, list: s.companion_panel.setup, selection: s.selection, steps, p, width }, mut v) }
             else if !asked { empty(g, s, p, width, mut v) }
             else {
                 v.col("companion-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v => conversation(s, p, width, mut v) }
@@ -390,18 +427,21 @@ struct Talk {
     look: mdow.companion_messages.Look
 }
 
+/// The panel is `p.chrome`: words on anything else say so with `pen.on`.
+priv fn page_ink(p: look.Palette) -> kit.PageInk {
+    kit.PageInk {
+        selection: p.selection, selecting: p.selecting, ground: p.chrome, radius: p.r(4.0), hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
+        link: p.accent_text, thumb: p.wash(p.text, 0.2), thumb_rest: p.line
+    }
+}
+
 priv fn conversation(s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
     let look = mdow.companion_messages.Look { p, width: width - LEADING - TRAILING, now: s.clock }
     talk(Talk { s, list: s.companion_panel.list, selection: s.selection, names: s.companion_panel.names, version: s.companion_panel.version, look }, mut v)
 }
 
 priv fn talk(t: Talk, mut v: ui.View<mdow.Msg>) {
-    let p = t.look.p
-    let ink = kit.PageInk {
-        selection: p.selection, selecting: p.selecting, ground: p.paper, radius: p.r(4.0), hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
-        link: p.accent_text, thumb: p.wash(p.text, 0.2), thumb_rest: p.line
-    }
-    let look = kit.RowsLook { pane: PANE, version: t.version, sizing: t.look.width.to_bits().to_u64(), label: "Conversation", rows_light: true, from_gaps: true, ink }
+    let look = kit.RowsLook { pane: PANE, version: t.version, sizing: t.look.width.to_bits().to_u64(), label: "Conversation", rows_light: true, from_gaps: true, ink: page_ink(t.look.p) }
     kit.rows(mut v, "companion-list", t.list, t.selection, t.names[..], look,
         |_| 120.0, |i| mdow.companion_messages.pieces(t.s, i), said_by_list,
         |mut v, mut pen, list, i| mdow.companion_messages.row(t.s, t.look, mut pen, list, i, mut v))
@@ -480,18 +520,18 @@ pub fn pill(key: str, label: str, kind: Pill, p: look.Palette, move msg: mdow.Ms
 
 // MARK: Setup
 
-priv fn setup(s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
-    let agent = s.companion.agent
-    let name = agent.name()
-    let .Some(status) = s.companion.status else {
-        v.row("companion-starting", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-            mdow.companion_messages.dots(p, mut v)
-            kit.label(mut v, "t", "Starting $name…", kit.sans(12.5, 500.0), p.secondary)
-        }
-        return
+/// What has to be done before the agent can be asked anything.
+struct Steps { title: str, message: str, commands: Vec<str>, detail: Option<str> = .None }
+
+/// The steps, unless the agent is ready or hasn't said yet.
+fn to_set_up(c: companion.Companion) -> Option<Steps> {
+    let agent = c.agent
+    if c.is_available() {
+        if !c.conversation.messages.is_empty() || c.models.stale || !c.models.options.is_empty() || agent.is_acp() { return .None }
+        return .Some(Steps { title: "Connect a model provider", message: "OpenCode has no models yet. Sign in to a provider, then check again:", commands: ["opencode auth login"] })
     }
-    let nothing: Option<str> = .None
-    let none: Vec<str> = []
+    let .Some(status) = c.status else { return .None }
+    let name = agent.name()
     match status.availability {
         .Missing => {
             let message = match agent {
@@ -500,27 +540,46 @@ priv fn setup(s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>
                 .Codex => "Codex uses your ChatGPT plan. Install it, then sign in:"
                 .Cursor => "Cursor uses your Cursor plan and can’t edit documents here. Install it, then sign in:"
             }
-            setup_message(s, "Connect $name", message, if agent.is_acp() { status.detail.clone() } else { nothing }, agent.setup_commands(), p, width, mut v)
+            .Some(Steps { title: "Connect $name", message, commands: agent.setup_commands(), detail: if agent.is_acp() { status.detail.clone() } else { .None } })
         }
-        .Outdated => {
-            let had = status.version.clone() ?? ""
-            setup_message(s, "Update OpenCode", "OpenCode $had is installed, but the companion needs OpenCode 2 or newer.", nothing, ["opencode upgrade"], p, width, mut v)
-        }
-        .Failed | .Available => {
-            let why = status.detail.clone() ?? "It stopped before it was ready. Check again, or use another agent."
-            setup_message(s, "$name didn’t start", why, nothing, none, p, width, mut v)
-        }
+        .Outdated => .Some(Steps { title: "Update OpenCode", message: "OpenCode ${status.version.clone() ?? ""} is installed, but the companion needs OpenCode 2 or newer.", commands: ["opencode upgrade"] })
+        .Failed | .Available => .Some(Steps { title: "$name didn’t start", message: status.detail.clone() ?? "It stopped before it was ready. Check again, or use another agent.", commands: [] })
     }
 }
 
-priv fn setup_message(s: mdow.App, title: str, message: str, detail: Option<str>, commands: [str], p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
-    let room = width - LEADING - TRAILING
-    let agent = s.companion.agent
-    v.scroll("companion-setup", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets { left: LEADING, right: TRAILING, top: 16.0, bottom: 16.0 } }) { mut v =>
-        v.col("title", ui.Box { pad: ui.Insets { bottom: 2.0 } }) { mut v => let _ = kit.para(mut v, "t", title, kit.serif(19.0, 400.0), p.text, room) }
-        let _ = kit.para(mut v, "message", message, kit.sans(12.5, 400.0).lh_pt(18.0), p.secondary, room)
-        for i in 0..commands.len() { command_line(s, i, commands[i], p, room, mut v) }
-        if detail is .Some(d) { let _ = kit.para(mut v, "detail", d, kit.sans(11.5, 400.0).lh_pt(16.0), p.tertiary, room) }
+/// What the set-up screen is drawn from, lent as one as `Talk` is.
+struct Setup {
+    s: view mdow.App
+    list: view kit.Rows
+    selection: view kit.Selection
+    steps: view Steps
+    p: look.Palette
+    width: f32
+}
+
+priv fn setup(t: Setup, mut v: ui.View<mdow.Msg>) {
+    let look = kit.RowsLook { pane: SETUP, version: 0, sizing: t.width.to_bits().to_u64(), ink: page_ink(t.p) }
+    kit.rows(mut v, "companion-setup", t.list, t.selection, [1u32], look, |_| 240.0, |_| setup_pieces(t.steps), said_by_setup, |mut v, mut pen, list, _| setup_row(t, mut pen, list, mut v))
+}
+
+priv fn said_by_setup(move act: kit.PageAct) -> mdow.Msg { send(.Setup(move act)) }
+
+/// The message and the commands can be selected, one at a time.
+priv fn setup_pieces(steps: Steps) -> Vec<kit.Piece> {
+    let out = [kit.Piece { text: steps.message.clone(), group: kit.ALONE }]
+    for c in steps.commands { out.push(kit.Piece { text: c.clone(), group: kit.ALONE }) }
+    out
+}
+
+priv fn setup_row(t: Setup, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let (p, steps, room) = (t.p, t.steps, t.width - LEADING - TRAILING)
+    let agent = t.s.companion.agent
+    pen.group = kit.ALONE
+    v.col("steps", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets { left: LEADING, right: TRAILING, top: 16.0, bottom: 16.0 } }) { mut v =>
+        v.col("title", ui.Box { pad: ui.Insets { bottom: 2.0 } }) { mut v => let _ = kit.para(mut v, "t", steps.title, kit.serif(19.0, 400.0), p.text, room) }
+        mdow.companion_messages.words("message", steps.message, kit.sans(12.5, 400.0).lh_pt(18.0), p.secondary, kit.Wrap { width: room }, mut pen, l, mut v)
+        for i in 0..steps.commands.len() { command_line(t.s, i, steps.commands[i], p, room, mut pen, l, mut v) }
+        if steps.detail is .Some(d) { let _ = kit.para(mut v, "detail", d, kit.sans(11.5, 400.0).lh_pt(16.0), p.tertiary, room) }
         let labels = ["Check Again", "${agent.name()} Docs", "Use Another Agent"]
         let keys = ["companion-check-again", "companion-docs", "companion-other-agent"]
         let lines = wrapped(labels, kit.sans(12.0, 500.0), 20.0, room, mut v)
@@ -552,15 +611,16 @@ priv fn wrapped(labels: [str], ty: kit.Type, pad: f32, room: f32, mut v: ui.View
     out
 }
 
-priv fn command_line(s: mdow.App, i: u64, command: str, p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
+priv fn command_line(s: mdow.App, i: u64, command: str, p: look.Palette, room: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let ty = kit.mono(11.5, 400.0)
     let key = "companion-copy-command-$i"
     let card = v.style(ui.Style { bg: .Some(p.paper), border: .Some(p.line), border_w: 1.0, radius: p.r(8.0) })
     v.row("companion-command-$i", ui.Box { w: .Fixed(room), gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, right: 4.0, top: 4.0, bottom: 4.0 }, style: card }) { mut v =>
         kit.label(mut v, "prompt", "$", ty, p.tertiary)
         let left = room - 14.0 - kit.width_of(mut v, "$", ty) - 12.0 - 24.0
-        let none: Vec<kit.Span> = []
-        let _ = kit.para_with(mut v, "t", command, none, ty, p.text, kit.Wrap { width: left, anywhere: true })
+        let was = pen.on(p.paper)
+        mdow.companion_messages.words("t", command, ty, p.text, kit.Wrap { width: left, anywhere: true }, mut pen, l, mut v)
+        let _ = pen.on(was)
         let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
         let st = v.style(skin.style(p.r(6.0), true))
         v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>

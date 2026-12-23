@@ -43,6 +43,31 @@ fn Rig.told(r: Rig, name: str) -> Option<(u8, str, ui.Rect)> {
     .None
 }
 
+/// How many wide things fade at their left and at their right.
+fn Rig.fades(r: Rig) -> (u64, u64) {
+    let (left, right) = (0u64, 0u64)
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    for i in 0..d.id.len() {
+        let parent = d.parent[i].to_u64()
+        if parent >= d.id.len() { continue }
+        if d.id[i] == d.id[parent].child("fade-left") { left += 1 }
+        if d.id[i] == d.id[parent].child("fade-right") { right += 1 }
+    }
+    (left, right)
+}
+
+/// Where the reply's painted words `words` start, and the middle of their line.
+fn Rig.painted(r: Rig, words: str) -> Option<(f32, f32)> {
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    for t in d.paint_texts {
+        let at = t.byte_off.to_u64()
+        if std.text.from_utf8_lossy(d.bytes[at..at + t.byte_len.to_u64()]) != words { continue }
+        let node = r.scene.slab.shown.presented[t.node.to_u64()]
+        return .Some((node.x + t.x, node.y + t.y + t.h / 2.0))
+    }
+    .None
+}
+
 fn Rig.top_of(r: Rig, words: str) -> f32 {
     let .Some(at) = r.text_at(words) else { assert false; return 0.0 }
     at.y
@@ -66,13 +91,13 @@ test "a_task_in_a_reply_is_a_checkbox_that_only_reads" {
 
 test "items_stand_as_far_apart_as_the_blocks_that_meet_ask" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
-        let r = replied("- One\n- Two\n\n  ```\n  code\n  ```\n- Three\n\n  > Quoted\n- Four\n  - Nested\n- Five")?
+        let r = replied("- One\n- Two\n\n  ```\n  typed\n  ```\n- Three\n\n  > Quoted\n- Four\n  - Nested\n- Five")?
         defer r.close()
         let line: f32 = 21.5
         assert (r.top_of("Two") - r.top_of("One") - line - 5.0).abs() < 0.3
         // The quote's own 16 points; the code's 9 are under its card, which is 16 and 20 of its own high.
         assert (r.top_of("Four") - r.top_of("Quoted") - line - 16.0).abs() < 0.3
-        assert (r.top_of("Three") - r.top_of("code") - 16.0 - 10.0 - 9.0).abs() < 1.1
+        assert (r.top_of("Three") - r.top_of("typed") - 16.0 - 10.0 - 9.0).abs() < 1.1
         assert (r.top_of("Five") - r.top_of("Nested") - line - 5.0).abs() < 0.3
     }
 }
@@ -103,14 +128,12 @@ test "code_in_a_link_is_the_links_words" {
     let d = doc.parse_markdown("Go to [the `main` part](a.md), `not` it", "/r.md")
     let .Paragraph(inlines) = d.blocks[0] else { assert false; return }
     let f = mdow.companion_reply.words(inlines, 400.0)
-    assert f.text == "Go to the main part, \u{2009}not\u{2009} it"
+    assert f.text == "Go to the main part, not it"
     assert f.links.len() == 1 && f.text[f.links[0].range.start..f.links[0].range.end] == "the main part"
     let boxed = [f.text[s.start..s.end].clone() for s in f.spans if s.boxed]
     assert boxed == ["not"]
     let mono = [f.text[s.start..s.end].clone() for s in f.spans if s.mono]
     assert mono == ["main", "not"]
-    // What is copied has no room about the code either.
-    assert mdow.companion_reply.spoken(f) == "Go to the main part, not it"
 }
 
 test "code_is_as_heavy_in_bold_words_as_anywhere" {
@@ -122,6 +145,184 @@ test "code_is_as_heavy_in_bold_words_as_anywhere" {
     let seen: Vec<f32> = [s.ty.weight for s in mdow.companion_reply.looks(f, p, ty, p.secondary)]
     assert seen.contains(400.0) && seen.contains(700.0) && !seen.contains(600.0)
     for s in mdow.companion_reply.looks(f, p, ty, p.secondary) { if s.ty.family == .Mono { assert s.color == p.text } }
+}
+
+test "code_that_starts_a_line_stands_inside_the_margin" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        // The room about code goes to the next line with it.
+        let r = replied("Some words\n\nThese fill nearly all of the first line `and_code_too_long_for_it` ends")?
+        defer r.close()
+        let .Some((left, top)) = r.painted("Some words") else { assert false; return }
+        let .Some((code, line)) = r.painted("and_code_too_long_for_it") else { assert false; return }
+        assert line > top + 40.0
+        assert (code - left - 3.5).abs() < 0.1
+    }
+}
+
+test "shortcuts_in_a_reply_are_read_as_their_keys" {
+    for (raw, keys) in [
+        ("⌘⇧K", "⌘ ⇧ K"), ("⌘+⇧+k", "⌘ ⇧ K"), ("⌘-K", "⌘ K"), ("⌘+", "⌘ +"), ("⌘", "⌘"), ("Esc", "ESC"), ("PgUp", "PGUP"), ("⏎", "⏎")
+        ("Ctrl+Shift+P", "CTRL SHIFT P"), ("CTRL-ALT-DEL", "CTRL ALT DEL"), ("Ctrl-+", "CTRL +"), ("Ctrl+f12", "CTRL F12"), ("Cmd+Up", "CMD ↑")
+        ("⌥ ↑", "⌥ ↑"), ("Ctrl Shift B", "CTRL SHIFT B"), ("Ctrl+Page Up", "CTRL PAGE UP"), ("Caps Lock", "CAPS LOCK"), ("⌘K ⌘S", "⌘ K, ⌘ S")
+    ] { assert keys_in(raw) == keys }
+    for raw in [
+        "", "F1", "Tab", "DELETE", "esc", "k", "mod+1", "shift++", "ctrl+c", "Ctrl++", "Ctrl+", "+K", "⌘⌘", "⌘++", "Ctrl+Ctrl+C", "Option A", "Option+A"
+        "Shift K", "⌘⇧K › Composer", " ⌘K", "command-menu", "--flag", "a-b", "⌘K S", "⌘K ⌘S ⌘T ⌘U", "é", "Ünter+K", "→", "Ctrl+tide"
+    ] { assert keys_in(raw) == "" }
+}
+
+/// The caps `raw` is drawn as, a comma between strokes.
+fn keys_in(raw: str) -> str {
+    let .Some(strokes) = mdow.companion_keys.strokes_of(raw) else { return "" }
+    let out = ""
+    for caps in strokes {
+        if !out.is_empty() { out.push(", ") }
+        for i in 0..caps.len() { out.push(if i > 0 { " ${caps[i]}" } else { caps[i].clone() }) }
+    }
+    out
+}
+
+test "a_shortcut_in_a_reply_is_keycaps_that_copy_as_it_is_written" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for dark in [false, true] {
+            let r = replied("Press `⌘⇧K` or `Esc` or `F1`, ~~not `Ctrl+C`~~, or [use `⌘J`](https://a.b)", dark)?
+            defer r.close()
+            let ink = look.to_hex(r.settings_palette().text)
+            assert r.ink_of("⇧") == .Some((ink, 1.0))
+            // Code that isn't a shortcut, or is a link's, stays code.
+            for (words, shown) in [("F1", true), ("⌘J", true), ("⌘⇧K", false), ("Ctrl+C", false)] { assert r.painted(words).is_some() == shown }
+            let .Some((sign, _)) = r.painted("⌘") else { assert false; return }
+            let .Some((k, _)) = r.painted("K") else { assert false; return }
+            // Caps of 18 points, 2.5 apart: the third's letter is two caps on.
+            assert (k - sign - 41.0).abs() < 1.5
+        }
+    }
+    let pieces: Vec<kit.Piece> = []
+    mdow.companion_reply.pieces(mdow.companion_reply.read("Press `⌘⇧K` or `code`", false), mut pieces)
+    assert pieces.len() == 1 && pieces[0].text == "Press ⌘⇧K or code"
+}
+
+test "a_copied_reply_keeps_its_empty_lines_and_its_lists_markers" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("Some words\n\n```rust\nlet a = 1;\n\nlet b = 2;\n```\n\n1. One\n   - Inner\n   - [x] Done\n2. Two\n\n   More of two\n\n> Quoted\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nThe end")?
+        defer r.close()
+        let (first, one, two) = (r.text_at("Some words") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0), r.text_at("One") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0), r.text_at("Two") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0))
+        r.drag((first.x + 5.0, first.y + 8.0), (first.x + 5.0, first.y + 8.0))
+        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.frame(0.1)
+        assert r.state().selection.text() == "Some words\n\nlet a = 1;\n\nlet b = 2;\n\n1. One\n   - Inner\n   - [x] Done\n2. Two\n\nMore of two\n\nQuoted\n\nA\tB\n1\t2\n\nThe end"
+        // A part of one item is only its letters, and all of it has its marker.
+        r.drag((one.x + 0.5, one.y + 8.0), (one.x + 12.0, one.y + 8.0))
+        assert r.state().selection.text() == "O"
+        r.drag((one.x + 0.5, one.y + 8.0), (one.x + 100.0, one.y + 8.0))
+        assert r.state().selection.text() == "1. One"
+        // One entered part way has none.
+        r.drag((one.x + 12.0, one.y + 8.0), (two.x + 100.0, two.y + 8.0))
+        assert r.state().selection.text() == "ne\n   - Inner\n   - [x] Done\n2. Two"
+    }
+}
+
+test "a_reply_diffs_lines_are_tinted_and_wrap" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for dark in [false, true] {
+            let r = replied("```diff\n@@ -1 +1 @@\n-was a line that is much too long for the panel, and so it has to wrap\n+is\n\n as it was\n```", dark)?
+            defer r.close()
+            let p = r.settings_palette()
+            assert r.ink_of("@@ -1 +1 @@") == .Some((look.to_hex(p.secondary), 1.0)) && r.ink_of("+is") == .Some((look.to_hex(p.text), 1.0))
+            let (head, was, is, same) = (r.painted("@@ -1 +1 @@") ?? (0.0, 0.0), r.painted("-was a line that is much too long for the panel, ") ?? (0.0, 0.0), r.painted("+is") ?? (0.0, 0.0), r.painted(" as it was") ?? (0.0, 0.0))
+            assert head.0 > 0.0 && (was.1 - head.1 - 16.0).abs() < 0.6
+            // Two lines of the long one, and an empty line before the last.
+            assert (is.1 - was.1 - 32.0).abs() < 0.6 && (same.1 - is.1 - 32.0).abs() < 0.6
+            r.drag((is.0 + 0.5, is.1), (same.0 + 200.0, same.1))
+            assert r.state().selection.text() == "+is\n\n as it was"
+        }
+    }
+}
+
+/// What a screen reader is told is a `kind`, by name.
+fn Rig.named_as(r: Rig, kind: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    let named = (0u32, "")
+    for m in d.marks {
+        if m.name is .Some((at, len)) { named = (m.node, std.text.from_utf8_lossy(d.bytes[at.to_u64()..(at + len).to_u64()])) }
+        let at = m.value_at.to_u64()
+        if std.text.from_utf8_lossy(d.bytes[at..at + m.value_len.to_u64()]) == kind { out.push(if named.0 == m.node { named.1.clone() } else { "" }) }
+    }
+    out
+}
+
+test "code_in_a_reply_is_named_by_its_language" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("```rust\nlet a = 1;\n```\n\nand\n\n```\nplain\n```\n\n$$$$\nx = 1\n$$$$")?
+        defer r.close()
+        let groups = r.named_as("group")
+        assert groups.contains("rust") && !groups.contains("")
+        assert r.named_as("code").len() == 3
+        // The line end after the `$$` isn't a line of it.
+        assert r.painted("x = 1").is_some() && r.text_at("x = 1").is_some()
+    }
+}
+
+test "a_line_of_code_has_its_colours_once_it_is_whole" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for (end, whole) in [("", false), ("\n", true), ("\n```\n\nAfter `it`", true)] {
+            let r = replied("Before")?
+            defer r.close()
+            r.update { mut _, mut s, mut _ =>
+                s.companion.conversation.append_user_message("And then?")
+                s.companion.conversation.begin_request(0)
+                s.companion.conversation.apply(.Delta("```rust\nlet a = 1;\nlet b = 2;$end"), 0)
+            }
+            for _ in 0..8 { r.frame(0.2) }
+            assert r.painted("1").is_some() && r.painted("let b = 2;").is_some() != whole
+        }
+    }
+}
+
+/// Whether one thing is painted under the words `words`, and comes out on the opaque `ground` as
+/// Rune's `c` at `a` does, to a level.
+fn Rig.has_under(r: Rig, words: str, c: ui.Color, a: f32, ground: ui.Color) -> bool {
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    let want = mdow.companion_messages.over(kit.alpha(c, 1.0), a, ground)
+    for t in d.paint_texts {
+        let at = t.byte_off.to_u64()
+        if std.text.from_utf8_lossy(d.bytes[at..at + t.byte_len.to_u64()]) != words { continue }
+        let got = [kit.over(x.mark.fill, ground) for x in d.paints if x.node == t.node]
+        return got.len() == 1 && (got[0].r - want.r).abs() < 0.006 && (got[0].g - want.g).abs() < 0.006 && (got[0].b - want.b).abs() < 0.006
+    }
+    false
+}
+
+test "chips_and_selections_are_mixed_with_what_they_are_on" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for dark in [false, true] {
+            let r = replied("Words\n\n| `head` |\n|---|\n| `cell` |\n\n```\nplain\n```", dark)?
+            defer r.close()
+            let p = r.settings_palette()
+            assert r.has_under("head", p.text, 0.08, p.well) && r.has_under("cell", p.text, 0.08, p.chrome)
+            let (from, to) = (r.painted("Words") ?? (0.0, 0.0), r.painted("plain") ?? (0.0, 0.0))
+            // The panel's edge, which resizes it, has the first half point.
+            r.drag((from.0 + 1.0, from.1), (to.0 + 60.0, to.1))
+            assert r.has_under("Words", p.selecting, p.selecting.a, p.chrome) && r.has_under("plain", p.selecting, p.selecting.a, p.paper)
+        }
+    }
+}
+
+test "code_still_being_typed_is_not_yet_a_shortcut" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for (md, code) in [("Press `⌘K", true), ("- a\n- `⌘K", true), ("Press `⌘K`", false)] {
+            let r = replied("Before")?
+            defer r.close()
+            r.update { mut _, mut s, mut _ =>
+                s.companion.conversation.append_user_message("And then?")
+                s.companion.conversation.begin_request(0)
+                s.companion.conversation.apply(.Delta(md.clone()), 0)
+            }
+            for _ in 0..8 { r.frame(0.2) }
+            assert r.painted("⌘K").is_some() == code && r.painted("K").is_some() != code
+        }
+    }
 }
 
 test "digits_in_a_reply_table_are_as_wide_as_each_other" {
@@ -171,6 +372,38 @@ test "a_wide_table_in_a_reply_scrolls_sideways_between_faded_ends" {
         for _ in 0..4 { r.frame(0.1) }
         let .Some(after) = r.text_at("A cell with") else { assert false; return }
         assert after.x < cell.x - 10.0 && after.y == cell.y
+    }
+}
+
+test "wide_code_in_a_reply_fades_where_there_is_more_of_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("```\nshort\n```\n\nBetween\n\n```\n${"wide ".repeat(40)}end\n```")?
+        defer r.close()
+        // Only the wide one, and only where it goes on.
+        assert r.fades() == (0, 1)
+        let .Some(at) = r.text_at("wide") else { assert false; return }
+        r.wheel(at.x + 20.0, at.y + 5.0, 60.0, 0.0)
+        for _ in 0..4 { r.frame(0.1) }
+        assert r.fades() == (1, 1)
+        r.wheel(at.x + 20.0, at.y + 5.0, 5000.0, 0.0)
+        for _ in 0..4 { r.frame(0.1) }
+        assert r.fades() == (1, 0)
+    }
+}
+
+test "code_in_a_reply_has_a_colour_for_each_kind_of_token" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        // What Rust paints these in.
+        for (dark, keyword, number, kind) in [(false, "#7955a0ff", "#9a5505ff", "#007c7dff"), (true, "#c7a8ecff", "#e8a976ff", "#5fccccff")] {
+            let r = replied("```rust\nlet x: u32 = 12;\n```\n\n```\nplain\n```", dark)?
+            defer r.close()
+            let p = r.settings_palette()
+            assert r.ink_of("let") == .Some((keyword.clone(), 1.0))
+            assert r.ink_of("12") == .Some((number.clone(), 1.0))
+            assert r.ink_of("u32") == .Some((kind.clone(), 1.0))
+            assert r.ink_of(";") == .Some((look.to_hex(p.secondary), 1.0))
+            assert r.ink_of("plain") == .Some((look.to_hex(p.text), 1.0))
+        }
     }
 }
 

@@ -119,7 +119,7 @@ priv fn walk_texts(b: doc.Block, mut out: Vec<str>, mut details: Vec<(u64, bool,
         .Heading { inlines, .. } | .Paragraph(inlines) => out.push(reader.inline.plain(inlines))
         .Code(chunk) => out.push(chunk.text().to_owned())
         .Mermaid(code) => out.push(code.clone())
-        .Math(tex) => out.push(reader.inline.trim(tex).to_owned())
+        .Math(tex) => out.push(doc.trim(tex).to_owned())
         .Quote(_) | .Alert(_, _, _) | .List(_) | .Footnotes(_) => {
             b.children { list => for inner in list { walk_texts(inner, mut out, mut details) } }
         }

@@ -250,11 +250,11 @@ priv fn svg_font_family(list: str) -> str {
     let out = ""
     for raw in list.split(",") {
         let clean = ""
-        for c in unquoted(media.tex.trim(raw)).chars() {
+        for c in unquoted(doc.trim(raw)).chars() {
             let control = c < 0x20 || (c >= 0x7f && c < 0xa0)
             if !control && !(c == '"' || c == '\'' || c == ';' || c == '(' || c == ')' || c == '<' || c == '>') { clean.push_scalar(c) }
         }
-        let trimmed = media.tex.trim(clean)
+        let trimmed = doc.trim(clean)
         if trimmed.is_empty() || names_url(trimmed) { continue }
         if !out.is_empty() { out.push(", ") }
         let spaced = false
