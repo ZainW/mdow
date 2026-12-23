@@ -1,0 +1,237 @@
+/// The text of an object, counted in letters (Unicode scalars), as AT-SPI counts.
+namespace atspi
+
+/// One object's words inside a longer text.
+@derive(Copy)
+struct Piece {
+    node: u32
+    /// Its first letter.
+    from_: u64
+}
+
+/// All the text under an object: its own, or a document's paragraphs one after another. Nothing is
+/// put between them, but no word, line or paragraph runs from one into the next.
+struct Passage {
+    letters: Vec<u32>
+    pieces: Vec<Piece>
+}
+
+/// Where a letter is asked for by what it's part of.
+@derive(Copy, Eq)
+enum Grain { Letter, Word, Line, Paragraph }
+
+fn Window.passage(w: Window, i: u32) -> Passage {
+    let p = Passage { letters: [], pieces: [] }
+    let whole = w.tree.nodes[i.to_u64()].role == DOCUMENT_FRAME
+    let end = if whole { w.seats[i.to_u64()].end } else { i + 1 }
+    for k in i..end {
+        let n = w.tree.nodes[k.to_u64()]
+        if !n.has_words || (n.words.len == 0 && whole) { continue }
+        p.pieces.push(Piece { node: k, from_: p.letters.len() })
+        let words = w.str(n.words)
+        for c in std.text.chars(words) {
+            let letter: u32 = c
+            p.letters.push(letter)
+        }
+    }
+    p
+}
+
+fn Passage.len(p: Passage) -> u64 { p.letters.len() }
+
+/// The letters `from..to` as text.
+fn Passage.slice(p: Passage, from: u64, to: u64) -> str {
+    let out = ""
+    let end = std.num.min(to, p.letters.len())
+    for i in from..std.num.max(from, end) { out.push_scalar(p.letters[i]) }
+    out
+}
+
+/// A letter's number from outside, or none for one that isn't there. One past the last is.
+fn Passage.offset(p: Passage, at: i32) -> Option<u64> {
+    if at < 0 || at.to_i64().to_u64() > p.len() { return .None }
+    .Some(at.to_i64().to_u64())
+}
+
+/// The same, where -1 means the end.
+fn Passage.end_offset(p: Passage, at: i32) -> Option<u64> { if at == -1 { .Some(p.len()) } else { p.offset(at) } }
+
+/// Two letters' numbers from outside, where -1 for the second means the end. An empty range where
+/// they're the wrong way round.
+fn Passage.range(p: Passage, from: i32, to: i32) -> Option<(u64, u64)> {
+    let .Some(a) = p.offset(from) else { return .None }
+    let .Some(b) = p.end_offset(to) else { return .None }
+    .Some((std.num.min(a, b), b))
+}
+
+/// The piece a letter is in: the last one for the end of the text.
+fn Passage.piece(p: Passage, at: u64) -> Option<u64> {
+    if p.pieces.len() == 0 { return .None }
+    let low: u64 = 0
+    let high = p.pieces.len()
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if p.pieces[mid].from_ <= at { low = mid } else { high = mid }
+    }
+    .Some(low)
+}
+
+fn Passage.piece_end(p: Passage, k: u64) -> u64 {
+    if k + 1 < p.pieces.len() { p.pieces[k + 1].from_ } else { p.len() }
+}
+
+fn is_space(c: u32) -> bool { c == ' ' || (c >= 9 && c <= 13) || c == 0xa0 || c == 0x2028 || c == 0x2029 }
+
+fn is_word(c: u32) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '\'' || c == 0x2019
+        || (c >= 0xc0 && !(c >= 0x2000 && c <= 0x206f) && !(c >= 0x3000 && c <= 0x303f))
+}
+
+/// Which run a letter belongs to: a word, a gap, or a mark by itself.
+fn kind(c: u32) -> u8 { if is_space(c) { 0 } else if is_word(c) { 1 } else { 2 } }
+
+/// Whether a word begins at `at`: the gap after a word goes with it.
+fn Passage.word_starts(p: Passage, at: u64, from: u64) -> bool {
+    if at == from { return true }
+    let now = kind(p.letters[at])
+    let before = kind(p.letters[at - 1])
+    now != 0 && (before != now || now == 2)
+}
+
+/// The whole letter, word, line or paragraph that `at` is in.
+fn Window.around(w: Window, p: Passage, at: u64, grain: Grain) -> (u64, u64) {
+    let .Some(k) = p.piece(at) else { return (at, at) }
+    let from = p.pieces[k].from_
+    let end = p.piece_end(k)
+    match grain {
+        .Letter => (at, std.num.min(at + 1, p.len()))
+        .Word => {
+            if from == end { return (from, end) }
+            let a = std.num.min(at, end - 1)
+            while !p.word_starts(a, from) { a -= 1 }
+            let b = std.num.min(at, end - 1) + 1
+            while b < end && !p.word_starts(b, from) { b += 1 }
+            (a, b)
+        }
+        .Paragraph => {
+            let a = std.num.min(at, end)
+            while a > from && p.letters[a - 1] != '\n' { a -= 1 }
+            let b = std.num.min(at, end)
+            while b < end && p.letters[b] != '\n' { b += 1 }
+            (a, std.num.min(b + 1, end))
+        }
+        .Line => {
+            let n = w.tree.nodes[p.pieces[k].node.to_u64()]
+            let found: Option<(u64, u64)> = .None
+            for l in w.lines(n) {
+                let a = from + l.from_.to_u64()
+                let b = a + l.letters.to_u64()
+                // The end of the text is on its last line.
+                if a <= at && b <= end && (at < b || at == end) { found = .Some((a, b)) }
+            }
+            found ?? w.around(p, at, .Paragraph)
+        }
+    }
+}
+
+/// An object's lines, those of them that have all their places.
+fn Window.lines(w: Window, n: Node) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let from = std.num.min(n.lines.to_u64(), w.tree.lines.len())
+    let to = std.num.min(from + n.line_count.to_u64(), w.tree.lines.len())
+    for l in w.tree.lines[from..to] {
+        if l.stops.to_u64() + l.letters.to_u64() < w.tree.stops.len() { out.push(l) }
+    }
+    out
+}
+
+/// A rectangle in the window's pixels.
+@derive(Copy, Eq)
+struct Box {
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+}
+
+/// What an object that's nowhere answers.
+const NOWHERE: Box = Box { x: -1, y: -1, w: -1, h: -1 }
+
+/// The box around the letters `from..to`, if they were drawn.
+fn Window.box_of(w: Window, p: Passage, from: u64, to: u64) -> Option<Box> {
+    let found = false
+    let x0 = std.i32.MAX
+    let y0 = std.i32.MAX
+    let x1 = std.i32.MIN
+    let y1 = std.i32.MIN
+    let .Some(first) = p.piece(from) else { return .None }
+    for k in first..p.pieces.len() {
+        let start = p.pieces[k].from_
+        if start >= to && k != first { break }
+        for l in w.lines(w.tree.nodes[p.pieces[k].node.to_u64()]) {
+            let a = start + l.from_.to_u64()
+            let b = a + l.letters.to_u64()
+            let u = std.num.max(a, from)
+            let v = std.num.min(b, to)
+            if u >= v { continue }
+            found = true
+            // Letters that run right to left have their places the other way round.
+            for i in u - a..v - a + 1 {
+                let x = w.tree.stops[l.stops.to_u64() + i]
+                x0 = std.num.min(x0, x)
+                x1 = std.num.max(x1, x)
+            }
+            y0 = std.num.min(y0, l.y)
+            y1 = std.num.max(y1, std.i32.saturating_add(l.y, l.h))
+        }
+    }
+    if !found { return .None }
+    .Some(Box { x: x0, y: y0, w: std.i32.saturating_sub(x1, x0), h: std.i32.saturating_sub(y1, y0) })
+}
+
+/// The letter nearest a point.
+fn Window.letter_at(w: Window, p: Passage, x: i32, y: i32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let near = std.i64.MAX
+    for piece in p.pieces {
+        for l in w.lines(w.tree.nodes[piece.node.to_u64()]) {
+            let top = l.y.to_i64()
+            let bottom = top + l.h.to_i64()
+            let py = y.to_i64()
+            let dy = if py < top { top - py } else if py >= bottom { py - bottom + 1 } else { 0 }
+            for i in 0..l.letters.to_u64() {
+                let a = w.tree.stops[l.stops.to_u64() + i].to_i64()
+                let b = w.tree.stops[l.stops.to_u64() + i + 1].to_i64()
+                let left = std.num.min(a, b)
+                let right = std.num.max(a, b)
+                let px = x.to_i64()
+                let dx = if px < left { left - px } else if px >= right { px - right + 1 } else { 0 }
+                // Another line is further than any letter on this one.
+                let far = dy * 65536 + dx
+                if far < near {
+                    near = far
+                    best = .Some(piece.from_ + l.from_.to_u64() + i)
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Where a link's words are in the text around it. The link's `caret` and `anchor` are its first
+/// and last letter in the words of the paragraph or heading it's in.
+fn Window.span_of(w: Window, link: u32) -> Option<(u64, u64)> {
+    let .Some(owner) = w.text_owner(link) else { return .None }
+    let n = w.tree.nodes[link.to_u64()]
+    if n.caret < 0 || n.anchor < n.caret { return .None }
+    let near = n.parent
+    while near != NONE && !w.tree.nodes[near.to_u64()].has_words { near = w.tree.nodes[near.to_u64()].parent }
+    let p = w.passage(owner)
+    for k in 0..p.pieces.len() {
+        if p.pieces[k].node != near { continue }
+        let from = p.pieces[k].from_ + n.caret.to_i64().to_u64()
+        let to = p.pieces[k].from_ + n.anchor.to_i64().to_u64()
+        return if to <= p.piece_end(k) { .Some((from, to)) } else { .None }
+    }
+    .None
+}

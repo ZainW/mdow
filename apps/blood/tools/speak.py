@@ -1,0 +1,558 @@
+#!/usr/bin/env python3
+"""What a screen reader gets from the app, on a desktop of its own that yours doesn't notice.
+
+  python3 -I tools/speak.py                        every scenario on this build
+  python3 -I tools/speak.py --app rust find menu   two of them on the Rust release
+  python3 -I tools/speak.py --compare              both, and where they differ
+
+It starts a session bus, an accessibility bus and a headless sway, runs the app in them with
+folders of its own, and asks through Atspi, as Orca does: the tree, texts, actions, events. Each
+scenario's answers go to OUT/<app>/<scenario>.txt.
+"""
+
+import argparse
+import difflib
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parents[1]
+CACHE = Path.home() / ".cache/mdow-blood-parity"
+APPS = {"rust": CACHE / "rust-target/release/mdow", "blood": HERE / "bin/mdow"}
+DOCS = HERE / "parity/docs"
+BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>unix:dir={0}</listen><servicedir>{0}/services</servicedir>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+</busconfig>"""
+
+
+# ---------------------------------------------------------------- outside: the desktop
+
+def outside(args):
+    work = Path(tempfile.mkdtemp(prefix="mdow-speak."))
+    try:
+        for d in ["run", "config", "data", "cache", "state", "services"]:
+            (work / d).mkdir(mode=0o700)
+        (work / "bus.conf").write_text(BUS.format(work))
+        (work / "services/org.a11y.Bus.service").write_text(
+            "[D-BUS Service]\nName=org.a11y.Bus\nExec=/usr/lib/at-spi-bus-launcher\n")
+        (work / "sway.cfg").write_text("output HEADLESS-1 resolution 2360x1600 scale 2\n"
+                                       "default_border none\nfocus_on_window_activation focus\n")
+        env = {k: v for k, v in os.environ.items() if k not in
+               {"WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS",
+                "AT_SPI_BUS_ADDRESS", "OPENCODE_PASSWORD"}}
+        env.update(XDG_RUNTIME_DIR=str(work / "run"), XDG_CONFIG_HOME=str(work / "config"), XDG_DATA_HOME=str(work / "data"),
+                   XDG_CACHE_HOME=str(work / "cache"), XDG_STATE_HOME=str(work / "state"),
+                   # The bus launcher keeps its switch in GSettings: in memory, not in yours.
+                   GSETTINGS_BACKEND="memory",
+                   # dbus-broker would have systemd start the registry: that's the user's.
+                   ATSPI_DBUS_IMPLEMENTATION="dbus-daemon", WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1",
+                   LD_LIBRARY_PATH=str(HERE / "bin/lib"), NO_AT_BRIDGE="1", MDOW_SPEAK_WORK=str(work))
+        return subprocess.run(["dbus-run-session", f"--config-file={work}/bus.conf", "--", sys.executable, "-I",
+                               __file__, "--inside", *sys.argv[1:]], env=env, timeout=args.timeout).returncode
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- inside: the reader
+
+def number(x):
+    return f"{x:g}" if abs(x) < 1e300 else ("max" if x > 0 else "min")
+
+
+class Reader:
+    """One app started, asked and listened to."""
+
+    def __init__(self, app, binary, files, out, extra=()):
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi, Gio, GLib
+        self.Atspi, self.GLib, self.Gio = Atspi, GLib, Gio
+        self.out, self.events = out, []
+        self.listener = Atspi.EventListener.new(self.heard)
+        for kind in ["object", "window", "document", "focus"]:
+            self.listener.register(kind)
+        env = dict(os.environ)
+        self.log = open(out.name + ".log", "w")
+        self.process = subprocess.Popen([binary, *extra, *files], cwd=DOCS, env=env, stdout=self.log, stderr=self.log)
+        self.app = self.wait_for(self.find_app)
+        self.wait_for(lambda: self.app.get_child_count() and self.windows()[0].get_child_count())
+        self.pump(1.5)
+
+    def find_app(self):
+        desktop = self.Atspi.get_desktop(0)
+        for i in range(desktop.get_child_count()):
+            child = desktop.get_child_at_index(i)
+            if child and child.get_process_id() == self.process.pid:
+                child.set_cache_mask(self.Atspi.Cache.NONE)
+                return child
+        return None
+
+    def windows(self):
+        return [self.app.get_child_at_index(i) for i in range(self.app.get_child_count())]
+
+    def pump(self, seconds):
+        """Lets events in for this long."""
+        context = self.GLib.MainContext.default()
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            if not context.iteration(False):
+                time.sleep(0.005)
+
+    def wait_for(self, what, seconds=30):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            if self.process.poll() is not None:
+                raise RuntimeError(f"the app ended with {self.process.returncode}")
+            try:
+                found = what()
+            except self.GLib.Error:
+                found = None
+            if found:
+                return found
+            self.pump(0.1)
+        raise TimeoutError("nothing came of it")
+
+    def heard(self, event):
+        try:
+            source = event.source
+            if source is None or source.get_process_id() != self.process.pid:
+                return
+            try:
+                who = f"{source.get_role_name()} {source.get_name()[:60]!r}"
+            except self.GLib.Error:
+                who = "(gone)"
+            what = event.any_data
+            if isinstance(what, self.Atspi.Accessible):
+                try:
+                    what = f"<{what.get_role_name()} {what.get_name()[:60]!r}>"
+                except self.GLib.Error:
+                    what = "<gone>"
+            elif isinstance(what, str):
+                what = repr(what[:80])
+            else:
+                what = ""
+            self.events.append(f"{event.type} {event.detail1} {event.detail2} {what} from {who}".replace("  ", " "))
+        except self.GLib.Error as why:
+            self.events.append(f"{event.type} (failed: {why.message})")
+
+    def say(self, text=""):
+        self.out.write(text + "\n")
+        self.out.flush()
+
+    def told(self, title, skip=("object:bounds-changed",)):
+        """The events since the last time."""
+        self.say(f"\n== events: {title}")
+        quiet = {}
+        for e in self.events:
+            kind = e.split(" ")[0]
+            if kind.startswith(skip):
+                quiet[kind] = quiet.get(kind, 0) + 1
+            else:
+                self.say("  " + e)
+        for kind, n in quiet.items():
+            self.say(f"  ({n} x {kind})")
+        self.events.clear()
+
+    # What one object says of itself, in one line.
+    def line(self, node, where=True):
+        A = self.Atspi
+        states = node.get_state_set()
+        shown = [s.value_nick for s in states.get_states()
+                 if s.value_nick not in {"visible", "showing", "sensitive", "enabled"}]
+        for wanted in ["visible", "showing", "enabled"]:
+            if not states.contains(getattr(A.StateType, wanted.upper())):
+                shown.append("not-" + wanted)
+        parts = [node.get_role_name(), repr(node.get_name())]
+        if shown:
+            parts.append("[" + " ".join(shown) + "]")
+        if node.get_description():
+            parts.append(f"description={node.get_description()!r}")
+        attributes = node.get_attributes() or {}
+        if attributes:
+            parts.append("{" + ", ".join(f"{k}={v}" for k, v in sorted(attributes.items())) + "}")
+        faces = [f for f in node.get_interfaces() if f not in {"Accessible", "Component"}]
+        if faces:
+            parts.append("(" + " ".join(sorted(faces)) + ")")
+        if "Component" in node.get_interfaces() and where:
+            r = node.get_extents(A.CoordType.WINDOW)
+            parts.append(f"@{r.x},{r.y},{r.width}x{r.height}")
+        if "Action" in faces:
+            parts.append("actions=" + ",".join(
+                node.get_action_name(i) + (f"<{node.get_key_binding(i)}>" if node.get_key_binding(i) else "")
+                for i in range(node.get_n_actions())))
+        if "Value" in faces:
+            parts.append(f"value={number(node.get_current_value())} of {number(node.get_minimum_value())}"
+                         f"..{number(node.get_maximum_value())} by {number(node.get_minimum_increment())}")
+        if "Text" in faces:
+            n = node.get_character_count()
+            whole = A.Text.get_text(node, 0, n)
+            parts.append(f"text[{n}, caret {node.get_caret_offset()}]={whole[:160]!r}" + ("…" if n > 160 else ""))
+            if A.Text.get_n_selections(node):
+                chosen = A.Text.get_selection(node, 0)
+                parts.append(f"selection={chosen.start_offset}..{chosen.end_offset}")
+        if "Hypertext" in faces:
+            links = [node.get_link(i) for i in range(node.get_n_links())]
+            parts.append("links=" + ", ".join(f"{l.get_start_index()}..{l.get_end_index()}" for l in links if l))
+        if "Hyperlink" in faces:
+            link = node.get_hyperlink()
+            if link:
+                parts.append(f"uri={link.get_uri(0)!r} span={link.get_start_index()}..{link.get_end_index()}")
+        if "Table" in faces:
+            parts.append(f"table={node.get_n_rows()}x{node.get_n_columns()}")
+        if "TableCell" in faces:
+            _, row, column = node.get_position()
+            heads = [h.get_name() or self.words(h) for h in node.get_column_header_cells()]
+            parts.append(f"cell={row},{column} under={heads}")
+        if "Selection" in faces:
+            n = node.get_n_selected_children()
+            parts.append(f"selected={[node.get_selected_child(i).get_name() for i in range(n)]}")
+        for relation in node.get_relation_set():
+            parts.append(f"{relation.get_relation_type().value_nick}->"
+                         f"{[relation.get_target(i).get_name() for i in range(relation.get_n_targets())]}")
+        return " ".join(parts)
+
+    def words(self, node):
+        if "Text" in node.get_interfaces():
+            return self.Atspi.Text.get_text(node, 0, -1)
+        return " ".join(filter(None, (self.words(node.get_child_at_index(i)) for i in range(node.get_child_count()))))
+
+    def walk(self, node, depth=0):
+        try:
+            self.say("  " * depth + self.line(node))
+            count = node.get_child_count()
+            children = [node.get_child_at_index(i) for i in range(count)]
+        except self.GLib.Error as why:
+            self.say("  " * depth + f"(failed: {why.message})")
+            return
+        for i, child in enumerate(children):
+            if child is None:
+                self.say("  " * (depth + 1) + "(nothing)")
+                continue
+            if child.get_index_in_parent() != i:
+                self.say("  " * (depth + 1) + f"(says it's child {child.get_index_in_parent()}, not {i})")
+            self.walk(child, depth + 1)
+
+    def tree(self, title, node=None):
+        self.say(f"\n== tree: {title}")
+        for w in [node] if node else self.windows():
+            self.walk(w)
+
+    def every(self, node=None):
+        for w in [node] if node else self.windows():
+            yield w
+            for i in range(w.get_child_count()):
+                child = w.get_child_at_index(i)
+                if child:
+                    yield from self.every(child)
+
+    def find(self, role, name, node=None):
+        """The first with this role whose name (or text) is or matches this."""
+        for n in self.every(node):
+            if n.get_role_name() == role and re.search(name, n.get_name() or self.words(n)):
+                return n
+        return None
+
+    def key(self, *keys):
+        subprocess.run(["wtype", *keys], check=True)
+        self.pump(1.2)
+
+    def press(self, role, name):
+        node = self.find(role, name)
+        if not node:
+            self.say(f"  no {role} {name!r} to press")
+            return
+        self.say(f"\n== press: {role} {name!r}: {node.do_action(0)}")
+        self.pump(1.2)
+
+    def boundaries(self, node, offsets):
+        """The text round each offset, by every measure, with where it is."""
+        A = self.Atspi
+        for at in offsets:
+            for unit in ["CHAR", "WORD", "SENTENCE", "LINE", "PARAGRAPH"]:
+                try:
+                    r = A.Text.get_string_at_offset(node, at, getattr(A.TextGranularity, unit))
+                    self.say(f"  {at} {unit.lower()}: {r.start_offset}..{r.end_offset} {r.content!r}")
+                except self.GLib.Error as why:
+                    self.say(f"  {at} {unit.lower()}: {why.message}")
+            r = A.Text.get_character_extents(node, at, A.CoordType.WINDOW)
+            run = A.Text.get_attribute_run(node, at, True)
+            self.say(f"  {at}: at {r.x},{r.y},{r.width}x{r.height}, attributes {run[0]} {run[1]}..{run[2]}")
+
+    def close(self):
+        self.process.send_signal(signal.SIGTERM)
+        try:
+            self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            self.say("the app didn't end")
+            self.process.kill()
+            self.process.wait()
+        self.listener.deregister("object")
+        self.log.close()
+
+
+# ---------------------------------------------------------------- the scenarios
+
+def reader(r):
+    r.told("the window opens")
+    r.tree("README.md")
+    page = r.find("document frame", ".")
+    paragraph = next((n for n in r.every(page) if "Text" in n.get_interfaces() and n.get_character_count() > 60), None)
+    if paragraph:
+        r.say("\n== text: " + r.line(paragraph, False))
+        r.boundaries(paragraph, [0, 9, paragraph.get_character_count() - 1])
+    r.key("-k", "Tab")
+    r.told("Tab")
+    r.key("-k", "Tab")
+    r.told("Tab again")
+    r.key("-M", "ctrl", "-k", "a", "-m", "ctrl")
+    r.told("everything selected")
+
+
+def features(r):
+    r.tree("features.md")
+    r.key("-k", "End")
+    r.told("End", skip=("object:bounds-changed", "object:children-changed", "object:state-changed", "object:property-change"))
+    r.tree("features.md at its end")
+
+
+def settings(r):
+    r.events.clear()
+    r.key("-M", "ctrl", "-k", "comma", "-m", "ctrl")
+    r.told("Settings opens")
+    r.say(f"\n{len(r.windows())} windows: {[w.get_name() for w in r.windows()]}")
+    r.tree("Settings", r.windows()[-1])
+    r.press("combo box", "Dark theme|Theme")
+    r.told("a choice opens")
+    r.key("-k", "Escape")
+    r.told("and closes")
+    r.press("toggle button", ".")
+    r.told("a switch")
+    r.key("-M", "ctrl", "-k", "w", "-m", "ctrl")
+    r.told("Settings closes")
+    r.key("-M", "ctrl", "-k", "slash", "-m", "ctrl")
+    r.told("Shortcuts opens")
+    r.say(f"\n{len(r.windows())} windows: {[w.get_name() for w in r.windows()]}")
+    if len(r.windows()) > 1:
+        r.tree("Shortcuts", r.windows()[-1])
+
+
+def quick(r):
+    r.events.clear()
+    r.key("-M", "ctrl", "-k", "k", "-m", "ctrl")
+    r.told("Quick Open opens")
+    r.tree("Quick Open")
+    r.key("me")
+    r.told("typing: me")
+    r.key("-k", "Down")
+    r.told("Down")
+    field = r.find("entry", "")
+    if field:
+        r.say("\n== the field: " + r.line(field))
+        r.boundaries(field, [0, 2])
+        r.say(f"caret to 1: {field.set_caret_offset(1)}")
+        r.pump(1)
+        r.say(f"select 0..2: {r.Atspi.Text.set_selection(field, 0, 0, 2)}")
+        r.pump(1)
+        r.say(f"set text: {field.set_text_contents('feat')}")
+        r.pump(1)
+        r.told("caret, selection and text set from outside")
+        r.say("the field: " + r.line(field))
+    r.key("-k", "Escape")
+    r.told("Escape")
+
+
+def find(r):
+    r.events.clear()
+    r.key("-M", "ctrl", "-k", "f", "-m", "ctrl")
+    r.told("Find opens")
+    r.key("the")
+    r.told("typing: the")
+    r.tree("Find")
+    r.key("-k", "Return")
+    r.told("Return")
+    r.key("-k", "Left")
+    r.told("Left")
+    r.key("-M", "shift", "-k", "Left", "-m", "shift")
+    r.told("Shift+Left")
+    r.key("-k", "BackSpace")
+    r.told("Backspace")
+    r.key("-k", "Escape")
+    r.told("Escape")
+
+
+def companion(r):
+    r.events.clear()
+    r.key("-M", "ctrl", "-M", "alt", "-k", "0", "-m", "alt", "-m", "ctrl")
+    r.told("the companion opens")
+    r.tree("the companion")
+
+
+def demo(r):
+    r.tree("a conversation")
+
+
+def toast(r):
+    r.events.clear()
+    r.key("-M", "ctrl", "-M", "alt", "-k", "c", "-m", "alt", "-m", "ctrl")
+    r.told("a path copied")
+    r.tree("the toast")
+    r.pump(4)
+    r.told("the toast goes")
+
+
+def menu(r):
+    r.events.clear()
+    r.press("button", "More|menu|Menu")
+    r.told("the menu opens")
+    r.tree("the menu")
+    r.key("-k", "Down")
+    r.told("Down")
+    r.key("-k", "Escape")
+    r.told("Escape")
+
+
+def hostile(r):
+    """Calls no well-behaved reader makes. Each has to be answered, and the app has to go on."""
+    Gio, GLib = r.Gio, r.GLib
+    bus = r.Atspi.get_a11y_bus() if hasattr(r.Atspi, "get_a11y_bus") else None
+    del bus
+    session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    address = session.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", None, None, 0, 5000, None).unpack()[0]
+    link = Gio.DBusConnection.new_for_address_sync(
+        address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+    items = link.call_sync("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root", "org.a11y.atspi.Accessible",
+                           "GetChildren", None, None, 0, 5000, None).unpack()[0]
+    names = [n for n, _ in items]
+    name = next(n for n in names if link.call_sync(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID",
+        GLib.Variant("(s)", (n,)), None, 0, 5000, None).unpack()[0] == r.process.pid)
+    ROOT = "/org/a11y/atspi/accessible/root"
+    Text, Props = "org.a11y.atspi.Text", "org.freedesktop.DBus.Properties"
+
+    def call(path, face, member, args=None):
+        try:
+            answer = link.call_sync(name, path, face, member, args, None, 0, 5000, None).print_(True)
+        except GLib.Error as why:
+            answer = re.sub(r"/\d+/\d+", "/W/N", why.message.replace("GDBus.Error:", ""))
+        answer = re.sub(r":1\.\d+", ":N", answer)
+        r.say(f"  {face.split('.')[-1]}.{member}{args.print_(False) if args else '()'}: {answer[:200]}")
+
+    cache = link.call_sync(name, "/org/a11y/atspi/cache", "org.a11y.atspi.Cache", "GetItems", None, None, 0, 5000, None).unpack()[0]
+    r.say(f"\n== the cache has an item for each object: {len(cache) == 1 + sum(1 for _ in r.every())}")
+    text = next(i[0][1] for i in cache if Text in i[5])
+    v = GLib.Variant
+    r.say("\n== hostile")
+    for args in [(-1, 0), (0, 2**31 - 1), (2**31 - 1, 2**31 - 1), (-2**31, -2**31), (5, 2), (3, -1)]:
+        call(text, Text, "GetText", v("(ii)", args))
+    for args in [(-1, 0), (2**31 - 1, 1), (0, 99)]:
+        call(text, Text, "GetStringAtOffset", v("(iu)", args))
+    call(text, Text, "GetCharacterExtents", v("(iu)", (10**9, 0)))
+    call(text, Text, "GetCharacterExtents", v("(iu)", (0, 77)))
+    call(text, Text, "SetSelection", v("(iii)", (7, 0, 1)))
+    call(text, Text, "SetSelection", v("(iii)", (0, -5, 10**9)))
+    call(text, Text, "GetText", v("(s)", ("no",)))
+    call(text, Text, "GetText")
+    call(text, Text, "NoSuchThing")
+    call(text, "org.a11y.atspi.Nothing", "GetText")
+    call(text, Props, "Get", v("(ss)", (Text, "Nothing")))
+    call(text, Props, "Set", v("(ssv)", (Text, "CaretOffset", v("i", 3))))
+    call(text, Props, "GetAll", v("(s)", (Text,)))
+    for path in ["/org/a11y/atspi/accessible/0/999999", "/org/a11y/atspi/accessible/99999999999999999999/1",
+                 "/org/a11y/atspi/accessible/0/18446744073709551616", "/org/a11y/atspi/accessible", "/nothing"]:
+        call(path, "org.a11y.atspi.Accessible", "GetRole")
+    call(ROOT, "org.a11y.atspi.Accessible", "GetChildAtIndex", v("(i)", (-1,)))
+    call(ROOT, "org.a11y.atspi.Accessible", "GetChildAtIndex", v("(i)", (10**9,)))
+    window = link.call_sync(name, ROOT, "org.a11y.atspi.Accessible", "GetChildAtIndex", v("(i)", (0,)), None, 0, 5000, None).unpack()[0][1]
+    call(window, "org.a11y.atspi.Component", "GetAccessibleAtPoint", v("(iiu)", (-2**31, 2**31 - 1, 1)))
+    rule = ([-1, -1, -1, -1], 1, {"a": "b\\"}, 2, [-1] * 100, 2, ["x"] * 100, 3, True)
+    call(window, "org.a11y.atspi.Collection", "GetMatches", v("((aiia{ss}iaiiasib)uib)", (rule, 1, 0, True)))
+    call(window, "org.a11y.atspi.Collection", "GetMatches", v("((aiia{ss}iaiiasib)uib)", (rule, 77, -4, True)))
+    r.say(f"\nstill there: {r.windows()[0].get_role_name()}")
+
+
+SCENARIOS = {f.__name__: f for f in [reader, features, settings, quick, find, companion, demo, toast, menu, hostile]}
+FILES = {"features": ["features.md"], "demo": ["README.md"]}
+FLAGS = {"demo": ["--scene", "companion-demo"]}
+
+
+def inside(args):
+    work = Path(os.environ["MDOW_SPEAK_WORK"])
+    run = work / "run"
+    sway = subprocess.Popen(["sway", "-c", str(work / "sway.cfg")], stdout=open(work / "sway.log", "w"), stderr=subprocess.STDOUT)
+    failed = 0
+    try:
+        for _ in range(200):
+            if (run / "wayland-1").exists():
+                break
+            time.sleep(0.1)
+        os.environ["WAYLAND_DISPLAY"] = "wayland-1"
+        # A keyboard that stays, or each key would take the focus from the window as it leaves.
+        keyboard = subprocess.Popen(["wtype", "-s", "100000000"])
+        from gi.repository import Gio, GLib
+        session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        if not args.silent:
+            session.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
+                              GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", GLib.Variant("b", True))), None, 0, 20000, None)
+        for app in ["rust", "blood"] if args.compare else [args.app]:
+            folder = args.out / app
+            folder.mkdir(parents=True, exist_ok=True)
+            for name in args.scenarios or SCENARIOS:
+                with open(folder / f"{name}.txt", "w") as out:
+                    print(f"{app} {name}", flush=True)
+                    r = None
+                    try:
+                        r = Reader(app, args.binary if args.binary and app == "blood" else APPS[app],
+                                   FILES.get(name, ["README.md"]), out, FLAGS.get(name, ()))
+                        SCENARIOS[name](r)
+                    except Exception as why:
+                        failed += 1
+                        out.write(f"\nFAILED: {type(why).__name__}: {why}\n")
+                        print(f"  {type(why).__name__}: {why}", flush=True)
+                    finally:
+                        if r:
+                            r.close()
+    finally:
+        keyboard.terminate()
+        sway.terminate()
+        sway.wait()
+    if args.compare:
+        compare(args)
+    return int(failed > 0)
+
+
+def compare(args):
+    for name in args.scenarios or SCENARIOS:
+        a, b = ((args.out / app / f"{name}.txt").read_text().splitlines() for app in ["rust", "blood"])
+        diff = list(difflib.unified_diff(a, b, "rust", "blood", lineterm="", n=1))
+        (args.out / f"{name}.diff").write_text("\n".join(diff) + "\n")
+        same = sum(m.size for m in difflib.SequenceMatcher(None, a, b, False).get_matching_blocks())
+        print(f"{name:10} {len(a):5} lines from Rust, {len(b):5} from Blood, {same:5} the same")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("scenarios", nargs="*", help=", ".join(SCENARIOS))
+    parser.add_argument("--app", choices=APPS, default="blood")
+    parser.add_argument("--binary", type=Path, help="another build of this app")
+    parser.add_argument("--compare", action="store_true")
+    parser.add_argument("--silent", action="store_true", help="leave accessibility off, as without a screen reader")
+    parser.add_argument("--out", type=Path, default=CACHE / "scratch/speak")
+    parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    unknown = [s for s in args.scenarios if s not in SCENARIOS]
+    if unknown:
+        parser.error(f"no scenario {unknown[0]!r}; there are {', '.join(SCENARIOS)}")
+    return inside(args) if args.inside else outside(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
