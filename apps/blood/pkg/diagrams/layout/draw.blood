@@ -289,8 +289,9 @@ priv fn draw_crossings(paths: [Vec<Point>], y: f32, x0: f32, x1: f32, across: bo
             }
         }
     }
-    xs.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
-    xs
+    if xs.len() < 2 { return xs }
+    let order = sorted_places(xs.len()) { i, j => layer_key_order(xs[i], xs[j]) }
+    [xs[i] for i in order]
 }
 
 // Start at the left inset, or just past an edge crossing the title's band.

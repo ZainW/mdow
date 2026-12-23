@@ -178,11 +178,13 @@ pub fn items(g: mdow.Shared, s: mdow.App, query: str) -> Vec<Item> {
         }
     }
     if s.quick_open is .Some(open) { rank_pages(q, only, open.titles, mut scored) }
-    scored.sort_by { a, b => if q.is_empty() || a.score == b.score { a.order.cmp(b.order) } else { b.score.cmp(a.score) } }
+    let order = data.order.places(scored.len()) { a, b =>
+        if q.is_empty() || scored[a].score == scored[b].score { scored[a].order.cmp(scored[b].order) } else { scored[b].score.cmp(scored[a].score) }
+    }
     let now = g.notion.now()
     let out: Vec<Item> = []
     for i in 0..std.num.min(scored.len(), 60) {
-        match scored[i].pick {
+        match scored[order[i]].pick {
             .Heading(j) => if pane.doc is .Some(d) {
                 let h: view doc.Heading = d.doc.headings[j]
                 out.push(Item { title: h.text.clone(), hint: "H${h.level}", glyph: kit.icons.HASH, action: .Heading(pane.id, h.row) })

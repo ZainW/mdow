@@ -1,0 +1,21 @@
+/// Sorting by place. The standard sort is compiled again for every kind of item it's given, some
+/// 13 KB each time, so what isn't already a list of numbers sorts the numbers of its places.
+namespace data.order
+
+/// The places `0..n` in the order `cmp` puts them, and those it calls equal as they were.
+pub fn places(n: u64, cmp: |u64, u64| -> std.Ordering) -> Vec<u64> {
+    let order: Vec<u64> = Vec.from_fn(n) { i => i }
+    order.sort_by(cmp)
+    order
+}
+
+/// Moves the items of `v` into `order`, which names each place once.
+pub fn put<T: std.Storable>(mut v: Vec<T>, order: [u64]) {
+    let from: Vec<Option<T>> = Vec.with_capacity(v.len())
+    let all = std.mem.take(mut v)
+    for item in move all { from.push(.Some(move item)) }
+    for i in order {
+        let item = std.mem.take(mut from[i])
+        if move item is .Some(x) { v.push(move x) }
+    }
+}

@@ -137,7 +137,8 @@ pub fn script(text: str) -> Vec<Timed> fails { Invalid } {
     if !list.is_array() { fail Invalid { message: "A script is an array of events, or {\"events\": [...]}." } }
     let events: Vec<Timed> = []
     for i in 0..list.len() { if list.at_view(i) is .Some(e) { add(mut events, e)? } }
-    events.sort_by { a, b => if a.at == b.at { a.order.cmp(b.order) } else { a.at.cmp(b.at) } }
+    let order = data.order.places(events.len()) { a, b => if events[a].at == events[b].at { events[a].order.cmp(events[b].order) } else { events[a].at.cmp(events[b].at) } }
+    data.order.put(mut events, order)
     events
 }
 

@@ -112,17 +112,17 @@ priv fn layer_grouped(mut row: Vec<u64>, keys: [f32], nodes: [LNode], chains: [V
             layer_grouped(mut group.members, keys, nodes, chains, depth + 1, rank)
         }
     }
-    groups.sort_by { a, b => layer_key_order(a.key, b.key) }
+    let order = sorted_places(groups.len()) { a, b => layer_key_order(groups[a].key, groups[b].key) }
     let ordered: Vec<u64> = []
     if !rank.is_empty() {
-        for i in 0..groups.len() {
+        for i in order {
             if groups[i].cluster.is_some() { ordered.push(i) }
         }
         ordered.sort_by { a, b => layer_key_order(rank[groups[a].cluster ?? 0], rank[groups[b].cluster ?? 0]) }
     }
     row.clear()
     let slot: u64 = 0
-    for i in 0..groups.len() {
+    for i in order {
         if !rank.is_empty() && groups[i].cluster.is_some() {
             row.append_copy(groups[ordered[slot]].members)
             slot += 1
@@ -191,6 +191,7 @@ priv fn align_clusters(mut layers: Vec<Vec<u64>>, nodes: [LNode], chains: [Vec<u
 priv struct CrossingCount {
     priv pos: Vec<u64>
     priv edges: Vec<(u64, u64)> = []
+    priv pairs: Vec<u64> = []
     priv bit: Vec<u64> = []
 }
 
@@ -216,11 +217,14 @@ priv fn layer_crossings(layers: [Vec<u64>], nodes: [LNode], mut scratch: Crossin
             continue
         }
         // Count inversions. Sort by both ends so shared sources never cross each other.
-        scratch.edges.sort_unstable_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+        // Places in a layer fit in 32 bits, so a pair sorts as one number.
+        scratch.pairs.clear()
+        for e in scratch.edges { scratch.pairs.push((e.0 << 32) | e.1) }
+        scratch.pairs.sort()
         scratch.bit.clear()
         for _ in 0..=m { scratch.bit.push(0) }
         for seen in 0..scratch.edges.len() {
-            let y = scratch.edges[seen].1
+            let y = scratch.pairs[seen] & 0xffff_ffff
             let le: u64 = 0
             let i = y + 1
             while i > 0 {

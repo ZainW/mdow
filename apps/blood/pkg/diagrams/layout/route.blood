@@ -319,11 +319,12 @@ priv fn Ctx.near(ctx: Ctx, i: u64, v: u64, toward: Point, s: f32, slot: Option<f
     let xs: [f32;10] = [0.0;10]
     for k in 0..9 { xs[k] = c - span + 2.0 * span * k.to_f32() / 8.0 }
     xs[9] = aim.clamp(c - span,c + span)
-    std.slice.sort_by(mut xs) { a,b =>
-        let order = route_cmp((a - aim).abs(),(b - aim).abs())
-        if order is .Equal { route_cmp(a,b) } else { order }
+    let nearest = sorted_places(10) { a,b =>
+        let order = route_cmp((xs[a] - aim).abs(),(xs[b] - aim).abs())
+        if order is .Equal { route_cmp(xs[a],xs[b]) } else { order }
     }
-    for x in xs {
+    for k in nearest {
+        let x = xs[k]
         let p = port_within(ctx,v,x,s)
         if route_clear(ctx,i,p,toward) { return .Some(p) }
     }
@@ -450,11 +451,14 @@ pub fn Ctx.fanned(mut ctx: Ctx, flip: bool) {
             ends.push(FanEnd { node:to, side:sides[i].1, natural:natural[i].y,
                                target:departure(anchors,false), edge:i, start:false })
         }
-        ends.sort_by { a,b =>
+        let order = sorted_places(ends.len()) { i,j =>
+            let a = ends[i]
+            let b = ends[j]
             if a.node != b.node { a.node.cmp(b.node) }
             else if a.side != b.side { a.side.cmp(b.side) }
             else { route_cmp(a.natural,b.natural) }
         }
+        ends = [ends[i] for i in order]
         let changed = false
         let first: u64 = 0
         while first < ends.len() {

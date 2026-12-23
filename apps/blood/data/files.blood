@@ -183,12 +183,15 @@ priv fn scan_into(dir: str, real: str, depth: u64, mut walk: Walk) -> Vec<TreeNo
         if !is_dir && !is_document(path) { continue }
         entries.push(Entry { name: e.name.clone(), key: data.collate.weigh(e.name), path, dir: is_dir, link })
     }
-    entries.sort_by({ a, b =>
+    let order = data.order.places(entries.len()) { i, j =>
+        let a: view Entry = entries[i]
+        let b: view Entry = entries[j]
         if a.dir != b.dir { if a.dir { .Less } else { .Greater } } else { data.collate.compare_weighed(a.name, a.key, b.name, b.key) }
-    })
+    }
     let nodes: Vec<TreeNode> = []
-    for e in entries {
+    for i in order {
         if walk.truncated { break }
+        let e: view Entry = entries[i]
         if e.dir {
             if depth >= MAX_DEPTH { continue }
             // Only a symlink can lead somewhere else: any other folder is where its name says.

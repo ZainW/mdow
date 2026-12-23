@@ -122,10 +122,11 @@ pub fn model_options(models: Vec<companion.client.ModelInfo>, providers: Vec<com
             provider_name
         })
     }
-    options.sort_by { a, b =>
-        let by_provider = data.files.compare_names(a.provider_name, b.provider_name)
-        if by_provider != .Equal { by_provider } else { data.files.compare_names(a.name, b.name) }
+    let order = data.order.places(options.len()) { a, b =>
+        let by_provider = data.files.compare_names(options[a].provider_name, options[b].provider_name)
+        if by_provider != .Equal { by_provider } else { data.files.compare_names(options[a].name, options[b].name) }
     }
+    data.order.put(mut options, order)
     options
 }
 

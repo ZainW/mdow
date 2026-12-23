@@ -1,0 +1,10 @@
+// Sorting by place. The standard sort is compiled again for every kind of item it's given, some
+// 13 KB each time, so what isn't already a list of numbers sorts the numbers of its places.
+namespace diagrams
+
+// The places `0..n` in the order `cmp` puts them, and those it calls equal as they were.
+priv fn sorted_places(n: u64, cmp: |u64, u64| -> Ordering) -> Vec<u64> {
+    let order: Vec<u64> = Vec.from_fn(n) { i => i }
+    order.sort_by(cmp)
+    order
+}

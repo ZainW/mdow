@@ -209,7 +209,7 @@ priv fn draw_git(g: GitGraph, paint: Style, metric: Run -> Size) -> Option<Scene
     let head = bold(note)
     // Lanes in `order`, then creation order. Negative zero precedes positive zero.
     let lanes: Vec<u64> = [i for i in 0..g.branches.len()]
-    lanes.sort_unstable_by { a, b =>
+    lanes.sort_by { a, b =>
         let x = git_order(g, a)
         let y = git_order(g, b)
         if x < y { .Less }

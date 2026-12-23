@@ -62,9 +62,9 @@ fn mention_results(s: mdow.App, about: companion.Context) -> Vec<str> {
         if best is .Some(n) { found.push((n, p.clone())) }
     }
     // The best first, and as they are in the folder where they match alike.
-    found.sort_by({ a, b => b.0.cmp(a.0) })
-    found.truncate(OFFERED)
-    [x.1.clone() for x in found]
+    let order = data.order.places(found.len()) { a, b => found[b].0.cmp(found[a].0) }
+    order.truncate(OFFERED)
+    [found[i].1.clone() for i in order]
 }
 
 /// The `@query` at the end of the message, if one is being typed.

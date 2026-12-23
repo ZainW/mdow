@@ -447,11 +447,14 @@ priv fn build_nodes(data: [u8], events: [XmlEvent], attrs: [XmlAttr], mut sheet:
         }
     }
     if sheet.rules.is_empty() { return }
-    sheet.rules.sort_by { a, b => a.weight.cmp(b.weight) }
+    // A weight ends with its rule's place, so the numbers sort without the rules.
+    let weights = [rule.weight for rule in sheet.rules]
+    weights.sort()
     for i in 0..events.len() {
         if events[i] is .Open { .. } {
             let match_start = sheet.matches.len()
-            for r in 0..sheet.rules.len() {
+            for weight in weights {
+                let r = weight & 0xffffu64
                 let rule = sheet.rules[r]
                 if part_matches(data, events, attrs, mut sheet, rule, rule.part_len - 1, i) { sheet.matches.push(r) }
                 if sheet.work >= MAX_CSS_WORK { return }

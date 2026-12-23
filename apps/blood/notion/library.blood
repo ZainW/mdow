@@ -148,7 +148,8 @@ pub fn Library.newest(lib: Library) -> i64 {
 }
 
 pub fn Library.settle(mut lib: Library) {
-    lib.entries.sort_by { a, b => b.edited.cmp(a.edited) }
+    let order = data.order.places(lib.entries.len()) { a, b => lib.entries[b].edited.cmp(lib.entries[a].edited) }
+    data.order.put(mut lib.entries, order)
     lib.at.clear()
     for i in 0..lib.entries.len() { lib.at.insert(lib.entries[i].id.clone(), i) }
 }
@@ -180,13 +181,18 @@ pub fn Library.opened(mut lib: Library, id: str, now: i64) {
 }
 
 pub fn Library.recent(lib: Library, n: u64) -> Vec<view Entry> {
-    let out: Vec<view Entry> = []
+    let read: Vec<u64> = []
     for i in 0..lib.entries.len() {
         let e: view Entry = lib.entries[i]
-        if e.opened > 0 && e.kind != .Database && !e.title.is_empty() { out.push(e) }
+        if e.opened > 0 && e.kind != .Database && !e.title.is_empty() { read.push(i) }
     }
-    out.sort_by { a, b => b.opened.cmp(a.opened) }
-    out.truncate(n)
+    read.sort_by { a, b => lib.entries[b].opened.cmp(lib.entries[a].opened) }
+    read.truncate(n)
+    let out: Vec<view Entry> = []
+    for i in read {
+        let e: view Entry = lib.entries[i]
+        out.push(e)
+    }
     for i in 0..lib.entries.len() {
         if out.len() == n { break }
         let e: view Entry = lib.entries[i]

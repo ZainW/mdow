@@ -284,8 +284,9 @@ pub fn legible_on_all(fg: ui.Color, fills: [ui.Color], least: f32) -> ui.Color {
     if fills.len() == 0 || !(least > 1.0) || worst_contrast(fg, fills) >= least { return fg }
     let base = kit.alpha(fills[0], 1.0)
     let resolved = [opaque_over(fill, base) for fill in fills]
-    let lights = [light_of(fill) for fill in resolved]
-    lights.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let unsorted = [light_of(fill) for fill in resolved]
+    let order = data.order.places(unsorted.len()) { a, b => if unsorted[a] < unsorted[b] { .Less } else if unsorted[a] > unsorted[b] { .Greater } else { .Equal } }
+    let lights = [unsorted[i] for i in order]
     let goal = std.f64.min(least.to_f64() * 1.01, 21.0 * 1.01)
     let start = opaque_over(fg, base)
     let open = windows(lights, goal)
