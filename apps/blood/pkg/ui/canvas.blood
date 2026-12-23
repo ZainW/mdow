@@ -202,6 +202,10 @@ pub enum Drift {
     /// The ink's opacity breathes from 1 down to `low` and back every `period_ns`, `behind_ns` after
     /// the others: dots that fade in turn.
     Breathe { period_ns: u64, low: f32, behind_ns: u64 = 0u64 }
+    /// One dot of a ring that a light goes round every `period_ns`, `at` of the way along: it lights
+    /// as the light comes, then leaves a trail that fades. `behind` and `ahead` are how far its
+    /// neighbours are, in turns. The stroke's own ink is how it stands at rest, `still` of full.
+    Radar { period_ns: u64, at: f32, behind: f32, ahead: f32, still: f32 }
 }
 
 /// How a stroke is drawn: its width, its ink, the visible window of its arc length (`s0`..`s1`,
@@ -381,6 +385,16 @@ pub fn Ctx.tri_solid(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, p: 
 @budget(max_heap_allocs: 0)
 pub fn tri_is_overlay(t: ui.engine.TriInst) -> bool {
     (std.simd.u32x4.to_array(t.meta)[1u64] & ui.engine.QUAD_OVERLAY) != 0u32
+}
+
+/// `v` times `k`, which may be more than 1.
+@budget(max_heap_allocs: 0)
+priv fn times(v: simd<f16, 4>, k: f32) -> simd<f16, 4> {
+    let i = std.simd.f16x4.to_array(v)
+    std.simd.f16x4.from_array([
+        (i[0u64].to_f32() * k).to_f16(), (i[1u64].to_f32() * k).to_f16()
+        (i[2u64].to_f32() * k).to_f16(), (i[3u64].to_f32() * k).to_f16()
+    ])
 }
 
 @budget(max_heap_allocs: 0)
@@ -810,6 +824,31 @@ priv fn cycle(t_ns: u64, period_ns: u64) -> f32 {
     if period_ns == 0u64 { 0.0 } else { (t_ns % period_ns).to_f32() / period_ns.to_f32() }
 }
 
+/// How a trail fades, every 4% of a turn once the light has passed.
+priv const FADE: [f32; 13] = [1.0, 0.987, 0.934, 0.812, 0.599, 0.384, 0.238, 0.143, 0.081, 0.041, 0.017, 0.004, 0.0]
+
+/// How much of its ink a `Drift.Radar` dot shows, `since` of a turn after the light passed it. It is
+/// lit while it is the dot nearest the light; then the trail takes over, from 0.2 to 0.64.
+@budget(max_heap_allocs: 0)
+pub fn radar_level(since: f32, behind: f32, ahead: f32) -> f32 {
+    let edge: f32 = 0.015
+    let off = ahead / 2.0 + edge
+    let on = 1.0 - behind / 2.0
+    let level = if since <= ahead / 2.0 || since >= on { 1.0 }
+        else if since < off { let part = (since - ahead / 2.0) / edge; 1.0 + (trail(off) - 1.0) * part }
+        else if since > on - edge { (since - on + edge) / edge }
+        else { trail(since) }
+    0.2 + 0.8 * level
+}
+
+@budget(max_heap_allocs: 0)
+priv fn trail(since: f32) -> f32 {
+    let x = since / 0.04
+    let k = x.to_u64()
+    if k >= 12u64 { return 0.0 }
+    0.55 * (FADE[k] + (FADE[k + 1u64] - FADE[k]) * (x - k.to_f32()))
+}
+
 /// `st` as `d` moves it at present time `t_ns`.
 @budget(max_heap_allocs: 0)
 pub fn drifted(st: ui.engine.StrokeInst, d: ui.canvas.Drift, t_ns: u64) -> ui.engine.StrokeInst {
@@ -848,6 +887,11 @@ pub fn drifted(st: ui.engine.StrokeInst, d: ui.canvas.Drift, t_ns: u64) -> ui.en
             let late: f32 = cycle(t_ns, period_ns) - cycle(behind_ns, period_ns)
             let wave: f32 = 0.5 + 0.5 * std.f32.cos(late * ui.motion.TAU)
             scale_alpha(st, lo + (1.0 - lo) * wave)
+        }
+        ui.canvas.Drift.Radar { period_ns, at, behind, ahead, still } => {
+            let gone: f32 = cycle(t_ns, period_ns) - at
+            let since: f32 = gone - std.f32.floor(gone)
+            if still > 0.0 { ui.engine.StrokeInst { ink: times(st.ink, radar_level(since, behind, ahead) / still), ..st } } else { st }
         }
     }
 }
