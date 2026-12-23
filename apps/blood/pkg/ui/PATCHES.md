@@ -10,6 +10,7 @@ structs or the Mac and Windows hosts. "The tests", at the end, says what the sui
 
 ## The app shell
 
+- `pump.blood`: let Mdow's offscreen window route secondary clicks through the same input driver as the host.
 - `app/runner.blood`: `Runner.next` lends the draw callback mutable state so Mrow can
   swap a review window’s selection and panels into the shared app around a read-only draw.
   `app/runner_tests.blood` uses that signature for its named callback.
