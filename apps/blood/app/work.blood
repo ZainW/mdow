@@ -68,7 +68,7 @@ fn work(mut d: Desk) needs { Work, std.sys.Fs } {
 }
 
 /// Does each job for real: the disk, the network and Notion's own program.
-pub layer Work.Real: Work needs { std.sys.Fs, std.sys.Net, std.sys.Clock, notion.api.Transport, notion.ntn.Program } {
+pub layer Work.Real: Work needs { media.Works, notion.api.Transport, notion.ntn.Program } {
     fn run(move job: Job, mut out: Vec<Landed>) {
         match move job {
             .Media(id, j) => {
