@@ -32,6 +32,7 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
   deflate match. Check that length with `memcmp` before extending shorter matches byte by byte.
   Adler-32 uses 32-byte weighted sums so the compiler can vectorize the loop.
   Each PNG chunk uses a local lookup table to update CRC-32 one byte at a time.
+- `linux/smoke_linux.c`: check the last rectangle in the decoded PNG before freeing its pixels.
 - Tests of files that aren't vendored are gone: `android_vk_tests.blood`, and the lines about
   `examples/smoke.blood` and `tools/ui-preview/build.sh` in the Windows, macOS and rounded clip tests.
 
