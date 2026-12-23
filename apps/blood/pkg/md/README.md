@@ -2,7 +2,7 @@
 
 `md` parses Markdown into events (`parse_reader`, `EventStream`) or HTML with one block and inline
 parser. The package is pure Blood (`caps: []`). Mdow's copy has no terminal renderer; see
-[PATCHES.md](PATCHES.md).
+[PATCHES.md](PATCHES.md). `bmd`, the command the rest speaks of, isn't here either.
 
 ```blood
 let page = md.to_html("# Notes")                             // <h1 id="notes">Notes</h1>

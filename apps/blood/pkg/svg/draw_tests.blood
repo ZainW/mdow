@@ -1,5 +1,5 @@
 /// What each kind of element and property draws, a pixel or two at a time, and where the limits
-/// stop. How whole drawings look is compared with the Rust app's in `data/images_svg_tests.blood`.
+/// stop.
 namespace svg
 
 /// Draws `body` in a 20x20 picture and answers the pixels at `at`.

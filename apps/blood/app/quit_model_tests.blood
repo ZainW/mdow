@@ -1,21 +1,48 @@
-/// Quitting, as a model: the loop, the thread at the door, two workers, and the companion's service
-/// with its hub, two windows' actors, the task that keeps OpenCode's server, and the one that runs
-/// the other agents. Any of them may be anywhere when the reader quits.
+/// Quitting, as a model: the loop, the thread at the door, two workers (standing for four by
+/// symmetry), the companion's service with its hub, two windows' actors, the task that keeps
+/// OpenCode's server, the one that runs the other agents, the thread that follows the desktop
+/// and the thread that asks it if it's dark. Any of them may be anywhere when the reader quits.
 ///
-/// Proved over every order of their steps: nobody waits for somebody who waits for them, quitting
-/// comes to an end, and when it has, no server or agent Mdow started still runs and no launch that
-/// came to the door is left without an answer. A worker may wait on the network for ever, and a
-/// server may be deaf to being asked to end; that one is left behind, as the code says.
-/// This is `mdow.run`, `companion.service.serve` and `companion.process.serve` written again by
-/// hand, so it says nothing of a slip in them. It trusts that a cancelled request to the server gives up.
+/// Proved over every order of their steps: nobody waits for somebody who waits for them,
+/// quitting comes to an end, and when it has, no server, agent, follower or asking thread Mdow
+/// started still runs, no launch that came to the door is left without an answer, the door's
+/// lock is let go only after the last callers were answered, and the asking thread always gets
+/// its false. A worker may wait on the network for ever, and a server may be deaf to being
+/// asked to end; that one is left behind, as the code says.
+/// This is `mdow.run`, `mdow.start`, `companion.service.serve` and `companion.process.serve`
+/// written again by hand, so it says nothing of a slip in them. It trusts that a cancelled
+/// request to the server gives up, and that `desktop.leave` wakes a follower that has listened.
 namespace mdow.quit_model
 
 @derive(Copy, Eq, Hash)
-priv enum Loop { Run, Closed, Rung, DoorIn, Refused, ServiceIn, Ended }
+priv enum Loop { Run, Closed, Rung, Left, OutsideIn, DoorIn, Refused, ClosedDoor, ServiceIn, Returned, Told, Ended }
 @derive(Copy, Eq, Hash)
 priv enum Door { Waits, Has, Gone }
 @derive(Copy, Eq, Hash)
 priv enum Worker { Waits, Busy, Stuck, Gone }
+/// The thread that follows the desktop. It sends its bell before it follows; `desktop.leave`
+/// closes `over` and wakes it only if the bell is already there.
+@derive(Copy, Eq, Hash)
+priv enum Follow {
+    /// Started, before it has sent its bell.
+    Before
+    /// Told to leave before it listened; leave didn't wake it.
+    Late
+    /// Following the desktop, its bell sent.
+    Following
+    /// Told to leave while it listened; woken.
+    Leaving
+    Gone
+}
+/// The thread that asks the desktop if it's dark.
+@derive(Copy, Eq, Hash)
+priv enum Ask {
+    /// Waiting for its question.
+    Waits
+    /// Asking the portal, for up to 50 ms.
+    Asks
+    Gone
+}
 @derive(Copy, Eq, Hash)
 priv enum Hub { Attends, Asked, Joining, Cancelled, AgentsAsked, Gone }
 /// An actor waits for its window, for its turn to start the server, for the server to say where it
@@ -35,6 +62,10 @@ priv struct S {
     /// Launches the loop hasn't answered.
     callers: u8 = 0
     came: bool = false
+    /// The lock the door holds until `Door.close`.
+    lock: bool = true
+    follow: Follow = .Before
+    ask: Ask = .Waits
     workers: [Worker; 2] = [.Waits, .Waits]
     jobs: u8 = 0
     jobs_closed: bool = false
@@ -46,7 +77,7 @@ priv struct S {
     started_closed: bool = false
     actors: [Actor; 2] = [.Waits, .Waits]
     /// Who may start the server.
-    lock: Option<u8> = .None
+    lock_start: Option<u8> = .None
     want: bool = false
     started: bool = false
     keeper: Keeper = .Waits
@@ -59,7 +90,7 @@ priv struct S {
 }
 
 @derive(Copy, Eq, Hash, Show)
-priv enum Act { Quit, Main, GiveUp, Come, Pass, Job(u8), Work(u8), Stick(u8), Taker, Hub, Use(u8), Actor(u8), Keep, Deafen, Agents, Rest }
+priv enum Act { Quit, Main, Early, GiveUp, Come, Pass, Follow, Lose, Ask, Job(u8), Work(u8), Stick(u8), Taker, Hub, Use(u8), Actor(u8), Keep, Deafen, Agents, Rest }
 
 @derive(Copy, Eq)
 priv enum Bug {
@@ -76,12 +107,48 @@ priv enum Bug {
     NoPatience
     /// Launches that were let in aren't told that Mdow quits.
     Silent
+    /// The follower isn't told to leave.
+    NoLeave
+    /// The follower is joined before it's told to leave.
+    JoinFirst
+    /// `run` returns early and the main thread ends without sending the asking thread its false.
+    EarlyReturn
+    /// The door is closed before `Desk.greet` answers the callers.
+    CloseFirst
 }
 
 @derive(Copy)
 priv struct Quitting { bug: Bug = .None }
 
 priv fn stop_server(mut s: S) { if s.known && s.server is .Up { s.server = .Told } }
+
+/// The run ends before its loop: no window, worker, service, door thread or follower was started.
+priv fn early(mut s: S) {
+    s.door = .Gone
+    s.bell = false
+    s.callers = 0
+    s.came = false
+    s.lock = true
+    s.follow = .Gone
+    s.workers = [.Gone, .Gone]
+    s.jobs = 0
+    s.jobs_closed = false
+    s.orders_closed = false
+    s.quit_mail = false
+    s.hub = .Gone
+    s.inboxes_closed = false
+    s.started_closed = false
+    s.actors = [.Gone, .Gone]
+    s.lock_start = .None
+    s.want = false
+    s.started = false
+    s.keeper = .Gone
+    s.keeper_cancelled = false
+    s.server = .None
+    s.known = false
+    s.agents = false
+    s.agents_told = false
+}
 
 priv fn Quitting.go(m: Quitting, s: S, a: Act) -> Option<S> {
     let n = s
@@ -94,22 +161,83 @@ priv fn Quitting.go(m: Quitting, s: S, a: Act) -> Option<S> {
         }
         .Main => match s.main {
             .Closed => { n.main = .Rung; n.bell = m.bug != .NoBell }
-            .Rung => { if !(s.door is .Gone) { return .None }; n.main = .DoorIn }
-            .DoorIn => { n.main = .Refused; if m.bug != .Silent { n.callers = 0 } }
-            .Refused => { if !(s.hub is .Gone) { return .None }; n.main = .ServiceIn }
+            .Rung => {
+                if m.bug is .JoinFirst {
+                    // `outside.join_ok()` before `desktop.leave`: waits for a follower not told.
+                    if !(s.follow is .Gone) { return .None }
+                    n.main = .Left
+                } else {
+                    if m.bug != .NoLeave {
+                        match s.follow {
+                            .Before => n.follow = .Late
+                            .Following => n.follow = .Leaving
+                            _ => {}
+                        }
+                    }
+                    n.main = .Left
+                }
+            }
+            .Left => { if !(s.follow is .Gone) { return .None }; n.main = .OutsideIn }
+            .OutsideIn => { if !(s.door is .Gone) { return .None }; n.main = .DoorIn }
+            .DoorIn => {
+                if m.bug is .CloseFirst {
+                    // Closed before `Desk.greet`, so the callers are still unanswered.
+                    n.lock = false
+                    n.main = .Refused
+                } else {
+                    if m.bug != .Silent { n.callers = 0 }
+                    n.main = .Refused
+                }
+            }
+            .Refused => { n.lock = false; n.main = .ClosedDoor }
+            .ClosedDoor => { if !(s.hub is .Gone) { return .None }; n.main = .ServiceIn }
             .ServiceIn => {
                 for w in s.workers { if !(w is .Gone) { return .None } }
-                n.main = .Ended
+                n.main = .Returned
             }
+            .Returned => {
+                // `asks.send(false)`
+                if s.ask is .Waits { n.ask = .Gone }
+                n.main = .Told
+            }
+            .Told => { if !(s.ask is .Gone) { return .None }; n.main = .Ended }
             _ => return .None
         }
+        .Early => {
+            if !(s.main is .Run) { return .None }
+            early(mut n)
+            n.main = if m.bug is .EarlyReturn { .Ended } else { .Returned }
+        }
         // Time is up, and the program ends with the workers in it.
-        .GiveUp => { if !(s.main is .ServiceIn) || m.bug is .NoPatience { return .None }; n.main = .Ended }
+        .GiveUp => {
+            if !(s.main is .ServiceIn) || m.bug is .NoPatience { return .None }
+            n.main = .Ended
+            // The process ends, taking the asking thread with it.
+            n.ask = .Gone
+        }
         .Come => { if s.came || !(s.door is .Waits) { return .None }; n.came = true; n.door = .Has }
         .Pass => match s.door {
             .Has => { n.door = .Waits; n.callers += 1 }
             .Waits => { if !s.bell { return .None }; n.door = .Gone }
             .Gone => return .None
+        }
+        // The follower listens, then follows; once told to leave it returns.
+        .Follow => match s.follow {
+            .Before => n.follow = .Following
+            .Late | .Leaving => n.follow = .Gone
+            _ => return .None
+        }
+        // There's no bus, or it went away.
+        .Lose => { if !(s.follow is .Before | .Following) { return .None }; n.follow = .Gone }
+        // The asking thread gets its question and asks the portal, then ends. Its work before
+        // the run returns only matters at the join, so it is modeled there.
+        .Ask => {
+            if !(s.main is .Returned | .Told) { return .None }
+            match s.ask {
+                .Waits => n.ask = .Asks
+                .Asks => n.ask = .Gone
+                _ => return .None
+            }
         }
         .Job(i) => { if !(s.main is .Run) || s.jobs > 0 || i > 0 { return .None }; n.jobs = 1 }
         .Work(i) => {
@@ -146,17 +274,17 @@ priv fn Quitting.go(m: Quitting, s: S, a: Act) -> Option<S> {
             match s.actors[k] {
                 .Waits => { if !s.inboxes_closed { return .None }; n.actors[k] = .Gone }
                 .Queues => {
-                    if s.lock.is_some() { return .None }
+                    if s.lock_start.is_some() { return .None }
                     if s.known && s.server is .Up { n.actors[k] = .Calls }
                     // No more servers are started.
                     else if s.inboxes_closed { n.actors[k] = .Waits }
-                    else { n.lock = .Some(i); n.want = true; n.actors[k] = .Starts }
+                    else { n.lock_start = .Some(i); n.want = true; n.actors[k] = .Starts }
                 }
                 .Starts => {
                     if s.started { n.started = false; n.actors[k] = .Calls }
                     else if s.started_closed { n.actors[k] = .Waits }
                     else { return .None }
-                    n.lock = .None
+                    n.lock_start = .None
                 }
                 .Calls => n.actors[k] = .Waits
                 .Gone => return .None
@@ -187,14 +315,20 @@ priv fn Quitting.go(m: Quitting, s: S, a: Act) -> Option<S> {
 impl verify.Model<S, Act> for Quitting {
     fn init(_m: Self, mut out: Vec<S>) { out.push(S {}) }
     fn actions(m: Self, s: S, mut out: Vec<Act>) {
-        for a in [Act.Quit, .Main, .GiveUp, .Come, .Pass, .Job(0), .Work(0), .Work(1), .Stick(0), .Stick(1), .Taker, .Hub, .Use(0), .Use(1), .Actor(0), .Actor(1), .Keep, .Deafen, .Agents, .Rest] {
+        for a in [Act.Quit, .Main, .Early, .GiveUp, .Come, .Pass, .Follow, .Lose, .Ask, .Job(0), .Work(0), .Work(1), .Stick(0), .Stick(1), .Taker, .Hub, .Use(0), .Use(1), .Actor(0), .Actor(1), .Keep, .Deafen, .Agents, .Rest] {
             if m.go(s, a).is_some() { out.push(a) }
         }
     }
     fn step(m: Self, s: S, a: Act) -> Option<S> { m.go(s, a) }
     fn check(_m: Self, s: S, mut broken: Vec<verify.FailureId>) {
+        if !s.lock && (s.callers > 0 || s.door is .Has) {
+            broken.push(verify.FailureId.invariant("lock", .Custom("released")))
+        }
         if !(s.main is .Ended) { return }
-        if s.server is .Up | .Told || s.agents { broken.push(verify.FailureId.invariant("ended", .Custom("still runs"))) }
+        if s.ask is .Waits { broken.push(verify.FailureId.invariant("ask", .Custom("no false"))) }
+        if s.ask is .Asks || !(s.follow is .Gone) || s.server is .Up | .Told || s.agents {
+            broken.push(verify.FailureId.invariant("ended", .Custom("still runs")))
+        }
         if s.callers > 0 || s.door is .Has { broken.push(verify.FailureId.invariant("ended", .Custom("launch waits"))) }
     }
 }
@@ -202,22 +336,31 @@ impl verify.Model<S, Act> for Quitting {
 impl verify.Named<Act> for Quitting { fn action_name(_m: Self, a: Act) -> str { "$a" } }
 
 @derive(Copy, Eq, Hash)
-priv enum Is { Asked, Ended }
+priv enum Is { Asked, Ended, Returned, Told }
 
 impl verify.Temporal<S, Act, Is, u8> for Quitting {
-    fn holds(_m: Self, p: Is, s: S) -> bool { match p { .Asked => !(s.main is .Run), .Ended => s.main is .Ended } }
+    fn holds(_m: Self, p: Is, s: S) -> bool {
+        match p {
+            .Asked => !(s.main is .Run),
+            .Ended => s.main is .Ended,
+            .Returned => s.main is .Returned,
+            .Told => s.main is .Told,
+        }
+    }
     /// Every thread gets on with what it can do. Nothing outside has to happen.
     fn law(_m: Self, a: Act) -> Option<u8> {
         match a {
             .Main => .Some(0), .GiveUp => .Some(1), .Pass => .Some(2), .Work(i) => .Some(3 + i), .Taker => .Some(5)
             .Hub => .Some(6), .Actor(i) => .Some(7 + i), .Keep => .Some(9), .Agents => .Some(10)
+            .Follow => .Some(11), .Ask => .Some(12)
             _ => .None
         }
     }
     fn law_bit(_m: Self, law: u8) -> u8 { law }
     fn properties(_m: Self, mut props: Vec<verify.Property<Is>>, mut fair: Vec<verify.Fairness<u8>>) {
         props.push(.LeadsTo { trigger: .Asked, response: .Ended })
-        for i in 0u8..11u8 { fair.push(.Weak { law: i }) }
+        props.push(.LeadsTo { trigger: .Returned, response: .Told })
+        for i in 0u8..13u8 { fair.push(.Weak { law: i }) }
     }
 }
 
@@ -233,12 +376,18 @@ test "model: quitting ends, whatever Mdow was at, and leaves nothing it started"
 
 test "model: the quitting checks catch what they're for" {
     let silent = verify.spec<Quitting, S, Act>(Quitting { bug: .Silent }).try_explore(.{ name: "quit" }).verdict
+    let early = verify.spec<Quitting, S, Act>(Quitting { bug: .EarlyReturn }).try_explore(.{ name: "quit" }).verdict
+    let closed = verify.spec<Quitting, S, Act>(Quitting { bug: .CloseFirst }).try_explore(.{ name: "quit" }).verdict
     verify.assert_all_break([
         verify.breaks("the door isn't told", hangs(.NoBell), kind: .Some(.Liveness))
         verify.breaks("the service is waited for first", hangs(.ServiceFirst), kind: .Some(.Liveness))
         verify.breaks("an actor waits for a server that won't come", hangs(.StartedOpen), kind: .Some(.Liveness))
         verify.breaks("the server's keeper isn't told", hangs(.NoCancel), kind: .Some(.Liveness))
         verify.breaks("a stuck worker is waited for", hangs(.NoPatience), kind: .Some(.Liveness))
-        verify.breaks("a launch isn't told", silent, op: .Some("ended"), kind: .Some(.Custom("launch waits")))
+        verify.breaks("a launch isn't told", silent, op: .Some("lock"), kind: .Some(.Custom("released")))
+        verify.breaks("the follower isn't told", hangs(.NoLeave), kind: .Some(.Liveness))
+        verify.breaks("the follower is joined before it's told", hangs(.JoinFirst), kind: .Some(.Liveness))
+        verify.breaks("run returns early without answering the asker", early, op: .Some("ask"), kind: .Some(.Custom("no false")))
+        verify.breaks("the door is closed before callers are answered", closed, op: .Some("lock"), kind: .Some(.Custom("released")))
     ])
 }

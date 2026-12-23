@@ -22,7 +22,7 @@ The port of `apps/rune/src/media.rs` and `export.rs`; `media.tex` is latex-rust 
 | `retain(keys)`, `retry { path => bool }`, `recolored(before)`, `before`, `formula(now, before)` | Rust's cache rules: the 600-entry limit, files that arrive later, and the last palette's formulas standing in |
 | `image_key(src)`, `math_key(tex, palette, size)`, `inline_math_key(…)` | the keys, the same strings as Rust's |
 | `math_svg(font, tex, color, size, display) -> Result<(svg, depth), str>`, `math_font()` | a formula as SVG, as the export uses it |
-| `draw(svg) -> Result<(w, h, rgba, [w, h] in points), str>` | an SVG's pixels at 2× |
+| `draw(svg: [u8]) -> Result<(w, h, rgba, [w, h] in points), str>` | an SVG's pixels at 2× |
 | `Motion`, `Motion.due(t)` | a moving picture's later frames and their timing |
 
 `media.export.html(doc, title, body_family, style, measure, lines) -> str` is the page, and
@@ -43,7 +43,8 @@ thread and loops until `!loading()`. `Works` is files, environment and `Web` (`N
 - `Media` owns no threads and no channel: Rust's `setup`, `poll` and its worker pool are the
   app's `Work` service. `poll`'s two halves are `land` and `upload`.
 - Workers decode: a picture lands as pixels (`Landed.Raster`), where Rust hands Rune the bytes.
-  So `Ready` always has its size, and Rust's `decoding` list is the pictures waiting for a window.
+  So `Ready` always has its size, and `decoding` is the pictures waiting for a window; in Rust it's
+  those waiting for Rune to say their size.
 - An inline formula's depth lands apart (`Landed.Depth`, read with `depth(key)`), not inside
   `Asset`.
 - `math_svg` and `export.html` take what Rust reaches for globally: the math font, the diagram

@@ -13,7 +13,7 @@ Mdow's colours, type and syntax colouring: `theme.rs`, `highlight.rs` and the pa
 | Rust | Here |
 |---|---|
 | `Palette::syntax(tok)` | `Palette.token(tok)`; `syntax` is the field |
-| `theme::ui(size, weight)` | `look.ui_type(size, weight)` |
+| `theme::ui(size, weight)` | `kit.sans(size, weight)` |
 | `options` and `picked`, of tuples | `ThemeOption { id, name }` |
 | `omarchy::current()` | the `omarchy` argument |
 | `named`'s cache | `look.Themes` |
@@ -25,4 +25,4 @@ Mdow's colours, type and syntax colouring: `theme.rs`, `highlight.rs` and the pa
   `build` and `build_omarchy`, private to this package. Over some other surface a wash can be slightly off: use
   `p.wash(c, a)` for one on paper.
 - **Highlighting** isn't cached. A view keeps what it got.
-- `lexers.blood` maps the lexers' tokens to `Tok` as Rune Kit does; the lexers are in `pkg/highlights`.
+- `lexers.blood` maps the lexers' tokens to `Syntax` as Rune Kit does, and `highlight.blood` maps those to `Tok`; the lexers are in `pkg/highlights`.
