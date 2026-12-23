@@ -383,6 +383,7 @@ priv fn f735(mut mem: [u8], mut g: Globals) {
     f739(4, mut mem, mut g)
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f736(l0: u32, l1: u32, l2: u32, mut mem: [u8], mut g: Globals) -> u32 {
     if tick(mut g) { return 0 }
@@ -406,6 +407,7 @@ priv fn f736(l0: u32, l1: u32, l2: u32, mut mem: [u8], mut g: Globals) -> u32 {
     t4
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f737(p0: u32, p1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -501,6 +503,7 @@ priv fn f738(l0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f739(p0: u32, mut mem: [u8], mut g: Globals) {
     let l0 = p0
@@ -1596,6 +1599,7 @@ priv fn f742(mut mem: [u8], mut g: Globals) {
     g.g4 = 1
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f743(p0: u32, l1: u32, p2: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -1965,6 +1969,7 @@ priv fn f744(mut mem: [u8], mut g: Globals) {
     g.g4 = 1
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f745(p0: u32, p1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -2006,6 +2011,7 @@ priv fn f745(p0: u32, p1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     l0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f746(l0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l1: u32 = 0

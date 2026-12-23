@@ -366,6 +366,7 @@ priv fn f490(mut mem: [u8], mut g: Globals) {
     g.g4 = 1
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f491(l0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l1: u32 = 0
@@ -393,6 +394,7 @@ priv fn f491(l0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     4294967294
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f492(l0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l1: u32 = 0
@@ -421,6 +423,7 @@ priv fn f492(l0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f493(l0: u32, p1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l1 = p1
@@ -1212,6 +1215,7 @@ priv fn f495(mut mem: [u8], mut g: Globals) {
     g.g4 = 1
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f496(mut mem: [u8], mut g: Globals) {
     let l0: u32 = 0
@@ -1225,6 +1229,7 @@ priv fn f496(mut mem: [u8], mut g: Globals) {
     }
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f497(l0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l2: u32 = 0

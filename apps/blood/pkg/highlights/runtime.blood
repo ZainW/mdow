@@ -12,7 +12,7 @@ priv fn tick(mut g: Globals) -> bool {
 }
 
 // The run is over: the next `tick` anywhere says so.
-@cold
+@inline(always)
 priv fn trap(mut g: Globals) { g.fuel = -1 }
 
 // Counts a call that can reach itself. The lexers stop themselves before 128; one that didn't

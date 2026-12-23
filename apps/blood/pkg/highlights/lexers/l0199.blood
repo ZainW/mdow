@@ -414,6 +414,7 @@ priv fn f200(p0: u32, p1: u32, l2: u32, p3: u32, p4: u32, mut mem: [u8], mut g: 
     6
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f201(l0: u32, l1: u32, p2: u32, l3: u32, l4: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l2 = p2
@@ -483,6 +484,7 @@ priv fn f205(l0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     t0 | bit((l0 - 48) <= 9)
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f206(l0: u32, p1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l1 = p1
@@ -497,6 +499,7 @@ priv fn f206(l0: u32, p1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     1
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f207(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -512,6 +515,7 @@ priv fn f207(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     bit(((l0 == 62) || (l0 == 47)) || ((l0 == 32) || ((l0 - 9) <= 4)))
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f208(p0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -546,6 +550,7 @@ priv fn f210(mut mem: [u8], mut g: Globals) {
     f213(7, mut mem, mut g)
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f211(mut mem: [u8], mut g: Globals) {
     if tick(mut g) { return }
@@ -568,6 +573,7 @@ priv fn f211(mut mem: [u8], mut g: Globals) {
     f15(mut mem, mut g)
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f212(p0: u32, mut mem: [u8], mut g: Globals) {
     let l0 = p0
@@ -951,6 +957,7 @@ priv fn f216(l0: u32, mut mem: [u8], mut g: Globals) {
     f214(3, l0, mut mem, mut g)
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f217(p0: u32, l1: u32, l2: u32, l3: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -971,6 +978,7 @@ priv fn f217(p0: u32, l1: u32, l2: u32, l3: u32, mut mem: [u8], mut g: Globals) 
     l0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f218(p0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -993,6 +1001,7 @@ priv fn f219(p0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     l0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f220(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -1010,6 +1019,7 @@ priv fn f220(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f221(mut mem: [u8], mut g: Globals) -> u32 {
     let l0: u32 = 0
@@ -1022,6 +1032,7 @@ priv fn f221(mut mem: [u8], mut g: Globals) -> u32 {
     0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f222(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -1036,6 +1047,7 @@ priv fn f222(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     bit((((l0 == 93) || (l0 == 125)) || (l0 == 44)) && (l1 != 0))
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f223(p0: u32, mut mem: [u8], mut g: Globals) {
     let l0 = p0
@@ -1099,6 +1111,7 @@ priv fn f223(p0: u32, mut mem: [u8], mut g: Globals) {
     }
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f224(mut mem: [u8], mut g: Globals) {
     let l0: u32 = 0
@@ -1444,6 +1457,7 @@ priv fn f228(mut mem: [u8], mut g: Globals) -> u32 {
     t1
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f229(p0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -1459,6 +1473,7 @@ priv fn f229(p0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f230(p0: u32, mut mem: [u8], mut g: Globals) {
     let l0 = p0
@@ -1531,6 +1546,7 @@ priv fn f233(mut mem: [u8], mut g: Globals) -> u32 {
     load32(t0, 0, mem, mut g)
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f234(l0: u32, l1: u32, l2: u32, mut mem: [u8], mut g: Globals) {
     let l3: u32 = 0
@@ -1562,6 +1578,7 @@ priv fn f236(a0: u32, a1: u32, a2: u32, a3: u32, mut mem: [u8], mut g: Globals) 
     g.depth -= 1
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn d236(p0: u32, p1: u32, l2: u32, p3: u32, mut mem: [u8], mut g: Globals) {
     let l0 = p0
@@ -1680,6 +1697,7 @@ priv fn d236(p0: u32, p1: u32, l2: u32, p3: u32, mut mem: [u8], mut g: Globals) 
     g.g0 = l2
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f237(p0: u32, l1: u32, p2: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -1709,6 +1727,7 @@ priv fn f238(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, mut mem: [u8], mut g: 
     g.depth -= 1
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn d238(l0: u32, p1: u32, l2: u32, l3: u32, p4: u32, mut mem: [u8], mut g: Globals) {
     let l1 = p1
@@ -1759,6 +1778,7 @@ priv fn d238(l0: u32, p1: u32, l2: u32, l3: u32, p4: u32, mut mem: [u8], mut g: 
     g.g0 = l2
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f239(l0: u32, mut mem: [u8], mut g: Globals) {
     let l1: u32 = 0
@@ -1777,6 +1797,7 @@ priv fn f240(l0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     ((load8(l0, 13664, mem, mut g) >> 3) & 1) | bit(l0 >= 128)
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f241(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -1795,6 +1816,7 @@ priv fn f241(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f242(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -1809,6 +1831,7 @@ priv fn f242(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f243(l0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l1: u32 = 0
@@ -1827,6 +1850,7 @@ priv fn f243(l0: u32, mut mem: [u8], mut g: Globals) -> u32 {
     l0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f244(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -1841,6 +1865,7 @@ priv fn f244(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f245(p0: u32, l1: u32, l2: u32, l3: u32, l4: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -1910,6 +1935,7 @@ priv fn f245(p0: u32, l1: u32, l2: u32, l3: u32, l4: u32, mut mem: [u8], mut g: 
     0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f246(mut mem: [u8], mut g: Globals) {
     if tick(mut g) { return }
@@ -1931,6 +1957,7 @@ priv fn f247(mut mem: [u8], mut g: Globals) -> u32 {
     r
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn d247(mut mem: [u8], mut g: Globals) -> u32 {
     let l0: u32 = 0
@@ -2007,6 +2034,7 @@ priv fn d247(mut mem: [u8], mut g: Globals) -> u32 {
     0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f248(p0: u32, p1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     let l0 = p0
@@ -2066,6 +2094,7 @@ priv fn f248(p0: u32, p1: u32, mut mem: [u8], mut g: Globals) -> u32 {
     g.g1
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f249(p0: u32, l1: u32, l2: u32, mut mem: [u8], mut g: Globals) {
     let l0 = p0
@@ -2077,6 +2106,7 @@ priv fn f249(p0: u32, l1: u32, l2: u32, mut mem: [u8], mut g: Globals) {
     f250(l1, l2, mut mem, mut g)
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f250(p0: u32, l1: u32, mut mem: [u8], mut g: Globals) {
     let l0 = p0
@@ -2171,6 +2201,7 @@ priv fn f251(p0: u32, l1: u32, l2: u32, l3: u32, l4: u32, mut mem: [u8], mut g: 
     0
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn f252(l0: u32, l1: u32, mut mem: [u8], mut g: Globals) {
     if tick(mut g) { return }

@@ -17,6 +17,7 @@ that module into Rust; this does the same into Blood, so each lexer is compiled 
 
 Only the instructions this module uses are known; another one stops the script.
 """
+from collections import Counter
 from pathlib import Path
 import hashlib
 import re
@@ -27,6 +28,8 @@ sys.setrecursionlimit(100000)
 
 SHA256 = '522209e3b15305ec34483a671a7b6771f3597460aff473048b64dd7377f0c4d4'
 FILE_BYTES = 90_000
+# A longer function that several others call stays one copy: 150 KB less program, and no slower.
+INLINE_LINES = 9
 RESULTS = {'i': 'u32', 'l': 'u64', 'v': 'simd<u8, 16>'}
 ZERO = {'i': '0', 'l': '0', 'v': 'std.simd.u8x16.splat(0)'}
 VALTYPE = {0x7f: 'i', 0x7e: 'l', 0x7b: 'v'}
@@ -1123,8 +1126,12 @@ def main():
         if texts:
             (out / f'l{texts[0][0]:04}.blood').write_text(f'// {made}\nnamespace highlights\n\n' + '\n'.join(t for _, t in texts))
         texts, size = [], 0
+    written = {f: fn.write() for f, fn in functions.items()}
+    calls = Counter(int(n) for text in written.values() for n in re.findall(r'\bf(\d+)\(', text.split('{\n', 1)[1]))
     for f in sorted(functions):
-        text = functions[f].write()
+        text = written[f]
+        if calls[f] > 1 and text.count('\n') > INLINE_LINES:
+            text = '@inline(never)\n' + text
         if f in deep:
             text = nest(text, functions[f])
         if size + len(text) > FILE_BYTES:
