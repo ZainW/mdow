@@ -40,7 +40,6 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 - Fonts in your home folder, inside diagrams and SVGs. Icons (`.ico`) with a compressed bitmap, QOI and
   PPM pictures.
 - A line that mixes right-to-left and left-to-right text is ordered run by run, not as a whole.
-- Pinching to zoom.
 
 **Different**
 

@@ -380,8 +380,8 @@ Each of these is something a person would notice.
   is not zeroized when freed, so this is not the same memory contract as Rune's `SecretInput`.
 - **Tabs and zoom.** The strip supports local reorder and wheel scrolling; it does not spring
   neighbouring tabs or auto-scroll during a drag. Dragging out of the strip does not tear tabs
-  into windows. Zoom supports wheel, Ctrl+wheel, drag and double-click; Wayland pinch gestures
-  are not exposed. Eased zoom is a 300 ms interpolation rather than Rune's spring; the shared
+  into windows. Zoom supports wheel, Ctrl+wheel, a touchpad's pinch (Wayland), drag and
+  double-click. Eased zoom is a 300 ms interpolation rather than Rune's spring; the shared
   image's return transition has not been proven in a complete reader scene.
 - **Combobox Unicode.** Blood's lowercase mapping lacks context-sensitive final sigma.
 - **Linux services.** The file dialogs accept one selection. The caller may supply an existing

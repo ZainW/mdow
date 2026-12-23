@@ -67,6 +67,7 @@ pub enum ZoomKind {
     ActualSize
     Detail { x: f32, y: f32 }
     WheelZoom { dx: f32, x: f32, y: f32 }
+    Pinch { scale: f32, x: f32, y: f32 }
     Pan { dx: f32, dy: f32 }
     Grab
     Drag { dx: f32, dy: f32 }
@@ -119,6 +120,8 @@ pub fn ImageZoom.apply(mut z: ImageZoom, act: ZoomAct) -> ZoomDone {
             zoom_at(target, b, if actual >= 1.5 { actual } else { 2.0 }, x, y)
         }
         .WheelZoom { dx, x, y } => zoom_at(shown, b, shown.scale * std.f32.exp(-clamp(dx, -30.0, 30.0) / 100.0), x, y)
+        // As far for one event as the wheel goes.
+        .Pinch { scale, x, y } => zoom_at(shown, b, shown.scale * clamp(scale, std.f32.exp(-0.3), std.f32.exp(0.3)), x, y)
         .Pan { dx, dy } => zoom_clamp(ZoomView { x: shown.x + dx, y: shown.y + dy, ..shown }, b)
         .Grab => { z.grab = .Some(shown); z.shown = shown; z.glide = .None; return .Nothing }
         .Drag { dx, dy } => {
@@ -127,7 +130,7 @@ pub fn ImageZoom.apply(mut z: ImageZoom, act: ZoomAct) -> ZoomDone {
         }
         .Release => { z.grab = .None; return .Nothing }
     }
-    if act.reduced || act.kind is .Pan { .. } | .Drag { .. } | .WheelZoom { .. } {
+    if act.reduced || act.kind is .Pan { .. } | .Drag { .. } | .WheelZoom { .. } | .Pinch { .. } {
         z.shown = next
         z.glide = .None
     } else if next != shown {
@@ -148,6 +151,19 @@ pub fn image_backdrop<Msg>(mut v: ui.View<Msg>, p: kit.Pal, open: bool) {
     let scrim = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(kit.on(p.paper, 0.96, p.text)), opacity, transition: .Curve(FADE) })
     v.rect("image-backdrop", ui.Box { w: .Fill, h: .Fill, style: scrim })
     v.decorative()
+}
+
+/// What `e` does to the picture. The bands over and under the picture's viewport are not its.
+priv fn zoom_input(e: ui.InputEvent, vp: ui.Size, b: ZoomBounds) -> Option<ZoomKind> {
+    let x = e.rect.x + e.x - vp.w / 2.0
+    let y = e.rect.y + e.y - vp.h / 2.0
+    if std.f32.abs(x) > b.viewport.w / 2.0 || std.f32.abs(y) > b.viewport.h / 2.0 { return .None }
+    match e.kind {
+        .Down { button: .Left, clicks: 2 } => .Some(.Detail { x, y })
+        .Wheel { dx, dy, .. } => .Some(if e.mods.cmd || e.mods.ctrl { .WheelZoom { dx: dy, x, y } } else { .Pan { dx: -dx, dy: -dy } })
+        .Pinch { scale } => .Some(.Pinch { scale, x, y })
+        _ => .None
+    }
 }
 
 /// Draws the full-window overlay. Install it last in the root stack and focus its stable key
@@ -171,6 +187,11 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
         v.key(.Char { ch: '-' }, ui.Mods { cmd: true }, wrap(ZoomAct { kind: .Out, ..act }))
         v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
         v.on_click(wrap(act))
+        // Beside the picture the wheel and a pinch are the picture's too, but a press closes.
+        v.on_input { move e =>
+            if e.kind is .Down { .. } { return .Pass }
+            if zoom_input(e, vp, b) is .Some(kind) { .Send(wrap(ZoomAct { kind, now: e.time_ns, ..act })) } else { .Pass }
+        }
         v.decorative()
         let w = b.fit.w * shown.scale
         let h = b.fit.h * shown.scale
@@ -199,16 +220,7 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
                 v.shared_above("$photo_key-edge")
                 v.decorative()
             }
-            v.on_input { move e =>
-                let x = e.rect.x + e.x - vp.w / 2.0
-                let y = e.rect.y + e.y - vp.h / 2.0
-                let kind: ZoomKind = match e.kind {
-                    .Down { button: .Left, clicks: 2 } => .Detail { x, y }
-                    .Wheel { dx, dy, .. } => if e.mods.cmd || e.mods.ctrl { .WheelZoom { dx: dy, x, y } } else { .Pan { dx: -dx, dy: -dy } }
-                    _ => return .Pass
-                }
-                .Send(wrap(ZoomAct { kind, now: e.time_ns, ..act }))
-            }
+            v.on_input { move e => if zoom_input(e, vp, b) is .Some(kind) { .Send(wrap(ZoomAct { kind, now: e.time_ns, ..act })) } else { .Pass } }
             if zoomed { cut_softly(mut v, p.paper, ui.Rect.new(x, y, w, h), b.viewport) }
         }
         v.col("controls-slot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { bottom: PAD - RING } }) { mut v =>

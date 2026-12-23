@@ -1735,6 +1735,8 @@ pub enum InputKind {
     Leave
     /// Wheel or trackpad scroll (`+dx` right, `+dy` down; `precise` is true for point-precise devices).
     Wheel { dx: f32, dy: f32, precise: bool }
+    /// Two fingers spread or closed on a touchpad: `scale` is since the last one, over 1 when they spread.
+    Pinch { scale: f32 }
     /// Key pressed while this node holds keyboard focus (`repeat` is true on OS auto-repeat).
     Key { key: ui.KeyIn, repeat: bool }
     /// Key released while this node holds keyboard focus.
