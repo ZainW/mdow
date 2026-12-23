@@ -45,6 +45,62 @@ test "a_full_cache_keeps_what_is_still_wanted" {
     }
 }
 
+/// How many threads this process has.
+priv fn threads() -> u64 needs { std.sys.Fs } {
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/proc/self/task")
+    if listed is .Some(tasks) { tasks.len() } else { 0 }
+}
+
+/// Does `jobs` one after another, as one worker would.
+priv fn worker(jobs: [Job]) -> Vec<Landed> needs { Works } {
+    let out: Vec<Landed> = []
+    for job in jobs { run(job.clone(), mut out) }
+    out
+}
+
+// `Media` starts no threads here: the app hands its jobs to four workers, which this test stands
+// in for. And a formula is `Ready` only once a window has its picture, which a test has none of,
+// so the five hundred are counted where they wait for one.
+test "thousands_of_requests_share_a_few_threads_and_all_land" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let before = threads()
+        let m = Media {}
+        let p = look.Palette.get(false)
+        for i in 0..1500 { m.request_image(src(i)) }
+        for i in 0..500 { m.request_inline_math("x^{$i}", p, 16.0) }
+        // Other tests run alongside and have threads of their own, but not hundreds.
+        assert threads() < before + 50
+        let began = std.sys.Clock.now()
+        while !m.jobs.is_empty() {
+            assert std.sys.Clock.now() - began < 60_000_000_000
+            let shares: Vec<Vec<Job>> = [[], [], [], []]
+            let jobs = std.mem.take(mut m.jobs)
+            let n: u64 = 0
+            for job in move jobs {
+                shares[n % REMOTE_THREADS].push(move job)
+                n += 1
+            }
+            let landed: Vec<Vec<Landed>> = []
+            scope {
+                let working: Vec<std.tasks.Task<Vec<Landed>, std.tasks.NoError>> = []
+                for k in 0..shares.len() { working.push(fork { worker(shares[k]) }) }
+                assert threads() < before + 50
+                for task in move working { landed.push(std.tasks.Task.join_ok<Vec<Landed>>(move task)) }
+            }
+            for made in move landed { for l in move made { m.land(move l) } }
+        }
+        assert m.assets.len() == 2000
+        for i in 0..1500 { assert m.get(image_key(src(i))) is .Some(.Failed(_)) }
+        let waiting: u64 = 0
+        for l in m.decoding { if l is .Raster { .. } { waiting += 1 } }
+        assert waiting == 500
+        assert m.depths.len() == 500
+        let pending: u64 = 0
+        for a in m.assets.values_view() { if a is .Pending { pending += 1 } }
+        assert pending == 500
+    }
+}
+
 test "a formula's key is the one the Rust app gives it" {
     assert math_key("x", 1, 16.0) == "math:1:16:735b2f4734cda621"
     assert inline_math_key("x^2", 7, 15.4) == "imath:7:15:c10e34e978425a33"
