@@ -1,0 +1,64 @@
+# Mdow, in Blood
+
+Mdow (`apps/rune`, written in Rust on Rune) written again in [Blood](https://github.com/anomalyco/blood).
+It has the same screens, words, keys, settings and files. It runs on Linux under Wayland, beside the Rust
+one: its settings are in `~/.config/mdow-blood`, its command is `mdow-blood`.
+
+## Install
+
+You need Blood 0.0.19, a C compiler, `pkg-config`, and the development files of Wayland, FreeType,
+HarfBuzz and Fontconfig.
+
+```sh
+tools/setup.sh      # once: fetches wgpu-native, checked against its digest
+tools/install.sh    # builds the release and installs it for you; --uninstall takes it away
+```
+
+## Work on it
+
+| Command | Does |
+| --- | --- |
+| `blood check` | checks every package |
+| `blood build mdow.main --dev -o bin/mdow` | builds it; run it with `bin/mdow FILE` |
+| `tools/test.sh PACKAGE` | runs a package's tests (`mdow`, `reader`, `companion`, …); takes `blood test`'s flags |
+| `bin/mdow --snap out.png --scene NAME FILE` | draws a scene with no window; `--list-scenes` and `--help` list the rest |
+| `tools/refs.sh`, then `python3 -I tools/parity.py --all` | compares every scene with Rust's, in pixels and in what a screen reader is told |
+| `python3 -I tools/tests_ported.py` | lists Rust's tests and which have a test of the same name here |
+| `tools/live.sh SCRIPT` | runs a script against the real app in a compositor of its own, which your desktop doesn't show |
+| `python3 -I tools/bench.py launch` | compares builds on speed; `PERF.md` has the rest |
+
+`PORTING.md` says how the app is put together and how Rust's shapes became Blood's. `pkg/ui` is Blood's
+own toolkit with the patches in `pkg/ui/PATCHES.md`.
+
+## Differs from the Rust app
+
+**Missing**
+
+- macOS and Windows, and X11 on Linux.
+- Screen readers: the element tree is there and tested, but it isn't connected to the desktop
+  (AT-SPI) yet.
+- Fonts in your home folder, inside diagrams and SVGs. Icons (`.ico`) with a compressed bitmap, QOI and
+  PPM pictures.
+- A line that mixes right-to-left and left-to-right text is ordered run by run, not as a whole.
+- Pinching to zoom, scrolling sideways by itself while you select, and scroll bars on wide blocks.
+
+**Different**
+
+- Each row of the file tree, and each option of Quick Open, is a Tab stop of its own. In Rust the list
+  is one.
+- When a link or a folder can't be opened, it says so. Rust says nothing.
+- Documents attached with @ wrap onto more lines. In Rust they scroll sideways.
+- Text can sit up to half a point from where Rust has it.
+- With Notion's `ntn`, an answer larger than Mdow takes is an error. Rust cuts it short.
+
+**Right here, and wrong in the Rust app when this was written**
+
+- Settings survive the power going while they're saved: they're written beside the old ones, then
+  swapped in.
+- What an agent still says after you press Stop, or start a new chat, is left out of the next one.
+- Stop works on Codex and OpenCode at any moment.
+- The companion reaches OpenCode when `OPENCODE_PASSWORD` is already set where Mdow was started.
+- Headings called "a", "a" and "a-1" each have a link of their own.
+
+The last group was found by the checks in `*_model*.blood`, which try every order in which things can
+happen, and by random tests. Rust's side was read, not run.
