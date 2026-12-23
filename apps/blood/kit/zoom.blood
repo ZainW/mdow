@@ -237,8 +237,10 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
                 let none: Vec<str> = []
                 kit.tip(mut v, tips, "Zoom to fit", none, tell)
                 bar_button(mut v, p, "image-preview-zoom-in", "Zoom in", kit.glyphs.PLUS, wrap(ZoomAct { kind: .In, ..act }))
-                v.row("divider-slot", ui.Box { w: .Fixed(5.0), h: .Fixed(16.0), justify: .Center }) { mut v =>
-                    kit.vrule(mut v, p, "image-preview-divider", 16.0)
+                // A line with two points on either side of it.
+                v.stack("image-preview-divider", ui.Box { w: .Fixed(5.0), h: .Fixed(16.0) }) { mut v =>
+                    v.decorative()
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0, 0.0, 1.0, 16.0), fill: p.line })
                 }
                 bar_button(mut v, p, "image-preview-close", "Close", kit.glyphs.CLOSE, wrap(act))
             }

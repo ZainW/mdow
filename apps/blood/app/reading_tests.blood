@@ -539,7 +539,11 @@ test "the way back from a footnote is a link, underlined under the pointer" {
             }
         }
         assert at.w > 0.0
-        let line = r.presented("${reader.note_key(r.state().here().id, "1")}/back/link/line") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        // It ends where the note does, in the row itself.
+        let key = reader.note_key(r.state().here().id, "1")
+        let note = r.presented(key) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert r.presented("$key/back") == .Some(at) && (at.x + at.w - note.x - note.w).abs() < 0.01
+        let line = r.presented("$key/back/line") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
         assert line.h == 1.0 && line.w == at.w && r.side_fill(line) is .None
         r.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0)
         r.frame(1.0)
@@ -559,9 +563,12 @@ test "a document that can't be read is one to a screen reader, and has its whole
             assert tree(r, 1.0).elements.any({ e => e.role == "document" })
             let at = r.presented("path/p") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
             assert at.w > 0.0
+            let before = tree(r, 1.0).elements.len()
             r.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0)
             r.frame(1.0)
             r.frame(1.0 / 60.0)
+            // The tip is one element over the rest.
+            assert tree(r, 1.0).elements.len() == before + (if cut { 1 } else { 0 })
             assert (r.state().tips.target != 0) == cut
             assert !cut || r.state().tips.text.ends_with(long)
             r.close()
