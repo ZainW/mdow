@@ -1,1 +1,4 @@
 change	why	number	before	after	kept
+BLOOD_LIBLLVM=/usr/lib/libLLVM.so BLOOD_TEST_CC=libllvm	avoid clang children behind tools/cc; expect 5% less clean work	mdow clean Ginstr	821.642	815.394	no: 0.76%; 152 tests passed, restart interrupted the edit
+BLOOD_LIBLLVM=/usr/lib/libLLVM.so	amortise LLVM startup across dev objects; expect 5% less clean work	dev clean/unchanged/edit Ginstr	478.706/16.060/24.978	471.447/16.037/24.940	no: 1.52% clean, less on both rebuilds
+BLOOD_DEV_BACKEND=x64	skip LLVM for dev; expect 20% less work	dev clean/unchanged/edit Ginstr	478.706/16.060/24.978	511.464/178.534/25.315	no: identical executable, 11.1x unchanged work
