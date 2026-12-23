@@ -1271,7 +1271,8 @@ static size_t zlib_deflate_fixed(const uint8_t *src, size_t n, uint8_t *out, siz
                     src[p] == src[i] && src[p + 1u] == src[i + 1u] && src[p + 2u] == src[i + 2u]) {
                     size_t lim = n - i;
                     if (lim > 258u) lim = 258u;
-                    size_t ml = 3u;
+                    // Flat areas after the Sub filter usually fill the entire match.
+                    size_t ml = lim == 258u && memcmp(src + p, src + i, 258u) == 0 ? 258u : 3u;
                     while (ml < lim && src[p + ml] == src[i + ml]) ml++;
                     best_len = ml;
                     best_dist = dist;

@@ -26,6 +26,8 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
   activation and X11 placement. Implementations live in `app/linux/`.
 - `linux_shell_tests.blood`: the two tests that compile `key_down_sym_repeat` on its own declare
   the optional quit hook above.
+- `linux/wgpu_linux.c`: after PNG's Sub filter, flat areas often fill a whole 258-byte
+  deflate match. Check that length with `memcmp` before extending shorter matches byte by byte.
 - Tests of files that aren't vendored are gone: `android_vk_tests.blood`, and the lines about
   `examples/smoke.blood` and `tools/ui-preview/build.sh` in the Windows, macOS and rounded clip tests.
 
