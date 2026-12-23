@@ -226,8 +226,14 @@ pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move R
     let open = true
     let deadline = std.sys.Clock.now() + START_TIMEOUT
     let exit = loop {
-        // Keep draining after start-up so the server never blocks on a full pipe.
-        open = drain(mut child, mut said, open)
+        // Keep draining after start-up so the server never blocks on a full pipe. A timed read
+        // looks fifty times a second, so a server that runs is only looked at now and then.
+        if told {
+            let _ = try std.tasks.sleep(std.time.millis(250))
+            while open && drain(mut child, mut said, mut open, 0) {}
+        } else {
+            let _ = drain(mut child, mut said, mut open, WAIT)
+        }
         if !told && companion.logic.parse_listening_url(said) is .Some(url) {
             told = true
             on(.Started(.{ id, url, password: password.clone() }))
@@ -260,7 +266,7 @@ pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move R
     clear(pid)
     // Let the pipe deliver the last words.
     let until = std.sys.Clock.now() + 300_000_000
-    while open && std.sys.Clock.now() < until { open = drain(mut child, mut said, open) }
+    while open && std.sys.Clock.now() < until { let _ = drain(mut child, mut said, mut open, TICK) }
     child.abort()
     if !told {
         let code: i32 = if exit is .Code { code } { code.to_i32() } else { -1 }
@@ -270,19 +276,22 @@ pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move R
     on(.Exited(id))
 }
 
-/// Waits a while for the server to say something and keeps the end of it. False once it can't say
-/// any more.
-priv fn drain(mut child: std.sys.IoChild, mut said: str, open: bool) -> bool {
+/// Waits up to `within` for the server to say something and keeps the end of it. Whether it did;
+/// `open` is false once it can't say any more.
+priv fn drain(mut child: std.sys.IoChild, mut said: str, mut open: bool, within: u64) -> bool {
     if !open {
         let _ = try child.wait_within(TICK)
         return false
     }
     let got = std.bytes.Bytes.new()
-    let read = try child.read_stdout_within(mut got, WAIT)
+    let read = try child.read_stdout_within(mut got, within)
     match read {
-        .Ok(0) => return false
+        .Ok(0) => { open = false; return false }
         .Ok(_) => ()
-        .Err(e) => return e.kind == .TimedOut || std.tasks.scope_cancelled()
+        .Err(e) => {
+            open = e.kind == .TimedOut || std.tasks.scope_cancelled()
+            return false
+        }
     }
     said.push(std.text.from_utf8_lossy(got.view_of()))
     if said.len() > 8_000 {
@@ -294,7 +303,7 @@ priv fn drain(mut child: std.sys.IoChild, mut said: str, open: bool) -> bool {
 }
 
 priv fn last_lines(said: str) -> str {
-    let lines = companion.outside.trim(said).split("\n")
+    let lines = data.space.trim(said).split("\n")
     let out: Vec<str> = []
     for i in lines.len().saturating_sub(3)..lines.len() {
         let end = if lines[i].ends_with("\r") { lines[i].len() - 1 } else { lines[i].len() }
@@ -341,7 +350,7 @@ priv fn pid_file() -> str needs { std.sys.Env } {
 
 /// The server's pid and the pid of the Mdow that started it.
 priv fn recorded() -> Option<(i64, Option<i64>)> needs { std.sys.Fs, std.sys.Env } {
-    let words = companion.outside.split_whitespace((try std.sys.Fs.read_text(pid_file())).ok()?)
+    let words = data.space.split_whitespace((try std.sys.Fs.read_text(pid_file())).ok()?)
     if words.is_empty() { return .None }
     let pid = number(words[0])?
     .Some((pid, if words.len() > 1 { number(words[1]) } else { .None }))
@@ -351,7 +360,7 @@ priv fn number(word: str) -> Option<i64> { let n: Option<i64> = try std.num.pars
 
 priv fn record(pid: u32) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let file = pid_file()
-    if companion.outside.parent(file) is .Some(dir) { let _ = try std.sys.Fs.make_dir_all(dir) }
+    if data.paths.parent(file) is .Some(dir) { let _ = try std.sys.Fs.make_dir_all(dir) }
     let _ = try std.sys.write_text(file, "$pid ${std.sys.Process.pid()}")
 }
 
@@ -363,8 +372,8 @@ priv fn clear(pid: u32) needs { std.sys.Fs, std.sys.Env } {
 /// started it: it has another parent now (launchd on the Mac, the user's systemd or pid 1 on
 /// Linux) and is still `opencode serve` as Mdow runs it, so it can't be anything else.
 priv fn is_orphan(ps: str, owner: Option<i64>) -> bool {
-    let line = companion.outside.trim(ps)
-    let words = companion.outside.split_whitespace(line)
+    let line = data.space.trim(ps)
+    let words = data.space.split_whitespace(line)
     if words.len() < 2 { return false }
     let .Some(ppid) = number(words[0]) else { return false }
     let args = line[words[0].len()..].clone()

@@ -8,6 +8,11 @@ pub struct Desk {
     pub quitting: bool = false
     /// What handlers asked for, by window, until the loop does it.
     effects: Vec<(u64, Effect)> = []
+    /// What closed windows still wanted done: a companion ends its chat with its last job.
+    leaving: Vec<Job> = []
+    /// Tells of TERM, INT and HUP, and the code to end with once one has come.
+    signals: Option<i32> = .None
+    code: u8 = 0
     /// Windows on their way out.
     closing: Vec<u64> = []
     /// When something wants the windows looked at next.
@@ -53,6 +58,8 @@ pub fn Desk.close(mut d: Desk, id: u64) needs { std.sys.Fs } {
     let .Some(i) = d.find(id) else { return }
     if id == mdow.windows.MAIN { d.quitting = true; d.windows[i].save_session(mut d.shared) }
     d.windows[i].companion.shutdown()
+    let last = std.mem.take(mut d.windows[i].companion.jobs)
+    for job in move last { d.leaving.push(.Companion(id, move job)) }
     d.windows[i].watcher.close()
     d.shared.windows.unregister(id)
     // The main window's state stays to be read as the app ends.

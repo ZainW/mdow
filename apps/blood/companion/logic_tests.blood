@@ -116,3 +116,10 @@ test "the instructions are the Rust app's, to the letter" {
     assert INSTRUCTIONS.len() == 792
     assert NOTION_INSTRUCTIONS.len() == 668
 }
+
+test "a folder holds what is in it by whole names, however it's written" {
+    assert data.paths.starts_with("/docs/guide/a.md", "/docs/") && data.paths.starts_with("/docs", "/docs")
+    assert !data.paths.starts_with("/docs-old/a.md", "/docs") && !data.paths.starts_with("docs/a.md", "/docs")
+    // ".." is a name like any other here: only a normalized path says where it is.
+    assert data.paths.strip_prefix("/docs/../etc", "/docs") == .Some("../etc")
+}

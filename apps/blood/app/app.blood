@@ -238,7 +238,8 @@ pub struct App {
 priv const SQUEEZED_CARD: f32 = 280.0
 
 pub fn App.new(mut g: Shared, key: u64, paths: [str]) -> App needs { std.sys.Fs } {
-    let s = App { key, prefs: g.prefs.get(), prefs_revision: g.prefs.revision() }
+    let prefs = g.prefs.get()
+    let s = App { key, companion: companion.Companion.new(prefs), prefs, prefs_revision: g.prefs.revision() }
     let _ = s.add_tab()
     for path in paths { s.open_or_select(mut g, path) }
     s
@@ -369,6 +370,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         }
     }
     if s.companion.poll(now) { changed = true }
+    if s.companion.due(now) is .Some(at) { tx.wake_at(at) }
     if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(now)) { changed = true }
     changed
 }

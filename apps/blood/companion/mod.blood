@@ -404,7 +404,7 @@ pub fn Companion.tags(c: Companion, page: bool) -> Vec<companion.types.ContextTa
 
 /// Sends `text` with what the window shows as context. `now` is the window's clock.
 pub fn Companion.send(mut c: Companion, prefs: data.prefs.Prefs, text: str, about: Context, now: f64) {
-    let trimmed = companion.outside.trim(text)
+    let trimmed = data.space.trim(text)
     if trimmed.is_empty() || c.conversation.streaming { return }
     c.clock = ms(now)
     c.settings = Settings.of(prefs)
