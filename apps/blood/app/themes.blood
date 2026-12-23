@@ -107,7 +107,7 @@ pub fn ThemePicker.poll(mut t: ThemePicker, now: f64, mut tx: mdow.Tx) -> bool {
         t.wear_at = .None
         return false
     }
-    let due = t.wear_at ?? now + REST
+    let due = t.wear_at ?? (now + REST)
     if now < due { t.wear_at = .Some(due); tx.wake_at(due); return false }
     t.wear()
     true
@@ -163,7 +163,9 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
         tx.focus(key, tx.focus_visible)
         return
     }
-    let .Some(t) = s.themes else { return }
+    let .Some(t) = s.themes.take() else { return }
+    let close = false
+    defer { if !close { s.themes = .Some(move t) } }
     match move m {
         .Toggle(_) | .Select(_, _) => return
         .Edit(act) => {
@@ -184,7 +186,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
         }
         .Pick(c) => t.highlighted = move c
         .Keep => {}
-        .Close => { s.themes = .None; tx.blur(); return }
+        .Close => { close = true; tx.blur(); return }
     }
     // A passing pointer doesn't change what Return keeps.
     if !t.choices().contains(t.highlighted) { return }
@@ -196,7 +198,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
             .Theme(dark, item) => prefs.wear_theme(dark, item.id, system_dark, omarchy)
         }
     }
-    s.themes = .None
+    close = true
     tx.blur()
 }
 
@@ -231,15 +233,15 @@ priv fn option(mut v: ui.View<mdow.Msg>, g: mdow.Shared, s: mdow.App, t: ThemePi
     })
     v.row(c.key(), ui.Box { h: .Fixed(40.0), gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center, style: st }) { mut v =>
         kit.press(mut v, .Themes(.Pick(c.clone())), name, if chosen { ui.CHECKED } else { 0 }, "option")
-        v.on_input { move e => match e.kind {
-            .Move if t.next() != c => .Send(.Themes(.Hover(c.clone())))
-            .Leave if hovered => .Send(.Themes(.Leave(c.clone())))
-            _ => .Pass
-        } }
         chip(mut v, c.palette(g, s.prefs), p)
         kit.line(mut v, "name", name, kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
         if current { kit.icon(mut v, "check", kit.icons.CHECK, 13.0, p.accent_text) }
     }
+    v.on_input { move e => match e.kind {
+        .Move if t.next() != c => .Send(.Themes(.Hover(c.clone())))
+        .Leave if hovered => .Send(.Themes(.Leave(c.clone())))
+        _ => .Pass
+    } }
 }
 
 pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {
@@ -312,9 +314,11 @@ pub fn gallery(s: mdow.App, dark: bool, p: look.Palette, width: f32, mut v: ui.V
         v.row(key, ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0 }) { mut v =>
             kit.press(mut v, .Themes(.Toggle(dark)), "$title: ${item.name}", if shown { ui.EXPANDED } else { 0 }, "")
             mdow.sheets.setting(mut v, p, title, "", width)
-            kit.label(mut v, "name", item.name, kit.sans(12.5, kit.MEDIUM), p.secondary)
-            chip(mut v, look.named(dark, item.id), p)
-            kit.icon(mut v, "arrow", if shown { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 12.0, p.tertiary)
+            v.row("picked", ui.Box { w: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
+                kit.label(mut v, "name", item.name, kit.sans(12.5, kit.MEDIUM), p.secondary)
+                chip(mut v, look.named(dark, item.id), p)
+                kit.icon(mut v, "arrow", if shown { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 12.0, p.tertiary)
+            }
         }
         if shown { swatches(mut v, p, dark, item.id, width - 28.0) }
     }
@@ -341,22 +345,24 @@ priv fn swatches(mut v: ui.View<mdow.Msg>, p: look.Palette, dark: bool, picked: 
                     v.col(swatch_key(dark, item.id), ui.Box { w: .Fixed(118.0), gap: 5.0, pad: ui.Insets.all(4.0), style: st }) { mut v =>
                         kit.press(mut v, .Themes(.Select(dark, i)), item.name, if chosen { ui.CHECKED } else { 0 }, "radio")
                         v.position(i + 1, n)
-                        if chosen {
-                            v.on_input { move e => match e.kind {
-                                .Key { key, .. } if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => match key {
-                                    .Left | .Up => .Send(.Themes(.Select(dark, (i + n - 1) % n)))
-                                    .Right | .Down => .Send(.Themes(.Select(dark, (i + 1) % n)))
-                                    .Home => .Send(.Themes(.Select(dark, 0)))
-                                    .End => .Send(.Themes(.Select(dark, n - 1)))
-                                    _ => .Pass
-                                }
-                                _ => .Pass
-                            } }
-                        }
                         swatch(mut v, p, look.named(dark, item.id))
                         v.row("label", ui.Box { h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
-                            kit.line(mut v, "text", item.name, kit.sans(12.0, kit.REGULAR), if chosen { p.text } else { p.secondary }, .Fill)
+                            let ty = kit.sans(12.0, kit.REGULAR)
+                            let w = std.num.min(kit.width_of(mut v, item.name, ty), 106.0)
+                            kit.line(mut v, "text", item.name, ty, if chosen { p.text } else { p.secondary }, .Fixed(w))
                         }
+                    }
+                    if chosen {
+                        v.on_input { move e => match e.kind {
+                            .Key { key, .. } if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => match key {
+                                .Left | .Up => .Send(.Themes(.Select(dark, (i + n - 1) % n)))
+                                .Right | .Down => .Send(.Themes(.Select(dark, (i + 1) % n)))
+                                .Home => .Send(.Themes(.Select(dark, 0)))
+                                .End => .Send(.Themes(.Select(dark, n - 1)))
+                                _ => .Pass
+                            }
+                            _ => .Pass
+                        } }
                     }
                 }
             }

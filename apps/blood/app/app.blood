@@ -354,7 +354,10 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         s.theme_revision = g.omarchy.revision
         changed = true
     }
-    if s.themes is .Some(picker) && picker.poll(now, mut tx) { changed = true }
+    if s.themes.take() is .Some(picker) {
+        if picker.poll(now, mut tx) { changed = true }
+        s.themes = .Some(move picker)
+    }
     if s.held_step.is_some() && mdow.sheets.poll(mut g, mut s, now, mut tx) { changed = true }
     let palette = s.palette(g).id
     if s.assets_palette != .Some(palette) {
