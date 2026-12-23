@@ -288,7 +288,7 @@ fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move ki
     v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
         v.col("track", ui.Box { w: .Fixed(STRIP), h: .Fill, align: .End, pad: ui.Insets { top: y, right: BAR_EDGE } }) { mut v =>
             v.decorative()
-            let fill = v.style(ui.Style { bg: .Some(look.ink.thumb), radius: wide / 2.0, opacity: seen })
+            let fill = v.style(ui.Style { bg: .Some(if l.bar.over || l.bar.held { look.ink.thumb } else { look.ink.thumb_rest }), radius: wide / 2.0, opacity: seen })
             v.rect("thumb", ui.Box { w: .Fixed(wide), h: .Fixed(h), style: fill })
         }
         v.on_input { move e =>

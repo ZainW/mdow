@@ -36,7 +36,7 @@ pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) 
     let st = ReadStyle { column, ..page.style }
     let ink = kit.PageInk {
         selection: p.selection, selecting: p.selecting, ground: p.paper, radius: p.r(4.0), hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
-        link: p.accent_text, thumb: p.wash(p.text, 0.2)
+        link: p.accent_text, thumb: p.wash(p.text, 0.2), thumb_rest: p.line
     }
     let sizing: u64 = 0xCBF29CE484222325
     for x in [st.size, st.line, st.column] { sizing = (sizing ^ x.to_bits().to_u64()).wrapping_mul(0x100000001B3) }

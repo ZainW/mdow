@@ -385,7 +385,7 @@ priv fn talk(t: Talk, mut v: ui.View<mdow.Msg>) {
     let p = t.look.p
     let ink = kit.PageInk {
         selection: p.selection, selecting: p.selecting, ground: p.paper, radius: p.r(4.0), hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
-        link: p.accent_text, thumb: p.wash(p.text, 0.2)
+        link: p.accent_text, thumb: p.wash(p.text, 0.2), thumb_rest: p.line
     }
     let look = kit.RowsLook { pane: PANE, version: t.version, sizing: t.look.width.to_bits().to_u64(), label: "Conversation", rows_light: true, ink }
     kit.rows(mut v, "companion-list", t.list, t.selection, t.names[..], look,

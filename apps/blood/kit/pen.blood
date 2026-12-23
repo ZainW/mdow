@@ -80,6 +80,8 @@ pub struct PageInk {
     pub link: ui.Color
     /// The scroll bar's thumb.
     pub thumb: ui.Color
+    /// The scroll bar's thumb while the pointer isn't on it.
+    pub thumb_rest: ui.Color
 }
 
 /// Draws one row's texts. The list hands a new one to each row: it counts the texts, so that find,
