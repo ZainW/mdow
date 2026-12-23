@@ -634,11 +634,11 @@ Atspi.event_main()"""]) if listening else None
     reached("10 s still")
     subprocess.run(["wtype", "-k", "Escape"], check=True)
     time.sleep(1)
-    for _ in range(20):
-        subprocess.run(["wtype", "-k", "Next"], check=True)
-        time.sleep(0.15)
+    for key in ["Down"] * 8 + ["Up"] * 8:
+        subprocess.run(["wtype", "-M", "ctrl", "-M", "alt", "-k", key, "-m", "alt", "-m", "ctrl"], check=True)
+        time.sleep(0.5)
     time.sleep(2)
-    reached("20 Page Downs")
+    reached("16 headings")
     run.stop()
     if reader:
         reader.terminate()
