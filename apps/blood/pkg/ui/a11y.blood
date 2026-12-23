@@ -138,6 +138,14 @@ priv fn text_hash(bytes: Vec<u8>, at: u32, len: u32) -> u64 {
     std.hash.FNV_BASIS
 }
 
+/// `text_hash` for facts, which are longer: where every letter of a page stands.
+@budget(max_heap_allocs: 0)
+priv fn fact_hash(bytes: Vec<u8>, at: u32, len: u32) -> u64 {
+    let from = at.to_u64()
+    let end = from + len.to_u64()
+    if end <= bytes.len() { std.hash.wyhash(bytes.items.slice_u8(from, end), 0) } else { 0 }
+}
+
 /// One frame's semantic nodes, their ids (which `index` finds them by) and their text.
 pub struct SemTree { priv nodes: Vec<ui.engine.Sem>, priv ids: Vec<ui.Id>, priv bytes: Vec<u8>, priv index: ui.engine.IdIndex, priv facts: Vec<ui.engine.SemFact> = [] }
 
@@ -868,7 +876,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 if mk.fact is .None { continue }
                 let (at, len) = put_text(mut a.curr, decl.bytes, mk.value_at, mk.value_len)
                 a.curr.facts.push(ui.engine.SemFact { fact: mk.fact, at, len })
-                told = (told ^ text_hash(decl.bytes, mk.value_at, mk.value_len)).wrapping_mul(std.hash.FNV_PRIME) + 1
+                told = (told ^ fact_hash(decl.bytes, mk.value_at, mk.value_len)).wrapping_mul(std.hash.FNV_PRIME) + 1
             }
             a.curr.ids.push(id)
             a.curr.nodes.push(ui.engine.Sem {
@@ -1013,7 +1021,7 @@ fn mark_signature(decl: Decl) -> u64 {
             h = (h ^ (mark.part.hash().wrapping_mul(31) ^ ((mark.level.to_u64() << 16) | mark.traits.to_u64()))).wrapping_mul(std.hash.FNV_PRIME)
         }
         if mark.value_len != 0 {
-            h = (h ^ text_hash(decl.bytes, mark.value_at, mark.value_len)).wrapping_mul(std.hash.FNV_PRIME)
+            h = (h ^ (if mark.fact is .None { text_hash(decl.bytes, mark.value_at, mark.value_len) } else { fact_hash(decl.bytes, mark.value_at, mark.value_len) })).wrapping_mul(std.hash.FNV_PRIME)
         }
     }
     h

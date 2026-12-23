@@ -139,7 +139,7 @@ pub fn View.fact_numbers<Msg>(mut v: ui.View<Msg>, fact: ui.Fact, numbers: [f32]
     v.decl.bytes.reserve(numbers.len() * 4)
     for n in numbers {
         let bits = n.to_bits()
-        for k in 0..4 { v.decl.bytes.push(((bits >> (k.to_u32() * 8)) & 255).to_u8()) }
+        v.decl.bytes.push_bytes([(bits & 255).to_u8(), ((bits >> 8) & 255).to_u8(), ((bits >> 16) & 255).to_u8(), (bits >> 24).to_u8()])
     }
     push_fact(mut v, fact, at)
 }

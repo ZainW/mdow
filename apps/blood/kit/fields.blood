@@ -478,7 +478,7 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
     }
     kit.say(mut v, look.label, 0u8, if e.text.is_empty() { look.placeholder } else { e.text })
     tell_field(mut v, look.placeholder, e, ui.MULTILINE)
-    if v.heard() && !composing { tell_letters(mut v, shown, spans, ty, l, pad, pad - scroll) }
+    if v.heard() && !composing { let stops = stops_of(mut v, shown, spans, ty, l); tell_letters(mut v, shown, l, stops, pad, pad - scroll) }
 }
 
 /// Tells whoever listens what's in a field and where its caret is. A secret one has its bullets.

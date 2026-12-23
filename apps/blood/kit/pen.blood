@@ -279,14 +279,14 @@ pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: 
     let at = if had < l.texts.len() && l.texts[had].placed { (l.texts[had].x, l.texts[had].y) } else { (0.0f32, 0.0f32) }
     let bullet = std.mem.replace(mut pen.bullet, 0.0)
     if had < l.texts.len() && l.texts[had].stamp == stamp && l.texts[had].bullet == bullet && l.texts[had].group == pen.group && l.texts[had].text == text {
-        let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, l.texts[had].laid, sel, at, hits, links, follow)
+        let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, l.texts[had].laid, l.texts[had].stops, sel, at, hits, links, follow)
         if l.texts[had].id != id { pen.texts.push(kit.RowText { id, ..l.texts[had].clone() }) }
         return l.texts[had].laid.tall
     }
     let laid = lay(mut v, text, spans, ty, wrap)
     let tall = laid.tall
-    let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, laid, sel, at, hits, links, follow)
     let stops = stops_of(mut v, text, spans, ty, laid)
+    let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, laid, stops, sel, at, hits, links, follow)
     let to: Vec<kit.Target> = []
     for i in 0..links.len() {
         let from: u64 = text.len()
@@ -302,7 +302,7 @@ pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: 
 }
 
 fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span], index: u32, ty: kit.Type, color: ui.Color,
-    wrap: kit.Wrap, laid: kit.Laid, sel: kit.Range, at: (f32, f32), hits: [kit.Hit],
+    wrap: kit.Wrap, laid: kit.Laid, stops: [kit.Stop], sel: kit.Range, at: (f32, f32), hits: [kit.Hit],
     links: [str], follow: |str| -> Option<Msg>) -> ui.Id {
     for h in hits {
         if !h.current || laid.rows.is_empty() { continue }
@@ -329,7 +329,7 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
         // Before any child: after one, that child would be described.
         v.name(text)
         v.part(if pen.level > 0 { .Heading } else { .Text }, pen.level)
-        if v.heard() { tell_letters(mut v, text, spans, ty, laid, 0.0, 0.0) }
+        if v.heard() { tell_letters(mut v, text, laid, stops, 0.0, 0.0) }
         if pen.under is .Link(name, i, link) && name == pen.name && i == index {
             let lit: Vec<kit.Span> = []
             for s in spans { lit.push(if s.link == link + 1u32 { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
@@ -350,8 +350,7 @@ priv fn Pen.coming(pen: kit.Pen, index: u32) -> Vec<kit.Shown> {
 
 /// Tells whoever listens where the letters of a text stand, line after line. The text is `dx` and
 /// `dy` into the element declared last.
-fn tell_letters<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], ty: kit.Type, laid: kit.Laid, dx: f32, dy: f32) {
-    let stops = stops_of(mut v, text, spans, ty, laid)
+fn tell_letters<Msg>(mut v: ui.View<Msg>, text: str, laid: kit.Laid, stops: [kit.Stop], dx: f32, dy: f32) {
     let out: Vec<f32> = Vec.with_capacity(text.len() + 1 + laid.rows.len() * 4)
     let k: u64 = 0
     for i in 0..laid.rows.len() {
