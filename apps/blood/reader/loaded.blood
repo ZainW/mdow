@@ -17,6 +17,20 @@ pub struct LoadedDoc {
     pub rows: Vec<u32> = []
     /// Each row's texts as find searches them, made once the find bar first opens on it.
     pub find_texts: Option<Vec<Vec<str>>> = .None
+    /// The diagrams drawn so far, laid out, oldest first.
+    pub diagrams: Vec<reader.diagram.Laid> = []
+}
+
+/// The most diagrams a document keeps laid out: more than can be on screen, or a draw would lay
+/// some out again each frame.
+priv const DIAGRAMS: u64 = 64
+
+/// Keeps a diagram a draw laid out, for the next one. Those in other colours won't be drawn again.
+pub fn LoadedDoc.keep_diagram(mut d: LoadedDoc, move l: reader.diagram.Laid) {
+    if d.diagrams.any({ k => k.of == l.of && k.src == l.src }) { return }
+    d.diagrams.retain { k => k.of.palette == l.of.palette }
+    if d.diagrams.len() >= DIAGRAMS { let _ = try d.diagrams.remove(0) }
+    d.diagrams.push(move l)
 }
 
 /// When the file was last written, or none if it can't be read.

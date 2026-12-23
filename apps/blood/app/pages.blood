@@ -20,6 +20,11 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mu
         .OpenInNotion => if s.document(pane) is .Some(d) && g.notion.page_id(d.path) is .Some(id) {
             tx.open_url(notion.page_url(id))
         }
+        // Taken and put back: `is .Some(d)` binds a copy, and what's done to it is lost.
+        .Diagram(l) => if s.place_of(pane) is .Some((ti, pi)) && s.tabs[ti].panes[pi].doc.take() is .Some(d) {
+            d.keep_diagram(move l)
+            s.tabs[ti].panes[pi].doc = .Some(move d)
+        }
         .Tip(act) => s.tip(move act, mut tx)
         .Rows(act) => if s.place_of(pane) is .Some((ti, pi)) {
             let tip: Option<kit.TipAct> = if act is .Under { what, at, .. } { link_tip(s.tabs[ti].panes[pi].list, pane, what, at, tx.now) } else { .None }

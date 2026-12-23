@@ -45,10 +45,15 @@ pub struct RowsLook {
 pub fn rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, sel: kit.Selection, names: [u32], look: kit.RowsLook,
     estimate: |u64| -> f32, pieces: |u64| -> Vec<kit.Piece>, send: |move kit.PageAct| -> Msg,
     row: |mut ui.View<Msg>, mut kit.Pen, kit.Rows, u64| -> ()) {
-    if l.version == .Some((look.version, look.sizing)) && l.len() == names.len() { draw_rows(mut v, key, l, l, false, sel, look, pieces, send, row) } else {
+    if l.fits(names, look) { draw_rows(mut v, key, l, l, false, sel, look, pieces, send, row) } else {
         let named = l.named(names, look.version, look.sizing, estimate)
         draw_rows(mut v, key, named, l, true, sel, look, pieces, send, row)
     }
+}
+
+/// Whether `l` has these rows as `look` sets them. Unless it does, `rows` asks for each one's estimate.
+pub fn Rows.fits(l: kit.Rows, names: [u32], look: kit.RowsLook) -> bool {
+    l.version == .Some((look.version, look.sizing)) && l.len() == names.len()
 }
 
 fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fresh: bool, sel: kit.Selection, look: kit.RowsLook,
