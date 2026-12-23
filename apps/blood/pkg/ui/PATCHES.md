@@ -10,6 +10,9 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
 
 ## The app shell
 
+- `linux/wayland_linux.c`: the pointer's place is told as it enters, so a window that opens under a
+  resting pointer scrolls and lights without a motion first; and a touchpad's deltas get the gain of
+  12 that Chromium and Rune give them on Wayland.
 - `pump.blood`: let Mdow's offscreen window route secondary clicks through the same input driver as the host.
 - `step.blood`: apply a focus request between frames, after the target has been drawn and the input pump has finished.
 - `step.blood`: `Scene.wants_frame_at_same_time` tells a capture with a frozen clock about
