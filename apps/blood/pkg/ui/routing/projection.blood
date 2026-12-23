@@ -343,7 +343,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
     if animate { ui.engine.start_tracks(decl, laid, prev, mut motion, t_ns) }
     else {
         motion.revive_returning(decl, prev)
-        motion.follow_opacity(decl, t_ns)
+        motion.follow_opacity(decl, prev, t_ns)
     }
     shown.clear()
     shown.cell_medium = laid.is_cell_medium()
