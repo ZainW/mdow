@@ -20,3 +20,4 @@ fr15 keep shaped runs across frames	HarfBuzz shaped every text again each frame,
 fr16 leave out what a probed node is not in	a pointer move asks up to nine nodes, and each ask declared the whole window	sidebar sweep with no glide, live, Minstr (h1 to h2, median 3)	199.30	108.05	yes
 fr17 keep each font box	every text asked for its font seven times over, by name	features 40-wheel replay Minstr (h2 to h3, median 3)	1042.88	970.90	yes
 fr18 paint a rebuild that declared the same	a glide asks for a full draw every frame, and most declare what is already on screen	sidebar sweep, live, Minstr (h3 to h4b, median 3)	452.72	360.09	yes
+fr19 look a text colour up before pow	every painted text turned its colour back to bytes with three pow calls	features 40 wheels, live, Minstr (h4b to h5, median 3)	830.08	809.03	yes

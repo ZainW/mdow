@@ -426,3 +426,4 @@ included from `wayland_linux.c`.
 - A rebuild that declares exactly what is on screen (`slab/same_decl.blood`) is finished as a paint: no layout, no
   accessibility tree. Only the runner allows it (`Scene.measures_with`), and only for the same window size and faces
   with nothing moving, leaving or being edited. The step still reports a rebuild.
+- `linear_to_srgb_u8` looks a colour up among the bytes' own values before it works one out with `pow`.
