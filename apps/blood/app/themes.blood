@@ -12,10 +12,10 @@ pub enum Choice {
 
 priv fn side(dark: bool) -> str { if dark { "dark" } else { "light" } }
 
-priv fn saved(g: mdow.Shared, prefs: data.prefs.Prefs) -> Choice {
+priv fn saved(g: mdow.Shared, prefs: data.prefs.Prefs, system_dark: bool) -> Choice {
     let dark = match prefs.appearance {
         .System if g.omarchy_palette.is_some() => return .Automatic
-        .System => g.system_dark
+        .System => system_dark
         .Dark => true
         .Light => false
     }
@@ -61,9 +61,13 @@ pub struct ThemePicker {
 }
 
 pub fn ThemePicker.new(g: mdow.Shared, prefs: data.prefs.Prefs, dark: bool) -> ThemePicker {
+    ThemePicker.open(g, prefs, g.system_dark, dark)
+}
+
+pub fn ThemePicker.open(g: mdow.Shared, prefs: data.prefs.Prefs, system_dark: bool, dark: bool) -> ThemePicker {
     let query = kit.TextEdit.new("")
     query.focused = true
-    let choice = saved(g, prefs)
+    let choice = saved(g, prefs, system_dark)
     ThemePicker { query: move query, highlighted: choice.clone(), worn: move choice, dark_first: dark }
 }
 
@@ -140,11 +144,28 @@ pub enum Msg {
     Pick(Choice)
     Keep
     Close
+    Toggle(bool)
+    Select(bool, u64)
 }
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    if m is .Toggle(dark) {
+        s.themes_shown = if s.themes_shown == .Some(dark) { .None } else { .Some(dark) }
+        return
+    }
+    if m is .Select(dark, index) {
+        let options = look.options(dark)
+        let .Some(item) = options.get_view(index) else { return }
+        let omarchy = g.omarchy_palette.is_some()
+        s.prefs = g.prefs.update { mut pr => pr.pick_theme(dark, item.id, omarchy) }
+        let key = swatch_key(dark, item.id)
+        tx.scroll_into_view(key)
+        tx.focus(key, tx.focus_visible)
+        return
+    }
     let .Some(t) = s.themes else { return }
     match move m {
+        .Toggle(_) | .Select(_, _) => return
         .Edit(act) => {
             let edited = t.query.apply(move act)
             if !edited.copy.is_empty() { tx.copy_text(move edited.copy) }
@@ -223,7 +244,7 @@ priv fn option(mut v: ui.View<mdow.Msg>, g: mdow.Shared, s: mdow.App, t: ThemePi
 
 pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {
     let width = s.sidebar_width() - look.GUTTER
-    let current = saved(g, s.prefs)
+    let current = saved(g, s.prefs, g.system_dark)
     let choices = t.choices()
     let lit = choices.contains(t.highlighted)
     let changes = lit && t.highlighted != current
@@ -277,6 +298,98 @@ pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height
                     mdow.sheets.button(mut v, p, "themes-cancel", if changes { "Go Back" } else { "Close" }, .Ghost, true, .Themes(.Close))
                     mdow.sheets.button(mut v, p, "themes-keep", "Keep", .Submit, changes, .Themes(.Keep))
                 }
+            }
+        }
+    }
+}
+
+pub fn gallery(s: mdow.App, dark: bool, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    let title = if dark { "Dark theme" } else { "Light theme" }
+    let key = "${side(dark)}-theme"
+    let item = look.picked(s.prefs, dark)
+    let shown = s.themes_shown == .Some(dark)
+    v.col("$key-row", ui.Box { gap: 8.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        v.row(key, ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0 }) { mut v =>
+            kit.press(mut v, .Themes(.Toggle(dark)), "$title: ${item.name}", if shown { ui.EXPANDED } else { 0 }, "")
+            mdow.sheets.setting(mut v, p, title, "", width)
+            kit.label(mut v, "name", item.name, kit.sans(12.5, kit.MEDIUM), p.secondary)
+            chip(mut v, look.named(dark, item.id), p)
+            kit.icon(mut v, "arrow", if shown { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 12.0, p.tertiary)
+        }
+        if shown { swatches(mut v, p, dark, item.id, width - 28.0) }
+    }
+}
+
+pub fn swatch_key(dark: bool, id: str) -> str { "theme-$id-${side(dark)}" }
+
+priv fn swatches(mut v: ui.View<mdow.Msg>, p: look.Palette, dark: bool, picked: str, width: f32) {
+    let items = look.options(dark)
+    let n = items.len()
+    let cols = std.num.max(1, ((width + 4.0) / 122.0).to_u64())
+    let shifted = v.style(ui.Style { offset_x: -4.0 })
+    v.col("${side(dark)}-themes", ui.Box { gap: 4.0, style: shifted }) { mut v =>
+        kit.say(mut v, if dark { "Dark themes" } else { "Light themes" }, 0, "radiogroup")
+        for row in 0..((n + cols - 1) / cols) {
+            v.row_ix(row, ui.Box { gap: 4.0 }) { mut v =>
+                for i in (row * cols)..std.num.min(n, (row + 1) * cols) {
+                    let item = items[i]
+                    let chosen = item.id == picked
+                    let st = v.style(ui.Style {
+                        radius: p.r(12.0), border: if chosen { .Some(p.accent) } else { .None }
+                        border_w: if chosen { 2.0 } else { 0.0 }, hover_bg: if chosen { .None } else { .Some(p.hover) }
+                    })
+                    v.col(swatch_key(dark, item.id), ui.Box { w: .Fixed(118.0), gap: 5.0, pad: ui.Insets.all(4.0), style: st }) { mut v =>
+                        kit.press(mut v, .Themes(.Select(dark, i)), item.name, if chosen { ui.CHECKED } else { 0 }, "radio")
+                        v.position(i + 1, n)
+                        if chosen {
+                            v.on_input { move e => match e.kind {
+                                .Key { key, .. } if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => match key {
+                                    .Left | .Up => .Send(.Themes(.Select(dark, (i + n - 1) % n)))
+                                    .Right | .Down => .Send(.Themes(.Select(dark, (i + 1) % n)))
+                                    .Home => .Send(.Themes(.Select(dark, 0)))
+                                    .End => .Send(.Themes(.Select(dark, n - 1)))
+                                    _ => .Pass
+                                }
+                                _ => .Pass
+                            } }
+                        }
+                        swatch(mut v, p, look.named(dark, item.id))
+                        v.row("label", ui.Box { h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+                            kit.line(mut v, "text", item.name, kit.sans(12.0, kit.REGULAR), if chosen { p.text } else { p.secondary }, .Fill)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn bar(mut v: ui.View<mdow.Msg>, key: str, width: f32, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color), radius: 1.5 })
+    v.rect(key, ui.Box { w: .Fixed(width), h: .Fixed(3.0), style: st })
+}
+
+priv fn swatch(mut v: ui.View<mdow.Msg>, p: look.Palette, t: look.Palette) {
+    let st = v.style(ui.Style { bg: .Some(t.chrome), radius: p.r(8.0), border: .Some(p.line), border_w: 1.0, clip_children: true })
+    v.row("window", ui.Box { h: .Fixed(62.0), style: st }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fixed(24.0), h: .Fill, gap: 5.0, pad: ui.Insets { left: 6.0, top: 9.0 } }) { mut v =>
+            bar(mut v, "active", 12.0, t.accent)
+            bar(mut v, "second", 9.0, kit.alpha(t.tertiary, 0.6))
+            bar(mut v, "third", 11.0, kit.alpha(t.tertiary, 0.6))
+        }
+        let page = v.style(ui.Style { offset_y: 7.0, bg: .Some(t.paper), radius: p.r(5.0), border: .Some(t.line), border_w: 1.0 })
+        v.col("page", ui.Box { w: .Fixed(92.0), h: .Fixed(72.0), gap: 5.0, pad: ui.Insets { top: 6.0, left: 8.0, right: 14.0 }, style: page }) { mut v =>
+            v.row("heading", ui.Box { h: .Fixed(15.0), gap: 5.0, align: .Center }) { mut v =>
+                kit.label(mut v, "letters", "Aa", kit.serif(14.0, kit.BOLD), t.text)
+                bar(mut v, "text", 22.0, t.secondary)
+                bar(mut v, "link", 14.0, t.accent_text)
+            }
+            let code = v.style(ui.Style { bg: .Some(t.well), border: .Some(t.line), border_w: 0.5, radius: p.r(3.0) })
+            v.row("code", ui.Box { h: .Fixed(13.0), gap: 3.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: code }) { mut v =>
+                bar(mut v, "keyword", 11.0, t.syntax[1])
+                bar(mut v, "entity", 14.0, t.syntax[3])
+                bar(mut v, "string", 16.0, t.syntax[2])
+                bar(mut v, "constant", 6.0, t.syntax[4])
             }
         }
     }

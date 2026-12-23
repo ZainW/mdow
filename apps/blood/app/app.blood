@@ -199,6 +199,7 @@ pub struct App {
     pub themes: Option<mdow.themes.ThemePicker> = .None
     /// The themes unfolded in Settings: the dark ones, or the light.
     pub themes_shown: Option<bool> = .None
+    pub held_step: Option<mdow.sheets.Held> = .None
     pub edge_drag: kit.SplitDrag = kit.SplitDrag.new()
     /// The line between the panes of a split, while it's dragged.
     pub split_drag: kit.SplitDrag = kit.SplitDrag.new()
@@ -349,6 +350,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         changed = true
     }
     if s.themes is .Some(picker) && picker.poll(now, mut tx) { changed = true }
+    if s.held_step.is_some() && mdow.sheets.poll(mut g, mut s, now, mut tx) { changed = true }
     let palette = s.palette(g).id
     if s.assets_palette != .Some(palette) {
         if s.assets_palette is .Some(before) { s.media.recolored(before) }
