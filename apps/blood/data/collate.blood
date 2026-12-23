@@ -45,11 +45,11 @@ pub fn weigh(name: str) -> Key {
             continue
         }
         if i + 1 < cs.len() && cs[i + 1] >= 0x300 && pair(cs[i], cs[i + 1]) is .Some(at) {
-            weigh_at(PAIRS, at, mut key)
+            weigh_from(std.bytes.load_u16_le(PAIRS, at).to_u64(), PAIRS[at + 2].to_u64(), mut key)
             i += 2
             continue
         }
-        if find(SINGLES, 7, cs[i]) is .Some(at) { weigh_at(SINGLES, at + 4, mut key) } else { weigh_other(cs[i], mut key) }
+        if !weigh_single(cs[i], mut key) { weigh_other(cs[i], mut key) }
         i += 1
     }
     key
@@ -96,13 +96,12 @@ priv fn digit(c: u32) -> Option<u32> {
 
 priv const ZEROS: [u32; 16] = [0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6, 0xE50, 0xED0, 0xFF10]
 
-/// The weights a table's row says: where they start and how many, from byte `at`.
-priv fn weigh_at(table: [u8], at: u64, mut key: Key) {
-    let start = std.bytes.load_u16_le(table, at).to_u64()
-    for i in 0..table[at + 2].to_u64() {
-        let from = (start + i) * 6
-        let primary = std.bytes.load_u32_le(WEIGHTS, from)
-        let secondary = std.bytes.load_u16_le(WEIGHTS, from + 4)
+/// The `count` weights from the one at `start`.
+priv fn weigh_from(start: u64, count: u64, mut key: Key) {
+    for i in start..start + count {
+        let both = std.bytes.load_u32_le(WEIGHTS, 4 * i)
+        let primary = both & 0xFFFFFF00
+        let secondary = ACCENTS[(both & 0xFF).to_u64()]
         if primary != 0 { key.primary.push(primary) }
         if secondary != 0 { key.secondary.push(secondary) }
     }
@@ -119,16 +118,22 @@ priv fn weigh_other(c: u32, mut key: Key) {
     key.secondary.push(PLAIN)
 }
 
-priv fn find(table: [u8], size: u64, c: u32) -> Option<u64> {
+/// The weights of a character that has its own. A record of `SINGLES` is a stretch of characters:
+/// the first, where its weights start, how many each has, and how many characters there are.
+priv fn weigh_single(c: u32, mut key: Key) -> bool {
     let l: u64 = 0
-    let r = table.len() / size
+    let r = SINGLES.len() / 9
     while l < r {
         let m = (l + r) / 2
-        let key = std.bytes.load_u32_le(table, size * m)
-        if key == c { return .Some(size * m) }
-        if key < c { l = m + 1 } else { r = m }
+        if std.bytes.load_u32_le(SINGLES, 9 * m) <= c { l = m + 1 } else { r = m }
     }
-    .None
+    if l == 0 { return false }
+    let at = 9 * (l - 1)
+    let nth = (c - std.bytes.load_u32_le(SINGLES, at)).to_u64()
+    if nth >= std.bytes.load_u16_le(SINGLES, at + 7).to_u64() { return false }
+    let count = SINGLES[at + 6].to_u64()
+    weigh_from(std.bytes.load_u16_le(SINGLES, at + 4).to_u64() + nth * count, count, mut key)
+    true
 }
 
 /// Where two characters that sort as one letter say what it weighs.
