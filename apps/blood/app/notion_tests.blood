@@ -161,24 +161,34 @@ test "a_link_to_a_page_opens_here_once_connected" {
 }
 
 test "a_page_that_cannot_be_read_says_why" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, ui.WindowHost } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
-        provide { Workspace(temp.path()) } {
+        provide { Workspace(temp.path()), Work.Real } {
             let w = NotionWindow.open(temp.path(), true)?
             let url = notion.page_url(HIDDEN)
             let .Some(link) = notion.Link.parse(url) else { fail NotFound {} }
             let path = w.g.notion.page_path(link.id)
             w.s.show(mut w.g, path)
-            w.read()
-            assert w.g.notion.reading(HIDDEN) == .Failed("Notion couldn’t find that page.")
-            assert w.s.prefs.recents.is_empty()
-            let pane = w.s.here().id
-            mdow.pages.on(mut w.g, mut w.s, pane, .OpenInNotion, mut w.tx)
-            assert w.tx.effects.any({ e => e is .OpenUrl(u) && u == url })
-            mdow.pages.on(mut w.g, mut w.s, pane, .TryAgain, mut w.tx)
-            assert w.g.notion.reading(HIDDEN) == .Loading
-            w.s.watcher.close()
+            let desk = Desk { shared: move w.g, windows: [move w.s] }
+            let r = Rig.open(move desk, mdow.windows.MAIN, 1100.0, 800.0, false, .Scale1x, find_fonts()?)?
+            defer r.close()
+            r.frame(0.05)
+            r.frame(0.05)
+            assert r.desk.shared.notion.reading(HIDDEN) == .Failed("Notion couldn’t find that page.")
+            assert r.state().prefs.recents.is_empty()
+            let words = std.text.from_utf8_lossy(r.scene.a11y.curr.bytes)
+            assert words.contains("couldn’t find that page") && !words.contains("page.md")
+            assert r.click("open-in-notion")
+            assert r.asked.any({ e => e is .OpenUrl(u) && u == url })
+            assert r.click("error-retry")
+            assert r.desk.shared.notion.reading(HIDDEN) == .Loading
+            r.desk.shared.notion.disconnect()
+            r.frame(0.05)
+            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes).contains("Connect Notion")
+            assert r.click("error-retry")
+            assert r.desk.shared.notion_wanted
+            r.desk.windows[0].watcher.close()
         }
     }
 }
