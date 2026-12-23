@@ -706,7 +706,6 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
             }
         }
         for id in stale {
-            s.hold_place(id)
             let fresh = reader.LoadedDoc.load(r.path, s.id())
             // A Notion page, opened before it was saved here.
             let arrived = false
@@ -716,6 +715,7 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
                 arrived = reads && old is .Some(d) && d.error.is_some()
                 s.tabs[ti].panes[pi].doc = .Some(fresh.keeping(move old))
             }
+            s.hold_place(id)
             if arrived && g.notion.page_id(r.path).is_some() {
                 s.prefs = g.prefs.update { mut p => p.note_recent(r.path) }
                 s.watch_dirty = true

@@ -50,9 +50,11 @@ pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) 
         |mut v, mut pen, list, i| row(d, page, i, side, st, p, list, mut pen, mut v))
 }
 
-/// The row a selection of the whole document starts in, if all of it is selected.
+/// The row a selection of the whole document starts in, if all of it is selected and some of its
+/// rows aren't built: one that's all there is copied as it's drawn, without a diagram's source.
 priv fn whole_from(d: doc.Doc, page: Page) -> Option<u64> {
     let .Some((from, to)) = page.selection.ends(page.pane, page.list) else { return .None }
+    if page.list.all_built() { return .None }
     let end = (to.0, to.2.to_u64())
     let start = from.0
     if to.0 >= d.blocks.len() {
@@ -93,6 +95,8 @@ pub fn error(kind: data.files.ErrorKind, path: str, home: str, page: Page, p: lo
         }
         v.row("act", ui.Box { w: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v => action(mut v, "error-retry", "Try Again", true, .TryAgain, p) }
     }
+    // It takes the keyboard as a document does.
+    v.on_input { move _ => ui.Reply.Pass }
 }
 
 /// Draws a Notion page called `title` that isn't saved here: on its way, or why it isn't.
@@ -115,6 +119,8 @@ pub fn unread(title: str, why: Unread, page: Page, p: look.Palette, mut v: ui.Vi
             }
         }
     }
+    // It takes the keyboard as a document does.
+    v.on_input { move _ => ui.Reply.Pass }
 }
 
 /// Centred words that wrap.
