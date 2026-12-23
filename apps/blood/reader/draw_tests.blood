@@ -210,3 +210,13 @@ test "a picture in a link is a link, not a button" {
     r.settle()
     assert r.says("Badge") == "link"
 }
+
+test "code scrolls sideways under the pointer over its padding too" {
+    let r = reading("```\n${"wide ".repeat(100)}\n```\n")
+    let at = r.s.list.across[0]
+    assert at.most > 0.0
+    let (x, y) = (at.at.x + 5.0, reader.TOP + 4.0)
+    r.send(.Move { x, y })
+    r.send(.Wheel { x, y, dx: 30.0, dy: 0.0, precise: true })
+    assert r.s.list.across[0].x == 30.0
+}

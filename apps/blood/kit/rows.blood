@@ -75,6 +75,16 @@ pub struct Across {
     at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 }
 
+/// A box in a row that a secondary press asks about, and what it holds. The list answers for it: a
+/// handler on the box itself would keep presses and the pointer from the texts in it.
+pub struct Zone {
+    name: u32
+    index: u32
+    id: ui.Id
+    holds: str
+    at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
 /// How a table in a row was set. The next draw takes its columns from here and leaves out the lines
 /// of it that are far from the view.
 pub struct Grid {
@@ -119,6 +129,7 @@ pub struct Rows {
     /// The texts on screen as they were set: what a press is matched against.
     texts: Vec<kit.RowText> = []
     across: Vec<kit.Across> = []
+    zones: Vec<kit.Zone> = []
     grids: Vec<kit.Grid> = []
     /// Where find's current match stands in its text: row, text, top, height.
     current: Option<(u32, u32, f32, f32)> = .None
@@ -127,10 +138,14 @@ pub struct Rows {
     under: kit.Under = kit.Under.Page
     /// The row the pointer is over, for a list whose rows light (`RowsLook.rows_light`).
     pub over: Option<u32> = .None
+    /// The zone the pointer is over, by its row and its place there.
+    zone: Option<(u32, u32)> = .None
     /// The last frame scrolled to show what Tab went to.
     pub tabbed: bool = false
-    /// How far past an edge a drag is, and when it last scrolled the page.
+    /// How fast a drag at an edge scrolls, in points a second, the part it scrolls sideways when it
+    /// isn't the page, and when it last did.
     pull: f32 = 0.0
+    pull_in: Option<(u32, u32)> = .None
     pulled: u64 = 0
     /// Counts the documents shown. What a draw of an earlier one says comes too late.
     epoch: u64 = 0
@@ -149,15 +164,15 @@ pub enum RowsAct {
     Top
     End
     /// What a frame drew that the list doesn't have yet.
-    Drawn { epoch: u64, rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, grids: Vec<kit.Grid>, current: Option<(u32, u32, f32, f32)> }
-    Pull { far: f32 }
+    Drawn { epoch: u64, rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, zones: Vec<kit.Zone>, grids: Vec<kit.Grid>, current: Option<(u32, u32, f32, f32)> }
+    Pull { speed: f32, part: Option<(u32, u32)> }
     Bar { y: f32, press: bool, now: u64 }
     BarOver { over: bool }
     BarRelease
     Across { name: u32, index: u32, dx: f32 }
     /// The pointer came to `what`, or left it for the page. `row` is the row it's over in a list
     /// that lights them, and `at` a link's line in the window.
-    Under { what: kit.Under, row: Option<u32> = .None, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    Under { what: kit.Under, row: Option<u32> = .None, zone: Option<(u32, u32)> = .None, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 }
 
 /// Where rows that only touch the view's top edge stop counting as read.
@@ -392,8 +407,8 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
     let out = kit.Rows {
         names: move own, heights: ui.engine.Fenwick.from(std.num.max<u64>(n, 1), 0, heights), known: move known
         version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, moves: l.moves, bar: l.bar
-        node: l.node, texts: l.texts.clone(), across: l.across.clone(), current: l.current, part: l.part
-        under: l.under, over: l.over, pull: l.pull, pulled: l.pulled, epoch: l.epoch
+        node: l.node, texts: l.texts.clone(), across: l.across.clone(), zones: l.zones.clone(), current: l.current, part: l.part
+        under: l.under, over: l.over, zone: l.zone, pull: l.pull, pull_in: l.pull_in, pulled: l.pulled, epoch: l.epoch
     }
     if l.len() == 0 { return out }
     // Zoom changes heights but leaves the anchor in the same slot.
@@ -506,14 +521,16 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
         .Key { views, points, now } => { let _ = l.scroll_by(views * l.view + points, now.to_f64() / 1.0e9) }
         .Top => l.scroll_top()
         .End => l.scroll_end()
-        .Drawn { epoch, rows, node, texts, across, grids, current } => {
+        .Drawn { epoch, rows, node, texts, across, zones, grids, current } => {
             if epoch != l.epoch { return }
             if move rows is .Some(named) {
                 // What handlers and frames did since that draw stands.
                 named.bar = l.bar
                 named.pull = l.pull
+                named.pull_in = l.pull_in
                 named.under = l.under
                 named.over = l.over
+                named.zone = l.zone
                 // An ask that frame looked at with the rows from before has still to be met with these.
                 if named.moves != l.moves {
                     named.ask = l.ask
@@ -528,6 +545,9 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
             for t in move texts {
                 if l.texts.find_index({ o => o.name == t.name && o.index == t.index }) is .Some(i) { l.texts[i] = move t } else { l.texts.push(move t) }
             }
+            for z in move zones {
+                if l.zones.find_index({ o => o.name == z.name && o.index == z.index }) is .Some(i) { l.zones[i] = move z } else { l.zones.push(move z) }
+            }
             for g in move grids {
                 if l.grids.find_index({ o => o.name == g.name && o.first == g.first }) is .Some(i) { l.grids[i] = move g } else { l.grids.push(move g) }
             }
@@ -538,17 +558,16 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
                 } else { l.across.push(a) }
             }
         }
-        .Pull { far } => {
-            l.pull = far
-            if far == 0.0 { l.pulled = 0 }
+        .Pull { speed, part } => {
+            l.pull = speed
+            l.pull_in = part
+            if speed == 0.0 { l.pulled = 0 }
         }
         .Bar { y, press, now } => l.drag_bar(y, press, now)
         .BarOver { over } => l.bar.over = over
         .BarRelease => l.bar = kit.Bar { over: l.bar.over, shown: l.bar.shown, stirred: true, until: l.bar.until }
-        .Across { name, index, dx } => if l.across.find_index({ o => o.name == name && o.index == index }) is .Some(i) {
-            l.across[i].x = std.num.min<f32>(std.num.max<f32>(l.across[i].x + dx, 0.0), l.across[i].most)
-        }
-        .Under { what, row, .. } => { l.under = what; l.over = row }
+        .Across { name, index, dx } => { let _ = l.move_across(name, index, dx) }
+        .Under { what, row, zone, .. } => { l.under = what; l.over = row; l.zone = zone }
     }
 }
 
@@ -618,7 +637,7 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
 /// Shows the bar or puts it away. Whether that changed.
 fn Rows.show_bar(mut l: kit.Rows, now: u64) -> bool {
     let was = l.bar.shown
-    if std.mem.replace(mut l.bar.stirred, false) || l.bar.over || l.bar.held || l.bar.paging != 0.0 || l.pull != 0.0 {
+    if std.mem.replace(mut l.bar.stirred, false) || l.bar.over || l.bar.held || l.bar.paging != 0.0 || (l.pull != 0.0 && l.pull_in.is_none()) {
         l.bar.until = now + BAR_HOLD
         l.bar.shown = true
     } else if now >= l.bar.until { l.bar.shown = false }
@@ -642,6 +661,7 @@ fn Rows.place_texts<M>(mut l: kit.Rows, w: ui.Scene<M>, box: ui.Rect, tops: [(u3
     let k: u64 = 0
     l.texts.retain { t => tops.any({ o => o.0 == t.name }) }
     l.across.retain { t => t.x > 0.0 || tops.any({ o => o.0 == t.name }) }
+    l.zones.retain { t => tops.any({ o => o.0 == t.name }) }
     for t in mut l.texts {
         if k >= tops.len() || tops[k].0 != t.name { k = tops.find_index({ o => o.0 == t.name }) ?? 0 }
         let .Some(at) = w.rect_of(t.id) else {
@@ -656,9 +676,54 @@ fn Rows.place_texts<M>(mut l: kit.Rows, w: ui.Scene<M>, box: ui.Rect, tops: [(u3
         let top = tops.find_index({ o => o.0 == a.name })
         a.at = if top is .Some(i) && w.rect_of(a.id) is .Some(at) { ui.Rect.new(at.x - box.x, at.y - tops[i].1, at.w, at.h) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
     }
+    for z in mut l.zones {
+        let top = tops.find_index({ o => o.0 == z.name })
+        z.at = if top is .Some(i) && w.rect_of(z.id) is .Some(at) { ui.Rect.new(at.x - box.x, at.y - tops[i].1, at.w, at.h) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    }
     for g in mut l.grids {
         if l.texts.find_index({ t => t.name == g.name && t.index == g.first && t.placed }) is .Some(i) { g.y = .Some(l.texts[i].y) }
     }
+}
+
+/// Moves a part of a row sideways. Whether it had anywhere to go.
+priv fn Rows.move_across(mut l: kit.Rows, name: u32, index: u32, by: f32) -> bool {
+    let .Some(i) = l.across.find_index({ o => o.name == name && o.index == index }) else { return false }
+    let was = l.across[i].x
+    l.across[i].x = std.num.min<f32>(std.num.max<f32>(was + by, 0.0), l.across[i].most)
+    l.across[i].x != was
+}
+
+/// How fast a drag at `(x, y)` of a view `view` high scrolls, and which part when it isn't the page:
+/// the page while it can go on that way, and else what scrolls sideways round the text the
+/// selection started in.
+fn Rows.pull_at(l: kit.Rows, sel: kit.Selection, view: f32) -> (f32, Option<(u32, u32)>) {
+    let down = pull_past(sel.y, 0.0, view)
+    if (down < 0.0 && l.at() > 0) || (down > 0.0 && l.at() < l.heights.total() - units(view)) { return (down, .None) }
+    let .Some(a) = l.part_round(sel.a0, sel.b0) else { return (0.0, .None) }
+    let side = pull_past(sel.x, a.at.x, a.at.x + a.at.w)
+    if (side < 0.0 && a.x > 0.0) || (side > 0.0 && a.x < a.most) { (side, .Some((a.name, a.index))) } else { (0.0, .None) }
+}
+
+/// What scrolls sideways round the text `from` is in, or `to` when that one isn't on screen.
+priv fn Rows.part_round(l: kit.Rows, from: kit.Caret, to: kit.Caret) -> Option<kit.Across> {
+    for c in [from, to] {
+        let .Some(i) = l.texts.find_index({ t => t.name == c.name && t.index == c.text && t.placed }) else { continue }
+        let middle = l.texts[i].y + l.texts[i].laid.tall / 2.0
+        for a in l.across {
+            if a.name == c.name && a.most > 0.0 && middle >= a.at.y && middle < a.at.y + a.at.h { return .Some(a) }
+        }
+        return .None
+    }
+    .None
+}
+
+/// Ten points a second for each point `at` is past `low` or `high`, 80 at least. A point inside
+/// counts as at the edge: at the screen's own edge the pointer gets no further.
+priv fn pull_past(at: f32, low: f32, high: f32) -> f32 {
+    if high - low <= 2.0 { return 0.0 }
+    let (over, under) = (at - (high - 1.0), low + 1.0 - at)
+    if over >= 0.0 { std.num.min<f32>(std.num.max<f32>(over, 8.0) * 10.0, 4000.0) }
+    else if under >= 0.0 { -std.num.min<f32>(std.num.max<f32>(under, 8.0) * 10.0, 4000.0) } else { 0.0 }
 }
 
 /// Whatever scrolls by itself scrolls on to `now`: an ease, a held track, a drag past an edge.
@@ -674,16 +739,18 @@ fn Rows.move_on(mut l: kit.Rows, now: u64) -> bool {
         }
     }
     if l.pull != 0.0 {
-        let gone = if l.pulled == 0 || now <= l.pulled { 0.0 } else { std.num.min<f64>((now - l.pulled).to_f64() / 1.0e9, 0.1) }
+        let gone = if l.pulled == 0 || now <= l.pulled { 0.0 } else { std.num.min<f64>((now - l.pulled).to_f64() / 1.0e9, 0.05) }
         l.pulled = now
-        // Ten points a second for each point past the edge.
-        let speed = std.num.min<f32>(std.num.max<f32>(std.f32.abs(l.pull), 8.0) * 10.0, 4000.0) * (if l.pull < 0.0 { -1.0 } else { 1.0 })
+        let by = l.pull * gone.to_f32()
         let was = l.at()
-        l.ask = .None
-        l.moves += 1
-        l.ease = .None
-        l.put(was + units(speed * gone.to_f32()))
-        if gone == 0.0 || l.at() != was { again = true }
+        let moved = if l.pull_in is .Some((name, index)) { l.move_across(name, index, by) } else {
+            l.ask = .None
+            l.moves += 1
+            l.ease = .None
+            l.put(was + units(by))
+            l.at() != was
+        }
+        if gone == 0.0 || moved { again = true }
     }
     if l.ease is .Some(e) && !(e.to is .None) { l.glide_on(e, now); return true }
     if l.ease is .Some(e) {

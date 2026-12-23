@@ -439,6 +439,7 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
     let label: Option<str> = if top && id.is_some() { look.display_name(lang) } else { .None }
     let ty = st.code_type(st.code_size())
     let inner = std.num.max(widest(mut v, flat.text, ty) + 28.0, width)
+    let over = top && id.is_some() && pen.zone(v, c.list, "code", whole)
     v.stack("code", ui.Box { w: .Fixed(width), style: well }) { mut v =>
         if !whole_edge { part_edge(mut v, top, bottom, r, p) }
         v.col("lines", ui.Box {}) { mut v =>
@@ -447,27 +448,19 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
                     kit.label(mut v, "lang", name, kit.mono(11.0, kit.MEDIUM), p.tertiary)
                 }
             }
-            v.col("src", ui.Box { pad: ui.Insets {
-                top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 }
-            } }) { mut v =>
-                let wide = pen.part(v, c.list, "wide", width, inner)
-                let was = pen.on(p.well)
-                wide.show(mut v) { mut v => padded(c, mut pen, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, mut v) }
-                let _ = pen.on(was)
+            // Its padding scrolls with it, so that the wheel and a drag work there too.
+            let pad = ui.Insets { left: 14.0, right: 14.0, top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 } }
+            let wide = pen.part(v, c.list, "wide", width, inner)
+            let was = pen.on(p.well)
+            wide.show(mut v) { mut v =>
+                v.col("lines", ui.Box { pad }) { mut v => let _ = text(c, mut pen, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, mut v) }
             }
+            let _ = pen.on(was)
         }
         if top && id is .Some(block) {
             let inset: f32 = if label.is_some() { (reader.CODE_STRIP - reader.COPY_HEIGHT) / 2.0 } else { 6.0 }
-            v.row("over", ui.Box { justify: .End, pad: ui.Insets { top: inset, right: 8.0 } }) { mut v => copy_button(c, block, whole, mut v) }
+            v.row("over", ui.Box { justify: .End, pad: ui.Insets { top: inset, right: 8.0 } }) { mut v => copy_button(c, block, whole, over, mut v) }
         }
-    }
-    if top && id.is_some() {
-        v.on_input { move e =>
-            if e.kind is .Down { button: .Right, .. } {
-                ui.Reply.Send(reader.Msg.Menu(.Some(whole.clone()), ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)))
-            } else { ui.Reply.Pass }
-        }
-        v.input_pointer_only()
     }
 }
 
@@ -490,10 +483,6 @@ priv fn part_edge(mut v: ui.View<reader.Msg>, top: bool, bottom: bool, r: f32, p
     v.decorative()
 }
 
-priv fn padded(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
-    v.col("lines", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v => let _ = text(c, mut pen, flat, set, mut v) }
-}
-
 /// How wide the longest line of `src` is: every letter of a code font is as wide as the next, so
 /// only lines with other characters are measured.
 priv fn widest(mut v: ui.View<reader.Msg>, src: str, ty: kit.Type) -> f32 {
@@ -509,18 +498,18 @@ priv fn widest(mut v: ui.View<reader.Msg>, src: str, ty: kit.Type) -> f32 {
     std.f32.ceil(most)
 }
 
-/// Copy, in the corner of a code block: there while the pointer is over the block, and while it
-/// says the code was copied.
-priv fn copy_button(c: Ctx, id: u64, whole: str, mut v: ui.View<reader.Msg>) {
+/// Copy, in the corner of a code block: there while the pointer is `over` the block, and while
+/// it says the code was copied.
+priv fn copy_button(c: Ctx, id: u64, whole: str, over: bool, mut v: ui.View<reader.Msg>) {
     let p = c.p
     let copied = c.copied == .Some(id)
     let skin = kit.Skin { fill: p.elevated, hover: p.hover, press: p.selected, ink: p.secondary, border: p.line }
     // All but unseen, not hidden: Tab and a screen reader pass over what is hidden.
-    let st = v.style(ui.Style { opacity: if copied { 1.0 } else { 0.004 }, hover_opacity: .Some(1.0), inherit_hover: true, ..skin.style(p.r(3.0), true) })
+    let st = v.style(ui.Style { opacity: if copied || over { 1.0 } else { 0.004 }, hover_opacity: .Some(1.0), ..skin.style(p.r(3.0), true) })
     v.row("copy-${c.pane}-$id", ui.Box { w: .Fixed(70.0), h: .Fixed(reader.COPY_HEIGHT), gap: 4.0, align: .Center, justify: .Center, style: st }) { mut v =>
         kit.press(mut v, reader.Msg.CopyCode(id, whole.clone()), "Copy Code", 0u8, "")
         kit.icon(mut v, "icon", if copied { kit.icons.CHECK } else { kit.icons.COPY }, 13.0, p.secondary)
-        kit.face(mut v, "label", if copied { "Copied" } else { "Copy" }, kit.sans(12.0, kit.MEDIUM), p.secondary, p.text)
+        kit.face(mut v, "label", if copied { "Copied" } else { "Copy" }, kit.sans(12.0, kit.MEDIUM), p.secondary, p.secondary)
     }
 }
 

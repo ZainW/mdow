@@ -497,3 +497,65 @@ test "a table's rows tell a screen reader no place" {
         assert rows == 3
     }
 }
+
+test "code is selected by dragging over it, and a secondary press in it asks about all of it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", "Before.\n\n```rust\nlet a = 1\nlet b = 2\n```\n\nAfter.\n")?
+        defer r.close()
+        let code = r.presented("code") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert code.h > 60.0
+        let y = code.y + reader.CODE_STRIP + 10.0
+        r.pointer_down(code.x + 15.0, y)
+        r.pointer_move(code.x + 60.0, y)
+        r.pointer_move(code.x + 400.0, y)
+        r.pointer_up(code.x + 400.0, y)
+        r.settle_down(4)
+        assert r.state().selection.text() == "let a = 1"
+        // Its strip and its padding are part of it; the words over it aren't.
+        for (dy, inside) in [(8.0f32, true), (y - code.y, true), (code.h - 3.0, true), (-20.0, false)] {
+            r.input(.Move { x: code.x + 20.0, y: code.y + dy })
+            r.input(.Down { x: code.x + 20.0, y: code.y + dy }, .Right)
+            r.input(.Up { x: code.x + 20.0, y: code.y + dy }, .Right)
+            let held: Option<str> = if r.state().popup is .Some(p) && p.about is .Reader { code, .. } { code.clone() } else { .None }
+            assert held == (if inside { .Some("let a = 1\nlet b = 2") } else { .None })
+            r.update { mut _, mut s, mut _ => s.popup = .None }
+            r.settle_down(4)
+        }
+    }
+}
+
+/// How plainly the first Copy button of the document is drawn.
+fn Rig.copy_shown(r: Rig) -> f32 {
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    if r.state().here().doc is .Some(doc) && doc.doc.blocks[1] is .Code(chunk) {
+        let .Some(id) = element(r.scene, "copy-${r.state().here().id}-${chunk.source.id}") else { return -1.0 }
+        for i in 0..d.id.len() { if d.id[i] == id { return d.styles[d.style[i].to_u64()].opacity } }
+    }
+    -1.0
+}
+
+test "Copy shows while the pointer is over its code, and in a drag while that is" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", "Before.\n\n```\nlet a = 1\n```\n\nAfter.\n")?
+        defer r.close()
+        let code = r.presented("code") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert r.copy_shown() < 0.01 && r.copy_shown() >= 0.0
+        for (dy, shown) in [(20.0f32, true), (-20.0, false), (2.0, true)] {
+            r.pointer_move(code.x + 50.0, code.y + dy)
+            r.settle_down(2)
+            assert (r.copy_shown() == 1.0) == shown
+        }
+        r.pointer_down(code.x + 20.0, code.y + 20.0)
+        r.pointer_move(code.x + 80.0, code.y + 20.0)
+        r.settle_down(2)
+        assert r.copy_shown() == 1.0
+        r.pointer_move(code.x + 80.0, code.y - 40.0)
+        r.settle_down(2)
+        assert r.copy_shown() < 0.01
+        r.pointer_up(code.x + 80.0, code.y - 40.0)
+    }
+}

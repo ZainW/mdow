@@ -74,7 +74,7 @@ priv fn said_by_list(move act: kit.PageAct) -> Msg {
         .Rows(a) => .Rows(move a)
         .Selection(a) => .Selection(move a)
         .Link(to) => .Link(move to)
-        .Menu { at, .. } => .Menu(.None, at)
+        .Menu { at, holds, .. } => .Menu(move holds, at)
     }
 }
 
