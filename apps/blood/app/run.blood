@@ -67,7 +67,7 @@ priv fn Desk.keep(mut d: Desk, window: u64, move tx: Tx) {
 
 /// Polls every window, opens and closes the ones asked for, and redraws those that changed.
 priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll } {
     if d.wake is .Some(at) && at <= now { d.wake = .None }
     d.shared.notion.tick(now.to_f64() / 1.0e9, std.time.wall_ns() / 1_000_000_000)
     if d.shared.omarchy.poll(now) && d.shared.omarchy.reload() {
@@ -266,7 +266,7 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
 priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
               orders: std.sync.Channel<companion.service.Order>
               replies: std.sync.Channel<Reply>, fonts: Fonts, move steps: Vec<mdow.actions.Step>, signals: std.sys.SignalWatcher) -> u8
-    needs { std.sys.Signals, ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net } {
+    needs { std.sys.Signals, ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll } {
     let dressed = Set.new<u64>()
     let next_step: u64 = 0
     let step_at: u64 = 1_000_000_000

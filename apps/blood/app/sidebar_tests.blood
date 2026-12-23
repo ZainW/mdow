@@ -20,7 +20,7 @@ fn sidebar_fixture(dir: str, needles: bool = false) needs { std.sys.Fs } fails {
 }
 
 fn sidebar_rig(paths: [str], w: f32 = 1100.0, h: f32 = 800.0) -> Rig
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, ui.WindowHost, Work } fails { Invalid } {
     let d = Desk { shared: Shared.open(true, false) }
     d.open(7, paths)
     let r = Rig.open(move d, 7, w, h, false, .Retina2x, find_fonts()?)?

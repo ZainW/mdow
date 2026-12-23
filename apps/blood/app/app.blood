@@ -157,7 +157,8 @@ pub struct Shared {
 }
 
 /// What the windows share at launch: the settings as they were left, or, `headless`, as they come.
-pub fn Shared.open(headless: bool, system_dark: bool) -> Shared needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn Shared.open(headless: bool, system_dark: bool) -> Shared
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let prefs = data.prefs.Store.open(headless)
     let g = Shared { notion: notion.Notion.new(headless), omarchy: data.omarchy.start(headless), prefs: move prefs, system_dark, headless }
     g.home = data.platform.home()

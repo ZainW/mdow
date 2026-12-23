@@ -1,6 +1,6 @@
 namespace mdow
 
-priv fn themes_runtime(dark: bool) -> Rig needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work } fails { Invalid } {
+priv fn themes_runtime(dark: bool) -> Rig needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
     let r = settings_rig(dark, 1100.0, 800.0, .Scale1x, [])?
     r.frame(0.0)
     r.frame(0.1)

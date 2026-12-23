@@ -1,1 +1,4 @@
 change	why	number	before	after	kept
+Hyprland's rounding is asked of its socket	hyprctl was started for it before the window opened: a process, 9 Minstr and a wait	launch Minstr	461.1	451.3	yes
+Hyprland's rounding is asked of its socket	hyprctl was started for it before the window opened: a process, 9 Minstr and a wait	launch window ms, least	53.6	51.6	yes
+Hyprland's rounding is asked of its socket	hyprctl was started for it before the window opened: a process, 9 Minstr and a wait	launch memory MB	61.1	62.5	yes
