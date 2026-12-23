@@ -89,7 +89,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
         .More(at) => mdow.popups.more(g, mut s, at)
         .FindEdit(act) => {
             let done = kit.Edited {}
-            if s.find is .Some(f) { done = f.query.apply(move act) }
+            let _ = s.find_mut { mut f => done = f.query.apply(act.clone()) }
             if done.changed { s.find_changed() }
             if !done.copy.is_empty() { tx.copy_text(move done.copy) }
         }
