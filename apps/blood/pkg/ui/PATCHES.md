@@ -360,6 +360,13 @@ Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the fi
 - The glyph atlas is neither emptied nor uploaded before it holds a glyph: `ui_text_create` and the
   first `ui_text_set_scale` each wrote 4 MB of zeros.
 
+## A frame just like the last one (`linux/wgpu_linux.c`, `wayland_linux.c`)
+
+An app draws whenever something may have changed, and often nothing on the screen has. The host keeps
+a copy of the last frame's instances (`Kept`) and doesn't draw one that equals them. On Wayland it
+commits only the request for the next refresh, so an animating app stays in step. X11 windows and
+headless ones draw every frame, as before.
+
 ## Whether text is in cells (`host/text.blood`, `slab/layout.blood`)
 
 Every layout asked for the metrics of the body font at 13 points to learn whether it was in a

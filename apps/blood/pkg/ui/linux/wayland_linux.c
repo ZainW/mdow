@@ -1219,6 +1219,14 @@ static bool wayland_show_page(void *ctx) {
     return true;
 }
 
+// Only the request to be told of the next refresh, which keeps an app that animates in step.
+static bool wayland_show_again(void *ctx) {
+    LinuxShell *s = ctx;
+    if (!s->mapped) return false;
+    wl_surface_commit(s->wl_surf);
+    return true;
+}
+
 UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     while (s->activation_requests) wl_activation_destroy(&s->activation_requests);
     free(s->activation_ready);
@@ -1369,7 +1377,8 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     ui_linux_wayland_gpu_dims(s, es, &gw, &gh, &es);
     UiSurface sd = {
         .kind = UI_SURFACE_WAYLAND, .display = s->wl_dpy, .wl_surface = s->wl_surf,
-        .page = s->wl_shm ? wayland_page : NULL, .show = wayland_show_page, .ready = ui_linux_card_ready, .ctx = s,
+        .page = s->wl_shm ? wayland_page : NULL, .show = wayland_show_page, .ready = ui_linux_card_ready,
+        .again = wayland_show_again, .ctx = s,
     };
     s->gpu = ui_gpu_create(&sd, gw, gh, es);
     if (!s->gpu) goto fail;
@@ -1516,6 +1525,7 @@ UI_LINUX_INTERNAL bool wayland_frame_ready(LinuxShell *s) {
 UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s) {
     if (!ui_shell_core_is_visible(&s->core)) {
         wayland_drop_frame(s);
+        s->mapped = false;
         wl_surface_attach(s->wl_surf, NULL, 0, 0);
         wl_surface_commit(s->wl_surf);
         if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return 0; }

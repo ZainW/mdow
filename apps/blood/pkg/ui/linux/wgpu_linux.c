@@ -79,6 +79,15 @@ typedef struct {
     const StrokeInst *strokes;
 } Frame;
 
+// A copy of the last frame that was shown, so that one just like it needn't be drawn.
+typedef struct {
+    uint8_t *bytes;
+    size_t   cap;
+    Frame    frame;
+    uint32_t draw_n, atlas_age;
+    bool     shown;
+} Kept;
+
 // A card being made ready on a thread of its own, from before its window is there until it can draw
 // in it. The thread writes the renderer's card fields (instance to alpha_mode, but the images) and
 // nothing else of it; the presenting thread leaves those alone until it has joined the thread.
@@ -102,6 +111,7 @@ struct UiGpu {
     // The last frame that was painted, which the card draws again when it takes over.
     Frame               painted;
     bool                has_painted;
+    Kept                kept;
     UiLinuxPostPass     post_next;
     void               *post_ctx;
     WGPUInstance        instance;
@@ -865,6 +875,7 @@ void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale)
     }
     // What was painted is of the old size: the next frame is whoever's turn it is by then.
     g->has_painted = false;
+    g->kept.shown = false;
     if (g->warm) return;
     g->surface_ok = false;
     configure_targets(g);
@@ -898,6 +909,7 @@ static uint32_t image_index(uint32_t id) {
 uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
     if (!g || !rgba || w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM) return 0;
     if ((uint64_t)w * (uint64_t)h * 4u > len) return 0;
+    g->kept.shown = false;
     // Pictures are the card's, and a frame with one waits for it anyway.
     if (!take_over(g)) return 0;
     uint32_t slot;
@@ -941,7 +953,9 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
 
 void ui_gpu_release_image(UiGpu *g, uint32_t image) {
     uint32_t slot = image_index(image);
-    if (g && slot != UINT32_MAX) drop_image(&g->images[slot]);
+    if (!g || slot == UINT32_MAX) return;
+    g->kept.shown = false;
+    drop_image(&g->images[slot]);
 }
 
 static void add_draw(UiGpu *g, DrawKind kind, uint32_t first, uint32_t count) {
@@ -1445,6 +1459,58 @@ static uint64_t draw_frame(UiGpu *g, const Frame *frame) {
     return present_elapsed_us(presented, t0, t1);
 }
 
+typedef struct { const void *at; size_t len; } Part;
+enum { FRAME_PARTS = 7 };
+
+static void frame_parts(const UiGpu *g, const Frame *f, Part out[FRAME_PARTS]) {
+    out[0] = (Part){ g->draws, g->draw_n * sizeof(Draw) };
+    out[1] = (Part){ g->quads, f->quads * sizeof(QuadInst) };
+    out[2] = (Part){ g->glyphs, f->glyphs * sizeof(GlyphInst) };
+    out[3] = (Part){ g->clips, f->clips * sizeof(ClipRect) };
+    out[4] = (Part){ g->imgs, f->images * sizeof(ImageInst) };
+    out[5] = (Part){ f->strokes, f->stroke_n * sizeof(StrokeInst) };
+    out[6] = (Part){ g->tris, f->tris * sizeof(TriInst) };
+}
+
+// Whether 'f' is what the window already shows. An app draws again whenever something may have
+// changed, and often nothing it shows has.
+static bool frame_shown(const UiGpu *g, const Frame *f) {
+    const Kept *k = &g->kept;
+    if (!k->shown || g->post_next || k->draw_n != g->draw_n || k->atlas_age != ui_text_atlas_age(g->text)) return false;
+    const Frame *was = &k->frame;
+    if (was->quads != f->quads || was->tris != f->tris || was->images != f->images || was->stroke_n != f->stroke_n
+        || was->glyphs != f->glyphs || was->clips != f->clips) return false;
+    Part parts[FRAME_PARTS];
+    frame_parts(g, f, parts);
+    const uint8_t *at = k->bytes;
+    for (size_t i = 0; i < FRAME_PARTS; at += parts[i++].len) {
+        if (parts[i].len && memcmp(at, parts[i].at, parts[i].len) != 0) return false;
+    }
+    return true;
+}
+
+static void keep_frame(UiGpu *g, const Frame *f, bool shown) {
+    Kept *k = &g->kept;
+    k->shown = false;
+    if (!shown || !g->window.again) return;
+    Part parts[FRAME_PARTS];
+    frame_parts(g, f, parts);
+    size_t len = 0;
+    for (size_t i = 0; i < FRAME_PARTS; i++) len += parts[i].len;
+    if (len > k->cap) {
+        uint8_t *more = realloc(k->bytes, len);
+        if (!more) return;
+        k->bytes = more;
+        k->cap = len;
+    }
+    uint8_t *at = k->bytes;
+    for (size_t i = 0; i < FRAME_PARTS; at += parts[i++].len) if (parts[i].len) memcpy(at, parts[i].at, parts[i].len);
+    k->frame = *f;
+    k->draw_n = g->draw_n;
+    k->atlas_age = ui_text_atlas_age(g->text);
+    k->shown = true;
+}
+
 // Paints a frame into a page of the window's own. 0 when it can't: the card has to draw it.
 static uint64_t paint_window(UiGpu *g, const Frame *frame) {
     uint64_t t0 = now_ns();
@@ -1479,17 +1545,19 @@ uint64_t ui_gpu_render_scene(
     uint32_t ic_prefix = g->icon_run_prefix;
     g->icon_run_prefix = 0u;
     if (ic_prefix > run_count) ic_prefix = run_count;
-    g->has_painted = false;
     if (!g->warm && (!g->device || !configure_targets(g))) return 0;
     Frame frame;
     if (!prepare_frame(g, ic_prefix, tris, tri_count, quads, quad_count, runs, run_count, text_bytes, text_len,
-            strokes, stroke_count, images, image_count, clips, clip_count, sidebar_w_pt, &frame)) return 0;
-    if (g->warm) {
-        uint64_t us = paint_window(g, &frame);
-        if (us) return us;
-        if (!take_over(g)) return 0;
+            strokes, stroke_count, images, image_count, clips, clip_count, sidebar_w_pt, &frame)) {
+        g->has_painted = g->kept.shown = false;
+        return 0;
     }
-    return draw_frame(g, &frame);
+    if (frame_shown(g, &frame) && g->window.again(g->window.ctx)) return 1u;
+    g->has_painted = false;
+    uint64_t us = g->warm ? paint_window(g, &frame) : 0u;
+    if (us == 0u) us = !g->warm || take_over(g) ? draw_frame(g, &frame) : 0u;
+    keep_frame(g, &frame, us != 0u);
+    return us;
 }
 
 bool ui_gpu_waits(UiGpu *g) { return g && g->warm; }
@@ -1502,7 +1570,7 @@ bool ui_gpu_settle(UiGpu *g) {
     pthread_mutex_unlock(&g->warm->mu);
     if (!done) return true;
     if (!take_over(g)) return false;
-    if (g->has_painted) (void)draw_frame(g, &g->painted);
+    if (g->has_painted && draw_frame(g, &g->painted) == 0u) g->kept.shown = false;
     g->has_painted = false;
     return true;
 }
@@ -1901,6 +1969,7 @@ void ui_gpu_destroy(UiGpu *g) {
 #endif
     ui_text_destroy(g->text);
     free(g->tris); free(g->quads); free(g->glyphs); free(g->clips); free(g->strokes); free(g->imgs); free(g->draws);
+    free(g->kept.bytes);
     free(g);
 }
 

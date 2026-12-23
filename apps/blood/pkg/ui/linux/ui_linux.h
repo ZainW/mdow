@@ -200,6 +200,7 @@ uint32_t       ui_text_shape_band(
 // The atlas rows written since the last call, [*y0, *y1); false when there are none.
 bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
 const uint8_t *ui_text_atlas(const UiText *t);
+uint32_t       ui_text_atlas_age(const UiText *t);
 // The colour atlas when a glyph was added to it since the last call, NULL otherwise.
 const uint8_t *ui_text_take_color(UiText *t);
 float          ui_text_measure(UiText *t, float scale, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight, const uint8_t *family, uint64_t family_len);
@@ -221,6 +222,9 @@ typedef struct {
     uint32_t   *(*page)(void *ctx, uint32_t w, uint32_t h);
     bool        (*show)(void *ctx);
     void        (*ready)(void *ctx);
+    // For any window that keeps what it shows: a frame like the last one, without its pixels. False
+    // when it shows nothing now.
+    bool        (*again)(void *ctx);
     void         *ctx;
 } UiSurface;
 

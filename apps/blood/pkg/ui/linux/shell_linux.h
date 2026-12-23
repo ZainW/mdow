@@ -215,6 +215,8 @@ typedef struct LinuxShell {
     bool                  ptr_inside;
     uint32_t              cursor_kind;
     struct wl_callback   *frame_cb;
+    // Its surface holds a frame.
+    bool                  mapped;
     bool                  frame_skipped;
     bool                  configured;
     int32_t               pending_w, pending_h;

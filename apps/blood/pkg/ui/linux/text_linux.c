@@ -105,6 +105,8 @@ struct UiText {
     uint8_t     *atlas;
     uint32_t     shelf_x, shelf_y, shelf_h;
     uint32_t     dirty_y0, dirty_y1;
+    // How many times the atlas was emptied: a place in it is one glyph's for as long as this stays.
+    uint32_t     atlas_age;
     // Any glyph was ever made.
     bool         drew;
     // Colour glyphs, made on the first: sRGB texels, premultiplied in linear light.
@@ -198,6 +200,7 @@ static void forget_glyphs(UiText *t) {
     t->color_x = 1; t->color_y = 1; t->color_h = 0;
     t->color_dirty = t->color_atlas != NULL;
     t->atlas_full = false;
+    t->atlas_age++;
 }
 
 static void drop_font(SizedFont *f) {
@@ -1044,6 +1047,8 @@ const uint8_t *ui_text_atlas(const UiText *t) {
     return t ? t->atlas : NULL;
 }
 
+uint32_t ui_text_atlas_age(const UiText *t) { return t->atlas_age; }
+
 const uint8_t *ui_text_take_color(UiText *t) {
     if (!t || !t->color_dirty) return NULL;
     t->color_dirty = false;
@@ -1154,6 +1159,8 @@ const uint8_t *ui_text_atlas(const UiText *t) {
     errno = ENOSYS;
     return NULL;
 }
+
+uint32_t ui_text_atlas_age(const UiText *t) { (void)t; return 0u; }
 
 const uint8_t *ui_text_take_color(UiText *t) {
     (void)t;
