@@ -421,3 +421,5 @@ included from `wayland_linux.c`.
 - `View.unasked(key)` (`view.blood`): in a draw made only to ask one node's `on_input`, whether that node is
   outside child `key`, so that what takes long to declare can be left out. `InputRequest.within` holds the ids
   the node stood in when last shown.
+- `View.font_box` keeps each font's finished box in the measure cache until the host's faces change, instead of
+  looking up its seven measures every time.

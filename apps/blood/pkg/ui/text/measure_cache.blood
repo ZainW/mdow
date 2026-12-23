@@ -48,6 +48,17 @@ priv struct MeasureEntry {
     face: u8
 }
 
+/// What `View.font_box` made of a font's own measures.
+@derive(Copy)
+priv struct BoxEntry {
+    size_bits: u32
+    face: u8
+    box: ui.FontBox
+}
+
+/// The most fonts kept so: a page has about twenty, and a zoom brings as many more.
+priv const MAX_FONT_BOXES: u64 = 64u64
+
 @derive(Copy)
 priv struct MeasurePending {
     hash: u64
@@ -76,6 +87,7 @@ struct TextMeasureCache {
     priv pending: Vec<MeasurePending> = []
     priv pending_buckets: Vec<u32> = []
     priv pending_bytes: Vec<u8> = []
+    priv boxes: Vec<BoxEntry> = []
 }
 
 @inline(always)
@@ -216,6 +228,19 @@ priv fn compact_stale_entries(mut c: TextMeasureCache) {
     }
 }
 
+@budget(max_heap_allocs: 0)
+fn TextMeasureCache.font_box(c: TextMeasureCache, size_pt: f32, face: u8) -> Option<ui.FontBox> {
+    let size_bits = size_pt.to_bits()
+    for b in c.boxes { if b.size_bits == size_bits && b.face == face { return .Some(b.box) } }
+    .None
+}
+
+/// Keeps a box whose every measure came from the host, until the host's faces change.
+fn TextMeasureCache.keep_font_box(mut c: TextMeasureCache, size_pt: f32, face: u8, box: ui.FontBox) {
+    if c.boxes.len() >= MAX_FONT_BOXES { c.boxes.clear() }
+    c.boxes.push(BoxEntry { size_bits: size_pt.to_bits(), face, box })
+}
+
 @inline(always)
 @budget(max_heap_allocs: 0)
 fn TextMeasureCache.pending_len(c: TextMeasureCache) -> u64 {
@@ -275,6 +300,7 @@ fn TextMeasureCache.sync_host(mut c: TextMeasureCache, text: HostText) {
     c.fontset_rev = text.fontset_rev
     c.fallback_adv = adv
     clear_entries(mut c)
+    c.boxes.clear()
     c.clear_pending()
     c.font_epoch = c.font_epoch.wrapping_add(1u64)
     bump_seq(mut c)

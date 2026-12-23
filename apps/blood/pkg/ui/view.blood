@@ -468,6 +468,11 @@ pub struct FontBox { pub ascent: f32, pub descent: f32, pub cap: f32, pub strike
 /// with no window, asked of the host otherwise, and right before the frame is shown.
 pub fn View.font_box<Msg>(mut v: ui.View<Msg>, font: ui.Font) -> ui.FontBox {
     let pt = font.effective_pt()
+    if v.measure.font_box(pt, font.face) is .Some(known) {
+        v.reads_measure = true
+        return known
+    }
+    let missed = std.mem.replace(mut v.measure_miss, false)
     let ascent = v.measure_text("\u{1}a", font)
     let descent = v.measure_text("\u{1}d", font)
     let middle = v.measure_text("\u{1}m", font)
@@ -475,11 +480,15 @@ pub fn View.font_box<Msg>(mut v: ui.View<Msg>, font: ui.Font) -> ui.FontBox {
     let strike = v.measure_text("\u{1}k", font)
     let strike_h = v.measure_text("\u{1}K", font)
     let scale = v.measure_text("\u{1}s", font)
+    let known = !v.measure_miss && v.measure.handle != 0u64
+    v.measure_miss = v.measure_miss || missed
     // A headless scene answers all of them alike.
     if ascent == descent || !(ascent > 0.0) || !(pt > 0.0) {
         return ui.FontBox { ascent: pt * 0.96, descent: pt * 0.24, cap: pt * 0.7, strike: pt * 0.3, strike_h: 1.0, middle: pt * 0.36, scale: 1.0 }
     }
-    ui.FontBox { ascent, descent, cap, strike, strike_h, middle, scale }
+    let box = ui.FontBox { ascent, descent, cap, strike, strike_h, middle, scale }
+    if known { v.measure.keep_font_box(pt, font.face, box) }
+    box
 }
 
 /// Which of `text`'s characters come from a face of their own whatever `font` has: bit 0 for emoji,
