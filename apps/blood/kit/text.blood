@@ -322,6 +322,16 @@ priv fn box_around(f: ui.FontBox, lh: f32) -> (f32, f32) {
     (over / sc, lh - over / sc)
 }
 
+/// The line under words set in `ty` that shows while the control they're in is under the pointer,
+/// where a paragraph's links have theirs. Give it to the stack the words are in.
+pub fn hover_line<Msg>(mut v: ui.View<Msg>, key: str, ty: kit.Type, color: ui.Color) {
+    let f = v.font_box(ty.font())
+    let y = std.f32.round((box_around(f, ty.line_height()).0 + 2.0) * f.scale) / f.scale
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(color), inherit_hover: true, offset_y: y })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed(1.0), style: st })
+    v.decorative()
+}
+
 /// A piece of a word in one look, or the spaces after one.
 @derive(Copy)
 priv struct Bit { from: u64, to: u64, w: f32, span: u32, route: u32 = 0u32 }

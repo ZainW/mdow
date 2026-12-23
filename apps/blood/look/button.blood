@@ -1,0 +1,41 @@
+/// The app's buttons, 24 points high: rune-kit's `Button` as `theme.rs` sets it.
+namespace look
+
+@derive(Copy, Eq)
+pub enum Variant { Ghost, Outline, Default, Submit }
+
+pub fn button_width<Msg>(mut v: ui.View<Msg>, title: str) -> f32 {
+    kit.width_of(mut v, title, kit.sans(13.0, kit.MEDIUM)) + 24.0
+}
+
+pub fn button<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, title: str, kind: Variant, enabled: bool, move msg: Msg) {
+    let c = p.controls()
+    // Mixed here rather than by the row's opacity, which would fade the label over a faded fill.
+    let width = button_width(mut v, title)
+    let shown: f32 = if enabled { 1.0 } else if kind == .Submit { 0.4 } else { 0.5 }
+    let ink = look.over(kit.alpha(if kind == .Submit { c.on_submit } else { p.text }, shown), p.elevated)
+    let raised = kit.Pal { paper: p.elevated, ..p.kit() }.layer(1)
+    let skin = kit.Skin {
+        fill: if kind == .Submit { look.over(kit.alpha(c.submit, shown), p.elevated) } else if kind == .Default { look.over(kit.alpha(raised, shown), p.paper) } else { ui.Color.clear() }
+        hover: if kind == .Submit { c.submit_hover } else { c.hover }
+        press: c.pressed, ink, border: if kind == .Outline { p.line } else { ui.Color.clear() }
+    }
+    let st = v.style(ui.Style {
+        shadow_dy: 1.0, shadow_blur: 1.5, shadow_alpha: if kind == .Default { shown * (if p.dark { 0.3 } else { 0.12 }) } else { 0.0 }
+        ..skin.style(p.r(6.0), enabled)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        kit.press(mut v, move msg, title, if enabled { 0 } else { ui.DISABLED }, "")
+        if kind == .Default { ringed(mut v, ui.Rect.new(0.0, 0.0, width, 24.0), p.r(6.0), ui.Color.clear(), 0.5, kit.alpha(p.line, p.line.a * shown)) }
+        kit.label(mut v, "label", title, kit.sans(13.0, kit.MEDIUM).lh_pt(20.0), ink)
+    }
+}
+
+/// A filled box with a ring round the outside of it, `at` in the open group, which layout knows
+/// nothing of. Call it before the group's first child.
+pub fn ringed<Msg>(mut v: ui.View<Msg>, at: ui.Rect, radius: f32, fill: ui.Color, ring: f32, color: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(at.x - ring, at.y - ring, at.w + ring * 2.0, at.h + ring * 2.0)
+        fill, radius: radius + ring, border_w: ring, border_color: color
+    })
+}

@@ -385,6 +385,16 @@ A page takes the presses and drags on its texts itself, to select them, so a lin
 control of its own: it would take the drag. `View.keys_only()` leaves the pointer to what is under
 the node declared last. Tab still stops at it, Enter presses it and a screen reader finds it.
 
+## A pinch on a touchpad (`linux/wayland_linux.c`, `window/core.blood`, `step.blood`, `view.blood`)
+
+An enlarged picture zooms under a pinch, and the host didn't pass one on.
+
+- On Wayland the host listens to `zwp_pointer_gestures_v1` where the compositor has it, and sends
+  `EV_PINCH`: the scale since the last one, in 1/65536ths. X11, Windows and the Mac send none.
+- It is `Input.Pinch`, offered to the `on_input` nodes under the pointer from the top down, as the
+  wheel is, as `InputKind.Pinch { scale }`. When none takes it nothing happens: it never scrolls.
+- The protocol's swipes, holds and a pinch's turn are left out. Nothing asks for them.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't

@@ -114,6 +114,11 @@ pub struct Pen {
     /// What was made for the list to know.
     texts: Vec<kit.RowText> = []
     across: Vec<kit.Across> = []
+    /// How many zones the row has so far.
+    boxes: u32 = 0u32
+    /// The zone the pointer is over.
+    zone: Option<(u32, u32)>
+    zones: Vec<kit.Zone> = []
     grids: Vec<kit.Grid> = []
     current: Option<(u32, u32, f32, f32)> = .None
 }
@@ -319,6 +324,18 @@ priv fn link_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], laid: ki
         v.name(words)
         v.describe(0u8, "link")
     }
+}
+
+/// A secondary press in the element `key` of the scope `v` is in, texts and all, says it was in
+/// `holds` (`PageAct.Menu`). Whether the pointer is over it now.
+pub fn Pen.zone<Msg>(mut pen: kit.Pen, v: ui.View<Msg>, l: kit.Rows, key: str, holds: str) -> bool {
+    let index = pen.boxes
+    pen.boxes += 1u32
+    let id = v.scope_id().child(key)
+    if l.zones.find_index({ z => z.name == pen.name && z.index == index && z.id == id && z.holds == holds }).is_none() {
+        pen.zones.push(kit.Zone { name: pen.name, index, id, holds: holds.clone() })
+    }
+    pen.zone == .Some((pen.name, index))
 }
 
 /// A part of a row that the wheel moves sideways when what it shows doesn't fit: Rune's

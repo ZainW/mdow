@@ -124,7 +124,6 @@ priv fn rows(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, mut grid: kit
         let tall: f32 = 0.0
         v.stack_ix(r, ui.Box {}) { mut v =>
             v.describe(0u8, "row")
-            v.position(r + 1, t.rows.len() + 1)
             v.row("cells", ui.Box {}) { mut v =>
                 for i in 0..count {
                     v.col_ix(i, ui.Box { w: .Fixed(grid.widths[i]), pad: ui.Insets { left: side(i > 0), right: side(i + 1 < count), top: PAD, bottom: PAD } }) { mut v =>

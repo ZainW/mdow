@@ -1,36 +1,6 @@
 /// Settings (⌘,) and Keyboard Shortcuts (⌘/): windows of their own, or sheets over a capture’s one window.
 namespace mdow.sheets
 
-@derive(Copy, Eq)
-pub enum Variant { Ghost, Outline, Default, Submit }
-
-pub fn button_width(mut v: ui.View<mdow.Msg>, title: str) -> f32 {
-    kit.width_of(mut v, title, kit.sans(13.0, kit.MEDIUM)) + 24.0
-}
-
-pub fn button(mut v: ui.View<mdow.Msg>, p: look.Palette, key: str, title: str, kind: Variant, enabled: bool, move msg: mdow.Msg) {
-    let c = p.controls()
-    // Mixed here rather than by the row's opacity, which would fade the label over a faded fill.
-    let width = button_width(mut v, title)
-    let shown: f32 = if enabled { 1.0 } else if kind == .Submit { 0.4 } else { 0.5 }
-    let ink = look.over(kit.alpha(if kind == .Submit { c.on_submit } else { p.text }, shown), p.elevated)
-    let raised = kit.Pal { paper: p.elevated, ..p.kit() }.layer(1)
-    let skin = kit.Skin {
-        fill: if kind == .Submit { look.over(kit.alpha(c.submit, shown), p.elevated) } else if kind == .Default { look.over(kit.alpha(raised, shown), p.paper) } else { ui.Color.clear() }
-        hover: if kind == .Submit { c.submit_hover } else { c.hover }
-        press: c.pressed, ink, border: if kind == .Outline { p.line } else { ui.Color.clear() }
-    }
-    let st = v.style(ui.Style {
-        shadow_dy: 1.0, shadow_blur: 1.5, shadow_alpha: if kind == .Default { shown * (if p.dark { 0.3 } else { 0.12 }) } else { 0.0 }
-        ..skin.style(p.r(6.0), enabled)
-    })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
-        kit.press(mut v, msg.clone(), title, if enabled { 0 } else { ui.DISABLED }, "")
-        if kind == .Default { ringed(mut v, ui.Rect.new(0.0, 0.0, width, 24.0), p.r(6.0), ui.Color.clear(), 0.5, kit.alpha(p.line, p.line.a * shown)) }
-        kit.label(mut v, "label", title, kit.sans(13.0, kit.MEDIUM).lh_pt(20.0), ink)
-    }
-}
-
 pub fn rule(mut v: ui.View<mdow.Msg>, key: str, p: look.Palette, width: f32) {
     v.row(key, ui.Box { h: .Fixed(0.0) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(p.line), offset_y: -0.5 })
@@ -345,15 +315,6 @@ priv fn stepper(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, s: mdow.A
     }
 }
 
-/// A filled box with a ring round the outside of it, `at` in the open group, which layout knows
-/// nothing of. Call it before the group's first child.
-pub fn ringed(mut v: ui.View<mdow.Msg>, at: ui.Rect, radius: f32, fill: ui.Color, ring: f32, color: ui.Color) {
-    let _ = v.paint_rect(ui.PaintRect {
-        at: ui.Rect.new(at.x - ring, at.y - ring, at.w + ring * 2.0, at.h + ring * 2.0)
-        fill, radius: radius + ring, border_w: ring, border_color: color
-    })
-}
-
 priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: Segment, label: str, detail: str, names: Vec<str>, current: str) {
     let c = p.controls()
     let ty = kit.sans(13.0, kit.REGULAR).lh_pt(13.0)
@@ -366,8 +327,8 @@ priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: 
         let track = v.style(ui.Style { radius: p.r(6.0) })
         v.row("segments", ui.Box { w: .Fixed(cell * n.to_f32()), h: .Fixed(28.0), style: track }) { mut v =>
             kit.say(mut v, label, 0, "radiogroup")
-            ringed(mut v, ui.Rect.new(0.0, 0.0, cell * n.to_f32(), 28.0), p.r(6.0), c.track, 0.5, p.line)
-            ringed(mut v, ui.Rect.new(cell * selected.to_f32(), 0.0, cell, 28.0), p.r(6.0), c.segment, 0.5, kit.on(p.text, 0.2, p.paper))
+            look.ringed(mut v, ui.Rect.new(0.0, 0.0, cell * n.to_f32(), 28.0), p.r(6.0), c.track, 0.5, p.line)
+            look.ringed(mut v, ui.Rect.new(cell * selected.to_f32(), 0.0, cell, 28.0), p.r(6.0), c.segment, 0.5, kit.on(p.text, 0.2, p.paper))
             let whole = v.scope_id()
             for i in 0..n {
                 let here = i == selected
@@ -411,9 +372,9 @@ priv fn settings(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, mut v
         rule(mut v, "after-dark", p, width)
         v.row("try", row_box()) { mut v =>
             let keys = data.platform.keys("mod+shift+l")
-            let room = width - 44.0 - button_width(mut v, "Try Themes")
+            let room = width - 44.0 - look.button_width(mut v, "Try Themes")
             setting(mut v, p, "Try them on", "See each one on the page you’re reading. $keys from any document.", room)
-            button(mut v, p, "try-themes", "Try Themes", .Outline, true, .Run(.Themes))
+            look.button(mut v, p, "try-themes", "Try Themes", .Outline, true, .Run(.Themes))
         }
     }
     v.col("reading", ui.Box { gap: 8.0 }) { mut v =>
@@ -437,7 +398,7 @@ priv fn settings(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, mut v
             segmented(mut v, p, width, .Width, "Text width", "", [a.name() for a in data.prefs.READING_WIDTHS], pr.reading_width.name())
         }
         v.row("reset", ui.Box { justify: .End }) { mut v =>
-            button(mut v, p, "reset-reading", "Reset Reading Settings", .Ghost, !pr.reading_is_default(), .Sheets(.Reset))
+            look.button(mut v, p, "reset-reading", "Reset Reading Settings", .Ghost, !pr.reading_is_default(), .Sheets(.Reset))
         }
     }
     group(mut v, p, width, "documents", "Documents", "") { mut v =>

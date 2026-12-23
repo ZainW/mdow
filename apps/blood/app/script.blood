@@ -125,6 +125,7 @@ priv fn add(mut events: Vec<Timed>, e: std.json.Value) fails { Invalid } {
             }
         }
         "move" | "down" | "up" | "wheel" | "scroll" => schedule(mut events, t, .Pointer(kind.clone(), key.clone(), x, y, dx, dy))?
+        "magnify" => schedule(mut events, t, .Pointer("magnify", key.clone(), x, y, number(e, "delta", 0.0).to_f32(), 0.0))?
         _ => fail Invalid { message: "Unsupported script event: $kind" }
     }
 }
@@ -164,6 +165,7 @@ pub fn Rig.play(mut r: Rig, e: Timed) needs { std.sys.Fs, ui.WindowHost, Work } 
             match kind {
                 // A script's delta is how far the content moves, the toolkit's how far the view does.
                 "wheel" | "scroll" => r.wheel(px, py, 0.0 - dx, 0.0 - dy)
+                "magnify" => r.pinch(px, py, 1.0 + dx)
                 "move" => r.pointer_move(px + dx, py + dy)
                 "down" => r.pointer_down(px + dx, py + dy)
                 "secondary-down" => { r.pointer_move(px + dx, py + dy); r.input(.Down { x: px + dx, y: py + dy }, .Right) }

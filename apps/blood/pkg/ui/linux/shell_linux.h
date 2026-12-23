@@ -21,6 +21,9 @@
 #if UI_LINUX_HAS_CURSOR_SHAPE
 #include "third_party/cursor-shape-v1-client-protocol.h"
 #endif
+#if UI_LINUX_HAS_GESTURES
+#include "third_party/pointer-gestures-unstable-v1-client-protocol.h"
+#endif
 #include "../ui_host_table.h"
 #include "../ui_shell_core.h"
 #include <errno.h>
@@ -190,6 +193,12 @@ typedef struct LinuxShell {
 #if UI_LINUX_HAS_CURSOR_SHAPE
     struct wp_cursor_shape_manager_v1 *cshape_mgr;
     struct wp_cursor_shape_device_v1  *cshape_dev;
+#endif
+#if UI_LINUX_HAS_GESTURES
+    // A touchpad's pinch, and the scale the last EV_PINCH left it at (0 while there is none here).
+    struct zwp_pointer_gestures_v1      *gest_mgr;
+    struct zwp_pointer_gesture_pinch_v1 *pinch;
+    double                               pinch_scale;
 #endif
     // The serial of the pointer's last enter, which a cursor change must quote, and the shape
     // the app last asked for (UI_CURSOR_*).

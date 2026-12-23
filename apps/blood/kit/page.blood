@@ -10,8 +10,8 @@ pub enum PageAct {
     /// A link was clicked, by its target.
     Link(str)
     /// A secondary press: the row it is in, by its place, the text nearest it, and where, in the
-    /// window.
-    Menu { row: u64, text: u32, at: ui.Rect }
+    /// window, with what the zone it is in holds.
+    Menu { row: u64, text: u32, at: ui.Rect, holds: Option<str> }
 }
 
 /// What the list is of and how it looks.
@@ -68,17 +68,20 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
     let at = ui.ListAt { first, end, anchor: top, top: pt(-within), sticky: .None, count: l.len() }
     let texts: Vec<kit.RowText> = []
     let across: Vec<kit.Across> = []
+    let zones: Vec<kit.Zone> = []
     let grids: Vec<kit.Grid> = []
     let current: Option<(u32, u32, f32, f32)> = .None
     let node = ui.Id.none()
     let scale = v.font_box(kit.sans(13.0, 400.0).font()).scale
+    // While it's held the pointer is the selection's.
+    let zone = if sel.held && sel.pane == .Some(look.pane) { l.zone_named(sel.x, sel.y) } else { l.zone }
     v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             node = v.scope_id()
             if !look.label.is_empty() { v.name(look.label) }
             if !look.kind.is_empty() { v.describe(0u8, look.kind) }
             for i in first..end {
-                let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under, fresh, top: 0.0, view, scale }
+                let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under, zone, fresh, top: 0.0, view, scale }
                 // Drawn from a whole pixel, as the letters are, so a line under them stays one pixel.
                 let y = pt(l.heights.top(i) - l.heights.top(top) - within)
                 pen.top = y
@@ -86,14 +89,15 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
                 v.col_ix(l.names[i].to_u64(), ui.Box { w: .Fill, h: .Hug, style: nudge }) { mut v => row(mut v, mut pen, kept, i) }
                 for t in move pen.texts { texts.push(move t) }
                 for a in pen.across { across.push(a) }
+                for z in move pen.zones { zones.push(move z) }
                 for g in move pen.grids { grids.push(move g) }
                 if pen.current.is_some() { current = pen.current }
             }
         }
         bar(mut v, l, look, send)
     }
-    if fresh || node != l.node || !texts.is_empty() || !across.is_empty() || !grids.is_empty() || (current.is_some() && current != l.current) {
-        v.tell(send(.Rows(.Drawn { epoch: l.epoch, rows: if fresh { .Some(l.clone()) } else { .None }, node, texts: move texts, across: move across, grids: move grids, current })))
+    if fresh || node != l.node || !texts.is_empty() || !across.is_empty() || !zones.is_empty() || !grids.is_empty() || (current.is_some() && current != l.current) {
+        v.tell(send(.Rows(.Drawn { epoch: l.epoch, rows: if fresh { .Some(l.clone()) } else { .None }, node, texts: move texts, across: move across, zones: move zones, grids: move grids, current })))
     }
     follow(mut v, l, sel, look, view, span, pieces, send)
     input(mut v, l, sel, look, send)
@@ -109,8 +113,9 @@ fn to_pixel(y: f32, scale: f32) -> f32 { std.f32.floor(y * scale + 0.5) / scale 
 fn follow<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.RowsLook, view: f32, span: Option<(kit.Point, kit.Point)>,
     pieces: |u64| -> Vec<kit.Piece>, send: |move kit.PageAct| -> Msg) {
     let mine = sel.pane == .Some(look.pane)
-    let far: f32 = if !mine || !sel.held || !sel.dragged { 0.0 } else if sel.y < 0.0 { sel.y } else if sel.y > view { sel.y - view } else { 0.0 }
-    if far != l.pull { v.tell(send(.Rows(.Pull { far }))) }
+    let none: Option<(u32, u32)> = .None
+    let (speed, part) = if mine && sel.dragging() { l.pull_at(sel, view) } else { (0.0f32, none) }
+    if speed != l.pull || part != l.pull_in { v.tell(send(.Rows(.Pull { speed, part }))) }
     if !mine { return }
     if !sel.clicked.is_empty() {
         v.tell(send(.Link(sel.clicked.clone())))
@@ -204,6 +209,22 @@ fn Rows.across_at(l: kit.Rows, x: f32, y: f32) -> Option<u64> {
     .None
 }
 
+/// The zone at `(x, y)`, by its place in `zones`.
+fn Rows.zone_at(l: kit.Rows, x: f32, y: f32) -> Option<u64> {
+    for i in 0..l.zones.len() {
+        let z: view kit.Zone = l.zones[i]
+        let .Some(k) = l.index_of(z.name) else { continue }
+        let top = pt(l.heights.top(k) - l.at()) + z.at.y
+        if x >= z.at.x && x < z.at.x + z.at.w && y >= top && y < top + z.at.h { return .Some(i) }
+    }
+    .None
+}
+
+/// The same, by its row and its place there.
+fn Rows.zone_named(l: kit.Rows, x: f32, y: f32) -> Option<(u32, u32)> {
+    if l.zone_at(x, y) is .Some(i) { .Some((l.zones[i].name, l.zones[i].index)) } else { .None }
+}
+
 /// The row at `y` of the view.
 fn Rows.row_at(l: kit.Rows, y: f32) -> Option<u32> {
     let at = l.at() + units(y)
@@ -232,7 +253,8 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 }
                 let what = l.what_is_at(e.x, e.y)
                 let row: Option<u32> = if look.rows_light { l.row_at(e.y) } else { .None }
-                if what == l.under && row == l.over { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what, row, at: l.link_box(what, e) }))) }
+                let zone = l.zone_named(e.x, e.y)
+                if what == l.under && row == l.over && zone == l.zone { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what, row, zone, at: l.link_box(what, e) }))) }
             }
             .Up { button: _ } => ui.Reply.Send(send(.Selection(.Release)))
             .Cancel => ui.Reply.Send(send(.Selection(.Release)))
@@ -240,7 +262,7 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 // Onto a button in a row is still over the row.
                 let within = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
                 let row: Option<u32> = if look.rows_light && within { l.row_at(e.y) } else { .None }
-                if l.under == kit.Under.Page && row == l.over { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what: kit.Under.Page, row }))) }
+                if l.under == kit.Under.Page && row == l.over && l.zone.is_none() { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what: kit.Under.Page, row }))) }
             }
             .Wheel { dx, dy, precise } => {
                 let side = if e.mods.shift && dx == 0.0 { dy } else { dx }
@@ -307,7 +329,8 @@ fn Rows.menu_at(l: kit.Rows, e: ui.InputEvent) -> Option<kit.PageAct> {
     if l.row_at(e.y).is_none() { return .None }
     let .Some((i, _, _)) = l.text_near(e.x, e.y) else { return .None }
     let at = ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)
-    .Some(.Menu { row: l.index_of(l.texts[i].name) ?? 0, text: l.texts[i].index, at })
+    let holds: Option<str> = if l.zone_at(e.x, e.y) is .Some(z) { .Some(l.zones[z].holds.clone()) } else { .None }
+    .Some(.Menu { row: l.index_of(l.texts[i].name) ?? 0, text: l.texts[i].index, at, holds })
 }
 
 /// The bar over the page's right edge: unseen until the page is scrolled or the pointer is on it.

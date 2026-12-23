@@ -292,3 +292,39 @@ test "a drawing's words are drawn as the outlines of their letters" {
         assert lightest(decode("k", badge("tides"), .None)) > 0xe0
     }
 }
+
+/// The middle pixel of a drawing, kept in `dir`, that is `inside` and nothing else.
+priv fn middle(inside: str, dir: Option<str>) -> [u8; 4] needs { std.sys.Fs } {
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"20\" height=\"10\">$inside</svg>"
+    let .Ok((w, h, rgba, _)) = draw_in(svg, dir) else { return [1, 2, 3, 4] }
+    let at = ((h / 2 * w + w / 2) * 4).to_u64()
+    [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+}
+
+priv fn linked(dir: str, href: str, name: str) -> [u8; 4] needs { std.sys.Fs } {
+    middle("<image $href=\"$name\" width=\"20\" height=\"10\" preserveAspectRatio=\"none\"/>", .Some(dir.clone()))
+}
+
+test "a drawing shows the pictures it links to in files beside it" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let red = image.png_encode(image.Image { w: 1, h: 1, pixels: [255, 0, 0, 255] })?
+        std.sys.Fs.make_dir_all(temp.join("in")?)?
+        std.sys.Fs.write(temp.join("in/red.png")?, red)?
+        // What it is comes from how it starts, not from its name.
+        std.sys.Fs.write(temp.join("in/red.dat")?, red)?
+        std.sys.write_text(temp.join("in/blue.svg")?, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"><rect width=\"4\" height=\"2\" fill=\"#00f\"/></svg>")?
+        std.sys.write_text(temp.join("in/words.txt")?, "red")?
+        let dir = temp.join("in")?
+        assert linked(dir, "href", "red.png") == [255, 0, 0, 255]
+        assert linked(dir, "xlink:href", "red.png") == [255, 0, 0, 255]
+        assert linked(dir, "href", "red.dat") == [255, 0, 0, 255]
+        assert linked(dir, "href", "blue.svg") == [0, 0, 255, 255]
+        for name in ["gone.png", "words.txt", "", "#a", "in"] { assert linked(dir, "href", name) == [0, 0, 0, 0] }
+        // One that isn't there leaves the rest.
+        assert middle("<rect width=\"20\" height=\"10\" fill=\"#0f0\"/><image href=\"gone.png\" width=\"20\" height=\"10\"/>", .Some(dir)) == [0, 255, 0, 255]
+        // A drawing from the web is kept nowhere.
+        assert middle("<image href=\"red.png\" width=\"20\" height=\"10\"/>", .None) == [0, 0, 0, 0]
+    }
+}
