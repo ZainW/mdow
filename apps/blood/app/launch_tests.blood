@@ -78,6 +78,32 @@ test "a launch that comes as Mdow quits isn't lost: it opens its files itself" {
     }
 }
 
+test "a launch's files are taken by a loop that opens them, and left to it by one that's quitting" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for quitting in [false, true] {
+            let temp = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move temp)
+            let file = temp.join("a.md")?
+            std.sys.write_text(file, "")?
+            let env = runtime(temp.path(), "leave")?
+            let .First(.Some(door)) = provide { std.sys.Env.Fixed(env.clone()) } { claim([], "/") } else { assert false; return }
+            let d = mdow.Desk { shared: mdow.Shared.open(true, false), quitting }
+            d.open(mdow.windows.MAIN, [])
+            let gate = door.gate
+            let came = scope {
+                let coming = fork { provide { std.sys.Unix.Live, std.sys.Env.Fixed(env.clone()) } { claim([file.clone()], "/") } }
+                if gate.next() is .Some(l) { d.callers.push(l) }
+                d.greet()
+                if quitting { door.close() }
+                coming.join_ok()
+            }
+            assert came is .Handed == !quitting
+            let sent = d.shared.windows.take(mdow.windows.MAIN)
+            assert sent.any({ c => c is .Open(paths) && paths == [file.clone()].to_vec() }) == !quitting
+        }
+    }
+}
+
 /// Lets a whole other launch in between two of this one's calls to the system.
 priv shareable service Others { fn turn(); }
 

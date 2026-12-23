@@ -1,0 +1,42 @@
+/// The reading place, over random pages whose rows grow, shrink, come and go. Sampled, not proved.
+namespace kit.page_tests
+
+test "what's read stays where it is as other rows change" (seed: u64) {
+    verify.property(.{ name: "place", seed, trials: 12, shrink_replays: 40 }) { mut t =>
+        let n = 10 + t.pick(80)
+        let r = rig([numbered(n)], 300.0)
+        let next = n.to_u32()
+        let good = true
+        for _ in 0..6 {
+            r.a.sides[0].list.apply(.Wheel { dy: t.pick(1200).to_f32() - 400.0, precise: true, now: r.now })
+            let _ = r.settle()
+            let l: view kit.Rows = r.a.sides[0].list
+            let name = l.names[l.row]
+            let .Some(was) = r.top(0, name) else { good = false; break }
+            for _ in 0..1 + t.pick(4) {
+                let rows = r.a.sides[0].blocks.len()
+                let i = t.pick(rows)
+                if r.a.sides[0].blocks[i].name == name { continue }
+                match t.pick(3) {
+                    0 | 1 => r.a.sides[0].blocks[i].above = t.pick(500).to_f32()
+                    _ => {
+                        let _ = try r.a.sides[0].blocks.insert(i, Block { name: next, cells: ["New"], above: t.pick(200).to_f32() })
+                        let _ = try r.a.sides[0].names.insert(i, next)
+                        next += 1u32
+                    }
+                }
+            }
+            r.a.sides[0].version += 1
+            let _ = r.settle()
+            let l: view kit.Rows = r.a.sides[0].list
+            // At the page's end it may have to move: there's no more under it.
+            if l.offset() + l.view_height() > l.total() - 1.0 { continue }
+            let now = r.top(0, name) ?? -9999.0
+            t.show("row", name)
+            t.show("was", was)
+            t.show("now", now)
+            if std.f32.abs(now - was) > 0.6 { good = false }
+        }
+        good
+    }
+}

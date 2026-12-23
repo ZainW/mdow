@@ -49,9 +49,9 @@ fn Rig.texts(r: Rig) -> Vec<(str, ui.Rect)> {
     let out: Vec<(str, ui.Rect)> = []
     let d = r.scene.slab.v.decl
     for m in d.marks {
-        if m.value_len == 0u32 { continue }
-        let at = m.value_at.to_u64()
-        let text = std.text.from_utf8_lossy(d.bytes[at..at + m.value_len.to_u64()])
+        let .Some((from, len)) = m.name else { continue }
+        if len == 0u32 { continue }
+        let text = std.text.from_utf8_lossy(d.bytes[from.to_u64()..from.to_u64() + len.to_u64()])
         out.push((move text, r.scene.slab.shown.presented[m.node.to_u64()]))
     }
     out
@@ -257,7 +257,7 @@ test "a_selection_inside_one_block_copies_only_itself" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        let at = r.text_at("Delta") ?? return
+        let .Some(at) = r.text_at("Delta") else { assert false; return }
         let y = at.y + at.h / 2.0
         r.pointer_down(at.x - 1.0, y)
         r.pointer_move(at.x + 80.0, y)
@@ -313,7 +313,7 @@ test "a_drag_keeps_the_rows_it_scrolls_past" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        let at = r.text_at("Paragraph 1.") ?? return
+        let .Some(at) = r.text_at("Paragraph 1.") else { assert false; return }
         let (x, y) = (at.x + 30.0, at.y + at.h / 2.0)
         r.pointer_down(x, y)
         for _ in 0..40 {

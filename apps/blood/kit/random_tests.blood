@@ -1,0 +1,56 @@
+/// Copying and the reading place, over random pages. Sampled, not proved.
+namespace kit
+
+priv fn edge(c: u8) -> bool { c == '\n' || c == '\t' }
+
+test "copying gives the text between the ends, whichever end came first" (seed: u64) {
+    verify.property(.{ name: "copy", seed, trials: 300 }) { mut t =>
+        let bits = ["a", "bc", "é", "日", "😺", " "]
+        let page: Vec<Vec<kit.Piece>> = []
+        let names: Vec<u32> = []
+        for r in 0..1 + t.pick(5) {
+            let row: Vec<kit.Piece> = []
+            let table = t.pick(3) == 0
+            for i in 0..1 + t.pick(3) {
+                let text = if table { "a" } else { "" }
+                for _ in 0..t.pick(4) { text.push(bits[t.pick(bits.len())]) }
+                row.push(kit.Piece { text, beside: table && i > 0 })
+            }
+            page.push(row)
+            names.push(r.to_u32() + 7u32)
+        }
+        // Where each end is on the page, and in its whole text.
+        let whole = ""
+        let starts: Vec<Vec<u64>> = []
+        for r in 0..page.len() {
+            starts.push([])
+            for i in 0..page[r].len() {
+                if r + i > 0 { whole.push(if page[r][i].beside { "\t" } else { "\n" }) }
+                starts[r].push(whole.len())
+                whole.push(page[r][i].text)
+            }
+        }
+        let ends: Vec<(kit.Caret, u64)> = []
+        for _ in 0..2 {
+            let r = t.pick(page.len())
+            let i = t.pick(page[r].len())
+            let at = t.pick(page[r][i].text.len() + 1)
+            while !page[r][i].text.is_char_boundary(at) { at -= 1 }
+            ends.push((kit.Caret { name: names[r], text: i.to_u32(), at: at.to_u32() }, starts[r][i] + at))
+        }
+        let l = (kit.Rows {}).named(names, 1, 0, { _ => 20.0 })
+        let s = kit.Selection {}
+        s.apply(1, .Press { from: ends[0].0, to: ends[0].0, grain: 1u32, extend: false, x: 0.0, y: 0.0, link: "" })
+        s.apply(1, .Drag { from: ends[1].0, to: ends[1].0, x: 50.0, y: 50.0 })
+        let got = copied(s.span(1, l), l.len(), { i => page[i].clone() })
+        let lo = std.num.min(ends[0].1, ends[1].1)
+        let hi = std.num.max(ends[0].1, ends[1].1)
+        // A line or a cell the selection only touches adds nothing.
+        let want: str = "${whole[lo..hi]}"
+        while !want.is_empty() && edge(want.byte(0)) { want = "${want[1..]}" }
+        while !want.is_empty() && edge(want.byte(want.len() - 1)) { want = "${want[..want.len() - 1]}" }
+        t.show("got", got)
+        t.show("want", want)
+        got == want
+    }
+}

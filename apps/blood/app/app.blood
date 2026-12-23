@@ -568,6 +568,7 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
 /// Holds pane `id` at the first row on the page a reload in this handler leaves, if the top one
 /// goes. While it stays, the list holds the page by it.
 fn App.hold_place(mut s: App, id: u64) {
+    // The list still has the rows of the document before: the next frame names them again.
     let _ = s.pane_mut(id) { mut p =>
         let place = p.list.anchors(PLACE_ROWS)
         if p.first_left(place) is .Some(i) && i > 0 { p.list.scroll_to_anchor(place[i]) }
@@ -706,7 +707,6 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
             }
         }
         for id in stale {
-            s.hold_place(id)
             let fresh = reader.LoadedDoc.load(r.path, s.id())
             // A Notion page, opened before it was saved here.
             let arrived = false
@@ -716,6 +716,7 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
                 arrived = reads && old is .Some(d) && d.error.is_some()
                 s.tabs[ti].panes[pi].doc = .Some(fresh.keeping(move old))
             }
+            s.hold_place(id)
             if arrived && g.notion.page_id(r.path).is_some() {
                 s.prefs = g.prefs.update { mut p => p.note_recent(r.path) }
                 s.watch_dirty = true
