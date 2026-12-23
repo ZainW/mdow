@@ -296,6 +296,11 @@ pub fn permission(mut c: companion.acp.Client, message: std.json.Value, mut out:
         companion.json.object([("optionId", .Str("reject")), ("kind", .Str("reject_once")), ("name", .Str("Reject"))])]
     let session = c.claude.id.clone()
     let id = companion.json.object([("session", .Str(session.clone())), ("request", .Str(rid))])
+    if c.claude.stale > 0 && !companion.agents.allows(kind) {
+        // Asked for a question the reader has stopped, after the next one was sent.
+        respond(mut c.claude, id, false, mut out)
+        return
+    }
     c.decide(session, move id, companion.json.object(move call), move choices, mut out)
 }
 

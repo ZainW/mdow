@@ -73,8 +73,8 @@ pub enum Job {
     Close
 }
 
-/// What the service tells a window.
-pub enum Landed {
+/// What the service tells a window of its chat.
+pub enum Reply {
     /// The reply in progress.
     Update(companion.types.Update)
     /// Shown under the conversation.
@@ -82,6 +82,13 @@ pub enum Landed {
     /// A decision on an edit didn't reach the agent. It can be made again while there's a
     /// `permission_id`.
     ReviewFailed { tool_call_id: str, permission_id: Option<str> }
+}
+
+/// What the service tells a window.
+pub enum Landed {
+    /// About the chat as it was at `epoch`: what comes after the reader stopped a reply or started
+    /// over is of no turn there is now.
+    Chat { epoch: u64, reply: Reply }
     /// The model and effort this window's own chat runs on.
     Session(SessionModel)
     /// How an agent is, and the models it offers, in every window.
@@ -281,17 +288,23 @@ pub fn Companion.working_for(c: Companion, now: f64) -> Option<u64> {
 
 priv fn Companion.take(mut c: Companion, move l: Landed) {
     match move l {
+        .Chat { epoch, reply } => if epoch == c.epoch { c.hear(move reply) }
+        .Session(shown) => {
+            shown.apply(c.agent, mut c.models)
+            c.session = .Some(shown)
+        }
+        .State(_) => {}
+    }
+}
+
+priv fn Companion.hear(mut c: Companion, move r: Reply) {
+    match move r {
         .Update(u) => c.conversation.apply(move u, c.clock)
         .Error(e) => c.conversation.error = .Some(e)
         .ReviewFailed { tool_call_id, permission_id } => {
             let status: companion.types.ChangeStatus = if permission_id.is_some() { .Pending } else { .Failed }
             c.conversation.mark_reviewed(tool_call_id, status, permission_id)
         }
-        .Session(shown) => {
-            shown.apply(c.agent, mut c.models)
-            c.session = .Some(shown)
-        }
-        .State(_) => {}
     }
 }
 

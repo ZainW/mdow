@@ -109,6 +109,21 @@ test "a stopped turns result doesnt end the next" {
     assert last.landed[0] is .Reply { ticket: 2, result: .Ok(r), .. } && companion.json.word(r, "stopReason") == "end_turn"
 }
 
+test "an edit a stopped turn asks for late is declined, not shown in the next" {
+    provide { std.sys.Host } {
+        let c = companion.acp.Client { agent: .Claude, ready: true, claude: .{ id: "t", key: 8, directory: "/docs" } }
+        c.sessions.insert(8, "t")
+        let out = companion.acp.Output {}
+        c.request(prompt(1), mut out)
+        c.cancel(8, false, mut out)
+        c.request(prompt(2), mut out)
+        let ask = c.line(r#"{"type":"control_request","request_id":"w","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"/docs/a.md","content":"new"}}}"#)
+        let said = companion.acp.Output {}
+        c.inspect(ask.checks[0], mut said)
+        assert said.landed.is_empty() && said.lines.len() == 1 && said.lines[0].contains("deny")
+    }
+}
+
 test "options follow the model" {
     let s = State { models: [
         std.json.Value.parse(r#"{"value":"default","displayName":"Default (recommended)","supportedEffortLevels":["low","xhigh"]}"#)?,
