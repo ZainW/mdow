@@ -37,8 +37,12 @@ test "shell commands are denied everywhere, and other folders to a Notion page" 
     // A folder whose name only starts the same is the user's own.
     assert !about_notion("$NOTION-notes", NOTION)
     assert about_notion("$NOTION/", NOTION) && about_notion(NOTION, NOTION)
+    // ".." isn't followed, so a path that leaves the folder by it stays read-only.
+    assert about_notion("$NOTION/a/../../docs", NOTION) && about_notion("/$NOTION//a/./b", NOTION)
     // Without the folder's name nothing is edited, rather than everything.
-    assert about_notion("/docs", "")
+    for directory in ["/docs", "/", "docs", ""] { assert about_notion(directory, "") }
+    let rules = session_permissions("/docs", "")
+    assert rules.any({ r => r.action == "edit" && r.effect == "deny" }) && !rules.any({ r => r.effect == "ask" })
 }
 
 test "prefixes the prompt with what the user is viewing" {
