@@ -1561,6 +1561,12 @@ static bool frame_shown(const UiGpu *g, const Frame *f) {
     return true;
 }
 
+bool ui_gpu_show_again(UiGpu *g) {
+    if (!g || !g->kept.shown || g->post_next) return false;
+    if (g->kept.atlas_age != ui_text_atlas_age(g->text) || ui_text_atlas_spent(g->text)) return false;
+    return g->window.again(g->window.ctx);
+}
+
 static void keep_frame(UiGpu *g, const Frame *f, bool shown) {
     Kept *k = &g->kept;
     k->shown = false;
@@ -2157,6 +2163,7 @@ void ui_gpu_destroy(UiGpu *g) {
 }
 
 void ui_gpu_warm(void) {}
+bool ui_gpu_show_again(UiGpu *g) { (void)g; return false; }
 void ui_gpu_cool(void) {}
 bool ui_gpu_waits(UiGpu *g) { (void)g; return false; }
 bool ui_gpu_settle(UiGpu *g) { (void)g; return true; }

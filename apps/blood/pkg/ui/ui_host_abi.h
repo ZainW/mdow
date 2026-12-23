@@ -48,6 +48,10 @@
 #ifndef UI_PRESENT_SYNC_TX
 #define UI_PRESENT_SYNC_TX        0x10u
 #endif
+// The frame is the last one this window presented, byte for byte: a host may leave it as it is.
+#ifndef UI_PRESENT_SAME
+#define UI_PRESENT_SAME           0x20u
+#endif
 #ifndef UI_PRESENT_OFFSCREEN
 #define UI_PRESENT_OFFSCREEN      0x8u
 #endif

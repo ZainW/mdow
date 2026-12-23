@@ -1576,7 +1576,8 @@ static uint64_t present_scene(
     uint32_t ic_prefix = 0u;
     LinuxOobFilter oob_owned;
     memset(&oob_owned, 0, sizeof(oob_owned));
-    if (icons && icon_count > 0uLL) {
+    bool again = (flags & UI_PRESENT_SAME) != 0uLL && ui_gpu_show_again(s->gpu);
+    if (!again && icons && icon_count > 0uLL) {
         linux_lower_icons(
             s, icons, icon_count,
             runs, rn, text_bytes, text_len, clips, cn,
@@ -1587,7 +1588,7 @@ static uint64_t present_scene(
         );
     }
     ui_gpu_set_icon_run_prefix(s->gpu, ic_prefix);
-    uint64_t us = ui_gpu_render_scene(
+    uint64_t us = again ? 1uLL : ui_gpu_render_scene(
         s->gpu, eff_tris, eff_tn, eff_quads, eff_qn, eff_runs, eff_rn, eff_text, eff_tlen,
         eff_strokes, eff_sn, eff_images, eff_in, eff_clips, eff_cn, (float)sidebar_w_milli / 256.0f
     );

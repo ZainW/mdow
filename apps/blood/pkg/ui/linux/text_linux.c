@@ -1300,6 +1300,7 @@ const uint8_t *ui_text_atlas(const UiText *t) {
 }
 
 uint32_t ui_text_atlas_age(const UiText *t) { return t->atlas_age; }
+bool ui_text_atlas_spent(const UiText *t) { return t->atlas_full; }
 
 const uint8_t *ui_text_color(const UiText *t) { return t->color_atlas; }
 
@@ -1415,6 +1416,7 @@ const uint8_t *ui_text_atlas(const UiText *t) {
 }
 
 uint32_t ui_text_atlas_age(const UiText *t) { (void)t; return 0u; }
+bool ui_text_atlas_spent(const UiText *t) { (void)t; return false; }
 
 const uint8_t *ui_text_color(const UiText *t) { (void)t; return NULL; }
 

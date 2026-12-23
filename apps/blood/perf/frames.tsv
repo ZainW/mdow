@@ -29,3 +29,4 @@ fr24 fold ASCII without looking for graphemes	find looked for a grapheme's end a
 fr25 hand over again a frame that looks like the last one	a frame declared the same was still projected and encoded	sidebar sweep, live, Minstr (f1 to f2, median 5)	348.06	290.05	yes
 fr26 look for a row's place from the last one found	each row, text and anchor searched the declaration from its start	sidebar sweep, live, Minstr (f2 to h12, median 5)	290.05	282.50	yes
 fr27 keep a document's short lists in no more room than they take	26,000 lists of one or two inlines each had room for four, 6 MB of the long document	PSS after the long scroll, live, MB (h12 to f5, median 5)	67.8	60.9	yes
+fr28 tell the host when a frame is the one it shows	the host shaped and sorted every frame before it could see that it equals the last	sidebar sweep, live, Minstr (m2 to s1, median 5)	260.10	240.61	yes

@@ -399,6 +399,13 @@ a copy of the last frame's instances (`Kept`) and doesn't draw one that equals t
 commits only the request for the next refresh, so an animating app stays in step. X11 windows and
 headless ones draw every frame, as before.
 
+A frame the toolkit knows to be the same doesn't get that far. Where a rebuild declared what is on
+screen and is shown as the last frame was (`same_shown`, `slab/same_decl.blood`), it is neither
+projected nor encoded: `ShellCore.encode_again` hands the last buffers over. If those are also what the
+last present left on the screen, `present_frame` has the bit `UI_PRESENT_SAME`, and the host shows its
+frame again (`ui_gpu_show_again`) without shaping or sorting anything to compare. The bit is only a
+hint. Frames that the toolkit can't tell are the same still go through the comparison.
+
 ## Shaders by what a frame draws (`linux/shaders.wgsl.inc`, `wgpu_linux.c`)
 
 Checking the whole shader file and making six pipelines took the card's thread longer than anything
@@ -519,3 +526,5 @@ included from `wayland_linux.c`.
 - `blood_ui_trim_memory` (Linux) gives free memory back to the system and has glibc go on doing so. The text atlas
   isn't cleared when it's made: `calloc` and a new texture are clear already.
 - `takes_input` looks a node up in the marks once for what was two searches.
+- `Scene.rect_near` is `rect_of` for many nodes asked for in the order they were drawn: it looks from the last one
+  found on.

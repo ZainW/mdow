@@ -190,6 +190,9 @@ pub struct ShellCore {
     priv loose_applied: bool = false
     /// Whether `fb` holds the last frame, and the theme it was encoded in is the light one.
     priv encoded: Option<bool> = .None
+    /// The sidebar's width the frame in `fb` was presented on the screen with, as it was encoded.
+    /// `.None` before it has been, or where its text was set loose.
+    presented_as: Option<u64> = .None
 }
 
 /// Constructs a headless `ShellCore` (`handle == 0`). Live non-zero handles are only minted
@@ -249,6 +252,7 @@ pub fn ShellCore.detach_host(mut c: ui.engine.ShellCore) -> u64 {
     c.has_auto_loose = false
     c.loose_applied = false
     c.encoded = .None
+    c.presented_as = .None
     handle
 }
 
@@ -278,6 +282,7 @@ pub fn ShellCore.encode(mut c: ui.engine.ShellCore, decl: ui.engine.Decl, shown:
         c.ime_cursor = shown.ime_cursor
         c.ime_dirty = true
     }
+    c.presented_as = .None
     c.fb.ensure_for(decl, shown)
     ui.engine.encode_gpu(decl, shown, c.theme, mut c.fb)
     ui.engine.grow_vec(mut c.last_runs, c.fb.runs.cap())
@@ -290,9 +295,24 @@ pub fn ShellCore.encode(mut c: ui.engine.ShellCore, decl: ui.engine.Decl, shown:
     c.hand_over(kind, surf_changed)
 }
 
+/// Whether a present on the screen gives the host just what the last one did.
+@budget(max_heap_allocs: 0)
+fn ShellCore.presents_same(c: ui.engine.ShellCore, args: ui.engine.PresentArgs) -> bool {
+    !c.loose_applied && c.presented_as == .Some(args.sidebar_w_milli)
+}
+
+/// Notes what a present on the screen, which took `us`, left there.
+@budget(max_heap_allocs: 0)
+fn ShellCore.note_presented(mut c: ui.engine.ShellCore, args: ui.engine.PresentArgs, us: u64) {
+    c.presented_as = if us == 0u64 || c.loose_applied { .None } else { .Some(args.sidebar_w_milli) }
+}
+
 /// A frame went by that `fb` doesn't hold.
 @budget(max_heap_allocs: 0)
-fn ShellCore.skip_encode(mut c: ui.engine.ShellCore) { c.encoded = .None }
+fn ShellCore.skip_encode(mut c: ui.engine.ShellCore) {
+    c.encoded = .None
+    c.presented_as = .None
+}
 
 /// Hands the last frame over again, for one that looks just the same. False when it has to be encoded.
 @budget(max_heap_allocs: 0)

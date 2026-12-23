@@ -637,6 +637,7 @@ uint64_t ui_gpu_render_scene(
 void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
 bool ui_gpu_waits(UiGpu *) { return false; }
 bool ui_gpu_settle(UiGpu *) { return true; }
+bool ui_gpu_show_again(UiGpu *) { return false; }
 void ui_gpu_set_icon_run_prefix(UiGpu *, uint32_t) {}
 UiText *ui_gpu_text(UiGpu *) { return NULL; }
 float ui_text_measure(UiText *, float, const uint8_t *, uint64_t, float, uint32_t, const uint8_t *, uint64_t) { return 0.0f; }
@@ -2004,6 +2005,7 @@ uint64_t ui_gpu_render_scene(
 void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
 bool ui_gpu_waits(UiGpu *) { return false; }
 bool ui_gpu_settle(UiGpu *) { return true; }
+bool ui_gpu_show_again(UiGpu *) { return false; }
 void ui_gpu_set_icon_run_prefix(UiGpu *, uint32_t) {}
 UiText *ui_gpu_text(UiGpu *) { return NULL; }
 float ui_text_measure(UiText *, float, const uint8_t *, uint64_t, float, uint32_t, const uint8_t *, uint64_t) { return 0.0f; }

@@ -123,3 +123,38 @@ test "a frame handed over again is the one encoding would give" {
     let _ = again(mut w, mut sh, Page { word: true })
     assert w.slab.out.stands && up_to_date(w, sh, .Light)
 }
+
+test "only what the last present left on the screen is presented as the same" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let args = ui.engine.PresentArgs { flags: 2u64, sidebar_w_milli: 0u64 }
+    let _ = again(mut w, mut sh, p)
+    assert !sh.core.presents_same(args)
+    // The host drew nothing.
+    sh.core.note_presented(args, 0u64)
+    let _ = again(mut w, mut sh, p)
+    assert !sh.core.presents_same(args)
+    sh.core.note_presented(args, 1u64)
+    let _ = again(mut w, mut sh, p)
+    assert sh.core.presents_same(args)
+    assert !sh.core.presents_same(ui.engine.PresentArgs { sidebar_w_milli: 256u64, ..args })
+    // Another page, and back to the first, which isn't on the screen either.
+    let _ = again(mut w, mut sh, Page { word: true })
+    let _ = again(mut w, mut sh, p)
+    assert !sh.core.presents_same(args)
+    // Text on its way is drawn loose, and once it rests it isn't.
+    sh.core.sync_moving_run_loose(true)
+    let r = std.simd.f32x4.to_array(sh.core.fb.runs[0].rect)
+    sh.core.fb.runs[0] = ui.engine.TextRun { rect: std.simd.f32x4.from_array([r[0] + 5.0, r[1], r[2], r[3]]), ..sh.core.fb.runs[0] }
+    sh.core.sync_moving_run_loose(true)
+    assert sh.core.loose_applied
+    sh.core.note_presented(args, 1u64)
+    sh.core.restore_auto_loose()
+    assert !sh.core.presents_same(args)
+    // One that went by unencoded.
+    sh.core.note_presented(args, 1u64)
+    assert sh.core.presents_same(args)
+    sh.core.skip_encode()
+    assert !sh.core.presents_same(args)
+}
