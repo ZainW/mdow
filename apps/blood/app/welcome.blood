@@ -48,7 +48,7 @@ priv fn recent(s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg
                     let item: view mdow.sidebar.Recent = s.sidebar.recents[items[i]]
                     v.stack("welcome-recent-$i", ui.Box {}) { mut v =>
                         let st = v.style(ui.Style { fade_enter: true, ..surface(p, v.scope_id()) })
-                        kit.press(mut v, .Welcome(.Open(item.path.clone())), item.label, 0, item.detail)
+                        kit.press(mut v, .Welcome(.Open(item.path.clone())), item.label, 0, item.path)
                         v.col("face", ui.Box { style: st, pad: ui.Insets.xy(12.0, 10.0), gap: 4.0 }) { mut v =>
                             v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                                 kit.icon(mut v, "icon", item.glyph, 14.0, p.tertiary)

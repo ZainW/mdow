@@ -28,3 +28,18 @@ test "welcome_stacks_the_actions_and_opens_a_recent_document" {
         assert r.state().here().path() == .Some(path)
     }
 }
+
+test "a_recent_card_says_its_path" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let path = temp.join("README.md")?
+        let r = sidebar_rig([path.clone()])?
+        defer r.close()
+        r.side_msg(.Run(.NewTab))
+        r.frame(0.0)
+        r.frame(1.0)
+        assert r.side_says("welcome-recent-0").contains(path)
+    }
+}
