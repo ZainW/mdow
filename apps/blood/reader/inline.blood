@@ -103,6 +103,8 @@ pub fn flatten(inlines: [doc.Inline], st: InlineStyle) -> Flat {
     }
     out.links.retain { l => l.range.start < len }
     for l in mut out.links { l.range.end = std.num.min(l.range.end, len) }
+    out.strikes.retain { r => r.start < len }
+    for r in mut out.strikes { r.end = std.num.min(r.end, len) }
     out.raised.retain { r => r.range.start < len }
     for r in mut out.raised { r.range.end = std.num.min(r.range.end, len) }
     out

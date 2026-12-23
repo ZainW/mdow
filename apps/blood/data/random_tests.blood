@@ -1,0 +1,96 @@
+/// Search and the order of names, over random text. Sampled, not proved.
+namespace data.fold
+
+priv const BITS: [str; 37] = ["e\u{301}\u{302}", "e\u{323}\u{301}", "é\u{302}", "a", "a", "A", "b", "B", "c", "é", "e\u{301}", "e", "E", "É", "ê", "ệ", "ö", "O", "o", "ß", "s", "S", " ", "\n", "\r\n", "1", "ａ", "Σ", "ς", "σ", "가", "ㄱ", "日", "😺", "ı", "I", "i"]
+
+priv fn any_text(mut t: std.Tape, most: u64) -> str {
+    let out = ""
+    for _ in 0..t.pick(most) { out.push(BITS[t.pick(BITS.len())]) }
+    out
+}
+
+/// Every run of whole characters that folds to what the query folds to, from the left, none over
+/// another. A letter that folds to two (ß) and a line end of two (\r\n) can match in part, which
+/// this doesn't try.
+priv fn plainly(text: str, query: str) -> Vec<Range> {
+    let strip = !accented(query)
+    let q = fold(query, strip, false).text
+    let out: Vec<Range> = []
+    let i: u64 = 0
+    while i < text.len() && !q.is_empty() {
+        let end = i
+        let hit = false
+        while end < text.len() && !hit {
+            end = text.next_grapheme(end)
+            hit = fold(text[i..end], strip, false).text == q
+        }
+        if hit { out.push(Range { start: i, end }); i = end } else { i = text.next_grapheme(i) }
+    }
+    out
+}
+
+priv fn simple(s: str) -> str { s.replace("ß", "s").replace("\r\n", "\n") }
+
+test "find finds what a plain search does" (seed: u64) {
+    verify.compare<(str, str), Vec<Range>>(
+        .{ name: "find", seed, trials: 300 },
+        { mut t: std.Tape => (simple(any_text(mut t, 24)), simple(any_text(mut t, 4))) }
+        { x: (str, str) => (Fold {}).find(x.0, x.1) }
+        { x: (str, str) => plainly(x.0, x.1) }
+    )
+}
+
+test "what find gives is whole characters, in order" (seed: u64) {
+    verify.property(.{ name: "find places", seed, trials: 300 }) { mut t =>
+        let text = any_text(mut t, 30)
+        let query = any_text(mut t, 5)
+        let turkic = t.bool()
+        t.show("text", text)
+        t.show("query", query)
+        let from: u64 = 0
+        let good = true
+        for r in (Fold { turkic }).find(text, query) {
+            if r.start < from || r.end <= r.start || r.end > text.len() || !text.is_char_boundary(r.start) || !text.is_char_boundary(r.end) { good = false }
+            from = r.end
+        }
+        good
+    }
+}
+
+priv fn any_name(mut t: std.Tape) -> str {
+    let bits = ["a", "A", "b", "é", "e\u{301}", "e", "0", "00", "1", "2", "10", "9", "99999999999999999999999", " ", "-", "_", ".", "日", "เ", "ก", "ä", "z", "\u{301}", "😺"]
+    let out = ""
+    // Names much alike, now and then: the same letters, other accents.
+    let like = ["e", "é", "ê", "e\u{300}", "E"]
+    let alike = t.pick(3) == 0
+    for _ in 0..t.pick(5) { out.push(if alike { like[t.pick(like.len())] } else { bits[t.pick(bits.len())] }) }
+    out
+}
+
+test "names have one order" (seed: u64) {
+    verify.property(.{ name: "names", seed, trials: 600 }) { mut t =>
+        let a = any_name(mut t)
+        let b = any_name(mut t)
+        let c = any_name(mut t)
+        t.show("a", a)
+        t.show("b", b)
+        t.show("c", c)
+        let ab = data.collate.compare_names(a, b)
+        let ba = data.collate.compare_names(b, a)
+        let bc = data.collate.compare_names(b, c)
+        let ac = data.collate.compare_names(a, c)
+        let mirrored = match ab { .Less => ba is .Greater, .Greater => ba is .Less, .Equal => ba is .Equal && a == b }
+        mirrored && (!(ab is .Less) || !(bc is .Less) || ac is .Less)
+    }
+}
+
+test "numbers in names go by their value" (seed: u64) {
+    verify.property(.{ name: "numbers", seed, trials: 300 }) { mut t =>
+        let x = t.pick(2_000_000)
+        let y = t.pick(2_000)
+        t.show("x", x)
+        t.show("y", y)
+        let got = data.collate.compare_names("file$x.md", "file$y.md")
+        if x < y { got is .Less } else if x > y { got is .Greater } else { got is .Equal }
+    }
+}

@@ -31,6 +31,12 @@ test "headings_get_unique_slugs_and_rows" {
     assert d.anchors.get("usage")? == 3
 }
 
+test "a heading that looks like another's numbered link gets its own" {
+    let d = parse_markdown("# a\n# a\n# a-1\n# a\n", "/d/a.md")
+    assert [h.slug.clone() for h in d.headings] == ["a", "a-1", "a-1-1", "a-2"]
+    for h in d.headings { assert d.anchors.get_cloned(h.slug) == .Some(h.row) }
+}
+
 test "headings_name_themselves_without_their_pictures" {
     let d = read("# ![logo](logo.png) Mdow\n\n## ![only](a.png)\n")
     assert d.headings.len() == 2
