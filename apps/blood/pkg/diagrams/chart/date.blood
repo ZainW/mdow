@@ -59,6 +59,7 @@ priv struct DateFields {
     priv wd: i64 = 0
 }
 
+@inline(never)
 priv fn date_fields(t: f64) -> DateFields {
     let day = (t / DAY).floor().to_i64()
     let rest = (t - day.to_f64() * DAY).max(0.0).to_i64()
@@ -119,6 +120,7 @@ priv fn parse_date(s: str, format: str) -> Option<f64> {
     .None
 }
 
+@inline(never)
 priv fn date_number(s: str, mut pos: u64, max: u64) -> Option<i64> {
     let start = pos
     let n: i64 = 0

@@ -240,6 +240,7 @@ pub fn Dim.min(a: Dim, b: Dim) -> Dim {
 }
 
 /// `max(self, 0)`.
+@inline(never)
 pub fn Dim.clamp_nonneg(d: Dim) -> Dim { d.max(Dim.zero()) }
 
 pub fn Dim.is_nan(d: Dim) -> bool { d.nan }
@@ -322,6 +323,7 @@ pub fn Dim.in_em(d: Dim, unit: str) -> Option<Dim> {
 }
 
 /// Shortest decimal form for SVG attributes.
+@inline(never)
 pub fn Dim.to_svg_string(d: Dim) -> str { d.to_dec_string() }
 
 priv fn pow2(bits: u64) -> std.bigint.BigInt { std.bigint.BigInt.one().shl(bits) }

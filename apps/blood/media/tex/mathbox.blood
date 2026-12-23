@@ -61,6 +61,7 @@ pub fn MathBox.rule(width: Dim, height: Dim, depth: Dim) -> MathBox {
 }
 
 /// Horizontal kern.
+@inline(never)
 pub fn MathBox.kern(width: Dim) -> MathBox {
     MathBox { width: width.clone(), height: Dim.zero(), depth: Dim.zero(), italic: Dim.zero(), shift: Dim.zero(), content: .Kern(width.clone()) }
 }

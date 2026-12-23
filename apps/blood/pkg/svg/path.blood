@@ -117,7 +117,7 @@ priv fn read_flag(data: [u8], pos: u64, end: u64) -> Option<(bool, u64)> {
     }
 }
 
-@inline
+@inline(never)
 priv fn read_num(data: [u8], pos: u64, end: u64) -> Option<(f64, u64)> {
     let i = skip_ws_comma(data, pos, end)
     parse_f64_at(data, i, end)

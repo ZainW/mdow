@@ -5,6 +5,7 @@ pub fn Color.alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }
 
+@inline(never)
 pub fn Color.to_oklab(c: Color) -> (f32, f32, f32) {
     let l = (0.41222147*c.r + 0.53633255*c.g + 0.051445995*c.b).cbrt()
     let m = (0.2119035*c.r + 0.6806995*c.g + 0.10739696*c.b).cbrt()
@@ -60,6 +61,7 @@ priv fn oklab_overflow(ll: f64, a: f64, b: f64, alpha: f32) -> Color {
     }
 }
 
+@inline(never)
 priv fn oklch(l: f32, c: f32, h: f32) -> Color {
     if c == 0.0 { return from_oklab(l, 0.0, 0.0, 1.0) }
     let radians = h * 0.017453292519943295

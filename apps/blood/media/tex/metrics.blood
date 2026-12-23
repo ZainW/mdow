@@ -170,9 +170,11 @@ pub fn MathParams.scale(p: MathParams, style: MathStyle) -> Dim {
 }
 
 /// Em width at `style`.
+@inline(never)
 pub fn MathParams.em(p: MathParams, style: MathStyle) -> Dim { p.quad.mul(p.scale(style)) }
 
 /// One mu at `style` (1/18 em).
+@inline(never)
 pub fn MathParams.mu(p: MathParams, style: MathStyle) -> Dim { p.em(style).div(Dim.from_i64(18)) }
 
 /// Array rule thickness (0.04 em at `style`).

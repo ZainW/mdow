@@ -307,6 +307,7 @@ pub fn App.tab_mut<R>(mut s: App, change: |mut Tab| -> R) -> R {
 }
 
 /// The pane in front.
+@inline(never)
 pub fn App.here(s: App) -> view Pane from { s } { s.tabs[s.front()].pane() }
 
 /// Where pane `id` is: its tab's place, and its own in that.

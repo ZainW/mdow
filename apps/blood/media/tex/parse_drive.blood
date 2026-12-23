@@ -180,8 +180,10 @@ priv fn FrameKind.scripts(move nucleus: MathNode) -> FrameKind {
     .Scripts(ScriptState { nucleus: .Some(nucleus), sub: .None, sup: .None, sup_from_prime: false, phase: .Scan })
 }
 
+@inline(never)
 priv fn internal(what: str) -> ParseError { .Malformed("internal: $what") }
 
+@inline(never)
 priv fn take_node(mut ready: Option<MathNode>) -> MathNode fails { ParseError } {
     let .Some(node) = std.mem.take(mut ready) else { fail internal("missing child value") }
     node

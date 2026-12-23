@@ -18,12 +18,14 @@ pub fn Canvas.fill(mut c: Canvas, move points: Vec<Point>, color: Color) {
     }
 }
 
+@inline(never)
 pub fn Canvas.stroke(mut c: Canvas, move points: Vec<Point>, closed: bool, width: f32, color: Color) {
     if points.len() >= 2 {
         c.ops.push(Path { points, color, fill: false, closed, width, cap: .Round })
     }
 }
 
+@inline(never)
 pub fn Canvas.shape(mut c: Canvas, move points: Vec<Point>, fill: Color, border: Color, width: f32) {
     c.fill(points.clone(), fill)
     c.stroke(move points, true, width, border)
@@ -74,6 +76,7 @@ pub fn Canvas.label(mut c: Canvas, m: Measured, ctr: Point, font: Font, color: C
     c.label_at(m, at, font, color, align)
 }
 
+@inline(never)
 pub fn Canvas.label_at(mut c: Canvas, m: Measured, at: Point, font: Font, color: Color, align: Anchor) {
     if m.text.is_empty() { return }
     c.labels.push(Label {

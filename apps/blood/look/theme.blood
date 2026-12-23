@@ -220,6 +220,7 @@ priv fn legible_on(color: ui.Color, surfaces: ui.Color -> Vec<ui.Color>, target:
 
 priv fn rgba(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
 
+@inline(never)
 priv fn srgb(r: f32, g: f32, b: f32, a: f32) -> ui.Color { rgba((byte_of(r) << 16) | (byte_of(g) << 8) | byte_of(b), a) }
 
 /// Mdow's own light or dark palette.

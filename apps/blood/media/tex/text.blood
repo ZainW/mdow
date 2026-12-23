@@ -35,6 +35,7 @@ priv struct TextControl {
 /// Whitespace in text (spec 2.1 `space`).
 priv fn is_text_space(c: u32) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0xb || c == 0xc }
 
+@inline(never)
 priv fn char_at(raw: str, i: u64) -> Option<u32> {
     if i >= raw.len() { return .None }
     .Some(std.text.decode_char(raw, i).c)

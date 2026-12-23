@@ -166,6 +166,7 @@ priv struct XyPlot {
 }
 
 // u is in points along the bands. Normalize the value in f64 even for a span wider than f32.
+@inline(never)
 priv fn XyPlot.point(plot: XyPlot, u: f32, value: f32) -> Point {
     let v = if plot.span > 0.0 { ((value.to_f64() - plot.lo) / plot.span).clamp(0.0, 1.0).to_f32() } else { 0.0 }
     let r = plot.bounds

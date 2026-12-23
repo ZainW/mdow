@@ -144,6 +144,7 @@ fn charter(fonts: str, bold: bool, italic: bool) -> str {
     else if italic { "${fonts}/Charter-Italic.ttf" } else { "${fonts}/Charter-Regular.ttf" }
 }
 
+@inline(never)
 fn face_with(mut sh: ui.Window, slot: u8, spec: str, weight: u8, features: str) -> bool needs { ui.WindowHost } {
     if !sh.font(slot, spec, weight) { return false }
     sh.font_features(slot, features)

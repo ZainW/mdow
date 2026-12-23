@@ -71,6 +71,7 @@ priv fn arc(c: Point, rx: f32, ry: f32, a0: f32, a1: f32, steps: u64) -> Vec<Poi
     pts
 }
 
+@inline(never)
 priv fn ellipse(c: Point, rx: f32, ry: f32) -> Vec<Point> {
     let pts = arc(c, rx, ry, 0.0, 360.0, 48)
     pts.truncate(48)

@@ -43,14 +43,17 @@ pub fn list(move entries: Vec<std.json.Value>) -> std.json.Value {
 
 pub fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
 
+@inline(never)
 pub fn text(v: std.json.Value, key: str) -> Option<str> {
     v.get_view(key)?.as_str()
 }
 
+@inline(never)
 pub fn string(v: std.json.Value, key: str) -> str { text(v, key) ?? "" }
 
 pub fn flag(v: std.json.Value, key: str) -> bool { field(v, key).as_bool() ?? false }
 
+@inline(never)
 pub fn array(v: std.json.Value, key: str) -> Vec<std.json.Value> {
     let out: Vec<std.json.Value> = []
     if v.get_view(key) is .Some(a) && a.is_array() {
@@ -686,6 +689,7 @@ pub struct Output {
     pub checks: Vec<Check> = []
 }
 
+@inline(never)
 pub fn Output.reply(mut out: Output, to: Waiter, move result: Result<std.json.Value, str>) {
     out.landed.push(.Reply { key: to.key, ticket: to.ticket, result })
 }

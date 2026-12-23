@@ -4,6 +4,7 @@ namespace data.space
 
 pub fn trim(s: str) -> str { trim_view(s).to_owned() }
 
+@inline(never)
 pub fn trim_view(s: str) -> view str {
     let from = first_word(s, 0)
     s[from..last_word(s, from)]

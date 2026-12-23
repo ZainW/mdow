@@ -211,4 +211,5 @@ pub fn Message.encode(m: Message, serial: u32) -> Vec<u8> fails { Bad } {
     out
 }
 
+@inline(never)
 priv fn field(code: u8, move v: Value) -> Value { .Struct([.Byte(code), variant(move v)]) }

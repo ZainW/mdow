@@ -22,6 +22,7 @@ priv fn is_xml_ws(b: u8) -> bool {
 }
 
 /// Trims ASCII XML whitespace from both ends of a span.
+@inline(never)
 priv fn trim_span(data: [u8], s: Span) -> Span {
     let a = s.start
     let b = s.end
@@ -31,7 +32,7 @@ priv fn trim_span(data: [u8], s: Span) -> Span {
 }
 
 /// Exact byte equality between a span in `data` and an ASCII string literal.
-@inline
+@inline(never)
 priv fn span_eq(data: [u8], s: Span, lit: str) -> bool {
     let lb: [u8] = lit
     if s.end - s.start != lb.len { return false }
@@ -39,7 +40,7 @@ priv fn span_eq(data: [u8], s: Span, lit: str) -> bool {
 }
 
 /// Case-insensitive ASCII equality between a span and a lowercase ASCII literal.
-@inline
+@inline(never)
 priv fn span_eq_ascii_lower(data: [u8], s: Span, lower: str) -> bool {
     let n = s.end - s.start
     if n != lower.len() { return false }
@@ -55,6 +56,7 @@ priv fn span_eq_ascii_lower(data: [u8], s: Span, lower: str) -> bool {
 }
 
 /// Returns true if `data[s]` starts with `prefix` (ASCII lowercase match).
+@inline(never)
 priv fn span_starts_with_lower(data: [u8], s: Span, prefix: str) -> bool {
     let pn = prefix.len()
     if s.end - s.start < pn { return false }
@@ -264,7 +266,7 @@ priv fn scale_pow10(v: f64, exp: i64) -> f64 {
     scale_pow10_slow(v, exp)
 }
 
-@inline
+@inline(never)
 priv fn skip_ws_comma(data: [u8], pos: u64, end: u64) -> u64 {
     let i = pos
     while i < end && is_xml_ws(data[i]) { i += 1 }

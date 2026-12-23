@@ -48,6 +48,7 @@ pub struct Api {}
 
 pub fn Api.new() -> Api { Api {} }
 
+@inline(never)
 priv fn field(v: std.json.Value, key: str) -> Option<str> {
     v.get_view(key)?.as_str()
 }

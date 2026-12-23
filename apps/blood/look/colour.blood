@@ -51,6 +51,7 @@ pub fn over(top: ui.Color, bottom: ui.Color) -> ui.Color {
     ui.Color { r: laid(top.r, top.a, bottom.r, bottom.a, a), g: laid(top.g, top.a, bottom.g, bottom.a, a), b: laid(top.b, top.a, bottom.b, bottom.a, a), a }
 }
 
+@inline(never)
 priv fn laid(t: f32, ta: f32, b: f32, ba: f32, a: f32) -> f32 {
     srgb_decode((srgb_encode(t) * ta + srgb_encode(b) * ba * (1.0 - ta)) / a)
 }
@@ -62,6 +63,7 @@ pub fn contrast(a: ui.Color, b: ui.Color) -> f64 {
     (std.f64.max(la, lb) + 0.05) / (std.f64.min(la, lb) + 0.05)
 }
 
+@inline(never)
 priv fn to_oklab(c: ui.Color) -> [f32; 3] {
     let l = std.f32.cbrt(0.41222147 * c.r + 0.53633255 * c.g + 0.051445995 * c.b)
     let m = std.f32.cbrt(0.2119035 * c.r + 0.6806995 * c.g + 0.10739696 * c.b)

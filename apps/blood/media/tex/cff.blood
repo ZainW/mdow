@@ -228,12 +228,14 @@ priv struct Run {
 priv fn wrap(v: i64) -> i64 { v.to_i32().to_i64() }
 
 /// 16.16 to whole font units, as skrifa's unscaled sink does it.
+@inline(never)
 priv fn units(coord: i64) -> i32 {
     let ab = coord * 0x400
     let a = wrap((ab + 0x8000 - (if ab < 0 { 1 } else { 0 })) >> 16)
     (a >> 10).to_i32()
 }
 
+@inline(never)
 priv fn Run.get_fixed(r: Run, i: u64) -> i64 {
     if i >= MAX_STACK { return 0 }
     if r.fixed[i] { r.values[i] } else { wrap(r.values[i] << 16) }
@@ -594,6 +596,7 @@ pub fn Cff.outline(c: Cff, file: [u8], gid: u64) -> (Vec<PathCmd>, bool) {
     (std.mem.take(mut run.out), whole)
 }
 
+@inline(never)
 priv fn push_coord(mut d: str, v: i32) {
     d.push_i64(v.to_i64())
     d.push(".0")

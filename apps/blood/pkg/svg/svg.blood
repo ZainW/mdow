@@ -293,6 +293,7 @@ priv fn ancestor_contains(ctx: Context, pos: u64) -> bool {
     }
 }
 
+@inline(never)
 priv fn find_attr(data: [u8], attrs: [XmlAttr], target: str) -> Option<Span> {
     for a in attrs {
         let ln = local_name(data, a.name)
@@ -926,6 +927,7 @@ priv fn paint_path(
     if x0 < x1 { let _ = spend(mut ctx, (x1 - x0) * (y1 - y0) * each) }
 }
 
+@inline(never)
 priv fn attr_len(data: [u8], attrs: [XmlAttr], name: str, ref_len: f64, em: f64, fallback: f64) -> f64 {
     match find_attr(data, attrs, name) {
         .Some(s) => parse_length_em(data, s, ref_len, em, fallback)

@@ -512,6 +512,7 @@ priv fn out_set_byte(mut o: Out, i: u64, v: u8) {
     o.data.set(i, v)
 }
 
+@inline(never)
 priv fn out_repeat(mut o: Out, b: u8, count: u64) {
     if count == 0u64 { return }
     o.data.resize(o.data.len() + count, b)

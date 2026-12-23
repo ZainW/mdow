@@ -165,6 +165,7 @@ priv fn ends_with_entity(s: str) -> bool {
 pub struct Cur { priv s: str, priv i: u64 = 0 }
 
 pub fn Cur.new(s: str) -> Cur { Cur { s:s.clone() } }
+@inline(never)
 pub fn Cur.rest(c: Cur) -> view str from { c } { c.s[c.i..c.s.len()] }
 pub fn Cur.done(c: Cur) -> bool { c.i >= c.s.len() }
 pub fn Cur.peek(c: Cur) -> Option<u32> {
@@ -175,9 +176,11 @@ pub fn Cur.peek2(c: Cur) -> Option<u32> {
     let at = c.i+c.s.decode_char(c.i).len
     if at == c.s.len() { .None } else { .Some(c.s.decode_char(at).c) }
 }
+@inline(never)
 pub fn Cur.bump(mut c: Cur) {
     if !c.done() { c.i += c.s.decode_char(c.i).len }
 }
+@inline(never)
 pub fn Cur.eat(mut c: Cur,t: str) -> bool {
     if !c.rest().starts_with(t) { return false }
     c.i += t.len()

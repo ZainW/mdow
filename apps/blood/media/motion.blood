@@ -91,6 +91,7 @@ priv fn frame_of(file: [u8], w: u64, h: u64) -> Option<Vec<u8>> {
 
 // MARK: GIF
 
+@inline(never)
 priv fn u16_at(bytes: [u8], at: u64) -> u64 { bytes[at].to_u64() | (bytes[at + 1].to_u64() << 8) }
 
 /// Past the length-prefixed blocks at `at` and the empty one that ends them.
@@ -357,8 +358,10 @@ priv fn blend_byte(v: f32) -> u8 { (std.f32.min(std.f32.max(v, 0.0), 1.0) * 255.
 
 priv const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
+@inline(never)
 priv fn be32_at(bytes: [u8], at: u64) -> u64 { be16_at(bytes, at) << 16 | be16_at(bytes, at + 2) }
 
+@inline(never)
 priv fn be16_at(bytes: [u8], at: u64) -> u64 { (bytes[at].to_u64() << 8) | bytes[at + 1].to_u64() }
 
 priv fn push_chunk(mut file: Vec<u8>, kind: [u8], body: [u8]) {

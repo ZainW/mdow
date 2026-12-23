@@ -26,11 +26,13 @@ priv fn data_cells(rows: [EnvRow]) -> Vec<u64> fails { Error } {
     out
 }
 
+@inline(never)
 priv fn sep_row(depth: Dim) -> MathBox {
     MathBox { width: Dim.zero(), height: Dim.zero(), depth: depth.clone(), italic: Dim.zero(), shift: Dim.zero(), content: .Empty }
 }
 
 /// `children` side by side, as tall and deep as `h` and `d` say.
+@inline(never)
 priv fn packed_as(move children: Vec<MathBox>, move h: Dim, move d: Dim) -> MathBox {
     let packed = MathBox.hpack(move children)
     MathBox { width: packed.width.clone(), height: h, depth: d, italic: Dim.zero(), shift: Dim.zero(), content: std.mem.replace(mut packed.content, .Empty) }

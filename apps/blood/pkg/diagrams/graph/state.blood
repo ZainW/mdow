@@ -64,6 +64,7 @@ priv fn parse_state(kind: str, header: SourceLine, body: [SourceLine], max_items
     p.d
 }
 
+@inline(never)
 priv fn state_budget(mut p: StateParser, count: u64 = 1) -> bool {
     let used = p.d.states.len() + p.d.edges.len() + p.d.composites.len()
     if p.limit.is_none() && used + count > p.max_items {

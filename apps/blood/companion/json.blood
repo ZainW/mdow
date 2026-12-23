@@ -7,11 +7,13 @@ pub fn at(v: Option<view std.json.Value>, key: str) -> Option<view std.json.Valu
 }
 
 /// The text at `key`, when there is some there.
+@inline(never)
 pub fn text(v: std.json.Value, key: str) -> Option<str> {
     if v.get_view(key) is .Some(f) { f.as_str() } else { .None }
 }
 
 /// The text at `key`, or "".
+@inline(never)
 pub fn word(v: std.json.Value, key: str) -> str { text(v, key) ?? "" }
 
 /// An object of these members.

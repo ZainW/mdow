@@ -11,6 +11,7 @@ pub struct PopupItem {
     pub sub: Vec<PopupItem> = []
 }
 
+@inline(never)
 pub fn PopupItem.new(id: str, title: str) -> PopupItem {
     PopupItem { id: id.clone(), title: title.clone() }
 }

@@ -82,7 +82,7 @@ priv fn ans_close(mut o: Out, tag: Tag, mut attrs: AnsStyle) {
 
 /// First byte outside an ordinary ASCII run. The wrapper stops at spaces;
 /// width and control filtering can pass them through with printable text.
-@inline @overflow(wrap)
+@inline(never) @overflow(wrap)
 priv fn ans_ascii_end(s: [u8], from: u64, low: u8) -> u64 {
     let at: u64 = from
     while s.len - at >= 32u64 { let v = std.simd.u8x32.load(s, at); let m: u64 = ((v < low) | (v >= 127u8)).bitmask().to_u64(); if m != 0u64 { return at + m.trailing_zeros() }; at += 32u64 }
@@ -100,7 +100,7 @@ priv fn ans_esc_end(bs: [u8], at: u64) -> u64 {
     ansi.sequence_end(bs, at)
 }
 
-@inline @overflow(wrap)
+@inline(never) @overflow(wrap)
 priv fn ans_ctrl_at(bs: [u8], from: u64, allow_nl: bool) -> u64 {
     let n: u64 = bs.len; let i: u64 = from
     while n - i >= 32u64 {

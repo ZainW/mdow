@@ -24,6 +24,7 @@ priv fn lay_box(mut e: Engine, f: MathFont, node: MathNode, style: MathStyle, de
 }
 
 /// Lay `node` out as a child and queue it.
+@inline(never)
 priv fn lay_kid(mut e: Engine, f: MathFont, node: MathNode, style: MathStyle, depth: u64, mut k: Kids) fails { Error } {
     k.items.push(lay_item(mut e, f, node, style, depth + 1)?)
 }

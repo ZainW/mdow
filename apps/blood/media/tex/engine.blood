@@ -107,6 +107,7 @@ priv struct Kids {
     i: u64 = 0
 }
 
+@inline(never)
 priv fn take_item(mut k: Kids) -> Item fails { Error } {
     if k.i >= k.items.len() { fail Error.Unsupported("internal: layout child missing") }
     let at = k.i
@@ -114,6 +115,7 @@ priv fn take_item(mut k: Kids) -> Item fails { Error } {
     std.mem.replace(mut k.items[at], Item { bx: MathBox.empty(), class: .None })
 }
 
+@inline(never)
 priv fn take_box(mut k: Kids) -> MathBox fails { Error } {
     let it = take_item(mut k)?
     it.bx

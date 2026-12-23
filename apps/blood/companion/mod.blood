@@ -28,6 +28,7 @@ pub struct Settings {
     pub commands: Map<str, str> = Map.new<str, str>()
 }
 
+@inline(never)
 pub fn Settings.of(p: data.prefs.Prefs) -> Settings {
     Settings {
         model: p.companion_model.clone()

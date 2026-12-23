@@ -206,13 +206,16 @@ priv fn resolve_props(data: [u8], sheet: Sheet, at: u64, attrs: [XmlAttr], mut i
 }
 
 /// A property's value, when it has one to apply: `inherit` keeps what's there already.
+@inline(never)
 priv fn prop_value(data: [u8], p: Props, id: u64) -> Option<Span> {
     let v = trim_span(data, prop_get(p, id)?)
     if v.is_empty() || span_eq_ascii_lower(data, v, "inherit") { .None } else { .Some(v) }
 }
 
+@inline(never)
 priv fn is_word(data: [u8], v: Span, lower: str) -> bool { span_eq_ascii_lower(data, v, lower) }
 
+@inline(never)
 priv fn is_initial(data: [u8], v: Span) -> bool { span_eq_ascii_lower(data, v, "initial") }
 
 /// An opacity, `0.5` or `50%`, or `fallback`.

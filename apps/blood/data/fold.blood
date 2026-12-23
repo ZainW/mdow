@@ -121,6 +121,7 @@ priv const MID: u64 = 0xffffffffffffffff
 priv const LIG: u64 = MID-1
 priv struct Folded { priv text: str = "", priv offsets: Vec<u64> = [] }
 
+@inline(never)
 priv fn emit(mut out: Folded, at: u64, c: u32) {
     out.offsets.push(at)
     out.text.push_scalar(c)
