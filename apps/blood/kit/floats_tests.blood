@@ -210,7 +210,7 @@ test "a tip follows the pointer onto a control and goes with a press or the poin
     w.input_with(mut s, .Move { x: r.x + 5.0, y: r.y + 5.0 }, deck_draw, deck_on)
     deck_step(mut w, s)
     assert s.tips.target == id.bits && s.tips.anchor == r && s.tips.text == "Refresh" && s.tips.keys.len() == 2 && !s.tips.at_once
-    let tip = ui.key("root").child("kit-tip").index(id.bits)
+    let tip = ui.key("root").child("kit-tip-${id.bits}")
     assert w.rect_of(tip) is .None && s.tips.show_ns == 500_000_000
     w.input_with(mut s, .Tick { now_ns: 500_000_000 }, deck_draw, deck_on)
     w.invalidate()

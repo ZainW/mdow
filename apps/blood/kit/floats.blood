@@ -339,7 +339,7 @@ pub fn help_tip<Msg>(mut v: ui.View<Msg>, look: kit.HelpLook, t: kit.Tips) {
         shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: look.shadow
         offset_x: at.x, offset_y: if at.above { at.y - h } else { at.y }
     })
-    // A fresh node for each control, as in `tips`.
+    // A fresh node for each control, so one tip's wait is never another's.
     v.stack("kit-tip-${t.target}", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
         v.decorative()
         kit.paint_laid(mut v, words, none, ty, look.ink, l, 7.0, 4.0, kit.Range {}, ui.Color.clear())
