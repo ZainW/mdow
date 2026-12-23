@@ -76,6 +76,33 @@ fn paragraphs(n: u64) -> str {
     out
 }
 
+test "the_header_stays_clear_of_the_windows_own_buttons" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        // Three buttons, 46 points each, at the end, and then room at the start.
+        let (left, more) = (r.settings_rect("sidebar-toggle").x, r.settings_rect("more"))
+        let right = more.x + more.w
+        for (start, end) in [(0.0f32, 138.0f32), (90.0f32, 0.0f32)] {
+            r.update { mut _, mut s, mut _ => s.controls = Controls { start, end } }
+            r.frame(TURN)
+            let more = r.settings_rect("more")
+            assert r.settings_rect("sidebar-toggle").x == left + start
+            assert more.x + more.w == right - end
+            assert right - end <= 1100.0 - end
+            // The menu still hangs from its button.
+            assert r.click("more")
+            r.frame(TURN)
+            let menu = r.settings_rect("menu")
+            assert menu.x < more.x + more.w && menu.x + menu.w > more.x && menu.x + menu.w <= 1100.0
+            r.strike(.Escape)
+        }
+    }
+}
+
 test "links_open_documents_in_place_and_back_returns" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?

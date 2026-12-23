@@ -182,6 +182,11 @@ pub struct Faces {
     pub code: data.prefs.CodeFont = .GeistMono
 }
 
+/// What the window's own buttons take of the header at its start and at its end: nothing where the
+/// desktop draws them on a frame of its own, or not at all.
+@derive(Copy)
+pub struct Controls { pub start: f32 = 0.0, pub end: f32 = 0.0 }
+
 pub struct App {
     /// This window's id in `windows`.
     pub key: u64
@@ -254,6 +259,7 @@ pub struct App {
     pub focused: bool = false
     pub window_width: f32 = 1.0e9
     pub window_height: f32 = 800.0
+    pub controls: Controls = Controls {}
     next_id: u64 = 1
     reloads: Vec<Reload> = []
     watch_dirty: bool = true
@@ -270,7 +276,8 @@ priv const SQUEEZED_CARD: f32 = 280.0
 
 pub fn App.new(mut g: Shared, key: u64, paths: [str]) -> App needs { std.sys.Fs } {
     let prefs = g.prefs.get()
-    let s = App { key, companion: companion.Companion.new(prefs), prefs, prefs_revision: g.prefs.revision() }
+    let controls = Controls { start: if std.os.macos() { look.TRAFFIC_LIGHTS_WIDTH - 8.0 } else { 0.0 } }
+    let s = App { key, controls, companion: companion.Companion.new(prefs), prefs, prefs_revision: g.prefs.revision() }
     let _ = s.add_tab()
     for path in paths { s.open_or_select(mut g, path) }
     s
@@ -544,7 +551,7 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
     let id = s.tabs[front].id
     if s.shown_tab != .Some(id) {
         s.shown_tab = .Some(id)
-        s.tab_drag.reveal(front, kit.tab_layout(mdow.frame.strip_width(s.window_width), s.tabs.len(), true, s.tab_drag.width_lock))
+        s.tab_drag.reveal(front, kit.tab_layout(mdow.frame.strip_width(s, s.window_width), s.tabs.len(), true, s.tab_drag.width_lock))
         changed = true
     }
     if s.find is .Some(f) && !s.tabs[front].panes.any({ p => p.id == f.pane }) {
