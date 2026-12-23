@@ -32,7 +32,7 @@ priv fn stop(s: mdow.App, image: doc.Image) -> bool {
 }
 
 /// The picture `z` names, while its document still has it.
-priv fn image(s: mdow.App, z: reader.Zoomed) -> Option<doc.Image> { reader.image(s.document(z.pane)?, z) }
+fn image(s: mdow.App, z: reader.Zoomed) -> Option<doc.Image> { reader.image(s.document(z.pane)?, z) }
 
 /// The first picture in pane `pane` that opens large, for the `image-zoom` scene.
 pub fn first(s: mdow.App, pane: u64) -> Option<reader.Zoomed> {
