@@ -1144,9 +1144,9 @@ pub fn para_with<Msg>(mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span
     let l = lay(mut v, text, spans, ty, wrap)
     let h = l.height()
     v.stack(key, ui.Box { w: .Fixed(wrap.width), h: .Fixed(h) }) { mut v =>
+        v.describe(0u8, text)
         paint_laid(mut v, text, spans, ty, color, l, 0.0, 0.0, kit.Range {}, ui.Color.clear())
         objects_of(mut v, spans, l)
     }
-    v.describe(0u8, text)
     h
 }

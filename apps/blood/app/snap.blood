@@ -48,7 +48,7 @@ priv fn role_of(role: ui.engine.Role) -> str {
 priv fn said_role(description: str) -> Option<str> {
     let end = description.find(",") ?? description.len()
     let kind: view str = description[0..end]
-    for known in ["button", "radio", "radiogroup", "combobox", "listbox", "option", "tab", "tree", "treeitem", "link", "separator"] {
+    for known in ["button", "checkbox", "combobox", "link", "listbox", "menu", "menuitem", "note", "option", "radio", "radiogroup", "separator", "slider", "tab", "tablist", "tabpanel", "tree", "treeitem"] {
         if kind == known { return .Some(known.clone()) }
     }
     if kind == "menu item" { return .Some("menuitem") }
@@ -92,8 +92,15 @@ fn tree(r: Rig, scale: f64) -> Tree {
         }
         if role == "scrollview" { role = "group" }
         if role == "group" && !label.is_empty() && (flags & ui.DISABLED) != 0 { role = "button" }
-        if said_role(description) is .Some(kind) { role = kind }
-        if is_glyph(text) { role = "icon"; text = "" }
+        if is_glyph(text) {
+            role = "icon"
+            text = ""
+        }
+        if said_role(description) is .Some(kind) { role = kind } else if role == "group" && label.is_empty() && !description.is_empty() {
+            // A paragraph is painted, not a node of text: its words are its description.
+            role = "text"
+            text = description.clone()
+        } else if role == "group" && !text.is_empty() { role = "text" }
         let focusable = !ui.engine.is_pointer_only(d, i) && (flags & ui.DISABLED) == 0 && (d.kind[i] is .Button ||
             (!(d.kind[i] is .Scroll) && d.has_routes && (d.msg[i] is .Some(_) || ui.engine.is_input_handler_node(d, i))))
         out.elements.push(Element {

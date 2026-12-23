@@ -212,6 +212,8 @@ nodes (an icon, a label, a count) had none, and only a list's rows knew their pl
   this way wins over the label it shows as its placeholder.
 - `View.position(pos, of)` says where the node stands in its set: a tab, a menu item, a tree row.
 - `View.describe_switch` takes a control made by `on_click` as well as a `button_box`.
+- A row, column or stack that has a name and is itself `DISABLED` is read as a button. It has no
+  press message, which is what made it one, so it was read as a group.
 
 All of them are marks like `describe`'s; the node record handed to the host is unchanged (the name
 goes where the label went, the place where a list row's went). Roles are still the engine's twelve.
@@ -243,6 +245,9 @@ Blood:
 - `View.tell(msg)` sends `msg` to `on` once the frame is laid out, by the queue `Cmds.after` uses
   with no delay. A draw run to look something up (an input probe) tells nothing. What is told inside
   a `View.scope` goes through its `wrap` like the scope's other messages.
+- `View.input_pointer_only` (`view.blood`, `routing/routes.blood`): a node with an `on_input` that the pointer
+  alone uses, left out of the Tab order. A tip on plain words made them a stop.
+- `Drift.Breathe.behind_ns` (`canvas.blood`): strokes that breathe one after another.
 
 `View.scope` hands all four to its body's view and back, wrapping what the body tells.
 
@@ -318,6 +323,9 @@ between two pixels was drawn two pixels thick. The test is half open now: each e
 - With two windows open `Runner` woke 60 times a second, as each window has its own connection and only
   one was waited on. The Wayland wait now covers every window's; an app says so with
   `Runner.set_shared_wait(true)` and then sleeps until something happens.
+- `ui_gpu_create` makes a Vulkan instance, not one of every backend: the adapter is asked of Vulkan
+  anyway, and loading Mesa's OpenGL held the first window up for 0.2 s. It also leaves out NVIDIA's
+  driver where its kernel module isn't loaded: that took 0.5 s to find no card.
 - `blood_ui_app_takes_quit_key`: Ctrl+Q closed the window in front, not the app, when there were several.
 - `blood_ui_set_app_id`, which `app` declares for itself so that the host's ABI stays as it is: the app id was the window's title in lower case, which
   no launcher entry or window rule can name.

@@ -1794,6 +1794,14 @@ pub fn View.on_input<Msg>(mut v: ui.View<Msg>, send: |move ui.InputEvent| -> ui.
     }
 }
 
+/// Leaves the node closed last, which has an `on_input`, out of the Tab order: it hears the pointer
+/// (a tip on words, a group that lights together) and has nothing for the keyboard.
+pub fn View.input_pointer_only<Msg>(mut v: ui.View<Msg>) {
+    let node = v.last_closed
+    if node == ui.NO_NODE { return }
+    for m in mut v.decl.marks { if m.node == node && m.input_handler { m.pointer_only = true } }
+}
+
 /// One unhandled key press in the window. `repeat` distinguishes OS auto-repeat.
 @derive(Copy, Eq)
 pub struct KeyPress {

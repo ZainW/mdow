@@ -18,6 +18,7 @@ pub struct Ctx {
     pub toggled: view Set<u64>
     /// The picture in this row that's open large.
     pub zoomed: Option<u64>
+    pub tips: view kit.Tips
 }
 
 /// A plain box: a rule, or the bar beside a quote.
@@ -582,4 +583,8 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
             reader.blocks.slab(mut v, "empty", .Fill, .Fill, empty)
         }
     }
+    if i.link is .Some(link) {
+        let none: Vec<str> = []
+        kit.tip(mut v, c.tips, link, none) { move act => reader.Msg.Tip(move act) }
+    } else if s.image is .Some(_) { v.shared(id) }
 }
