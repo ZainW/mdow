@@ -98,12 +98,18 @@ priv fn dress(c: Ctx, s: reader.inline.Span, base: kit.Type, mut out: kit.Span) 
             out.under = c.p.wash(c.p.accent_text, 0.4)
         }
     }
-    if s.marked { out.bg = c.p.mark }
+    if s.marked {
+        out.bg = c.p.mark
+        out.halo = 1.0
+    }
     if s.boxed {
         out.bg = c.p.inline_code_bg
-        out.halo = 3.0
+        out.halo = c.p.r(2.5)
     }
 }
+
+/// How many pixels `points` of a drawing take: whole ones.
+priv fn whole(points: f32) -> f32 { std.f32.ceil(points * media.SCALE) }
 
 /// The typeset formulas and loaded pictures in `flat`: they stand on the baseline in place of
 /// their text, which selection, copy and find still see.
@@ -115,7 +121,7 @@ priv fn objects(c: Ctx, flat: reader.inline.Flat, base: kit.Type) -> Vec<(doc.Ra
         if c.media.get(key) is .Some(.Ready(image, size)) {
             let scale = base.size / set
             let down = c.media.depth(key) * scale
-            out.push((m.range, kit.Object { w: size[0] * scale, up: size[1] * scale - down, down, image }))
+            out.push((m.range, kit.Object { w: size[0] * scale, up: size[1] * scale - down, down, image, shape: whole(size[0]) / whole(size[1]) }))
         }
     }
     for i in flat.images {
@@ -279,7 +285,8 @@ priv fn alert(c: Ctx, mut pen: kit.Pen, mut n: u64, kind: doc.AlertKind, title: 
     if named.is_empty() { named = label.upper() }
     let gutter = if emoji.is_empty() { 0.0 } else { std.f32.round(st.size * 1.75) }
     let size = std.num.max(std.f32.round(st.size * 0.72), 11.0)
-    let card = v.style(ui.Style { bg: .Some(p.wash(tint, if p.dark { 0.09 } else { 0.06 })), radius: p.r(6.0), clip_children: true })
+    let ground = p.wash(tint, if p.dark { 0.09 } else { 0.06 })
+    let card = v.style(ui.Style { bg: .Some(ground), radius: p.r(6.0), clip_children: true })
     let bar = v.style(ui.Style { bg: .Some(tint) })
     v.row("note", ui.Box { w: .Fixed(width), style: card }) { mut v =>
         kit.say(mut v, label, 0u8, "note")
@@ -299,7 +306,9 @@ priv fn alert(c: Ctx, mut pen: kit.Pen, mut n: u64, kind: doc.AlertKind, title: 
                     }
                 }
                 v.col("blocks", ui.Box {}) { mut v =>
+                    let was = pen.on(kit.over(ground, p.paper))
                     blocks(c, mut pen, mut n, list, width - 37.0 - gutter, ink, depth, reader.BLOCK_GAP, mut v)
+                    let _ = pen.on(was)
                 }
             }
         }
@@ -426,7 +435,9 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
                 top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 }
             } }) { mut v =>
                 let wide = pen.part(v, c.list, "wide", width, inner)
+                let was = pen.on(p.well)
                 wide.show(mut v) { mut v => padded(c, mut pen, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, mut v) }
+                let _ = pen.on(was)
             }
         }
         if top && id is .Some(block) {
