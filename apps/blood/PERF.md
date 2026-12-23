@@ -128,6 +128,25 @@ of text symbol ranges for GLES, glow, EGL, GLSL input/output and SPIR-V input wa
 That's a rough estimate for a narrower build. It excludes SPIR-V output, which Vulkan needs.
 We haven't changed or rebuilt that library.
 
+### Program size (Blood 0.0.19)
+
+Round two of [the build lane](perf/build.md).
+
+- **Sorting is compiled for each type.** `sort_by` costs about 13 KB for every item type. Sorting a list of
+  places instead took 211 KB off the release. `std` could sort places itself and move the items at the end.
+- **Moving a large struct.** `Vec.remove`, `swap` and `swap_remove` move a window slot's thousands of
+  fields one at a time, 50 KB of code apiece; `push` and `pop` copy it whole. Going by way of those saved 151 KB.
+- **Inlining across a package.** Of 732 generated lexer functions, 340 with several callers were copied into them. `@inline(never)`
+  took 152 KB off and they ran 2% fewer instructions.
+- **Locations of locked packages.** Each carries `.blood/pkgs/` and a 64-digit hash: 145 KB in 1,931
+  strings. The package's name would do.
+- **A TLS server in a client.** `tls.io`'s `Handshake.close` calls `srv_abort`, which keeps about 156 KB of
+  server code in a program that only connects.
+- **Same source, other program.** A release built on an earlier store differed by 7 KB from a clean one, and
+  the same page took up to 0.6% more or fewer instructions. Two clean builds are identical.
+- **`@derive(Eq)` on a recursive tree** cost `blood check media` 86 billion instructions of 183, though
+  nothing compared the trees.
+
 ### Frames
 
 [Results for all three builds](perf/frames.md) and [each change tried](perf/frames.tsv).
