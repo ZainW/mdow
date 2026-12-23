@@ -1,0 +1,361 @@
+/// Keyboard shortcuts in a reply's code, drawn as keycaps: `⌘⇧K`, `Ctrl+Shift+P`, `⌘K ⌘S`. They are
+/// Rune Kit's `markdown::shortcuts`. Documents show theirs as code, in both apps.
+namespace mdow.companion_keys
+
+/// A shortcut in a text: the bytes its caps stand for, and their labels, a list for each stroke.
+pub struct Keys { pub from: u64, pub to: u64, pub strokes: Vec<Vec<str>> }
+
+// MARK: Reading
+
+/// The strokes of code that is a shortcut and nothing else. A word that is only like one (`Tab`,
+/// `F1`, `mod+1`, `Option A`) stays code.
+pub fn strokes_of(raw: str) -> Option<Vec<Vec<str>>> {
+    if raw.is_empty() || raw.len() > 48 || data.space.trim(raw) != raw { return .None }
+    for c in raw.chars() { if c == '\n' || c == '\r' || c == '\t' { return .None } }
+    let parts = parts_of(raw)
+    if parts.len() == 1 {
+        let .Some(caps) = chord(parts[0]) else { return .None }
+        return .Some([move caps])
+    }
+    if spaced(parts) is .Some(caps) { return .Some([caps]) }
+    if parts.len() > 3 { return .None }
+    let out: Vec<Vec<str>> = []
+    for part in parts {
+        let .Some(caps) = chord(part) else { return .None }
+        if caps.len() < 2 { return .None }
+        out.push(move caps)
+    }
+    .Some(move out)
+}
+
+/// `raw` at its spaces, but for those inside "Page Up", "Page Down" and "Caps Lock".
+priv fn parts_of(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw.decode_char(i)
+        if std.text.is_whitespace(c.c) {
+            if i > from { add_part(raw[from..i].clone(), mut out) }
+            from = i + c.len
+        }
+        i += c.len
+    }
+    add_part(raw[from..].clone(), mut out)
+    out
+}
+
+priv fn add_part(word: str, mut out: Vec<str>) {
+    let n = out.len()
+    let low = word.ascii_lower_str()
+    if n > 0 && ((ends_in(out[n - 1], "page") && (low == "up" || low == "down")) || (ends_in(out[n - 1], "caps") && low == "lock")) {
+        out[n - 1] = "${out[n - 1]} $word"
+    } else { out.push(word.clone()) }
+}
+
+/// Whether `word` is the last key of `part`.
+priv fn ends_in(part: str, word: str) -> bool {
+    let low = part.ascii_lower_str()
+    if !low.ends_with(word) { return false }
+    let head = part[..part.len() - word.len()].clone()
+    head.is_empty() || head.ends_with("+") || head.ends_with("-") || sign(head[head.floor_char_boundary(head.len() - 1)..].clone()) is .Some(_)
+}
+
+/// The letter `s` starts with.
+priv fn first_of(s: str) -> str { s[..s.decode_char(0).len].clone() }
+
+priv fn one(label: str) -> bool { label.decode_char(0).len == label.len() }
+
+/// A chord written with spaces: `⌘ K`, `Ctrl Shift B`. One that starts with another word is prose.
+priv fn spaced(parts: [str]) -> Option<Vec<str>> {
+    if !signs(parts[0]) {
+        let .Some((kind, _)) = modifier(parts[0]) else { return .None }
+        if kind != CTRL && kind != CMD { return .None }
+    }
+    let last = parts.len() - 1
+    let .Some(end) = key(parts[last]) else { return .None }
+    let seen: u32 = 0u32
+    let caps: Vec<str> = []
+    for part in parts[..last] {
+        if signs(part) { if !each_sign(part, mut seen, mut caps) { return .None } } else {
+            let .Some((kind, label)) = modifier(part) else { return .None }
+            if !once(kind, mut seen) { return .None }
+            caps.push(label)
+        }
+    }
+    caps.push(end)
+    .Some(move caps)
+}
+
+/// The caps of a chord with no spaces, or of a key that needs no modifier.
+priv fn chord(part: str) -> Option<Vec<str>> {
+    if signs(part) {
+        let seen: u32 = 0u32
+        let caps: Vec<str> = []
+        return if each_sign(part, mut seen, mut caps) { .Some(move caps) } else { .None }
+    }
+    if alone(part) is .Some(cap) { return .Some([cap]) }
+    if sign(first_of(part)) is .Some(_) { return after_signs(part) }
+    // The first `+` or `-` is what the rest are parted by, so `Ctrl-+` is Ctrl and plus.
+    let at: u64 = 0
+    while at < part.len() && part.byte(at) != '+' && part.byte(at) != '-' { at += 1 }
+    if at == part.len() { return .None }
+    let by = part[at..at + 1].clone()
+    let other = if by == "+" { "-" } else { "+" }
+    let seen: u32 = 0u32
+    let caps: Vec<str> = []
+    let rest = part.clone()
+    let first = ""
+    while (try rest.find(by)).ok() is .Some(cut) {
+        let head = rest[..cut].clone()
+        let tail = rest[cut + 1..].clone()
+        if head.is_empty() || tail.is_empty() { return .None }
+        let .Some((kind, label)) = modifier(head) else { return .None }
+        if !once(kind, mut seen) { return .None }
+        caps.push(label)
+        if caps.len() == 1 { first = head }
+        rest = tail
+        if rest == other { break }
+    }
+    // "Option-A" is a choice.
+    if caps.len() == 1 && first.ascii_upper_str() == "OPTION" && rest.len() == 1 && letter_or_digit(rest.byte(0)) { return .None }
+    let .Some(end) = key(rest) else { return .None }
+    caps.push(end)
+    .Some(move caps)
+}
+
+/// `⌘⇧K`, `⌘+⇧+K`, `⌘-K`, `⌘+`: signs, then a key.
+priv fn after_signs(part: str) -> Option<Vec<str>> {
+    let seen: u32 = 0u32
+    let caps: Vec<str> = []
+    let rest = part.clone()
+    while !rest.is_empty() && sign(first_of(rest)) is .Some(kind) {
+        if !once(kind, mut seen) { return .None }
+        let cap = first_of(rest)
+        rest = rest[cap.len()..].clone()
+        caps.push(cap)
+        if rest.len() < 2 || !(rest.starts_with("+") || rest.starts_with("-")) { continue }
+        if rest == "++" || rest == "--" { return .None }
+        rest = rest[1..].clone()
+    }
+    if !rest.is_empty() {
+        let .Some(end) = key(rest) else { return .None }
+        caps.push(end)
+    }
+    .Some(move caps)
+}
+
+priv const CTRL: u32 = 0u32
+priv const ALT: u32 = 1u32
+priv const SHIFT: u32 = 2u32
+priv const CMD: u32 = 3u32
+
+priv fn sign(s: str) -> Option<u32> {
+    match s { "⌃" => .Some(CTRL), "⌥" => .Some(ALT), "⇧" => .Some(SHIFT), "⌘" => .Some(CMD), _ => .None }
+}
+
+/// Whether `s` is all modifier signs, which are three bytes each.
+priv fn signs(s: str) -> bool {
+    let rest = s.clone()
+    while !rest.is_empty() {
+        if sign(first_of(rest)).is_none() { return false }
+        rest = rest[3..].clone()
+    }
+    !s.is_empty()
+}
+
+/// Adds a cap for each sign of `s`, unless one is there twice.
+priv fn each_sign(s: str, mut seen: u32, mut caps: Vec<str>) -> bool {
+    for i in 0..s.len() / 3 {
+        let cap = s[i * 3..i * 3 + 3].clone()
+        if !once(sign(cap) ?? CTRL, mut seen) { return false }
+        caps.push(cap)
+    }
+    true
+}
+
+/// Notes a modifier, which a chord has once.
+priv fn once(kind: u32, mut seen: u32) -> bool {
+    let bit = 1u32 << kind
+    if seen & bit != 0u32 { return false }
+    seen = seen | bit
+    true
+}
+
+/// A modifier written `Ctrl` or `CTRL`, and its cap. `ctrl` is somebody's variable.
+priv fn modifier(s: str) -> Option<(u32, str)> {
+    if sign(s) is .Some(kind) { return .Some((kind, s.clone())) }
+    if s.is_empty() || s.byte(0) >= 128u8 { return .None }
+    let up = s.ascii_upper_str()
+    if s != up && s != "${up[..1]}${up[1..].clone().ascii_lower_str()}" { return .None }
+    let kind = match up {
+        "CTRL" | "CONTROL" => CTRL
+        "ALT" | "OPT" | "OPTION" => ALT
+        "SHIFT" => SHIFT
+        "CMD" | "COMMAND" => CMD
+        "SUPER" => 4u32
+        "META" => 5u32
+        "WIN" => 6u32
+        "HYPER" => 7u32
+        _ => return .None
+    }
+    .Some((kind, up))
+}
+
+/// A key that needs no modifier: a sign of the keyboard's, or a name that is no other word.
+priv fn alone(s: str) -> Option<str> {
+    if keyboard(s) { return .Some(s.clone()) }
+    match s {
+        "Esc" | "Backspace" | "PgUp" | "PgDn" | "Page Up" | "Page Down" | "Caps Lock" => .Some(s.ascii_upper_str())
+        _ => .None
+    }
+}
+
+priv fn keyboard(s: str) -> bool {
+    match s {
+        "⌘" | "⇧" | "⌥" | "⌃" | "⏎" | "↩" | "↵" | "⌫" | "⌦" | "⎋" | "⇥" | "⇤" | "⇪" | "⇞" | "⇟" | "⌤" | "⌧" | "⏏" => true
+        _ => false
+    }
+}
+
+/// The cap of the key a chord ends with.
+priv fn key(s: str) -> Option<str> {
+    if s.is_empty() { return .None }
+    if one(s) {
+        if s.len() == 1 && letter_or_digit(s.byte(0)) { return .Some(s.ascii_upper_str()) }
+        let known = match s {
+            "←" | "→" | "↑" | "↓" | "↖" | "↘" | "␣" => true
+            "/" | "," | "." | "[" | "]" | "-" | "=" | "`" | "\\" | "'" | ";" | "+" | "?" | "~" | ":" | "<" | ">" => true
+            _ => keyboard(s) && sign(s).is_none()
+        }
+        return if known { .Some(s.clone()) } else { .None }
+    }
+    let low = s.ascii_lower_str()
+    for n in 1..25 { if low == "f$n" { return .Some("F$n") } }
+    match low {
+        "esc" | "escape" | "tab" | "enter" | "return" | "space" | "backspace" | "bksp" | "delete" | "del" | "insert" | "ins" => .Some(s.ascii_upper_str())
+        "home" | "end" | "pgup" | "pgdn" | "pageup" | "pagedown" | "page up" | "page down" | "capslock" | "caps lock" => .Some(s.ascii_upper_str())
+        "pause" | "break" | "prtsc" | "menu" => .Some(s.ascii_upper_str())
+        "spacebar" => .Some("SPACE")
+        "printscreen" => .Some("PRINT SCREEN")
+        "contextmenu" => .Some("MENU")
+        "up" | "arrowup" => .Some("↑")
+        "down" | "arrowdown" => .Some("↓")
+        "left" | "arrowleft" => .Some("←")
+        "right" | "arrowright" => .Some("→")
+        "plus" => .Some("+")
+        "minus" => .Some("-")
+        "equal" | "equals" => .Some("=")
+        "comma" => .Some(",")
+        "period" => .Some(".")
+        "slash" => .Some("/")
+        "backslash" => .Some("\\")
+        "backquote" | "backtick" => .Some("`")
+        _ => .None
+    }
+}
+
+priv fn letter_or_digit(b: u8) -> bool { std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) }
+
+// MARK: Drawing
+
+/// The sizes of a cap among words of a size: Rune Kit's `cap_geom`.
+@derive(Copy)
+priv struct Cap { side: f32, pad: f32, radius: f32, gap: f32, stroke_gap: f32, ty: kit.Type }
+
+/// The room at either end of a shortcut.
+priv const END: f32 = 1.0
+
+priv fn Cap.among(words: kit.Type) -> Cap {
+    let by = std.num.clamp(words.size / 14.0, 0.75, 2.0)
+    let size = std.f32.round(10.5 * by * 4.0) / 4.0
+    Cap {
+        side: std.f32.round(17.0 * by), pad: halves(4.5 * by), radius: halves(4.0 * by), gap: halves(2.5 * by), stroke_gap: halves(7.0 * by)
+        // Rune asks for 530, for which Charter has its bold.
+        ty: kit.serif(size, 700.0).lh_pt(size).tabular().tracked(0.05 * by)
+    }
+}
+
+priv fn halves(x: f32) -> f32 { std.f32.round(x * 2.0) / 2.0 }
+
+priv fn Cap.width<Msg>(g: Cap, mut v: ui.View<Msg>, label: str) -> f32 {
+    if one(label) { return g.side }
+    std.num.max<f32>(std.f32.ceil((kit.width_of(mut v, label, g.ty) + 2.0 * g.pad) * 2.0) / 2.0, g.side)
+}
+
+/// The room `k` takes in a line of `words`, its caps in the middle of the letters.
+pub fn Keys.object<Msg>(k: Keys, mut v: ui.View<Msg>, words: kit.Type) -> kit.Object {
+    let g = Cap.among(words)
+    let w = END * 2.0 + g.stroke_gap * (k.strokes.len() - 1).to_f32()
+    for caps in k.strokes {
+        w += g.gap * (caps.len() - 1).to_f32()
+        for label in caps { w += g.width(mut v, label) }
+    }
+    let f = v.font_box(words.font())
+    let up = std.f32.round((g.side + f.ascent - f.descent) / 2.0 * f.scale) / f.scale
+    kit.Object { w, up, down: g.side - up }
+}
+
+/// Draws the caps of `k` at `at`, where the line has its object.
+pub fn Keys.draw<Msg>(k: Keys, mut v: ui.View<Msg>, key: str, at: ui.Rect, words: kit.Type, fill: ui.Color, ink: ui.Color, struck: bool) {
+    let g = Cap.among(words)
+    v.stack(key, ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: v.style(ui.Style { offset_x: at.x, offset_y: at.y, blocks_input: false }) }) { mut v =>
+        let x = END
+        for caps in k.strokes {
+            for label in caps {
+                let w = g.width(mut v, label)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, w, g.side), fill, radius: g.radius })
+                let spans = [kit.Span { from: 0, to: label.len(), ty: g.ty, color: ink, strike: struck }]
+                let wrap = kit.Wrap { width: w, single: true }
+                let laid = kit.lay(mut v, label, spans, g.ty, wrap)
+                let (dx, dy) = nudge(label)
+                let by = g.ty.size / 11.0
+                kit.paint_laid(mut v, label, spans, g.ty, ink, laid, x + (w - laid.width) / 2.0 + dx * by, (g.side - g.ty.size) / 2.0 + dy * by, kit.Range {}, ui.Color.clear())
+                x += w + g.gap
+            }
+            x += g.stroke_gap - g.gap
+        }
+    }
+    v.decorative()
+}
+
+/// How far a label of one letter is from the middle of its line's box for its ink to be in the
+/// middle of the cap, at 11 points. Rune works these out from the letter's outline, which can't be
+/// asked for here: they are what it comes to in the reply's face.
+priv fn nudge(label: str) -> (f32, f32) {
+    if !one(label) { return (0.0, 0.0) }
+    let dy: f32 = match label {
+        "`" => 2.44
+        "⌃" => 1.75
+        "'" => 1.56
+        "↵" => -0.12
+        "⇧" => -0.31
+        "⇞" => -0.44
+        "⌘" | "⇥" | "⇤" => -0.62
+        "⌫" | "⌦" | "⌧" | "↩" | "⇟" => -0.72
+        "A" | "1" | "2" | "⎋" => -0.81
+        "C" | "G" | "O" | "S" | "0" | "3" | "4" | "6" | "8" | "9" | "?" | "⌥" => -0.94
+        "J" | "R" | "U" | "V" | "W" | "5" | "7" => -1.0
+        "⏎" => -1.12
+        "," | "." | ";" => -1.25
+        "=" | "+" | "<" | ">" | "~" | "←" | "→" | "↖" | "↘" | "⇪" => -1.31
+        "/" | "\\" | "[" | "]" => -1.44
+        "↑" | "↓" => -1.69
+        "Q" => -1.87
+        "-" | ":" => -2.0
+        "␣" => -5.81
+        _ => -0.87
+    }
+    let dx: f32 = match label {
+        "[" => -0.89
+        "⇥" | "→" | "⌫" => -0.25
+        "⌥" | "7" | "⏎" | "↘" => -0.15
+        "P" | "U" | "," | "." | ";" | ":" => 0.17
+        "↖" => 0.21
+        "1" | "⌦" | "⇤" | "←" => 0.31
+        "`" => 0.71
+        "]" => 1.14
+        _ => 0.0
+    }
+    (dx, dy)
+}

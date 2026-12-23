@@ -112,7 +112,7 @@ pub fn math_svg(font: media.tex.MathFont, tex: str, color: str, size: f32, displ
         color: media.tex.Color.rgb(hex_byte(hex, 0), hex_byte(hex, 2), hex_byte(hex, 4))
         display
     }
-    let source: str = "${media.tex.trim(tex)}"
+    let source: str = "${doc.trim(tex)}"
     let parsed = (try media.tex.parse(source))
     let .Ok(ast) = parsed else { return .Err(if parsed is .Err(e) { e.to_str() } else { "" }) }
     let style: media.tex.MathStyle = if display { .Display } else { .Text }

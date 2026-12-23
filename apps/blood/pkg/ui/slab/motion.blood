@@ -1040,6 +1040,31 @@ pub fn Tracks.revive_returning(mut t: ui.engine.Tracks, decl: ui.engine.Decl, pr
     }
 }
 
+/// Sends the running opacity of each live node whose style now says another than in the last frame on
+/// to that one. A spring moves it between messages, and a track left on its old target would be the
+/// last thing shown.
+@budget(max_heap_allocs: 0)
+fn Tracks.follow_opacity(mut t: ui.engine.Tracks, decl: ui.engine.Decl, prev: ui.engine.Shown, t_ns: u64) {
+    let filled = false
+    let i: u64 = 0
+    while i < t.items.len() {
+        let it = t.items[i]
+        i += 1
+        if !(it.prop is .Alpha) || it.pin is .Pinned { .. } { continue }
+        if !filled { t.now.fill(decl.id); filled = true }
+        let .Some(node) = t.now.find(decl.id, it.id) else { continue }
+        let style = decl.style_of(node)
+        let to = ui.clamp01(style.opacity)
+        if it.s.seg.target == to { continue }
+        // One that was already going somewhere else goes on.
+        let .Some(was) = prev.find(it.id) else { continue }
+        if ui.clamp01(prev.style[was].opacity) == to { continue }
+        // One that snaps is dropped, and another takes its place in the list.
+        if style.transition is .Snap { i -= 1 }
+        t.transition(it.id, .Alpha, t.at(it.id, .Alpha, t_ns), to, t_ns, style.transition)
+    }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn ghost_alive(shown: ui.engine.Shown, from: u64, id: ui.Id) -> bool {
     for k in from..shown.id.len() { if shown.id[k] == id { return true } }

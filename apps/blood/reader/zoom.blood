@@ -59,7 +59,7 @@ pub fn every_picture(d: LoadedDoc, pane: u64) -> Vec<(Zoomed, doc.Image)> {
 }
 
 pub fn label(alt: str) -> str {
-    let shown = reader.inline.trim(alt)
+    let shown = doc.trim(alt)
     if shown.is_empty() { "Image" } else { shown.to_owned() }
 }
 

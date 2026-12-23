@@ -6,7 +6,7 @@ fn picture_file(dir: std.r#test.TempDir, name: str, w: u64, h: u64) needs { std.
 }
 
 /// A window on `text`, saved beside `a.svg`, `b.svg` and `c.svg`, the first two of them loaded.
-fn with_pictures(dir: std.r#test.TempDir, text: str) -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work } fails { Invalid, std.sys.IoError } {
+fn with_pictures(dir: std.r#test.TempDir, text: str) -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid, std.sys.IoError } {
     picture_file(dir, "a.svg", 400, 200)?
     picture_file(dir, "b.svg", 300, 300)?
     picture_file(dir, "c.svg", 200, 100)?

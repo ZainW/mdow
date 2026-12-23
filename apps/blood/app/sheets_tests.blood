@@ -11,14 +11,14 @@ pub layer SettingsWork: Work needs { media.Works } {
 }
 
 pub fn settings_rig(dark: bool, width: f32, height: f32, scale: ui.BackingScale, paths: [str]) -> Rig
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost } fails { Invalid } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, ui.WindowHost } fails { Invalid } {
     let d = Desk { shared: Shared.open(true, dark) }
     d.open(mdow.windows.MAIN, paths)
     let fonts = Fonts { dir: "kit/assets/fonts", icons: "kit/assets/mdow-icons.ttf" }
     Rig.open(move d, mdow.windows.MAIN, width, height, dark, scale, fonts)?
 }
 
-priv fn settings() -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work } fails { Invalid } {
+priv fn settings() -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
     let r = settings_rig(false, 1100.0, 1400.0, .Retina2x, [])?
     r.update { mut _, mut s, mut _ => s.sheet = .Some(.Settings) }
     r.frame(0.0)

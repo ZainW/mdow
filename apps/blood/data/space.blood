@@ -2,22 +2,17 @@
 /// know ASCII, and `str.lower` writes a capital sigma at a word's end as "σ", not "ς".
 namespace data.space
 
-pub fn trim(s: str) -> str { trim_view(s).to_owned() }
+pub fn trim(s: str) -> str { doc.trim(s).to_owned() }
 
-pub fn trim_view(s: str) -> view str {
-    let from = first_word(s, 0)
-    s[from..last_word(s, from)]
-}
+pub fn trim_start(s: str) -> str { s[doc.first_word(s, 0)..].clone() }
 
-pub fn trim_start(s: str) -> str { s[first_word(s, 0)..].clone() }
+pub fn trim_end(s: str) -> str { s[..doc.last_word(s, 0)].clone() }
 
-pub fn trim_end(s: str) -> str { s[..last_word(s, 0)].clone() }
-
-pub fn is_blank(s: str) -> bool { first_word(s, 0) == s.len() }
+pub fn is_blank(s: str) -> bool { doc.first_word(s, 0) == s.len() }
 
 pub fn split_whitespace(s: str) -> Vec<str> {
     let out: Vec<str> = []
-    let from = first_word(s, 0)
+    let from = doc.first_word(s, 0)
     while from < s.len() {
         let to = from
         while to < s.len() {
@@ -26,32 +21,9 @@ pub fn split_whitespace(s: str) -> Vec<str> {
             to += c.len
         }
         out.push(s[from..to].clone())
-        from = first_word(s, to)
+        from = doc.first_word(s, to)
     }
     out
-}
-
-/// Where the first character from `from` that isn't white space starts, or the end.
-priv fn first_word(s: str, from: u64) -> u64 {
-    let at = from
-    while at < s.len() {
-        let c = std.text.decode_char(s, at)
-        if !std.text.is_whitespace(c.c) { return at }
-        at += c.len
-    }
-    at
-}
-
-/// The end of the last character past `from` that isn't white space, or `from`.
-priv fn last_word(s: str, from: u64) -> u64 {
-    let end = s.len()
-    while end > from {
-        let at = end - 1
-        while !s.is_char_boundary(at) { at -= 1 }
-        if !std.text.is_whitespace(std.text.decode_char(s, at).c) { return end }
-        end = at
-    }
-    from
 }
 
 /// Lowercase as Rust's `to_lowercase` writes it: a capital sigma that ends its word is "ς", and

@@ -107,7 +107,7 @@ priv fn formulas(assets: str, corpus: str, out: str, size: f32, color: str) -> b
     let drawing: u64 = 0
     let n: u64 = 0
     for line in media.goldsheet.lines(text) {
-        match (try media.tex.parse("${media.tex.trim(line)}")) {
+        match (try media.tex.parse("${doc.trim(line)}")) {
             .Ok(ast) => {
                 golds.push_str("$n\tok\t${ast.gold()}\n")
                 for display in [true, false] {

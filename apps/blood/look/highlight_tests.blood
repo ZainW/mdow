@@ -53,3 +53,20 @@ test "spans count bytes, whatever the characters" {
     let last = highlight("rust", code)
     assert last[last.len() - 1].end.to_u64() == code.len()
 }
+
+/// What the first token of `code` that says `word` is.
+fn kind_at(lang: str, code: str, word: str) -> Option<Syntax> {
+    for t in kinds(lang, code) { if data.space.trim(code[t.start.to_u64()..t.end.to_u64()].clone()) == word { return .Some(t.kind) } }
+    .None
+}
+
+test "kinds keep apart what a document's code colours alike" {
+    let code = "fn f(a: u32) -> T { a + 1 }"
+    assert kind_at("rust", code, "fn") == .Some(.Keyword)
+    assert kind_at("rust", code, "f") == .Some(.Function)
+    assert kind_at("rust", code, "u32") == .Some(.Type)
+    assert kind_at("rust", code, "1") == .Some(.Number)
+    assert kind_at("rust", code, "+") == .Some(.Operator)
+    assert kind_at("rust", code, "a") == .Some(.Parameter)
+    assert kinds("prompt", "Wait for it, if you like").is_empty()
+}

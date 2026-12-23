@@ -157,7 +157,8 @@ pub struct Shared {
 }
 
 /// What the windows share at launch: the settings as they were left, or, `headless`, as they come.
-pub fn Shared.open(headless: bool, system_dark: bool) -> Shared needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn Shared.open(headless: bool, system_dark: bool) -> Shared
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let prefs = data.prefs.Store.open(headless)
     let g = Shared { notion: notion.Notion.new(headless), omarchy: data.omarchy.start(headless), prefs: move prefs, system_dark, headless }
     g.home = data.platform.home()
@@ -199,6 +200,8 @@ pub struct App {
     prefs_revision: u64
     /// The fonts for reading the window has been given, which start as the kit starts them.
     pub faces: Faces = Faces {}
+    /// Its window on the screen has Mdow's fonts.
+    dressed: bool = false
     pub media: media.Media = media.Media.new()
     pub files_filter: kit.TextEdit = kit.TextEdit.new("")
     pub sidebar: mdow.sidebar.State = mdow.sidebar.State.new()
@@ -477,12 +480,12 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     // The scroll bars of what is on screen go a while after the last scroll.
     let front = s.front()
     for p in mut s.tabs[front].panes { if rest_bar(mut p.list, now, mut tx) { changed = true } }
-    if s.companion.open && rest_bar(mut s.companion_panel.list, now, mut tx) { changed = true }
+    if mdow.companion_view.rest_bars(mut s, now, mut tx) { changed = true }
     if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(now)) { changed = true }
     changed
 }
 
-priv fn rest_bar(mut list: kit.Rows, now: f64, mut tx: Tx) -> bool {
+fn rest_bar(mut list: kit.Rows, now: f64, mut tx: Tx) -> bool {
     let changed = list.rest_bar(nanoseconds(now))
     if list.bar_due() is .Some(at) { tx.wake_at(at.to_f64() / 1.0e9) }
     changed

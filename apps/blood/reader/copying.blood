@@ -21,7 +21,7 @@ priv fn walk_pieces(d: LoadedDoc, made: media.Media, st: ReadStyle, palette: u32
         .Mermaid(code) => out.push(kit.Piece { text: code.clone(), hidden: hidden || reader.diagram.draws(code) })
         .Math(tex) => {
             let ready = made.get(media.math_key(tex, palette, st.math_size())) is .Some(.Ready(_, _))
-            out.push(kit.Piece { text: reader.inline.trim(tex).to_owned(), hidden: hidden || ready })
+            out.push(kit.Piece { text: doc.trim(tex).to_owned(), hidden: hidden || ready })
         }
         .Quote(_) | .Alert(_, _, _) | .List(_) | .Footnotes(_) => {
             b.children { list => for inner in list { walk_pieces(d, made, st, palette, inner, hidden, mut out) } }

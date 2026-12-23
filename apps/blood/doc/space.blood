@@ -1,0 +1,31 @@
+/// White space as Rust has it: every Unicode space, where `str.trim` only knows ASCII.
+namespace doc
+
+/// Without the white space around it. It reads no further in than the first and last words.
+pub fn trim(s: str) -> view str {
+    let from = first_word(s, 0)
+    s[from..last_word(s, from)]
+}
+
+/// Where the first character from `from` that isn't white space starts, or the end.
+pub fn first_word(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() {
+        let c = std.text.decode_char(s, at)
+        if !std.text.is_whitespace(c.c) { return at }
+        at += c.len
+    }
+    at
+}
+
+/// The end of the last character past `from` that isn't white space, or `from`.
+pub fn last_word(s: str, from: u64) -> u64 {
+    let end = s.len()
+    while end > from {
+        let at = end - 1
+        while !s.is_char_boundary(at) { at -= 1 }
+        if !std.text.is_whitespace(std.text.decode_char(s, at).c) { return end }
+        end = at
+    }
+    from
+}
