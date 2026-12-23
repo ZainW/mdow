@@ -1,0 +1,205 @@
+/// Box tree to an SVG string: latex-rust's `render/svg/render.rs`.
+namespace media.tex
+
+/// Font size, colour, and display mode for SVG output.
+pub struct SvgOptions {
+    /// Em size in points.
+    pub font_size_pt: Dim
+    /// Glyph fill.
+    pub color: Color
+    /// `true` for display style, `false` for inline (text) style.
+    pub display: bool
+}
+
+/// Defaults: 12 pt, black, inline.
+pub fn SvgOptions.new() -> SvgOptions { SvgOptions { font_size_pt: Dim.from_i64(12), color: Color.rgb(0, 0, 0), display: false } }
+
+/// Parse, lay out, and serialise `latex` as an SVG string.
+pub fn latex_to_svg(latex: str, font: MathFont, options: SvgOptions) -> str fails { Error } {
+    let ast = parse(latex)?
+    let style: MathStyle = if options.display { .Display } else { .Text }
+    let tree = layout_with_em_size_pt(ast, font, style, options.font_size_pt)?
+    render_svg(tree, font, options)?
+}
+
+/// Serialise a laid-out box tree as an SVG string.
+pub fn render_svg(tree: MathBox, font: MathFont, options: SvgOptions) -> str fails { Error } {
+    let image = render_svg_with_metrics(tree, font, options)?
+    image.svg
+}
+
+/// A rendered SVG together with the metrics of its viewport.
+pub struct SvgImage {
+    /// The complete SVG document.
+    pub svg: str
+    /// Viewport width in points.
+    pub width_pt: Dim
+    /// Viewport height in points.
+    pub height_pt: Dim
+    /// Distance from the top of the viewport to the baseline, in points.
+    pub baseline_pt: Dim
+}
+
+/// The edges of the ink met so far: left, top, right, bottom.
+priv struct Bounds {
+    x0: Dim
+    y0: Dim
+    x1: Dim
+    y1: Dim
+}
+
+priv fn Bounds.take(mut b: Bounds, x0: Dim, y0: Dim, x1: Dim, y1: Dim) {
+    b.x0 = b.x0.min(x0)
+    b.y0 = b.y0.min(y0)
+    b.x1 = b.x1.max(x1)
+    b.y1 = b.y1.max(y1)
+}
+
+/// What every box of one drawing shares.
+priv struct Pen {
+    em_pt: Dim
+    fu_pt: Dim
+    cache: Map<u16, str>
+    out: str
+    bounds: Bounds
+}
+
+/// Serialise a laid-out box tree and report the viewport it was given.
+///
+/// The viewport is the union of the advance box and the ink of everything
+/// drawn. Glyphs may overhang the advance box: an italic letter leans past
+/// its advance and can start left of its origin. A viewport that covered
+/// only the advance box would clip that ink.
+pub fn render_svg_with_metrics(tree: MathBox, font: MathFont, options: SvgOptions) -> SvgImage fails { Error } {
+    let em_pt = options.font_size_pt.clone()
+    let fu_pt = em_pt.div(Dim.from_i64(font.units_per_em().to_i64()))
+    let svg_w = tree.width.mul(em_pt)
+    let svg_h = tree.height.add(tree.depth).mul(em_pt)
+    let baseline = tree.height.mul(em_pt)
+    let pen = Pen { em_pt, fu_pt, cache: Map.new(), out: "", bounds: Bounds { x0: Dim.zero(), y0: Dim.zero(), x1: svg_w, y1: svg_h } }
+    emit(tree, font, Dim.zero(), baseline, options.color, mut pen)?
+    let width = pen.bounds.x1.sub(pen.bounds.x0)
+    let height = pen.bounds.y1.sub(pen.bounds.y0)
+    let w = width.to_svg_string()
+    let h = height.to_svg_string()
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    out.push("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${w}pt\" height=\"${h}pt\" viewBox=\"${pen.bounds.x0.to_svg_string()} ${pen.bounds.y0.to_svg_string()} $w $h\">\n")
+    out.push("<g fill=\"${options.color.css_hex()}\">\n")
+    out.push(pen.out)
+    out.push("</g>\n</svg>\n")
+    SvgImage { svg: out, width_pt: width, height_pt: height, baseline_pt: baseline.sub(pen.bounds.y0) }
+}
+
+/// Grow the bounds by what `bx` inks, then draw it and what it holds.
+priv fn emit(bx: MathBox, font: MathFont, origin_x: Dim, parent_baseline: Dim, fill: Color, mut pen: Pen) fails { Error } {
+    let baseline = parent_baseline.sub(bx.shift.mul(pen.em_pt))
+    match bx.content {
+        .Glyph { glyph_id, scale, .. } => {
+            if font.outline_bounds(glyph_id) is .Some(b) {
+                let k = pen.fu_pt.mul(scale)
+                pen.bounds.take(
+                    origin_x.add(Dim.from_i64(b.0.to_i64()).mul(k)), baseline.sub(Dim.from_i64(b.3.to_i64()).mul(k)),
+                    origin_x.add(Dim.from_i64(b.2.to_i64()).mul(k)), baseline.sub(Dim.from_i64(b.1.to_i64()).mul(k)),
+                )
+            }
+        }
+        .Line { x1, y1, x2, y2, thickness } => {
+            let half = thickness.mul(pen.em_pt).div(Dim.from_i64(2))
+            pen.bounds.take(
+                origin_x.add(x1.min(x2).mul(pen.em_pt)).sub(half), baseline.sub(y1.max(y2).mul(pen.em_pt)).sub(half),
+                origin_x.add(x1.max(x2).mul(pen.em_pt)).add(half), baseline.sub(y1.min(y2).mul(pen.em_pt)).add(half),
+            )
+        }
+        .Rule | .Frame { .. } | .BackColor(_, _) => {
+            pen.bounds.take(origin_x, baseline.sub(bx.height.mul(pen.em_pt)), origin_x.add(bx.width.mul(pen.em_pt)), baseline.add(bx.depth.mul(pen.em_pt)))
+        }
+        _ => {}
+    }
+    emit_one(bx, font, origin_x, baseline, fill, mut pen)?
+}
+
+priv fn emit_one(bx: MathBox, font: MathFont, origin_x: Dim, baseline: Dim, fill: Color, mut pen: Pen) fails { Error } {
+    match bx.content {
+        .Empty | .Kern(_) => {}
+        .Glyph { ch, glyph_id, scale } => {
+            if !pen.cache.contains(glyph_id) {
+                let s = glyph_path_d(font, glyph_id)?
+                if s.is_empty() { fail Error.Font(.MissingGlyph(ch)) }
+                pen.cache.insert(glyph_id, s)
+            }
+            let k = pen.fu_pt.mul(scale)
+            pen.out.push("<path d=\"")
+            if pen.cache.lookup(glyph_id) is .Some(d) { pen.out.push(d) }
+            pen.out.push("\" transform=\"translate(${origin_x.to_svg_string()} ${baseline.to_svg_string()}) scale(${k.to_svg_string()} ${k.neg().to_svg_string()})\"/>\n")
+        }
+        .Rule => {
+            let w = bx.width.mul(pen.em_pt)
+            let h_ink = bx.height.add(bx.depth).mul(pen.em_pt)
+            if w.is_zero() || h_ink.is_zero() { return }
+            let y = baseline.sub(bx.height.mul(pen.em_pt))
+            pen.out.push("<rect x=\"${origin_x.to_svg_string()}\" y=\"${y.to_svg_string()}\" width=\"${w.to_svg_string()}\" height=\"${h_ink.to_svg_string()}\"/>\n")
+        }
+        .HList(kids) => {
+            let x = origin_x.clone()
+            for k in kids {
+                emit(k, font, x, baseline, fill, mut pen)?
+                x = x.add(k.width.mul(pen.em_pt))
+            }
+        }
+        .VList(kids) => {
+            if kids.is_empty() { return }
+            emit(kids[0], font, origin_x, baseline, fill, mut pen)?
+            let y_below = kids[0].depth.mul(pen.em_pt)
+            for i in 1..kids.len() {
+                let k = kids[i]
+                emit(k, font, origin_x, baseline.add(y_below).add(k.height.mul(pen.em_pt)), fill, mut pen)?
+                y_below = y_below.add(k.height.add(k.depth).mul(pen.em_pt))
+            }
+        }
+        .Overlap(kids) => for k in kids { emit(k, font, origin_x, baseline, fill, mut pen)? }
+        .Color(c, inner) => {
+            let hex = c.css_hex()
+            pen.out.push("<g fill=\"$hex\" stroke=\"$hex\">\n")
+            emit(inner, font, origin_x, baseline, c, mut pen)?
+            pen.out.push("</g>\n")
+        }
+        .BackColor(c, inner) => {
+            let w = bx.width.mul(pen.em_pt)
+            let h_ink = bx.height.add(bx.depth).mul(pen.em_pt)
+            let y = baseline.sub(bx.height.mul(pen.em_pt))
+            pen.out.push("<rect x=\"${origin_x.to_svg_string()}\" y=\"${y.to_svg_string()}\" width=\"${w.to_svg_string()}\" height=\"${h_ink.to_svg_string()}\" fill=\"${c.css_hex()}\"/>\n")
+            emit(inner, font, origin_x, baseline, fill, mut pen)?
+        }
+        .Line { x1, y1, x2, y2, thickness } => {
+            let x1p = origin_x.add(x1.mul(pen.em_pt))
+            let y1p = baseline.sub(y1.mul(pen.em_pt))
+            let x2p = origin_x.add(x2.mul(pen.em_pt))
+            let y2p = baseline.sub(y2.mul(pen.em_pt))
+            let sw = thickness.mul(pen.em_pt)
+            pen.out.push("<line x1=\"${x1p.to_svg_string()}\" y1=\"${y1p.to_svg_string()}\" x2=\"${x2p.to_svg_string()}\" y2=\"${y2p.to_svg_string()}\" stroke=\"${fill.css_hex()}\" stroke-width=\"${sw.to_svg_string()}\"/>\n")
+        }
+        .Frame { thickness, stroke, inner } => {
+            let w = bx.width.mul(pen.em_pt)
+            let h_ink = bx.height.add(bx.depth).mul(pen.em_pt)
+            let t = thickness.mul(pen.em_pt)
+            let half = t.div(Dim.from_i64(2))
+            let x = origin_x.add(half)
+            let y = baseline.sub(bx.height.mul(pen.em_pt)).add(half)
+            let rw = w.sub(t).max(Dim.zero())
+            let rh = h_ink.sub(t).max(Dim.zero())
+            let stroke_css = (stroke ?? fill).css_hex()
+            if !rw.is_zero() && !rh.is_zero() {
+                pen.out.push("<rect x=\"${x.to_svg_string()}\" y=\"${y.to_svg_string()}\" width=\"${rw.to_svg_string()}\" height=\"${rh.to_svg_string()}\" fill=\"none\" stroke=\"$stroke_css\" stroke-width=\"${t.to_svg_string()}\"/>\n")
+            }
+            emit(inner, font, origin_x, baseline, fill, mut pen)?
+        }
+    }
+}
+
+/// SVG path `d` for one glyph: latex-rust's `render/svg/outline.rs`.
+pub fn glyph_path_d(font: MathFont, glyph_id: u16) -> str fails { Error } {
+    let drawn = font.outline(glyph_id)
+    let d = path_d(drawn.0)
+    if !drawn.1 && d.is_empty() { fail Error.Font(.MissingGlyph(0xFFFD)) }
+    d
+}

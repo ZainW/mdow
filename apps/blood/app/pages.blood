@@ -36,7 +36,8 @@ pub fn unreadable(g: mdow.Shared, d: reader.LoadedDoc, kind: data.files.ErrorKin
         .Disconnected => .Disconnected
         .Failed(why) => .Failed(why.clone())
     }
-    reader.unread(data.files.display_name(d.path), why, page, p, mut v)
+    let title = if g.notion.library().get(id) is .Some(e) && !e.title.is_empty() { e.title.clone() } else { "Notion page" }
+    reader.unread(title, why, page, p, mut v)
 }
 
 /// Reads back what the last frame drew of each pane in front: the rows on screen, their heights,

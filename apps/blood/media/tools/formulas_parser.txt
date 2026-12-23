@@ -1,0 +1,1190 @@
+a % comment
+a%
+\frac  {1} {2}
+\frac	{1}	{2}
+x\
+\text{a\}
+\text{a%b}
+\text{ab\
+$$x$$ y
+$x
+\[x
+\(x
+x$
+$ x $
+\[ x \]
+\( x \)
+$$$$
+$$$
+$$ $$
+x \] y
+\) x
+\mbox x
+\text x
+\text
+\intertext{and}
+\intertext x
+\text {a}
+\mbox  {a b}
+a\ b
+a\;b\>c\:d\!e\,f
+\é
+\1
+\@
+\"u
+\-
+\ x
+{ (}a{ )}
+{ ( }a{ ) }
+{[}a{]}
+{(}
+\{ )}
+{ ]}
+{\rm x}
+{\bf  x y }
+{\it a{\rm b}c}
+{\cal A}{\sf B}{\tt C}
+{\rm x
+{\rmfoo x}
+\text{{\rm a}}
+{\rm}
+{ \rm x}
+{a \over {b \over c}}
+{ {a \over b} \over c }
+{a \over b}{c \over d}
+{a \over b \over c}
+{a \over b \over c \over d}
+{a \over b \over {c \over d}}
+{a \over {b \over c}+d}
+{a \over b+{c \over d}}
+{a \over}
+{a \over
+{a \over b \over
+a \over b
+{a \over \ }
+{a\\over b}
+{n \choose k \choose m}
+{a \choose b \over c}
+{a \over b \choose c}
+{a \choose {b \over c}}
+a \choose b
+{\over}
+{\over b}
+\{a \over b\}
+x'
+x''^2
+x'^2
+x^2'
+x^2''
+x_1'
+x^{a}_{b}
+x_a^b'
+x'_a
+x'''_a^b
+'x
+^2
+_2
+x^'
+x²
+x²³
+x²'
+x'²
+x^2²
+x²^3
+²
+xⁿ⁻¹
+x_²
+x ² y
+xᵃᵇᶜ + yⁱ
+(a+b)^2
+((a)(b))_i
+f(x)^2
+(a)(b)^2
+(a
+(a)^
+x^(a+b)
+x_(1)
+\frac(a)(b)
+(\left(a\right))^2
+(\big( a)^2
+(a]^2
+(a)'
+(a)²
+((a)^2)_3
+( a ) ^ 2
+(a))^2
+(a{)}b)^2
+({a)b}
+\sqrt[(]{x}
+(\sqrt[)]{x})^2
+(\color[rgb]{1,0,0} a)^2
+\sqrt x
+\sqrt[3]x
+\sqrt[]{x}
+\sqrt[n
+\sqrt[\sqrt[3]{x}]{y}
+√x
+√{x+1}
+√
+\sqrt[a]
+\sqrt{}
+\sqrt [3] {x}
+√x²
+a − b
+−1
+\frac12
+\frac{}{}
+\frac{}{x}
+\frac a b
+\binom{}{}
+\binom nk
+\genfrac{}{}{0pt}{}{a}{b}
+\genfrac{[}{]}{0pt}{}{a}{b}
+\genfrac{\{}{\}}{0pt}{}{a}{b}
+\genfrac{.}{|}{}{}{a}{b}
+\genfrac{x}{y}{}{}{a}{b}
+\genfrac{\langle}{\rangle}{}{}{a}{b}
+\genfrac{\foo}{)}{}{}{a}{b}
+\genfrac{(}{)}{}{}
+\genfrac(
+\genfrac {(} {)} {0pt} {} {a} {b}
+\genfrac{ ( }{}{}{}{a}{b}
+\genfrac{}{\|}{}{}{a}{b}
+\genfrac{\.}{>}{}{}{a}{b}
+\left( x \right.
+\left. x \right)
+\left\{ x \right\}
+\left\| x \right\|
+\left< x \right>
+\left/ x \right/
+\left x \right)
+\left
+\left(
+\left( x \right
+\left\uparrow x \right\downarrow
+\left\Uparrow x \right\Downarrow
+\left\updownarrow x \right\Updownarrow
+\left\lgroup x \right\rgroup
+\left\lmoustache x\right\rmoustache
+\left\backslash x \right\backslash
+\left\. x \right\.
+\left{ x \right}
+\left( a \right) \right)
+\left( \left[ x \right] \right)
+\left\lvert x \right\rvert \left\lVert y \right\rVert \left\vert a \right\Vert
+\left ( x \right )
+\left( x \right^2
+\big.
+\bigl\langle x \bigr\rangle
+\big x
+\Bigg\{
+\bigm\|
+\big\}
+\big<
+\big
+\biggl\foo
+\Big\. \bigg/ \Biggr] \bigl. \bigr\} \bigm\}
+\big{x}
+\begin{array}{c@{}c} a \end{array}
+\begin{array}{x} a \end{array}
+\begin{array}{} a \end{array}
+\begin{array}{ l c r } a & b & c \end{array}
+\begin{array}{lp} a \end{array}
+\begin{array}{l!r} a \end{array}
+\begin{array}{>l} a \end{array}
+\begin{array}{*c} a \end{array}
+\begin{array}{||l||} a \end{array}
+\begin{array} a \end{array}
+\begin{array}{c
+\begin{matrix} a & b \cr c & d \end{matrix}
+\begin{matrix} a \\ \end{matrix}
+\begin{matrix} \end{matrix}
+\begin{matrix}\end{matrix}
+\begin{matrix} a \\ \\ b \end{matrix}
+\begin{matrix} \hline a \\ \hline \hline b \end{matrix}
+\begin{matrix} a \hline \end{matrix}
+\begin{matrix} a \\ \hline \end{matrix}
+\begin{matrix} a } \end{matrix}
+\begin{matrix} a \end
+\begin{matrix} a \end{matrix
+\begin matrix
+\begin{}
+\begin
+\begin{ matrix } a \end{ matrix }
+\begin{matrix} a \end{matrix} b
+\begin{align} a &= b \label{x} \tag{1} \\ c \notag \end{align}
+\begin{align} a \tag*{$x$} \label{a} \label{b} \end{align}
+\begin{gather} \intertext{so} a \\ \intertext{then} b \end{gather}
+\begin{align} a \intertext{mid} & b \end{align}
+\begin{align} a \\ \intertext{only} \\ b \end{align}
+\begin{cases} a & b \\ \begin{cases} c \end{cases} \end{cases}
+\begin{align} x {\label{k}} \end{align}
+\begin{align} {\nonumber} \end{align}
+\begin{align} \nonumber \tag{2} \end{align}
+\begin{align} \tag{1} \tag{2} \nonumber x \end{align}
+\begin{matrix} a & \end{matrix}
+\begin{matrix} & \end{matrix}
+\begin{matrix} a \\ b \\ \end{matrix}
+\begin{matrix} $ \end{matrix}
+\begin{pmatrix} (a & b)^2 \end{pmatrix}
+\begin{pmatrix} (a) & (b)^2 \\ (c \\ d)_1 \end{pmatrix}
+\begin{matrix}\text{a} & \mbox{b}\end{matrix}
+\begin{matrix} a \tag{1} \end{matrix}
+\begin{matrix} \label{m} \end{matrix}
+\begin{matrix} \hline \end{matrix}
+\begin{matrix} \hline \\ a \end{matrix}
+\begin{matrix} \hline & a \end{matrix}
+\begin{matrix} \intertext{x} & a \end{matrix}
+\begin{matrix} a \\ \intertext{x} b \end{matrix}
+\begin{matrix} a \right) \end{matrix}
+\begin{matrix} a ] b \end{matrix}
+\begin{matrix} \color{red} a & b \\ c \end{matrix}
+\begin{matrix} \sqrt[a & b]{c} \end{matrix}
+\begin{matrix} {a & b} \end{matrix}
+\begin{matrix} a \end{pmatrix}
+\begin{matrix} a \end{}
+\begin{matrix} a \end x
+\begin{Vmatrix} a \end{vmatrix}
+\begin{cases} 0 & otherwise \end{cases}
+\left(\begin{matrix}a\\b\end{matrix}\right)
+\begin{aligned} a &= \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix} \\ b &= \begin{cases} x \\ y \end{cases} \end{aligned}
+\begin{equation} \begin{split} a &= b \\ &= c \end{split} \tag{3} \label{s} \end{equation}
+\begin{multline} a \\ b \nonumber \end{multline}
+\begin{gathered} a \tag{g} \end{gathered}
+\substack{}
+\substack{a}
+\substack{a \\ b \cr c}
+\substack a
+\substack{a
+\substack{a \\ }
+\substack{a & b}
+\substack{ }
+\substack
+\substack{a \\ b
+\sum_{\substack{a\\b}}^{\substack{c}}
+\substack{a \right)}
+\text{a  b}
+\text{a~b}
+\text{a\ b}
+\text{a\{b\}}
+\text{\$5 \% \& \# \_}
+\text{a{b}c}
+\text{\textbf{b} \textit{i} \textrm{r} \textsf{s} \texttt{t}}
+\text{\text{n} \mbox{m}}
+\text{a \(x^2\) b}
+\text{$\frac{1}{2}$}
+\text{\ldots \dots \quad \qquad}
+\text{\ldots}
+\text{a\ldots b\quad c}
+\text{\textbackslash \textasciicircum \textasciitilde}
+\text{a^b}
+\text{a_b}
+\text{a&b}
+\text{a#b}
+\text{a\\b}
+\text{\)}
+\text{\(x}
+\text{$x}
+\text{{$x}$}
+\text{\rm x}
+\text{\textbf x}
+\text{a}b}
+\text{{a}
+\text{a % c}
+\text{\é}
+\text{\textbf{a}
+\text{}
+\text{ }
+\text{ a }
+\text{\ }
+\text{a\,b}
+\text{$a$$b$}
+\text{$$}
+\text{$\text{$\text{$x$}$}$}
+\text{\(\definecolor{zz}{rgb}{1,0,0}\)}\color{zz} x
+\text{$\$$}
+\text{\textbf{a $x$ b}}
+\text{\texttt{a\textit{b}}}
+\text{\textbf   {a}}
+\text{a }b}
+\text{"quoted" \\ back}
+\text{"q" and \textbackslash}
+\text{it's}
+\text{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{x}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+\text{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{x}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{x}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{x}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{2}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{\frac{1}{2}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 1\frac 12
+x^{x^{x^{x^{x^{x^{x^{x^{x^{x^{x^{x^{x^{x^{x^{x^{x}}}}}}}}}}}}}}}}
+\text{$\text{$\text{$\text{$\text{$\text{$\text{$\text{$\text{$\text{$\text{$\text{$\text{$\text{$\text{$\text{$\text{$x$}$}$}$}$}$}$}$}$}$}$}$}$}$}$}$}$}
+\color{red}
+a \color{red} b \color{blue} c
+{\color{red} a} b
+\color [rgb] {1,0,0} x
+\color[RGB]{255,128,0} x
+\color[gray]{0.5} x
+\color[cmyk]{0,1,1,0} x
+\color[cmyk]{0.2,0.4,0.6,0.1} x
+\color[HTML]{#FF00FF} x
+\color[HTML]{ff00ff} x
+\color[HTML]{12345} x
+\color[HTML]{GGGGGG} x
+\color[rgb]{1,0} x
+\color[RGB]{256,0,0} x
+\color[RGB]{12.5,0.4,254.5} x
+\color[rgb]{2,-1,0.5} x
+\color[named]{Apricot} x
+\color[rgb
+\color[rgb{1,0,0}]{x}
+\color[rgb]x
+\color red
+\textcolor{red}
+\textcolor{red} x
+\colorbox{red}{\text{a}}
+\fcolorbox[rgb]{1,0,0}[gray]{0.9}{x}
+\definecolor{a}{RGB}{1,2,3}\textcolor{a}{x}
+\definecolor{a}{named}{red}\definecolor{b}{named}{a}\color{b}x
+\definecolor{red}{rgb}{0,0,1}\color{red}x
+\definecolor{a}{wave}{1}x
+\definecolor{a}{rgb}x
+\definecolor
+\definecolor{a}{gray}{0.25}
+\color{ red }x
+\color{Red}x
+\color{\alpha}x
+\color{a^b}x
+\color{a\ b}x
+\color{a\{b}x
+\color{{red}}x
+\color{red
+\color[rgb]{0.1,0.2,0.3,}x
+\color[rgb]{.5,.5,.5}x
+\color[rgb]{abc,0,0}x
+\color[rgb]{1 , 0 , 0}x
+\color[ rgb ]{1,0,0}x
+\color[gray]{1,2}x
+\color[cmyk]{1,1,1}x
+\color[]{red}x
+\color{}x
+\color{BrickRed}\frac{a}{b} \textcolor{Periwinkle}{c} \colorbox{SkyBlue}{d}
+\fcolorbox{black}{nosuch}{x}
+\hspace{1em}
+\hspace{18mu}
+\hspace{10pt}
+\hspace{1bp}
+\hspace{-1.5em}
+\hspace{+.5em}
+\hspace{1.em}
+\hspace{}
+\hspace{em}
+\hspace{1.2.3em}
+\hspace{.}
+\hspace{1}
+\hspace{ 2 em }
+\hspace{1cm}
+\hspace{99999999999999999999999999999999999999999999999999em}
+\hspace{0.333em}
+\hspace{3em} \hspace{0.1em} \hspace{64em} \hspace{65em} \hspace{-64em} \hspace{-65em}
+\hspace{0.5em} \hspace{1mu} \hspace{2mu} \hspace{3mu} \hspace{0.7em} \hspace{0.3em} \hspace{0em}
+\hspace{7pt} \hspace{3pt} \hspace{1pt} \hspace{0.25em} \hspace{1.75em} \hspace{72bp}
+\hspace 1em
+\hspace{1e3em}
+\hspace{-em}
+\hspace{1 em x}
+\rule{1em}{0.5em}
+\rule{x}{1em}
+\rule{1em}{}
+\rule{1em}
+\rule{0pt}{18mu}
+\strut \hspace{2em}
+\operatorname{a b}
+\operatorname{\alpha}
+\operatorname{}
+\operatorname x
+\operatorname{a^b}
+\operatorname{sin}\limits_a
+\sin\limits_a
+\sin\nolimits^2
+\bigcup\nolimits_i
+\bigcup_i^n
+\sum\limits\nolimits_a^b
+x\limits_a
+\lim^2
+\lim_a^b
+\lim'
+\lim_{x}'
+\int^b
+\int_a
+\oint_a^b
+\oiint
+\sum^n
+\prod_a
+\sum_a_b
+\sum_a^b^c
+\sum'
+\int_a'
+\limits
+\nolimits x
+\displaystyle
+\textstyle x^2
+\hat{}
+\hat x
+\hat{\hat{x}}
+\vec\alpha
+\overbrace{x}
+\overbrace{x}_a
+\underbrace{x}^a_b
+\overbrace{a}^b^c
+\underbrace{x}'
+\cancelto{}{x}
+\cancelto{0}{}
+\fbox{x}
+\not x
+\not\equiv
+\not{=}
+\not
+\not^2
+\widecheck{x}
+\wide
+\mathfoo{x}
+\math
+\mathx1
+\mathé
+\overset{a}{b}
+\underset a b
+\stackrel
+\overset{}{}
+\xrightarrow[under]{over}
+\xleftarrow[a]{}
+\xrightarrow[a
+\xrightarrow{}
+\xrightarrow [u] {o}
+\xrightarrow
+\xleftarrow[\sqrt[3]{x}]{y}
+\mathrm{ab c}
+\mathbf{x^2_i}
+\mathit{\frac{a}{b}}
+\mathsf{\sqrt[n]{x}}
+\mathtt{\hat{x}}
+\mathbb{\left(R\right)}
+\mathcal{\alpha}
+\mathrm{\alpha\beta}
+\mathbf{\Gamma + 1}
+\mathrm{a\text{b}c}
+\mathrm{\substack{a\\b}}
+\mathrm{}
+\mathrm x
+\mathrm{a}\mathrm{b}
+\mathrm{\mathbf{a}b}
+\mathrm{a\mathrm{b}c}
+\textbf{a b}
+\textit{$x$}
+\boldsymbol{x+\alpha}
+\pmb{\Omega}
+\mathfrak{ABC abc 123}
+\mathscr{L}
+\mathrm{\infty \partial \nabla}
+\mathrm{-1,2}
+\mathbf{\color{red}x}
+\mathbb{ABCHNPQRZ abc 019}
+\mathcal{BEFHILMR ego x}
+\mathfrak{CHIRZ}
+\mathit{h x \Delta \epsilon}
+\boldsymbol{\nabla \partial \varepsilon \vartheta \varkappa \varphi \varrho \varpi 1}
+\mathbf{\sum_{i}^{n} x} \mathbf{\int_a^b}
+\mathsf{x_{a}^{b}} \mathtt{\overline{ab}} \mathrm{\left[ab\right]}
+\mathrm{a b}\,\mathrm{c}
+\mathrm{\text{x}\text{y}}
+\le \ge \ne \dots \lnot \dag \ddag \owns
+\colon \mid \lvert \vert \Vert \|
+\implies \iff \to \gets \impliedby \bigodot
+\{ \} \| \backslash
+\tag{1} x
+\tag*{A}
+\tag
+\tag *{a}
+\tag{a}\tag{b}
+\label{eq:1}
+\label{a b}
+\label{a\ b\{c\}\alpha}
+\ref{x}
+\ref
+\label x
+\label{$x$}
+\nonumber
+\notag x
+\hline
+\intertext{a $x$}
+a \right)
+\end{x}
+\cr
+\\
+a } b
+a $ b
+x $$ y
+\over
+\choose
+x \\ y
+±∓·×÷
+≠≤≥≈≡
+é + ñ
+→ ⇒ ∂ ∇
+😀
+ℵ₀
+x y
+x y
+ x　
+\frac{a}{b}^2
+\sqrt x^2
+\hat x_i
+x^\frac12
+x^\left(a\right)
+x_\text{a}
+x^{}
+x_{}^{}
+{}
+{}{}
+{{}}
+{{x}}
+{a}{b}
+a"b'c
+"
+\frac{'}{"}
+\big" \left" x \right"
+x^"
+\left|x\right|^2_3'
+a!b?c
+x,y;z:w
+[a](b)\{c\}
+<>=+-*/|
+\alpha\beta \gamma
+\sin x \cos y
+\sin\cos\tan
+\Pr \arg \deg \det \dim \exp \gcd \inf \ker \lcm \lg \ln \log \max \min \sup
+\biguplus \bigvee \bigwedge
+\bigcup\limits_a \sin\limits
+\iint\nolimits_a^b
+a b
+−√²
+x¹⁰⁹
+f′ + g″
+\text{café — naïve 中文}
+\text{a b}
+\operatorname{é}
+\label{é\é}
+\中
+a	b
+\frac	1	2
+\hat{x}
+\hat{f}
+\check{x}
+\breve{x}
+\acute{x}
+\grave{x}
+\tilde{x}
+\bar{x}
+\vec{v}
+\dot{x}
+\ddot{x}
+\dddot{x}
+\ddddot{x}
+\mathring{x}
+\widehat{x+y+z}
+\widetilde{xyz}
+\overline{x+y}
+\underline{abc}
+\overrightarrow{AB}
+\overleftarrow{AB}
+\overleftrightarrow{AB}
+\underleftarrow{AB}
+\underrightarrow{AB}
+\underleftrightarrow{AB}
+\xleftarrow{n \to \infty}
+\xrightarrow[b]{a}
+\overbrace{a+b+c}^{n}
+\underbrace{x_1 + x_2}_{n=2}
+\overset{!}{=}
+\underset{n \to \infty}{\lim}
+\stackrel{*}{=}
+\cancel{x+y}
+\bcancel{x}
+\xcancel{abc}
+\boxed{\frac{1}{2}}
+\widebox{x}
+\frac{\overline{x}}{2}
+\sqrt{\overline{x}}
+x_{\overline{y}}
+x^{\overline{y}}
+{a+\overline{b}}
+{\overset{a}{b}}
+\frac{\overrightarrow{AB}}{2}
+{\overbrace{x}}
+\overline{z}
+\left(\overline{x}\right)
+(\overline{x})
+\frac{\hat{x}}{2}
+\sqrt{\hat{x}}
+{\underline{x}}
+f'
+f''
+f'''
+f^{\prime}
+f^{\prime\prime}
+{f'}^2
+f'^2
+f'(x)
+(f(x))'
+\left(f(x)\right)'
+-b^{n}
+{(-b)}^{n}
+\left(-b\right)^{n}
+(-b)^{n}
+(a/b)^{n}
+(\frac{a}{b})^{n}
+(2x)^{2}
+x^{-b}
+x^(-b)
+a/b^{n}
+\frac{1}{2}
+\sqrt{x}
+x^2
+\textcolor{red}{x}
+\sum_{k=1}^{n} k^2
+\frac{\partial f}{\partial x}
+\begin{aligned} f(x) &= x^2 + 2x + 1 \\ &= (x+1)^2 \end{aligned}
+\begin{aligned}a&=1\\aa&=2\\aaa&=3\end{aligned}
+\begin{aligned} \frac{a}{b} &= c \end{aligned}
+\begin{align} f(x) &= x^2 + 1 \\ g(x) &= 2x - 3 \end{align}
+\begin{align} f(x) &= x^2 + 1 \\ g(x) &= 2x - 3 \nonumber \end{align}
+\begin{align} f(x) &= x^2 \tag{*} \end{align}
+\begin{gather} x + y = 1 \\ 2x - y = 3 \end{gather}
+\begin{gather} x + y = 1 \\ 2x - y = 3 \nonumber \end{gather}
+\begin{multline} f(x) = a_0 + a_1 x \\ + a_2 x^2 \end{multline}
+\begin{multline} a \\ b \\ c \end{multline}
+\begin{equation} E = mc^2 \nonumber \end{equation}
+\begin{equation}\label{e}x\end{equation}
+\ref{e}\begin{equation}\label{e}x\end{equation}
+\ref{e}
+f(x)=\begin{cases} x^2 & \text{if } x > 0 \\ 0 & \text{if } x = 0 \\ -x^2 & \text{if } x < 0 \end{cases}
+\begin{cases} \frac{1}{2} \\ b \end{cases}
+\begin{array}{lcr} a & b & c \\ d & e & f \end{array}
+\begin{array}{c} a \\ \hline b \end{array}
+\begin{array}{|c|c|} a & b \\ c & d \end{array}
+\begin{equation}\begin{split} f(x) &= (x+1)^2 \\ &= x^2 + 2x + 1 \end{split}\end{equation}
+\sum_{\substack{i=1 \\ i \neq j}}^{n}
+\begin{align} x &= 1 \\ \intertext{note} y &= 2 \end{align}
+\begin{align}a\end{gather}
+\begin{foo}a\end{foo}
+ab
+a+b
+a=b
+(+a
+(a+b)
+\frac{a+b}{c+d}
+\sqrt[3]{x}
+x_2
+x_2^3
+f^2
+\left(\frac{1}{2}\right)
+\left\{x\right\}
+\big(
+\Big(
+\bigg(
+\Bigg(
+\sum_{k=1}^{n}
+\int_0^1
+\begin{pmatrix}a&b\\c&d\end{pmatrix}
+\begin{cases}a\\b\end{cases}
+\alpha
+\quad
+a\,b
+\overline{x}
+\color{red}x
+\textcolor{red}{\textcolor{blue}{x}}
+{\color{red} x + {\color{blue} y} + z}
+\color{green} a
+\colorbox{cyan}{\frac{a}{b}}
+\fcolorbox{red}{yellow}{x}
+a-b
+\leq
+\le
+\geq
+\ge
+\neq
+\ne
+√{x}
+x^{2}
+x³
+x^{3}
+xⁿ
+x^{n}
+x⁻¹
+x^{-1}
+x^{23}
+x²⁻¹
+x^{2-1}
+−
+-
+<=
+>=
+!=
+sin(x)
+\sin(x)
+zeta(s,a)
+\zeta(s,a)
+\begin{cases} 0 & \text{otherwise} \end{cases}
+α
+Γ
+\Gamma
+π
+\pi
+≤
+≥
+≠
+∞
+\infty
+×
+\times
+·
+\cdot
+⋅
+f^{\prime\prime\prime}
+x_i^2
+\sqrt[n]{x}
+\sum_{i=1}^{n}\int_{a}^{b}
+\alpha\beta\Gamma\pi
+M
++
+∑
+∫
+frac
+Greek
+{\color{blue}x+y}+z
+\colorbox{yellow}{\frac{1}{2}}
+\definecolor{mygreen}{rgb}{0.0,0.6,0.0}
+red
+blue
+RoyalBlue
+0.0,0.6,0.0
+3366ff
+0.5
+0,1,1,0
+notacolor
+0,153,0
+0,0.4,1,0
+Cerulean
+black
+white
+x_i
+\left(x\right)
+\left[x\right]
+\left|x\right|
+\left\|x\right\|
+\left\langle x\right\rangle
+\left\lfloor x\right\rfloor
+\left\lceil x\right\rceil
+\left.x\right.
+\begin{matrix}a&b\\c&d\end{matrix}
+\begin{bmatrix}a&b\\c&d\end{bmatrix}
+\begin{vmatrix}a&b\\c&d\end{vmatrix}
+\begin{Vmatrix}a&b\\c&d\end{Vmatrix}
+\begin{Bmatrix}a&b\\c&d\end{Bmatrix}
+\begin{array}{cc}a&b\\c&d\end{array}
+\begin{aligned}a&=b\\c&=d\end{aligned}
+\begin{align}a&=b\\c&=d\end{align}
+\begin{gather}a\\b\end{gather}
+\begin{multline}a\\b\end{multline}
+\begin{equation}x\end{equation}
+\sum_{i=1}^n
+\sum
+\prod_i
+\int_a^b
+\iint
+\iiint
+\oint
+\lim_{x}
+\underset{a}{b}
+\vec{x}
+\widehat{x}
+\widetilde{x}
+\underline{x}
+\underbrace{x}
+\overleftarrow{x}
+\overrightarrow{x}
+\cancel{x}
+\xcancel{x}
+\boxed{x}
+\not=
+\mathrm{R}
+\mathbf{R}
+\mathit{R}
+\mathrm{rad\,s^{-1}}
+\mathrm{x^a}
+\mathbf{\frac{a}{b}}
+\mathrm{\sqrt{n}}
+\mathbf{\left(x\right)}
+\mathsf{R}
+\mathtt{R}
+\mathbb{R}
+\mathcal{L}
+\mathfrak{g}
+\mathscr{H}
+\boldsymbol{x}
+\pmb{x}
+\text{hello world}
+\operatorname{Hom}
+a\:b
+a\;b
+a\!b
+a\quad b
+a\qquad b
+a\hspace{2em}b
+\sin
+\cos
+\tan
+\cot
+\sec
+\csc
+\arcsin
+\arccos
+\arctan
+\sinh
+\cosh
+\tanh
+\coth
+\log
+\ln
+\lg
+\exp
+\limsup
+\liminf
+\sup
+\inf
+\max
+\min
+\det
+\dim
+\ker
+\deg
+\gcd
+\lcm
+\Pr
+\arg
+\coprod
+\bigcup
+\bigcap
+\bigsqcup
+\bigvee
+\bigwedge
+\bigoplus
+\bigotimes
+\biguplus
+{\color{red}x}
+\textcolor{blue}{x}
+\fcolorbox{blue}{red}{x}
+\textcolor[rgb]{0.0,0.6,0.0}{x}
+\definecolor{mygreen}{rgb}{0.0,0.6,0.0}\textcolor{mygreen}{x}
+\definecolor{myred}{named}{red}\textcolor{myred}{x}
+\definecolor{myblue}{HTML}{3366ff}\textcolor{myblue}{x}
+\definecolor{myred}{cmyk}{0,1,1,0}\textcolor{myred}{x}
+\definecolor{mygray}{gray}{0.5}\textcolor{mygray}{x}
+\strut
+\phantom{x}
+\vphantom{x}
+\hphantom{x}
+{a \over b}
+{n \choose k}
+\binom{n}{k}
+\notacommandxyz
+\frac{1}
+{x
+\left(x
+x\right)
+\begin{tikzpicture}x\end{tikzpicture}
+\textcolor{notacolor}{x}
+\bigl(
+\varepsilon
+\xrightarrow{f}
+:
+\overleftrightarrow{x}
+\underleftarrow{x}
+\underrightarrow{x}
+\underleftrightarrow{x}
+\definecolor{mygreen}{RGB}{0,153,0}\textcolor{mygreen}{x}
+\textcolor[RGB]{0,153,0}{x}
+\definecolor{myorange}{cmyk}{0,0.4,1,0}\textcolor{myorange}{x}
+\definecolor{x}{spot}{0.5}
+\textcolor{later}{x}\definecolor{later}{rgb}{0,0,1}
+\textcolor[rgb]{0.5}{x}
+{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{x}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+2
+\left( x \right)
+\left\{ \frac{1}{2} \right\}
+{\color{blue} x + y} + z
+\definecolor{mygreen}{rgb}{0,0.6,0}\textcolor{mygreen}{f}
+\textcolor{blue}{\frac{1}{2}}
+\definecolor{mycolor}{rgb}{0,0.5,1}\textcolor{mycolor}{x}
+{\color{red} x + y}
+\definecolor{mygreen}{HTML}{009900}\textcolor{mygreen}{x}
+\textcolor{black}{x}
+\textcolor{white}{x}
+\textcolor{Cerulean}{x}
+{\color{red} x{\color{blue} y{\color{green} z}}}
+\begin{aligned} x &= 1 \\ y &= 2 \end{aligned}
+\beta
+\gamma
+\delta
+\epsilon
+\zeta
+\eta
+\theta
+\vartheta
+\iota
+\kappa
+\varkappa
+\lambda
+\mu
+\nu
+\xi
+\varpi
+\rho
+\varrho
+\sigma
+\varsigma
+\tau
+\upsilon
+\phi
+\varphi
+\chi
+\psi
+\omega
+\Delta
+\Theta
+\Lambda
+\Xi
+\Pi
+\Sigma
+\Upsilon
+\Phi
+\Psi
+\Omega
+\aleph
+\beth
+\gimel
+\daleth
+\not\leq
+\nless
+\ngtr
+\rightarrow
+\longrightarrow
+\mathbf{x}
+\mathrm{d}
+\mathit{d}
+\mathsf{A}
+\mathtt{A}
+\mathbb{0}
+\boldsymbol{\alpha}
+\boxplus
+\lesssim
+\twoheadrightarrow
+\complement
+x^(a
+\sqrt(
+\frac(a
+\hat(x
+\frac(a)(b
+x_(a)(b)
+\sqrt(x)^2
+\label{a\	b}
+\color{re\	d}x
+\operatorname{a\b}
+\text{a\	b}
+\text{a	bc}
+\text{x\(a\)\(b\)y}
+\text{\textit{a}\textsf{b}\texttt{c}~\ ~}
+\text{\quad\quad \qquad}
+\text{a {b {c}} d}
+\text{\text{\text{a}}}
+\mbox{\mbox{$\mbox{x}$}}
+\begin{align}\intertext{a \textbf{b} $c$}x\end{align}
+a <= b >= c != d
+a < = b
+a <=
+a<=>b
+a!==b
+a ! = b
+x!
+!
+a=<b
+a=>b
+{<=}
+x^<=
+x_{>=}^{!=}
+\frac{<=}{>=}
+\sqrt[!=]{<=}
+\left< a <= b \right>
+\begin{matrix} a <= b & c != d \\ e >= f \end{matrix}
+\text{a <= b $c <= d$}
+\mathrm{a<=b}
+\big< <= \big>
+(a<=b)^2
+a <=^2
+<=_i
+!=!
+<==
+>>=
+sin x
+sin(x) + cos(y)
+sinh x
+sinx
+xsin
+asin b
+arcsin arccos arctan
+limsup liminf sup inf max min det dim ker deg gcd lcm Pr arg
+log ln lg exp
+coprod bigcup bigcap bigsqcup bigvee bigwedge bigoplus bigotimes biguplus
+bigcup_i^n A
+sin^2 x
+max_{i} x
+sin_a^b
+bigcup\limits_i
+sin\limits_a
+zeta(s)
+zeta^2_3
+zetas
+Zeta
+otherwise
+\begin{cases} a & otherwise \\ b & otherwise x \end{cases}
+\begin{cases} a & \text{otherwise} \\ otherwise \end{cases}
+\begin{matrix} otherwise \end{matrix}
+\begin{cases} \begin{matrix} otherwise \end{matrix} \end{cases}
+\begin{matrix} \begin{cases} otherwise \end{cases} & otherwise \end{matrix}
+\begin{cases} {otherwise} \\ \frac{otherwise}{2} \\ \sqrt{otherwise} \end{cases}
+\begin{cases} \left( otherwise \right) \end{cases}
+\begin{cases} x^otherwise \end{cases}
+\begin{cases} \text{$otherwise$} \end{cases}
+\begin{cases} \mathrm{otherwise} \end{cases}
+\begin{cases} \substack{otherwise} \end{cases}
+\begin{cases} otherwise_1 \end{cases}
+\begin{cases} otherwise' \end{cases}
+\begin{dcases} otherwise \end{dcases}
+\begin{rcases} otherwise \end{rcases}
+\mathrm{sin}
+\mathrm{sin x}
+\operatorname{sin}
+\text{sin}
+\frac{sin}{cos}
+x^sin
+x^{sin}
+\sqrt sin
+\hat sin
+(sin)^2
+sin'
+sin²
+{sin \over cos}
+\color{red} sin
+\label{sin}
+\hspace{1em} sin
+\begin{array}{lcr} sin & cos & tan \end{array}
+s i n
+si n
+sin1
+1sin
+\sin sin
+α + β
+Γ(π) ≤ ∞
+a × b · c ⋅ d
+a ≥ b ≠ c
+α²
+α'
+α_π^∞
+\frac{α}{π}
+\text{α ≤ π}
+\text{$α ≤ π$}
+\mathrm{α}
+\mathbf{Γ}
+\sqrt[α]{π}
+\left≤ x \right≥
+\big×
+(α)^2
+{α \over π}
+\hat α
+x^α
+x^≤
+\begin{matrix} α & ≤ \\ × & · \end{matrix}
+\operatorname{α}
+\color{α}x
+≤≥≠
+β γ δ
+f''''
+f''^{ab}
+f^2'
+f^{a}''
+f_1'
+f_1''
+f_a^b'
+f'_a
+f'''_a^b
+'
+''
+x^{'}
+x^{''}
+(a)''
+(a)'^2
+\hat{x}'
+\frac{a}{b}''
+\sqrt{x}'
+\left(x\right)'
+\left(x\right)'''^2
+\sum_a'
+\sum_a^b'
+\int'
+\int''_a
+\sin'
+\sin''
+\bigcup'
+\overbrace{x}'
+\underbrace{x}''
+x''²
+\text{f'}
+\text{$f'$}
+\mathrm{f'}
+\mathbf{f''}
+\begin{matrix} f' & g'' \end{matrix}
+f' g' h''
+{f'}'
+f ' '
+f′
+\prime
+f^\prime
+{{{x}}}
+{{{{x}}}}
+\frac{\frac{a}{b}}{c}
+\frac{\frac{\frac{a}{b}}{c}}{d}
+\sqrt{\sqrt{x}}
+\sqrt{\sqrt{\sqrt{x}}}
+x^{y^{z}}
+x^{y^{z^{w}}}
+\left(\left(\left(x\right)\right)\right)
+\left(\left(x\right)\right)
+\text{$\text{$x$}$}
+\text{$x$}
+\text{{{{a}}}}
+\text{{{a}}}
+\begin{matrix} \begin{matrix} a \end{matrix} \end{matrix}
+\begin{matrix} \begin{matrix} \begin{matrix} a \end{matrix} \end{matrix} \end{matrix}
+((x))
+(((x)))^2
+((((x))))^2
+\hat{\hat{\hat{x}}}
+\mathrm{\mathrm{\mathrm{x}}}
+{a \over {b \over {c \over d}}}
+\substack{\substack{\substack{a}}}
+\color{red}{\color{blue}{\color{green}x}}
+\textcolor{red}{\textcolor{blue}{\textcolor{green}{x}}}
+{x}
+\text{a}
+\text{\textbf{\textit{a}}}
+\text{\textbf{\textit{\texttt{a}}}}

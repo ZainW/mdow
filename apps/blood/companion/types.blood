@@ -193,6 +193,7 @@ pub struct Message {
 
 /// Hands out ids for messages and turns. Each owner keeps one for as long as it lives, so an id
 /// is never used twice in the same chat or by the same agent.
+@derive(Copy)
 pub struct Ids { priv next: u64 }
 
 pub fn Ids.new() -> Ids { Ids { next: 1 } }

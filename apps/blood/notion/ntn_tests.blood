@@ -48,3 +48,15 @@ test "cancellation stops and reaps an approval already in progress" {
         }
     }
 }
+
+test "an inherited pipe cannot hold up login after the CLI exits" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let env = std.sys.EnvMap.from([("HOME", temp.path())])?
+        provide { std.sys.Env.Fixed(env), Program.Live } {
+            let program = Ntn { program: ["/bin/sh", "-c", "sleep 4 & exit 0"], dirs: ["/bin", "/usr/bin"] }
+            assert (try program.approved()) is .Err(.Offline)
+        }
+    }
+}

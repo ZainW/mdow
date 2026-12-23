@@ -1,0 +1,819 @@
+/// AST to box tree (TeXbook Appendix G subset): latex-rust's `layout/engine.rs`.
+///
+/// latex-rust lays a node's children out first and hands them over in a queue (`take_box`); here
+/// the queue is `Kids`, filled by `engine_walk.blood`.
+namespace media.tex
+
+priv const DEFAULT_LAYOUT_EM_SIZE_PT: i64 = 10
+priv const TEX_DELIMITER_FACTOR_NUM: i64 = 901
+priv const TEX_DELIMITER_FACTOR_DEN: i64 = 500
+priv const TEX_DELIMITER_SHORTFALL_PT: i64 = 5
+priv const TEX_ARRAY_COLSEP_PT: i64 = 5
+priv const TEX_MIN_ALIGN_SEP_PT: i64 = 10
+priv const TEX_BASELINE_SKIP_PT: i64 = 12
+priv const TEX_JOT_PT: i64 = 3
+priv const TEX_LINE_SKIP_PT: i64 = 1
+
+/// Lay out `node` in `style` using `font`.
+pub fn layout(node: MathNode, font: MathFont, style: MathStyle) -> MathBox fails { Error } {
+    let state = NumberingState.new(NumberingConfig {})
+    layout_impl(node, font, style, mut state, DEFAULT_MAX_NESTING_DEPTH, Dim.from_i64(DEFAULT_LAYOUT_EM_SIZE_PT))?
+}
+
+/// Lay out `node` with fixed TeX-point dimensions resolved against an explicit root em size.
+pub fn layout_with_em_size_pt(node: MathNode, font: MathFont, style: MathStyle, em_size_pt: Dim) -> MathBox fails { Error } {
+    let state = NumberingState.new(NumberingConfig {})
+    layout_impl(node, font, style, mut state, DEFAULT_MAX_NESTING_DEPTH, em_size_pt)?
+}
+
+/// Like `layout`, with equation numbers and `\ref` from `state`.
+pub fn layout_with_numbering(node: MathNode, font: MathFont, style: MathStyle, mut state: NumberingState) -> MathBox fails { Error } {
+    layout_impl(node, font, style, mut state, DEFAULT_MAX_NESTING_DEPTH, Dim.from_i64(DEFAULT_LAYOUT_EM_SIZE_PT))?
+}
+
+/// Like `layout_with_numbering`, with an explicit root em size in points.
+pub fn layout_with_numbering_and_em_size_pt(node: MathNode, font: MathFont, style: MathStyle, mut state: NumberingState, em_size_pt: Dim) -> MathBox fails { Error } {
+    layout_impl(node, font, style, mut state, DEFAULT_MAX_NESTING_DEPTH, em_size_pt)?
+}
+
+/// Like `layout`, with a cap on nesting depth.
+pub fn layout_with_max_depth(node: MathNode, font: MathFont, style: MathStyle, max_depth: u64) -> MathBox fails { Error } {
+    let state = NumberingState.new(NumberingConfig {})
+    layout_impl(node, font, style, mut state, max_depth, Dim.from_i64(DEFAULT_LAYOUT_EM_SIZE_PT))?
+}
+
+priv fn layout_impl(node: MathNode, font: MathFont, style: MathStyle, mut state: NumberingState, max_depth: u64, em_size_pt: Dim) -> MathBox fails { Error } {
+    if em_size_pt.is_nan() || !em_size_pt.gt(Dim.zero()) { fail Error.InvalidOption("em_size_pt must be positive") }
+    let params = MathParams.from_font(font)?
+    let script_placement = ScriptPlacementParams {
+        subscript_top_max: params.subscript_top_max.clone()
+        subscript_baseline_drop_min: params.subscript_baseline_drop_min.clone()
+        superscript_bottom_min: params.superscript_bottom_min.clone()
+        superscript_bottom_max_with_subscript: params.superscript_bottom_max_with_subscript.clone()
+        superscript_baseline_drop_max: params.superscript_baseline_drop_max.clone()
+    }
+    let script_scale = params.scale(.Script)
+    let substack = SubstackParams {
+        baseline_skip: params.stack_top_shift_up.add(params.stack_bottom_shift_down).mul(script_scale)
+        line_skip: params.stack_gap_min.mul(script_scale)
+    }
+    let delimiter_shortfall = Dim.from_i64(TEX_DELIMITER_SHORTFALL_PT).div(em_size_pt)
+    let start = state.collect(node)
+    let e = Engine {
+        params
+        script_placement
+        substack
+        delimiter_shortfall
+        root_em_size_pt: em_size_pt.clone()
+        numbers: state.clone()
+        idx: start
+        max_depth
+    }
+    lay_box(mut e, font, node, style, 0)?
+}
+
+priv struct Engine {
+    params: MathParams
+    script_placement: ScriptPlacementParams
+    substack: SubstackParams
+    delimiter_shortfall: Dim
+    root_em_size_pt: Dim
+    numbers: NumberingState
+    idx: u64
+    max_depth: u64
+}
+
+priv struct ScriptPlacementParams {
+    subscript_top_max: Dim
+    subscript_baseline_drop_min: Dim
+    superscript_bottom_min: Dim
+    superscript_bottom_max_with_subscript: Dim
+    superscript_baseline_drop_max: Dim
+}
+
+priv struct SubstackParams {
+    baseline_skip: Dim
+    line_skip: Dim
+}
+
+priv struct Item {
+    bx: MathBox
+    class: Option<AtomKind>
+}
+
+/// A node's children, laid out in the order the node will ask for them.
+priv struct Kids {
+    items: Vec<Item> = []
+    i: u64 = 0
+}
+
+priv fn take_item(mut k: Kids) -> Item fails { Error } {
+    if k.i >= k.items.len() { fail Error.Unsupported("internal: layout child missing") }
+    let at = k.i
+    k.i += 1
+    std.mem.replace(mut k.items[at], Item { bx: MathBox.empty(), class: .None })
+}
+
+priv fn take_box(mut k: Kids) -> MathBox fails { Error } {
+    let it = take_item(mut k)?
+    it.bx
+}
+
+priv fn two() -> Dim { Dim.from_i64(2) }
+
+priv fn item_inner(mut e: Engine, f: MathFont, node: MathNode, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    match node {
+        .Atom(c, kind) => Item { bx: lay_glyph(e, f, math_italic(math_char(c)), style)?, class: .Some(kind) }
+        .Symbol(name) => {
+            let ch = math_italic(symbol_char(name)?)
+            Item { bx: lay_glyph(e, f, ch, style)?, class: .Some(symbol_class(name)) }
+        }
+        .Row(items) => lay_row(e, items, style, mut k)?
+        .Fraction(kind, _, _) => lay_fraction(e, frac_math_style(kind, style), mut k)?
+        .Radical(deg, _) => lay_radical(e, f, deg.is_some(), style, mut k)?
+        .Superscript(_, _) => lay_scripts(e, false, true, style, mut k)?
+        .Subscript(_, _) => lay_scripts(e, true, false, style, mut k)?
+        .SubSup(_, _, _) => lay_scripts(e, true, true, style, mut k)?
+        .Delimited(open, _, close) => lay_delimited(e, f, open, close, style, mut k)?
+        .SizedDelim(d, size, kind) => {
+            let needed = explicit_delim_span(e, size, style)
+            Item { class: .Some(kind), bx: delim_box(e, f, d, needed, style)? }
+        }
+        .Space(kind) => Item { bx: MathBox.kern(space_dim(e, kind, style)), class: .None }
+        .Strut(h, d) => {
+            let s = e.params.scale(style)
+            Item {
+                bx: MathBox { width: Dim.zero(), height: h.mul(s), depth: d.mul(s), italic: Dim.zero(), shift: Dim.zero(), content: .Empty }
+                class: .Some(.Ord)
+            }
+        }
+        .Phantom(kind, inner) => {
+            let bx = take_box(mut k)?
+            match kind {
+                .Full => bx.content = .Empty
+                .Vertical => {
+                    bx.width = Dim.zero()
+                    bx.content = .Empty
+                }
+                .Horizontal => {
+                    bx.height = Dim.zero()
+                    bx.depth = Dim.zero()
+                    bx.content = .Empty
+                }
+            }
+            Item { class: class_of(inner), bx }
+        }
+        .Text(run, ts) => text_items(e, f, run, ts, style, mut k)?
+        .Operator(name, limits) => lay_operator(e, f, name, limits, style, mut k)?
+        .Sum(lo, hi) => large_op(e, f, 0x2211, lo.is_some(), hi.is_some(), style, true, mut k)?
+        .Product(lo, hi) => large_op(e, f, 0x220F, lo.is_some(), hi.is_some(), style, true, mut k)?
+        .Integral(kind, lo, hi) => integral_op(e, f, kind, lo.is_some(), hi.is_some(), style, mut k)?
+        .Limit(sub) => {
+            let op = text_run(e, f, "lim", .Rm, style)?
+            if sub is .Some(_) {
+                attach_limits(e, op.bx, false, true, style, true, mut k)?
+            } else {
+                Item { bx: op.bx, class: .Some(.Op) }
+            }
+        }
+        .OverUnder(_, over, under) => {
+            let b = take_box(mut k)?
+            let needed = b.width.clone()
+            if over is .Some(_) { needed = needed.max(take_box(mut k)?.width) }
+            if under is .Some(_) { needed = needed.max(take_box(mut k)?.width) }
+            let stretched = stretch_h(e, f, move b, needed, style)?
+            attach_limits(e, move stretched, over.is_some(), under.is_some(), style, true, mut k)?
+        }
+        .Accent(base, kind) => lay_accent(e, f, base, kind, style, mut k)?
+        .CancelTo(_, _) => lay_cancelto(e, style, mut k)?
+        .Matrix(ms, spec, rows) => lay_matrix(mut e, f, ms, spec, rows, style, mut k)?
+        .Substack(lines) => lay_substack(e, lines.len(), style, mut k)?
+        .Ref(key) => lay_reference(e, f, key, style)?
+        .Tag { star, .. } => tag_box(e, f, star, style, mut k)?
+        .Label(_) | .NoNumber => Item { bx: MathBox.empty(), class: .None }
+        .Hline => fail Error.Unsupported("hline outside array")
+        .Intertext(_) => Item { class: .Some(.Ord), bx: take_box(mut k)? }
+        .Color(c, body) | .TextColor(c, body) => {
+            let inner = take_box(mut k)?
+            Item { class: class_of(body), bx: color_wrap(c, move inner) }
+        }
+        .ColorBox(c, _) => {
+            let inner = take_box(mut k)?
+            let pad = e.params.mu(style).mul(Dim.from_i64(3))
+            Item { class: .Some(.Inner), bx: back_color_wrap(c, pad_box(move inner, pad)) }
+        }
+        .FColorBox(border, fill, _) => {
+            let inner = take_box(mut k)?
+            let pad = e.params.mu(style).mul(Dim.from_i64(3))
+            let thick = e.params.fraction_rule_thickness.mul(e.params.scale(style))
+            Item { class: .Some(.Inner), bx: back_color_wrap(fill, frame_wrap(thick, .Some(border), pad_box(move inner, pad))) }
+        }
+    }
+}
+
+priv fn lay_glyph(e: Engine, f: MathFont, ch: u32, style: MathStyle) -> MathBox fails { Error } {
+    let base = f.glyph(ch)?
+    let glyph_id = f.script_alternate_glyph_id(base.glyph_id, style.script_level()) ?? base.glyph_id
+    let g = if glyph_id == base.glyph_id { base } else { f.glyph_id(ch, glyph_id)? }
+    glyph_box(e, f, ch, glyph_id, g, style)
+}
+
+priv fn glyph_box(e: Engine, f: MathFont, ch: u32, glyph_id: u16, g: GlyphMetrics, style: MathStyle) -> MathBox {
+    let s = e.params.scale(style)
+    let italic = f.italic_correction(glyph_id)
+    MathBox {
+        width: g.advance.mul(s)
+        height: g.height.mul(s)
+        depth: g.depth.mul(s)
+        italic: italic.mul(s)
+        shift: Dim.zero()
+        content: .Glyph { ch, glyph_id, scale: s }
+    }
+}
+
+priv fn glyph_by_id(e: Engine, f: MathFont, ch: u32, gid: u16, style: MathStyle) -> MathBox fails { Error } {
+    let glyph_id = f.script_alternate_glyph_id(gid, style.script_level()) ?? gid
+    let g = f.glyph_id(ch, glyph_id)?
+    glyph_box(e, f, ch, glyph_id, g, style)
+}
+
+priv fn space_dim(e: Engine, kind: SpaceKind, style: MathStyle) -> Dim {
+    let mu = e.params.mu(style)
+    match kind {
+        .Thin => mu.mul(Dim.from_i64(3))
+        .Medium => mu.mul(Dim.from_i64(4))
+        .Thick => mu.mul(Dim.from_i64(5))
+        .NegThin => mu.mul(Dim.from_i64(3)).neg()
+        .Quad => e.params.em(style)
+        .Qquad => e.params.em(style).mul(two())
+        .ControlSpace => e.params.em(style).div(Dim.from_i64(3))
+        .Hspace(d) => d.mul(e.params.scale(style))
+    }
+}
+
+priv fn text_run(e: Engine, f: MathFont, s: str, ts: TextStyle, style: MathStyle) -> Item fails { Error } {
+    if ts == .Pmb { return lay_pmb(e, f, s, style)? }
+    let kids: Vec<MathBox> = []
+    for c in s.chars() {
+        if c == ' ' {
+            kids.push(MathBox.kern(e.params.mu(style).mul(Dim.from_i64(4))))
+        } else {
+            kids.push(lay_glyph(e, f, styled_char(c, ts), style)?)
+        }
+    }
+    Item { bx: MathBox.hpack(move kids), class: .Some(.Ord) }
+}
+
+priv fn text_items(e: Engine, f: MathFont, run: TextRun, ts: TextStyle, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    if ts == .Pmb { return lay_pmb(e, f, run.to_plain_string(), style)? }
+    let kids: Vec<MathBox> = []
+    text_kids(e, f, run, ts, style, mut kids, mut k)?
+    Item { bx: MathBox.hpack(move kids), class: .Some(.Ord) }
+}
+
+priv fn text_kids(e: Engine, f: MathFont, run: TextRun, cur_style: TextStyle, style: MathStyle, mut kids: Vec<MathBox>, mut k: Kids) fails { Error } {
+    for item in run.items() {
+        match item {
+            .Str(s) => for c in s.chars() { kids.push(lay_glyph(e, f, styled_char(c, cur_style), style)?) }
+            .Space | .ControlSpace | .NoBreakSpace => kids.push(MathBox.kern(e.params.mu(style).mul(Dim.from_i64(4))))
+            .Symbol(s) => {
+                if s == "ldots" {
+                    kids.push(lay_glyph(e, f, styled_char(0x2026, cur_style), style)?)
+                } else if s == "quad" {
+                    kids.push(MathBox.kern(e.params.mu(style).mul(Dim.from_i64(18))))
+                } else if s == "qquad" {
+                    kids.push(MathBox.kern(e.params.mu(style).mul(Dim.from_i64(36))))
+                } else {
+                    kids.push(MathBox.kern(e.params.mu(style).mul(Dim.from_i64(4))))
+                }
+            }
+            .Nested(st, r) => text_kids(e, f, r, st, style, mut kids, mut k)?
+            .Math(_) => kids.push(take_box(mut k)?)
+        }
+    }
+}
+
+priv fn lay_pmb(e: Engine, f: MathFont, s: str, style: MathStyle) -> Item fails { Error } {
+    let base = text_run(e, f, s, .Rm, style)?
+    let dx = e.params.em(style).div(Dim.from_i64(25))
+    let shifted = MathBox.hpack([MathBox.kern(dx), base.bx.clone()])
+    Item {
+        class: .Some(.Ord)
+        bx: MathBox {
+            width: base.bx.width.add(dx)
+            height: base.bx.height.clone()
+            depth: base.bx.depth.clone()
+            italic: Dim.zero()
+            shift: Dim.zero()
+            content: .Overlap([base.bx, shifted])
+        }
+    }
+}
+
+priv fn lay_operator(e: Engine, f: MathFont, name: str, limits: bool, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    if single_glyph(name) is .Some(ch) && !is_ascii_letter(ch) { return large_op(e, f, ch, false, false, style, limits, mut k)? }
+    let it = text_run(e, f, name, .Rm, style)?
+    it.class = .Some(.Op)
+    it
+}
+
+priv fn lay_row(e: Engine, items: [MathNode], style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    if items.is_empty() { return Item { bx: MathBox.empty(), class: .Some(.Ord) } }
+    let laid: Vec<Item> = []
+    for _ in 0..items.len() { laid.push(take_item(mut k)?) }
+    let n = laid.len()
+    let classes: Vec<Option<AtomKind>> = []
+    for i in 0..n {
+        let prev: Option<AtomKind> = if i == 0 { .None } else { laid[i - 1].class }
+        let next: Option<AtomKind> = if i + 1 < n { laid[i + 1].class } else { .None }
+        classes.push(if laid[i].class is .Some(c) { .Some(convert_bin(prev, c, next)) } else { .None })
+    }
+    let out: Vec<MathBox> = []
+    for i in 0..n {
+        if i > 0 && classes[i - 1] is .Some(l) && classes[i] is .Some(r) {
+            let w = space_width(atom_space_mu(l, r, style), e.params, style)
+            if !w.is_zero() { out.push(MathBox.kern(w)) }
+        }
+        let italic = laid[i].bx.italic.clone()
+        out.push(std.mem.replace(mut laid[i].bx, MathBox.empty()))
+        if row_needs_math_italic_kern(items[i]) && !italic.is_zero() { out.push(MathBox.kern(italic)) }
+    }
+    let class: Option<AtomKind> = if n == 1 { classes[0] } else { .Some(.Ord) }
+    Item { bx: MathBox.hpack(move out), class }
+}
+
+priv fn lay_fraction(e: Engine, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    let num_b = take_box(mut k)?
+    let den_b = take_box(mut k)?
+    let s = e.params.scale(style)
+    let axis = e.params.axis_height.mul(s)
+    let thick = e.params.fraction_rule_thickness.mul(s)
+    let half = thick.div(two())
+    let display = style.is_display()
+    let shift_up0 = (if display { e.params.fraction_numerator_display_style_shift_up } else { e.params.fraction_numerator_shift_up }).mul(s)
+    let shift_dn0 = (if display { e.params.fraction_denominator_display_style_shift_down } else { e.params.fraction_denominator_shift_down }).mul(s)
+    let gap_num = (if display { e.params.fraction_num_display_style_gap_min } else { e.params.fraction_numerator_gap_min }).mul(s)
+    let gap_den = (if display { e.params.fraction_denom_display_style_gap_min } else { e.params.fraction_denominator_gap_min }).mul(s)
+    let num_shift = shift_up0.max(axis.add(half).add(gap_num).add(num_b.depth))
+    let den_shift = shift_dn0.max(den_b.height.add(gap_den).add(half).sub(axis).clamp_nonneg())
+    let content_width = num_b.width.max(den_b.width)
+    let num_c = center_in(move num_b, content_width)
+    let den_c = center_in(move den_b, content_width)
+    let num_h = num_c.height.clone()
+    let den_d = den_c.depth.clone()
+    let bar = MathBox.rule(content_width, thick, Dim.zero()).with_shift(axis.sub(half))
+    Item {
+        class: .Some(.Inner)
+        bx: MathBox {
+            width: content_width
+            height: num_shift.add(num_h)
+            depth: den_shift.add(den_d)
+            italic: Dim.zero()
+            shift: Dim.zero()
+            content: .Overlap([num_c.with_shift(num_shift), bar, den_c.with_shift(den_shift.neg())])
+        }
+    }
+}
+
+priv fn lay_radical(e: Engine, f: MathFont, has_degree: bool, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    let rad_b = take_box(mut k)?
+    let s = e.params.scale(style)
+    let thick = e.params.radical_rule_thickness.mul(s)
+    let extra = e.params.radical_extra_ascender.mul(s)
+    let gap0 = (if style.is_display() { e.params.radical_display_style_vertical_gap } else { e.params.radical_vertical_gap }).mul(s)
+    // RadicalExtraAscender reserves whitespace above the
+    // finished radical; it is not part of the minimum span passed to MathVariants.
+    let needed = rad_b.height.add(rad_b.depth).add(gap0).add(thick)
+    let surd = sized_glyph(e, f, 0x221A, needed, style)?
+    let surd_span = surd.height.add(surd.depth)
+    let radicand_span = rad_b.height.add(rad_b.depth)
+    // A ready-made radical variant can be taller
+    // than the minimum request. Redistribute that discrete slack into
+    // the vertical gap instead of lowering the entire surd to the
+    // original rule position.
+    let distributed_gap = surd_span.sub(thick).sub(radicand_span).add(gap0).div(two())
+    let gap = gap0.max(distributed_gap)
+    let inner_ascent = rad_b.height.add(gap).add(thick)
+    let surd_descent = surd_span.sub(inner_ascent).clamp_nonneg()
+    surd.shift = inner_ascent.sub(surd.height)
+    let bar = MathBox.rule(rad_b.width, thick, Dim.zero()).with_shift(rad_b.height.add(gap))
+    let rad_depth = rad_b.depth.clone()
+    let rad_col = MathBox {
+        width: rad_b.width.clone()
+        height: inner_ascent.add(extra)
+        depth: rad_b.depth.clone()
+        italic: Dim.zero()
+        shift: Dim.zero()
+        content: .Overlap([bar, rad_b])
+    }
+    let width = surd.width.add(rad_col.width)
+    let height = inner_ascent.add(extra)
+    let depth = rad_depth.max(surd_descent)
+    let kids: Vec<MathBox> = []
+    if has_degree {
+        let db = take_box(mut k)?
+        let before = e.params.radical_kern_before_degree.mul(s)
+        let after = e.params.radical_kern_after_degree.mul(s)
+        let pct = Dim.from_i64(e.params.radical_degree_bottom_raise_percent.to_i64()).div(Dim.from_i64(100))
+        // radicalDegreeBottomRaisePercent is the height of the
+        // degree's ink bottom above the bottom of the radical sign.
+        let raise = surd_span.mul(pct).sub(surd_descent).add(db.depth)
+        height = height.max(db.height.add(raise))
+        depth = depth.max(db.depth.sub(raise).clamp_nonneg())
+        width = before.add(db.width).add(after).add(surd.width).add(rad_col.width)
+        kids.push(MathBox.kern(before))
+        kids.push(db.with_shift(raise))
+        kids.push(MathBox.kern(after))
+    }
+    kids.push(move surd)
+    kids.push(move rad_col)
+    Item {
+        class: .Some(.Inner)
+        bx: MathBox { width, height, depth, italic: Dim.zero(), shift: Dim.zero(), content: .HList(kids) }
+    }
+}
+
+priv fn lay_scripts(e: Engine, sub: bool, sup: bool, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    let base_it = take_item(mut k)?
+    let class = base_it.class
+    attach_scripts_to_box(e, base_it.bx, class, sub, sup, style, mut k)?
+}
+
+priv fn attach_scripts_to_box(e: Engine, move base: MathBox, class: Option<AtomKind>, sub: bool, sup: bool, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    if !sub && !sup { return Item { bx: base, class } }
+    let s = e.params.scale(style)
+    let simple_character_nucleus = base.content is .Glyph { .. }
+    let after = e.params.space_after_script.mul(e.params.scale(style))
+    let sup_shift = Dim.zero()
+    let sub_shift = Dim.zero()
+    let sup_laid: Option<MathBox> = .None
+    if sup {
+        sup_shift = (if style.is_cramped() { e.params.superscript_shift_up_cramped } else { e.params.superscript_shift_up }).mul(s)
+        sup_laid = .Some(take_box(mut k)?)
+    }
+    let sub_laid: Option<MathBox> = .None
+    if sub {
+        sub_shift = e.params.subscript_shift_down.mul(s)
+        sub_laid = .Some(take_box(mut k)?)
+    }
+    if simple_character_nucleus {
+        if sup_laid is .Some(sp) {
+            let min_bottom = e.script_placement.superscript_bottom_min.mul(s)
+            sup_shift = sup_shift.max(sp.depth.add(min_bottom))
+        }
+        if sub_laid is .Some(sb) {
+            let max_top = e.script_placement.subscript_top_max.mul(s)
+            sub_shift = sub_shift.max(sb.height.sub(max_top).clamp_nonneg())
+        }
+    }
+    if sup_laid is .Some(sp) && sub_laid is .Some(sb) {
+        enforce_paired_script_constraints(e, sp, sb, s, simple_character_nucleus, mut sup_shift, mut sub_shift)
+    }
+    let width = base.width.clone()
+    let base_height = base.height.clone()
+    let base_depth = base.depth.clone()
+    let italic = base.italic.clone()
+    let kids: Vec<MathBox> = [base]
+    if sup && !italic.is_zero() {
+        kids.push(MathBox.kern(italic))
+        width = width.add(italic)
+    }
+    let slot_w = Dim.zero()
+    let slot_h = Dim.zero()
+    let slot_d = Dim.zero()
+    let slot_kids: Vec<MathBox> = []
+    if sup_laid is .Some(sp) {
+        slot_w = slot_w.max(sp.width)
+        slot_h = slot_h.max(sp.height.add(sup_shift))
+        slot_d = slot_d.max(sp.depth.sub(sup_shift).clamp_nonneg())
+        slot_kids.push(sp.clone().with_shift(sup_shift))
+    }
+    if sub_laid is .Some(sb) {
+        slot_w = slot_w.max(sb.width)
+        slot_h = slot_h.max(sb.height.sub(sub_shift).clamp_nonneg())
+        slot_d = slot_d.max(sb.depth.add(sub_shift))
+        slot_kids.push(sb.clone().with_shift(sub_shift.neg()))
+    }
+    kids.push(MathBox { width: slot_w.clone(), height: slot_h.clone(), depth: slot_d.clone(), italic: Dim.zero(), shift: Dim.zero(), content: .Overlap(slot_kids) })
+    if !after.is_zero() { kids.push(MathBox.kern(after)) }
+    width = width.add(slot_w).add(after)
+    Item {
+        class
+        bx: MathBox { width, height: base_height.max(slot_h), depth: base_depth.max(slot_d), italic: Dim.zero(), shift: Dim.zero(), content: .HList(kids) }
+    }
+}
+
+priv fn enforce_paired_script_constraints(e: Engine, sp: MathBox, sb: MathBox, scale: Dim, simple_character_nucleus: bool, mut sup_shift: Dim, mut sub_shift: Dim) {
+    let gap = sup_shift.add(sub_shift).sub(sp.depth).sub(sb.height)
+    let min_gap = e.params.sub_superscript_gap_min.mul(scale)
+    if gap.lt(min_gap) { sub_shift = sub_shift.add(min_gap.sub(gap)) }
+    if simple_character_nucleus {
+        let current_bottom = sup_shift.sub(sp.depth)
+        let target_bottom = e.script_placement.superscript_bottom_max_with_subscript.mul(scale)
+        if current_bottom.lt(target_bottom) {
+            let raise = target_bottom.sub(current_bottom)
+            let lowered_subscript = sub_shift.sub(raise)
+            if lowered_subscript.ge(Dim.zero()) {
+                sup_shift = sup_shift.add(raise)
+                sub_shift = lowered_subscript
+            }
+        }
+    }
+}
+
+priv fn lay_delimited(e: Engine, f: MathFont, open: Delimiter, close: Delimiter, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    let body_b = take_box(mut k)?
+    let s = e.params.scale(style)
+    let axis = e.params.axis_height.mul(s)
+    let needed = delimiter_target(e, body_b.height, body_b.depth, axis)
+    let left = center_delimiter(delim_box(e, f, open, needed, style)?, axis)
+    let right = center_delimiter(delim_box(e, f, close, needed, style)?, axis)
+    Item { class: .Some(.Inner), bx: shifted_hpack([left, body_b, right]) }
+}
+
+priv fn delimiter_target(e: Engine, height: Dim, depth: Dim, axis: Dim) -> Dim {
+    let above = height.sub(axis).clamp_nonneg()
+    let below = depth.add(axis)
+    let max_distance = above.max(below)
+    let factor_target = max_distance.mul(Dim.ratio(TEX_DELIMITER_FACTOR_NUM, TEX_DELIMITER_FACTOR_DEN))
+    let shortfall_target = max_distance.mul(two()).sub(e.delimiter_shortfall).clamp_nonneg()
+    factor_target.max(shortfall_target)
+}
+
+priv fn center_delimiter(move bx: MathBox, axis: Dim) -> MathBox {
+    if bx.content is .Empty { return bx }
+    let center = bx.height.sub(bx.depth).div(two())
+    bx.shift = axis.sub(center)
+    bx
+}
+
+priv fn explicit_delim_span(e: Engine, size: DelimSize, style: MathStyle) -> Dim {
+    let em = e.params.em(style)
+    let n: i64 = match size {
+        .Big => 12
+        .Big2 => 18
+        .Bigg => 24
+        .Bigg2 => 30
+    }
+    em.mul(Dim.from_i64(n)).div(Dim.from_i64(10))
+}
+
+priv fn delim_box(e: Engine, f: MathFont, d: Delimiter, needed: Dim, style: MathStyle) -> MathBox fails { Error } {
+    match d {
+        .Empty => MathBox.empty()
+        .Char(c) => sized_glyph(e, f, c, needed, style)?
+        .Named(n) => sized_glyph(e, f, named_delim(n)?, needed, style)?
+    }
+}
+
+priv fn sized_glyph(e: Engine, f: MathFont, ch: u32, needed: Dim, style: MathStyle) -> MathBox fails { Error } {
+    let base = f.glyph(ch)?
+    let best = lay_glyph(e, f, ch, style)?
+    let best_span = best.height.add(best.depth)
+    for gid in f.vertical_variants(base.glyph_id) {
+        let cand = glyph_by_id(e, f, ch, gid, style)?
+        let span = cand.height.add(cand.depth)
+        let meets = span.ge(needed)
+        let best_short = best_span.lt(needed)
+        let tighter = span.lt(best_span)
+        let taller = span.gt(best_span)
+        if (meets && (best_short || tighter)) || (best_short && taller) {
+            best_span = span
+            best = cand
+        }
+    }
+    best
+}
+
+priv fn stretch_h(e: Engine, f: MathFont, move base: MathBox, needed: Dim, style: MathStyle) -> MathBox fails { Error } {
+    let .Glyph { ch, glyph_id, .. } = base.content else { return base }
+    let best = base
+    let best_w = best.width.clone()
+    for gid in f.horizontal_variants(glyph_id) {
+        let cand = glyph_by_id(e, f, ch, gid, style)?
+        let wider_needed = best_w.lt(needed)
+        let fits = cand.width.ge(needed)
+        let tighter = cand.width.lt(best_w)
+        let longer = cand.width.gt(best_w)
+        if (fits && (wider_needed || tighter)) || (wider_needed && longer) {
+            best_w = cand.width.clone()
+            best = cand
+        }
+    }
+    if best_w.ge(needed) { return best }
+    if assemble_h(e, f, ch, glyph_id, needed, style) is .Some(asm) && asm.width.gt(best_w) { return asm }
+    best
+}
+
+/// The parts of a stretched glyph with each extender `copies` times over.
+priv fn part_sequence(parts: Vec<Part>, copies: u64) -> Vec<Part> {
+    let v: Vec<Part> = []
+    for p in parts {
+        if p.extender {
+            for _ in 0..copies { v.push(p) }
+        } else {
+            v.push(p)
+        }
+    }
+    v
+}
+
+priv fn part_units(e: Engine, n: u16, s: Dim) -> Dim { Dim.from_font_units(n.to_i64(), e.params.units_per_em).mul(s) }
+
+priv fn parts_width(e: Engine, seq: Vec<Part>, s: Dim) -> Dim {
+    if seq.is_empty() { return Dim.zero() }
+    let w = part_units(e, seq[0].full_advance, s)
+    for i in 1..seq.len() {
+        let overlap = std.num.min(seq[i - 1].end_connector, seq[i].start_connector)
+        w = w.add(part_units(e, seq[i].full_advance, s)).sub(part_units(e, overlap, s))
+    }
+    w
+}
+
+priv fn assemble_h(e: Engine, f: MathFont, ch: u32, gid: u16, needed: Dim, style: MathStyle) -> Option<MathBox> {
+    let parts = f.horizontal_assembly_parts(gid)
+    if parts.is_empty() { return .None }
+    let s = e.params.scale(style)
+    let copies: u64 = 0
+    while copies < 64 {
+        if parts_width(e, part_sequence(parts, copies), s).ge(needed) { break }
+        copies += 1
+    }
+    let seq = part_sequence(parts, copies)
+    if seq.is_empty() { return .None }
+    let kids: Vec<MathBox> = []
+    for i in 0..seq.len() {
+        if i > 0 {
+            let overlap = std.num.min(seq[i - 1].end_connector, seq[i].start_connector)
+            kids.push(MathBox.kern(part_units(e, overlap, s).neg()))
+        }
+        match (try glyph_by_id(e, f, ch, seq[i].glyph_id, style)) {
+            .Ok(b) => kids.push(b)
+            .Err(_) => return .None
+        }
+    }
+    .Some(MathBox.hpack(move kids))
+}
+
+priv fn large_op(e: Engine, f: MathFont, ch: u32, lo: bool, hi: bool, style: MathStyle, limits_in_display: bool, mut k: Kids) -> Item fails { Error } {
+    let min_h = if style.is_display() { e.params.display_operator_min_height.mul(e.params.scale(style)) } else { Dim.zero() }
+    let op = sized_glyph(e, f, ch, min_h, style)?
+    let use_limits = limits_in_display && style.is_display()
+    if !use_limits { return attach_limits(e, move op, hi, lo, style, false, mut k)? }
+    // Displayed large operators with limits are
+    // boxed on the OpenType MATH axis before their limits are positioned.
+    let axis = e.params.axis_height.mul(e.params.scale(style))
+    let center = op.height.sub(op.depth).div(two())
+    op.shift = axis.sub(center)
+    attach_large_op_limits(e, move op, hi, lo, style, mut k)?
+}
+
+priv fn integral_op(e: Engine, f: MathFont, kind: IntegralKind, lo: bool, hi: bool, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    let ch: u32 = match kind {
+        .Int => 0x222B
+        .Iint => 0x222C
+        .Iiint => 0x222D
+        .Oint => 0x222E
+        .Oiint => 0x222F
+    }
+    let min_h = if style.is_display() { e.params.display_operator_min_height.mul(e.params.scale(style)) } else { Dim.zero() }
+    let op = sized_glyph(e, f, ch, min_h, style)?
+    if !style.is_display() || (!lo && !hi) { return attach_limits(e, move op, hi, lo, style, false, mut k)? }
+    attach_integral_scripts(e, move op, lo, hi, style, mut k)?
+}
+
+priv fn attach_integral_scripts(e: Engine, move op: MathBox, sub: bool, sup: bool, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    let scale = e.params.scale(style)
+    let sup_laid: Option<MathBox> = if sup { .Some(take_box(mut k)?) } else { .None }
+    let sub_laid: Option<MathBox> = if sub { .Some(take_box(mut k)?) } else { .None }
+    // Display integrals are enlarged
+    // no-limits operators. Center the nucleus on the MATH axis,
+    // then use the OpenType baseline-drop constants for side scripts.
+    // Italic correction offsets only the superscript branch and is
+    // removed from the common operator width.
+    let axis = e.params.axis_height.mul(scale)
+    let center = op.height.sub(op.depth).div(two())
+    op.shift = axis.sub(center)
+    let base_height = op.height.add(op.shift).clamp_nonneg()
+    let base_depth = op.depth.sub(op.shift).clamp_nonneg()
+    let sup_shift = Dim.zero()
+    if sup_laid is .Some(sup_box) {
+        let standard = (if style.is_cramped() { e.params.superscript_shift_up_cramped } else { e.params.superscript_shift_up }).mul(scale)
+        let from_base = base_height.sub(e.script_placement.superscript_baseline_drop_max.mul(scale))
+        let from_bottom = sup_box.depth.add(e.script_placement.superscript_bottom_min.mul(scale))
+        sup_shift = standard.max(from_base).max(from_bottom)
+    }
+    let sub_shift = Dim.zero()
+    if sub_laid is .Some(sub_box) {
+        let standard = e.params.subscript_shift_down.mul(scale)
+        let from_base = base_depth.add(e.script_placement.subscript_baseline_drop_min.mul(scale))
+        let from_top = sub_box.height.sub(e.script_placement.subscript_top_max.mul(scale)).clamp_nonneg()
+        sub_shift = standard.max(from_base).max(from_top)
+    }
+    if sup_laid is .Some(sp) && sub_laid is .Some(sb) {
+        enforce_paired_script_constraints(e, sp, sb, scale, true, mut sup_shift, mut sub_shift)
+    }
+    let italic = op.italic.clone()
+    let slot_width = Dim.zero()
+    let slot_height = Dim.zero()
+    let slot_depth = Dim.zero()
+    let slot_children: Vec<MathBox> = []
+    if sup_laid is .Some(sup_box) {
+        let branch = sup_box.clone().with_shift(sup_shift)
+        if !italic.is_zero() {
+            let vertical_shift = branch.shift.clone()
+            branch.shift = Dim.zero()
+            branch = MathBox.hpack([MathBox.kern(italic), branch])
+            branch.shift = vertical_shift
+        }
+        slot_width = slot_width.max(branch.width)
+        slot_height = slot_height.max(branch.height.add(branch.shift).clamp_nonneg())
+        slot_depth = slot_depth.max(branch.depth.sub(branch.shift).clamp_nonneg())
+        slot_children.push(move branch)
+    }
+    if sub_laid is .Some(sub_box) {
+        let branch = sub_box.clone().with_shift(sub_shift.neg())
+        slot_width = slot_width.max(branch.width)
+        slot_height = slot_height.max(branch.height.add(branch.shift).clamp_nonneg())
+        slot_depth = slot_depth.max(branch.depth.sub(branch.shift).clamp_nonneg())
+        slot_children.push(move branch)
+    }
+    let slot = MathBox { width: slot_width, height: slot_height, depth: slot_depth, italic: Dim.zero(), shift: Dim.zero(), content: .Overlap(slot_children) }
+    let after = e.params.space_after_script.mul(scale)
+    let children: Vec<MathBox> = [op]
+    if !italic.is_zero() { children.push(MathBox.kern(italic.neg())) }
+    children.push(move slot)
+    if !after.is_zero() { children.push(MathBox.kern(after)) }
+    Item { class: .Some(.Op), bx: shifted_hpack(move children) }
+}
+
+priv fn attach_large_op_limits(e: Engine, move op: MathBox, over: bool, under: bool, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    let s = e.params.scale(style)
+    let op_shift = op.shift.clone()
+    let op_h = op.height.add(op_shift).clamp_nonneg()
+    let op_d = op.depth.sub(op_shift).clamp_nonneg()
+    let over_b: Option<MathBox> = if over { .Some(take_box(mut k)?) } else { .None }
+    let under_b: Option<MathBox> = if under { .Some(take_box(mut k)?) } else { .None }
+    let width = op.width.clone()
+    if over_b is .Some(o) { width = width.max(o.width) }
+    if under_b is .Some(u) { width = width.max(u.width) }
+    let height = op_h.clone()
+    let depth = op_d.clone()
+    let centered_op = center_in(move op, width)
+    centered_op.shift = op_shift
+    let kids: Vec<MathBox> = [centered_op]
+    if over_b is .Some(ob) {
+        let gap = e.params.upper_limit_gap_min.mul(s)
+        let rise = e.params.upper_limit_baseline_rise_min.mul(s)
+        // Baseline-rise and edge-gap minima
+        // are independent constraints. Limit depth participates only
+        // in the edge-gap inequality.
+        let offset = rise.max(gap.add(ob.depth))
+        let sh = op_h.add(offset)
+        height = height.max(sh.add(ob.height))
+        kids.push(center_in(ob.clone(), width).with_shift(sh))
+    }
+    if under_b is .Some(ub) {
+        let gap = e.params.lower_limit_gap_min.mul(s)
+        let drop = e.params.lower_limit_baseline_drop_min.mul(s)
+        // The lower relation mirrors the upper relation: limit ascent
+        // participates only in the edge-gap inequality.
+        let offset = drop.max(gap.add(ub.height))
+        let sh = op_d.add(offset)
+        depth = depth.max(sh.add(ub.depth))
+        kids.push(center_in(ub.clone(), width).with_shift(sh.neg()))
+    }
+    Item { class: .Some(.Op), bx: MathBox { width, height, depth, italic: Dim.zero(), shift: Dim.zero(), content: .Overlap(kids) } }
+}
+
+priv fn attach_limits(e: Engine, move op: MathBox, over: bool, under: bool, style: MathStyle, as_limits: bool, mut k: Kids) -> Item fails { Error } {
+    if !as_limits { return attach_scripts_to_box(e, move op, .Some(.Op), under, over, style, mut k)? }
+    let s = e.params.scale(style)
+    let op_h = op.height.clone()
+    let op_d = op.depth.clone()
+    let over_b: Option<MathBox> = if over { .Some(take_box(mut k)?) } else { .None }
+    let under_b: Option<MathBox> = if under { .Some(take_box(mut k)?) } else { .None }
+    let width = op.width.clone()
+    if over_b is .Some(o) { width = width.max(o.width) }
+    if under_b is .Some(u) { width = width.max(u.width) }
+    let height = op_h.clone()
+    let depth = op_d.clone()
+    let kids: Vec<MathBox> = [center_in(move op, width)]
+    if over_b is .Some(ob) {
+        let gap = e.params.upper_limit_gap_min.mul(s)
+        let rise = e.params.upper_limit_baseline_rise_min.mul(s)
+        let extra = gap.max(rise)
+        height = height.add(ob.height).add(ob.depth).add(extra)
+        let sh = op_h.add(extra).add(ob.depth)
+        kids.push(center_in(ob.clone(), width).with_shift(sh))
+    }
+    if under_b is .Some(ub) {
+        let gap = e.params.lower_limit_gap_min.mul(s)
+        let drop = e.params.lower_limit_baseline_drop_min.mul(s)
+        let extra = gap.max(drop)
+        depth = depth.add(ub.height).add(ub.depth).add(extra)
+        let sh = op_d.add(extra).add(ub.height).neg()
+        kids.push(center_in(ub.clone(), width).with_shift(sh))
+    }
+    Item { class: .Some(.Op), bx: MathBox { width, height, depth, italic: Dim.zero(), shift: Dim.zero(), content: .Overlap(kids) } }
+}

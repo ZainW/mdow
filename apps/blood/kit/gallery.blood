@@ -1,7 +1,7 @@
 /// Every piece of the kit on one sheet, light beside dark, drawn headless to a PNG:
 ///
 ///     blood build kit.gallery.main -o /tmp/kit-gallery
-///     /tmp/kit-gallery out.png ../rune/assets/fonts kit/assets/mdow-icons.ttf [sheet]
+///     /tmp/kit-gallery out.png kit/assets/fonts kit/assets/mdow-icons.ttf [sheet]
 ///
 /// from `apps/blood`. `sheet` is one of `page_name`'s (text, controls, ...); text when left out. The PNG is 2x: measure it against the Rune references.
 namespace kit.gallery
@@ -169,7 +169,7 @@ fn shot(path: str, fonts: str, icons: str, page: u8, picture_path: str, dark: bo
     let sh = ui.Window.open(w_pt, h_pt, "Mdow kit", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
     if !sh.is_open() { return 2 }
     defer sh.close()
-    if !capture_fonts(mut sh, fonts, icons) { return 3 }
+    if !kit.register_fonts(mut sh, fonts, icons) { return 3 }
     let w = ui.Scene.open<Msg>(4096, w_pt, h_pt)
     w.prefer(.Instant)
     let s = State { page, dark }

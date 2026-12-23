@@ -307,6 +307,11 @@ pub fn Dim.to_dec_string(d: Dim) -> str {
     expand_decimal(d.r.num(), d.r.den(), 24).0
 }
 
+/// The numerator and the denominator in lowest terms, for the comparison sheets.
+pub fn Dim.num_str(d: Dim) -> str { d.r.num().to_str() }
+
+pub fn Dim.den_str(d: Dim) -> str { d.r.den().to_str() }
+
 /// `d` read in `unit`, as ems. `None` for a unit the reader does not accept.
 pub fn Dim.in_em(d: Dim, unit: str) -> Option<Dim> {
     let name = if unit == "" { "em" } else if unit == "bp" { "pt" } else { unit }

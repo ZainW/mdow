@@ -1969,12 +1969,15 @@ priv fn advance_route<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut r: ui.app.Ru
             .Some(v) => v
             .None => continue
         }
-        if ev.kind == ui.engine.EV_FILE_DROP {
+        if ev.kind == ui.engine.EV_FILE_DROP || ev.kind == ui.engine.EV_ACTIVATION_TOKEN {
             let id = r.live[ix].id
             let at = r.sh.items.find_index({ item => item.id == id })
-            if at is .Some(di) && r.sh.items[di].drop_msg is .Some(mi) {
-                let msg = r.sh.msgs[mi].clone()
-                r.pending_shell.push(PendingShell<Msg>.Msg { seq, commit: .None, msg: move msg })
+            if at is .Some(di) {
+                let binding = if ev.kind == ui.engine.EV_FILE_DROP { r.sh.items[di].drop_msg } else { r.sh.items[di].activation_token_msg }
+                if binding is .Some(mi) {
+                    let msg = r.sh.msgs[mi].clone()
+                    r.pending_shell.push(PendingShell<Msg>.Msg { seq, commit: .None, msg: move msg })
+                }
             }
             continue
         }

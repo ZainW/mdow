@@ -329,7 +329,7 @@ pub fn Media.due(m: Media, now: u64) -> Option<u64> {
 }
 
 /// What a worker needs to do a job: files, and the network for a remote one.
-pub bundle Works = { std.sys.Fs, std.sys.Net, std.sys.Clock }
+pub bundle Works = { std.sys.Fs, Web }
 
 /// Does `job` and adds what comes of it to `out`.
 pub fn run(move job: Job, mut out: Vec<Landed>) needs { Works } {
@@ -347,7 +347,11 @@ pub fn run(move job: Job, mut out: Vec<Landed>) needs { Works } {
             }
         }
         .Math { key, tex, color, size, display } => {
-            match math_svg(tex, color, size, display) {
+            let .Some(font) = math_font() else {
+                out.push(.Failed(move key, "No math font"))
+                return
+            }
+            match math_svg(font, tex, color, size, display) {
                 .Ok((svg, depth)) => {
                     if !display { out.push(.Depth(key.clone(), depth)) }
                     out.push(raster(move key, svg, .None))
