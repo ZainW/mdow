@@ -61,7 +61,17 @@ class Portal(dbus.service.Object):
     @dbus.service.method(SETTINGS, in_signature="as", out_signature="a{sa{sv}}")
     def ReadAll(self, namespaces):
         assert "org.freedesktop.appearance" in namespaces
+        # Dark now, and light soon after.
+        GLib.timeout_add(100, self.go_light)
         return {"org.freedesktop.appearance": {"color-scheme": dbus.UInt32(1), "reduced-motion": dbus.UInt32(1)}}
+
+    @dbus.service.signal(SETTINGS, signature="ssv")
+    def SettingChanged(self, namespace, key, value):
+        pass
+
+    def go_light(self):
+        self.SettingChanged("org.freedesktop.appearance", "color-scheme", dbus.UInt32(2))
+        return False
 
 
 class Files(dbus.service.Object):

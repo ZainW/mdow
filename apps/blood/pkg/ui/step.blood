@@ -296,6 +296,9 @@ pub fn Scene.prefer<Msg>(mut w: ui.Scene<Msg>, pref: ui.MotionPref) {
     w.motion.restrict(pref)
 }
 
+/// How much the window moves, as `Scene.prefer` last said.
+pub fn Scene.preference<Msg>(w: ui.Scene<Msg>) -> ui.MotionPref { w.motion.pref }
+
 /// Returns a copy of the scene's motion clock, driven by `Input.Tick` and anchored by
 /// `Scene.rebase_clock` for app-owned `ui.motion` tracks. Internal `Tracks` (`w.motion`),
 /// `Cmds.after` timers, and scroll still sample `w.now_ns` until wired in a follow-up.

@@ -253,6 +253,10 @@ pub struct App {
     /// The page whose saved copy the reader was told is out of date.
     notion_told: Option<str> = .None
     pub watcher: data.watch.Watcher = data.watch.Watcher.new()
+    /// A Settings or Keyboard Shortcuts window that was closed. It comes back as it was.
+    pub hidden: bool = false
+    /// How far that one was scrolled.
+    pub stood: f32 = 0.0
     /// The code block copied last, and until when its button says so.
     pub copied_code: Option<(u64, f64)> = .None
     pub clock: f64 = 0.0

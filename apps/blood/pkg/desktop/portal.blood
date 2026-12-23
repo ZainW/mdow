@@ -126,7 +126,7 @@ pub fn reveal_path(path: str) needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.
     let _ = remote_call(call)?
 }
 
-priv fn remote_call(call: dbus.Message) -> dbus.Message
+priv fn remote_call(call: dbus.Message, within: u64 = CALL_NS) -> dbus.Message
     needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
     fails { Error, std.sys.IoError, dbus.Bad } {
     let link = dbus.Link.open()?
@@ -134,7 +134,7 @@ priv fn remote_call(call: dbus.Message) -> dbus.Message
     let .Some(fd) = dbus.Dial.dial(dbus.session()) else { fail Error.NoBus }
     link.attach(move fd)?
     let client = dbus.Client.new(std.os.current_euid() ?? 0, std.sys.Clock.now(), LOGIN, LONGEST)
-    let serial = client.call(call, std.sys.Clock.now(), CALL_NS)?
+    let serial = client.call(call, std.sys.Clock.now(), within)?
     wait_reply(mut link, mut client, serial)?
 }
 
