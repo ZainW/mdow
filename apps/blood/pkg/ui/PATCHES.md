@@ -371,6 +371,12 @@ Mdow's picture grows out of the page into the preview while the page fades behin
 - A node whose parent is new takes its own entrance (`fade_enter`, `enter_dy`) when its transition is
   a `Curve`. Otherwise the parent brings it in, as before.
 
+## A link in a text (`view.blood`, `routing/routes.blood`)
+
+A page takes the presses and drags on its texts itself, to select them, so a link in one can't be a
+control of its own: it would take the drag. `View.keys_only()` leaves the pointer to what is under
+the node declared last. Tab still stops at it, Enter presses it and a screen reader finds it.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't
