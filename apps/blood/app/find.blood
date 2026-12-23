@@ -40,6 +40,12 @@ fn App.first_match_from_origin(s: App) -> Option<u64> {
     .Some(f.matches.find_index({ m => m.row >= s.find_origin }) ?? 0)
 }
 
+/// How the search stands, in words: which match of how many, or nothing before anything is typed.
+pub fn FindState.status(f: FindState) -> str {
+    let n = f.matches.len()
+    if f.query.text.is_empty() { "" } else if n == 0 { "No matches" } else { "${(f.current ?? 0) + 1} of $n" }
+}
+
 pub fn App.refresh_find(mut s: App) {
     let .Some(f) = s.find else { return }
     let pane = f.pane

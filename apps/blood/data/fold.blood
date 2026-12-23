@@ -133,6 +133,12 @@ priv fn fold(s: str, strip: bool, turkic: bool) -> Folded {
     let cs: Vec<u32> = []
     while i < s.len() {
         let end = s.next_grapheme(i)
+        // Check the whole grapheme: an ASCII letter can carry a combining mark.
+        if end == i + 1 && !turkic {
+            emit(mut out, i, std.text.fold_char(std.text.Char(s.byte(i).to_u32())))
+            i = end
+            continue
+        }
         if s[i..end] == "\r\n" { emit(mut out,i,13); emit(mut out,i+1,10); i = end; continue }
         nfd(s[i..end],mut cs)
         let pos = i

@@ -37,6 +37,11 @@ priv struct Ease {
     linear: bool = false
     /// A frame has moved by it: only the first may put its beginning later.
     seen: bool = false
+    /// What it glides to instead, and how fast it goes, in points a second. The row may turn out to
+    /// stand elsewhere as those on the way are measured, so each frame aims again. `began` is the
+    /// last one's time.
+    to: kit.Ask = .None
+    speed: f32 = 0.0
 }
 
 /// The thumb, under the pointer or held. It shows while either is so and `BAR_HOLD` after, as after
@@ -104,6 +109,8 @@ pub struct Rows {
     /// Frames an ask has waited for its rows to be measured.
     tries: u32 = 0u32
     ease: Option<kit.Ease> = .None
+    /// How often anything but a frame has said where the page goes.
+    moves: u64 = 0
     bar: kit.Bar = kit.Bar {}
     /// The node the rows are in.
     node: ui.Id = ui.Id.none()
@@ -116,6 +123,8 @@ pub struct Rows {
     under: kit.Under = kit.Under.Page
     /// The row the pointer is over, for a list whose rows light (`RowsLook.rows_light`).
     pub over: Option<u32> = .None
+    /// The last frame scrolled to show what Tab went to.
+    pub tabbed: bool = false
     /// How far past an edge a drag is, and when it last scrolled the page.
     pull: f32 = 0.0
     pulled: u64 = 0
@@ -217,8 +226,21 @@ pub fn Rows.top_row(l: kit.Rows) -> u64 { l.visible().0 }
 
 fn Rows.want(mut l: kit.Rows, ask: kit.Ask) {
     l.ask = ask
+    l.moves += 1
     l.tries = 0u32
     l.ease = .None
+}
+
+priv fn Rows.glide_to(mut l: kit.Rows, to: kit.Ask) {
+    // One glide after another goes on at the same speed.
+    let speed: f32 = if l.ease is .Some(e) && !(e.to is .None) { e.speed } else { 0.0 }
+    l.want(.None)
+    l.ease = .Some(kit.Ease { far: 0.0, secs: 0.0, to, speed })
+}
+
+/// Ends a glide where it goes, for a picture of the page at rest.
+pub fn Rows.arrive(mut l: kit.Rows) {
+    if l.ease is .Some(e) && !(e.to is .None) { l.want(e.to) }
 }
 
 /// Moves the page to offset `y`, now.
@@ -232,12 +254,12 @@ fn Rows.put(mut l: kit.Rows, y: i64) {
 pub fn Rows.scroll_to_anchor(mut l: kit.Rows, a: kit.Anchor) { l.want(.To(a)) }
 /// Puts row `name`'s top `offset` points under the top of the view.
 pub fn Rows.scroll_to(mut l: kit.Rows, name: u32, offset: f64) { l.want(.To(kit.Anchor { name, offset })) }
-/// Puts row `name` in the middle of the view.
-pub fn Rows.scroll_center(mut l: kit.Rows, name: u32) { l.want(.Center(name)) }
-/// Puts the current find match in row `name` in the middle of the view.
+/// Glides to where row `name` is in the middle of the view.
+pub fn Rows.scroll_center(mut l: kit.Rows, name: u32) { l.glide_to(.Center(name)) }
+/// Glides to where the current find match in row `name` is in the middle of the view.
 pub fn Rows.scroll_center_highlight(mut l: kit.Rows, name: u32) {
     l.current = .None
-    l.want(.Highlight(name))
+    l.glide_to(.Highlight(name))
 }
 /// Scrolls the least that brings row `name` whole into the view.
 pub fn Rows.scroll_into_view(mut l: kit.Rows, name: u32) { l.want(.Show(name)) }
@@ -254,6 +276,7 @@ pub fn Rows.reset(mut l: kit.Rows) {
 /// before it's done adds to it. False when the page is at that end. `now` is the window's clock in
 /// seconds.
 pub fn Rows.scroll_by(mut l: kit.Rows, points: f32, now: f64) -> bool {
+    if l.ease is .Some(e) && !(e.to is .None) { l.ease = .None }
     let left = if l.ease is .Some(e) { e.far - e.done } else { 0.0 }
     let from = l.at()
     let most = std.num.max<f64>((l.total() - l.view).to_f64(), 0.0)
@@ -261,6 +284,7 @@ pub fn Rows.scroll_by(mut l: kit.Rows, points: f32, now: f64) -> bool {
     let to = std.num.min<f64>(std.num.max<f64>(here + left + points.to_f64(), 0.0), most)
     let far = to - here
     l.ask = .None
+    l.moves += 1
     if std.f64.abs(far) < 0.01 {
         l.ease = .None
         return false
@@ -273,10 +297,19 @@ pub fn Rows.scroll_by(mut l: kit.Rows, points: f32, now: f64) -> bool {
     true
 }
 
+/// Moves the page `points` down (up below zero), now. False when it's at that end.
+pub fn Rows.step_by(mut l: kit.Rows, points: f32) -> bool {
+    let was = l.at()
+    l.want(.None)
+    l.put(was + units(points))
+    l.at() != was
+}
+
 /// Scrolls `distance` points at an even speed over `seconds`: how a script times the frames of a
 /// long scroll.
 pub fn Rows.glide(mut l: kit.Rows, distance: f32, seconds: f64, now: f64) {
     l.ask = .None
+    l.moves += 1
     l.ease = .Some(kit.Ease { far: distance.to_f64(), secs: std.num.max<f64>(seconds, 0.001), began: nanos(now), linear: true })
 }
 
@@ -332,15 +365,13 @@ fn Ease.speed(e: kit.Ease) -> f64 {
 fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u64| -> f32) -> kit.Rows {
     let same = if l.version is .Some((_, s)) { s == sizing } else { false }
     let was = Map.new<u32, u64>()
-    for i in 0..l.len() { was.insert(l.names[i], i) }
+    if same { for i in 0..l.len() { was.insert(l.names[i], i) } }
     let n = names.len()
     let heights: Vec<i64> = Vec.with_capacity(n)
     let known: Vec<bool> = Vec.with_capacity(n)
     let own: Vec<u32> = Vec.with_capacity(n)
-    let now = Map.new<u32, u64>()
     for i in 0..n {
         own.push(names[i])
-        now.insert(names[i], i)
         let kept: i64 = -1
         if same && was.get_cloned(names[i]) is .Some(k) && l.known[k] { kept = l.heights.height(k) }
         heights.push(if kept >= 0 { kept } else { ui.engine.height_units(estimate(i)) })
@@ -348,32 +379,37 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
     }
     let out = kit.Rows {
         names: move own, heights: ui.engine.Fenwick.from(std.num.max<u64>(n, 1), 0, heights), known: move known
-        version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, bar: l.bar
+        version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, moves: l.moves, bar: l.bar
         node: l.node, texts: l.texts.clone(), across: l.across.clone(), current: l.current
         under: l.under, over: l.over, pull: l.pull, pulled: l.pulled, epoch: l.epoch
     }
+    if l.len() == 0 { return out }
+    // Zoom changes heights but leaves the anchor in the same slot.
+    let moved = l.row >= n || names[l.row] != l.names[l.row]
+    let now = Map.new<u32, u64>()
+    if moved { for i in 0..n { now.insert(names[i], i) } }
     let i = l.row
     while i < l.len() {
-        if now.get_cloned(l.names[i]) is .Some(k) {
-            if i == l.row && l.within > 0 {
-                // As far into the row as before, whatever height it has now.
-                let was_h = l.heights.height(i)
-                let h = out.heights.height(k)
-                out.within = if h == was_h || was_h <= 0 { l.within } else { (l.within.to_f64() * h.to_f64() / was_h.to_f64()).to_i64() }
-            }
+        let at: Option<u64> = if moved { now.get_cloned(l.names[i]) } else { .Some(i) }
+        if at is .Some(k) {
+            // The row stays where it stands, whatever height it has now.
+            if i == l.row && l.within > 0 { out.within = l.within }
             out.row = k
             return out
         }
         i += 1
     }
-    if l.len() > 0 { out.put(l.at()) }
+    out.put(l.at())
     out
 }
 
 /// Where the page belongs: the row at its top and how much of that row is above.
-fn Rows.spot(l: kit.Rows, view: f32) -> (u64, i64) {
+fn Rows.spot(l: kit.Rows, view: f32) -> (u64, i64) { l.spot_for(l.ask, view) }
+
+/// Where it belongs for `ask`.
+priv fn Rows.spot_for(l: kit.Rows, ask: kit.Ask, view: f32) -> (u64, i64) {
     if l.len() == 0 { return (0, 0) }
-    let name: u32 = match l.ask {
+    let name: u32 = match ask {
         .None => {
             // Rows that shrank may leave the page past its end.
             let (row, within) = l.seek(l.at(), view)
@@ -387,7 +423,7 @@ fn Rows.spot(l: kit.Rows, view: f32) -> (u64, i64) {
     let .Some(i) = l.index_of(name) else { return l.seek(l.at(), view) }
     let top = l.heights.top(i)
     let h = l.height(i)
-    match l.ask {
+    match ask {
         .To(a) => l.seek(top - units(a.offset.to_f32()), view)
         // A row taller than the view shows its start.
         .Center(_) => l.seek(top - units(std.num.max<f32>((view - h) / 2.0, 0.0)), view)
@@ -437,6 +473,7 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
     match move act {
         .Wheel { dy, precise, now } => if precise {
             l.ask = .None
+            l.moves += 1
             l.ease = .None
             l.put(l.at() + units(dy))
         } else { let _ = l.scroll_by(dy * NOTCH, now.to_f64() / 1.0e9) }
@@ -451,8 +488,12 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
                 named.pull = l.pull
                 named.under = l.under
                 named.over = l.over
-                named.ask = l.ask
-                named.tries = l.tries
+                // An ask that frame looked at with the rows from before has still to be met with these.
+                if named.moves != l.moves {
+                    named.ask = l.ask
+                    named.tries = l.tries
+                    named.moves = l.moves
+                }
                 named.ease = l.ease
                 l = move named
             }
@@ -522,6 +563,24 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
         if l.heights.top(row) + within != l.at() { again = true }
         l.row = row
         l.within = within
+    }
+    // What Tab went to is brought into view, now and no further than it takes.
+    l.tabbed = false
+    if w.tabbed_into(l.node) is .Some(at) {
+        let above = at.y - box.y
+        let below = at.y + at.h - box.y - box.h
+        let by = if above < 0.0 { above } else if below > 0.0 { std.num.min<f32>(below, above) } else { 0.0 }
+        if by != 0.0 {
+            l.ask = .None
+            l.ease = .None
+            l.put(l.at() + units(by))
+            l.tabbed = true
+            again = true
+        }
+    }
+    if w.preference() is .Instant {
+        l.arrive()
+        if l.ease is .Some(e) { l.ease = .Some(kit.Ease { secs: 0.001, ..e }) }
     }
     if l.move_on(w.now_ns) { again = true }
     if l.show_bar(w.now_ns) { again = true }
@@ -593,10 +652,12 @@ fn Rows.move_on(mut l: kit.Rows, now: u64) -> bool {
         let speed = std.num.min<f32>(std.num.max<f32>(std.f32.abs(l.pull), 8.0) * 10.0, 4000.0) * (if l.pull < 0.0 { -1.0 } else { 1.0 })
         let was = l.at()
         l.ask = .None
+        l.moves += 1
         l.ease = .None
         l.put(was + units(speed * gone.to_f32()))
         if gone == 0.0 || l.at() != was { again = true }
     }
+    if l.ease is .Some(e) && !(e.to is .None) { l.glide_on(e, now); return true }
     if l.ease is .Some(e) {
         // A clock that isn't this scene's, or a first frame that came late, starts it here.
         let e = if e.began == 0 || e.began > now || (!e.seen && now - e.began > 50_000_000) { kit.Ease { began: std.num.max<u64>(now, 1), ..e } } else { e }
@@ -610,6 +671,30 @@ fn Rows.move_on(mut l: kit.Rows, now: u64) -> bool {
         again = true
     }
     again
+}
+
+/// Rune's `GLIDE`, and how many views away a longer way than that starts.
+priv const GLIDE: ui.motion.Spring = ui.motion.Spring { duration: 0.32, bounce: 0.0 }
+priv const REACH: f32 = 2.0
+
+/// Glides on towards what `e` goes to.
+priv fn Rows.glide_on(mut l: kit.Rows, e: kit.Ease, now: u64) {
+    let (row, within) = l.spot_for(e.to, l.view)
+    let end = l.heights.top(row) + within
+    let far = pt(l.at() - end)
+    if !e.seen {
+        let most = l.view * REACH
+        far = std.num.min<f32>(std.num.max<f32>(far, 0.0 - most), most)
+    }
+    let secs: f32 = if e.seen && now > e.began { std.num.min<f64>((now - e.began).to_f64() / 1.0e9, 0.1).to_f32() } else { 0.0 }
+    let m = ui.motion.Value { x: far, v: e.speed, to: 0.0 }
+    if !ui.motion.advance(mut m, GLIDE, secs, 0.5) {
+        // The last of it by the row itself, as measured.
+        l.want(e.to)
+        return
+    }
+    l.put(end + units(m.x))
+    l.ease = .Some(kit.Ease { seen: true, began: now, speed: m.v, ..e })
 }
 
 /// Where the thumb is: its top and its height, or none when everything fits.
@@ -640,6 +725,7 @@ fn Rows.drag_bar(mut l: kit.Rows, y: f32, press: bool, now: u64) {
     let track = l.view - BAR_EDGE * 2.0
     let part = std.num.min<f32>(std.num.max<f32>((y - l.bar.grip - BAR_EDGE) / (track - h), 0.0), 1.0)
     l.ask = .None
+    l.moves += 1
     l.ease = .None
     l.put(units(part * (l.total() - l.view)))
 }

@@ -56,10 +56,10 @@ pub fn chord(text: str) -> Option<(ui.KeyIn, ui.Mods)> {
         "end" => .End
         "pageup" => .PageUp
         "pagedown" => .PageDown
-        "left" => .Left
-        "right" => .Right
-        "up" => .Up
-        "down" => .Down
+        "left" | "arrowleft" => .Left
+        "right" | "arrowright" => .Right
+        "up" | "arrowup" => .Up
+        "down" | "arrowdown" => .Down
         "f5" => .F { n: 5 }
         one => {
             let first = Option<u32>.None
@@ -119,8 +119,9 @@ priv fn add(mut events: Vec<Timed>, e: std.json.Value) fails { Invalid } {
             let hold = number(e, "hold", if n == 1 { 0.08 } else { 0.06 })
             for i in 0..n {
                 let at = t + i.to_f64() * std.num.max(hold + 0.01, number(e, "gap", 0.15))
-                schedule(mut events, at, .Pointer("down", key.clone(), x, y, 0.0, 0.0))?
-                schedule(mut events, at + hold, .Pointer("up", key.clone(), x, y, 0.0, 0.0))?
+                let (down, up) = if word(e, "button") == "secondary" { ("secondary-down", "secondary-up") } else { ("down", "up") }
+                schedule(mut events, at, .Pointer(down, key.clone(), x, y, 0.0, 0.0))?
+                schedule(mut events, at + hold, .Pointer(up, key.clone(), x, y, 0.0, 0.0))?
             }
         }
         "move" | "down" | "up" | "wheel" | "scroll" => schedule(mut events, t, .Pointer(kind.clone(), key.clone(), x, y, dx, dy))?
@@ -165,6 +166,8 @@ pub fn Rig.play(mut r: Rig, e: Timed) needs { std.sys.Fs, ui.WindowHost, Work } 
                 "wheel" | "scroll" => r.wheel(px, py, 0.0 - dx, 0.0 - dy)
                 "move" => r.pointer_move(px + dx, py + dy)
                 "down" => r.pointer_down(px + dx, py + dy)
+                "secondary-down" => { r.pointer_move(px + dx, py + dy); r.input(.Down { x: px + dx, y: py + dy }, .Right) }
+                "secondary-up" => r.input(.Up { x: px + dx, y: py + dy }, .Right)
                 _ => r.pointer_up(px + dx, py + dy)
             }
         }

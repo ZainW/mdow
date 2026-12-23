@@ -1,5 +1,5 @@
 #!/bin/sh
-# Links wgpu-native v29 (headers and library) into the vendored `ui`, whose Linux renderer needs
+# Fetches the packages in package.lock, and links wgpu-native v29 (headers and library) into the vendored `ui`, whose Linux renderer needs
 # it. Pinned by digest; kept under ~/.local/opt and shared by every worktree.
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -16,3 +16,4 @@ link="$here/pkg/ui/linux/third_party/wgpu"
 rm -rf "$link"; mkdir -p "$link"
 cp -r "$root/include" "$link/include"; mkdir -p "$link/lib"; cp "$root/lib/libwgpu_native.so" "$link/lib/"
 mkdir -p "$here/bin/lib"; cp "$root/lib/libwgpu_native.so" "$here/bin/lib/"
+(cd "$here" && blood pkg fetch)

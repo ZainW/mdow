@@ -182,6 +182,11 @@ pub struct Faces {
     pub code: data.prefs.CodeFont = .GeistMono
 }
 
+/// What the window's own buttons take of the header at its start and at its end: nothing where the
+/// desktop draws them on a frame of its own, or not at all.
+@derive(Copy)
+pub struct Controls { pub start: f32 = 0.0, pub end: f32 = 0.0 }
+
 pub struct App {
     /// This window's id in `windows`.
     pub key: u64
@@ -224,6 +229,11 @@ pub struct App {
     pub split_drag: kit.SplitDrag = kit.SplitDrag.new()
     pub caret: mdow.frame.Caret = mdow.frame.Caret {}
     pub toasts: kit.Toasts = kit.Toasts.new()
+    /// The find bar's count and the toast, as a screen reader heard them last.
+    count_heard: str = ""
+    toast_heard: str = ""
+    /// Someone looks at it: it has the focus, or it's drawn for a test or a capture.
+    pub watched: bool = false
     pub popup: Option<mdow.popups.Popup> = .None
     /// The picture open large, and how far it's zoomed and panned.
     pub zoomed: Option<reader.Zoomed> = .None
@@ -248,12 +258,17 @@ pub struct App {
     /// The page whose saved copy the reader was told is out of date.
     notion_told: Option<str> = .None
     pub watcher: data.watch.Watcher = data.watch.Watcher.new()
+    /// A Settings or Keyboard Shortcuts window that was closed. It comes back as it was.
+    pub hidden: bool = false
+    /// How far that one was scrolled.
+    pub stood: f32 = 0.0
     /// The code block copied last, and until when its button says so.
     pub copied_code: Option<(u64, f64)> = .None
     pub clock: f64 = 0.0
     pub focused: bool = false
     pub window_width: f32 = 1.0e9
     pub window_height: f32 = 800.0
+    pub controls: Controls = Controls {}
     next_id: u64 = 1
     reloads: Vec<Reload> = []
     watch_dirty: bool = true
@@ -270,7 +285,8 @@ priv const SQUEEZED_CARD: f32 = 280.0
 
 pub fn App.new(mut g: Shared, key: u64, paths: [str]) -> App needs { std.sys.Fs } {
     let prefs = g.prefs.get()
-    let s = App { key, companion: companion.Companion.new(prefs), prefs, prefs_revision: g.prefs.revision() }
+    let controls = Controls { start: if std.os.macos() { look.TRAFFIC_LIGHTS_WIDTH - 8.0 } else { 0.0 } }
+    let s = App { key, controls, companion: companion.Companion.new(prefs), prefs, prefs_revision: g.prefs.revision() }
     let _ = s.add_tab()
     for path in paths { s.open_or_select(mut g, path) }
     s
@@ -440,7 +456,8 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         if now >= at { s.tip_due = .None; changed = true } else { tx.wake_at(at) }
     }
     // A message waits for the window to be looked at.
-    s.toasts.apply(.Page { visible: s.focused || g.headless, now: nanoseconds(now) })
+    s.watched = s.focused || g.headless
+    s.toasts.apply(.Page { visible: s.watched, now: nanoseconds(now) })
     if s.toasts.poll(nanoseconds(now)) { changed = true }
     if s.toasts.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
     if std.mem.replace(mut s.reveal_find, false) { s.reveal_match() }
@@ -453,6 +470,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
             let _ = g.prefs.update { mut p => p.session = [session.clone()] }
         }
     }
+    s.speak(mut tx)
     if s.companion.poll(now) { changed = true }
     if mdow.companion_view.sync(mut s, now, mut tx) { changed = true }
     if s.companion.due(now) is .Some(at) { tx.wake_at(at) }
@@ -488,7 +506,7 @@ priv fn App.sync_notion(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { s
     }
     if g.notion.login_to_open(false) is .Some(url) { tx.open_url(url) }
     let ids: Vec<str> = []
-    for p in s.tab().panes {
+    for p in s.tab().panes.view_of() {
         if p.path() is .Some(path) && g.notion.page_id(path) is .Some(id) { ids.push(move id) }
     }
     let revision = g.notion.revision()
@@ -544,7 +562,7 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
     let id = s.tabs[front].id
     if s.shown_tab != .Some(id) {
         s.shown_tab = .Some(id)
-        s.tab_drag.reveal(front, kit.tab_layout(mdow.frame.strip_width(s.window_width), s.tabs.len(), true, s.tab_drag.width_lock))
+        s.tab_drag.reveal(front, kit.tab_layout(mdow.frame.strip_width(s, s.window_width), s.tabs.len(), true, s.tab_drag.width_lock))
         changed = true
     }
     if s.find is .Some(f) && !s.tabs[front].panes.any({ p => p.id == f.pane }) {
@@ -568,6 +586,7 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
 /// Holds pane `id` at the first row on the page a reload in this handler leaves, if the top one
 /// goes. While it stays, the list holds the page by it.
 fn App.hold_place(mut s: App, id: u64) {
+    // The list still has the rows of the document before: the next frame names them again.
     let _ = s.pane_mut(id) { mut p =>
         let place = p.list.anchors(PLACE_ROWS)
         if p.first_left(place) is .Some(i) && i > 0 { p.list.scroll_to_anchor(place[i]) }
@@ -706,7 +725,6 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
             }
         }
         for id in stale {
-            s.hold_place(id)
             let fresh = reader.LoadedDoc.load(r.path, s.id())
             // A Notion page, opened before it was saved here.
             let arrived = false
@@ -716,6 +734,7 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
                 arrived = reads && old is .Some(d) && d.error.is_some()
                 s.tabs[ti].panes[pi].doc = .Some(fresh.keeping(move old))
             }
+            s.hold_place(id)
             if arrived && g.notion.page_id(r.path).is_some() {
                 s.prefs = g.prefs.update { mut p => p.note_recent(r.path) }
                 s.watch_dirty = true
@@ -755,6 +774,16 @@ pub fn App.rows_visible(mut s: App, g: Shared, pane: u64, rows: doc.Range) -> bo
     }
     if open { s.request_assets(g) }
     changed
+}
+
+/// Has a screen reader say the find bar's count and the toast as they come or change.
+priv fn App.speak(mut s: App, mut tx: Tx) {
+    let count = if s.find is .Some(f) { f.status() } else { "" }
+    let toast = s.toasts.text.clone()
+    if count != s.count_heard && !count.is_empty() { tx.push(.Announce(count.clone())) }
+    if toast != s.toast_heard && !toast.is_empty() { tx.push(.Announce(toast.clone())) }
+    s.count_heard = move count
+    s.toast_heard = move toast
 }
 
 pub fn App.show_toast(mut s: App, text: str) { s.toast_for(text, TOAST) }

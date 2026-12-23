@@ -10,8 +10,14 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
 
 ## The app shell
 
+- `linux/wayland_linux.c`: the pointer's place is told as it enters, so a window that opens under a
+  resting pointer scrolls and lights without a motion first; and a touchpad's deltas get the gain of
+  12 that Chromium and Rune give them on Wayland.
+- `step.blood`: `Scene.preference` reads what `Scene.prefer` set, so a list that eases by itself can stop.
 - `pump.blood`: let Mdow's offscreen window route secondary clicks through the same input driver as the host.
 - `step.blood`: apply a focus request between frames, after the target has been drawn and the input pump has finished.
+- `step.blood`: `Scene.wants_frame_at_same_time` tells a capture with a frozen clock about
+  pending work, scroll changes and deferred pointer leave. `wants_frame_now` still includes motion.
 - `app/runner.blood`: `Runner.next` lends the draw callback mutable state so Mrow can
   swap a review window’s selection and panels into the shared app around a read-only draw.
   `app/runner_tests.blood` uses that signature for its named callback.
@@ -26,6 +32,11 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
   activation and X11 placement. Implementations live in `app/linux/`.
 - `linux_shell_tests.blood`: the two tests that compile `key_down_sym_repeat` on its own declare
   the optional quit hook above.
+- `linux/wgpu_linux.c`: after PNG's Sub filter, flat areas often fill a whole 258-byte
+  deflate match. Check that length with `memcmp` before extending shorter matches byte by byte.
+  Adler-32 uses 32-byte weighted sums so the compiler can vectorize the loop.
+  Each PNG chunk uses a local lookup table to update CRC-32 one byte at a time.
+- `linux/smoke_linux.c`: check the last rectangle in the decoded PNG before freeing its pixels.
 - Tests of files that aren't vendored are gone: `android_vk_tests.blood`, and the lines about
   `examples/smoke.blood` and `tools/ui-preview/build.sh` in the Windows, macOS and rounded clip tests.
 
@@ -316,7 +327,11 @@ reader either.
 
 The Tab order held only what was in sight, so nothing below the fold of a scroll view could be
 reached from the keyboard. Tab now stops at such a control too, and scrolls its view to show it
-first. A view behind a modal's backdrop is still left alone.
+first. A view behind a modal's backdrop is still left alone. Coming into a view from outside, Tab
+starts at the first stop that isn't above what shows of it (Shift+Tab: the last not below), as Rune's
+does. A `View.list` scrolls itself, so its owner asks `Scene.tabbed_into` after each frame where the
+stop Tab went to stands, and scrolls to it. When the row that had the keyboard is scrolled so far that
+it's no longer built, the next Tab goes on from the end of the list that row was past.
 
 ## Hairlines one pixel thick (`linux/shaders.wgsl.inc`)
 

@@ -5,6 +5,9 @@ const TURN: f64 = 1.0 / 60.0
 
 fn shell_rig(paths: [str]) -> Rig needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work } fails { Invalid } {
     let r = settings_rig(false, 1100.0, 800.0, .Retina2x, paths)?
+    // Tests say what changed themselves: the system's word comes when it likes.
+    r.desk.windows[0].watcher.close()
+    r.desk.windows[0].watcher = data.watch.Watcher.off()
     r.frame(0.0)
     r
 }
@@ -44,14 +47,17 @@ fn Rig.scroll_to_y(mut r: Rig, y: f32) needs { ui.WindowHost, std.sys.Fs, Work }
     r.frame(TURN)
 }
 
-/// Every paragraph drawn, and where.
+/// Every text painted, and where. One with a role has its words as its name, and the role after.
 fn Rig.texts(r: Rig) -> Vec<(str, ui.Rect)> {
     let out: Vec<(str, ui.Rect)> = []
     let d = r.scene.slab.v.decl
+    let named = (0u32, "")
     for m in d.marks {
+        if m.name is .Some((at, len)) { named = (m.node, std.text.from_utf8_lossy(d.bytes[at.to_u64()..(at + len).to_u64()])) }
         if m.value_len == 0u32 { continue }
         let at = m.value_at.to_u64()
         let text = std.text.from_utf8_lossy(d.bytes[at..at + m.value_len.to_u64()])
+        if named.0 == m.node && (text == "text" || text.starts_with("heading")) { text = named.1.clone() }
         out.push((move text, r.scene.slab.shown.presented[m.node.to_u64()]))
     }
     out
@@ -66,6 +72,33 @@ fn paragraphs(n: u64) -> str {
     let out = ""
     for i in 0..n { out.push("Paragraph $i.\n\n") }
     out
+}
+
+test "the_header_stays_clear_of_the_windows_own_buttons" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        // Three buttons, 46 points each, at the end, and then room at the start.
+        let (left, more) = (r.settings_rect("sidebar-toggle").x, r.settings_rect("more"))
+        let right = more.x + more.w
+        for (start, end) in [(0.0f32, 138.0f32), (90.0f32, 0.0f32)] {
+            r.update { mut _, mut s, mut _ => s.controls = Controls { start, end } }
+            r.frame(TURN)
+            let more = r.settings_rect("more")
+            assert r.settings_rect("sidebar-toggle").x == left + start
+            assert more.x + more.w == right - end
+            assert right - end <= 1100.0 - end
+            // The menu still hangs from its button.
+            assert r.click("more")
+            r.frame(TURN)
+            let menu = r.settings_rect("menu")
+            assert menu.x < more.x + more.w && menu.x + menu.w > more.x && menu.x + menu.w <= 1100.0
+            r.press(.Escape)
+        }
+    }
 }
 
 test "links_open_documents_in_place_and_back_returns" {
@@ -109,8 +142,10 @@ test "find_ignores_case_and_accents" {
         if r.state().find is .Some(f) { for m in f.matches { found.push((m.row, m.text, m.range.start, m.range.end)) } }
         assert found == [(0u64, 0u64, 0u64, 3u64), (1u64, 0u64, 4u64, 7u64), (1u64, 0u64, 17u64, 20u64), (2u64, 0u64, 5u64, 8u64)]
         r.search_for("cafe")
+        assert r.state().find.is_some()
         assert (r.state().find ?? return).matches.len() == 4
         r.search_for("café")
+        assert r.state().find.is_some()
         assert (r.state().find ?? return).matches.len() == 2
     }
 }
@@ -195,6 +230,9 @@ test "split_view_shows_the_document_twice" {
         r.frame(TURN)
         assert r.state().tab().panes.len() == 2
         for i in 0u64..2u64 { assert r.presented(reader.scroll_key(r.state().tab().panes[i].id)).is_some() }
+        let handle = r.settings_rect("split-handle")
+        r.pointer_move(handle.x + handle.w * 0.5, handle.y + handle.h * 0.5)
+        assert mdow.frame.cursor(r.scene, r.state()) == ui.PointerCursor.ResizeEW
         r.go(.ToggleSplit)
         assert r.state().tab().panes.len() == 1
     }
@@ -254,7 +292,7 @@ test "a_selection_inside_one_block_copies_only_itself" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        let at = r.text_at("Delta") ?? return
+        let .Some(at) = r.text_at("Delta") else { assert false; return }
         let y = at.y + at.h / 2.0
         r.pointer_down(at.x - 1.0, y)
         r.pointer_move(at.x + 80.0, y)
@@ -310,7 +348,7 @@ test "a_drag_keeps_the_rows_it_scrolls_past" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        let at = r.text_at("Paragraph 1.") ?? return
+        let .Some(at) = r.text_at("Paragraph 1.") else { assert false; return }
         let (x, y) = (at.x + 30.0, at.y + at.h / 2.0)
         r.pointer_down(x, y)
         for _ in 0..40 {
@@ -343,11 +381,13 @@ test "try_again_reloads_the_pane_it_is_in" {
         std.sys.Fs.remove(gone)?
         r.go(.ReloadPane(left))
         r.frame(TURN)
+        assert r.state().document(left).is_some()
         assert (r.state().document(left) ?? return).error.is_some()
         std.sys.write_text(gone, "# Readme\n")?
         assert r.click("error-retry")
         r.frame(TURN)
         r.frame(TURN)
+        assert r.state().document(left).is_some()
         assert (r.state().document(left) ?? return).error.is_none()
         assert r.state().here().id == focused
     }
@@ -368,38 +408,9 @@ test "deeply_nested_documents_draw" {
             let r = shell_rig([dir.join(name)?])?
             defer r.close()
             r.frame(TURN)
+            assert r.state().here().doc.is_some()
             assert !(r.state().here().doc ?? return).doc.blocks.is_empty()
         }
-    }
-}
-
-test "the_sidebar_gives_way_to_the_companion_in_a_narrow_window" {
-    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
-        let dir = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        sidebar_fixture(dir.path())?
-        let r = settings_rig(false, 640.0, 420.0, .Retina2x, [dir.join("README.md")?])?
-        defer r.close()
-        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_open = true } }
-        r.frame(0.0)
-        r.frame(1.0)
-        assert r.settings_rect("sidebar-slot").w == 240.0
-        r.go(.ToggleCompanion)
-        r.frame(1.0)
-        r.frame(1.0)
-        assert r.presented("sidebar-slot").is_none()
-        assert r.settings_rect("companion-slot").w == 300.0
-        assert r.settings_rect("card").w > 300.0
-        assert r.state().prefs.sidebar_open
-        r.go(.ToggleSidebar)
-        r.frame(1.0)
-        r.frame(1.0)
-        assert r.state().prefs.sidebar_open && !r.state().companion.open
-        assert r.settings_rect("sidebar-slot").w == 240.0
-        r.update { mut _, mut s, mut _ => s.prefs.sidebar_width = 420.0 }
-        r.frame(1.0)
-        assert r.settings_rect("sidebar-slot").w == 280.0
-        assert r.state().prefs.sidebar_width == 420.0
     }
 }
 
@@ -465,6 +476,7 @@ test "find_searches_from_where_it_opened_and_remembers_its_search" {
         r.desk.windows[0].close_find()
         r.frame(TURN)
         r.go(.FindNext)
+        assert r.state().find.is_some()
         assert (r.state().find ?? return).query.text == "ca"
         assert r.find_at() == .Some(2u64)
         r.open_in(path, true)
@@ -490,6 +502,7 @@ test "find_stays_on_the_pane_it_opened_in" {
         r.desk.windows[0].focus_pane(second)
         r.search_for("thing")
         r.frame(TURN)
+        assert r.state().find.is_some()
         assert (r.state().find ?? return).pane == first
         let bar = r.settings_rect("find-bar/bar")
         let pane = r.settings_rect("pane-$first")
@@ -522,6 +535,7 @@ test "find_starts_over_from_the_readers_place_in_another_pane" {
         assert r.find_at() == .Some(2u64)
         r.desk.windows[0].focus_pane(second)
         r.go(.Find)
+        assert r.state().find.is_some()
         assert (r.state().find ?? return).pane == second
         assert r.find_at() == .Some(0u64)
         r.desk.windows[0].find_step(true)
@@ -644,5 +658,450 @@ test "the_more_menu_opens_picks_and_closes" {
         r.frame(1.0)
         assert r.state().tab().panes.len() == 2
         assert r.state().popup.is_none()
+    }
+}
+
+test "a_toast_goes_from_a_focused_window_whatever_covers_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        for i in 0u64..3u64 {
+            let r = shell_rig([dir.join("README.md")?])?
+            defer r.close()
+            r.desk.shared.headless = false
+            r.desk.windows[0].focused = true
+            r.go(.CopyPath)
+            if i == 1 { r.go(.QuickOpen) }
+            if i == 2 { r.go(.Settings) }
+            r.frame(TURN)
+            assert r.toast() != ""
+            r.frame(8.0)
+            assert r.toast() == ""
+        }
+    }
+}
+
+test "no_mac_key_symbols_off_the_mac" {
+    if std.os.macos() { return }
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        for scene in 0u64..7u64 {
+            r.update { mut _, mut s, mut _ =>
+                s.sheet = .None
+                s.quick_open = .None
+                s.find = .None
+            }
+            match scene {
+                1 => r.desk.windows[0].sheet = .Some(.Settings)
+                2 => r.desk.windows[0].sheet = .Some(.Shortcuts)
+                3 => r.go(.QuickOpen)
+                4 => r.go(.Find)
+                5 => r.desk.windows[0].prefs.sidebar_mode = .Files
+                6 => r.go(.NewTab)
+                _ => {}
+            }
+            r.frame(TURN)
+            let shown = std.text.from_utf8_lossy(r.scene.slab.v.decl.bytes)
+            for mark in ["⌘", "⌃", "⌥", "⇧"] { assert !shown.contains(mark) }
+        }
+    }
+}
+
+test "an_unreadable_file_takes_the_focus_as_a_document_does" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let huge = Vec.filled(data.files.MAX_DOCUMENT_BYTES + 1, 32u8)
+        std.sys.Fs.write(dir.join("huge.md")?, huge)?
+        let path = dir.join("links.md")?
+        std.sys.write_text(path, "[Too big](huge.md)\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_open = true } }
+        r.frame(TURN)
+        let width = r.state().prefs.sidebar_width
+        let pane = r.state().here().id
+        r.update { mut g, mut s, mut tx => s.open_link(mut g, pane, "huge.md", mut tx) }
+        r.settle_down(2)
+        assert r.state().here().doc.is_some()
+        assert (r.state().here().doc ?? return).error.is_some()
+        assert r.has_focus(reader.scroll_key(pane))
+        r.press(.Right)
+        assert r.state().prefs.sidebar_width == width
+        assert r.has_focus(reader.scroll_key(pane))
+    }
+}
+
+fn Rig.told_of(mut r: Rig, path: str) needs { std.sys.Fs } {
+    let tx = r.tx()
+    let _ = r.desk.windows[0].handle_changes([path.clone()], mut tx)
+    r.settle(move tx)
+}
+
+test "a_save_in_two_steps_keeps_the_document_and_its_place" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = data.files.normalize(dir.join("long.md")?)
+        std.sys.write_text(path, paragraphs(300))?
+        let r = shell_rig([path.clone()])?
+        defer r.close()
+        r.frame(TURN)
+        r.scroll_to_y(900.0)
+        for n in [301u64, 302u64] {
+            if n == 301 { std.sys.write_text(path, "")? } else { std.sys.Fs.remove(path)? }
+            r.told_of(path)
+            r.frame(0.12)
+            r.frame(0.02)
+            assert r.problem().is_none() && r.blocks() >= 300
+            std.sys.write_text(path, paragraphs(n))?
+            r.told_of(path)
+            r.frame(0.05)
+            assert r.blocks() != n
+            r.frame(0.06)
+            r.frame(0.02)
+            assert r.blocks() == n && r.problem().is_none()
+            assert r.scrolled() == 900.0
+        }
+        std.sys.write_text(path, "")?
+        r.told_of(path)
+        r.frame(0.12)
+        r.frame(0.32)
+        assert r.blocks() == 0 && r.problem().is_none()
+        std.sys.Fs.remove(path)?
+        r.told_of(path)
+        r.frame(0.12)
+        r.frame(0.32)
+        assert r.problem() == .Some(data.files.ErrorKind.NotFound)
+    }
+}
+
+fn Rig.blocks(r: Rig) -> u64 { if r.state().here().doc is .Some(d) { d.doc.blocks.len() } else { 0 } }
+fn Rig.problem(r: Rig) -> Option<data.files.ErrorKind> { if r.state().here().doc is .Some(d) { d.error } else { .None } }
+
+/// How long find takes in a big document, the first time and after. For the times:
+/// `MDOW_BENCH=big.md tools/test.sh mdow.bench_find --release`.
+test "bench_find" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let small = dir.join("small.md")?
+        std.sys.write_text(small, paragraphs(50))?
+        let given = std.sys.Env.var("MDOW_BENCH")
+        let d = reader.LoadedDoc.load(given ?? small, 1)
+        assert !d.doc.blocks.is_empty()
+        for query in ["a", "as", "asy", "async", "async", "zzzq", "café"] {
+            let times: Vec<u64> = []
+            let n: u64 = 0
+            for _ in 0..5 {
+                let began = std.time.Timer.start()
+                n = reader.find(mut d, query).len()
+                times.push(began.elapsed_ns())
+            }
+            if given.is_some() { std.sys.Stdio.eprintln("$query: $n matches, first ${times[0]} ns, then ${times[4]} ns") }
+        }
+    }
+}
+
+/// How long `App.poll` takes in a frame where nothing happens, with a folder open in a dozen tabs,
+/// a filter on the Files tree and a search in it. For the times:
+/// `MDOW_BENCH_DIR=folder tools/test.sh mdow.bench_poll --release`.
+test "bench_poll" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let given = std.sys.Env.var("MDOW_BENCH_DIR")
+        let folder = given ?? dir.path().clone()
+        let r = shell_rig([])?
+        defer r.close()
+        r.side_folder(folder)
+        for _ in 0..11 { r.go(.NewTab) }
+        r.desk.windows[0].files_filter.replace_text("readme")
+        r.desk.windows[0].search_query.replace_text("zzzq")
+        r.settle_down(10)
+        let times: Vec<u64> = []
+        for i in 0..200 {
+            let tx = r.tx()
+            let began = std.time.Timer.start()
+            let _ = r.desk.windows[0].poll(mut r.desk.shared, 1.0 + i.to_f64() / 60.0, mut tx)
+            times.push(began.elapsed_ns())
+        }
+        times.sort_by { a, b => a.cmp(b) }
+        assert r.state().tabs.len() == 12
+        if given.is_some() { std.sys.Stdio.eprintln("poll: median ${times[100]} ns, worst ${times[199]} ns") }
+    }
+}
+
+test "a_row_of_tabs_is_one_stop_and_the_arrows_go_along_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        let first = r.state().tab().id
+        r.go(.NewTab)
+        r.settle_down(3)
+        let second = r.state().tab().id
+        for stop in ["sidebar-toggle", "back", "t-$second", "new-tab", "quick-open"] {
+            if stop == "back" && !r.state().can_go(false) { continue }
+            r.press(.Tab)
+            assert r.has_focus(stop)
+        }
+        r.press(.Tab, ui.Mods { shift: true })
+        r.press(.Tab, ui.Mods { shift: true })
+        r.press(.Left)
+        assert r.state().tab().id == first && r.has_focus("t-$first")
+        r.press(.Tab)
+        assert r.has_focus("new-tab")
+    }
+}
+
+test "a_tab_closes_where_the_pointer_lands_on_its_button" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        let first = r.state().tab().id
+        r.go(.NewTab)
+        r.settle_down()
+        let tab = r.settings_rect("t-$first")
+        // Straight onto the button, which only shows once the pointer is there.
+        let (x, y) = (tab.x + tab.w - 12.0, tab.y + 16.0)
+        r.pointer_down(x, y)
+        r.pointer_up(x, y)
+        r.frame(TURN)
+        assert r.state().tabs.len() == 1 && r.state().tab().id != first
+    }
+}
+
+test "the_sidebar_gives_way_to_the_companion_in_a_narrow_window" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = settings_rig(false, 640.0, 420.0, .Retina2x, [dir.join("README.md")?])?
+        defer r.close()
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_open = true } }
+        r.frame(0.0)
+        r.frame(1.0)
+        assert r.settings_rect("sidebar-slot").w == 240.0
+        r.go(.ToggleCompanion)
+        r.frame(1.0)
+        r.frame(1.0)
+        assert r.presented("sidebar-slot").is_none()
+        assert r.settings_rect("companion-slot").w == 300.0
+        assert r.settings_rect("card").w > 300.0
+        assert r.state().prefs.sidebar_open
+        r.go(.ToggleSidebar)
+        r.frame(1.0)
+        r.frame(1.0)
+        assert r.state().prefs.sidebar_open && !r.state().companion.open
+        assert r.settings_rect("sidebar-slot").w == 240.0
+        r.update { mut _, mut s, mut _ => s.prefs.sidebar_width = 420.0 }
+        r.frame(1.0)
+        assert r.settings_rect("sidebar-slot").w == 280.0
+        assert r.state().prefs.sidebar_width == 420.0
+    }
+}
+
+test "a_right_click_in_a_document_copies_what_is_selected_or_under_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("menu.md")?
+        std.sys.write_text(path, "Alpha.\n\n```\nlet tide = 1\n```\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.settle_down(2)
+        let .Some(words) = r.text_at("Alpha") else { assert false; return }
+        r.right_click(words.x + 8.0, words.y + words.h / 2.0)
+        assert r.offered() == ["all"].to_vec()
+        r.press(.Escape)
+        assert r.state().popup.is_none()
+        assert r.all_text().contains("Alpha.")
+        r.right_click(words.x + 8.0, words.y + words.h / 2.0)
+        assert r.state().selection.text().contains("Alpha.")
+        assert r.offered() == ["copy", "google", "all"].to_vec()
+        r.press(.Escape)
+        let .Some(code) = r.text_at("let tide") else { assert false; return }
+        r.right_click(code.x + 8.0, code.y + 6.0)
+        assert r.offered()[0] == "code"
+    }
+}
+
+test "a_selection_in_a_document_starts_on_its_words_only" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("words.md")?
+        std.sys.write_text(path, "Alpha beta.\n\nGamma.\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.settle_down(2)
+        let .Some(first) = r.text_at("Alpha") else { assert false; return }
+        let .Some(second) = r.text_at("Gamma") else { assert false; return }
+        // Right of the words is still the paragraph's.
+        r.drag((second.x + second.w - 4.0, second.y + 4.0), (first.x, first.y + 4.0))
+        assert r.state().selection.text() == "Alpha beta.\nGamma."
+        for (x, y) in [(second.x - 20.0, second.y + 4.0), (second.x + 4.0, second.y - 4.0), (second.x + 4.0, second.y + 200.0)] {
+            r.drag((x, y), (first.x, first.y + 4.0))
+            assert r.state().selection.text() == ""
+        }
+        // What's under the pages offers no menu.
+        r.right_click(second.x + 4.0, second.y + 400.0)
+        assert r.state().popup.is_none()
+    }
+}
+
+fn Rig.drag(mut r: Rig, from: (f32, f32), to: (f32, f32)) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.pointer_down(from.0, from.1)
+    r.frame(TURN)
+    r.pointer_move((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0)
+    r.frame(TURN)
+    r.pointer_move(to.0, to.1)
+    r.pointer_up(to.0, to.1)
+    r.settle_down(2)
+}
+
+fn Rig.right_click(mut r: Rig, x: f32, y: f32) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.pointer_move(x, y)
+    r.input(.Down { x, y }, .Right)
+    r.input(.Up { x, y }, .Right)
+    r.frame(TURN)
+}
+
+/// What the menu that's open offers.
+fn Rig.offered(r: Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    if r.state().popup is .Some(p) { for i in p.menu.items { if !i.id.is_empty() { out.push(i.id.clone()) } } }
+    out
+}
+
+/// What a screen reader has of the element with this name: its name and what's said after it.
+fn Rig.described(r: Rig, name: str) -> str {
+    for e in r.side_shown() { if e.1.starts_with(name) { return e.1.clone() } }
+    ""
+}
+
+fn Rig.announced(mut r: Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in std.mem.take(mut r.asked) { if e is .Announce(text) { out.push(text.clone()) } }
+    out
+}
+
+test "the_count_and_a_message_are_said_as_they_change" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("count.md")?
+        std.sys.write_text(path, "cat\n\ncat\n\ncow\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.go(.Find)
+        r.settle_down(2)
+        assert r.announced().is_empty()
+        r.search_for("cat")
+        r.settle_down(3)
+        assert r.announced() == ["1 of 2"].to_vec()
+        r.go(.FindNext)
+        r.settle_down(3)
+        assert r.announced() == ["2 of 2"].to_vec()
+        r.search_for("dog")
+        r.settle_down(3)
+        assert r.announced() == ["No matches"].to_vec()
+        r.update { mut _, mut s, mut _ => s.show_toast("Path copied") }
+        r.settle_down(3)
+        assert r.announced() == ["Path copied"].to_vec()
+    }
+}
+
+test "the_frame_says_what_its_controls_are" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("README.md")?
+        let r = shell_rig([path])?
+        defer r.close()
+        assert r.described("More Actions") == "More Actionsmenu button"
+        assert r.described("Sidebar width") == "Sidebar widthseparator, 240"
+        r.update { mut _, mut _, mut tx => tx.focus("sidebar-resize", true) }
+        r.frame(TURN)
+        r.press(.Right)
+        assert r.described("Sidebar width") == "Sidebar widthseparator, 248"
+        r.go(.ToggleSplit)
+        r.settle_down(2)
+        assert r.described("Resize panes") == "Resize panesseparator, 50%"
+        r.go(.Find)
+        r.settle_down(2)
+        assert r.described("Find in document") == "Find in documentsearch"
+    }
+}
+
+test "a_tab_whose_title_is_cut_has_it_whole_in_a_tip" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let long = dir.join("A long name for a document about the tides.md")?
+        std.sys.write_text(long, "Long.\n")?
+        let r = shell_rig([dir.join("README.md")?, long])?
+        defer r.close()
+        let id = r.state().tabs[1].id
+        let short = r.settings_rect("t-${r.state().tabs[0].id}")
+        let cut = r.settings_rect("t-$id")
+        r.pointer_move(short.x + 40.0, short.y + 10.0)
+        r.frame(1.0)
+        assert r.state().tips.target == 0
+        r.pointer_move(cut.x + 40.0, cut.y + 10.0)
+        r.frame(1.0)
+        assert r.state().tips.target != 0 && r.state().tips.text == "A long name for a document about the tides.md"
+        // Its close button is a part of it.
+        let (target, x) = (r.state().tips.target, r.state().tips.anchor.x)
+        r.pointer_move(cut.x + cut.w - 12.0, cut.y + 14.0)
+        r.frame(TURN)
+        r.frame(TURN)
+        assert r.state().tips.target == target && r.state().tips.anchor.x == x && !r.state().tips.quiet
+        r.pointer_move(600.0, 400.0)
+        r.frame(TURN)
+        assert r.state().tips.target == 0
+    }
+}
+
+test "the_caret_of_a_field_blinks_until_something_is_typed" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        r.press(.Char { ch: 'f' }, ui.Mods { cmd: true })
+        r.settle_down(3)
+        assert !r.state().caret.out
+        r.frame(0.55)
+        assert r.state().caret.out
+        r.input(.Commit { text: "t" })
+        r.frame(TURN)
+        r.frame(TURN)
+        assert !r.state().caret.out
+        r.frame(0.55)
+        r.frame(TURN)
+        assert r.state().caret.out
+        r.frame(0.5)
+        assert !r.state().caret.out
     }
 }

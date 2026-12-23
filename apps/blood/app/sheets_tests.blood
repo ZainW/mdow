@@ -36,7 +36,8 @@ pub fn Rig.settings_key(mut r: Rig, key: ui.KeyIn) needs { std.sys.Fs, ui.Window
     r.frame(1.0 / 60.0)
 }
 
-pub fn Rig.settings_palette(r: Rig) -> look.Palette { r.state().palette(r.desk.shared) }
+/// The theme's colours, whether the caret of a field is out just now or not.
+pub fn Rig.settings_palette(r: Rig) -> look.Palette { look.Palette { caret_out: false, ..r.state().palette(r.desk.shared) } }
 
 test "a switch flips once from anywhere in its row" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {

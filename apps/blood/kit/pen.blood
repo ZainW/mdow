@@ -19,6 +19,10 @@ pub struct RowText {
     stamp: u64
     text: str
     laid: kit.Laid
+    /// How wide its box is, which may be more than its words are.
+    w: f32
+    /// How wide the bullet left of its first line is.
+    bullet: f32
     stops: Vec<kit.Stop>
     links: Vec<kit.Target>
     /// Where it stands: from the view's left, and from its row's top.
@@ -105,6 +109,8 @@ pub struct Pen {
     scale: f32
     /// What the next text is ("heading, level 2"), where it isn't only words.
     says: str = ""
+    /// How wide the bullet the next text comes after is.
+    bullet: f32 = 0.0
     /// What was made for the list to know.
     texts: Vec<kit.RowText> = []
     across: Vec<kit.Across> = []
@@ -118,6 +124,8 @@ pub fn Pen.count(pen: kit.Pen) -> u64 { pen.next.to_u64() }
 pub fn Pen.on(mut pen: kit.Pen, ground: ui.Color) -> ui.Color { std.mem.replace(mut pen.ink.ground, ground) }
 /// Says what the next text is to a screen reader: "heading, level 2".
 pub fn Pen.say(mut pen: kit.Pen, what: str) { pen.says = what.clone() }
+/// The next text comes after a bullet `w` wide, a press on which starts at its first letter; 0 for none.
+pub fn Pen.after_bullet(mut pen: kit.Pen, w: f32) { pen.bullet = w }
 /// Counts `n` texts that aren't drawn as text: a closed part's, a formula drawn as a picture.
 pub fn Pen.skip(mut pen: kit.Pen, n: u64) { pen.next += n.to_u32() }
 
@@ -235,7 +243,8 @@ pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: 
     if had >= l.texts.len() || l.texts[had].name != pen.name || l.texts[had].index != index { had = rows_text(l, pen.name, index) }
     pen.had = had + 1
     let sel = covered(pen.span, pen.row, index, text.len())
-    if had < l.texts.len() && l.texts[had].stamp == stamp && l.texts[had].text == text {
+    let bullet = std.mem.replace(mut pen.bullet, 0.0)
+    if had < l.texts.len() && l.texts[had].stamp == stamp && l.texts[had].bullet == bullet && l.texts[had].text == text {
         let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, l.texts[had].laid, sel, hits, links, follow)
         if l.texts[had].id != id { pen.texts.push(kit.RowText { id, ..l.texts[had].clone() }) }
         return l.texts[had].laid.tall
@@ -254,7 +263,7 @@ pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: 
         } }
         to.push(kit.Target { from: from.to_u32(), to_byte: end.to_u32(), to: links[i].clone() })
     }
-    pen.texts.push(kit.RowText { name: pen.name, index, id, stamp, text: text.clone(), laid: move laid, stops: move stops, links: move to })
+    pen.texts.push(kit.RowText { name: pen.name, index, id, stamp, text: text.clone(), laid: move laid, w: wrap.width, bullet, stops: move stops, links: move to })
     tall
 }
 

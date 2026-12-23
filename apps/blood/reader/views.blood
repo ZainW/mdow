@@ -93,6 +93,8 @@ pub fn error(kind: data.files.ErrorKind, path: str, home: str, page: Page, p: lo
         }
         v.row("act", ui.Box { w: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v => action(mut v, "error-retry", "Try Again", true, .TryAgain, p) }
     }
+    // It takes the keyboard as a document does.
+    v.on_input { move _ => ui.Reply.Pass }
 }
 
 /// Draws a Notion page called `title` that isn't saved here: on its way, or why it isn't.
@@ -115,6 +117,8 @@ pub fn unread(title: str, why: Unread, page: Page, p: look.Palette, mut v: ui.Vi
             }
         }
     }
+    // It takes the keyboard as a document does.
+    v.on_input { move _ => ui.Reply.Pass }
 }
 
 /// Centred words that wrap.

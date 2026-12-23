@@ -19,7 +19,7 @@ const HEADER: f32 = 40.0
 /// The gap between the window's edge and the card.
 const GUTTER: f32 = 8.0
 const EDGE: f32 = 8.0
-/// The window's buttons at either end of the header, and the gaps round the tabs.
+/// Mdow's buttons at either end of the header, and the gaps round the tabs.
 const LEADING: f32 = 96.0
 const TRAILING: f32 = 96.0
 const PANE_MIN: f32 = 200.0
@@ -27,7 +27,7 @@ const PANE_MIN: f32 = 200.0
 const FIND_FIELD: str = "find-bar/bar/query/edit/f"
 
 /// How wide the tab strip is in a window `w` wide.
-fn strip_width(w: f32) -> f32 { std.num.max(w - LEADING - TRAILING - 16.0, 0.0) }
+fn strip_width(s: mdow.App, w: f32) -> f32 { std.num.max(w - LEADING - TRAILING - s.controls.start - s.controls.end - 16.0, 0.0) }
 
 /// The width the companion is drawn at.
 pub fn companion_width(s: mdow.App) -> f32 {
@@ -123,7 +123,7 @@ pub fn blink<M>(mut s: mdow.App, w: ui.Scene<M>, still: bool, now: f64, mut tx: 
     }
     if at != s.caret.at { s.caret = Caret { at, since: now } }
     let gone = now - s.caret.since
-    if at.is_none() || still || !s.focused || gone >= BLINK_REST { s.caret.out = false } else {
+    if at.is_none() || still || !s.watched || gone >= BLINK_REST { s.caret.out = false } else {
         let turns = std.f64.floor(gone / BLINK + 0.001)
         s.caret.out = turns.to_u64() % 2 == 1
         tx.wake_at(s.caret.since + (turns + 1.0) * BLINK)
@@ -137,13 +137,15 @@ pub fn cursor(w: ui.Scene<mdow.Event>, s: mdow.App) -> ui.PointerCursor {
     let at = w.hovered()
     let d = w.slab.v.decl
     let .Some(i) = d.id.find_index({ id => id == at }) else { return .Default }
-    let above = d.parent[i].to_u64()
-    if above < d.id.len() {
-        let by = d.id[above]
-        // An edge may be found by its line, which is all it draws.
-        for id in [at, by] {
-            if mdow.element(w, "sidebar-resize") == .Some(id) || mdow.element(w, "split-handle") == .Some(id) || mdow.element(w, "companion-resize") == .Some(id) { return .ResizeEW }
-        }
+    // The pointer can hit the handle itself or the line inside it.
+    let node = i
+    for _ in 0..2 {
+        let parent = d.parent[node].to_u64()
+        if parent >= d.id.len() { break }
+        let by = d.id[parent]
+        let id = d.id[node]
+        if id == by.child("sidebar-resize") || id == by.child("split-handle") || id == by.child("companion-resize") { return .ResizeEW }
+        node = parent
     }
     // Where a field is typed in is where it says its caret stands.
     if d.marks.any({ m => m.node.to_u64() == i && m.edit_rect.is_some() }) { return .Text }
@@ -199,6 +201,8 @@ pub struct Button {
     pub keys: str = ""
     pub on: bool = false
     pub enabled: bool = true
+    /// It opens a menu.
+    pub menu: bool = false
     /// On something that floats, not on the window's own chrome.
     pub floats: bool = false
 }
@@ -216,7 +220,7 @@ pub fn chrome_button(tips: kit.Tips, p: look.Palette, key: str, b: Button, move 
         pressed_bg: if !enabled { .None } else { .Some(if on { ground.lit } else { ground.selected }) }
     })
     v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
-        kit.press(mut v, move msg, b.label, (if on { ui.SELECTED } else { 0u8 }) | (if enabled { 0u8 } else { ui.DISABLED }), said(caps))
+        kit.press(mut v, move msg, b.label, (if on { ui.SELECTED } else { 0u8 }) | (if enabled { 0u8 } else { ui.DISABLED }), if b.menu { "menu button" } else { said(caps) })
         let rest = if !enabled { kit.on(p.secondary, 0.5, if b.floats { p.elevated } else { p.chrome }) } else if on { p.text } else { p.secondary }
         kit.icon_lit(mut v, "icon", b.glyph, 17.0, rest, if enabled { p.text } else { rest })
     }
@@ -235,7 +239,7 @@ priv fn said(caps: [str]) -> str {
 
 priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width: f32, mut v: ui.View<mdow.Msg>) {
     v.row("header", ui.Box { w: .Fill, h: .Fixed(HEADER), gap: 8.0, align: .Center }) { mut v =>
-        v.row("leading", ui.Box { w: .Fixed(LEADING), h: .Fixed(28.0), gap: 2.0, align: .Center, pad: ui.Insets { left: GUTTER } }) { mut v =>
+        v.row("leading", ui.Box { w: .Fixed(LEADING + s.controls.start), h: .Fixed(28.0), gap: 2.0, align: .Center, pad: ui.Insets { left: GUTTER + s.controls.start } }) { mut v =>
             let shown = s.sidebar_shown()
             chrome_button(s.tips, p, "sidebar-toggle", Button { glyph: kit.icons.SIDEBAR, label: if shown { "Hide Sidebar" } else { "Show Sidebar" }, keys: "mod+ctrl+s", on: shown }, .Run(.ToggleSidebar), mut v)
             chrome_button(s.tips, p, "back", Button { glyph: kit.icons.BACK, label: "Back", keys: "mod+[", enabled: s.can_go(false) }, .Run(.Back), mut v)
@@ -258,13 +262,13 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
                 ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0)
                 separator: kit.Pal { paper: p.elevated, ..pal }.layer(if p.dark { 2 } else { 3 })
             }
-            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(width), true) { act => mdow.Msg.Frame(.Tab(act)) }
+            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(s, width), true, s.tips, { move act => mdow.Msg.Tip(move act) }) { act => mdow.Msg.Frame(.Tab(act)) }
             chrome_button(s.tips, p, "new-tab", Button { glyph: kit.icons.PLUS, label: "New Tab", keys: "mod+t" }, .Run(.NewTab), mut v)
         }
-        v.row("trailing", ui.Box { w: .Fixed(TRAILING), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
+        v.row("trailing", ui.Box { w: .Fixed(TRAILING + s.controls.end), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
             chrome_button(s.tips, p, "quick-open", Button { glyph: kit.icons.SEARCH, label: "Quick Open", keys: "mod+k", on: s.quick_open.is_some() }, .Run(.QuickOpen), mut v)
             chrome_button(s.tips, p, "companion", Button { glyph: kit.icons.CHAT, label: if s.companion.open { "Hide Companion" } else { "Show Companion" }, keys: "mod+alt+0", on: s.companion.open }, .Run(.ToggleCompanion), mut v)
-            chrome_button(s.tips, p, "more", Button { glyph: kit.icons.MORE, label: "More Actions", enabled: s.here().doc.is_some() }, .Frame(.More(ui.Rect.new(width - 36.0, 6.0, 28.0, 28.0))), mut v)
+            chrome_button(s.tips, p, "more", Button { glyph: kit.icons.MORE, label: "More Actions", menu: true, enabled: s.here().doc.is_some() }, .Frame(.More(ui.Rect.new(width - s.controls.end - GUTTER - 28.0, 6.0, 28.0, 28.0))), mut v)
         }
     }
 }
@@ -318,8 +322,7 @@ priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
     })
     v.stack("card", ui.Box { w: .Fill, h: .Fill, style: sheet }) { mut v =>
         // The clip is on a box inside: on the card itself it would cut the card's shadow off.
-        let clip = v.style(ui.Style { clip_children: true, radius: p.radius })
-        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
+        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true, radius: p.radius }) }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
             let tab: view mdow.Tab = s.tab()
             if tab.panes.len() < 2 { pane(g, s, 0, size, p, pal, mut v) } else {
                 let limits = kit.split_limits(size.w, PANE_MIN, PANE_MIN)
@@ -370,6 +373,7 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
     }
     if tab.panes.len() > 1 {
         v.on_input { move e => if e.kind is .Down { button: .Left, .. } { ui.Reply.Send(mdow.Msg.Frame(.Pane(id))) } else { ui.Reply.Pass } }
+        v.input_pointer_only()
     }
 }
 
@@ -379,17 +383,16 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
         let wide = std.num.clamp(width - 28.0, 160.0, 380.0)
         let bar = v.style(kit.floating(pal, 6.0))
         v.row("bar", ui.Box { w: .Fixed(wide + kit.RING * 2.0), h: .Fixed(36.0 + kit.RING * 2.0), gap: 4.0, align: .Center, style: bar, pad: ui.Insets.xy(4.0 + kit.RING, 0.0) }) { mut v =>
-            v.name("Find in document")
-            let n = f.matches.len()
-            let missing = n == 0
-            let status = if f.query.text.is_empty() { "" } else if missing { "No matches" } else { "${(f.current ?? 0) + 1} of $n" }
+            kit.say(mut v, "Find in document", 0u8, "search")
+            let missing = f.matches.is_empty()
+            let status = f.status()
             let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()
             let said = if status.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, status, ty)) + 8.0 }
             // What the divider, the three buttons and the gaps between them leave.
             let room = wide - 8.0 - 3.0 * 28.0 - 5.0 - 4.0 * 4.0 - (if status.is_empty() { 0.0 } else { said + 4.0 })
             v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0), pad: ui.Insets { left: 8.0 } }) { mut v =>
                 let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true }
-                kit.text_edit_with(mut v, kit.Pal { tertiary: p.secondary, ..pal }, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
+                kit.text_edit_with(mut v, pal, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
                     v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
                     v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))
                 }

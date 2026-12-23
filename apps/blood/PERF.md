@@ -55,9 +55,9 @@ there 16 to 28 later, the adapter 8, the device 9 to 19, text 10 to 27, pipeline
 and the first frame is done 10 to 25 after that. All of it one after the other, on one thread.
 
 Rust doesn't wait for the graphics card: Rune paints the first frames on the processor into shared
-memory (`render/cpu_boot.rs` and `render/cpu_boot/` in
-`~/.cargo/git/checkouts/rune-c9b805e9ed8a3730/dbd9335/crates/rune/src`) while the renderer starts on
-another thread, then hands over with the same pixels.
+memory while the renderer starts on another thread, then hands over with the same pixels. See
+`rune-host/src/render/cpu_boot.rs` and `rune-cpu-boot/src/` in
+`~/.cargo/git/checkouts/rune-c9b805e9ed8a3730/ad90f01/crates/`.
 
 Everything the toolkit draws goes through one call, `ui_gpu_render_scene` (triangles, rectangles, text
 runs, strokes, pictures and clips), which is where such a painter would stand.
@@ -125,3 +125,32 @@ Mdow asks `wgpu-native` for Vulkan and supplies WGSL. In the unstripped library,
 of text symbol ranges for GLES, glow, EGL, GLSL input/output and SPIR-V input was 927,091 bytes.
 That's a rough estimate for a narrower build. It excludes SPIR-V output, which Vulkan needs.
 We haven't changed or rebuilt that library.
+
+### Frames
+
+[Results for all three builds](perf/frames.md) and [each change tried](perf/frames.tsv).
+
+- In `App.sync_notion` and `mdow.pages.drawn`, `for p in s.tab().panes` retained a whole
+  `Vec<Pane>` to read a path or an id. Its elements own documents and rows. Both calls to
+  `retain_t_Vec_Pane` disappeared with `.view_of()`. On the same sources, replaying 40 wheel
+  events on `long.md` fell from 11,591 to 2,175 million instructions. A lint for an implicit
+  copy when a loop could borrow would have caught both.
+- A `View.on_input` probe asks for one handler by id, but the draw callback can rebuild every
+  visible row to find it. The list's own handler can use the last frame's geometry. Building
+  just that handler saved 139 million instructions in the same replay. A way to skip subtrees
+  outside the requested path would also help the outline, where probing just one heading saved 42.
+- A single non-ASCII character in a run can make search decompose every letter in it.
+  `data.fold` now checks the grapheme boundary first and folds one-byte graphemes directly
+  outside Turkic locales. Typing `gauge` took 1,053 million instructions, down from 1,201.
+  A standard case-folding iterator that gives the original byte ranges would let a search
+  keep those boundaries through accents and expansions.
+- A clock held still for a capture can leave a spring or track busy forever. `--settle` drew
+  the long document 64 times at the same timestamp. `Scene.wants_frame_at_same_time` lets the
+  caller drain invalidations, scroll changes and deferred pointer leave separately. One more
+  draw lets the scrollbar use the heights measured on the previous pass. This saved 431 million
+  instructions per long capture.
+- Builds of Blood before `e4b6985` scroll a twelfth as far under two fingers as Rust and later ones:
+  `ptr_axis` in `pkg/ui/linux/wayland_linux.c` took one point per axis unit, Rune takes 12. In a trace
+  of the long scroll, Blood reached row 50 and Rust row 535. Compare scrolling only between builds
+  on the same side of it. Keep the pointer connected between gestures: a new pointer can deliver
+  axis events without a motion event at the intended location.

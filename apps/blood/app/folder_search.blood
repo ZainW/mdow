@@ -115,7 +115,7 @@ priv fn flatten(r: data.search.Results, collapsed: Set<str>) -> Vec<Line> {
     out
 }
 
-priv fn file_row(s: mdow.App, p: look.Palette, folder: str, f: data.search.FileHits, key: str, mut v: ui.View<mdow.Msg>) {
+priv fn file_row(s: mdow.App, p: look.Palette, folder: str, f: data.search.FileHits, key: str, stop: bool, mut v: ui.View<mdow.Msg>) {
     let open = !s.folder_search.collapsed.contains(f.path)
     let dir = data.paths.strip_prefix(data.paths.parent(f.path) ?? "", folder) ?? ""
     let label = data.files.display_name(f.path)
@@ -125,7 +125,7 @@ priv fn file_row(s: mdow.App, p: look.Palette, folder: str, f: data.search.FileH
     let room = s.sidebar_width() - 82.0 - kit.width_of(mut v, count, digits)
     let title = std.f32.min(kit.width_of(mut v, label, ty), room)
     let st = v.style(mdow.sidebar.row_style(p, false))
-    mdow.sidebar.pressable(s, p, key, .Search(.Fold(f.path.clone())), label, if open { ui.EXPANDED } else { 0u8 }, "treeitem, level 1",
+    mdow.sidebar.pressable(s, p, key, .Search(.Fold(f.path.clone())), label, if open { ui.EXPANDED } else { 0u8 }, "treeitem, level 1", stop,
         ui.Box { style: st, h: .Fixed(26.0), gap: 6.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center }, [], mut v) { mut v =>
         kit.icon(mut v, "arrow", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 12.0, p.tertiary)
         kit.icon(mut v, "doc", kit.icons.DOC, 14.0, p.tertiary)
@@ -135,7 +135,7 @@ priv fn file_row(s: mdow.App, p: look.Palette, folder: str, f: data.search.FileH
     }
 }
 
-priv fn hit_row(s: mdow.App, p: look.Palette, path: str, hit: data.search.Hit, key: str, on: bool, mut v: ui.View<mdow.Msg>) -> str {
+priv fn hit_row(s: mdow.App, p: look.Palette, path: str, hit: data.search.Hit, key: str, on: bool, stop: bool, mut v: ui.View<mdow.Msg>) -> str {
     let st = v.style(mdow.sidebar.row_style(p, on))
     let room = s.sidebar_width() - 50.0
     let ty = kit.sans(12.0, kit.REGULAR)
@@ -147,7 +147,7 @@ priv fn hit_row(s: mdow.App, p: look.Palette, path: str, hit: data.search.Hit, k
     let over = kit.Over { hit_color: if on { p.on_chrome.found_selected } else { p.on_chrome.found }, hit_ink: p.text, radius: p.r(4.0) }
     let keys: Vec<mdow.sidebar.RowKey> = []
     for cmd in [false, true] { keys.push(mdow.sidebar.RowKey { key: .Enter, cmd, msg: .Search(.Hit(path.clone(), hit.ordinal, false)) }) }
-    mdow.sidebar.pressable(s, p, key, .Search(.Hit(path.clone(), hit.ordinal, true)), hit.snippet, mdow.sidebar.selected(on), "treeitem, level 2",
+    mdow.sidebar.pressable(s, p, key, .Search(.Hit(path.clone(), hit.ordinal, true)), hit.snippet, mdow.sidebar.selected(on), "treeitem, level 2", stop,
         ui.Box { style: st, h: .Fixed(24.0), align: .Center, pad: ui.Insets { left: 26.0, right: 8.0 } }, move keys, mut v) { mut v =>
         if hit.range.start < end {
             let words = v.open_stack("snippet", ui.Box { w: .Fixed(room), h: .Fixed(laid.height()) })
@@ -166,6 +166,15 @@ priv fn list(s: mdow.App, p: look.Palette, folder: str, r: data.search.Results, 
         v.col("search-rows", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             kit.say(mut v, "Results", 0, "tree")
             let y: f32 = 0.0
+            // One Tab stop: the row gone to last, else the match that's open, else the first one built.
+            let chosen: Option<u64> = .None
+            let shown: Option<u64> = .None
+            for i in 0..lines.len() {
+                let line = lines[i]
+                if s.folder_search.selected is .Some((path, n)) && line.hit == .Some(n) && path == r.files[line.file].path { chosen = .Some(i) }
+                if shown.is_none() && line.y + 26.0 >= top { shown = .Some(i) }
+            }
+            let stop = std.num.min(s.sidebar.reveal ?? chosen ?? shown ?? 0, lines.len().saturating_sub(1))
             for i in 0..lines.len() {
                 let line = lines[i]
                 let f: view data.search.FileHits = r.files[line.file]
@@ -176,10 +185,10 @@ priv fn list(s: mdow.App, p: look.Palette, folder: str, r: data.search.Results, 
                 let id = v.scope_id().child(key)
                 let help = if line.hit is .Some(j) {
                     y = line.y + 24.0
-                    hit_row(s, p, f.path, f.hits[j], key, on, mut v)
+                    hit_row(s, p, f.path, f.hits[j], key, on, stop == i, mut v)
                 } else {
                     y = line.y + 26.0
-                    file_row(s, p, folder, f, key, mut v)
+                    file_row(s, p, folder, f, key, stop == i, mut v)
                     f.path.clone()
                 }
                 v.on_input { move e =>
@@ -189,6 +198,7 @@ priv fn list(s: mdow.App, p: look.Palette, folder: str, r: data.search.Results, 
                         _ => mdow.sidebar.tip(s, id, help, e)
                     }
                 }
+                if stop != i { v.input_pointer_only() }
             }
             let last = lines[lines.len() - 1]
             let total = last.y + (if last.hit.is_some() { 24.0 } else { 26.0 })

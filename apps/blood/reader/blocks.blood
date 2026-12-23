@@ -369,9 +369,12 @@ priv fn list_of(c: Ctx, mut pen: kit.Pen, mut n: u64, l: doc.List, width: f32, i
                         v.decorative()
                     }
                 }
+                // As in Rune, a press on a number or a task's box selects nothing.
+                pen.after_bullet(if l.ordered || l.items[i].task.is_some() { 0.0 } else { marker })
                 v.col("body", ui.Box {}) { mut v =>
                     blocks(c, mut pen, mut n, l.items[i].blocks, width - marker, ink, depth + 1, scale, mut v)
                 }
+                pen.after_bullet(0.0)
             }
         }
     }
@@ -460,6 +463,7 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
                 ui.Reply.Send(reader.Msg.Menu(.Some(whole.clone()), ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)))
             } else { ui.Reply.Pass }
         }
+        v.input_pointer_only()
     }
 }
 

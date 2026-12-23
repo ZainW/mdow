@@ -420,6 +420,29 @@ test "the_sidebar_tabs_and_outline_take_the_keyboard" {
     }
 }
 
+test "a_clipped_outline_heading_shows_its_tip_and_its_own_link" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("guide.md")?
+        std.sys.write_text(path, "# Guide\n\n## A heading too long to fit in the outline\n\n## End\n")?
+        let r = sidebar_rig([path])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.frame(1.0)
+        let row = r.side_rect("outline-1")
+        let (x, y) = (row.x + 40.0, row.y + 12.0)
+        r.pointer_move(x, y)
+        r.frame(1.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target != 0 && !r.state().tips.quiet
+        r.input(.Down { x, y }, .Right)
+        r.input(.Up { x, y }, .Right)
+        assert r.state().popup is .Some(p) && p.about is .Heading(link)
+            && link == "guide.md#a-heading-too-long-to-fit-in-the-outline"
+    }
+}
+
 test "launching_with_a_folder_and_its_readme_opens_it_once" {
     provide { std.sys.Host, ui.WindowHost, SidebarWork } {
         let temp = std.r#test.TempDir.new()?
@@ -530,6 +553,8 @@ test "the_sidebar_edge_takes_the_keyboard_and_escape_undoes_a_drag" {
         let edge = r.side_rect("sidebar-resize")
         let x = edge.x + edge.w * 0.5
         let y = edge.y + edge.h * 0.5
+        r.pointer_move(x, y)
+        assert mdow.frame.cursor(r.scene, r.state()) == ui.PointerCursor.ResizeEW
         r.pointer_down(x, y)
         r.pointer_move(x + 60.0, y)
         r.frame(1.0 / 60.0)
