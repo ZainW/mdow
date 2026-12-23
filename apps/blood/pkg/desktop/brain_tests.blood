@@ -313,6 +313,18 @@ test "being asked for by name brings the window forward, and anything else is re
     b.deliver(move ask)
     assert b.said() == [Event.Activated("tok")].to_vec()
     assert b.sent[b.sent.len() - 1].kind == .Return
+    let forwarded = dbus.options([
+        dbus.entry("activation-token", dbus.text("second-token")),
+        dbus.entry("mdow-arguments", dbus.strings(["--new-window", "a b.md"])),
+        dbus.entry("mdow-working-directory", dbus.text("/fictional/launch"))
+    ])
+    let launch = me.call("Activate").with([move forwarded])?
+    launch.sender = ":1.9"
+    b.deliver(move launch)
+    assert b.said() == [Event.OpenArgs(Launch {
+        args: ["--new-window", "a b.md"], cwd: "/fictional/launch", token: "second-token"
+    })].to_vec()
+    assert b.sent[b.sent.len() - 1].kind == .Return
     for (path, member) in [("/com/example/led_ger", "Explode"), ("/else", "Activate")] {
         let bad = dbus.Remote { path: path.clone(), ..me.clone() }.call(member)
         bad.sender = ":1.8"

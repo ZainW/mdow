@@ -183,13 +183,15 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
             .Send(wrap(ZoomAct { kind, now: e.time_ns, ..act }))
         }
         v.col("controls-slot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
-            let bar = v.style(ui.Style { bg: .Some(p.well), radius: 8.0, shadow_dy: 6.0, shadow_blur: 24.0, shadow_alpha: if p.dark { 0.4 } else { 0.12 } })
+            let bar = v.style(ui.Style {
+                bg: .Some(p.well), border: .Some(p.line), border_w: 0.5, radius: 8.0,
+                shadow_dy: 6.0, shadow_blur: 24.0, shadow_alpha: if p.dark { 0.4 } else { 0.12 }
+            })
             v.row("image-preview-controls", ui.Box { w: .Hug, h: .Fixed(32.0), pad: ui.Insets.all(2.0), gap: 2.0, align: .Center, style: bar }) { mut v =>
-                v.on_input { move ev => if ev.kind is .Down { .. } { .Take } else { .Pass } }
                 kit.chrome_button(mut v, p, "image-preview-zoom-out", kit.ChromeButton { title: "Zoom out", icon: .Some(kit.icons.MINUS), enabled: shown.scale > 1.0 }, wrap(ZoomAct { kind: .Out, ..act }))
                 let pc = std.f32.round(shown.scale * b.ratio * 100.0).to_u32()
                 let level = v.style(ui.Style { radius: 4.0, hover_bg: .Some(p.hover) })
-                v.row("image-preview-zoom-level", ui.Box { w: .Fixed(68.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: level }) { mut v =>
+                v.row("image-preview-zoom-level", ui.Box { w: .Fixed(64.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: level }) { mut v =>
                     kit.press(mut v, wrap(ZoomAct { kind: .Fit, ..act }), "Zoom to fit", 0u8, "")
                     kit.label(mut v, "level", "$pc%", kit.sans(13.0, kit.REGULAR).tabular(), p.secondary)
                 }
@@ -199,6 +201,7 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
                 v.spacer("after-line", .Fixed(2.0), .Fixed(1.0))
                 kit.chrome_button(mut v, p, "image-preview-close", kit.ChromeButton { title: "Close", icon: .Some(kit.icons.CLOSE) }, wrap(act))
             }
+            v.on_input { move ev => if ev.kind is .Down { .. } { .Take } else { .Pass } }
         }
     }
 }

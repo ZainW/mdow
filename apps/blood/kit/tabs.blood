@@ -68,7 +68,9 @@ pub fn TabDrag.apply(mut d: TabDrag, act: TabAct) -> TabDone {
                     let to = std.f32.round(g.from.to_f32() + delta / pitch).to_u64()
                     if event.kind is .End {
                         d.cancel()
-                        if to == g.from { .Nothing } else { .Reorder { from: g.from, to } }
+                        if std.f32.abs(event.dx) <= 4.0 && std.f32.abs(event.dy) <= 4.0 { .Select(g.from) }
+                        else if to == g.from { .Nothing }
+                        else { .Reorder { from: g.from, to } }
                     } else {
                         d.grab = .Some(TabGrab { to, delta: if std.f32.abs(delta) > 4.0 { delta } else { 0.0 }, ..g })
                         .Nothing
@@ -77,6 +79,14 @@ pub fn TabDrag.apply(mut d: TabDrag, act: TabAct) -> TabDone {
             }
         }
     }
+}
+
+/// As when a tab is opened or selected from the keyboard: bring it into the viewport.
+pub fn TabDrag.reveal(mut d: TabDrag, index: u64, layout: TabLayout) {
+    let begin = index.to_f32() * (layout.width + TAB_GAP)
+    let end = begin + layout.width
+    let left = if begin < d.scroll { begin } else { std.num.max<f32>(d.scroll, end - layout.viewport) }
+    d.scroll = clamp(left, 0.0, layout.max_scroll)
 }
 
 @derive(Copy)
