@@ -39,6 +39,8 @@ pub struct Watcher {
 
 /// Watching nothing yet, and holding nothing.
 pub fn Watcher.new() -> Watcher { Watcher {} }
+/// One that never watches, for a test that says itself what changed.
+pub fn Watcher.off() -> Watcher { Watcher { refused: true } }
 
 /// Watches exactly these files (by their folders) and dirs (on their own, not what's in the
 /// folders in them).
