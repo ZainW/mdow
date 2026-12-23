@@ -13,7 +13,7 @@ hardly depend on what else runs; times of a few milliseconds do.
 | | Rust | `wgpu-native` | bgpu |
 | --- | ---: | ---: | ---: |
 | Program, bytes | 71,888,304 | 11,007,312 | 12,815,584 |
-| Installed, bytes | 71,888,304 | 19,371,014 | 13,503,854 |
+| Installed, bytes | 71,888,304 | 20,895,802 | 15,028,642 |
 | Launch: window, ms | 22.3 | 14.6 | 13.3 |
 | Launch: first draw, ms | 17.1 | 9.5 | 9.7 |
 | Launch: Minstr | 1490.5 | 275.7 | 239.3 |
