@@ -1794,6 +1794,14 @@ pub fn View.on_input<Msg>(mut v: ui.View<Msg>, send: |move ui.InputEvent| -> ui.
     }
 }
 
+/// Leaves the node closed last, which has an `on_input`, out of the Tab order: it hears the pointer
+/// (a tip on words, a group that lights together) and has nothing for the keyboard.
+pub fn View.input_pointer_only<Msg>(mut v: ui.View<Msg>) {
+    let node = v.last_closed
+    if node == ui.NO_NODE { return }
+    for m in mut v.decl.marks { if m.node == node && m.input_handler { m.pointer_only = true } }
+}
+
 /// One unhandled key press in the window. `repeat` distinguishes OS auto-repeat.
 @derive(Copy, Eq)
 pub struct KeyPress {
@@ -1918,6 +1926,38 @@ fn is_draggable_node(d: ui.engine.Decl, node: u64) -> bool {
         if d.marks[i].draggable { return true }
         i = i + 1u64
     }
+}
+
+/// Returns `true` if `View.pointer_only` marks `node` (O(log M) over preorder `d.marks`).
+@budget(max_heap_allocs: 0)
+fn is_pointer_only(d: ui.engine.Decl, node: u64) -> bool {
+    let lo: u64 = 0
+    let hi = d.marks.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if d.marks[mid].node.to_u64() < node { lo = mid + 1 } else { hi = mid }
+    }
+    while lo < d.marks.len() && d.marks[lo].node.to_u64() == node {
+        if d.marks[lo].pointer_only { return true }
+        lo += 1
+    }
+    false
+}
+
+/// Returns `true` if `View.keys_only` marks `node`.
+@budget(max_heap_allocs: 0)
+fn is_keys_only(d: ui.engine.Decl, node: u64) -> bool {
+    let lo: u64 = 0
+    let hi = d.marks.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if d.marks[mid].node.to_u64() < node { lo = mid + 1 } else { hi = mid }
+    }
+    while lo < d.marks.len() && d.marks[lo].node.to_u64() == node {
+        if d.marks[lo].keys_only { return true }
+        lo += 1
+    }
+    false
 }
 
 /// Returns `true` if `d.marks` marks `node` as an input handler (O(log M) over preorder `d.marks`).
@@ -2954,6 +2994,10 @@ pub struct Mark {
     pos: u32 = 0u32
     of: u32 = 0u32
     decorative: bool = false
+    /// `View.pointer_only`: Tab passes the node by.
+    pointer_only: bool = false
+    /// `View.keys_only`: the pointer goes to what is under the node.
+    keys_only: bool = false
     draggable: bool = false
     input_handler: bool = false
     edit_rect: Option<ui.Rect> = .None
@@ -2971,6 +3015,26 @@ pub fn View.decorative<Msg>(mut v: ui.View<Msg>) {
     let .Some(node) = last_scoped_node(v) else { return }
     v.decl.marks.push(ui.engine.Mark {
         node, decorative: true, flags: 0u8, value_at: 0u32, value_len: 0u32
+    })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// Leaves the node declared last out of the Tab order: a row that passes a press on to the switch
+/// in it, or an option of a list whose field keeps the keyboard. It is still pressed as before.
+pub fn View.pointer_only<Msg>(mut v: ui.View<Msg>) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    v.decl.marks.push(ui.engine.Mark {
+        node, pointer_only: true, flags: 0u8, value_at: 0u32, value_len: 0u32
+    })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// Leaves the pointer to what is under the node declared last, which stays a Tab stop that Enter
+/// presses: a link in a text whose page takes every press, drag and move itself.
+pub fn View.keys_only<Msg>(mut v: ui.View<Msg>) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    v.decl.marks.push(ui.engine.Mark {
+        node, keys_only: true, flags: 0u8, value_at: 0u32, value_len: 0u32
     })
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
 }

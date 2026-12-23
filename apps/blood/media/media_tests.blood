@@ -164,7 +164,7 @@ test "a picture on the web is fetched, a redirect to it followed, and a missing 
             defer { let _ = std.tasks.Task.join<(), std.tasks.NoError>(move serving) }
             let m = Media {}
             for path in ["/dots.png", "/moved", "/nothing"] { m.request_image(.Remote("$base$path")) }
-            assert m.jobs.len() == 3 && m.jobs[0].remote()
+            assert m.jobs.len() == 3 && m.jobs[0] is .Remote { .. }
             let landed: Vec<Landed> = []
             let jobs = std.mem.take(mut m.jobs)
             for job in move jobs { run(move job, mut landed) }
@@ -191,26 +191,28 @@ priv fn blink() -> Vec<u8> {
 }
 
 test "a GIF that moves lands with every frame, and each is due in its turn" {
-    let landed = decode("k", blink(), .None)
-    let .Raster { w, h, rgba, size, motion, .. } = move landed else {
-        assert false
-        return
+    provide { std.sys.Host } {
+        let landed = decode("k", blink(), .None)
+        let .Raster { w, h, rgba, size, motion, .. } = move landed else {
+            assert false
+            return
+        }
+        assert w == 1 && h == 1 && size == [1.0f32, 1.0]
+        assert rgba == [255u8, 0, 0, 255]
+        let .Some(m) = move motion else {
+            assert false
+            return
+        }
+        assert m.rest.len() == 1 && m.rest[0] == [0u8, 0, 255, 255]
+        // A delay of nothing is a tenth of a second, as in browsers.
+        assert m.ends == [50_000_000u64, 150_000_000]
+        assert m.plays == .Some(3)
+        assert m.due(0) == (0, .Some(50_000_000))
+        assert m.due(60_000_000) == (1, .Some(150_000_000))
+        assert m.due(160_000_000) == (0, .Some(200_000_000))
+        // After its third play it rests on its last frame.
+        assert m.due(450_000_000) == (1, .None)
     }
-    assert w == 1 && h == 1 && size == [1.0f32, 1.0]
-    assert rgba == [255u8, 0, 0, 255]
-    let .Some(m) = move motion else {
-        assert false
-        return
-    }
-    assert m.rest.len() == 1 && m.rest[0] == [0u8, 0, 255, 255]
-    // A delay of nothing is a tenth of a second, as in browsers.
-    assert m.ends == [50_000_000u64, 150_000_000]
-    assert m.plays == .Some(3)
-    assert m.due(0) == (0, .Some(50_000_000))
-    assert m.due(60_000_000) == (1, .Some(150_000_000))
-    assert m.due(160_000_000) == (0, .Some(200_000_000))
-    // After its third play it rests on its last frame.
-    assert m.due(450_000_000) == (1, .None)
 }
 
 /// An icon of two pictures: one of two colours, and one two pixels wide of all of them, whose
@@ -239,18 +241,54 @@ priv fn icon_file() -> Vec<u8> {
 }
 
 test "an icon gives its picture of the most colours, cleared where its mask says" {
-    let landed = decode("k", icon_file(), .None)
-    assert landed is .Raster { w: 2, h: 1, rgba, size, motion: .None, .. } && rgba == [255u8, 0, 0, 255, 0, 255, 0, 0] && size == [2.0f32, 1.0]
-    // One cut short is no picture.
-    let file = icon_file()
-    assert decode("k", file[..file.len() - 9], .None) is .Failed(_, why) && why == "ICO: ICO entry payload out of bounds"
+    provide { std.sys.Host } {
+        let landed = decode("k", icon_file(), .None)
+        assert landed is .Raster { w: 2, h: 1, rgba, size, motion: .None, .. } && rgba == [255u8, 0, 0, 255, 0, 255, 0, 0] && size == [2.0f32, 1.0]
+        // One cut short is no picture.
+        let file = icon_file()
+        assert decode("k", file[..file.len() - 9], .None) is .Failed(_, why) && why == "ICO: ICO entry payload out of bounds"
+    }
 }
 
 test "a kind of picture the Rust app doesn't read is refused" {
-    let ppm: Vec<u8> = []
-    ppm.push_bytes(b"P6\n1 1\n255\n\xff\x00\x00")
-    assert decode("k", ppm, .None) is .Failed(_, why) && why == "unsupported image format"
-    assert decode("k", b"not a picture at all", .None) is .Failed(_, why) && why == "unsupported image format"
-    // And a PNG is read.
-    assert decode("k", two_dots(), .None) is .Raster { w: 2, h: 1, .. }
+    provide { std.sys.Host } {
+        let ppm: Vec<u8> = []
+        ppm.push_bytes(b"P6\n1 1\n255\n\xff\x00\x00")
+        assert decode("k", ppm, .None) is .Failed(_, why) && why == "unsupported image format"
+        assert decode("k", b"not a picture at all", .None) is .Failed(_, why) && why == "unsupported image format"
+        // And a PNG is read.
+        assert decode("k", two_dots(), .None) is .Raster { w: 2, h: 1, .. }
+    }
+}
+
+/// A badge as badge makers write them: a label in a box, its words ten times too large and
+/// scaled down, fitted to a length.
+priv fn badge(words: str) -> str {
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"39\" height=\"20\"><rect width=\"39\" height=\"20\" fill=\"#555\"/>"
+    svg.push("<g fill=\"#fff\" text-anchor=\"middle\" font-family=\"No Such Family,sans-serif\" font-size=\"110\">")
+    svg.push("<text x=\"205\" y=\"140\" transform=\"scale(.1)\" textLength=\"290\">${words}</text></g></svg>")
+    svg
+}
+
+/// The most red in any pixel of a picture.
+priv fn lightest(l: Landed) -> u8 {
+    let most: u8 = 0
+    if l is .Raster { rgba, .. } { for i in 0..rgba.len() / 4 { most = std.num.max(most, rgba[i * 4]) } }
+    most
+}
+
+test "a drawing's words are drawn as the outlines of their letters" {
+    provide { std.sys.Host } {
+        let made = std.text.from_utf8_lossy(lettered(badge("tides &amp; times")))
+        // The path keeps what the words were painted and placed with, and sits where they sat.
+        assert !made.contains("<text") && made.contains("<path transform=\"scale(.1)\" d=\"M")
+        assert made.contains("font-size=\"110\"><path") && made.ends_with("Z\"/></g></svg>")
+        // No words, no path; and a drawing with none comes back as it went.
+        assert !std.text.from_utf8_lossy(lettered(badge("  "))).contains("<path")
+        let plain = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"><rect width=\"2\" height=\"2\"/></svg>"
+        assert std.text.from_utf8_lossy(lettered(plain)) == plain
+        // The words are white on the badge's grey: with them it has pixels lighter than without.
+        assert lightest(decode("k", badge(""), .None)) == 0x55
+        assert lightest(decode("k", badge("tides"), .None)) > 0xe0
+    }
 }

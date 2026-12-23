@@ -557,3 +557,90 @@ test "showing_search_puts_the_keyboard_in_its_field" {
         assert !r.state().search_query.focused
     }
 }
+
+/// The fill of the last rectangle drawn at `at`, in what's sent to the graphics card.
+fn Rig.side_fill(r: Rig, at: ui.Rect) -> Option<[f32; 4]> {
+    let found: Option<[f32; 4]> = .None
+    for q in r.sh.core.fb.quads {
+        let b = std.simd.f32x4.to_array(q.rect)
+        let c = std.simd.f16x4.to_array(q.fill)
+        if (b[0] - at.x).abs() < 0.1 && (b[1] - at.y).abs() < 0.1 && (b[2] - at.w).abs() < 0.1 && (b[3] - at.h).abs() < 0.1 && c[3].to_f32() > 0.0 {
+            found = .Some([c[0].to_f32(), c[1].to_f32(), c[2].to_f32(), c[3].to_f32()])
+        }
+    }
+    found
+}
+
+test "a_row_under_the_pointer_is_a_shade_of_the_sidebar" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_mode(.Files)
+        r.frame(1.0 / 60.0)
+        let row = r.side_rect(temp.join("guide")?)
+        assert r.side_fill(row) is .None
+        r.pointer_move(row.x + 60.0, row.y + 12.0)
+        // Halfway, it's still a light wash: it doesn't come in through black.
+        r.frame(0.05)
+        if r.side_fill(row) is .Some(c) { assert c[0] / c[3] > 0.6 }
+        r.frame(1.0)
+        assert r.side_fill(row).is_some()
+        let c = r.side_fill(row) ?? [0.0, 0.0, 0.0, 0.0]
+        assert c[0] > 0.6 && c[1] > 0.6 && c[2] > 0.6
+    }
+}
+
+test "a_long_list_draws_the_rows_it_is_scrolled_to" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        for i in 100..500 { std.sys.write_text("${temp.path()}/note-$i.md", "# $i\n")? }
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_mode(.Files)
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        let first = temp.join("note-100.md")?
+        let far = temp.join("note-300.md")?
+        let top = r.side_rect(first)
+        assert r.presented(far) is .None
+        r.pointer_move(top.x + 40.0, top.y + 10.0)
+        r.wheel(top.x + 40.0, top.y + 10.0, 0.0, 200.0 * 26.0)
+        for i in 0..30 { r.frame(1.0 / 60.0) }
+        let row = r.side_rect(far)
+        assert row.h == 26.0
+        assert row.y >= top.y - 26.0 && row.y < 760.0
+        assert r.presented(first) is .None
+    }
+}
+
+test "a_tip_goes_as_a_press_starts" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_mode(.Files)
+        r.frame(1.0 / 60.0)
+        let tab = r.side_rect("sidebar-recents")
+        let x = tab.x + tab.w * 0.5
+        let y = tab.y + tab.h * 0.5
+        r.pointer_move(x, y)
+        r.frame(1.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target != 0 && !r.state().tips.quiet
+        r.pointer_down(x, y)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target == 0 || r.state().tips.quiet
+        // The press still does what it's for.
+        r.pointer_up(x, y)
+        assert r.state().prefs.sidebar_mode == .Recents
+    }
+}

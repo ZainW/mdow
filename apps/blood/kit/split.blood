@@ -78,7 +78,8 @@ pub struct EdgeLook {
 
 /// An edge that reserves `handle` points and sends points, whether dragged or moved by keys.
 pub fn panel_edge<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, value: f32, look: EdgeLook, wrap: SplitAct -> Msg) {
-    v.row(key, ui.Box { w: .Fixed(look.handle), h: .Fill, justify: .Center }) { mut v =>
+    let ring = v.style(ui.Style { focus_for: v.scope_id().child(key), ring_at: .Within })
+    v.row(key, ui.Box { w: .Fixed(look.handle), h: .Fill, justify: .Center, style: ring }) { mut v =>
         v.on_drag { d =>
             .Some(wrap(match d.kind {
                 .Start => .Begin(value)

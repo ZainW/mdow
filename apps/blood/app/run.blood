@@ -4,7 +4,7 @@ namespace mdow
 /// The names windows give the loop for what isn't a view's message.
 priv const POLL: str = "poll"
 /// How many frames focus or a scroll waits for what it names to be drawn.
-priv const PATIENCE: u64 = 4
+const PATIENCE: u64 = 4
 
 priv fn size_of(s: App) -> ((f32, f32), (f32, f32)) {
     match s.panel {
@@ -150,7 +150,7 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
     d.effects = move later
 }
 
-priv fn Effect.is_blur(e: Effect) -> bool { e is .Blur }
+fn Effect.is_blur(e: Effect) -> bool { e is .Blur }
 
 fn shown<M>(w: ui.Scene<M>, e: Effect) -> bool {
     match e {
@@ -278,11 +278,12 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
     let next_step: u64 = 0
     let step_at: u64 = 1_000_000_000
     loop {
-        for s in d.windows {
+        for s in mut d.windows {
             if !r.is_open(s.key) || !dressed.insert(s.key) { continue }
             let ok = false
             let _ = r.with_window(s.key) { sh => ok = kit.register_fonts(mut sh, fonts.dir, fonts.icons) }
             if !ok { std.sys.Stdio.eprintln("Couldn’t load Mdow’s fonts."); return 2 }
+            s.faces = Faces {}
             r.invalidate(s.key)
         }
         r.sample_clock()
@@ -333,6 +334,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, do
     let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
     defer { let _ = try signals.close() }
     let d = Desk { shared: move g, perf }
+    d.shared.fonts = fonts.dir.clone()
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { d.signals = .Some(fd.raw_fd()) }
     d.open(mdow.windows.MAIN, paths_in(opt.rest, working_folder()))
     if !opt.scene.is_empty() {

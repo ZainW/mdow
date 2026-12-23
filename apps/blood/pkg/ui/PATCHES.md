@@ -109,6 +109,12 @@ the face with the one helper in `face_style_linux.h`, and the measurer's sized-f
 by the style as well as the file, since one variable file is now several faces. System faces
 (slots 0 to 15) have no style and measure and draw exactly as before.
 
+### A clickable box can show the ring (`routing/projection.blood`)
+
+Tab reaches any node with `on_click`, but `is_focusable_node` knew only `button`s and nodes with
+`on_input`, so a `row` or `stack` that is a control had the keyboard and drew no ring. It counts a
+node with a message too.
+
 ### 4,096 wrapped lines
 
 `MAX_LINES` in `text_linux.c` was 64: a wrapped run stopped drawing after its 64th line. A long
@@ -201,7 +207,13 @@ The engine draws the keyboard's focus ring itself: the theme's text at 0.8, 1.5 
 standing 2 points off the control. Mrow's is 2 points of its accent, 1 point off, and nothing in a
 `Style` could say so. `Scene.set_focus_ring(color, width, outset)` sets the ring for a scene
 (`kit.focus_ring` calls it); a scene that never calls it draws the ring it always did. The ring
-stays inside the 3.5 points every focused quad already reserves, so no clip or damage rect moved.
+reaches at most the 4 points every focused quad reserves (it was 3.5).
+A scene with its own ring draws it round every focused control that has a press, without the control's
+style naming itself in `focus_for`, and no longer fills the control as if it were pressed.
+`Style.ring_at` is one control's own distance: 4 points out, or within it. The look is kept when the two
+poses swap (`Shown.keep_ring`): it was set on one of them, so every other frame drew the engine's own.
+A row or column with a press, which Tab reached, was not a control the ring or a focus request would
+have (`is_focusable_node`).
 
 ## A name and a place for a screen reader (`view.blood`, `a11y.blood`)
 
@@ -245,6 +257,10 @@ Blood:
 - `View.tell(msg)` sends `msg` to `on` once the frame is laid out, by the queue `Cmds.after` uses
   with no delay. A draw run to look something up (an input probe) tells nothing. What is told inside
   a `View.scope` goes through its `wrap` like the scope's other messages.
+- `View.input_pointer_only` (`view.blood`, `routing/routes.blood`): a node with an `on_input` that the pointer
+  alone uses, left out of the Tab order. A tip on plain words made them a stop.
+- `Drift.Breathe.behind_ns` and `Drift.Radar` (`canvas.blood`): strokes that breathe one after another,
+  and the dots of rune-kit's spinner.
 
 `View.scope` hands all four to its body's view and back, wrapping what the body tells.
 
@@ -286,6 +302,33 @@ Two tests that pin the size of `Style` say 432 bytes for 424.
 bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the host repeat bit.
 Tab reaches it when Control, Command or Option is held; plain Tab only ever moves the focus.
 `Scene.begin_routing` takes `repeat`, so a test can hold a key.
+A window without a single `on_input` node takes a shorter way through `begin_input_with_meta`; that
+way passed the fallback by, so the Keyboard Shortcuts window heard no keys.
+
+## Pressed, but no Tab stop (`view.blood`, `routing/routes.blood`, `a11y.blood`)
+
+Every node with a press was a Tab stop. `View.pointer_only()` leaves the node declared last out of
+the Tab order: a row that passes its press on to the switch in it, the options of a list whose field
+keeps the keyboard, the swatches the arrows walk. One without a name isn't a button to a screen
+reader either.
+
+## Tab into what is scrolled away (`step.blood`, `routing/projection.blood`)
+
+The Tab order held only what was in sight, so nothing below the fold of a scroll view could be
+reached from the keyboard. Tab now stops at such a control too, and scrolls its view to show it
+first. A view behind a modal's backdrop is still left alone.
+
+## The app's ring round a control drawn from several nodes (`routing/projection.blood`, `gpu/encode.blood`)
+
+Only a node whose style says `focus_for` got a ring; a row made a control with `on_click` or
+`on_input` had none, and was filled as if held. Where the app has set its own ring, a focused control
+with a `View.name` wears it and keeps the fill it has at rest. A field shows its caret instead. The
+ring may stand 4 points off now (`FOCUS_ROOM`), as Rune's does; it was 3.5.
+
+## Hairlines one pixel thick (`linux/shaders.wgsl.inc`)
+
+A square quad covered both pixels whose centres its edges fell on, so a half-point rule that starts
+between two pixels was drawn two pixels thick. The test is half open now: each edge goes to one side.
 
 ## Descriptors, several windows and the app id on Linux (`linux/shell_linux.c`, `wayland_linux.c`, `app/runner.blood`)
 
@@ -295,6 +338,9 @@ Tab reaches it when Control, Command or Option is held; plain Tab only ever move
 - With two windows open `Runner` woke 60 times a second, as each window has its own connection and only
   one was waited on. The Wayland wait now covers every window's; an app says so with
   `Runner.set_shared_wait(true)` and then sleeps until something happens.
+- `ui_gpu_create` makes a Vulkan instance, not one of every backend: the adapter is asked of Vulkan
+  anyway, and loading Mesa's OpenGL held the first window up for 0.2 s. It also leaves out NVIDIA's
+  driver where its kernel module isn't loaded: that took 0.5 s to find no card.
 - `blood_ui_app_takes_quit_key`: Ctrl+Q closed the window in front, not the app, when there were several.
 - `blood_ui_set_app_id`, which `app` declares for itself so that the host's ABI stays as it is: the app id was the window's title in lower case, which
   no launcher entry or window rule can name.
@@ -311,6 +357,21 @@ One child-launch request can be outstanding per source window. `ui.raise_at`,
 `ui.request_activation_token_at`, and `ui.take_activation_token_at` take `Runner.window_handle(id)`.
 All calls run on the UI thread. The regular Wayland poll delivers replies; no round-trip is used.
 The shared Wayland wait includes the other windows' drop pipes and activation deadlines.
+
+## A picture that flies (`gpu/encode.blood`, `slab/motion.blood`)
+
+Mdow's picture grows out of the page into the preview while the page fades behind it.
+
+- An image is cut to its own `Style.radius`, as a quad is. Only an ancestor's rounded clip rounded it
+  before, and a clip doesn't scale the picture it holds as the picture flies.
+- A node whose parent is new takes its own entrance (`fade_enter`, `enter_dy`) when its transition is
+  a `Curve`. Otherwise the parent brings it in, as before.
+
+## A link in a text (`view.blood`, `routing/routes.blood`)
+
+A page takes the presses and drags on its texts itself, to select them, so a link in one can't be a
+control of its own: it would take the drag. `View.keys_only()` leaves the pointer to what is under
+the node declared last. Tab still stops at it, Enter presses it and a screen reader finds it.
 
 ## Looked at, not patched
 

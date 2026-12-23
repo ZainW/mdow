@@ -5,10 +5,10 @@
 /// screen reader its name, what it is and how it stands.
 namespace kit
 
-/// Gives the window Mdow's focus ring: 2 points of the accent, 1 point clear of the control.
+/// Gives the window Mdow's focus ring: 2 points of the accent, 2 points clear of the control.
 /// Call it once for a scene, and again when the palette changes.
 pub fn focus_ring<Msg>(mut w: ui.Scene<Msg>, p: kit.Pal) {
-    w.set_focus_ring(p.accent, 2.0, 3.0)
+    w.set_focus_ring(p.accent, 2.0, 4.0)
 }
 
 /// `top` over `bottom`, when `bottom` may be nothing at all.
@@ -32,7 +32,8 @@ pub struct Skin {
     pub border: ui.Color = ui.Color.clear()
 }
 
-/// The box of a control with `skin`: its fill at rest, under the pointer and held. The engine
+/// The box of a control with `skin`, its focus ring 4 points out as rune-kit's controls have it (what
+/// the app makes itself has the window's 3, `focus_ring`): its fill at rest, under the pointer and held. The engine
 /// swaps one fill for another where Rune lays a wash over the fill, so each is worked out here.
 pub fn Skin.style(s: kit.Skin, radius: f32, enabled: bool) -> ui.Style {
     let hover = laid_over(s.hover, s.fill)
@@ -44,6 +45,7 @@ pub fn Skin.style(s: kit.Skin, radius: f32, enabled: bool) -> ui.Style {
         border_w: if s.border.a > 0.0 { 1.0 } else { 0.0 }
         border: if s.border.a > 0.0 { .Some(s.border) } else { .None }
         radius
+        ring_at: .Wide
     }
 }
 
@@ -68,14 +70,14 @@ pub fn say<Msg>(mut v: ui.View<Msg>, name: str, flags: u8, more: str) {
 /// A label on a control's face: drawn, and left out of the tree a screen reader walks, since the
 /// control says it. Its ink is `rest`, and `lit` while the control is under the pointer.
 pub fn face<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: ui.Color, lit: ui.Color) {
-    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font() })
+    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font(), offset_y: drop_of(mut v, ty) })
     v.text_box(key, text, .Hug, .Fixed(ty.line_height()), st)
     v.decorative()
 }
 
 /// As `face`, in a box `w` wide that cuts its words with "…".
 pub fn face_in<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: ui.Color, lit: ui.Color, w: ui.Sizing) {
-    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font() })
+    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font(), offset_y: drop_of(mut v, ty) })
     v.text_box(key, text, w, .Fixed(ty.line_height()), st)
     v.decorative()
 }
@@ -460,20 +462,43 @@ pub fn progress_bar<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, fraction: f3
     }
 }
 
-/// Something is loading: a faint ring with a bright arc going round it every 1.8 seconds. It
-/// turns with no redraw, and stands still under Reduce Motion (`w.prefer`).
+/// Something is loading: rune-kit's `Spinner`, five by five dots with a light that goes round each
+/// square of them every 1.8 seconds and leaves a trail. It moves with no redraw, every one of them
+/// together, and stands still under Reduce Motion (`w.prefer`).
 pub fn spinner<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
-    let c = ui.canvas.Pt.new(size / 2.0, size / 2.0)
-    let stroke = std.num.max<f32>(1.5, size / 9.0)
-    let r = size / 2.0 - stroke / 2.0 - 0.5
+    let unit = size / 16.0
     v.canvas(key, ui.Size { w: size, h: size }) { mut cx, _ =>
-        cx.arc(c, r, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: stroke, ink: alpha(color, color.a * 0.2) })
-        cx.arc(c, r, -1.5707963, 0.5235988, ui.canvas.StrokeStyle {
-            width: stroke, ink: color, caps: ui.CAP_ROUND, tail_feather_px: r * 1.6
-            drift: ui.canvas.Drift.Spin { rad_per_s: 3.4906585 }
-        })
+        for i in 0u64..25 {
+            let (x, y) = ((i % 5).to_f32() - 2.0, (i / 5).to_f32() - 2.0)
+            let (cx_, cy) = ((8.0 + x * 3.0) * unit, (8.0 + y * 3.0) * unit)
+            let ring = std.num.max<f32>(x.abs(), y.abs())
+            // The one in the middle glows like a fresh trail.
+            let (at, behind, ahead) = radar_place(x, y, ring)
+            let since = 0.22 - at - std.f32.floor(0.22 - at)
+            let still = if ring == 0.0 { 0.64 } else { ui.canvas.radar_level(since, behind, ahead) }
+            let drift = if ring == 0.0 { ui.canvas.Drift.Still } else { ui.canvas.Drift.Radar { period_ns: 1800000000u64, at, behind, ahead, still } }
+            cx.line(ui.canvas.Pt.new(cx_ - unit, cy), ui.canvas.Pt.new(cx_ + unit, cy), ui.canvas.StrokeStyle {
+                width: unit * 2.0, ink: alpha(color, color.a * still), drift
+            })
+        }
     }
     v.name("Loading")
+}
+
+/// Where the dot at `(x, y)` is on its square, clockwise from the top in turns, and how far the dots
+/// behind and ahead of it are.
+priv fn radar_place(x: f32, y: f32, ring: f32) -> (f32, f32, f32) {
+    let turn = std.f32.atan2(x, 0.0 - y) / 6.2831853
+    let at = turn - std.f32.floor(turn)
+    if ring < 2.0 { return (at, 0.125, 0.125) }
+    // Sixteen dots: from the middle of a side to the next is 0.0738 of a turn, on to the corner 0.0512.
+    let (wide, narrow): (f32, f32) = (0.074, 0.051)
+    if x == 0.0 || y == 0.0 { (at, wide, wide) }
+    else if x.abs() == y.abs() { (at, narrow, narrow) }
+    else {
+        let within = at * 4.0 - std.f32.floor(at * 4.0)
+        if within < 0.5 { (at, wide, narrow) } else { (at, narrow, wide) }
+    }
 }
 
 /// A bar that stands where words will be, breathing on a 2 second cycle: rune-kit's `Skeleton`.

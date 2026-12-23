@@ -12,12 +12,6 @@ pub fn scroll_key(pane: u64) -> str { "scroll-$pane" }
 pub fn rows_key(pane: u64) -> str { "rows-$pane" }
 pub fn row_key(pane: u64, row: u32) -> str { "p${pane}r$row" }
 
-pub fn row_name(key: str) -> Option<u32> {
-    let at = key.rfind("r") ?? return .None
-    let n = std.num.parse_u64(key[at + 1..]) ?? return .None
-    if n > std.u32.MAX { .None } else { .Some(n.to_u32()) }
-}
-
 /// A find match: the row, which text in it, and the byte range.
 @derive(Copy, Eq)
 pub struct Match { pub row: u64, pub text: u64, pub range: doc.Range }

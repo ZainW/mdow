@@ -143,6 +143,8 @@ test "a font menu keeps its highlight until Return" {
         r.settings_key(.Enter)
         assert r.state().popup.is_none()
         assert r.desk.shared.prefs.get().body_font == .Inter
+        // The window is drawn with it at once.
+        assert r.state().faces.body == .Inter
         assert r.state().sheet == .Some(.Settings)
     }
 }
@@ -247,5 +249,75 @@ test "a layer over the window takes the shortcuts" {
         r.update { mut g, mut s, mut tx => s.run(mut g, .CloseTab, mut tx) }
         r.update { mut g, mut s, mut tx => s.run(mut g, .CloseTab, mut tx) }
         assert r.state().tabs.len() == 1
+    }
+}
+
+test "a window of its own answers the shortcuts, and passes the rest to the document" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for kind in [mdow.Sheet.Settings, .Shortcuts] {
+            let r = settings_rig(false, 560.0, 680.0, .Scale1x, [])?
+            defer r.close()
+            r.update { mut _, mut s, mut _ => s.panel = .Some(kind) }
+            r.frame(0.0)
+            r.frame(0.1)
+            r.key(.Char { ch: 'l' }, ui.Mods { cmd: true, shift: true })
+            assert r.desk.shared.windows.take_front() == [mdow.windows.MAIN]
+            assert r.desk.shared.windows.take(mdow.windows.MAIN) == [mdow.Cmd.Themes]
+            r.key(.Char { ch: ',' }, ui.Mods { cmd: true })
+            assert r.desk.shared.windows.take_panels() == [mdow.Sheet.Settings]
+            r.key(.Char { ch: '/' }, ui.Mods { cmd: true })
+            assert r.desk.shared.windows.take_panels() == [mdow.Sheet.Shortcuts]
+        }
+    }
+}
+
+test "Tab stops once at each control of Settings" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        let (rows, switches) = (0u64, 0u64)
+        for _ in 0..60 {
+            r.key(.Tab, ui.Mods {})
+            r.frame(1.0 / 60.0)
+            if r.has_focus("open-in-tabs-row") { rows += 1 }
+            if r.has_focus("open-in-tabs") { switches += 1 }
+        }
+        assert rows == 0
+        assert switches >= 1
+    }
+}
+
+test "a capture says what each control is" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        let of = tree(r, 2.0)
+        let (radios, switches, combos) = (0u64, 0u64, 0u64)
+        for e in of.elements {
+            if e.role == "radio" { radios += 1; assert !e.label.is_empty() }
+            if e.role == "switch" { switches += 1; assert e.focusable }
+            if e.role == "combobox" { combos += 1 }
+        }
+        // Mode, line spacing and text width.
+        assert radios == 10
+        assert switches >= 1
+        assert combos >= 2
+    }
+}
+
+test "the keyboard's place in Settings always shows" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        for _ in 0..40 {
+            r.key(.Tab, ui.Mods {})
+            r.frame(1.0 / 60.0)
+            let shown = r.scene.slab.shown
+            assert shown.focus_anchor != ui.NO_NODE
+            let at = shown.presented[shown.focus_anchor.to_u64()]
+            let sheet = r.settings_rect("sheet")
+            assert at.y >= sheet.y
+            assert at.y + at.h <= sheet.y + sheet.h
+        }
     }
 }

@@ -38,14 +38,7 @@ pub fn LoadedDoc.load(path: str, version: u64) -> LoadedDoc needs { std.sys.Fs }
     d
 }
 
-/// Markdown that isn't a file on this disk, as a document.
-pub fn of_text(text: str) -> LoadedDoc {
-    let d = LoadedDoc { path: "/a.md", version: 0 }
-    d.set(doc.parse_markdown(text, d.path))
-    d
-}
-
-priv fn LoadedDoc.set(mut d: LoadedDoc, move parsed: doc.Doc) {
+fn LoadedDoc.set(mut d: LoadedDoc, move parsed: doc.Doc) {
     d.gaps = doc.gaps(parsed.blocks)
     d.rows = []
     for i in 0..parsed.blocks.len() { d.rows.push(i.to_u32()) }

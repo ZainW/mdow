@@ -68,6 +68,25 @@ pub struct Across {
     at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 }
 
+/// How a table in a row was set. The next draw takes its columns from here and leaves out the lines
+/// of it that are far from the view.
+pub struct Grid {
+    name: u32
+    /// The first text in it, by its place among the row's.
+    first: u32
+    stamp: u64
+    /// The room over that text in its line.
+    pad: f32
+    pub widths: Vec<f32>
+    /// The top of each line, from the first one's, and the end of the last.
+    tops: Vec<i64> = [0]
+    /// Where the first text stands under the row's top, once a frame has said.
+    y: Option<f32> = .None
+}
+
+/// Notes a line `h` high.
+pub fn Grid.line(mut g: kit.Grid, h: f32) { g.tops.push(g.tops[g.tops.len() - 1] + units(h)) }
+
 /// A list of rows, where it is scrolled, and what the last frame drew of it. See the file's top.
 pub struct Rows {
     names: Vec<u32> = []
@@ -91,9 +110,12 @@ pub struct Rows {
     /// The texts on screen as they were set: what a press is matched against.
     texts: Vec<kit.RowText> = []
     across: Vec<kit.Across> = []
+    grids: Vec<kit.Grid> = []
     /// Where find's current match stands in its text: row, text, top, height.
     current: Option<(u32, u32, f32, f32)> = .None
     under: kit.Under = kit.Under.Page
+    /// The row the pointer is over, for a list whose rows light (`RowsLook.rows_light`).
+    pub over: Option<u32> = .None
     /// How far past an edge a drag is, and when it last scrolled the page.
     pull: f32 = 0.0
     pulled: u64 = 0
@@ -114,13 +136,15 @@ pub enum RowsAct {
     Top
     End
     /// What a frame drew that the list doesn't have yet.
-    Drawn { epoch: u64, rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, current: Option<(u32, u32, f32, f32)> }
+    Drawn { epoch: u64, rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, grids: Vec<kit.Grid>, current: Option<(u32, u32, f32, f32)> }
     Pull { far: f32 }
     Bar { y: f32, press: bool, now: u64 }
     BarOver { over: bool }
     BarRelease
     Across { name: u32, index: u32, dx: f32 }
-    Under { what: kit.Under }
+    /// The pointer came to `what`, or left it for the page. `row` is the row it's over in a list
+    /// that lights them, and `at` a link's line in the window.
+    Under { what: kit.Under, row: Option<u32> = .None, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 }
 
 /// Where rows that only touch the view's top edge stop counting as read.
@@ -134,8 +158,8 @@ priv const STRIP: f32 = 14.0
 priv const THUMB_LEAST: f32 = 24.0
 priv const BAR_EDGE: f32 = 2.0
 priv const BAR_HOLD: u64 = 750_000_000
-/// How far past each edge of the view rows are built.
-priv const OVER: f32 = 300.0
+/// How far past each edge of a view `view` high rows are built: about as far as Rune's lists do.
+fn beyond(view: f32) -> f32 { view * 0.7 }
 /// The most frames an ask waits.
 priv const TRIES: u32 = 12u32
 
@@ -326,7 +350,7 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
         names: move own, heights: ui.engine.Fenwick.from(std.num.max<u64>(n, 1), 0, heights), known: move known
         version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, bar: l.bar
         node: l.node, texts: l.texts.clone(), across: l.across.clone(), current: l.current
-        under: l.under, pull: l.pull, pulled: l.pulled, epoch: l.epoch
+        under: l.under, over: l.over, pull: l.pull, pulled: l.pulled, epoch: l.epoch
     }
     let i = l.row
     while i < l.len() {
@@ -385,9 +409,9 @@ fn Rows.built(l: kit.Rows, row: u64, within: i64, view: f32) -> (u64, u64) {
     if n == 0 { return (0, 0) }
     let at = l.heights.top(row) + within
     let first = row
-    while first > 0 && l.heights.top(first) > at - units(OVER) { first -= 1 }
+    while first > 0 && l.heights.top(first) > at - units(beyond(view)) { first -= 1 }
     let end = row + 1
-    while end < n && l.heights.top(end) < at + units(view + OVER) { end += 1 }
+    while end < n && l.heights.top(end) < at + units(view + beyond(view)) { end += 1 }
     (first, end)
 }
 
@@ -401,7 +425,15 @@ fn Rows.highlight_in(l: kit.Rows, name: u32) -> Option<(f32, f32)> {
 
 /// Carries out what the pointer, a key or a frame sent.
 pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
-    if act is .Wheel { .. } || act is .Key { .. } || act is .Top || act is .End || act is .Pull { .. } || act is .Bar { .. } || act is .BarOver { .. } || act is .BarRelease { l.bar.stirred = true }
+    if act is .Bar { .. } || act is .BarOver { .. } || act is .BarRelease { l.bar.stirred = true }
+    let scrolls = act is .Wheel { .. } || act is .Key { .. } || act is .Top || act is .End
+    let was = l.at()
+    l.carry_out(move act)
+    // At an end of the page there was nowhere to go.
+    if scrolls && (l.at() != was || l.ease.is_some() || !(l.ask is .None)) { l.bar.stirred = true }
+}
+
+priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
     match move act {
         .Wheel { dy, precise, now } => if precise {
             l.ask = .None
@@ -411,13 +443,14 @@ pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
         .Key { views, points, now } => { let _ = l.scroll_by(views * l.view + points, now.to_f64() / 1.0e9) }
         .Top => l.scroll_top()
         .End => l.scroll_end()
-        .Drawn { epoch, rows, node, texts, across, current } => {
+        .Drawn { epoch, rows, node, texts, across, grids, current } => {
             if epoch != l.epoch { return }
             if move rows is .Some(named) {
                 // What handlers and frames did since that draw stands.
                 named.bar = l.bar
                 named.pull = l.pull
                 named.under = l.under
+                named.over = l.over
                 named.ask = l.ask
                 named.tries = l.tries
                 named.ease = l.ease
@@ -427,6 +460,9 @@ pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
             if current.is_some() { l.current = current }
             for t in move texts {
                 if l.texts.find_index({ o => o.name == t.name && o.index == t.index }) is .Some(i) { l.texts[i] = move t } else { l.texts.push(move t) }
+            }
+            for g in move grids {
+                if l.grids.find_index({ o => o.name == g.name && o.first == g.first }) is .Some(i) { l.grids[i] = move g } else { l.grids.push(move g) }
             }
             for a in across {
                 if l.across.find_index({ o => o.name == a.name && o.index == a.index }) is .Some(i) {
@@ -445,7 +481,7 @@ pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
         .Across { name, index, dx } => if l.across.find_index({ o => o.name == name && o.index == index }) is .Some(i) {
             l.across[i].x = std.num.min<f32>(std.num.max<f32>(l.across[i].x + dx, 0.0), l.across[i].most)
         }
-        .Under { what } => l.under = what
+        .Under { what, row, .. } => { l.under = what; l.over = row }
     }
 }
 
@@ -532,6 +568,9 @@ fn Rows.place_texts<M>(mut l: kit.Rows, w: ui.Scene<M>, box: ui.Rect, tops: [(u3
     for a in mut l.across {
         let top = tops.find_index({ o => o.0 == a.name })
         a.at = if top is .Some(i) && w.rect_of(a.id) is .Some(at) { ui.Rect.new(at.x - box.x, at.y - tops[i].1, at.w, at.h) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    }
+    for g in mut l.grids {
+        if l.texts.find_index({ t => t.name == g.name && t.index == g.first && t.placed }) is .Some(i) { g.y = .Some(l.texts[i].y) }
     }
 }
 

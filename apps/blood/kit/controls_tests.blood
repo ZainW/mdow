@@ -140,3 +140,18 @@ test "a switch, a checkbox and a disclosure turn over and say how they stand" {
     assert w.a11y.speak(cb).contains("checked") && w.a11y.speak(cb).contains("window of its own")
     assert w.a11y.speak(more).contains("expanded")
 }
+
+test "the app's own ring goes round a button the keyboard is on, which keeps its fill" {
+    let (w, s) = board_open()
+    let p = kit.Pal.new(false)
+    let id = ui.key("root").child("refresh")
+    kit.focus_ring(mut w, p)
+    board_key(mut w, mut s, .Tab)
+    assert w.eph.focus == id
+    let .Some(node) = w.slab.v.decl.find(id) else { assert false; return }
+    assert w.slab.shown.focus_anchor == node
+    assert !w.slab.shown.focus_fills()
+    // The pointer's press takes it off again.
+    board_click(mut w, mut s, id, 0.5)
+    assert w.slab.shown.focus_anchor == ui.NO_NODE
+}

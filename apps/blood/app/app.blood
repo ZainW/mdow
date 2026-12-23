@@ -152,6 +152,8 @@ pub struct Shared {
     pub notion_wanted: bool = false
     /// Nothing outside this process: a capture, a script or a test.
     pub headless: bool = false
+    /// The folder of Mdow's own fonts.
+    pub fonts: str = ""
 }
 
 /// What the windows share at launch: the settings as they were left, or, `headless`, as they come.
@@ -173,6 +175,13 @@ pub fn Shared.dress(mut g: Shared) {
 /// The palette the settings ask for.
 pub fn Shared.worn(g: Shared, prefs: data.prefs.Prefs) -> look.Palette { look.current(prefs, g.system_dark, g.omarchy_palette) }
 
+/// The fonts a document is set in.
+@derive(Copy, Eq)
+pub struct Faces {
+    pub body: data.prefs.BodyFont = .Charter
+    pub code: data.prefs.CodeFont = .GeistMono
+}
+
 pub struct App {
     /// This window's id in `windows`.
     pub key: u64
@@ -183,6 +192,8 @@ pub struct App {
     pub tab_drag: kit.TabDrag = kit.TabDrag.new()
     pub prefs: data.prefs.Prefs
     prefs_revision: u64
+    /// The fonts for reading the window has been given, which start as the kit starts them.
+    pub faces: Faces = Faces {}
     pub media: media.Media = media.Media.new()
     pub files_filter: kit.TextEdit = kit.TextEdit.new("")
     pub sidebar: mdow.sidebar.State = mdow.sidebar.State.new()
@@ -222,7 +233,6 @@ pub struct App {
     pub companion: companion.Companion = companion.Companion {}
     /// What its panel keeps between frames.
     pub companion_panel: mdow.companion_view.Panel = mdow.companion_view.Panel {}
-    pub default_picker: mdow.companion_settings.Picker = mdow.companion_settings.Picker {}
     pub selection: kit.Selection = kit.Selection {}
     pub tips: kit.Tips = kit.Tips {}
     /// When the tip the pointer waits for shows, until it does.
@@ -767,6 +777,16 @@ pub fn App.read_style(s: App) -> reader.ReadStyle {
         size: s.prefs.font_size(), body: s.prefs.body_font, code: s.prefs.code_font
         line: s.prefs.line_spacing.multiple(), column: 600.0
     }
+}
+
+/// Gives the window the fonts the settings name, if it has others. Right before it's drawn, so the
+/// first frame after a choice is already set in it.
+pub fn App.set_faces(mut s: App, mut sh: ui.Window, fonts: str) needs { ui.WindowHost } {
+    let faces = Faces { body: s.prefs.body_font, code: s.prefs.code_font }
+    if s.faces == faces { return }
+    s.faces = faces
+    // A font this machine lacks leaves the page in the one Mdow brings, as in Rust.
+    let _ = kit.set_reading_fonts(mut sh, fonts, faces.body.family(), faces.code.family())
 }
 
 /// The tabs to restore at the next launch.

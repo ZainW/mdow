@@ -217,7 +217,8 @@ priv fn chip(mut v: ui.View<mdow.Msg>, t: look.Palette, p: look.Palette) {
         let page = v.style(ui.Style { bg: .Some(t.paper), border: .Some(t.line), border_w: 1.0, radius: p.r(3.0) })
         v.row("page", ui.Box { w: .Fixed(31.0), h: .Fixed(23.0), style: page, gap: 3.0, align: .Center, justify: .Center }) { mut v =>
             kit.label(mut v, "letter", "A", kit.serif(12.0, kit.BOLD), t.text)
-            let dot = v.style(ui.Style { bg: .Some(t.accent), radius: 3.0 })
+            // Half a pixel down: Rune rounds the dot's place up.
+            let dot = v.style(ui.Style { bg: .Some(t.accent), radius: 3.0, offset_y: 0.25 })
             v.rect("accent", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot })
         }
     }
@@ -228,11 +229,12 @@ priv fn option(mut v: ui.View<mdow.Msg>, g: mdow.Shared, s: mdow.App, t: ThemePi
     let hovered = t.hovered is .Some(h) && h == c
     let name = c.name()
     let st = v.style(ui.Style {
-        bg: if chosen { .Some(p.accent_soft) } else if hovered { .Some(p.hover) } else { .None }
-        pressed_bg: .Some(p.selected), radius: p.r(6.0)
+        bg: if chosen { .Some(p.on_elevated.soft) } else if hovered { .Some(p.on_elevated.hover) } else { .None }
+        pressed_bg: .Some(p.on_elevated.selected), radius: p.r(6.0)
     })
     v.row(c.key(), ui.Box { h: .Fixed(40.0), gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center, style: st }) { mut v =>
         kit.press(mut v, .Themes(.Pick(c.clone())), name, if chosen { ui.CHECKED } else { 0 }, "option")
+        v.pointer_only()
         chip(mut v, c.palette(g, s.prefs), p)
         kit.line(mut v, "name", name, kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
         if current { kit.icon(mut v, "check", kit.icons.CHECK, 13.0, p.accent_text) }
@@ -339,12 +341,14 @@ priv fn swatches(mut v: ui.View<mdow.Msg>, p: look.Palette, dark: bool, picked: 
                     let item = items[i]
                     let chosen = item.id == picked
                     let st = v.style(ui.Style {
-                        radius: p.r(12.0), border: if chosen { .Some(p.accent) } else { .None }
-                        border_w: if chosen { 2.0 } else { 0.0 }, hover_bg: if chosen { .None } else { .Some(p.hover) }
+                        radius: p.r(12.0), hover_bg: if chosen { .None } else { .Some(p.hover) }
                     })
                     v.col(swatch_key(dark, item.id), ui.Box { w: .Fixed(118.0), gap: 5.0, pad: ui.Insets.all(4.0), style: st }) { mut v =>
                         kit.press(mut v, .Themes(.Select(dark, i)), item.name, if chosen { ui.CHECKED } else { 0 }, "radio")
                         v.position(i + 1, n)
+                        if chosen { mdow.sheets.ringed(mut v, ui.Rect.new(0.0, 0.0, 118.0, 91.0), p.r(12.0), ui.Color.clear(), 2.0, p.accent) }
+                        // One Tab stop: the arrows walk the rest.
+                        if !chosen { v.pointer_only() }
                         swatch(mut v, p, look.named(dark, item.id))
                         v.row("label", ui.Box { h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
                             let ty = kit.sans(12.0, kit.REGULAR)
@@ -380,8 +384,8 @@ priv fn swatch(mut v: ui.View<mdow.Msg>, p: look.Palette, t: look.Palette) {
     v.row("window", ui.Box { h: .Fixed(62.0), style: st }) { mut v =>
         v.col("sidebar", ui.Box { w: .Fixed(24.0), h: .Fill, gap: 5.0, pad: ui.Insets { left: 6.0, top: 9.0 } }) { mut v =>
             bar(mut v, "active", 12.0, t.accent)
-            bar(mut v, "second", 9.0, kit.alpha(t.tertiary, 0.6))
-            bar(mut v, "third", 11.0, kit.alpha(t.tertiary, 0.6))
+            bar(mut v, "second", 9.0, look.over(kit.alpha(t.tertiary, 0.6), t.chrome))
+            bar(mut v, "third", 11.0, look.over(kit.alpha(t.tertiary, 0.6), t.chrome))
         }
         let page = v.style(ui.Style { offset_y: 7.0, bg: .Some(t.paper), radius: p.r(5.0), border: .Some(t.line), border_w: 1.0 })
         v.col("page", ui.Box { w: .Fixed(92.0), h: .Fixed(72.0), gap: 5.0, pad: ui.Insets { top: 6.0, left: 8.0, right: 14.0 }, style: page }) { mut v =>

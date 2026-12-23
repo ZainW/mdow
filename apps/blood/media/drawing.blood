@@ -154,6 +154,7 @@ priv fn side(attr: Option<str>, boxed: Option<f32>) -> f32 {
 
 /// An SVG's size in points, and the pixels to draw it with: `SCALE` to a point, or as near that as
 /// `MAX_PIXELS` allows.
+@derive(Copy)
 priv struct Sized {
     lw: f32
     lh: f32
@@ -168,9 +169,9 @@ priv fn sized(lw: f32, lh: f32) -> Sized {
     Sized { lw, lh, scale, width: std.num.max(std.f32.ceil(lw * scale), 1.0).to_u64(), height: std.num.max(std.f32.ceil(lh * scale), 1.0).to_u64() }
 }
 
-/// An SVG's pixels. Nothing a drawing links to is read: `svg` takes pictures from `data:` URLs
-/// alone, so `dir` has nothing to resolve.
-priv fn raster(move key: str, data: [u8], dir: Option<str>) -> Landed {
+/// An SVG's pixels, its words drawn as their letters' outlines (`words.blood`). Nothing a drawing
+/// links to is read: `svg` takes pictures from `data:` URLs alone, so `dir` has nothing to resolve.
+priv fn raster(move key: str, data: [u8], dir: Option<str>) -> Landed needs { std.sys.Fs } {
     let _ = dir
     match draw(data) {
         .Ok((w, h, rgba, size)) => .Raster { key, w, h, rgba, size, motion: .None }
@@ -179,7 +180,8 @@ priv fn raster(move key: str, data: [u8], dir: Option<str>) -> Landed {
 }
 
 /// The drawing as straight-alpha RGBA, its pixel size and its size in points.
-pub fn draw(data: [u8]) -> Result<(u32, u32, Vec<u8>, [f32; 2]), str> {
+pub fn draw(source: [u8]) -> Result<(u32, u32, Vec<u8>, [f32; 2]), str> needs { std.sys.Fs } {
+    let data = lettered(source)
     let .Some(r) = root(data) else { return .Err("SVG data parsing failed") }
     let boxed: Option<(f32, f32)> = if r.view_box is .Some(text) { view_box(text) } else { .None }
     let lw = side(r.width, if boxed is .Some(b) { .Some(b.0) } else { .None })
