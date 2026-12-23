@@ -597,3 +597,28 @@ test "Light-theme idle caret with hover_color and no color uses dark theme-deriv
     assert fi_fill[0u64].to_f32() < 0.05 && fi_fill[1u64].to_f32() < 0.05 && fi_fill[2u64].to_f32() < 0.05 && approx(fi_fill[3u64].to_f32(), 0.95)
 }
 
+priv fn box_draw(s: DemoApp, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box {}, |mut v| {
+        v.stack("box", ui.Box { w: .Fixed(80.0), h: .Fixed(30.0) }, |mut v| {
+            v.on_click(.ClickPlain)
+            let st = v.style(ui.Style { focus_for: v.scope_id(), bg: .Some(ui.Color { r: 0.2, g: 0.2, b: 0.2, a: 1.0 }) })
+            v.rect("face", ui.Box { h: .Fill, style: st })
+        })
+    })
+}
+
+test "a clickable box shows the ring of whatever says it's its focus_for" {
+    let w = ui.Scene.open<Msg>(64, 320.0, 260.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let app = DemoApp {}
+    let _ = w.step_with(app, mut sh, text, box_draw)
+    let id = ui.key("root").child("box")
+    let at = w.slab.shown.presented[w.slab.shown.find(id) ?? 0u64]
+    assert !has_ring_for(sh.core.fb, at)
+    w.input_with(mut app, .Key { key: .Tab }, box_draw, demo_app_on)
+    let _ = w.step_with(app, mut sh, text, box_draw)
+    assert w.eph.focus == id
+    assert has_ring_for(sh.core.fb, at)
+}

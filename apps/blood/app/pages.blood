@@ -64,6 +64,7 @@ pub fn unreadable(g: mdow.Shared, d: reader.LoadedDoc, kind: data.files.ErrorKin
 /// and where the selection's text is. Whether another frame is wanted.
 pub fn drawn(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool needs { std.sys.Fs } {
     let again = false
+    if s.prefs.sidebar_open && mdow.sidebar.drawn(mut s, w) { again = true }
     let ids: Vec<u64> = []
     for p in s.tab().panes { ids.push(p.id) }
     for id in ids {

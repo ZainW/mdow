@@ -28,14 +28,28 @@ pub struct Ground {
     pub selected: ui.Color = ui.Color.clear()
     /// `hover` over `selected`.
     pub lit: ui.Color = ui.Color.clear()
-    /// `accent_soft` on it.
+    /// Pressed under the pointer: `selected` over `hover`, and over `lit`.
+    pub pressed: ui.Color = ui.Color.clear()
+    pub held: ui.Color = ui.Color.clear()
+    /// `Palette.accent_soft`, at rest and pressed, `find_match` and `line` here, and `find_match` on
+    /// `selected`.
     pub soft: ui.Color = ui.Color.clear()
+    pub soft_pressed: ui.Color = ui.Color.clear()
+    pub found: ui.Color = ui.Color.clear()
+    pub found_selected: ui.Color = ui.Color.clear()
+    pub line: ui.Color = ui.Color.clear()
 }
 
-/// `Palette.hover` and `selected` on the opaque `bg`, before `painted` has fitted them to the paper.
+/// `p`'s washes on the opaque `bg`, before `painted` has fitted them to the paper.
 priv fn ground(p: Palette, bg: ui.Color) -> Ground {
     let selected = over(p.selected, bg)
-    Ground { hover: over(p.hover, bg), selected, lit: over(p.hover, selected), soft: over(p.accent_soft, bg) }
+    let hover = over(p.hover, bg)
+    let lit = over(p.hover, selected)
+    let soft = over(p.accent_soft, bg)
+    Ground {
+        hover, selected, lit, pressed: over(p.selected, hover), held: over(p.selected, lit)
+        soft, soft_pressed: over(p.selected, soft), found: over(p.find_match, bg), found_selected: over(p.find_match, selected), line: over(p.line, bg)
+    }
 }
 
 /// Every colour a view draws with, as it must be painted: `painted` has been over the washes.
