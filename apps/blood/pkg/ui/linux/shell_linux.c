@@ -2699,6 +2699,15 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
 uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text, uint64_t len, float size,
                                 uint64_t face, const uint64_t *bytes, uint64_t count,
                                 float *out, uint64_t cap) {
-    (void)host; (void)text; (void)len; (void)size; (void)face; (void)bytes; (void)count; (void)out; (void)cap;
+    if (face == UINT64_MAX && cap == len && len) {
+        extern uint32_t blood_linux_bidi(const uint8_t *, size_t, uint8_t *, size_t);
+        uint8_t *levels = malloc(len);
+        if (!levels) return 0;
+        bool ok = blood_linux_bidi(text, len, levels, len);
+        if (ok) for (size_t i = 0; i < len; ++i) out[i] = levels[i];
+        free(levels);
+        return ok ? len : 0;
+    }
+    (void)host; (void)size; (void)bytes; (void)count;
     return 0uLL;
 }

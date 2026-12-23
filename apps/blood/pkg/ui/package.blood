@@ -39,6 +39,7 @@ Package {
                 "optional=xcb-randr",
                 "optional=wgpu_native",
                 "optional=harfbuzz",
+                "fribidi",
                 "optional=fontconfig",
                 "optional=freetype",
                 "optional=dbus-1",

@@ -42,6 +42,14 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
 
 ## Fonts
 
+### Bidirectional text (`linux/text_linux.c`, `shell_linux.c`, `text/measure_cache.blood`, `view.blood`, `gpu/paint_text.blood`)
+
+Linux links FriBidi. `View.bidi_levels` queues a paragraph alongside the width requests.
+The unused face `UINT64_MAX` of `field_offsets` returns its embedding levels with the
+paragraph direction in bit 7. `kit` reorders the lines once wrapped. `PaintText.rtl`
+(alignment code 3) asks HarfBuzz to shape an already resolved odd run, even if it
+contains only brackets. The host also resolves and truncates single-line labels.
+
 ### A variable font's weight (`linux/face_style_linux.h`, `text_linux.c`, `wgpu_linux.c`, `shell_linux.c`)
 
 `Window.font(slot, path, weight)` took `weight` only to choose among a family's files through

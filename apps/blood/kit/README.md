@@ -140,6 +140,8 @@ point into a byte and a byte into a word.
 
 Paragraphs wrap as Rune's do, without a last line of one short word (its "pretty" wrap); code and
 `single` text don't. `Laid.width` is the widest line; `Laid.right` is how far right the words reach.
+`Laid.segs` run left to right across the screen, keeping their original byte ranges for copying.
+On Linux the text host needs FriBidi's headers and library to resolve paragraph directions.
 
 ## A long page (`rows.blood`, `page.blood`, `pen.blood`, `selection.blood`)
 

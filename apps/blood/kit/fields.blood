@@ -476,9 +476,8 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
     let line_to: u64 = if cline + 1u32 < l.lines {
         let next = kit.line_start(shown, l, cline + 1u32)
         // The end of a line that was wrapped is before the space it broke at; of one that ends, before its line end.
-        let end = next
-        for s in l.segs { if s.line == cline { end = s.to } }
-        if end == next && next > line_from { next - 1 } else { end }
+        let end = l.rows[cline.to_u64()].to
+        if end == next && next > line_from { prev_boundary(shown, next) } else { end }
     } else { shown.len() }
     let shell = if look.plain { ui.Style { clip_children: true } } else {
         ui.Style { clip_children: true, border: .Some(if e.focused { p.focus() } else { p.strong_line }), ..field_shell(p, false, RADIUS_MD) }
@@ -533,6 +532,8 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
                         let to = if to_edge { line_to } else if by_word { word_after(e.text, caret) } else { next_boundary(e.text, caret) }
                         if to > caret { .Some(.Put { from: caret, to, text: "", typed: false }) } else { .None }
                     }
+                    .Left | .Right if !to_edge && (m.shift || sel.is_empty()) && needs_bidi(e.text) =>
+                        go_to(m.shift, anchor, visual_step(e.text, l, caret, k is .Right, by_word))
                     .Left => if to_edge { go_to(m.shift, anchor, line_from) } else if by_word { go_to(m.shift, anchor, word_before(e.text, caret)) }
                         else if !m.shift && !sel.is_empty() { go_to(m.shift, anchor, sel.from) } else { go_to(m.shift, anchor, prev_boundary(e.text, caret)) }
                     .Right => if to_edge { go_to(m.shift, anchor, line_to) } else if by_word { go_to(m.shift, anchor, word_after(e.text, caret)) }

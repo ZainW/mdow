@@ -199,28 +199,37 @@ fn stops_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], ty: kit.Type
     let out: Vec<kit.Stop> = Vec.with_capacity(text.len() + 1)
     for i in 0..l.segs.len() {
         let s = l.segs[i]
+        let rtl = s.level & 1u8 != 0u8
         let lead = lead_of(spans, s)
         let whole = s.span != NO_SPAN && spans[s.span.to_u64()].object is .Some(_)
-        if whole { out.push(kit.Stop { at: s.from.to_u32(), line: s.line, x: s.x }) } else {
+        if whole { out.push(kit.Stop { at: s.from.to_u32(), line: s.line, x: if rtl { s.x + s.w } else { s.x } }) } else {
             let own = type_of(spans, s.span, ty)
             // Letters by themselves, stretched to the run's own width: kerning is spread over it.
             let first = out.len()
             let x: f32 = 0.0
             let at = s.from
+            let widths = [0.0f32; 128]
             while at < s.to {
                 out.push(kit.Stop { at: at.to_u32(), line: s.line, x })
-                let next = std.num.min<u64>(text.next_grapheme(at), s.to)
-                x += advance(mut v, text[at..next], own)
+                let simple = text.byte(at) < 128u8 && (at + 1 == s.to || text.byte(at + 1) < 128u8) && text.byte(at) != 13u8
+                let next = if simple { at + 1 } else { std.num.min<u64>(text.next_grapheme(at), s.to) }
+                if next == at + 1 {
+                    let b = text.byte(at).to_u64()
+                    if widths[b] == 0.0 { widths[b] = advance(mut v, text[at..next], own) }
+                    x += widths[b]
+                } else { x += advance(mut v, text[at..next], own) }
                 at = next
             }
             let by = if x > 0.0 { (s.w - lead * 2.0) / x } else { 1.0 }
-            for k in first..out.len() { out[k].x = s.x + lead + out[k].x * by }
+            for k in first..out.len() {
+                let offset = lead + out[k].x * by
+                out[k].x = s.x + (if rtl { s.w - offset } else { offset })
+            }
         }
         let last = i + 1 == l.segs.len() || l.segs[i + 1].line != s.line
-        if !last { continue }
-        let line = l.rows[s.line.to_u64()]
+        if !last && !rtl && l.segs[i + 1].level == s.level { continue }
         let broken = s.line.to_u64() + 1 < l.rows.len() && s.to > s.from && is_space(text.byte(s.to - 1)) && l.rows[s.line.to_u64() + 1].from == s.to
-        if !broken { out.push(kit.Stop { at: s.to.to_u32(), line: s.line, x: std.num.max<f32>(s.x + s.w, line.x + line.w) }) }
+        if !broken { out.push(kit.Stop { at: s.to.to_u32(), line: s.line, x: if rtl { s.x } else { s.x + s.w } }) }
     }
     out
 }
