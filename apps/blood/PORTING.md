@@ -25,7 +25,7 @@ agents: read them, never write to them.
 | `kit` | `kit` | what Mdow uses of rune-kit and Rune | `ui` |
 | `reader` | `reader`, `reader.<module>` | `reader/*`, `LoadedDoc` from `app.rs`, `zoom.rs`'s walk over pictures | `kit`, `look`, `media`, `data`, `doc`, `highlights`, `diagrams`, `ui` |
 | `mdow` (in `app/`) | `mdow`, `mdow.<module>` | everything else | all of them |
-| `pkg/*` | their own | Blood's packages with patches (`ui`, `md`, `svg`, `abi`), and those copied from Mrow (`desktop`, `dbus`, `diagrams`, `highlights`) | each other |
+| `pkg/*` | their own | Blood's packages with patches (`ui`, `md`, `svg`, `abi`), those copied from Mrow (`desktop`, `dbus`, `diagrams`, `highlights`), and `atspi`, for screen readers | each other |
 
 - Blood has no imports: other namespaces are written in full. One Rust file is one Blood file of the
   same name, or several where it was long (`app.rs` is `app`, `desk`, `frame`, `pages`, …); tests sit beside it in `<name>_tests.blood`. Split a file past about 1,500 lines.

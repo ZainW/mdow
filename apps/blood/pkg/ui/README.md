@@ -231,7 +231,7 @@ test "clicking Add counts up" {
 - Controls answer only the left mouse button. On Linux an `on_input` also gets the right and middle ones.
 - Single-line text fields turn tabs and line breaks into spaces and drop other control characters.
 - The `frost` style works only on macOS. It needs `overlay: true` and a fill that is not fully opaque, and at most 8 frosted nodes draw per frame.
-- On Linux there is no screen reader support, no input method under Wayland, and no horizontal scrolling. Wheel events carry no modifier keys, and triangle edges are not antialiased.
+- On Linux the toolkit's own scroll containers go up and down only; an `on_input` gets the wheel's sideways part, and its modifier keys. Triangle edges are not antialiased. The app tells screen readers what the tree holds: Mdow does so with `pkg/atspi`.
 
 ## Further reading
 

@@ -3,6 +3,9 @@
 /// OpenCode's server, the one that runs the other agents, the thread that follows the desktop
 /// and the thread that asks it if it's dark. Any of them may be anywhere when the reader quits.
 ///
+/// The thread that talks to screen readers is told to leave and waited for as the follower is, so
+/// one stands for both; it starts with the first reader, and until then is as good as gone.
+///
 /// Proved over every order of their steps: nobody waits for somebody who waits for them,
 /// quitting comes to an end, and when it has, no server, agent, follower or asking thread Mdow
 /// started still runs, no launch that came to the door is left without an answer, the door's
