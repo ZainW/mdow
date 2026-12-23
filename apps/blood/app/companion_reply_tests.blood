@@ -203,6 +203,22 @@ test "wide_code_in_a_reply_fades_where_there_is_more_of_it" {
     }
 }
 
+test "code_in_a_reply_has_a_colour_for_each_kind_of_token" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        // What Rust paints these in.
+        for (dark, keyword, number, kind) in [(false, "#7955a0ff", "#9a5505ff", "#007c7dff"), (true, "#c7a8ecff", "#e8a976ff", "#5fccccff")] {
+            let r = replied("```rust\nlet x: u32 = 12;\n```\n\n```\nplain\n```", dark)?
+            defer r.close()
+            let p = r.settings_palette()
+            assert r.ink_of("let") == .Some((keyword.clone(), 1.0))
+            assert r.ink_of("12") == .Some((number.clone(), 1.0))
+            assert r.ink_of("u32") == .Some((kind.clone(), 1.0))
+            assert r.ink_of(";") == .Some((look.to_hex(p.secondary), 1.0))
+            assert r.ink_of("plain") == .Some((look.to_hex(p.text), 1.0))
+        }
+    }
+}
+
 test "words_added_to_a_reply_fade_in_and_a_new_paragraph_is_there_at_once" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let r = settings_rig(false, 1100.0, 1200.0, .Retina2x, [])?

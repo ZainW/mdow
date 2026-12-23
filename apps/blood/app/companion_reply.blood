@@ -16,7 +16,7 @@ pub struct Reply {
 priv enum Block {
     Words(reader.inline.Flat)
     Heading(u8, reader.inline.Flat)
-    Code { text: str, spans: Vec<look.Span>, lang: str }
+    Code { text: str, spans: Vec<look.Token>, lang: str }
     Quote(Vec<Block>)
     List { ordered: bool, start: u64, items: Vec<Item> }
     Table { aligns: Vec<doc.Align>, rows: Vec<Vec<reader.inline.Flat>>, columns: u64, headed: bool }
@@ -102,7 +102,7 @@ priv fn said(text: str) -> reader.inline.Flat { reader.inline.Flat { text: text.
 priv fn code(lang: str, text: str) -> Block {
     let text = text.clone()
     while text.ends_with("\n") { text = text[..text.len() - 1].clone() }
-    Block.Code { spans: look.highlight(lang, text), text, lang: lang.clone() }
+    Block.Code { spans: look.kinds(lang, text), text, lang: lang.clone() }
 }
 
 priv fn blocks_of(list: [doc.Block]) -> Vec<Block> {
@@ -593,7 +593,7 @@ priv fn card(p: look.Palette, mut v: ui.View<mdow.Msg>) -> ui.StyleId {
 }
 
 /// Code as it is written, a line wider than the card fading at its ends as it scrolls sideways.
-priv fn code_block(src: str, spans: [look.Span], p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn code_block(src: str, spans: [look.Token], p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let ty = kit.mono(11.5, 400.0).lh_pt(16.0)
     let widest: f32 = 0.0
     for line in src.split("\n") { widest = std.num.max<f32>(widest, kit.width_of(mut v, line, ty)) }
@@ -605,43 +605,55 @@ priv fn code_block(src: str, spans: [look.Span], p: look.Palette, width: f32, mu
     }
 }
 
-/// A reply's code has the colours Rune Kit makes from a theme, which a document's doesn't: hues at
-/// one lightness, and names a quarter of the way to the paper.
-@derive(Copy)
-struct Inks { comment: ui.Color, keyword: ui.Color, string: ui.Color, number: ui.Color, function: ui.Color, name: ui.Color }
-
-priv fn reads(p: look.Palette, x: ui.Color) -> ui.Color { look.legible_on_all(x, [p.elevated, p.track], 4.5) }
-
-fn Inks.of(p: look.Palette) -> Inks {
-    let (at, _, _) = look.lch(p.text)
-    let l = if p.dark { std.num.clamp(at - 0.16, 0.62, 0.84) } else { std.num.clamp(at + 0.3, 0.38, 0.52) }
-    let c: f32 = if p.dark { 0.1 } else { 0.12 }
-    Inks {
-        comment: reads(p, kit.mix(p.secondary, p.tertiary, 0.4)), keyword: reads(p, look.oklch_mapped(l, c, 305.0))
-        string: reads(p, look.oklch_mapped(l, c, 145.0)), number: reads(p, look.oklch_mapped(l, c, 60.0))
-        function: reads(p, look.oklch_mapped(l, c, 255.0)), name: reads(p, kit.mix(p.text, p.elevated, 0.25))
+/// The colour of a kind of token in a reply's code: Rune Kit's, made from the theme, which a
+/// document's code doesn't use.
+fn token_ink(p: look.Palette, kind: look.Syntax) -> ui.Color {
+    let ink = match kind {
+        .Comment => kit.mix(p.secondary, p.tertiary, 0.4)
+        .Punctuation => p.secondary
+        .Operator => kit.mix(p.secondary, p.text, 0.5)
+        .Variable => kit.mix(p.text, p.elevated, 0.25)
+        .Parameter => p.text
+        .Inserted => look.oklch(if p.dark { 0.75 } else { 0.5 }, 0.15, 150.0)
+        .Deleted => p.removed
+        .Property => hue(p, 15.0)
+        .Attribute => hue(p, 40.0)
+        .Number => hue(p, 60.0)
+        .String => hue(p, 145.0)
+        .Regex => hue(p, 170.0)
+        .Type => hue(p, 195.0)
+        .Link => hue(p, 225.0)
+        .Function => hue(p, 255.0)
+        .Keyword => hue(p, 305.0)
+        .Heading => hue(p, 335.0)
     }
+    look.legible_on_all(ink, [p.elevated, p.track], 4.5)
 }
 
-fn Inks.token(k: Inks, tok: look.Tok) -> ui.Color {
-    match tok {
-        .Plain => k.name
-        .Comment => k.comment
-        .Keyword => k.keyword
-        .String => k.string
-        .Entity => k.function
-        .Constant => k.number
-    }
+/// Hue `h` at the one lightness all of them have, a step from the text's.
+priv fn hue(p: look.Palette, h: f32) -> ui.Color {
+    let at = look.lch(p.text).0
+    if p.dark { look.oklch(std.num.clamp(at - 0.16, 0.62, 0.84), 0.1, h) } else { look.oklch(std.num.clamp(at + 0.3, 0.38, 0.52), 0.12, h) }
 }
 
-priv fn code_lines(src: str, spans: [look.Span], p: look.Palette, ty: kit.Type, inner: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+/// The colours a block has used, each worked out once.
+priv struct Inks { had: Vec<(look.Syntax, ui.Color)> = [] }
+
+priv fn Inks.of(mut k: Inks, p: look.Palette, kind: look.Syntax) -> ui.Color {
+    for (at, ink) in k.had { if at == kind { return ink } }
+    let ink = token_ink(p, kind)
+    k.had.push((kind, ink))
+    ink
+}
+
+priv fn code_lines(src: str, spans: [look.Token], p: look.Palette, ty: kit.Type, inner: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let inks: Vec<kit.Span> = []
-    let colours = Inks.of(p)
-    for s in spans { inks.push(kit.Span { from: s.start.to_u64(), to: s.end.to_u64(), ty, color: colours.token(s.tok) }) }
+    let known = Inks {}
+    for s in spans { inks.push(kit.Span { from: s.start.to_u64(), to: s.end.to_u64(), ty, color: known.of(p, s.kind) }) }
     let none: Vec<str> = []
     let hits: Vec<kit.Hit> = []
     v.col("lines", ui.Box { w: .Fixed(inner), pad: ui.Insets.xy(11.0, 9.0) }) { mut v =>
-        let _ = pen.text(mut v, l, "t", if src.is_empty() { " " } else { src }, inks, none, ty, if spans.is_empty() { p.text } else { colours.name }, kit.Wrap { width: inner - 22.0, single: true }, hits)
+        let _ = pen.text(mut v, l, "t", if src.is_empty() { " " } else { src }, inks, none, ty, p.text, kit.Wrap { width: inner - 22.0, single: true }, hits)
     }
 }
 

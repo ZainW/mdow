@@ -81,21 +81,46 @@ pub fn highlight(lang: str, code: str) -> Vec<Span> {
 /// `highlight` with a lexer of the caller's, for a document's many blocks: setting a lexer up
 /// costs more than colouring a few lines.
 pub fn highlight_with(mut lexer: highlights.Lexer, lang: str, code: str) -> Vec<Span> {
-    let name = stand_in(data.space.trim(lang).ascii_lower_str())
     let spans: Vec<Span> = []
-    if code.is_empty() || !known(name) { return spans }
+    let paint = Paint {}
+    tokens(mut lexer, lang, code) { from, to, kind => paint.add(from, to, kind, mut spans) }
+    spans
+}
+
+/// A byte range of a code block by what kind of token it is.
+@derive(Copy, Eq, Show)
+pub struct Token { pub start: u32, pub end: u32, pub kind: Syntax }
+
+/// A code block's tokens, for what has a colour for every kind: Rune Kit's Markdown. What no token
+/// holds is the text's own colour.
+pub fn kinds(lang: str, code: str) -> Vec<Token> {
+    let lexer = highlights.Lexer.new()
+    let out: Vec<Token> = []
+    tokens(mut lexer, lang, code) { from, to, kind =>
+        let n = out.len()
+        if to > from {
+            if n > 0 && out[n - 1].kind == kind && out[n - 1].end.to_u64() == from { out[n - 1].end = to.to_u32() }
+            else if n < MAX_TOKENS { out.push(Token { start: from.to_u32(), end: to.to_u32(), kind }) }
+        }
+    }
+    out
+}
+
+/// Gives `each` the tokens of `code` in order, none over a line's end.
+priv fn tokens(mut lexer: highlights.Lexer, lang: str, code: str, each: |u64, u64, Syntax| -> ()) {
+    let name = stand_in(data.space.trim(lang).ascii_lower_str())
+    if code.is_empty() || !known(name) { return }
     let len = code.len()
     if len > MAX_CODE {
         len = MAX_CODE
         while len > 0 && code.byte(len - 1) != '\n' { len -= 1 }
-        if len == 0 { return spans }
+        if len == 0 { return }
         len -= 1
     }
     let source: view str = code[..len]
     // A lexer that fails on some text leaves it plain.
-    if !lexer.lex(language_id(name), source) { return spans }
+    if !lexer.lex(language_id(name), source) { return }
     let bytes: [u8] = source
-    let paint = Paint {}
     let ascii = bytes.is_ascii()
     let byte: u64 = 0
     let unit: u64 = 0
@@ -117,14 +142,13 @@ pub fn highlight_with(mut lexer: highlights.Lexer, lang: str, code: str) -> Vec<
             let from = start
             for at in start..byte {
                 if bytes[at] is '\n' | '\r' {
-                    paint.add(from, at, kind, mut spans)
+                    each(from, at, kind)
                     from = at + 1
                 }
             }
-            paint.add(from, byte, kind, mut spans)
+            each(from, byte, kind)
         }
     }
-    spans
 }
 
 /// The last token, for joining the next one to it.
