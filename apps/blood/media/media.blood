@@ -262,7 +262,7 @@ pub fn Media.land(mut m: Media, move l: Landed) {
 }
 
 /// Which frame of `motion` shows `t` nanoseconds after it began, and when the next is due.
-priv fn Motion.due(motion: Motion, t: u64) -> (u64, Option<u64>) {
+pub fn Motion.due(motion: Motion, t: u64) -> (u64, Option<u64>) {
     let n = motion.ends.len()
     if n == 0 { return (0, .None) }
     let period = std.num.max(motion.ends[n - 1], 1)
