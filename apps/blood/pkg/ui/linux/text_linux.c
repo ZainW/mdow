@@ -211,15 +211,19 @@ static bool fc_find(const char *object, const char *name, int weight, bool exact
     return fc_find_for(object, name, weight, exact, false, 0u, out, NULL);
 }
 
+static void start_shelves(UiText *t) {
+    t->shelf_x = 1; t->shelf_y = 1; t->shelf_h = 0;
+    t->color_x = 1; t->color_y = 1; t->color_h = 0;
+    t->atlas_full = false;
+}
+
 static void forget_glyphs(UiText *t) {
     memset(t->glyphs, 0, sizeof(t->glyphs));
     memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
-    t->shelf_x = 1; t->shelf_y = 1; t->shelf_h = 0;
     t->dirty_y0 = 0; t->dirty_y1 = UI_ATLAS_DIM;
     if (t->color_atlas) memset(t->color_atlas, 0, (size_t)UI_COLOR_ATLAS_DIM * UI_COLOR_ATLAS_DIM * 4u);
-    t->color_x = 1; t->color_y = 1; t->color_h = 0;
     t->color_dirty = t->color_atlas != NULL;
-    t->atlas_full = false;
+    start_shelves(t);
 }
 
 // A run is shaped anew after its faces, their features or the scale change.
@@ -257,7 +261,9 @@ UiText *ui_text_create(float scale) {
         ui_text_destroy(t);
         return NULL;
     }
-    forget_glyphs(t);
+    // calloc's pages and a new texture are clear, and clearing these pages would only take them up.
+    t->dirty_y0 = UI_ATLAS_DIM;
+    start_shelves(t);
     return t;
 }
 

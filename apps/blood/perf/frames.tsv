@@ -23,3 +23,4 @@ fr18 paint a rebuild that declared the same	a glide asks for a full draw every f
 fr19 look a text colour up before pow	every painted text turned its colour back to bytes with three pow calls	features 40 wheels, live, Minstr (h4b to h5, median 3)	830.08	809.03	yes
 fr20 keep glyph sizes as half floats, no libm rounding	six half-float conversions and three libm calls for every glyph every frame	features 40 wheels, live, Minstr (h5 to h6, median 3)	811.68	813.04	no
 fr21 lay a diagram out once, average rows only when naming them	every visible diagram was parsed and laid out each frame, and 64 rows measured by guess	long scroll, live, Minstr (h5 to h9, median 3)	2633.81	2244.26	yes
+fr22 give freed memory back when work goes quiet	glibc kept 17 MB a picture worker had freed, and a clear atlas was cleared into 4 MB of pages	PSS after the action script, MB (h5 to h9, one run each)	82.4	61.3	yes
