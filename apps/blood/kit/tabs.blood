@@ -25,6 +25,9 @@ priv struct TabGrab {
 pub struct TabDrag {
     pub scroll: f32 = 0.0
     pub width_lock: Option<f32> = .None
+    /// The element the keyboard's ring is on: a tab there shows its close button. For the window to
+    /// say after each draw.
+    pub ringed: ui.Id = ui.Id.none()
     priv grab: Option<TabGrab> = .None
 }
 
@@ -145,7 +148,8 @@ pub fn tab_strip<Msg>(mut v: ui.View<Msg>, look: TabLook, key: str, items: [TabI
     let n = items.len()
     let layout = tab_layout(available, n, trailing, drag.width_lock)
     let scroll = clamp(drag.scroll, 0.0, layout.max_scroll)
-    let clip = v.style(ui.Style { clip_children: true })
+    // Only when there's more than shows: it would cut the keyboard's ring too.
+    let clip = v.style(ui.Style { clip_children: layout.max_scroll > 0.0 })
     v.stack(key, ui.Box { w: .Fixed(layout.viewport), h: .Fixed(TAB_H), style: clip }) { mut v =>
         let slid = v.style(ui.Style { offset_x: -scroll })
         v.stack("list", ui.Box { w: .Fixed(layout.content), h: .Fixed(TAB_H), style: slid }) { mut v =>
@@ -170,6 +174,7 @@ pub fn tab_strip<Msg>(mut v: ui.View<Msg>, look: TabLook, key: str, items: [TabI
             _ => .Pass
         }
     }
+    v.input_pointer_only()
 }
 
 priv const TAB_FADE: f32 = 24.0
@@ -203,7 +208,8 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
     let pitch = layout.width + TAB_GAP
     let held = drag.grab is .Some(g) && g.from == i
     let on = item.id == active
-    let hover = v.hover_within(v.scope_id().child(item.id))
+    let here = v.scope_id().child(item.id)
+    let hover = v.hover_within(here)
     let fill = if on || held { look.selected } else if hover { look.hover } else { look.ground }
     // It lands at once under the pointer, and glides to its place otherwise.
     let place = v.style(ui.Style {
@@ -215,10 +221,13 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
     v.stack(key, ui.Box { w: .Fixed(layout.width), h: .Fixed(TAB_H), style: place }) { mut v =>
         kit.press(mut v, wrap(.Select(i)), item.title, if on { ui.SELECTED } else { 0u8 }, if item.attention { "tab, Needs attention" } else { "tab" })
         v.position(i + 1, n)
+        // One Tab stop for the row, the tab in front; the arrows go on from it.
+        if !on { v.pointer_only() }
         v.on_drag { event => .Some(wrap(.Drag { index: i, event, pitch, count: n })) }
         let ink = if on { look.ink } else { look.title }
         // A mark or the close button at the end has the title fade out before it.
-        let covered = hover || item.attention
+        let closing = hover || drag.ringed == here
+        let covered = closing || item.attention
         let start: f32 = 28.0
         let room = std.num.max<f32>(layout.width - start - (if covered { CLOSE_SIDE + 6.0 } else { 10.0 }), 0.0)
         let ty = kit.sans(13.0, kit.MEDIUM).lh_pt(16.0)
@@ -235,17 +244,22 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
             }
         }
         if item.closable {
-            // Always there, so the pointer landing on it finds it.
-            let shown = v.style(ui.Style { opacity: if hover { 1.0 } else { 0.0 } })
+            // Always there and never wholly clear, so the pointer landing on it finds it.
+            let shown = v.style(ui.Style { opacity: if closing { 1.0 } else { 0.0001 } })
             v.row("status", ui.Box { w: .Fixed(layout.width), h: .Fixed(TAB_H), justify: .End, style: shown, pad: ui.Insets { top: 4.0 } }) { mut v =>
                 let close = v.style(ui.Style { hover_bg: .Some(if on { look.lit } else { look.selected }), radius: look.radius })
                 v.row("close", ui.Box { w: .Fixed(CLOSE_SIDE), h: .Fixed(CLOSE_SIDE), align: .Center, justify: .Center, style: close }) { mut v =>
                     kit.press(mut v, wrap(.Close { index: i, width: .Some(layout.width) }), "Close tab", 0u8, "")
+                    v.pointer_only()
                     kit.icon_lit(mut v, "icon", kit.icons.CLOSE, 13.0, look.icon, look.ink)
                 }
             }
         }
-        if item.attention && !hover {
+        // Over the tab's fill, which would hide it.
+        let ring = v.style(ui.Style { focus_for: here, ring_at: .Within, radius: look.radius, blocks_input: false })
+        v.rect("ring", ui.Box { w: .Fixed(layout.width), h: .Fixed(TAB_H), style: ring })
+        v.decorative()
+        if item.attention && !closing {
             v.row("mark", ui.Box { w: .Fixed(layout.width), h: .Fixed(TAB_H), align: .Center, justify: .End, pad: ui.Insets { right: 10.5 } }) { mut v =>
                 let dot = v.style(ui.Style { bg: .Some(look.attention), radius: 3.5 })
                 v.rect("attention", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
@@ -263,6 +277,7 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
             _ => .Pass
         }
     }
+    if !on { v.input_pointer_only() }
     // Hidden with either of its tabs under the pointer.
     if i > 0 && !on && items[i - 1].id != active && drag.grab.is_none() && !hover && !v.hover_within(v.scope_id().child(items[i - 1].id)) {
         let line = v.style(ui.Style { offset_x: i.to_f32() * pitch - TAB_GAP / 2.0 - 0.75, offset_y: (TAB_H - 12.0) / 2.0, bg: .Some(look.separator), radius: 0.75 })

@@ -19,7 +19,7 @@ const HEADER: f32 = 40.0
 /// The gap between the window's edge and the card.
 const GUTTER: f32 = 8.0
 const EDGE: f32 = 8.0
-/// The window's buttons at either end of the header, and the gaps round the tabs.
+/// Mdow's buttons at either end of the header, and the gaps round the tabs.
 const LEADING: f32 = 96.0
 const TRAILING: f32 = 96.0
 const PANE_MIN: f32 = 200.0
@@ -27,7 +27,7 @@ const PANE_MIN: f32 = 200.0
 const FIND_FIELD: str = "find-bar/bar/query/edit/f"
 
 /// How wide the tab strip is in a window `w` wide.
-fn strip_width(w: f32) -> f32 { std.num.max(w - LEADING - TRAILING - 16.0, 0.0) }
+fn strip_width(s: mdow.App, w: f32) -> f32 { std.num.max(w - LEADING - TRAILING - s.controls.start - s.controls.end - 16.0, 0.0) }
 
 /// The width the companion is drawn at.
 pub fn companion_width(s: mdow.App) -> f32 {
@@ -235,7 +235,7 @@ priv fn said(caps: [str]) -> str {
 
 priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width: f32, mut v: ui.View<mdow.Msg>) {
     v.row("header", ui.Box { w: .Fill, h: .Fixed(HEADER), gap: 8.0, align: .Center }) { mut v =>
-        v.row("leading", ui.Box { w: .Fixed(LEADING), h: .Fixed(28.0), gap: 2.0, align: .Center, pad: ui.Insets { left: GUTTER } }) { mut v =>
+        v.row("leading", ui.Box { w: .Fixed(LEADING + s.controls.start), h: .Fixed(28.0), gap: 2.0, align: .Center, pad: ui.Insets { left: GUTTER + s.controls.start } }) { mut v =>
             let shown = s.sidebar_shown()
             chrome_button(s.tips, p, "sidebar-toggle", Button { glyph: kit.icons.SIDEBAR, label: if shown { "Hide Sidebar" } else { "Show Sidebar" }, keys: "mod+ctrl+s", on: shown }, .Run(.ToggleSidebar), mut v)
             chrome_button(s.tips, p, "back", Button { glyph: kit.icons.BACK, label: "Back", keys: "mod+[", enabled: s.can_go(false) }, .Run(.Back), mut v)
@@ -258,13 +258,13 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
                 ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0)
                 separator: kit.Pal { paper: p.elevated, ..pal }.layer(if p.dark { 2 } else { 3 })
             }
-            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(width), true) { act => mdow.Msg.Frame(.Tab(act)) }
+            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(s, width), true) { act => mdow.Msg.Frame(.Tab(act)) }
             chrome_button(s.tips, p, "new-tab", Button { glyph: kit.icons.PLUS, label: "New Tab", keys: "mod+t" }, .Run(.NewTab), mut v)
         }
-        v.row("trailing", ui.Box { w: .Fixed(TRAILING), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
+        v.row("trailing", ui.Box { w: .Fixed(TRAILING + s.controls.end), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
             chrome_button(s.tips, p, "quick-open", Button { glyph: kit.icons.SEARCH, label: "Quick Open", keys: "mod+k", on: s.quick_open.is_some() }, .Run(.QuickOpen), mut v)
             chrome_button(s.tips, p, "companion", Button { glyph: kit.icons.CHAT, label: if s.companion.open { "Hide Companion" } else { "Show Companion" }, keys: "mod+alt+0", on: s.companion.open }, .Run(.ToggleCompanion), mut v)
-            chrome_button(s.tips, p, "more", Button { glyph: kit.icons.MORE, label: "More Actions", enabled: s.here().doc.is_some() }, .Frame(.More(ui.Rect.new(width - 36.0, 6.0, 28.0, 28.0))), mut v)
+            chrome_button(s.tips, p, "more", Button { glyph: kit.icons.MORE, label: "More Actions", enabled: s.here().doc.is_some() }, .Frame(.More(ui.Rect.new(width - s.controls.end - GUTTER - 28.0, 6.0, 28.0, 28.0))), mut v)
         }
     }
 }
@@ -318,8 +318,7 @@ priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
     })
     v.stack("card", ui.Box { w: .Fill, h: .Fill, style: sheet }) { mut v =>
         // The clip is on a box inside: on the card itself it would cut the card's shadow off.
-        let clip = v.style(ui.Style { clip_children: true, radius: p.radius })
-        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
+        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true, radius: p.radius }) }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
             let tab: view mdow.Tab = s.tab()
             if tab.panes.len() < 2 { pane(g, s, 0, size, p, pal, mut v) } else {
                 let limits = kit.split_limits(size.w, PANE_MIN, PANE_MIN)
