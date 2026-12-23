@@ -13,7 +13,7 @@ namespace media.goldsheet
 pub bundle Tools = { std.sys.Fs, std.sys.Env, std.sys.Stdio }
 
 /// Rust's `str::lines`: split at each `\n`, one `\r` before it dropped, and no empty last line.
-priv fn lines(text: str) -> Vec<str> {
+pub fn lines(text: str) -> Vec<str> {
     let out: Vec<str> = []
     let from: u64 = 0
     while from < text.len() {

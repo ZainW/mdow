@@ -4,9 +4,12 @@
 ///     sheet glyphs ASSETS OUT.txt     every glyph of STIX Two Math: advance, bounds, path
 ///     sheet chars ASSETS OUT.txt      cmap, italic corrections, accents, variants
 ///     sheet gold CORPUS OUT.tsv       each formula's tree or the parser's refusal (`goldsheet.blood`)
+///     sheet formulas ASSETS CORPUS OUT SIZE [COLOR]
+///                                     each line of CORPUS parsed, laid out, drawn as SVG and as PNG
+///     sheet draw OUT IN.svg…          each SVG as OUT/<name>.png, and its sizes on standard output
 namespace media.sheet
 
-pub bundle Tools = { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+pub bundle Tools = { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
 
 priv fn dec(v: i32) -> str { "${v.to_i64()}.0" }
 
@@ -71,6 +74,100 @@ priv fn chars(assets: str, out: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.write(out, text.into_vec())) is .Ok(_)
 }
 
+/// A length as Rust prints `Dim::as_ratio`.
+priv fn ratio(d: media.tex.Dim) -> str {
+    if d.is_nan() { return "None" }
+    "Some((${d.num_str()}, ${d.den_str()}))"
+}
+
+priv fn save(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } { (try std.sys.Fs.write_atomic(path, bytes)) is .Ok(_) }
+
+/// What `media-ref formulas` writes: `gold.tsv` (the parse and the box of each line), `index.tsv`
+/// (pixel size, size in points and depth of each drawing), and an SVG and a PNG of each, set on
+/// its own (`d`) and in a line of text (`i`).
+priv fn formulas(assets: str, corpus: str, out: str, size: f32, color: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let .Ok(font) = (try media.tex.MathFont.stix_two_math(assets)) else { return false }
+    // How long the font takes to load, which the app does for each formula: the least of ten.
+    let loaded: u64 = u64.MAX
+    for _ in 0..10 {
+        let began = std.sys.Clock.now()
+        let again = (try media.tex.MathFont.stix_two_math(assets))
+        if again is .Ok(_) { loaded = std.num.min(loaded, std.sys.Clock.now() - began) }
+    }
+    let read: Option<str> = try std.sys.Fs.read_text(corpus)
+    let .Some(text) = read else { return false }
+    let _ = (try std.sys.Fs.make_dir_all(out))
+    let index = std.bytes.Bytes.new()
+    let golds = std.bytes.Bytes.new()
+    let typeset: u64 = 0
+    let drawing: u64 = 0
+    let n: u64 = 0
+    for line in media.goldsheet.lines(text) {
+        match (try media.tex.parse("${media.tex.trim(line)}")) {
+            .Ok(ast) => {
+                golds.push_str("$n\tok\t${ast.gold()}\n")
+                for display in [true, false] {
+                    let name = if display { "d" } else { "i" }
+                    match (try media.tex.layout(ast, font, if display { .Display } else { .Text })) {
+                        .Ok(b) => golds.push_str("$n\tbox$name\t${ratio(b.width)}\t${ratio(b.height)}\t${ratio(b.depth)}\n")
+                        .Err(e) => golds.push_str("$n\tbox$name\terr\t${e.to_str()}\n")
+                    }
+                }
+            }
+            .Err(e) => golds.push_str("$n\terr\t${e.to_str()}\n")
+        }
+        for display in [true, false] {
+            let name = if display { "d" } else { "i" }
+            let set = if display { size } else { (size * 0.92).round() }
+            let from = std.sys.Clock.now()
+            let made = media.math_svg(font, line, color, set, display)
+            typeset += std.sys.Clock.now() - from
+            match made {
+                .Ok((svg, depth)) => {
+                    if !save("$out/$n.$name.svg", svg) { return false }
+                    let from = std.sys.Clock.now()
+                    let drawn = media.draw(svg)
+                    drawing += std.sys.Clock.now() - from
+                    match drawn {
+                        .Ok((w, h, rgba, lsize)) => {
+                            index.push_str("$n\t$name\tok\t$w\t$h\t${lsize[0]}\t${lsize[1]}\t$depth\t${std.text.fmt_hex_u64(depth.to_bits().to_u64(), 8)}\n")
+                            let png = (try image.png_encode(image.Image { w, h, pixels: rgba }))
+                            let .Ok(png) = png else { return false }
+                            if !save("$out/$n.$name.png", png) { return false }
+                        }
+                        .Err(e) => index.push_str("$n\t$name\traster\t$e\n")
+                    }
+                }
+                .Err(e) => index.push_str("$n\t$name\terr\t$e\n")
+            }
+        }
+        n += 1
+    }
+    std.sys.Stdio.eprintln("font ${loaded / 1000} us, typeset ${typeset / 1000} us, raster ${drawing / 1000} us")
+    save("$out/index.tsv", index.into_vec()) && save("$out/gold.tsv", golds.into_vec())
+}
+
+/// Draws each SVG as the app would and says how large it came out, in pixels and in points.
+priv fn draw(out: str, files: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let _ = (try std.sys.Fs.make_dir_all(out))
+    for path in files {
+        let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        let .Some(bytes) = read else { return false }
+        let file = std.path.file_name_view(path) ?? "drawing.svg"
+        let name = file[..if file.ends_with(".svg") { file.len() - 4 } else { file.len() }]
+        match media.draw(bytes) {
+            .Ok((w, h, rgba, lsize)) => {
+                let png = (try image.png_encode(image.Image { w, h, pixels: rgba }))
+                let .Ok(png) = png else { return false }
+                if !save("$out/$name.png", png) { return false }
+                let _ = (try std.sys.Stdio.write_out("$name\tok\t$w\t$h\t${lsize[0]}\t${lsize[1]}\n"))
+            }
+            .Err(e) => { let _ = (try std.sys.Stdio.write_out("$name\traster\t$e\n")) }
+        }
+    }
+    true
+}
+
 pub fn main() -> u8 needs { Tools } {
     let args = std.os.args()
     let what = if args.len() > 0 { args[0].clone() } else { "" }
@@ -82,8 +179,14 @@ pub fn main() -> u8 needs { Tools } {
         media.goldsheet.sheet(args[1], args[2], "")
     } else if what == "gold" && args.len() == 4 {
         media.goldsheet.sheet(args[1], args[2], args[3])
+    } else if what == "draw" && args.len() >= 3 {
+        draw(args[1], args[2..])
+    } else if what == "formulas" && args.len() >= 5 {
+        let read: Option<f32> = try std.num.parse_f32(args[4])
+        let size = read ?? 16.0
+        formulas(args[1], args[2], args[3], size, if args.len() > 5 { args[5] } else { "#1f1d1a" })
     } else {
-        std.sys.Stdio.eprintln("sheet glyphs|chars ASSETS OUT, or sheet gold CORPUS OUT [FLAGS]")
+        std.sys.Stdio.eprintln("sheet glyphs|chars ASSETS OUT, gold CORPUS OUT [FLAGS], formulas ASSETS CORPUS OUT SIZE [COLOR], or draw OUT IN.svg…")
         false
     }
     if done { 0 } else { 1 }
