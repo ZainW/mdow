@@ -170,7 +170,7 @@ pub fn overlay(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
 
 priv fn body(s: mdow.App, target: companion.PickerFor, list: [Choice], tall: f32, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     v.col("top", ui.Box { w: .Fill, h: .Fixed(SEARCH), pad: ui.Insets.all(8.0) }) { mut v =>
-        let field = kit.Field { label: "Search models", placeholder: "Search models", width: WIDTH - 16.0, icon: .Some(kit.icons.SEARCH) }
+        let field = kit.Field { label: "Search models", placeholder: "Search models", width: WIDTH - 20.0, icon: .Some(kit.icons.SEARCH) }
         kit.text_edit_with(mut v, p.kit(), "companion-pick-search", field, s.companion_panel.picking.query, { move a => send(.Edit(move a)) }) { mut v =>
             v.on_key(.Down, ui.Mods {}, send(.Down))
             v.on_key(.Up, ui.Mods {}, send(.Up))
@@ -205,7 +205,7 @@ priv fn body(s: mdow.App, target: companion.PickerFor, list: [Choice], tall: f32
 }
 
 priv fn row(c: Choice, i: u64, lit: bool, now: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
-    let st = v.style(kit.Skin { fill: if lit { p.selected } else { ui.Color.clear() }, hover: p.hover, press: p.selected, ink: p.text }.style(p.r(4.0), true))
+    let st = v.style(kit.Skin { fill: if lit { p.on_elevated.selected } else { ui.Color.clear() }, hover: p.hover, press: p.selected, ink: p.text }.style(p.r(4.0), true))
     v.row(row_key(i), ui.Box { w: .Fill, h: .Fixed(ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
         kit.press(mut v, send(.Choose(c.value.clone())), c.name, if now { ui.CHECKED } else { 0u8 }, "option")
         // The search keeps the keyboard; its arrows walk the list.
