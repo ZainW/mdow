@@ -255,6 +255,9 @@ test "a kind of picture the Rust app doesn't read is refused" {
         let ppm: Vec<u8> = []
         ppm.push_bytes(b"P6\n1 1\n255\n\xff\x00\x00")
         assert decode("k", ppm, .None) is .Failed(_, why) && why == "unsupported image format"
+        assert decode("k", b"P5\n1 1\n255\n\x01", .None) is .Failed(_, "unsupported image format")
+        assert decode("k", b"P4\n1 1\n\x00", .None) is .Failed(_, "unsupported image format")
+        assert decode("k", b"qoif\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x01", .None) is .Failed(_, "unsupported image format")
         assert decode("k", b"not a picture at all", .None) is .Failed(_, why) && why == "unsupported image format"
         // And a PNG is read.
         assert decode("k", two_dots(), .None) is .Raster { w: 2, h: 1, .. }

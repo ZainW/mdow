@@ -37,7 +37,6 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 - macOS and Windows. The toolkit can open a window on X11 too, but Mdow hasn't been tried there.
 - Screen readers: the element tree is there and tested, but it isn't connected to the desktop
   (AT-SPI) yet.
-- Icons (`.ico`) with a compressed bitmap, QOI and PPM pictures.
 
 **Different**
 
