@@ -203,6 +203,7 @@ The rules:
 | `select_all`, `clear` | `sel.select_all(pane)`, `sel.clear()` |
 | `.not_copied(range)`, cells of a table's row | `kit.Piece { uncopied: [range], .. }`, `kit.Piece { beside: true, .. }` (a tab before it) |
 | `.scroll_x()` on wide code or a table | `let part = pen.part(v, l, key, width, inner)`, then `part.show(mut v) { mut v => .. }` with `pen.text` inside |
+| `.scroll_x()` on a row of controls | keep a `kit.Strip`: `kit.strip(mut v, strip, key, width, height, inner, send) { mut v => .. }`, `strip.apply(slide, calm)` when it's told, and `strip.after_draw(mut scene, id)` once a frame; draw again while that's true |
 | `scroll_edge_fade` | `part.fade(mut v, ground, 24.0)` after `part.show`, both in one stack |
 | `.reveal(0.18)` on a growing text | keep a `kit.Reveal` for it, `words.grow(was, text, arriving, now, calm, mut newest)` when it changes, and `pen.fade(0, words.shown(now))` before drawing it; draw until `newest + kit.REVEAL` |
 
