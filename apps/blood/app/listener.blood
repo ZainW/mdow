@@ -16,6 +16,9 @@ pub struct Speech {
 @derive(Copy)
 priv struct Told { window: u64, changes: u64, active: bool, scale: f32 }
 
+/// Whether there's something to tell the thread.
+fn Speech.has_news(p: Speech) -> bool { !p.out.is_empty() }
+
 /// Hands the thread what there is for it, and wakes it. It never waits.
 fn Speech.post(mut p: Speech, orders: std.sync.Channel<mdow.speak.Order>, bells: std.sync.Channel<std.sys.Waker>) {
     if p.out.is_empty() { return }

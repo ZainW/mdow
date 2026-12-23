@@ -103,6 +103,9 @@ void     blood_ui_raise(uint64_t host, const uint8_t *token, uint64_t len);
 uint64_t blood_ui_request_activation_token(uint64_t host);
 uint64_t blood_ui_take_activation_token(uint64_t host, uint8_t *out, uint64_t cap);
 uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len);
+void     blood_ui_warm_up(void);
+uint64_t blood_ui_cardless(void);
+uint64_t blood_ui_paint_apart(uint64_t host, uint64_t next_milli);
 uint64_t blood_linux_present(
     uint64_t host,
     const QuadInst *quads, uint64_t quad_count,
@@ -182,8 +185,11 @@ uint32_t       ui_text_shape_band(
 // The atlas rows written since the last call, [*y0, *y1); false when there are none.
 bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
 const uint8_t *ui_text_atlas(const UiText *t);
+uint32_t       ui_text_atlas_age(const UiText *t);
 // The colour atlas when a glyph was added to it since the last call, NULL otherwise.
 const uint8_t *ui_text_take_color(UiText *t);
+// The same whether it was asked for before or not; NULL before the first such glyph.
+const uint8_t *ui_text_color(const UiText *t);
 float          ui_text_measure(UiText *t, float scale, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight, const uint8_t *family, uint64_t family_len);
 // out[0..4] = ascent, descent (positive), leading, cap height in points.
 bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
@@ -196,6 +202,17 @@ typedef struct {
     void         *display;    // struct wl_display * or xcb_connection_t *
     void         *wl_surface; // struct wl_surface *
     uint32_t      xcb_window;
+    // For a window that can show frames painted on the processor until its card is ready; all of
+    // them or none. 'page' lends pixels (0xAARRGGBB words, 'w' to a row) and 'show' puts them on
+    // the screen, both on the presenting thread. 'ready' says, from another, that ui_gpu_settle
+    // has something to do.
+    uint32_t   *(*page)(void *ctx, uint32_t w, uint32_t h);
+    bool        (*show)(void *ctx);
+    void        (*ready)(void *ctx);
+    // For any window that keeps what it shows: a frame like the last one, without its pixels. False
+    // when it shows nothing now.
+    bool        (*again)(void *ctx);
+    void         *ctx;
 } UiSurface;
 
 // GPU (wgpu_linux.c, for shell_linux.c): instanced quads, glyphs, strokes and images through the
@@ -208,6 +225,15 @@ typedef void (*UiLinuxPostPass)(void *ctx, void *device, void *encoder, void *ta
 bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx);
 uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx);
 
+// Starts getting a card ready on a thread of its own, for the next window ui_gpu_create is asked
+// for: a program calls it as soon as it knows it will open one. ui_gpu_cool ends one that no window
+// took. Both on the thread that opens windows.
+void     ui_gpu_warm(void);
+void     ui_gpu_cool(void);
+// Whether frames are painted for now, and the hand-over once they needn't be, for the window's loop
+// to call. False when no card will ever draw this window.
+bool     ui_gpu_waits(UiGpu *g);
+bool     ui_gpu_settle(UiGpu *g);
 UiGpu   *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
 void     ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
 // Every slice is copied inside the call; answers the encode and submit time in microseconds.
@@ -244,6 +270,9 @@ void     ui_gpu_release_image(UiGpu *g, uint32_t image);
 UiText  *ui_gpu_text(UiGpu *g);
 bool     ui_gpu_save_png(UiGpu *g, const char *path);
 uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap);
+// Paints the frame a headless card drew last, and compares: how many pixels aren't the same, and above
+// bit 32 by how much at most. UINT64_MAX for a frame the painter leaves to the card.
+uint64_t ui_gpu_paint_apart(UiGpu *g);
 void     ui_gpu_destroy(UiGpu *g);
 
 #ifdef __cplusplus

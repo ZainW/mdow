@@ -848,3 +848,37 @@ test "dragging something else mid-slide neither loses the spring nor nudges it" 
     assert still > 0.0 && still < 100.0
     assert bar_after_five(true) == still
 }
+
+priv const SLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.28, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.28, bounce: 0.0 } }
+
+/// A panel that a spring fades in, with a curve of its own for when it goes.
+fn draw_fading(s: Panel, mut v: ui.View<Say>) {
+    let open: f32 = v.spring("panel", if s.open { 1.0 } else { 0.0 }, SLIDE)
+    v.row("root", ui.Box { h: .Fixed(40.0) }) { mut v =>
+        if s.open {
+            let fade = v.style(ui.Style { opacity: std.num.max<f32>(open, 0.01), fade_exit: true, transition: .Curve(SLIDE.exit) })
+            v.row("side", ui.Box { w: .Fixed(WIDE), h: .Fixed(40.0), style: fade }) { mut _v => }
+        }
+        v.spacer("rev", .Fixed(s.rev.to_f32()), .Fixed(1.0))
+    }
+}
+
+test "a panel that a spring fades in ends whole, whatever the app hears on the way" {
+    for heard in 0..40u64 {
+        let (w, s) = (opened(), Panel { open: false })
+        let sh = ui.FakeShell {}
+        let t: u64 = 0
+        let still: u64 = 0
+        while t < 200 && still < 3 {
+            t += 1
+            w.input_with(mut s, .Tick { now_ns: t * 16 * MS }, draw_fading, update_panel)
+            if t == 2 { ui.dispatch_with(mut w, mut s, .Toggle, draw_fading, update_panel) }
+            if heard > 0 && t == 2 + heard { ui.dispatch_with(mut w, mut s, .Bump, draw_fading, update_panel) }
+            let kind = w.step_with(s, mut sh, ui.OutlineText {}, draw_fading)
+            still = if kind is .Idle && t > 45 { still + 1 } else { 0 }
+        }
+        let side = w.slab.shown.id.len()
+        for i in 0..w.slab.shown.id.len() { if w.slab.shown.laid[i].w == WIDE { side = i } }
+        assert w.slab.shown.alpha[side] == 1.0
+    }
+}

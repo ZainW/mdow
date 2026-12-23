@@ -1169,6 +1169,7 @@ fn init_axes(decl: Decl, mut laid: Laid) {
 /// Reports whether the active text system uses cell-based (terminal) metrics at body font size.
 @budget(max_heap_allocs: 0)
 fn detect_cell_medium<T: TextSystem>(t: T) -> bool needs { HostTextOps } {
+    if HostTextOps.cells() is Option.Some { value } { return value }
     let body = ui.Font.body()
     is_cell_medium(text_empty(t, body), body)
 }

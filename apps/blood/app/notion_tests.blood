@@ -57,7 +57,7 @@ priv struct NotionWindow {
 }
 
 priv fn NotionWindow.open(dir: str, connect: bool) -> NotionWindow
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, notion.api.Transport, notion.ntn.Program } fails { Malformed } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, notion.api.Transport, notion.ntn.Program } fails { Malformed } {
     let env = std.sys.EnvMap.from([("TMPDIR", dir.clone()), ("HOME", dir.clone())])?
     let g = provide { std.sys.Env.Fixed(env) } { Shared.open(true, false) }
     assert data.paths.starts_with(g.notion.root(), dir)

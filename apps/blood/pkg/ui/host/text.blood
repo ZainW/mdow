@@ -465,6 +465,8 @@ service HostTextOps {
     fn line(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> Option<ui.engine.GlyphMetrics>
     fn wrap(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> Option<ui.engine.GlyphMetrics>
     fn empty(font: ui.Font) -> Option<ui.engine.GlyphMetrics>
+    /// Whether text is laid out in a terminal's cells, where that's known without measuring any.
+    fn cells() -> Option<bool>
 }
 
 /// Internal to `pkg/ui` (bare `Vis.Public` only because `priv` is file-scoped in Blood; do not call outside `pkg/ui`).
@@ -478,6 +480,9 @@ layer LiveHostText(text: ui.engine.HostText): HostTextOps needs { ui.WindowHost 
     fn empty(font: ui.Font) -> Option<ui.engine.GlyphMetrics> {
         Option.Some(text.empty(font))
     }
+    // A window is drawn in pixels. Asking for the body font's metrics to find that out would load
+    // the system's font, and Fontconfig to find it, in an app whose text is all in fonts of its own.
+    fn cells() -> Option<bool> { Option.Some(false) }
 }
 
 /// Internal to `pkg/ui` (bare `Vis.Public` only because `priv` is file-scoped in Blood; do not call outside `pkg/ui`).
@@ -491,6 +496,7 @@ layer NoHostText: HostTextOps {
     fn empty(_font: ui.Font) -> Option<ui.engine.GlyphMetrics> {
         Option.None
     }
+    fn cells() -> Option<bool> { Option.None }
 }
 
 /// Internal to `pkg/ui` (bare `Vis.Public` only because `priv` is file-scoped in Blood; do not call outside `pkg/ui`).

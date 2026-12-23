@@ -3,7 +3,7 @@ namespace mdow
 
 /// A window on `text`, saved as `name` in `dir`, tall enough to show `h` points of it.
 fn reading_rig(dir: std.r#test.TempDir, name: str, text: str, h: f32 = 800.0) -> Rig
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work } fails { Invalid, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, ui.WindowHost, Work } fails { Invalid, std.sys.IoError } {
     let path = "${dir.path()}/$name"
     std.sys.write_text(path, text)?
     let r = settings_rig(false, 1100.0, h, if h > 800.0 { .Scale1x } else { .Retina2x }, [path])?

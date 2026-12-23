@@ -85,11 +85,15 @@ test "present copies strokes and images inside its call, teardown drains the GPU
         let h: str = std.sys.Fs.read_text("pkg/ui/linux/ui_linux.h")?
         assert shell.contains("sh.core.fb.strokes.view_of(),\n        sh.core.fb.images.view_of(),")
         assert h.contains("const StrokeInst *strokes, uint64_t stroke_count,\n    const ImageInst *images, uint64_t image_count,\n    const ClipRect *clips, uint64_t clip_count,\n    uint64_t flags,")
-        assert gpu.contains("wgpuQueueWriteBuffer(g->queue, g->stroke_buf, 0, strokes, (size_t)sn * sizeof(StrokeInst));")
+        assert gpu.contains("wgpuQueueWriteBuffer(g->queue, g->stroke_buf, 0, frame->strokes, (size_t)frame->stroke_n * sizeof(StrokeInst));")
         let destroy: str = gpu[(gpu.find("void ui_gpu_destroy(UiGpu *g) {") ?? 0)..gpu.len].clone()
-        assert (destroy.find("wgpuDevicePoll(g->device, true, NULL);") ?? 99999) < (destroy.find("free(g);") ?? 0)
-        assert (destroy.find("drop_image(&g->images[i]);") ?? 99999) < (destroy.find("free(g);") ?? 0)
-        assert (destroy.find("wgpuSurfaceUnconfigure(g->surface);") ?? 99999) < (destroy.find("wgpuDeviceRelease(g->device);") ?? 99999)
+        assert (destroy.find("drop_card(g);") ?? 99999) < (destroy.find("free(g);") ?? 0)
+        // The thread getting the card ready ends before anything it writes is released.
+        assert (destroy.find("(void)join_warm(g);") ?? 99999) < (destroy.find("drop_card(g);") ?? 0)
+        let drop: str = gpu[(gpu.find("static void drop_card(UiGpu *g) {") ?? 0)..gpu.len].clone()
+        assert (drop.find("wgpuDevicePoll(g->device, true, NULL);") ?? 99999) < (drop.find("drop_image(&g->images[i]);") ?? 0)
+        assert (drop.find("drop_image(&g->images[i]);") ?? 99999) < (drop.find("DROP(device, Device);") ?? 0)
+        assert (drop.find("wgpuSurfaceUnconfigure(g->surface);") ?? 99999) < (drop.find("DROP(device, Device);") ?? 0)
         assert c.contains("xcb_connection_has_error(s->xcb)") && wl.contains("wl_display_get_error(s->wl_dpy)")
         assert wl.contains("xdg_toplevel_set_title(s->xdg_top, s->title);") && wl.contains("xdg_toplevel_set_fullscreen(s->xdg_top, NULL);")
         assert x11.contains("cm.data.data32[1] = s->net_full;")
@@ -527,7 +531,7 @@ test "LinuxShell --frames parses live_frame_limit, drives ticks until quit, and 
         let f_ix = c.find("static bool linux_cmdline_arg_complete(") ?? 0
         let f_end = c.find("static void read_cmdline(") ?? 0
         let g_ix = gpu.find("static uint64_t present_elapsed_us(") ?? 0
-        let g_end = gpu.find("uint64_t ui_gpu_render_scene(") ?? 0
+        let g_end = g_ix + (gpu[g_ix..gpu.len].find("\n}\n") ?? 0) + 3
         assert f_ix > 0 && f_end > f_ix && g_ix > 0 && g_end > g_ix
         let td = std.r#test.TempDir.with_prefix("ui_linux_live_frames")?
         defer std.r#test.TempDir.close_quiet(move td)
@@ -625,6 +629,8 @@ uint64_t ui_gpu_render_scene(
     return next_rc;
 }
 void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+bool ui_gpu_waits(UiGpu *) { return false; }
+bool ui_gpu_settle(UiGpu *) { return true; }
 void ui_gpu_set_icon_run_prefix(UiGpu *, uint32_t) {}
 UiText *ui_gpu_text(UiGpu *) { return NULL; }
 float ui_text_measure(UiText *, float, const uint8_t *, uint64_t, float, uint32_t, const uint8_t *, uint64_t) { return 0.0f; }
@@ -1963,6 +1969,8 @@ uint64_t ui_gpu_render_scene(
     return next_rc;
 }
 void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+bool ui_gpu_waits(UiGpu *) { return false; }
+bool ui_gpu_settle(UiGpu *) { return true; }
 void ui_gpu_set_icon_run_prefix(UiGpu *, uint32_t) {}
 UiText *ui_gpu_text(UiGpu *) { return NULL; }
 float ui_text_measure(UiText *, float, const uint8_t *, uint64_t, float, uint32_t, const uint8_t *, uint64_t) { return 0.0f; }
@@ -2868,7 +2876,7 @@ test "Linux shell lowers IconRun entries to centered TextRuns with safe clip/tex
 
         assert gpu.contains("uint32_t            icon_run_prefix;")
         assert gpu.contains("uint32_t ic_prefix = g->icon_run_prefix;\n    g->icon_run_prefix = 0u;")
-        assert gpu.contains("draw(rp, g->glyph_pso, ig_start, ig_count);\n        draw(rp, g->glyph_pso, g_start, g_count);")
+        assert gpu.contains("add_draw(g, DRAW_GLYPHS, ig_start, ig_count);\n        add_draw(g, DRAW_GLYPHS, g_start, g_count);")
         let sh_caller = gpu.find("shape_layer_glyphs(g->text, caller_runs, caller_rn, text_bytes, text_len, false,") ?? 0
         let sh_icon = gpu.find("shape_layer_glyphs(g->text, runs, ic_prefix, text_bytes, text_len, false,") ?? 0
         assert sh_caller > 0 && sh_icon > sh_caller
