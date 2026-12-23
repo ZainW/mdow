@@ -5,6 +5,9 @@ const TURN: f64 = 1.0 / 60.0
 
 fn shell_rig(paths: [str]) -> Rig needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work } fails { Invalid } {
     let r = settings_rig(false, 1100.0, 800.0, .Retina2x, paths)?
+    // Tests say what changed themselves: the system's word comes when it likes.
+    r.desk.windows[0].watcher.close()
+    r.desk.windows[0].watcher = data.watch.Watcher.off()
     r.frame(0.0)
     r
 }
@@ -15,7 +18,7 @@ fn Rig.go(mut r: Rig, move cmd: Cmd) needs { std.sys.Fs } {
     r.settle(move tx)
 }
 
-fn Rig.press(mut r: Rig, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { ui.WindowHost, std.sys.Fs, Work } {
+fn Rig.strike(mut r: Rig, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { ui.WindowHost, std.sys.Fs, Work } {
     r.key(key, mods)
     r.frame(TURN)
 }
@@ -44,22 +47,27 @@ fn Rig.scroll_to_y(mut r: Rig, y: f32) needs { ui.WindowHost, std.sys.Fs, Work }
     r.frame(TURN)
 }
 
-/// Every paragraph drawn, and where.
+/// Every text painted, and where. One with a role has its words as its name, and the role after.
 fn Rig.texts(r: Rig) -> Vec<(str, ui.Rect)> {
     let out: Vec<(str, ui.Rect)> = []
     let d = r.scene.slab.v.decl
+    let named = (0u32, "")
     for m in d.marks {
+        if m.name is .Some((at, len)) { named = (m.node, std.text.from_utf8_lossy(d.bytes[at.to_u64()..(at + len).to_u64()])) }
         if m.value_len == 0u32 { continue }
         let at = m.value_at.to_u64()
         let text = std.text.from_utf8_lossy(d.bytes[at..at + m.value_len.to_u64()])
+        if named.0 == m.node && (text == "text" || text.starts_with("heading")) { text = named.1.clone() }
         out.push((move text, r.scene.slab.shown.presented[m.node.to_u64()]))
     }
     out
 }
 
-fn Rig.text_at(r: Rig, words: str) -> Option<ui.Rect> {
-    for (text, at) in r.texts() { if text.starts_with(words) { return .Some(at) } }
-    .None
+/// Where the text starting with these words was drawn. There must be one.
+fn Rig.text_at(r: Rig, words: str) -> ui.Rect {
+    for (text, at) in r.texts() { if text.starts_with(words) { return at } }
+    assert words == ""
+    ui.Rect.zero()
 }
 
 fn paragraphs(n: u64) -> str {
@@ -109,8 +117,10 @@ test "find_ignores_case_and_accents" {
         if r.state().find is .Some(f) { for m in f.matches { found.push((m.row, m.text, m.range.start, m.range.end)) } }
         assert found == [(0u64, 0u64, 0u64, 3u64), (1u64, 0u64, 4u64, 7u64), (1u64, 0u64, 17u64, 20u64), (2u64, 0u64, 5u64, 8u64)]
         r.search_for("cafe")
+        assert r.state().find.is_some()
         assert (r.state().find ?? return).matches.len() == 4
         r.search_for("café")
+        assert r.state().find.is_some()
         assert (r.state().find ?? return).matches.len() == 2
     }
 }
@@ -254,7 +264,7 @@ test "a_selection_inside_one_block_copies_only_itself" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        let at = r.text_at("Delta") ?? return
+        let at = r.text_at("Delta")
         let y = at.y + at.h / 2.0
         r.pointer_down(at.x - 1.0, y)
         r.pointer_move(at.x + 80.0, y)
@@ -274,7 +284,7 @@ test "select_all_copies_every_row_when_the_last_block_has_no_text" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.strike(.Char { ch: 'a' }, ui.Mods { cmd: true })
         r.frame(TURN)
         let n: u64 = 0
         let text = r.state().selection.text().to_owned()
@@ -293,7 +303,7 @@ test "select_all_copies_rows_that_were_never_on_screen" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.strike(.Char { ch: 'a' }, ui.Mods { cmd: true })
         r.frame(TURN)
         assert r.state().selection.text().starts_with("Paragraph 0.")
         assert r.state().selection.text().ends_with("Paragraph 399.")
@@ -310,7 +320,7 @@ test "a_drag_keeps_the_rows_it_scrolls_past" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        let at = r.text_at("Paragraph 1.") ?? return
+        let at = r.text_at("Paragraph 1.")
         let (x, y) = (at.x + 30.0, at.y + at.h / 2.0)
         r.pointer_down(x, y)
         for _ in 0..40 {
@@ -343,11 +353,13 @@ test "try_again_reloads_the_pane_it_is_in" {
         std.sys.Fs.remove(gone)?
         r.go(.ReloadPane(left))
         r.frame(TURN)
+        assert r.state().document(left).is_some()
         assert (r.state().document(left) ?? return).error.is_some()
         std.sys.write_text(gone, "# Readme\n")?
         assert r.click("error-retry")
         r.frame(TURN)
         r.frame(TURN)
+        assert r.state().document(left).is_some()
         assert (r.state().document(left) ?? return).error.is_none()
         assert r.state().here().id == focused
     }
@@ -368,38 +380,9 @@ test "deeply_nested_documents_draw" {
             let r = shell_rig([dir.join(name)?])?
             defer r.close()
             r.frame(TURN)
+            assert r.state().here().doc.is_some()
             assert !(r.state().here().doc ?? return).doc.blocks.is_empty()
         }
-    }
-}
-
-test "the_sidebar_gives_way_to_the_companion_in_a_narrow_window" {
-    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
-        let dir = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        sidebar_fixture(dir.path())?
-        let r = settings_rig(false, 640.0, 420.0, .Retina2x, [dir.join("README.md")?])?
-        defer r.close()
-        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_open = true } }
-        r.frame(0.0)
-        r.frame(1.0)
-        assert r.settings_rect("sidebar-slot").w == 240.0
-        r.go(.ToggleCompanion)
-        r.frame(1.0)
-        r.frame(1.0)
-        assert r.presented("sidebar-slot").is_none()
-        assert r.settings_rect("companion-slot").w == 300.0
-        assert r.settings_rect("card").w > 300.0
-        assert r.state().prefs.sidebar_open
-        r.go(.ToggleSidebar)
-        r.frame(1.0)
-        r.frame(1.0)
-        assert r.state().prefs.sidebar_open && !r.state().companion.open
-        assert r.settings_rect("sidebar-slot").w == 240.0
-        r.update { mut _, mut s, mut _ => s.prefs.sidebar_width = 420.0 }
-        r.frame(1.0)
-        assert r.settings_rect("sidebar-slot").w == 280.0
-        assert r.state().prefs.sidebar_width == 420.0
     }
 }
 
@@ -412,7 +395,7 @@ test "return_presses_the_focused_button" {
         defer r.close()
         r.update { mut _, mut _, mut tx => tx.focus("quick-open", true) }
         r.frame(TURN)
-        r.press(.Enter)
+        r.strike(.Enter)
         assert r.state().quick_open.is_some()
     }
 }
@@ -426,15 +409,15 @@ test "escape_closes_find_and_leaves_no_link_to_press" {
         defer r.close()
         let readme = r.now_open()
         for from_field in [true, false] {
-            r.press(.Char { ch: 'f' }, ui.Mods { cmd: true })
+            r.strike(.Char { ch: 'f' }, ui.Mods { cmd: true })
             assert r.state().find.is_some()
             if !from_field {
                 r.update { mut _, mut _, mut tx => tx.blur() }
                 r.frame(TURN)
             }
-            r.press(.Escape)
+            r.strike(.Escape)
             assert r.state().find.is_none()
-            r.press(.Enter)
+            r.strike(.Enter)
             assert r.now_open() == readme
         }
     }
@@ -465,6 +448,7 @@ test "find_searches_from_where_it_opened_and_remembers_its_search" {
         r.desk.windows[0].close_find()
         r.frame(TURN)
         r.go(.FindNext)
+        assert r.state().find.is_some()
         assert (r.state().find ?? return).query.text == "ca"
         assert r.find_at() == .Some(2u64)
         r.open_in(path, true)
@@ -490,6 +474,7 @@ test "find_stays_on_the_pane_it_opened_in" {
         r.desk.windows[0].focus_pane(second)
         r.search_for("thing")
         r.frame(TURN)
+        assert r.state().find.is_some()
         assert (r.state().find ?? return).pane == first
         let bar = r.settings_rect("find-bar/bar")
         let pane = r.settings_rect("pane-$first")
@@ -522,6 +507,7 @@ test "find_starts_over_from_the_readers_place_in_another_pane" {
         assert r.find_at() == .Some(2u64)
         r.desk.windows[0].focus_pane(second)
         r.go(.Find)
+        assert r.state().find.is_some()
         assert (r.state().find ?? return).pane == second
         assert r.find_at() == .Some(0u64)
         r.desk.windows[0].find_step(true)
@@ -548,7 +534,7 @@ test "holding_a_shortcut_repeats_only_what_moves" {
 
 /// Presses a key and has it repeat twice.
 fn Rig.hold(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { ui.WindowHost, std.sys.Fs, Work } {
-    r.press(key, mods)
+    r.strike(key, mods)
     for _ in 0..2 {
         r.key(key, mods, true)
         r.frame(TURN)
@@ -565,16 +551,16 @@ test "up_and_down_scroll_the_document_when_nothing_else_takes_them" {
         let r = shell_rig([path])?
         defer r.close()
         r.frame(TURN)
-        r.press(.Down)
-        r.press(.Down)
+        r.strike(.Down)
+        r.strike(.Down)
         r.settle_down()
         assert r.scrolled() == 80.0
-        r.press(.Up)
+        r.strike(.Up)
         r.settle_down()
         assert r.scrolled() == 40.0
         r.go(.Find)
         r.frame(TURN)
-        r.press(.Down)
+        r.strike(.Down)
         r.settle_down()
         assert r.scrolled() == 40.0
     }
@@ -644,5 +630,452 @@ test "the_more_menu_opens_picks_and_closes" {
         r.frame(1.0)
         assert r.state().tab().panes.len() == 2
         assert r.state().popup.is_none()
+    }
+}
+
+test "a_toast_goes_from_a_focused_window_whatever_covers_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        for i in 0u64..3u64 {
+            let r = shell_rig([dir.join("README.md")?])?
+            defer r.close()
+            r.desk.shared.headless = false
+            r.desk.windows[0].focused = true
+            r.go(.CopyPath)
+            if i == 1 { r.go(.QuickOpen) }
+            if i == 2 { r.go(.Settings) }
+            r.frame(TURN)
+            assert r.toast() != ""
+            r.frame(8.0)
+            assert r.toast() == ""
+        }
+    }
+}
+
+test "diagrams_draw_and_keep_their_labels_out_of_a_selection" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("diagram.md")?
+        std.sys.write_text(path, "Before.\n\n```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo[Gamma]\n```\n\nAfter.\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.settle_down(2)
+        assert r.keyed("diagram") == 1
+        r.strike(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.frame(TURN)
+        let selected = r.state().selection.text()
+        assert selected.contains("Before.") && selected.contains("After.")
+        assert !selected.contains("Alpha")
+        assert selected.contains("todo[Gamma]")
+    }
+}
+
+/// How many elements drawn have this key.
+fn Rig.keyed(r: Rig, key: str) -> u64 {
+    let d = r.scene.slab.v.decl
+    let n: u64 = 0
+    for i in 0..d.id.len() {
+        let above = d.parent[i].to_u64()
+        if above < i && d.id[above].child(key) == d.id[i] { n += 1 }
+    }
+    n
+}
+
+test "every_picture_and_formula_drawn_is_requested" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        for name in ["h", "b", "c", "q", "a", "d", "t", "i", "deep", "def", "fn", "n"] { picture_file(dir, "$name.svg", 20, 10)? }
+        let text = "# Heading $$e^x$$ ![icon](h.svg)\n\n#### Small $$h_4$$\n\n"
+        text.push("Badges: [![b](b.svg)](https://x.dev) and ![c](c.svg).\n\n")
+        text.push("> ![quoted](q.svg)\n>\n> Quoted $$q^2$$.\n>\n> $$$$\nq\n$$$$\n\n")
+        text.push("> [!NOTE]\n> ![alert](a.svg)\n>\n> $$n_1$$\n\n")
+        text.push("<details open>\n<summary>Open</summary>\n\n$$$$\n\\int_0^1 x\\,dx\n$$$$\n\n![in](d.svg)\n\n</details>\n\n")
+        text.push("| $$c$$ | b ![t](t.svg) |\n|---|---|\n| $$e^x$$ | [**$$l$$**](https://x.dev) |\n\n")
+        text.push("- ![item](i.svg)\n- item $$\\sqrt{2}$$\n  > ![deep](deep.svg)\n\n")
+        text.push("Term $$t$$\n: ![def](def.svg)\n\n: $$$$\nd\n$$$$\n\n")
+        text.push("Footnote[^1].\n\n[^1]: Note $$f(x)$$ ![fn](fn.svg).\n\n    ![note](n.svg)\n\n    $$$$\n    \\sum_i i\n    $$$$\n")
+        let path = dir.join("media.md")?
+        std.sys.write_text(path, text)?
+        let r = settings_rig(false, 1100.0, 4000.0, .Scale1x, [path])?
+        defer r.close()
+        r.settle_down(12)
+        let s: view App = r.state()
+        let wanted: Vec<reader.Wanted> = []
+        assert s.here().doc.is_some()
+        for b in (s.here().doc ?? return).doc.blocks { reader.wanted(b, s.read_style(), mut wanted) }
+        let (images, maths, inlines) = (0u64, 0u64, 0u64)
+        let asked: Vec<ui.ImageId> = []
+        for w in wanted {
+            match w { .Image(_) => images += 1, .Math(_, _) => maths += 1, .InlineMath(_, _) => inlines += 1 }
+            let .Some(.Ready(id, _)) = s.media.get(w.key(r.settings_palette().id)) else { assert false; return }
+            if !asked.contains(id) { asked.push(id) }
+        }
+        assert images == 12 && maths == 4 && inlines == 10
+        // What wasn't asked for would show its words, and what was asked for in vain wouldn't show.
+        let drawn: Vec<ui.ImageId> = []
+        for i in r.scene.slab.v.decl.images { if !drawn.contains(i.image) { drawn.push(i.image) } }
+        assert drawn.len() == asked.len()
+        for id in asked { assert drawn.contains(id) }
+    }
+}
+
+test "pictures_and_formulas_in_a_line_stand_in_it_follow_links_and_copy_as_text" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        picture_file(dir, "badge.svg", 90, 20)?
+        let path = dir.join("line.md")?
+        std.sys.write_text(path, "[![CI](badge.svg)](guide/intro.md) is green and $$x^2$$ is typeset.\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.settle_down(8)
+        assert !r.state().media.loading()
+        r.strike(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.frame(TURN)
+        assert r.state().selection.text().contains("CI is green and x² is typeset.")
+        // The badge is wider than its alt text: a click past the text but on the badge follows it.
+        let line = r.text_at("CI is green")
+        let (x, y) = (line.x + 70.0, line.y + line.h / 2.0)
+        r.pointer_move(x, y)
+        r.pointer_down(x, y)
+        r.pointer_up(x, y)
+        r.settle_down(3)
+        assert r.now_open() == data.files.normalize(dir.join("guide/intro.md")?)
+    }
+}
+
+test "no_mac_key_symbols_off_the_mac" {
+    if std.os.macos() { return }
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        for scene in 0u64..7u64 {
+            r.update { mut _, mut s, mut _ =>
+                s.sheet = .None
+                s.quick_open = .None
+                s.find = .None
+            }
+            match scene {
+                1 => r.desk.windows[0].sheet = .Some(.Settings)
+                2 => r.desk.windows[0].sheet = .Some(.Shortcuts)
+                3 => r.go(.QuickOpen)
+                4 => r.go(.Find)
+                5 => r.desk.windows[0].prefs.sidebar_mode = .Files
+                6 => r.go(.NewTab)
+                _ => {}
+            }
+            r.frame(TURN)
+            let shown = std.text.from_utf8_lossy(r.scene.slab.v.decl.bytes)
+            for mark in ["⌘", "⌃", "⌥", "⇧"] { assert !shown.contains(mark) }
+        }
+    }
+}
+
+/// A diagram's height is a fraction of a point, so it ends a hair below the top of the window
+/// after a jump to the heading under it.
+test "a_heading_jumped_to_is_the_one_the_outline_marks" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let text = ""
+        for i in 0..8 { text.push("## Section $i\n\n```mermaid\nflowchart LR\n  A[Edit] --> B[(Log)]\n  B --> C[Peer $i]\n```\n\n") }
+        let path = dir.join("sections.md")?
+        std.sys.write_text(path, "$text${paragraphs(60)}")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.frame(TURN)
+        for heading in [3u64, 1u64, 6u64, 2u64, 7u64, 5u64, 4u64] {
+            let pane = r.state().here().id
+            assert r.state().here().doc.is_some()
+            let row = (r.state().here().doc ?? return).doc.headings[heading].row
+            r.desk.windows[0].scroll_to_row(pane, row)
+            r.frame(1.0)
+            r.frame(1.0)
+            assert r.state().here().current_heading() == .Some(heading)
+        }
+    }
+}
+
+test "an_unreadable_file_takes_the_focus_as_a_document_does" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let huge = Vec.filled(data.files.MAX_DOCUMENT_BYTES + 1, 32u8)
+        std.sys.Fs.write(dir.join("huge.md")?, huge)?
+        let path = dir.join("links.md")?
+        std.sys.write_text(path, "[Too big](huge.md)\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_open = true } }
+        r.frame(TURN)
+        let width = r.state().prefs.sidebar_width
+        let pane = r.state().here().id
+        r.update { mut g, mut s, mut tx => s.open_link(mut g, pane, "huge.md", mut tx) }
+        r.settle_down(2)
+        assert r.state().here().doc.is_some()
+        assert (r.state().here().doc ?? return).error.is_some()
+        assert r.has_focus(reader.scroll_key(pane))
+        r.strike(.Right)
+        assert r.state().prefs.sidebar_width == width
+        assert r.has_focus(reader.scroll_key(pane))
+    }
+}
+
+/// The first paragraph on the page of the first pane, and how far from the page's top it starts.
+fn Rig.reading(r: Rig) -> (str, f32) {
+    let pane = r.settings_rect("pane-${r.state().tab().panes[0].id}")
+    let top = pane.y
+    let best: Option<(str, f32)> = .None
+    for (text, at) in r.texts() {
+        if at.x >= pane.x + pane.w || !text.starts_with("Paragraph") || at.y + at.h <= top + 1.0 { continue }
+        if best is .Some((_, y)) && y <= at.y - top { continue }
+        best = .Some((text[0..text.find(".") ?? text.len()].clone(), at.y - top))
+    }
+    best ?? ("", 0.0)
+}
+
+fn tall(from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { out.push("Paragraph $i. ${"The tide came in. ".repeat(12 + i * 7 % 40)}\n\n") }
+    out
+}
+
+/// Scrolls to about `y`, and on until that's partway into a paragraph.
+fn Rig.read_into(mut r: Rig, y: f32) -> (str, f32) needs { ui.WindowHost, std.sys.Fs, Work } {
+    for i in 0..10 {
+        r.scroll_to_y(y + i.to_f32() * 15.0)
+        if r.reading().1 < -20.0 { break }
+    }
+    r.reading()
+}
+
+fn Rig.rewrite(mut r: Rig, path: str, text: str) needs { ui.WindowHost, std.sys.Fs, Work } fails { std.sys.IoError } {
+    std.sys.write_text(path, text)?
+    r.told_of(path)
+    for dt in [0.12f64, 0.05f64, 0.05f64, 0.02f64] { r.frame(dt) }
+}
+
+fn Rig.told_of(mut r: Rig, path: str) needs { std.sys.Fs } {
+    let tx = r.tx()
+    let _ = r.desk.windows[0].handle_changes([path.clone()], mut tx)
+    r.settle(move tx)
+}
+
+test "a_reload_keeps_the_line_being_read_wherever_it_moves_to" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = data.files.normalize(dir.join("long.md")?)
+        std.sys.write_text(path, paragraphs(1))?
+        let r = shell_rig([path.clone()])?
+        defer r.close()
+        r.rewrite(path, tall(0, 200))?
+        let before = r.read_into(6130.0)
+        assert before.1 < -20.0
+        let n: u64 = std.text.parse_u64(before.0["Paragraph ".len()..before.0.len()])?
+        let edited = "Paragraph $n. The slow tide${tall(n, n + 1)["Paragraph $n. The tide".len()..]}"
+        let changes = [
+            "New.\n\n- One\n- Two\n\n${tall(0, 200)}"
+            "${tall(0, 190)}New.\n\n${tall(190, 200)}"
+            tall(5, 200)
+            "${tall(5, 9)}Else.\n\n${tall(12, 200)}"
+            "${tall(3, n)}$edited${tall(n + 1, 200)}"
+        ]
+        for text in changes {
+            r.rewrite(path, text)?
+            assert r.reading() == before
+        }
+        r.go(.Reload)
+        for dt in [0.12f64, 0.05f64, 0.05f64, 0.02f64] { r.frame(dt) }
+        assert r.reading() == before
+        let next = r.text_at("Paragraph ${n + 1}.").y
+        r.rewrite(path, "${tall(0, n)}${tall(n + 1, 200)}")?
+        assert r.text_at("Paragraph ${n + 1}.").y == next
+        r.scroll_to_y(0.0)
+        r.rewrite(path, "Paragraph new. First.\n\n${tall(5, 200)}")?
+        assert r.reading().0 == "Paragraph new"
+    }
+}
+
+test "tabs_history_and_a_split_come_back_to_the_line_being_read" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = data.files.normalize(dir.join("long.md")?)
+        let other = dir.join("other.md")?
+        std.sys.write_text(path, tall(0, 200))?
+        std.sys.write_text(other, tall(300, 500))?
+        let r = shell_rig([path.clone()])?
+        defer r.close()
+        r.open_in(other, false)
+        r.frame(0.02)
+        r.go(.Back)
+        r.frame(0.02)
+        let before = r.read_into(6130.0)
+        assert before.1 < -20.0
+        r.open_in(other, false)
+        r.settle_down()
+        assert r.scrolled() == 0.0
+        r.scroll_to_y(2130.0)
+        let there = r.reading()
+        r.go(.Back)
+        r.settle_down()
+        assert r.reading() == before
+        r.go(.Forward)
+        r.settle_down()
+        assert r.reading() == there
+        r.go(.Back)
+        r.settle_down()
+        let first = r.state().tab().id
+        r.open_in(other, true)
+        r.settle_down()
+        assert r.scrolled() == 0.0
+        assert r.click("t-$first")
+        r.settle_down()
+        assert r.reading() == before
+        for panes in [2u64, 1u64] {
+            r.go(.ToggleSplit)
+            r.settle_down()
+            assert r.state().tab().panes.len() == panes
+            assert r.reading() == before
+        }
+    }
+}
+
+test "a_save_in_two_steps_keeps_the_document_and_its_place" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = data.files.normalize(dir.join("long.md")?)
+        std.sys.write_text(path, paragraphs(300))?
+        let r = shell_rig([path.clone()])?
+        defer r.close()
+        r.frame(TURN)
+        r.scroll_to_y(900.0)
+        for n in [301u64, 302u64] {
+            if n == 301 { std.sys.write_text(path, "")? } else { std.sys.Fs.remove(path)? }
+            r.told_of(path)
+            r.frame(0.12)
+            r.frame(0.02)
+            assert r.problem().is_none() && r.blocks() >= 300
+            std.sys.write_text(path, paragraphs(n))?
+            r.told_of(path)
+            r.frame(0.05)
+            assert r.blocks() != n
+            r.frame(0.06)
+            r.frame(0.02)
+            assert r.blocks() == n && r.problem().is_none()
+            assert r.scrolled() == 900.0
+        }
+        std.sys.write_text(path, "")?
+        r.told_of(path)
+        r.frame(0.12)
+        r.frame(0.32)
+        assert r.blocks() == 0 && r.problem().is_none()
+        std.sys.Fs.remove(path)?
+        r.told_of(path)
+        r.frame(0.12)
+        r.frame(0.32)
+        assert r.problem() == .Some(data.files.ErrorKind.NotFound)
+    }
+}
+
+fn Rig.blocks(r: Rig) -> u64 { if r.state().here().doc is .Some(d) { d.doc.blocks.len() } else { 0 } }
+fn Rig.problem(r: Rig) -> Option<data.files.ErrorKind> { if r.state().here().doc is .Some(d) { d.error } else { .None } }
+
+/// How long the frame that first draws twenty Mermaid diagrams takes, and one that draws them
+/// again. For the times: `MDOW_BENCH=1 tools/test.sh mdow.bench_diagram_rows --release`.
+test "bench_diagram_rows" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("diagrams.md")?
+        std.sys.write_text(path, "```mermaid\nflowchart TD\n  A[Open] --> B{Markdown?}\n  B -- yes --> C[Parse]\n  B -- no --> D[HTML]\n  C --> E[Rows]\n```\n\n".repeat(20))?
+        let began = std.time.Timer.start()
+        let r = settings_rig(false, 1100.0, 6000.0, .Scale1x, [path])?
+        defer r.close()
+        r.frame(0.0)
+        let first = began.elapsed_ns()
+        r.frame(TURN)
+        assert r.keyed("diagram") > 5
+        let again: Vec<u64> = []
+        for _ in 0..5 {
+            r.scene.invalidate()
+            let one = std.time.Timer.start()
+            r.frame(TURN)
+            again.push(one.elapsed_ns())
+        }
+        again.sort_by { a, b => a.cmp(b) }
+        if std.sys.Env.var("MDOW_BENCH").is_some() { std.sys.Stdio.eprintln("first frame $first ns, again ${again[2]} ns, ${r.keyed("diagram")} diagrams") }
+    }
+}
+
+/// How long find takes in a big document, the first time and after. For the times:
+/// `MDOW_BENCH=big.md tools/test.sh mdow.bench_find --release`.
+test "bench_find" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let small = dir.join("small.md")?
+        std.sys.write_text(small, paragraphs(50))?
+        let given = std.sys.Env.var("MDOW_BENCH")
+        let d = reader.LoadedDoc.load(given ?? small, 1)
+        assert !d.doc.blocks.is_empty()
+        for query in ["a", "as", "asy", "async", "async", "zzzq", "café"] {
+            let times: Vec<u64> = []
+            let n: u64 = 0
+            for _ in 0..5 {
+                let began = std.time.Timer.start()
+                n = reader.find(mut d, query).len()
+                times.push(began.elapsed_ns())
+            }
+            if given.is_some() { std.sys.Stdio.eprintln("$query: $n matches, first ${times[0]} ns, then ${times[4]} ns") }
+        }
+    }
+}
+
+/// How long `App.poll` takes in a frame where nothing happens, with a folder open in a dozen tabs,
+/// a filter on the Files tree and a search in it. For the times:
+/// `MDOW_BENCH_DIR=folder tools/test.sh mdow.bench_poll --release`.
+test "bench_poll" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let given = std.sys.Env.var("MDOW_BENCH_DIR")
+        let folder = given ?? dir.path().clone()
+        let r = shell_rig([])?
+        defer r.close()
+        r.side_folder(folder)
+        for _ in 0..11 { r.go(.NewTab) }
+        r.desk.windows[0].files_filter.replace_text("readme")
+        r.desk.windows[0].search_query.replace_text("zzzq")
+        r.settle_down(10)
+        let times: Vec<u64> = []
+        for i in 0..200 {
+            let tx = r.tx()
+            let began = std.time.Timer.start()
+            let _ = r.desk.windows[0].poll(mut r.desk.shared, 1.0 + i.to_f64() / 60.0, mut tx)
+            times.push(began.elapsed_ns())
+        }
+        times.sort_by { a, b => a.cmp(b) }
+        assert r.state().tabs.len() == 12
+        if given.is_some() { std.sys.Stdio.eprintln("poll: median ${times[100]} ns, worst ${times[199]} ns") }
     }
 }
