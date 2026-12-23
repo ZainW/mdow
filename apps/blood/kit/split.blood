@@ -70,8 +70,7 @@ pub struct EdgeLook {
 
 /// An edge that reserves `handle` points and sends points, whether dragged or moved by keys.
 pub fn panel_edge<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, value: f32, look: EdgeLook, wrap: SplitAct -> Msg) {
-    let hot = v.style(ui.Style { hover_bg: .Some(p.accent_soft), pressed_bg: .Some(p.accent_soft) })
-    v.row(key, ui.Box { w: .Fixed(look.handle), h: .Fill, justify: .Center, style: hot }) { mut v =>
+    v.row(key, ui.Box { w: .Fixed(look.handle), h: .Fill, justify: .Center }) { mut v =>
         v.on_drag { d =>
             .Some(wrap(match d.kind {
                 .Start => .Begin(value)
@@ -81,7 +80,7 @@ pub fn panel_edge<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, value: f32, lo
             }))
         }
         if look.divider is .Some(line) {
-            let st = v.style(ui.Style { bg: .Some(line), hover_bg: .Some(p.accent), inherit_hover: true })
+            let st = v.style(ui.Style { bg: .Some(line), pressed_bg: .Some(p.accent), inherit_hover: true })
             v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: st })
             v.decorative()
         }

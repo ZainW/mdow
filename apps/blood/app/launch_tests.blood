@@ -1,0 +1,51 @@
+namespace mdow.launch
+
+priv fn runtime(dir: str, token: str) -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([("XDG_RUNTIME_DIR", dir.clone()), ("XDG_ACTIVATION_TOKEN", token.clone())])?
+}
+
+test "a second launch hands over its files, its folder and its leave to come forward" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let .First(.Some(door)) = provide { std.sys.Env.Fixed(runtime(temp.path(), "")?) } { claim([], "/") } else { assert false; return }
+        let dir = temp.path().clone()
+        std.sys.write_text("$dir/a b.md", "")?
+        std.sys.write_text("$dir/x.md", "")?
+        let second = runtime(temp.path(), "leave")?
+        let (got, handed) = scope {
+            let waiting = fork { door.next() }
+            let said = provide { std.sys.Env.Fixed(second.clone()) } { claim(["a b.md", "$dir/x.md", "gone.md"], dir) }
+            (waiting.join_ok(), said is .Handed)
+        }
+        assert handed
+        let .Some(l) = got else { assert false; return }
+        assert l.token == "leave"
+        assert l.paths == ["$dir/a b.md", "$dir/x.md"].to_vec()
+        // A knock, as the app gives itself on its way out, opens nothing.
+        let path = door.path()
+        let none = scope {
+            let waiting = fork { door.next() }
+            knock(path)
+            waiting.join_ok()
+        }
+        assert none.is_none()
+        door.close()
+    }
+}
+
+test "the name is free again after its owner has gone, even one that crashed" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { std.sys.Env.Fixed(runtime(temp.path(), "")?) } {
+            let .First(.Some(a)) = claim([], "/") else { assert false; return }
+            // Its socket's file stays when a process is killed.
+            std.sys.Net.close_quiet(std.os.from_raw(a.listener))
+            let .First(.Some(b)) = claim([], "/") else { assert false; return }
+            b.close()
+            assert claim([], "/") is .First(.Some(_))
+        }
+        provide { std.sys.Env.Fixed(runtime("", "")?) } { assert claim([], "/") is .First(.None) }
+    }
+}

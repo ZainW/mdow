@@ -23,6 +23,8 @@ pub struct Table {
     priv pending: Vec<(u64, Vec<str>)> = []
     /// The Settings or Keyboard Shortcuts window asked for.
     priv panels: Vec<mdow.Sheet> = []
+    /// Windows wanted in front.
+    priv front: Vec<u64> = []
     priv order: u64 = 1
     priv next: u64 = FIRST_OTHER
 }
@@ -68,7 +70,7 @@ pub fn Table.take(mut t: Table, id: u64) -> Vec<mdow.Cmd> {
 }
 
 /// Whether a command waits for a window to run it.
-pub fn Table.waiting(t: Table) -> bool { !t.queue.is_empty() || !t.pending.is_empty() || !t.panels.is_empty() }
+pub fn Table.waiting(t: Table) -> bool { !t.queue.is_empty() || !t.pending.is_empty() || !t.panels.is_empty() || !t.front.is_empty() }
 
 /// Asks for another document window, with `paths` in it, and says what it will be known by.
 pub fn Table.open_new(mut t: Table, move paths: Vec<str>) -> u64 {
@@ -84,6 +86,11 @@ pub fn Table.take_pending(mut t: Table) -> Vec<(u64, Vec<str>)> { std.mem.take(m
 pub fn Table.open_panel(mut t: Table, kind: mdow.Sheet) { t.panels.push(kind) }
 
 pub fn Table.take_panels(mut t: Table) -> Vec<mdow.Sheet> { std.mem.take(mut t.panels) }
+
+/// Asks for an open window in front.
+pub fn Table.bring_forward(mut t: Table, id: u64) { t.front.push(id) }
+
+pub fn Table.take_front(mut t: Table) -> Vec<u64> { std.mem.take(mut t.front) }
 
 pub fn panel_id(kind: mdow.Sheet) -> u64 {
     match kind {

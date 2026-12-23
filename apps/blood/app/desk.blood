@@ -22,6 +22,7 @@ pub struct Desk {
     /// Windows to bring forward, with what the compositor gave for it.
     raise: Vec<(u64, str)> = []
     links: Vec<Link> = []
+    perf: mdow.perf.Perf = mdow.perf.Perf {}
 }
 
 /// A document window's size, where the screen has room.
@@ -43,7 +44,7 @@ pub fn Desk.on(mut d: Desk, move e: Event, mut tx: Tx) needs { std.sys.Fs } {
 /// Opens the windows handlers asked for. The ids of those that were open already and are wanted in
 /// front.
 pub fn Desk.open_asked(mut d: Desk) -> Vec<u64> needs { std.sys.Fs } {
-    let raise: Vec<u64> = []
+    let raise = d.shared.windows.take_front()
     for (id, paths) in d.shared.windows.take_pending() { d.open(id, paths) }
     for kind in d.shared.windows.take_panels() {
         let id = mdow.windows.panel_id(kind)

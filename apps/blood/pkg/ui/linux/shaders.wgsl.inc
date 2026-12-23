@@ -77,6 +77,7 @@ struct ClipRect {
 @group(0) @binding(5) var<storage, read> images: array<ImageInst>;
 @group(0) @binding(6) var atlas: texture_2d<f32>;
 @group(0) @binding(7) var atlas_samp: sampler;
+@group(0) @binding(9) var color_atlas: texture_2d<f32>;
 @group(1) @binding(0) var image_tex: texture_2d<f32>;
 @group(1) @binding(1) var image_samp: sampler;
 
@@ -264,7 +265,10 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
     // opaque panes keep alpha 1.0 with no translucent AA seams.
     var fill_cov = clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);
     if (max_rad <= 0.01) {
-        fill_cov = select(0.0, 1.0, abs(p.x) <= half_sz.x && abs(p.y) <= half_sz.y);
+        // Half open, so an edge on a pixel's centre belongs to one side: a hairline that starts
+        // between two pixels is one pixel thick, not two.
+        let q0 = p - vec2<f32>(0.002);
+        fill_cov = select(0.0, 1.0, all(q0 >= -half_sz) && all(q0 < half_sz));
     }
     // Vibrancy hole (kind 1): handled via vibrancy_fs + vibrancy_pso; discard zero-cov fallback here.
     if (q.kind == 1u) {
@@ -501,6 +505,13 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
             let edge = min(in.pt.y - box.y, box.y + box.w - in.pt.y);
             coverage_scale = coverage_scale * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
         }
+    }
+    if (pol == 3u) {
+        // A glyph of its own colours, already premultiplied, takes only the run's alpha. In motion
+        // each pixel takes the nearest texel.
+        if (any(in.cell < in.frac) || any(in.cell - in.frac > in.size)) { discard; }
+        let step = in.frac / vec2<f32>(textureDimensions(color_atlas));
+        return textureSampleLevel(color_atlas, atlas_samp, in.uv - step, 0.0) * (in.color.a * coverage_scale);
     }
     var cov = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r;
     if (in.frac.x > 0.0 || in.frac.y > 0.0) {

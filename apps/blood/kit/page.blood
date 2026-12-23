@@ -25,6 +25,8 @@ pub struct RowsLook {
     pub sizing: u64 = 0
     /// What a screen reader calls it.
     pub label: str = ""
+    /// Rows show the pointer is over them (`Rows.over`): crossing into another draws again.
+    pub rows_light: bool = false
     pub ink: kit.PageInk
 }
 
@@ -56,14 +58,17 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
     let across: Vec<kit.Across> = []
     let current: Option<(u32, u32, f32, f32)> = .None
     let node = ui.Id.none()
+    let scale = v.font_box(kit.sans(13.0, 400.0).font()).scale
     v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        let clip = v.style(ui.Style { clip_children: true })
-        v.list("rows", ui.Box { w: .Fill, h: .Fill, style: clip }, at) { mut v =>
+        v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             node = v.scope_id()
             if !look.label.is_empty() { v.name(look.label) }
             for i in first..end {
                 let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under }
-                v.col_ix(l.names[i].to_u64(), ui.Box { w: .Fill, h: .Hug }) { mut v => row(mut v, mut pen, kept, i) }
+                // Drawn from a whole pixel, as the letters are, so a line under them stays one pixel.
+                let y = pt(l.heights.top(i) - l.heights.top(top) - within)
+                let nudge = v.style(ui.Style { offset_y: std.f32.round(y * scale) / scale - y })
+                v.col_ix(l.names[i].to_u64(), ui.Box { w: .Fill, h: .Hug, style: nudge }) { mut v => row(mut v, mut pen, kept, i) }
                 for t in move pen.texts { texts.push(move t) }
                 for a in pen.across { across.push(a) }
                 if pen.current.is_some() { current = pen.current }
@@ -118,7 +123,7 @@ fn Rows.text_near(l: kit.Rows, x: f32, y: f32) -> Option<(u64, f32, f32)> {
         }
         let (px, py) = (x - t.x, y - top - t.y)
         let down = if py < 0.0 { -py } else { std.num.max<f32>(py - t.laid.tall, 0.0) }
-        let side = if px < 0.0 { -px } else { std.num.max<f32>(px - t.laid.width, 0.0) }
+        let side = if px < 0.0 { -px } else { std.num.max<f32>(px - t.laid.right, 0.0) }
         let far = down * 4096.0 + side
         if far < least {
             least = far
@@ -167,6 +172,15 @@ fn Rows.across_at(l: kit.Rows, x: f32, y: f32) -> Option<u64> {
     .None
 }
 
+/// The row at `y` of the view.
+fn Rows.row_at(l: kit.Rows, y: f32) -> Option<u32> {
+    let at = l.at() + units(y)
+    if y < 0.0 || at >= l.heights.total() { return .None }
+    let (first, end) = l.built(l.row, l.within, l.view)
+    for i in first..end { if at < l.heights.top(i + 1) { return .Some(l.names[i]) } }
+    .None
+}
+
 fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.RowsLook, send: |move kit.PageAct| -> Msg) {
     v.on_input { move e =>
         match e.kind {
@@ -188,11 +202,17 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                     return ui.Reply.Send(send(.Selection(.Drag { from, to, x: e.x, y: e.y })))
                 }
                 let what = l.what_is_at(e.x, e.y)
-                if what == l.under { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what }))) }
+                let row: Option<u32> = if look.rows_light { l.row_at(e.y) } else { .None }
+                if what == l.under && row == l.over { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what, row, at: l.link_box(what, e) }))) }
             }
             .Up { button: _ } => ui.Reply.Send(send(.Selection(.Release)))
             .Cancel => ui.Reply.Send(send(.Selection(.Release)))
-            .Leave => if l.under == kit.Under.Page { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what: kit.Under.Page }))) }
+            .Leave => {
+                // Onto a button in a row is still over the row.
+                let within = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
+                let row: Option<u32> = if look.rows_light && within { l.row_at(e.y) } else { .None }
+                if l.under == kit.Under.Page && row == l.over { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what: kit.Under.Page, row }))) }
+            }
             .Wheel { dx, dy, precise } => {
                 let side = if e.mods.shift && dx == 0.0 { dy } else { dx }
                 if std.f32.abs(side) > std.f32.abs(dy) || e.mods.shift {
@@ -207,7 +227,29 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
     }
 }
 
-fn Rows.link_to(l: kit.Rows, what: kit.Under) -> str {
+/// Where the line of a link that the pointer is on stands in the window.
+fn Rows.link_box(l: kit.Rows, what: kit.Under, e: ui.InputEvent) -> ui.Rect {
+    let .Link(_, _, link) = what else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let .Some((i, px, py)) = l.text_near(e.x, e.y) else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let t: view kit.RowText = l.texts[i]
+    let to = t.links[link.to_u64()]
+    let line = line_at(t.laid, py)
+    let x0: f32 = 1.0e9
+    let x1: f32 = 0.0
+    for s in t.laid.segs {
+        if s.line != line || s.from < to.from.to_u64() || s.from >= to.to_byte.to_u64() { continue }
+        x0 = std.num.min<f32>(x0, s.x)
+        x1 = std.num.max<f32>(x1, s.x + s.w)
+    }
+    let row = t.laid.rows[line.to_u64()]
+    ui.Rect.new(e.rect.x + e.x - px + x0, e.rect.y + e.y - py + row.top, x1 - x0, row.h)
+}
+
+/// What the pointer was over last.
+pub fn Rows.over(l: kit.Rows) -> kit.Under { l.under }
+
+/// The target of the link `what` is, or nothing.
+pub fn Rows.link_to(l: kit.Rows, what: kit.Under) -> str {
     let .Link(name, index, link) = what else { return "" }
     let i = rows_text(l, name, index)
     if i < l.texts.len() && link.to_u64() < l.texts[i].links.len() { l.texts[i].links[link.to_u64()].to.clone() } else { "" }
@@ -228,14 +270,19 @@ pub fn key_act(key: ui.KeyIn, mods: ui.Mods, now: u64) -> Option<kit.RowsAct> {
     }
 }
 
+priv const BAR_FADE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.14, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.28, bounce: 0.0 } }
+priv const BAR_WIDEN: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.12, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.12, bounce: 0.0 } }
+
+/// The bar over the page's right edge: unseen until the page is scrolled or the pointer is on it.
 fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move kit.PageAct| -> Msg) {
     let (y, h) = l.thumb()
     if h == 0.0 { return }
-    let wide: f32 = if l.bar.over || l.bar.held { 10.0 } else { 6.0 }
+    let seen = v.spring("bar-seen", if l.bar.shown { 1.0 } else { 0.0 }, BAR_FADE)
+    let wide = v.spring("bar-wide", if l.bar.over || l.bar.held { 10.0 } else { 6.0 }, BAR_WIDEN)
     v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
         v.col("track", ui.Box { w: .Fixed(STRIP), h: .Fill, align: .End, pad: ui.Insets { top: y, right: BAR_EDGE } }) { mut v =>
             v.decorative()
-            let fill = v.style(ui.Style { bg: .Some(look.ink.thumb), radius: wide / 2.0 })
+            let fill = v.style(ui.Style { bg: .Some(look.ink.thumb), radius: wide / 2.0, opacity: seen })
             v.rect("thumb", ui.Box { w: .Fixed(wide), h: .Fixed(h), style: fill })
         }
         v.on_input { move e =>

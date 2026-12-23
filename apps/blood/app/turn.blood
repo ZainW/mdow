@@ -1,9 +1,27 @@
 namespace mdow
 
+/// Reads back what each window's new frame drew, and moves its page on: a scroll on its way asks for
+/// another frame here.
+priv fn measure(mut r: ui.app.Runner<u64, Event>, mut g: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    for i in 0..g.windows.len() {
+        let key = g.windows[i].key
+        let .Some(ix) = r.find_slot(key) else { continue }
+        let frames = r.live[ix].session.scene.frames
+        if frames == g.windows[i].frames { continue }
+        g.windows[i].frames = frames
+        if key == mdow.windows.MAIN { g.perf.frame(g.windows[i]) }
+        if r.take_slot(ix) is .Some(slot) {
+            let again = mdow.pages.drawn(mut g.shared, mut g.windows[i], mut slot.session.scene)
+            r.restore_slot(ix, move slot)
+            if again { r.invalidate(key) }
+        }
+    }
+}
+
 /// `ui.app.Runner.next`, except that a handler may touch the outside world. Rust's handlers read
 /// a document the moment it's opened, so the frame that answers a click already shows it; the
 /// toolkit's own loop only takes handlers that can't.
-fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk) -> bool needs { ui.WindowHost, std.sys.Fs } {
+fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if r.should_exit() { return false }
     let clean = false
     defer { if !clean { r.abort_turn() } }
@@ -42,6 +60,7 @@ fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk) -> bool needs { ui.Window
                     let step = r.begin_step()
                     if !(step is .Done) { pump = move step; continue }
                 }
+                measure(mut r, mut g)
                 if r.check_quit_after_step() { clean = true; return false }
                 if r.open_count() == 0 { r.sample_clock() }
                 let quit = r.maybe_queue_quit()
@@ -54,6 +73,7 @@ fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk) -> bool needs { ui.Window
                 let id = r.slot_id(slot)
                 let leased = r.take_slot(slot)
                 if move leased is .Some(w) {
+                    if g.find(id) is .Some(i) { g.windows[i].set_faces(mut w.sh, g.shared.fonts) }
                     defer r.restore_slot(slot, move w)
                     draw(id, g, mut w.session.scene.draft)
                 }
@@ -69,7 +89,9 @@ fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk) -> bool needs { ui.Window
                     r.restore_slot(ix, move w)
                 }
                 let sink = r.begin_on_any(slot)
+                let asked = std.sys.Clock.now()
                 update(mut g, move msg, r.now_ns(), mods, ring)
+                for s in mut g.windows { g.perf.asked(mut s, asked) }
                 pump = r.end_on_any(slot, move sink)
             }
             .ShellChange { slot, info } => {

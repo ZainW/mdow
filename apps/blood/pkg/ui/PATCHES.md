@@ -4,9 +4,9 @@
 drawn or run without it. An update of the vendored copy has to carry these diffs over.
 
 Two sets: the app shell's hooks (window placement, capture, quit), and the kit's (fonts, the
-pointer, and Wayland's scale, cursor and input method). The kit's are all in the Linux host
-(`linux/`), with three vendored tests adjusted; they change nothing in the Blood sources, the ABI
-structs or the Mac and Windows hosts. "The tests", at the end, says what the suite's verdict is.
+pointer, and Wayland's scale, cursor and input method). Where a patch changes more than the Linux
+host (`linux/`), its heading names the files; none changes the ABI structs or the Mac and Windows
+hosts, whose new calls answer that they can't. "The tests", at the end, says what the suite's verdict is.
 
 ## The app shell
 
@@ -58,8 +58,12 @@ A registered file with an `opsz` axis has it set to the point size it is drawn a
 
 A spec ending in `#oblique` (`".../InterVariable.ttf#oblique"`) draws the file leaned 12 degrees,
 FreeType's own synthetic oblique and the angle Rune uses. Advances don't change. A slanted run's
-clip is widened by 0.22 of its size so the last letter's lean isn't cut. Real italics (Charis SIL)
+clip is widened by 0.22 of its size so the last letter's lean isn't cut. Real italics
 are their own files in their own slots and need none of this.
+
+`#italic` after an installed family's name (`"Georgia#italic"`) asks Fontconfig for its italic, and
+leans the upright when it has none. The file the shaper takes for a slot is the one the measurer
+opens: it used to ask Fontconfig by itself, and could be given another.
 
 ### OpenType features (`Window.font_features` on Linux)
 
@@ -67,6 +71,35 @@ are their own files in their own slots and need none of this.
 syntax, comma separated (`"tnum"`, `"-liga"`, `"ss01=1"`), up to 8 features and 95 bytes a slot,
 and both the shaper and the measurer shape with them. Mrow uses `tnum` for every number that
 changes in place. Setting features forgets the measured widths of that window's text.
+
+### A font's own box (`view.blood`, `wgpu_linux.c`)
+
+`View.font_box(font)` answers a face's ascent, descent, cap height, the place and thickness of its
+strike, and the window's scale. A line of a paragraph is placed by them, and rules under words
+land on whole pixels.
+
+### What a font lacks (`text_linux.c`, `wgpu_linux.c`, `face_style_linux.h`)
+
+A character missing from a face drew as an empty box, or in whatever single font was found first,
+and was measured in another. `ui_text_stretch` now cuts a run wherever the face has to change, for
+the shaper and the measurer alike: the face registered with `#fallback` after its path, then DejaVu
+Sans, Noto Sans, Noto Sans Symbols 2 and Symbols, DejaVu Sans Mono, then Fontconfig's own answer.
+That is Rune's order, so advances match it. Emoji, mathematical letters and the Mac's key signs go
+to the fonts Rune picks for them, bold and leaned text takes bold and leaned stand-ins, and a run in
+a monospaced face keeps to its cells: two for an ideograph or an emoji, one for anything else.
+`View.font_routes` and `route_box` tell a paragraph which such faces a text needs, since emoji and
+maths make a line taller.
+
+### Emoji in colour (`shaders.wgsl.inc`, `wgpu_linux.c`, `text_linux.c`)
+
+Colour glyphs drew as nothing. Bitmap colour fonts (Noto Color Emoji) now go to an atlas of their
+own, 1,024 texels square (binding 9; a glyph instance of polarity 3 samples it). It is emptied and
+filled again when full. Fonts whose colour is in outlines (COLR) still draw their plain outline.
+
+### A letter's place inside an Arabic word (`field/offsets.blood`)
+
+A prefix cut between two joined letters was measured with its last letter in its wide final form,
+so stops inside a word ran past the next. It is measured with a joiner (U+200D) after it.
 
 ### One style for the shaper and the measurer
 
@@ -191,6 +224,8 @@ nodes (an icon, a label, a count) had none, and only a list's rows knew their pl
   this way wins over the label it shows as its placeholder.
 - `View.position(pos, of)` says where the node stands in its set: a tab, a menu item, a tree row.
 - `View.describe_switch` takes a control made by `on_click` as well as a `button_box`.
+- A row, column or stack that has a name and is itself `DISABLED` is read as a button. It has no
+  press message, which is what made it one, so it was read as a group.
 
 All of them are marks like `describe`'s; the node record handed to the host is unchanged (the name
 goes where the label went, the place where a list row's went). Roles are still the engine's twelve.
@@ -222,6 +257,11 @@ Blood:
 - `View.tell(msg)` sends `msg` to `on` once the frame is laid out, by the queue `Cmds.after` uses
   with no delay. A draw run to look something up (an input probe) tells nothing. What is told inside
   a `View.scope` goes through its `wrap` like the scope's other messages.
+- `View.input_pointer_only` (`view.blood`, `routing/routes.blood`): a node with an `on_input` that the pointer
+  alone uses, left out of the Tab order. A tip on plain words made them a stop.
+- `Drift.Breathe.behind_ns` (`canvas.blood`): strokes that breathe one after another.
+
+`View.scope` hands all four to its body's view and back, wrapping what the body tells.
 
 `kit.rows` uses the last three: it asks each built row's size, and tells its `Rows` when one differs
 from the index.
@@ -243,7 +283,7 @@ which scrolling a row into view under a pinned header needs.
 
 ## Enough widths for a page of prose (`text/measure_cache.blood`)
 
-The measure cache held 1,024 strings a window and took 256 new ones a draw. The reader measures
+The measure cache held 1,024 strings a window and took 256 new ones a draw. A document measures
 prose word by word, and a page of it with the rows built beyond each edge is more than that, so
 lines broke at guessed widths. It holds 16,384 strings (1 MB) and takes 4,096 a draw now; its
 storage still grows only as it is used. Two tests that spelled out the old numbers spell out these.
@@ -253,11 +293,32 @@ storage still grows only as it is used. Two tests that spelled out the old numbe
 `Style.offset_x` and `offset_y` move a box and its descendants without moving its siblings.
 Mdow uses them to scroll and reorder tabs in a clipped strip, and to pan a zoomed picture
 past the top or leading edge. Layout, pointer hit testing and accessibility all see the shift.
+Two tests that pin the size of `Style` say 432 bytes for 424.
 
 ## Unhandled window keys (`view.blood`, `slab/slab.blood`, `step.blood`)
 
 `View.on_window_key` is a single fallback for unhandled presses after focused inputs, scoped
 bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the host repeat bit.
+A window without a single `on_input` node takes a shorter way through `begin_input_with_meta`; that
+way passed the fallback by, so the Keyboard Shortcuts window heard no keys.
+
+## Pressed, but no Tab stop (`view.blood`, `routing/routes.blood`, `a11y.blood`)
+
+Every node with a press was a Tab stop. `View.pointer_only()` leaves the node declared last out of
+the Tab order: a row that passes its press on to the switch in it, the options of a list whose field
+keeps the keyboard, the swatches the arrows walk. One without a name isn't a button to a screen
+reader either.
+
+## Tab into what is scrolled away (`step.blood`, `routing/projection.blood`)
+
+The Tab order held only what was in sight, so nothing below the fold of a scroll view could be
+reached from the keyboard. Tab now stops at such a control too, and scrolls its view to show it
+first. A view behind a modal's backdrop is still left alone.
+
+## Hairlines one pixel thick (`linux/shaders.wgsl.inc`)
+
+A square quad covered both pixels whose centres its edges fell on, so a half-point rule that starts
+between two pixels was drawn two pixels thick. The test is half open now: each edge goes to one side.
 
 ## Descriptors, several windows and the app id on Linux (`linux/shell_linux.c`, `wayland_linux.c`, `app/runner.blood`)
 
@@ -267,6 +328,9 @@ bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the h
 - With two windows open `Runner` woke 60 times a second, as each window has its own connection and only
   one was waited on. The Wayland wait now covers every window's; an app says so with
   `Runner.set_shared_wait(true)` and then sleeps until something happens.
+- `ui_gpu_create` makes a Vulkan instance, not one of every backend: the adapter is asked of Vulkan
+  anyway, and loading Mesa's OpenGL held the first window up for 0.2 s. It also leaves out NVIDIA's
+  driver where its kernel module isn't loaded: that took 0.5 s to find no card.
 - `blood_ui_app_takes_quit_key`: Ctrl+Q closed the window in front, not the app, when there were several.
 - `blood_ui_set_app_id`, which `app` declares for itself so that the host's ABI stays as it is: the app id was the window's title in lower case, which
   no launcher entry or window rule can name.

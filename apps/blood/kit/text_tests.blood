@@ -1,0 +1,164 @@
+/// The text engine against a real host's fonts: the places Rune's own tests and the reference
+/// pages pin down, with the fonts Mdow carries. Each skips itself where there is no window host.
+namespace kit.text_tests
+
+enum Msg { None }
+
+/// `text` laid out in the kit's fonts.
+fn laid(text: str, spans: [kit.Span], ty: kit.Type, wrap: kit.Wrap) -> Option<kit.Laid> needs { ui.WindowHost } {
+    if ui.host_capabilities().is_empty() { return .None }
+    let sh = ui.Window.open(400.0, 300.0, "text", .Light, .Headless {})
+    defer sh.close()
+    assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+    let out: Option<kit.Laid> = .None
+    let scene = ui.Scene.open<Msg>(256, 400.0, 300.0)
+    for _ in 0u8..3u8 {
+        scene.invalidate()
+        let _ = scene.step_host_with(0u8, mut sh, { _, mut v => out = .Some(kit.lay(mut v, text, spans, ty, wrap)) })
+    }
+    out
+}
+
+fn lines(l: kit.Laid, text: str) -> str {
+    let out = ""
+    for r in l.rows {
+        if !out.is_empty() { out.push("|") }
+        let words: view str = text[r.from..r.to]
+        out.push(words.trim())
+    }
+    out
+}
+
+fn body() -> kit.Type { kit.reading(16.0, 400.0).lh_pt(25.0) }
+
+test "a short last word brings another down with it" {
+    provide { ui.WindowHost } {
+        let text = "How Mdow runs it"
+        if laid(text, [], kit.reading(16.0, 600.0).lh_pt(23.0), kit.Wrap { width: 136.0, anywhere: true }) is .Some(l) {
+            assert lines(l, text) == "How Mdow|runs it"
+            assert std.f32.abs(l.tall - 46.0) < 0.01
+        }
+    }
+}
+
+test "the thin space before a code chip hangs on the line above, and counts at the end" {
+    provide { ui.WindowHost } {
+        let text = "aaaa aaaa aaaa \u{2009}code\u{2009} b"
+        let at = 18u64
+        let chip = [kit.Span { from: at, to: at + 4, ty: kit.code(14.0), color: kit.hex(0u32) }]
+        if laid(text, chip, body(), kit.Wrap { width: 124.0 }) is .Some(l) {
+            assert l.rows.len() == 2
+            assert l.rows[1].from == at
+        }
+        if laid("a\u{2009}", [], body(), kit.Wrap { width: 200.0 }) is .Some(l) {
+            if laid("a", [], body(), kit.Wrap { width: 200.0 }) is .Some(bare) { assert l.width > bare.width + 2.0 }
+        }
+    }
+}
+
+test "what a font lacks comes from Inter, in whole cells in code" {
+    provide { ui.WindowHost } {
+        // Charter's own arrow, and Inter's.
+        if laid("→", [], body(), kit.Wrap { width: 200.0 }) is .Some(l) { assert std.f32.abs(l.width - 16.0) < 0.1 }
+        if laid("⇧", [], body(), kit.Wrap { width: 200.0 }) is .Some(l) { assert std.f32.abs(l.width - 16.42) < 0.1 }
+        if laid("⇧", [], kit.code(14.0), kit.Wrap { width: 200.0 }) is .Some(l) { assert std.f32.abs(l.width - 8.4) < 0.1 }
+    }
+}
+
+test "an object stands on the baseline and makes room for itself" {
+    provide { ui.WindowHost } {
+        let text = "a xx b"
+        let thing = [kit.Span { from: 2, to: 4, ty: body(), color: kit.hex(0u32), object: .Some(kit.Object { w: 40.0, up: 30.0, down: 10.0 }) }]
+        if laid(text, thing, body(), kit.Wrap { width: 200.0 }) is .Some(l) {
+            assert std.f32.abs(l.rows[0].base - 30.0) < 0.01
+            assert std.f32.abs(l.tall - 40.0) < 0.01
+            if laid("a  b", [], body(), kit.Wrap { width: 200.0 }) is .Some(bare) { assert std.f32.abs(l.width - bare.width - 40.0) < 0.1 }
+        }
+    }
+}
+
+/// A paragraph with a picture in it, alone in a scene.
+fn pictured(mut v: ui.View<Msg>, image: ui.ImageId) {
+    let thing = [kit.Span { from: 2, to: 4, ty: body(), color: kit.hex(0u32), object: .Some(kit.Object { w: 40.0, up: 30.0, down: 10.0, image }) }]
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let _ = kit.rich(mut v, "p", "a xx b", thing, body(), kit.hex(0u32), 300.0)
+    }
+}
+
+test "a paragraph with a picture in it still says its words" {
+    let .Some(slot) = ui.ExternalSlot.new(1u32) else { assert false }
+    let image = ui.ImageId.external(slot)
+    let w = ui.Scene.new<Msg>(400.0, 300.0)
+    let _ = w.step_with(image, mut ui.FakeShell {}, ui.OutlineText {}) { image, mut v => pictured(mut v, image) }
+    assert w.a11y.speak(ui.key("root").child("p")).contains("a xx b")
+}
+
+test "aligned lines, and text written from the right, end where they should" {
+    provide { ui.WindowHost } {
+        if laid("ab", [], body(), kit.Wrap { width: 200.0, align: .Center }) is .Some(l) {
+            assert std.f32.abs(l.rows[0].x - (200.0 - l.width) / 2.0) < 0.01
+            assert std.f32.abs(l.right - (200.0 + l.width) / 2.0) < 0.01
+        }
+        if laid("שלום", [], body(), kit.Wrap { width: 200.0 }) is .Some(l) { assert std.f32.abs(l.right - 200.0) < 0.01 }
+    }
+}
+
+test "the machine's own fonts have all the document's looks" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let sh = ui.Window.open(40.0, 30.0, "fonts", .Light, .Headless {})
+        defer sh.close()
+        assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+        // What Settings calls "System" and "SF Mono", and a family nobody has.
+        assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", "SF Pro Text, system-ui, Inter Variable", "SystemMono")
+        assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", "No Such Family, Charter", "Geist Mono")
+        assert !kit.set_reading_fonts(mut sh, "kit/assets/fonts", "No Such Family", "Geist Mono")
+    }
+}
+
+fn texels(n: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..n * 4 { out.push_byte(200u8) }
+    out
+}
+
+test "pictures go to the window once, keep their place when changed and are freed when let go" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let sh = ui.Window.open(40.0, 30.0, "pictures", .Light, .Headless {})
+        defer sh.close()
+        let p = kit.Pictures {}
+        assert !p.put("bad", texels(3), 2, 2)
+        assert p.put("a", texels(4), 2, 2) && p.put("b", texels(4), 2, 2) && p.put("c", texels(4), 2, 2)
+        assert p.id("a").is_none()
+        p.sync(mut sh)
+        let (a, b, c) = (p.id("a"), p.id("b"), p.id("c"))
+        assert !a.is_none() && !b.is_none() && a != b && b != c
+        p.sync(mut sh)
+        assert p.id("a") == a
+        assert p.put("a", texels(6), 3, 2)
+        p.sync(mut sh)
+        assert !p.id("a").is_none()
+        p.drop("a")
+        assert p.id("a").is_none() && p.id("b") == b && p.id("c") == c && p.len() == 2
+        p.keep({ k => k == "c" })
+        p.sync(mut sh)
+        assert !p.has("b") && p.id("c") == c
+        p.close(mut sh)
+        assert p.len() == 0
+    }
+}
+
+fn word(text: str, at: u64) -> str {
+    let r = kit.word_at(text, at)
+    let w: view str = text[r.from..r.to]
+    w.clone()
+}
+
+test "a double click's word keeps its apostrophe and leaves quotes and dashes" {
+    assert word("I don't know", 3) == "don't" && word("I don’t know", 8) == "don’t"
+    assert word("“harbour”—tide", 5) == "harbour"
+    assert word("at example.com.", 5) == "example.com" && word("3.14, or 3,000", 1) == "3.14" && word("3.14, or 3,000", 10) == "3,000"
+    assert word("a  b", 1) == "  " && word("(a)", 0) == "(" && word("naïve café", 8) == "café"
+    assert word("end.", 3) == "." && word("", 0) == ""
+}

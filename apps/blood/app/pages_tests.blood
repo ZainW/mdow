@@ -1,0 +1,38 @@
+namespace mdow
+
+fn page_rig(path: str) -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work } fails { Invalid } {
+    let r = settings_rig(false, 1100.0, 800.0, .Scale1x, [path.clone()])?
+    r.frame(0.0)
+    r.frame(0.5)
+    r
+}
+
+test "a notch of the wheel over a page scrolls it by as many points as Rune's" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = page_rig("parity/docs/README.md")?
+        defer r.close()
+        r.pointer_move(700.0, 500.0)
+        r.input(.Wheel { x: 700.0, y: 500.0, dx: 0.0, dy: 36.0 })
+        r.frame(0.1)
+        r.frame(0.1)
+        r.frame(0.4)
+        assert std.f32.abs(r.state().tabs[0].panes[0].list.offset() - 120.0) < 1.0
+    }
+}
+
+test "a document is set again in the font picked in Settings" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = page_rig("parity/docs/README.md")?
+        defer r.close()
+        let charter = r.state().tabs[0].panes[0].list.total()
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.body_font = .Inter } }
+        r.frame(0.1)
+        r.frame(0.1)
+        let inter = r.state().tabs[0].panes[0].list.total()
+        assert std.f32.abs(inter - charter) > 1.0
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.body_font = .Charter } }
+        r.frame(0.1)
+        r.frame(0.1)
+        assert std.f32.abs(r.state().tabs[0].panes[0].list.total() - charter) < 0.5
+    }
+}

@@ -1,0 +1,784 @@
+/// The conversation: a list with one row a message, so that a long chat costs a frame no more than
+/// a short one, then the failed turn's error and any warnings. `pieces` names a row's texts for
+/// copying in the order `row` draws them.
+namespace mdow.companion_messages
+
+pub const LEADING: f32 = 4.0
+pub const TRAILING: f32 = kit.GUTTER
+/// Lines a long diff shows before "Show All".
+priv const PREVIEW_LINES: u64 = 14
+priv const AFTER: u32 = 0xF0000000u32
+
+priv fn send(move m: mdow.companion_view.Msg) -> mdow.Msg { mdow.Msg.Companion(move m) }
+
+/// `c` at opacity `a` over the opaque `bg`, mixed as Rune does: in sRGB.
+pub fn over(c: ui.Color, a: f32, bg: ui.Color) -> ui.Color { ui.Color.mix_srgb(bg, c, a) }
+
+/// What the rows are drawn with.
+@derive(Copy)
+struct Look { p: look.Palette, width: f32, now: f64 }
+
+// MARK: Rows
+
+fn failed(c: companion.conversation.Conversation) -> bool {
+    !c.messages.is_empty() && c.messages[c.messages.len() - 1].status == .Some(.Error)
+}
+
+/// The rows' names: a message's number, then the rows after the messages.
+fn names(c: companion.conversation.Conversation) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for m in c.messages {
+        let n: u32 = 0u32
+        for i in 0..m.id.len() { if std.text.is_ascii_digit(m.id.byte(i)) { n = n.wrapping_mul(10u32) + (m.id.byte(i) - 48u8).to_u32() } }
+        out.push(n)
+    }
+    let after = c.warnings.len() + (if failed(c) { 1 } else { 0 })
+    for i in 0..after { out.push(AFTER + i.to_u32()) }
+    out
+}
+
+fn reply_key(id: str, part: u64) -> str { "$id-$part" }
+
+pub fn row(s: mdow.App, k: Look, mut pen: kit.Pen, l: kit.Rows, i: u64, mut v: ui.View<mdow.Msg>) {
+    let c: view companion.conversation.Conversation = s.companion.conversation
+    // The gap between messages is each row's own space under it.
+    v.col("m", ui.Box { w: .Fill, pad: ui.Insets { left: LEADING, right: TRAILING, top: if i == 0 { 10.0 } else { 0.0 }, bottom: 16.0 } }) { mut v =>
+        if i < c.messages.len() {
+            if c.messages[i].role == .User { user_message(s, c.messages[i], k, mut pen, l, mut v) }
+            else { reply(s, c.messages[i], i + 1 == c.messages.len() || l.over == .Some(s.companion_panel.names[i]), k, mut pen, l, mut v) }
+        } else {
+            let n = i - c.messages.len()
+            if failed(c) && n == 0 { turn_error(s, c, k, mut pen, l, mut v) } else {
+                let at = n - (if failed(c) { 1 } else { 0 })
+                if at < c.warnings.len() { note("companion-warning-$at", kit.companion.icons.WARNING, c.warnings[at], k.p, k.width, mut v) }
+            }
+        }
+    }
+}
+
+pub fn pieces(s: mdow.App, i: u64) -> Vec<kit.Piece> {
+    let out: Vec<kit.Piece> = []
+    let c: view companion.conversation.Conversation = s.companion.conversation
+    if i >= c.messages.len() {
+        if failed(c) && i == c.messages.len() { out.push(kit.Piece { text: why(c) }) }
+        return out
+    }
+    let m: view companion.types.Message = c.messages[i]
+    if m.role == .User { out.push(kit.Piece { text: m.content.clone() }); return out }
+    let j: u64 = 0
+    while j < m.parts.len() {
+        if is_step(m.parts[j]) {
+            let end = steps_end(m, j)
+            if s.companion.expanded.contains("${m.id}/act$j") { for n in j..end { step_pieces(s, m, n, mut out) } }
+            j = end
+            continue
+        }
+        match m.parts[j] {
+            .Text(_) => if s.companion_panel.replies.get_view(reply_key(m.id, j)) is .Some(r) { mdow.companion_reply.pieces(r, mut out) }
+            .Change(ch) => { for f in ch.files { diff_pieces(s, ch, f, mut out) } }
+            _ => {}
+        }
+        j += 1
+    }
+    out
+}
+
+/// A quiet line in the transcript: "Stopped", a warning.
+pub fn note(key: str, glyph: kit.Icon, label: str, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    v.row(key, ui.Box { w: .Fixed(width), gap: 6.0 }) { mut v =>
+        v.col("mark", ui.Box { w: .Fixed(12.0), pad: ui.Insets { top: 2.0 } }) { mut v => kit.icon(mut v, "icon", glyph, 12.0, p.tertiary) }
+        let _ = kit.para(mut v, "t", label, kit.sans(12.0, 400.0).lh_pt(17.0), p.tertiary, width - 18.0)
+    }
+}
+
+/// Three dots that fade in turn: something is under way.
+pub fn dots(p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    v.canvas("dots", ui.Size { w: 18.0, h: 4.0 }) { mut cx, _ =>
+        for i in 0..3 {
+            let at = ui.canvas.Pt.new(2.0 + i.to_f32() * 7.0, 2.0)
+            cx.line(at, ui.canvas.Pt.new(at.x + 0.01, at.y), ui.canvas.StrokeStyle {
+                width: 4.0, ink: p.accent, caps: ui.CAP_ROUND, drift: ui.canvas.Drift.Breathe { period_ns: 720000000u64, low: 0.25, behind_ns: 360000000u64 + i * 130000000u64 }
+            })
+        }
+    }
+    v.decorative()
+}
+
+/// Half a point of line at the foot of one point.
+pub fn hairline(key: str, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let line = v.style(ui.Style { bg: .Some(p.line) })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed(1.0), pad: ui.Insets { top: 0.5 } }) { mut v => v.rect("l", ui.Box { w: .Fill, h: .Fixed(0.5), style: line }) }
+    v.decorative()
+}
+
+/// Words that can be selected and wrap at `width`.
+priv fn words(key: str, text: str, ty: kit.Type, ink: ui.Color, wrap: kit.Wrap, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let spans: Vec<kit.Span> = []
+    let links: Vec<str> = []
+    let hits: Vec<kit.Hit> = []
+    let _ = pen.text(mut v, l, key, text, spans, links, ty, ink, wrap, hits)
+}
+
+/// The question as a card across the transcript, with what it carried on a strip above it.
+priv fn user_message(s: mdow.App, m: companion.types.Message, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let card = v.style(ui.Style { bg: .Some(over(p.well, 0.55, p.chrome)), border: .Some(p.line), border_w: 1.0, radius: p.r(10.0) })
+    v.col("companion-m-${m.id}", ui.Box { w: .Fixed(k.width), style: card }) { mut v =>
+        if m.context is .Some(carried) {
+            v.row("with", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                kit.say(mut v, "Sent with this message: $carried", 0u8, "")
+                kit.icon(mut v, "icon", kit.icons.DOC, 11.0, p.accent)
+                kit.line(mut v, "t", carried, kit.mono(11.0, 500.0), p.secondary, .Fill)
+            }
+            hint(s, "Sent with this message: $carried", mut v)
+            hairline("line", p, mut v)
+        }
+        v.col("words", ui.Box { w: .Fill, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+            words("t", m.content, kit.sans(13.5, 400.0).lh_pt(19.0), p.text, kit.Wrap { width: k.width - 24.0 }, mut pen, l, mut v)
+        }
+    }
+}
+
+// MARK: What the agent did
+
+priv fn is_step(x: companion.types.Part) -> bool { x is .Thinking { .. } | .Tool(_) }
+
+priv fn steps_end(m: companion.types.Message, from: u64) -> u64 {
+    let i = from
+    while i < m.parts.len() && is_step(m.parts[i]) { i += 1 }
+    i
+}
+
+/// A tool's ACP kind, or one read from its title for agents that don't say (OpenCode).
+fn tool_kind(t: companion.types.ToolPart) -> str {
+    if t.kind is .Some(kind) { return kind.clone() }
+    match split_first(t.name).0 {
+        "Read" => "read"
+        "Searched" | "Search" | "Looked" | "Grep" | "Glob" | "List" => "search"
+        "Fetched" => "fetch"
+        "Bash" | "Shell" => "execute"
+        _ => "other"
+    }
+}
+
+priv fn split_first(title: str) -> (str, str) {
+    let .Some(at) = (try title.find(" ")).ok() else { return (title.clone(), "") }
+    (title[..at].clone(), title[at + 1..].clone())
+}
+
+/// "Read README.md" → ("Read", "README.md"): the verb, then the rest.
+fn split_title(title: str) -> (str, str) {
+    let (first, rest) = split_first(title)
+    let plain = !first.is_empty()
+    for c in first.chars() { if !std.text.is_alphabetic(c) { plain = false } }
+    if plain { (first, rest) } else { ("", title.clone()) }
+}
+
+fn duration(seconds: f64) -> str {
+    let whole = std.f64.round(seconds).to_i64()
+    if whole < 60 { "${whole}s" } else { "${whole / 60}m ${whole % 60}s" }
+}
+
+/// How long a reasoning part ran, in seconds.
+priv fn thought_secs(m: companion.types.Message, index: u64) -> f64 {
+    let .Some(x) = m.thinking.lookup(index) else { return 0.0 }
+    x.to.saturating_sub(x.from).to_f64() / 1000.0
+}
+
+/// "Reading install.md" while the last step runs.
+fn live_label(last: companion.types.Part) -> str {
+    let .Tool(t) = last else { return "Thinking" }
+    if !(t.state is .Pending | .Running) { return "Thinking" }
+    let rest = split_title(t.name).1
+    match tool_kind(t) {
+        "read" => if rest.is_empty() { "Reading" } else { "Reading $rest" }
+        "search" => "Searching"
+        "fetch" => "Fetching a page"
+        _ => t.name.clone()
+    }
+}
+
+priv fn plural(n: u64, one: str, many: str) -> str { if n == 1 { one.clone() } else { many.replace("#", "$n") } }
+
+fn summary(m: companion.types.Message, from: u64, end: u64) -> str {
+    let reads: Vec<str> = []
+    let searches: u64 = 0
+    let fetches: u64 = 0
+    let others: u64 = 0
+    let declined: u64 = 0
+    let thinking: f64 = 0.0
+    let thought = false
+    for i in from..end {
+        match m.parts[i] {
+            .Thinking { .. } => {
+                thought = true
+                thinking += thought_secs(m, i)
+            }
+            .Tool(t) => match tool_kind(t) {
+                "read" => reads.push(split_title(t.name).1.clone())
+                "search" => searches += 1
+                "fetch" => fetches += 1
+                "declined" => declined += 1
+                _ => others += 1
+            }
+            _ => {}
+        }
+    }
+    let parts: Vec<str> = []
+    if thought { parts.push(if thinking >= 1.0 { "thought for ${duration(thinking)}" } else { "thought" }) }
+    if reads.len() == 1 && !reads[0].is_empty() { parts.push("read ${reads[0]}") }
+    else if !reads.is_empty() { parts.push("read ${reads.len()} documents") }
+    if searches > 0 { parts.push(plural(searches, "searched the folder", "searched # times")) }
+    if fetches > 0 { parts.push(plural(fetches, "fetched 1 page", "fetched # pages")) }
+    if others > 0 { parts.push(plural(others, "used 1 tool", "used # tools")) }
+    if declined > 0 { parts.push(plural(declined, "declined 1 request", "declined # requests")) }
+    let n = parts.len()
+    let joined = ""
+    for i in 0..n {
+        if i > 0 { joined.push(if n == 2 { " and " } else if i + 1 == n { ", and " } else { ", " }) }
+        joined.push(parts[i])
+    }
+    if joined.is_empty() { return joined }
+    let first = joined.next_grapheme(0)
+    "${joined[..first].clone().upper()}${joined[first..]}"
+}
+
+/// How long the turn has run, and how to stop it.
+priv fn elapsed(s: mdow.App, now: f64) -> str {
+    let .Some(seconds) = s.companion.working_for(now) else { return "" }
+    if seconds < 1 { "" } else if s.companion.escape_stops() { "${duration(seconds.to_f64())} · Esc to stop" } else { duration(seconds.to_f64()) }
+}
+
+priv fn elapsed_type() -> kit.Type { kit.sans(11.5, 400.0).tabular() }
+
+/// The agent's reading and thinking between stretches of answer, folded into one line that opens
+/// to its steps.
+priv fn activity(s: mdow.App, m: companion.types.Message, from: u64, end: u64, live: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let id = "${m.id}/act$from"
+    let open = s.companion.expanded.contains(id)
+    let label = if live { live_label(m.parts[end - 1]) } else { summary(m, from, end) }
+    let ty = kit.sans(12.5, 400.0)
+    let since = if live { elapsed(s, k.now) } else { "" }
+    let since_w: f32 = if since.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, since, elapsed_type())) }
+    let room = k.width - 15.0 - (if live { 24.0 } else { 0.0 }) - (if since.is_empty() { 0.0 } else { since_w + 6.0 })
+    let wide = std.num.min<f32>(kit.width_of(mut v, label, ty) + 0.5, room)
+    v.col("act$from", ui.Box { w: .Fixed(k.width) }) { mut v =>
+        v.row("companion-$id", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 6.0, align: .Center }) { mut v =>
+            kit.press(mut v, send(.Toggle(id.clone())), label, if open { ui.EXPANDED } else { 0u8 }, if open { "Hide the steps" } else { "Show the steps" })
+            if live { dots(p, mut v) }
+            kit.face_in(mut v, "t", label, ty, p.secondary, p.text, .Fixed(wide))
+            if !since.is_empty() { kit.line(mut v, "since", since, elapsed_type(), p.tertiary, .Fixed(since_w)) }
+            kit.icon(mut v, "chevron", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 9.0, p.tertiary)
+        }
+        tip(s, if open { "Hide the steps" } else { "Show the steps" }, mut v)
+        if open {
+            v.col("steps", ui.Box { w: .Fixed(k.width), pad: ui.Insets { top: 8.0 } }) { mut v =>
+                for i in from..end { step(s, m, i, live && i + 1 == end, i + 1 == end, k, mut pen, l, mut v) }
+            }
+        }
+    }
+}
+
+pub fn tip(s: mdow.App, text: str, mut v: ui.View<mdow.Msg>) {
+    let none: Vec<str> = []
+    kit.tip(mut v, s.tips, text, none) { move a => mdow.Msg.Tip(move a) }
+}
+
+/// The tip of something that is only read, so not a stop for the keyboard.
+pub fn hint(s: mdow.App, text: str, mut v: ui.View<mdow.Msg>) {
+    tip(s, text, mut v)
+    v.input_pointer_only()
+}
+
+priv fn glyph_of(x: companion.types.Part) -> kit.Icon {
+    let .Tool(t) = x else { return kit.companion.icons.THOUGHT }
+    match tool_kind(t) {
+        "read" => kit.icons.DOC
+        "search" => kit.icons.SEARCH
+        "fetch" => kit.companion.icons.GLOBE
+        "execute" => kit.companion.icons.TERMINAL
+        "declined" => kit.companion.icons.BANG
+        "edit" | "delete" | "move" => kit.companion.icons.PENCIL
+        _ => kit.icons.COMMAND
+    }
+}
+
+/// The parts of a tool call that open under it: a title, what it says, and whether it's an error.
+priv fn details(t: companion.types.ToolPart) -> Vec<(str, str, bool)> {
+    let out: Vec<(str, str, bool)> = []
+    if t.input is .Some(x) && !x.is_empty() { out.push(("Input", x.clone(), false)) }
+    if t.error is .Some(x) { out.push(("Error", x.clone(), true)) }
+    else if t.output is .Some(x) && !x.is_empty() { out.push(("Output", x.clone(), false)) }
+    out
+}
+
+priv fn step(s: mdow.App, m: companion.types.Message, i: u64, live: bool, last: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let part: view companion.types.Part = m.parts[i]
+    let bad = part is .Tool(t) && (t.state == .Error || tool_kind(t) == "declined")
+    let width = k.width - 25.0
+    v.row_ix(i, ui.Box { w: .Fixed(k.width), gap: 9.0 }) { mut v =>
+        v.col("gutter", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center, gap: 2.0 }) { mut v =>
+            v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v =>
+                kit.icon(mut v, "icon", glyph_of(part), 11.0, if bad { p.removed } else { p.tertiary })
+            }
+            // A rule runs down to the next step.
+            if !last {
+                let rule = v.style(ui.Style { bg: .Some(p.line) })
+                v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fill, style: rule })
+                v.decorative()
+            }
+        }
+        v.col("what", ui.Box { w: .Fixed(width), pad: ui.Insets { bottom: if last { 0.0 } else { 10.0 } } }) { mut v =>
+            match part {
+                .Thinking { text, .. } => thought(s, m, i, text, live, width, k, mut pen, l, mut v)
+                .Tool(t) => tool(s, m, i, t, width, k, mut pen, l, mut v)
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn long(text: str) -> bool {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n > 280
+}
+
+priv fn thought(s: mdow.App, m: companion.types.Message, i: u64, text: str, live: bool, width: f32, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let seconds = thought_secs(m, i)
+    let title = if live { "Thinking…" } else if seconds >= 1.0 { "Thought for ${duration(seconds)}" } else { "Thought" }
+    let key = "${m.id}/thought$i"
+    let whole = s.companion.expanded.contains(key)
+    let body = data.space.trim(text)
+    v.col("thought", ui.Box { w: .Fixed(width), gap: 4.0 }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed(18.0), align: .Center }) { mut v => kit.label(mut v, "t", title, kit.sans(12.0, 500.0), p.secondary) }
+        words("t", body, kit.sans(12.0, 400.0).lh_pt(17.0), p.tertiary, kit.Wrap { width, max_lines: if whole { 0u32 } else { 4u32 } }, mut pen, l, mut v)
+        if !whole && long(body) {
+            let st = v.style(ui.Style { offset_x: -4.0, ..kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.accent_text }.style(p.r(4.0), true) })
+            v.row("companion-show-$key", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: st }) { mut v =>
+                kit.press(mut v, send(.Toggle(key.clone())), "Show All", 0u8, "")
+                kit.face(mut v, "t", "Show All", kit.sans(11.5, 500.0), p.accent_text, p.accent_text)
+            }
+        }
+    }
+}
+
+priv fn tool(s: mdow.App, m: companion.types.Message, i: u64, t: companion.types.ToolPart, width: f32, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let (verb, rest) = split_title(t.name)
+    let line = if rest.is_empty() { verb.clone() } else { "$verb  $rest" }
+    let ty = kit.sans(12.0, 400.0)
+    let spans: Vec<kit.Span> = []
+    if !verb.is_empty() { spans.push(kit.Span { from: 0, to: verb.len(), ty: kit.sans(12.0, 500.0), color: p.secondary }) }
+    if line.len() > verb.len() { spans.push(kit.Span { from: verb.len(), to: line.len(), ty: kit.mono(11.0, 400.0).lh_pt(ty.line_height()), color: p.tertiary }) }
+    let key = "${m.id}/tool$i"
+    let open = s.companion.expanded.contains(key)
+    let more = details(t)
+    let running = t.state is .Pending | .Running
+    let room = width - (if running { 15.0 } else { 0.0 }) - (if more.is_empty() { 0.0 } else { 13.0 })
+    v.col("tool", ui.Box { w: .Fixed(width), gap: 6.0 }) { mut v =>
+        v.row("companion-step-$key", ui.Box { w: .Fixed(width), min_h: 18.0, gap: 5.0, align: .Center }) { mut v =>
+            if more.is_empty() { kit.say(mut v, t.name, 0u8, "") } else { kit.press(mut v, send(.Toggle(key.clone())), line, if open { ui.EXPANDED } else { 0u8 }, "") }
+            let _ = kit.para_with(mut v, "t", line, spans, ty, p.secondary, kit.Wrap { width: room, max_lines: 2u32 })
+            if running { kit.spinner(mut v, "running", 10.0, p.secondary) }
+            if !more.is_empty() {
+                let st = v.style(ui.Style { opacity: if open { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+                v.row("turn", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: st }) { mut v =>
+                    kit.icon(mut v, "chevron", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 8.0, p.tertiary)
+                }
+            }
+        }
+        if more.is_empty() { hint(s, t.name, mut v) } else { tip(s, t.name, mut v) }
+        if open { for d in more { detail_box(d.0, d.1, d.2, width, p, mut pen, l, mut v) } }
+    }
+}
+
+priv fn step_pieces(s: mdow.App, m: companion.types.Message, i: u64, mut out: Vec<kit.Piece>) {
+    match m.parts[i] {
+        .Thinking { text, .. } => out.push(kit.Piece { text: data.space.trim(text) })
+        .Tool(t) => if s.companion.expanded.contains("${m.id}/tool$i") { for d in details(t) { out.push(kit.Piece { text: d.1.clone() }) } }
+        _ => {}
+    }
+}
+
+priv fn detail_box(title: str, body: str, bad: bool, width: f32, p: look.Palette, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let card = v.style(ui.Style { bg: .Some(p.well), border: .Some(p.line), border_w: 1.0, radius: p.r(8.0), clip_children: true })
+    let ty = kit.mono(11.0, 400.0).lh_pt(15.0)
+    let widest: f32 = 0.0
+    let lines: u64 = 0
+    for x in body.split("\n") {
+        widest = std.num.max<f32>(widest, kit.width_of(mut v, x, ty))
+        lines += 1
+    }
+    let tall = std.num.min<f32>(lines.to_f32() * 15.0 + 10.0, 160.0)
+    let inner = std.num.max<f32>(std.f32.ceil(widest) + 21.0, width)
+    v.col("detail-$title", ui.Box { w: .Fixed(width), style: card }) { mut v =>
+        v.col("title", ui.Box { pad: ui.Insets { left: 10.0, top: 6.0 } }) { mut v => kit.label(mut v, "t", title.lower(), kit.mono(10.0, 500.0), p.tertiary) }
+        v.scroll("body", ui.Box { w: .Fixed(width), h: .Fixed(tall) }) { mut v => detail_text(body, ty, if bad { p.removed } else { p.text }, width, inner, mut pen, l, mut v) }
+    }
+}
+
+priv fn detail_text(body: str, ty: kit.Type, ink: ui.Color, width: f32, inner: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let part = pen.part(v, l, "wide", width, inner)
+    part.show(mut v) { mut v => detail_words(body, ty, ink, inner, mut pen, l, mut v) }
+}
+
+priv fn detail_words(body: str, ty: kit.Type, ink: ui.Color, inner: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    v.col("in", ui.Box { w: .Fixed(inner), pad: ui.Insets { left: 10.0, right: 10.0, top: 3.0, bottom: 7.0 } }) { mut v =>
+        words("t", body, ty, ink, kit.Wrap { width: inner - 20.0, single: true }, mut pen, l, mut v)
+    }
+}
+
+// MARK: The reply
+
+/// "Thinking…" with its dots and how long it has been.
+priv fn working(s: mdow.App, label: str, k: Look, mut v: ui.View<mdow.Msg>) {
+    v.row("companion-working", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        kit.say(mut v, "$label…", 0u8, "status")
+        dots(k.p, mut v)
+        kit.label(mut v, "t", "$label…", kit.sans(12.5, 500.0), k.p.secondary)
+        let since = elapsed(s, k.now)
+        if !since.is_empty() { kit.label(mut v, "since", since, elapsed_type(), k.p.tertiary) }
+    }
+}
+
+/// `lit`: its copy button shows, as it is the latest or the pointer is over it.
+priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let c: view companion.Companion = s.companion
+    let streaming = m.status == .Some(.Streaming)
+    v.col("companion-m-${m.id}", ui.Box { w: .Fixed(k.width), gap: 12.0 }) { mut v =>
+        let i: u64 = 0
+        while i < m.parts.len() {
+            if is_step(m.parts[i]) {
+                let end = steps_end(m, i)
+                activity(s, m, i, end, streaming && end == m.parts.len(), k, mut pen, l, mut v)
+                i = end
+                continue
+            }
+            match m.parts[i] {
+                .Text(t) => if !data.space.trim(t).is_empty() && s.companion_panel.replies.get_view(reply_key(m.id, i)) is .Some(r) {
+                    v.col("companion-reply-${m.id}-$i", ui.Box { w: .Fixed(k.width) }) { mut v => mdow.companion_reply.draw(r, p, k.width, mut pen, l, mut v) }
+                }
+                .Change(ch) => change_card(s, ch, k, mut pen, l, mut v)
+                .Status(t) => note("companion-status-${m.id}-$i", kit.companion.icons.BANG, t, p, k.width, mut v)
+                _ => {}
+            }
+            i += 1
+        }
+        if streaming {
+            let n = m.parts.len()
+            if n == 0 { working(s, "Thinking", k, mut v) }
+            else if m.parts[n - 1] is .Text(_) { v.row("more", ui.Box { h: .Fixed(10.0), align: .Center }) { mut v => dots(p, mut v) } }
+            else if m.parts[n - 1] is .Change(ch) && !ch.awaiting_review() { working(s, "Continuing", k, mut v) }
+        }
+        if m.status == .Some(.Cancelled) { note("companion-stopped-${m.id}", kit.icons.STOP, "Stopped", p, k.width, mut v) }
+        if !m.citations.is_empty() { sources(s, m, k, mut v) }
+        if m.status == .Some(.Complete) && !data.space.trim(m.content).is_empty() {
+            let copied = s.companion_panel.copied is .Some(x) && x.0 == m.id
+            copy_reply(m, copied, lit || copied, p, mut v)
+        }
+    }
+}
+
+/// Copies the reply's Markdown, ready to paste.
+priv fn copy_reply(m: companion.types.Message, copied: bool, stays: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
+    let st = v.style(skin.style(p.r(12.0), true))
+    let around = v.style(ui.Style { offset_x: -10.0, offset_y: -6.0, opacity: if stays { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+    // It stands 6 points into the gap above it, and takes that much less room.
+    v.col("copy", ui.Box { w: .Hug, h: .Fixed(18.0), style: around }) { mut v =>
+        v.row("companion-copy-${m.id}", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+            kit.press(mut v, send(.CopyReply(m.id.clone(), m.content.clone())), if copied { "Copied" } else { "Copy Response" }, 0u8, "")
+            kit.icon(mut v, "icon", if copied { kit.icons.CHECK } else { kit.icons.COPY }, 11.0, p.secondary)
+            kit.face(mut v, "t", if copied { "Copied" } else { "Copy" }, kit.sans(11.0, 400.0).lh_pt(12.0), p.secondary, p.text)
+        }
+    }
+}
+
+/// Why the turn failed.
+priv fn why(c: companion.conversation.Conversation) -> str { c.error.clone() ?? "The agent stopped without saying why. Try again." }
+
+priv fn turn_error(s: mdow.App, c: companion.conversation.Conversation, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let look = p.controls()
+    let retry = ""
+    for m in c.messages { if m.role == .User { retry = m.content.clone() } }
+    let card = v.style(ui.Style { bg: .Some(look.danger_bg), border: .Some(look.danger_border), border_w: 1.0, radius: p.r(8.0) })
+    v.row("companion-error", ui.Box { w: .Fixed(k.width), gap: 10.0, pad: ui.Insets.all(12.0), style: card }) { mut v =>
+        kit.say(mut v, why(c), 0u8, "alert")
+        v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(18.0), align: .Center }) { mut v => kit.icon(mut v, "icon", kit.companion.icons.WARNING, 16.0, look.danger_icon) }
+        v.col("in", ui.Box { w: .Fixed(k.width - 50.0), gap: 8.0 }) { mut v =>
+            words("t", why(c), kit.sans(12.5, 400.0).lh_pt(18.0), p.text, kit.Wrap { width: k.width - 50.0 }, mut pen, l, mut v)
+            mdow.companion_view.pill("companion-retry", "Try Again", .Secondary, p, send(.Retry(retry)), mut v)
+        }
+    }
+}
+
+priv fn sources(s: mdow.App, m: companion.types.Message, k: Look, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let id = "${m.id}/sources"
+    let open = s.companion.expanded.contains(id)
+    let n = m.citations.len()
+    let label = if n == 1 { "1 document read" } else { "$n documents read" }
+    v.col("dis-$id-group", ui.Box { w: .Fixed(k.width), gap: 4.0 }) { mut v =>
+        let st = v.style(ui.Style { offset_x: -6.0, ..kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.tertiary }.style(p.r(6.0), true) })
+        v.row("dis-$id", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+            kit.press(mut v, send(.Toggle(id.clone())), label, if open { ui.EXPANDED } else { 0u8 }, "")
+            kit.label(mut v, "t", label, kit.sans(11.5, 400.0), p.tertiary)
+            v.decorative()
+            kit.icon(mut v, "chevron", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 10.0, p.tertiary)
+        }
+        if open {
+            v.col("list", ui.Box { w: .Fixed(k.width), gap: 2.0 }) { mut v =>
+                for i in 0..n { source(s, m.citations[i], i, k, mut v) }
+            }
+        }
+    }
+}
+
+priv fn source(s: mdow.App, c: companion.types.Citation, i: u64, k: Look, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let ty = kit.mono(11.0, 400.0)
+    let shown = kit.fit_middle(mut v, c.label, ty, k.width - 18.0)
+    v.row("companion-source-$i-${c.source_id}", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 6.0, align: .Center }) { mut v =>
+        kit.press(mut v, send(.Open(c.path.clone())), c.label, 0u8, "link")
+        kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.tertiary)
+        kit.face(mut v, "t", shown, ty, p.secondary, p.accent_text)
+    }
+    tip(s, c.path, mut v)
+}
+
+// MARK: Edits
+
+pub fn edit_title(files: [companion.types.FileChange]) -> str {
+    match files.len() {
+        0 => "Suggested edit"
+        1 => files[0].display_path.clone()
+        n => "$n documents"
+    }
+}
+
+priv fn change_card(s: mdow.App, ch: companion.types.ChangePart, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let settled = ch.status == .Rejected || ch.status == .Failed
+    let waits = ch.awaiting_review()
+    let title = edit_title(ch.files)
+    let added = !ch.files.is_empty()
+    let plus: i64 = 0
+    let minus: i64 = 0
+    for f in ch.files {
+        plus += f.additions
+        minus += f.deletions
+        if f.status != .Added { added = false }
+    }
+    let card = v.style(ui.Style { bg: .Some(p.paper), border: .Some(if waits { over(p.accent, 0.55, p.chrome) } else { p.line }), border_w: 1.0, radius: p.r(10.0), clip_children: true })
+    v.col("companion-change-${ch.tool_call_id}", ui.Box { w: .Fixed(k.width), style: card }) { mut v =>
+        kit.say(mut v, "Edit to $title${if waits { ", waiting for review" } else { "" }}", 0u8, "")
+        let counts = kit.mono(11.0, 400.0)
+        let room = k.width - 20.0 - 13.0 - 16.0
+        if plus > 0 || minus > 0 { room -= kit.width_of(mut v, "+$plus", counts) + kit.width_of(mut v, "−$minus", counts) + 15.0 }
+        if ch.applying() { room -= kit.width_of(mut v, "Applying", kit.sans(11.0, 500.0)) + 32.0 }
+        else if status_label(ch, p) is .Some(x) { room -= kit.width_of(mut v, x.0, kit.sans(11.0, 500.0)) + 22.0 }
+        v.row("head", ui.Box { w: .Fixed(k.width), h: .Fixed(34.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            kit.icon(mut v, "icon", if added { kit.companion.icons.DOC_PLUS } else { kit.companion.icons.PENCIL }, 13.0, p.tertiary)
+            kit.line_middle(mut v, "title", title, kit.mono(11.5, 500.0), if settled { p.secondary } else { p.text }, room)
+            hint(s, title, mut v)
+            v.spacer("room", .Fill, .Fixed(1.0))
+            if plus > 0 || minus > 0 {
+                v.row("counts", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                    kit.label(mut v, "plus", "+$plus", counts, p.added)
+                    kit.label(mut v, "minus", "−$minus", counts, p.removed)
+                }
+            }
+            if ch.applying() {
+                v.row("status", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    dots(p, mut v)
+                    kit.label(mut v, "t", "Applying", kit.sans(11.0, 500.0), p.secondary)
+                }
+            } else if status_label(ch, p) is .Some((label, glyph, ink)) {
+                v.row("status", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    kit.icon(mut v, "icon", glyph, 10.0, ink)
+                    kit.label(mut v, "t", label, kit.sans(11.0, 500.0), ink)
+                }
+            }
+        }
+        for i in 0..ch.files.len() {
+            v.col("file$i", ui.Box { w: .Fixed(k.width) }) { mut v =>
+                hairline("line", p, mut v)
+                if ch.files.len() > 1 {
+                    v.col("path", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }) { mut v => kit.line_middle(mut v, "t", ch.files[i].display_path, kit.mono(10.5, 400.0), p.tertiary, k.width - 20.0) }
+                }
+                diff(s, ch, ch.files[i], k, mut pen, l, mut v)
+            }
+        }
+        if ch.status == .Failed && ch.error is .Some(error) {
+            hairline("error-line", p, mut v)
+            v.col("error", ui.Box { pad: ui.Insets.all(10.0) }) { mut v => let _ = kit.para(mut v, "t", error, kit.sans(11.5, 400.0).lh_pt(16.0), p.removed, k.width - 20.0) }
+        }
+        if (waits || ch.status == .Applied) && ch.files.len() == 1 && ch.files[0].status != .Deleted {
+            hairline("open-line", p, mut v)
+            v.row("open", ui.Box { w: .Fill, pad: ui.Insets { left: 4.0, right: 8.0, top: 7.0, bottom: 7.0 } }) { mut v =>
+                mdow.companion_view.pill("companion-open-${ch.tool_call_id}", "Open Document", .Quiet, p, send(.Open(ch.files[0].path.clone())), mut v)
+            }
+        }
+    }
+}
+
+priv fn status_label(ch: companion.types.ChangePart, p: look.Palette) -> Option<(str, kit.Icon, ui.Color)> {
+    match ch.status {
+        .Pending => .None
+        .Applied => .Some(("Applied", kit.icons.CHECK, p.added))
+        .Rejected => .Some(("Declined", kit.companion.icons.UNDO, p.secondary))
+        .Failed => .Some(("Failed", kit.companion.icons.XMARK, p.removed))
+    }
+}
+
+/// A line of an edit: added, removed or neither, its number, and its words.
+@derive(Copy, Eq, Show)
+pub enum LineKind { Context, Added, Removed }
+@derive(Eq, Show)
+pub struct DiffLine { pub kind: LineKind, pub number: u64, pub text: str }
+
+/// The hunks of a unified diff that have lines.
+pub fn hunks(patch: str) -> Vec<Vec<DiffLine>> {
+    let out: Vec<Vec<DiffLine>> = []
+    let old: u64 = 0
+    let new: u64 = 0
+    let (old_left, new_left): (u64, u64) = (0, 0)
+    let open: Vec<DiffLine> = []
+    for raw in patch.split("\n") {
+        let line = if raw.ends_with("\r") { raw[..raw.len() - 1].clone() } else { raw.clone() }
+        if old_left == 0 && new_left == 0 {
+            if header(line) is .Some((a, an, b, bn)) {
+                if !open.is_empty() { out.push(std.mem.take(mut open)) }
+                old = a
+                new = b
+                old_left = an
+                new_left = bn
+            }
+            continue
+        }
+        let text = if line.is_empty() { "" } else { line[1..].clone() }
+        if line.starts_with("+") {
+            open.push(DiffLine { kind: .Added, number: new, text })
+            new += 1
+            new_left = new_left.saturating_sub(1)
+        } else if line.starts_with("-") {
+            open.push(DiffLine { kind: .Removed, number: old, text })
+            old += 1
+            old_left = old_left.saturating_sub(1)
+        } else if line.is_empty() || line.starts_with(" ") {
+            open.push(DiffLine { kind: .Context, number: new, text })
+            old += 1
+            new += 1
+            old_left = old_left.saturating_sub(1)
+            new_left = new_left.saturating_sub(1)
+        }
+    }
+    if !open.is_empty() { out.push(move open) }
+    out
+}
+
+/// `@@ -1,4 +1,4 @@`: where each side starts, and how many lines it has.
+priv fn header(line: str) -> Option<(u64, u64, u64, u64)> {
+    if !line.starts_with("@@ -") { return .None }
+    let words = line.split(" ")
+    if words.len() < 4 || !words[2].starts_with("+") { return .None }
+    let (a, an) = side(words[1][1..].clone())?
+    let (b, bn) = side(words[2][1..].clone())?
+    .Some((a, an, b, bn))
+}
+
+priv fn side(text: str) -> Option<(u64, u64)> {
+    let parts = text.split(",")
+    let from = (try std.num.parse_u64(parts[0])).ok()?
+    if parts.len() == 1 { return .Some((from, 1)) }
+    .Some((from, (try std.num.parse_u64(parts[1])).ok()?))
+}
+
+fn diff_key(ch: companion.types.ChangePart, f: companion.types.FileChange) -> str { "${ch.tool_call_id}:${f.path}" }
+
+/// The lines of `f` that show, by hunk, and how many there are in all.
+priv fn shown_lines(s: mdow.App, ch: companion.types.ChangePart, f: companion.types.FileChange) -> (Vec<(u64, u64)>, u64, bool) {
+    let out: Vec<(u64, u64)> = []
+    let key = diff_key(ch, f)
+    let .Some(read) = s.companion_panel.diffs.get_view(key) else { return (out, 0, true) }
+    let total: u64 = 0
+    for h in read.hunks { total += h.len() }
+    let settled = ch.status == .Rejected || ch.status == .Failed
+    let all = (s.companion.diff_open.get_cloned(key) ?? !settled) || total <= PREVIEW_LINES
+    let left = if all { total } else { PREVIEW_LINES }
+    for i in 0..read.hunks.len() {
+        if left == 0 { break }
+        let n = std.num.min(read.hunks[i].len(), left)
+        out.push((i, n))
+        left -= n
+    }
+    (out, total, all)
+}
+
+priv fn diff_pieces(s: mdow.App, ch: companion.types.ChangePart, f: companion.types.FileChange, mut out: Vec<kit.Piece>) {
+    let .Some(read) = s.companion_panel.diffs.get_view(diff_key(ch, f)) else { return }
+    for (h, n) in shown_lines(s, ch, f).0 { for i in 0..n { out.push(kit.Piece { text: read.hunks[h][i].text.clone() }) } }
+}
+
+/// A unified diff, long ones cut to a preview so the conversation stays readable.
+priv fn diff(s: mdow.App, ch: companion.types.ChangePart, f: companion.types.FileChange, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let well = v.style(ui.Style { bg: .Some(p.well) })
+    let (shown, total, all) = shown_lines(s, ch, f)
+    if total == 0 {
+        v.col("none", ui.Box { w: .Fixed(k.width), pad: ui.Insets.all(10.0), style: well }) { mut v =>
+            kit.label(mut v, "t", if f.status == .Deleted { "Deletes this document." } else { "No preview for this edit." }, kit.sans(11.5, 400.0), p.secondary)
+        }
+        return
+    }
+    let key = diff_key(ch, f)
+    let .Some(read) = s.companion_panel.diffs.get_view(key) else { return }
+    v.col("diff", ui.Box { w: .Fixed(k.width), pad: ui.Insets.xy(0.0, 4.0), style: well }) { mut v =>
+        for (h, n) in shown {
+            if h > 0 { v.col("gap$h", ui.Box { pad: ui.Insets { left: 34.0, top: 1.0, bottom: 1.0 } }) { mut v => kit.label(mut v, "t", "⋯", line_type(), p.tertiary) } }
+            for i in 0..n { diff_line(read.hunks[h][i], "h$h-$i", k, mut pen, l, mut v) }
+        }
+        if total > PREVIEW_LINES {
+            let label = if all { "Show Less" } else { "Show All $total Lines" }
+            v.row("companion-diff-more-$key", ui.Box { w: .Fill, h: .Fixed(24.0), gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+                kit.press(mut v, send(.Unfold(key.clone(), !all)), label, if all { ui.EXPANDED } else { 0u8 }, "")
+                kit.icon_lit(mut v, "chevron", if all { kit.icons.CHEVRON_UP } else { kit.icons.CHEVRON_DOWN }, 10.0, p.secondary, p.text)
+                kit.face(mut v, "t", label, kit.sans(11.0, 500.0), p.secondary, p.text)
+            }
+        }
+    }
+}
+
+priv fn line_type() -> kit.Type { kit.mono(11.0, 400.0).lh_pt(16.0) }
+
+priv fn diff_line(x: DiffLine, key: str, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    let ty = line_type()
+    let (marker, ink, said): (str, ui.Color, str) = match x.kind {
+        .Added => ("+", p.added, "Added: ")
+        .Removed => ("−", p.removed, "Removed: ")
+        .Context => (" ", p.tertiary, "")
+    }
+    let fill: Option<ui.Color> = match x.kind { .Added => .Some(over(p.added, 0.11, p.well)), .Removed => .Some(over(p.removed, 0.1, p.well)), .Context => .None }
+    let st = v.style(ui.Style { bg: fill })
+    let edge = v.style(ui.Style { bg: if x.kind == .Context { .None } else { .Some(ink) } })
+    v.row(key, ui.Box { w: .Fixed(k.width), style: st }) { mut v =>
+        kit.say(mut v, "$said${x.text}", 0u8, "")
+        v.rect("edge", ui.Box { w: .Fixed(2.0), h: .Fill, style: edge })
+        v.decorative()
+        v.row("in", ui.Box { pad: ui.Insets.xy(0.0, 1.5) }) { mut v =>
+            kit.line_aligned(mut v, "n", "${x.number}", ty, p.tertiary, .Fixed(26.0), .Right)
+            v.decorative()
+            v.spacer("gap", .Fixed(6.0), .Fixed(1.0))
+            kit.line(mut v, "mark", marker, ty, ink, .Fixed(12.0))
+            v.decorative()
+            words("t", if x.text.is_empty() { " " } else { x.text }, ty, if x.kind == .Context { p.secondary } else { p.text }, kit.Wrap { width: k.width - 54.0, anywhere: true }, mut pen, l, mut v)
+        }
+    }
+}

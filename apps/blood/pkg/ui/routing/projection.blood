@@ -809,6 +809,26 @@ priv fn is_focusable_node(d: Decl, i: u64) -> bool {
     d.kind[i] is .Button || d.msg[i] is .Some(_) || (!(d.kind[i] is .Scroll) && d.has_routes && is_input_handler_node(d, i))
 }
 
+/// Whether node `i` is a Tab stop that only a scroll view hides, and that view's node. The view
+/// itself has to be in sight and clear of any modal backdrop.
+@budget(max_heap_allocs: 0)
+fn scrolled_away(d: Decl, s: Shown, i: u64) -> Option<u64> {
+    if !is_clickable(d, i, d.kind[i]) || is_pointer_only(d, i) || is_disabled_node(d, i) { return .None }
+    if !(s.alpha[i] > 0.0) || !(s.presented[i].w > 0.0 && s.presented[i].h > 0.0) { return .None }
+    let at = clip_to(s.clip[i], s.presented[i])
+    if at.w > 0.0 && at.h > 0.0 { return .None }
+    let k = i
+    loop {
+        let p = d.parent[k]
+        if p == ui.NO_NODE { return .None }
+        k = p.to_u64()
+        if !(d.kind[k] is .Scroll) { continue }
+        let view_at = clip_to(s.clip[k], s.presented[k])
+        if !(view_at.w > 0.0 && view_at.h > 0.0) || button_covered(d, s, k, view_at) { return .None }
+        return .Some(k)
+    }
+}
+
 /// Choose a focus ring against the same clipped button and modal rules as
 /// projection. Do this before exposing the pose to any downstream reader.
 @budget(max_heap_allocs: 0)

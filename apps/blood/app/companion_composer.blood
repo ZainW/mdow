@@ -1,0 +1,380 @@
+/// The message box: the field, then a row with @, the document, the model and Send, and over it
+/// the documents an `@` can attach. In the greeting it sits in the middle of the panel.
+namespace mdow.companion_composer
+
+pub enum Msg {
+    Edit(kit.EditAct)
+    /// A press anywhere on the card puts the caret in the message field.
+    Focus
+    Submit
+    Stop
+    /// Types an `@`, which opens the list of documents.
+    Mention
+    /// Down or up the list, taking the row lit, putting the list away, or taking the one pressed.
+    Step(bool)
+    Take
+    Dismiss
+    Pick(str)
+    Untag(str)
+    Model(ui.Rect)
+}
+
+pub const INPUT: str = "companion-input"
+/// The most documents the list offers.
+priv const OFFERED: u64 = 8
+
+priv fn send(move m: Msg) -> mdow.Msg { mdow.Msg.Companion(.Compose(move m)) }
+
+// MARK: Attaching documents
+
+priv fn last(text: str, what: str) -> Option<u64> { (try text.rfind(what)).ok() }
+
+/// Documents the user can attach with @: the sidebar's folder.
+priv fn folder_documents(s: mdow.App, about: companion.Context) -> Vec<str> {
+    let out: Vec<str> = []
+    if about.page { return out }
+    if s.tab().scan is .Some(scan) { data.files.flatten_files(scan.tree, mut out) }
+    out.retain({ p => data.files.is_document(p) })
+    out
+}
+
+priv fn relative(path: str, root: Option<str>) -> str {
+    if root is .Some(r) && data.paths.strip_prefix(path, r) is .Some(rel) { rel } else { data.files.display_name(path) }
+}
+
+/// The documents the `@` being typed offers, the best first.
+fn mention_results(s: mdow.App, about: companion.Context) -> Vec<str> {
+    let .Some(query) = s.companion_panel.mention else { return [] }
+    let query = query.lower()
+    let found: Vec<(i32, str)> = []
+    for p in folder_documents(s, about) {
+        if about.path == .Some(p.clone()) { continue }
+        if query.is_empty() { found.push((0, p.clone())); continue }
+        let rel = relative(p, about.folder)
+        let best = kit.score_combobox_match(query, data.files.display_name(p))
+        for x in [kit.score_combobox_match(query, rel), kit.score_combobox_match(query, data.files.slashed(rel))] {
+            if x is .Some(n) && (best is .None || n > (best ?? 0)) { best = x }
+        }
+        if best is .Some(n) { found.push((n, p.clone())) }
+    }
+    // The best first, and as they are in the folder where they match alike.
+    found.sort_by({ a, b => b.0.cmp(a.0) })
+    found.truncate(OFFERED)
+    [x.1.clone() for x in found]
+}
+
+/// The `@query` at the end of the message, if one is being typed.
+fn mention_query(text: str) -> Option<str> {
+    let .Some(at) = last(text, "@") else { return .None }
+    let query = text[at + 1..].clone()
+    let starts = at == 0 || blank(text[..at].clone(), true)
+    if starts && !blank(query, false) { .Some(query) } else { .None }
+}
+
+/// Whether `text` ends in a space, or (without `at_end`) has one anywhere.
+priv fn blank(text: str, at_end: bool) -> bool {
+    let was = false
+    for c in text.chars() {
+        was = std.text.is_whitespace(c)
+        if was && !at_end { return true }
+    }
+    was
+}
+
+priv fn update_mention(mut panel: mdow.companion_view.Panel) {
+    if panel.mention_closed != last(panel.input.text, "@") { panel.mention_closed = .None }
+    let query: Option<str> = if panel.mention_closed.is_some() { .None } else { mention_query(panel.input.text) }
+    if query != panel.mention { panel.mention_index = 0 }
+    panel.mention = move query
+}
+
+priv fn pick(mut s: mdow.App, path: str, mut tx: mdow.Tx) {
+    s.companion.conversation.add_tag(companion.types.ContextTag.new(path))
+    if last(s.companion_panel.input.text, "@") is .Some(at) { s.companion_panel.input.replace_text(s.companion_panel.input.text[..at].clone()) }
+    s.companion_panel.mention = .None
+    mdow.companion_view.focus_input(mut tx)
+}
+
+/// Sends what is written. While a reply comes it says why it can't.
+fn submit(g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) {
+    let text = s.companion_panel.input.text.clone()
+    if data.space.trim(text).is_empty() { return }
+    if s.companion.conversation.streaming {
+        s.show_toast(if s.companion.conversation.pending_change().is_some() { "Accept or decline the edit first." } else { companion.WAIT_FOR_REPLY })
+        return
+    }
+    mdow.companion_view.ask(g, mut s, text, tx.now)
+    s.companion_panel.input.clear()
+    s.companion_panel.mention = .None
+    s.companion_panel.mention_closed = .None
+}
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match move m {
+        .Edit(act) => {
+            let done = s.companion_panel.input.apply(move act)
+            if !done.copy.is_empty() { tx.copy_text(done.copy.clone()) }
+            if done.changed { update_mention(mut s.companion_panel) }
+        }
+        .Focus => tx.focus(INPUT, false)
+        .Submit => submit(g, mut s, mut tx)
+        .Stop => s.companion.stop()
+        .Mention => {
+            let text = s.companion_panel.input.text.clone()
+            if !text.is_empty() && !text.ends_with(" ") { text.push(" ") }
+            s.companion_panel.input.replace_text("$text@")
+            s.companion_panel.mention = .Some("")
+            s.companion_panel.mention_index = 0
+            s.companion_panel.mention_closed = .None
+            mdow.companion_view.focus_input(mut tx)
+        }
+        .Step(down) => {
+            let n = mention_results(s, mdow.companion_view.context(g, s)).len()
+            let at = s.companion_panel.mention_index
+            if n > 0 { s.companion_panel.mention_index = if down { (at + 1) % n } else if at == 0 { n - 1 } else { at - 1 } }
+        }
+        .Take => {
+            let list = mention_results(s, mdow.companion_view.context(g, s))
+            if !list.is_empty() { pick(mut s, list[std.num.min(s.companion_panel.mention_index, list.len() - 1)], mut tx) }
+        }
+        .Dismiss => {
+            s.companion_panel.mention = .None
+            s.companion_panel.mention_closed = last(s.companion_panel.input.text, "@")
+        }
+        .Pick(path) => pick(mut s, path, mut tx)
+        .Untag(id) => s.companion.conversation.remove_tag(id)
+        .Model(at) => {
+            if s.companion.agent.is_acp() { mdow.companion_view.model_menu(mut s, at) }
+            else if s.companion.picker == .Some(.Composer) { mdow.companion_picker.on(mut g, mut s, .Close, mut tx) }
+            else { mdow.companion_picker.open(mut s, .Composer, mut tx) }
+        }
+    }
+}
+
+// MARK: Drawing
+
+/// What the empty field says.
+fn placeholder(c: companion.Companion, page: bool) -> str {
+    if c.conversation.pending_change().is_some() { return "Accept or decline the edit to continue…" }
+    if c.conversation.streaming { return "Write your next message…" }
+    if c.conversation.messages.any({ m => m.role == .User }) { return "Reply…" }
+    if c.agent.edits() && !page { "Ask a question or request an edit…" } else { "Ask a question…" }
+}
+
+pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, centered: bool, mut v: ui.View<mdow.Msg>) {
+    let c: view companion.Companion = s.companion
+    let panel: view mdow.companion_view.Panel = s.companion_panel
+    let about = mdow.companion_view.context(g, s)
+    let room = width - mdow.companion_view.LEADING - mdow.companion_view.TRAILING
+    let results = mention_results(s, about)
+    let unmatched = results.is_empty() && panel.mention is .Some(q) && !q.is_empty()
+    let pad = ui.Insets { left: mdow.companion_view.LEADING, right: mdow.companion_view.TRAILING, top: if centered { 0.0 } else { 8.0 }, bottom: if centered { 0.0 } else { kit.GUTTER } }
+    v.col("companion-composer", ui.Box { w: .Fixed(width), pad }) { mut v =>
+        if unmatched || !results.is_empty() { mentions(s, results, about.folder, p, room, mut v) }
+        let card = v.style(ui.Style {
+            bg: .Some(p.paper), radius: p.r(16.0), border_w: 1.0, border: .Some(if panel.input.focused { mdow.companion_messages.over(p.accent, 0.45, p.paper) } else { p.strong_line })
+            shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: kit.on(p.shadow, p.shadow.a * 0.5, p.chrome).a
+        })
+        v.col("card", ui.Box { w: .Fixed(room), style: card }) { mut v =>
+            let tags = c.tags(about.page)
+            if !tags.is_empty() { attached(s, tags, p, room, mut v) }
+            // Two points of what Rust pads the field by are the field's own, so that its box
+            // doesn't clip the caret.
+            v.col("companion-field", ui.Box { w: .Fill, pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0, bottom: 4.0 } }) { mut v =>
+                let look = kit.EditorLook {
+                    label: "Message the companion", placeholder: placeholder(c, about.page), width: room - 24.0
+                    min_rows: 1u32, max_rows: 10u32, ty: kit.sans(13.5, 400.0).lh_pt(19.0), plain: true, pad: 2.0
+                }
+                kit.editor(mut v, p.kit(), INPUT, panel.input, look) { move a => send(.Edit(move a)) }
+                let bare = ui.Mods {}
+                if !results.is_empty() {
+                    v.on_key(.Down, bare, send(.Step(true)))
+                    v.on_key(.Up, bare, send(.Step(false)))
+                    v.on_key(.Enter, bare, send(.Take))
+                    v.on_key(.Tab, bare, send(.Take))
+                } else { v.on_key(.Enter, bare, send(.Submit)) }
+                if unmatched || !results.is_empty() { v.on_key(.Escape, bare, send(.Dismiss)) }
+                else if c.escape_stops() { v.on_key(.Escape, bare, send(.Stop)) }
+            }
+            foot(s, about, p, room, mut v)
+        }
+        // A press on what isn't a control of its own puts the caret in the message.
+        v.on_input { move e => if e.kind is .Down { button: .Left, .. } { ui.Reply.Send(send(.Focus)) } else { ui.Reply.Pass } }
+        v.input_pointer_only()
+    }
+}
+
+priv fn foot(s: mdow.App, about: companion.Context, p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
+    let c: view companion.Companion = s.companion
+    let streaming = c.conversation.streaming
+    let documents = s.tab().scan is .Some(scan) && !scan.tree.is_empty()
+    v.row("foot", ui.Box { w: .Fixed(room), gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+        mdow.companion_view.icon_button("companion-mention", kit.companion.icons.AT, if documents { "Add a Document" } else { "Open a folder to add its documents" }, if documents { "Add a Document" } else { "Open a folder to add its documents" }, documents, p.paper, s, p, send(.Mention), mut v)
+        // The document's name and the model's give way alike when both don't fit.
+        let model = Model.of(c)
+        let named = kit.sans(12.0, 500.0)
+        let model_w = kit.width_of(mut v, model.label, named) + 16.0 + (if model.usable { 14.0 } else { 0.0 })
+        if model.effort is .Some(e) { model_w += kit.width_of(mut v, e, kit.sans(12.0, 400.0)) + 5.0 }
+        let doc_w: f32 = if about.name is .Some(n) { kit.width_of(mut v, n, named) + 33.0 } else { 0.0 }
+        let free = room - 16.0 - 28.0 - 32.0 - 6.0 - (if about.name.is_some() { 8.0 } else { 6.0 })
+        let fit = std.num.min<f32>(free / (doc_w + model_w), 1.0)
+        if about.name is .Some(name) {
+            let reach = if c.agent.edits() { "and suggest edits" } else { "but can’t edit it" }
+            v.row("companion-chip-doc", ui.Box { w: .Fixed(doc_w * fit), h: .Fixed(28.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                kit.say(mut v, name, 0u8, "")
+                kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.secondary)
+                let w = doc_w * fit - 33.0
+                kit.line(mut v, "t", kit.fit_end(mut v, name, named, w + 0.5), named, p.secondary, .Fixed(w))
+            }
+            mdow.companion_messages.tip(s, "${c.agent.name()} can read ${about.path.clone() ?? ""} $reach.", mut v)
+            v.input_pointer_only()
+        }
+        v.spacer("room", .Fill, .Fixed(1.0))
+        model_button(s, model, model_w * fit, p, mut v)
+        send_button(s, streaming, p, mut v)
+    }
+}
+
+priv fn send_button(s: mdow.App, streaming: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let look = p.controls()
+    let active = streaming || !data.space.trim(s.companion_panel.input.text).is_empty()
+    let help = if !streaming { if data.platform.MAC { "Send (↩)" } else { "Send (Enter)" } }
+        else if s.companion.conversation.pending_change().is_some() { "Stop and decline the edit" } else { "Stop (Esc)" }
+    // With nothing to send it is at 0.4.
+    let shown = if active { 1.0 } else { 0.4 }
+    let ink = mdow.companion_messages.over(look.on_submit, shown, p.paper)
+    let skin = kit.Skin { fill: mdow.companion_messages.over(look.submit, shown, p.paper), hover: look.submit_hover, press: mdow.companion_view.submit_press(p), ink }
+    let st = v.style(skin.style(p.r(6.0), active))
+    v.row("send", ui.Box { w: .Hug, pad: ui.Insets { left: 4.0 } }) { mut v =>
+        v.row("companion-send", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            kit.press(mut v, send(if streaming { .Stop } else { .Submit }), if streaming { "Stop" } else { "Send" }, if active { 0u8 } else { ui.DISABLED }, help)
+            if streaming { kit.icon(mut v, "icon", kit.icons.STOP, 11.0, ink) } else { kit.icon(mut v, "icon", kit.companion.icons.ARROW_UP, 14.0, ink) }
+        }
+        mdow.companion_messages.tip(s, help, mut v)
+    }
+}
+
+/// "Sonnet 5.5": a model's name without its maker, for the narrow composer button.
+fn short_name(name: str) -> str {
+    let short = if last(name, "/") is .Some(at) { name[at + 1..].clone() } else { name.clone() }
+    if short.starts_with("Claude ") { short[7..].clone() } else { short }
+}
+
+/// What the model button says.
+struct Model { label: str, effort: Option<str>, help: str, usable: bool }
+
+fn Model.of(c: companion.Companion) -> Model {
+    let state: view companion.types.ModelState = c.models
+    let usable = !state.stale && !state.options.is_empty()
+    let effort: Option<str> = .None
+    if state.effort is .Some(e) { for o in state.efforts { if o.value == e { effort = .Some(o.name.clone()) } } }
+    let label = if state.stale { "Loading models…" } else if c.agent.is_acp() { "Default model" } else { "Choose a model" }
+    let help = "Choose a model"
+    if state.current_option() is .Some(o) {
+        label = short_name(o.name)
+        help = if c.agent.is_acp() { "${o.name}. Change model or effort." } else { "${o.name} · ${o.provider_name}" }
+    }
+    if !usable { help = state.unavailable_reason.clone() ?? "" }
+    Model { label, effort: move effort, help, usable }
+}
+
+/// The model button: the searchable picker for OpenCode's many models, a menu with the effort
+/// levels for the ACP agents.
+priv fn model_button(s: mdow.App, m: Model, width: f32, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
+    let st = v.style(skin.style(p.r(8.0), m.usable))
+    let ink = if m.usable { p.secondary } else { mdow.companion_messages.over(p.secondary, 0.5, p.paper) }
+    let named = kit.sans(12.0, 500.0)
+    let quiet = kit.sans(12.0, 400.0)
+    let left = width - 16.0 - (if m.usable { 14.0 } else { 0.0 })
+    if m.effort is .Some(e) { left -= kit.width_of(mut v, e, quiet) + 5.0 }
+    let open = s.companion.picker == .Some(.Composer)
+    v.row("companion-model", ui.Box { w: .Fixed(width), h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+        let flags = (if m.usable { 0u8 } else { ui.DISABLED }) | (if open { ui.EXPANDED } else { 0u8 })
+        kit.press(mut v, send(.Model(ui.Rect.new(s.window_width - 160.0, s.window_height - 42.0, width, 24.0))), "Model: ${m.label}", flags, "combo box, ${m.help}")
+        kit.line(mut v, "t", kit.fit_end(mut v, m.label, named, left + 0.5), named, ink, .Fixed(std.num.max<f32>(left, 0.0)))
+        if m.effort is .Some(e) {
+            v.spacer("gap", .Fixed(5.0), .Fixed(1.0))
+            kit.label(mut v, "effort", e, quiet, p.tertiary)
+        }
+        if m.usable {
+            v.spacer("gap2", .Fixed(6.0), .Fixed(1.0))
+            kit.icon(mut v, "chevron", kit.icons.CHEVRON_DOWN, 8.0, p.tertiary)
+        }
+    }
+    if m.usable { kit.opens_with_tip(mut v, s.tips, m.help, { move a => mdow.Msg.Tip(move a) }, { at => send(.Model(at)) }) }
+    else if !m.help.is_empty() { mdow.companion_messages.tip(s, m.help, mut v) }
+}
+
+/// The documents attached with @, as small mono pills, on as many lines as they need.
+priv fn attached(s: mdow.App, tags: [companion.types.ContextTag], p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
+    let ty = kit.mono(11.0, 400.0)
+    let lines: Vec<Vec<(u64, f32)>> = []
+    let line: Vec<(u64, f32)> = []
+    let used: f32 = 0.0
+    for i in 0..tags.len() {
+        let w = std.num.min<f32>(kit.width_of(mut v, companion.events.basename(tags[i].path), ty) + 51.0, 180.0)
+        if !line.is_empty() && used + 4.0 + w > room - 24.0 { lines.push(std.mem.take(mut line)); used = 0.0 }
+        used += w + 4.0
+        line.push((i, w))
+    }
+    lines.push(move line)
+    let pill = v.style(ui.Style { bg: .Some(mdow.companion_messages.over(p.text, 0.06, p.paper)), border: .Some(p.line), border_w: 1.0, radius: p.r(12.0) })
+    v.col("tags", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0 } }) { mut v =>
+        for n in 0..lines.len() {
+            v.row_ix(n, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+                for (i, w) in lines[n] {
+                    let t: view companion.types.ContextTag = tags[i]
+                    let title = companion.events.basename(t.path)
+                    let key = "companion-chip-${t.source_id}"
+                    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(24.0), align: .Center, pad: ui.Insets { left: 8.0 }, style: pill }) { mut v =>
+                        kit.say(mut v, title, 0u8, "")
+                        kit.icon(mut v, "icon", kit.companion.icons.AT, 11.0, p.tertiary)
+                        v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
+                        kit.line_middle(mut v, "t", title, ty, p.text, w - 51.0 + 0.5)
+                        v.spacer("room", .Fill, .Fixed(1.0))
+                        let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
+                        let st = v.style(skin.style(p.r(12.0), true))
+                        v.row("$key-remove", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
+                            kit.press(mut v, send(.Untag(t.source_id.clone())), "Remove $title", 0u8, "")
+                            kit.icon_lit(mut v, "icon", kit.companion.icons.XMARK, 8.0, p.secondary, p.text)
+                        }
+                    }
+                    mdow.companion_messages.hint(s, t.path, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn mentions(s: mdow.App, results: [str], folder: Option<str>, p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
+    let float = v.style(ui.Style { bg: .Some(p.elevated), radius: p.r(10.0), border_w: 1.0, border: .Some(p.float_line()), shadow_dy: 3.0, shadow_blur: 20.0, shadow_alpha: p.shadow.a })
+    let ty = kit.sans(12.5, 400.0)
+    let small = kit.mono(10.5, 400.0)
+    let lit = if results.is_empty() { 0 } else { std.num.min(s.companion_panel.mention_index, results.len() - 1) }
+    v.col("over", ui.Box { w: .Fixed(room), pad: ui.Insets { bottom: 6.0 } }) { mut v =>
+        v.col("companion-mentions", ui.Box { w: .Fixed(room), gap: 1.0, pad: ui.Insets.all(4.0), style: float }) { mut v =>
+            kit.say(mut v, "Documents", 0u8, "list box")
+            if results.is_empty() {
+                v.row("none", ui.Box { h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => kit.label(mut v, "t", "No matching documents", ty, p.secondary) }
+            }
+            for i in 0..results.len() {
+                let path = results[i]
+                let name = data.files.display_name(path)
+                let parent = data.paths.parent(path)
+                let from = if parent == folder { "" } else if parent is .Some(up) { relative(up, folder) } else { "" }
+                let st = v.style(kit.Skin { fill: if i == lit { p.selected } else { ui.Color.clear() }, hover: p.hover, press: p.selected, ink: p.text }.style(p.r(6.0), true))
+                v.row("companion-mention-$i", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+                    kit.press(mut v, send(.Pick(path.clone())), name, if i == lit { ui.CHECKED } else { 0u8 }, from)
+                    kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.tertiary)
+                    let free = room - 8.0 - 16.0 - 12.0 - 16.0
+                    let (a, b) = (kit.width_of(mut v, name, ty), kit.width_of(mut v, from, small))
+                    let fit = std.num.min<f32>(free / (a + b), 1.0)
+                    kit.line(mut v, "t", kit.fit_end(mut v, name, ty, a * fit + 0.5), ty, p.text, .Fixed(a * fit))
+                    v.spacer("room", .Fill, .Fixed(1.0))
+                    if !from.is_empty() { kit.line_head(mut v, "from", from, small, p.tertiary, b * fit + 0.5) }
+                }
+            }
+        }
+    }
+}

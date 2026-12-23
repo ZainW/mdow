@@ -458,6 +458,21 @@ pub fn View.font_box<Msg>(mut v: ui.View<Msg>, font: ui.Font) -> ui.FontBox {
     ui.FontBox { ascent, descent, cap, strike, strike_h, middle, scale }
 }
 
+/// Which of `text`'s characters come from a face of their own whatever `font` has: bit 0 for emoji,
+/// bit 1 for the letters and operators of formulas. 0 in a scene with no window.
+pub fn View.font_routes<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font) -> u32 {
+    let got = v.measure_text("\u{1}r$text", font)
+    if got == 1.0 { 1u32 } else if got == 2.0 { 2u32 } else if got == 3.0 { 3u32 } else { 0u32 }
+}
+
+/// How far the lines of the face that draws `route` (one bit of `View.font_routes`) reach over and
+/// under the baseline at `font`'s size, in points. Nothing when the machine has no such face.
+pub fn View.route_box<Msg>(mut v: ui.View<Msg>, route: u32, font: ui.Font) -> Option<(f32, f32)> {
+    let over = v.measure_text(if route == 1u32 { "\u{1}A" } else { "\u{1}B" }, font)
+    let under = v.measure_text(if route == 1u32 { "\u{1}D" } else { "\u{1}E" }, font)
+    if over > 0.0 && over != under { .Some((over, under)) } else { .None }
+}
+
 /// Internal to `pkg/ui`: transfers the single live `TextMeasureCache` from `other` into `v`
 /// when `other` holds the newer sequence.
 @budget(max_heap_allocs: 0)
@@ -1204,6 +1219,11 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, 
         request: move req
         drag_request: dreq
         input_request: move ireq
+        asked: std.mem.replace(mut v.asked, [])
+        asked_size: std.mem.replace(mut v.asked_size, [])
+        asked_quiet: std.mem.replace(mut v.asked_quiet, [])
+        placed: std.mem.replace(mut v.placed, [])
+        placed_next: v.placed_next
         input_reply: 0u8
         is_probe: v.is_probe
         request_consumed: false
@@ -1256,6 +1276,11 @@ priv fn scope_restore_buffers<Msg, Child>(
     v.springs = std.mem.replace(mut child.springs, ui.engine.SpringBook {})
     v.fields = std.mem.replace(mut child.fields, [])
     v.field_stops = std.mem.replace(mut child.field_stops, [])
+    v.asked = std.mem.replace(mut child.asked, [])
+    v.asked_size = std.mem.replace(mut child.asked_size, [])
+    v.asked_quiet = std.mem.replace(mut child.asked_quiet, [])
+    v.placed = std.mem.replace(mut child.placed, [])
+    v.placed_next = child.placed_next
     if !had_reply {
         v.request = std.mem.replace(mut child.request, .None)
         v.drag_request = child.drag_request
@@ -1411,10 +1436,10 @@ pub fn View.scope<Msg, Child>(
     require_scope_closed(child.open.len(), start_open, child.memo.stack.len(), child.scopes.len(), start_scopes + 1)
     let child_msgs = move child.msgs
     child.msgs = []
-    let child_told = move child.told
-    child.told = []
     let child_reply = move child.reply
     child.reply = .None
+    let child_told = move child.told
+    child.told = []
     let child_consumed = child.request_consumed
     let child_input_reply = child.input_reply
     let child_last_closed = child.last_closed
@@ -1429,11 +1454,11 @@ pub fn View.scope<Msg, Child>(
             has_reply = true
         }
     }
-    // What the scope told goes last, so that `wrap` is called in one place.
+    let msg_count = if has_reply { child_msgs.len() - 1 } else { child_msgs.len() }
+    // What the body told goes last, through the one call of `wrap` an inlined callback may have.
     let told_from = child_msgs.len()
-    for cm in move child_told { child_msgs.push(move cm) }
+    for told in move child_told { child_msgs.push(move told) }
     if !child_msgs.is_empty() {
-        let msg_count = if has_reply { told_from - 1 } else { told_from }
         if msg_count > 0 {
             require_msg_count(msg_base, msg_count)
             let base_u32 = msg_base.to_u32()
@@ -1769,6 +1794,14 @@ pub fn View.on_input<Msg>(mut v: ui.View<Msg>, send: |move ui.InputEvent| -> ui.
     }
 }
 
+/// Leaves the node closed last, which has an `on_input`, out of the Tab order: it hears the pointer
+/// (a tip on words, a group that lights together) and has nothing for the keyboard.
+pub fn View.input_pointer_only<Msg>(mut v: ui.View<Msg>) {
+    let node = v.last_closed
+    if node == ui.NO_NODE { return }
+    for m in mut v.decl.marks { if m.node == node && m.input_handler { m.pointer_only = true } }
+}
+
 /// One unhandled key press in the window. `repeat` distinguishes OS auto-repeat.
 @derive(Copy, Eq)
 pub struct KeyPress {
@@ -1893,6 +1926,22 @@ fn is_draggable_node(d: ui.engine.Decl, node: u64) -> bool {
         if d.marks[i].draggable { return true }
         i = i + 1u64
     }
+}
+
+/// Returns `true` if `View.pointer_only` marks `node` (O(log M) over preorder `d.marks`).
+@budget(max_heap_allocs: 0)
+fn is_pointer_only(d: ui.engine.Decl, node: u64) -> bool {
+    let lo: u64 = 0
+    let hi = d.marks.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if d.marks[mid].node.to_u64() < node { lo = mid + 1 } else { hi = mid }
+    }
+    while lo < d.marks.len() && d.marks[lo].node.to_u64() == node {
+        if d.marks[lo].pointer_only { return true }
+        lo += 1
+    }
+    false
 }
 
 /// Returns `true` if `d.marks` marks `node` as an input handler (O(log M) over preorder `d.marks`).
@@ -2929,6 +2978,8 @@ pub struct Mark {
     pos: u32 = 0u32
     of: u32 = 0u32
     decorative: bool = false
+    /// `View.pointer_only`: Tab passes the node by.
+    pointer_only: bool = false
     draggable: bool = false
     input_handler: bool = false
     edit_rect: Option<ui.Rect> = .None
@@ -2946,6 +2997,16 @@ pub fn View.decorative<Msg>(mut v: ui.View<Msg>) {
     let .Some(node) = last_scoped_node(v) else { return }
     v.decl.marks.push(ui.engine.Mark {
         node, decorative: true, flags: 0u8, value_at: 0u32, value_len: 0u32
+    })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// Leaves the node declared last out of the Tab order: a row that passes a press on to the switch
+/// in it, or an option of a list whose field keeps the keyboard. It is still pressed as before.
+pub fn View.pointer_only<Msg>(mut v: ui.View<Msg>) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    v.decl.marks.push(ui.engine.Mark {
+        node, pointer_only: true, flags: 0u8, value_at: 0u32, value_len: 0u32
     })
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
 }

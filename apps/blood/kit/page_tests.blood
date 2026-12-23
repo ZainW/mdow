@@ -70,7 +70,7 @@ fn draw(a: App, mut v: ui.View<Msg>) {
 
 fn one(a: App, k: u64, mut v: ui.View<Msg>) {
     let s: view Side = a.sides[k]
-    kit.rows(mut v, "page", s.list, a.sel, s.names, kit.RowsLook { pane: k, version: s.version, ink: INK }, { i => 30.0 },
+    kit.rows(mut v, "page", s.list, a.sel, s.names, kit.RowsLook { pane: k, version: s.version, ink: INK }, { _ => 30.0 },
         { i => pieces(s.blocks[i]) }, { move act => Msg.Page(k, move act) }, { mut v, mut pen, l, i => draw_block(mut v, mut pen, l, s.blocks[i]) })
 }
 
@@ -309,6 +309,13 @@ test "select all copies rows that were never on screen" {
     assert lines == 11_000
 }
 
+test "select all reaches the first and last rows' text when they have none or it isn't copied" {
+    let r = rig([side_of(["", "One.", "", "Two.", ""])], 600.0)
+    r.a.sel.select_all(0)
+    let _ = r.settle()
+    assert r.a.sel.text() == "One.\n\nTwo."
+}
+
 test "a drag keeps the rows it scrolls past, and goes on past an edge" {
     let r = rig([numbered(400)], 600.0)
     r.send(.Move { x: 2.0, y: 30.0 })
@@ -391,6 +398,27 @@ test "wide code scrolls sideways under its words" {
     assert std.f32.abs(r.a.sides[0].list.texts[0].x + 300.0) < 0.1
 }
 
+test "the bar shows while the page is scrolled or the pointer is on it, and goes after" {
+    let r = rig([numbered(100)], 600.0)
+    assert !r.a.sides[0].list.bar.shown
+    r.send(.Wheel { x: 50.0, y: 10.0, dx: 0.0, dy: 30.0, precise: true })
+    let _ = r.frame(16)
+    assert r.a.sides[0].list.bar.shown
+    let _ = r.frame(700)
+    assert r.a.sides[0].list.bar.shown
+    let _ = r.frame(100)
+    assert !r.a.sides[0].list.bar.shown
+    r.send(.Move { x: 394.0, y: 10.0 })
+    let _ = r.frame(16)
+    let _ = r.frame(2000)
+    assert r.a.sides[0].list.bar.shown && r.a.sides[0].list.bar_due() is .None
+    r.send(.Move { x: 50.0, y: 10.0 })
+    let _ = r.frame(16)
+    assert r.a.sides[0].list.bar.shown
+    let late = r.now + 800_000_000
+    assert r.a.sides[0].list.rest_bar(late) && !r.a.sides[0].list.bar.shown
+}
+
 test "the thumb takes the page with it" {
     let r = rig([numbered(100)], 600.0)
     r.send(.Move { x: 394.0, y: 10.0 })
@@ -399,4 +427,20 @@ test "the thumb takes the page with it" {
     r.send(.Up { x: 394.0, y: 700.0 })
     let _ = r.settle()
     assert r.a.sides[0].list.visible().1 == 100
+}
+
+priv enum ScopedMsg { Inner(u64) }
+
+test "what a view tells inside a scope reaches the app wrapped" {
+    let w = ui.Scene.new<ScopedMsg>(100.0, 100.0)
+    let heard: Vec<u64> = []
+    let draw: u64 = 0
+    let _ = w.step_with(draw, mut ui.FakeShell {}, ui.OutlineText {}) { _, mut v =>
+        v.scope("inner", |move n: u64| -> ScopedMsg { .Inner(n) }) { mut v =>
+            v.rect("r", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0) })
+            v.tell(7u64)
+        }
+    }
+    for l in w.later { if l.msg is .Inner(n) { heard.push(n) } }
+    assert heard == [7u64]
 }

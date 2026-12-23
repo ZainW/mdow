@@ -58,6 +58,12 @@ pub fn LoadedDoc.title(d: LoadedDoc) -> str {
     data.files.display_name(d.path)
 }
 
+/// What the page is called where it's announced: its first heading too, before the file's name.
+fn LoadedDoc.label(d: LoadedDoc) -> str {
+    if d.doc.title.is_none() && !d.doc.headings.is_empty() { return d.doc.headings[0].text.clone() }
+    d.title()
+}
+
 pub fn LoadedDoc.keeping(move d: LoadedDoc, move old: Option<LoadedDoc>) -> LoadedDoc {
     let .Some(was) = old else { return d }
     d.rows = kept_rows(was, d)
