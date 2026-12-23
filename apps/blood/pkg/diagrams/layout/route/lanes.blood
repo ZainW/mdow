@@ -47,12 +47,12 @@ priv fn single_lane(ctx: Ctx, i: u64, path: [Point], a: Point, b: Point, s: f32)
 
     let bends = path[1..path.len() - 1]
     // Stable sort keeps the path order when the detours cost the same.
-    let order = sorted_places(bends.len()) { i,j =>
-        let x = bends[i].x
-        let y = bends[j].x
+    let order = sorted_places(bends.len()) { p,q =>
+        let x = bends[p].x
+        let y = bends[q].x
         route_cmp((x - a.x).abs() + (x - b.x).abs(),(y - a.x).abs() + (y - b.x).abs())
     }
-    let lanes = [bends[i].x for i in order]
+    let lanes = [bends[k].x for k in order]
     lanes.dedup_by { x,y => (x - y).abs() < 1.0 }
     for x in lanes {
         if (x - a.x).abs() < 0.5 || (x - b.x).abs() < 0.5 { continue }
@@ -118,8 +118,8 @@ priv fn route_direct(ctx: Ctx, i: u64, path: [Point], s0: f32, s1: f32) -> Optio
             all.push((a,b,cost))
         }
     }
-    let order = sorted_places(all.len()) { i,j => route_cmp(all[i].2,all[j].2) }
-    let pairs = [all[i] for i in order]
+    let order = sorted_places(all.len()) { p,q => route_cmp(all[p].2,all[q].2) }
+    let pairs = [all[k] for k in order]
     pairs.dedup_by { p,q => (p.0 - q.0).abs() < 0.5 && (p.1 - q.1).abs() < 0.5 }
     for k in 0..std.num.min(pairs.len(),16) {
         let a = port_within(ctx,from,pairs[k].0,s0)
