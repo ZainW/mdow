@@ -384,8 +384,8 @@ priv fn swatch(mut v: ui.View<mdow.Msg>, p: look.Palette, t: look.Palette) {
     v.row("window", ui.Box { h: .Fixed(62.0), style: st }) { mut v =>
         v.col("sidebar", ui.Box { w: .Fixed(24.0), h: .Fill, gap: 5.0, pad: ui.Insets { left: 6.0, top: 9.0 } }) { mut v =>
             bar(mut v, "active", 12.0, t.accent)
-            bar(mut v, "second", 9.0, kit.alpha(t.tertiary, 0.6))
-            bar(mut v, "third", 11.0, kit.alpha(t.tertiary, 0.6))
+            bar(mut v, "second", 9.0, look.over(kit.alpha(t.tertiary, 0.6), t.chrome))
+            bar(mut v, "third", 11.0, look.over(kit.alpha(t.tertiary, 0.6), t.chrome))
         }
         let page = v.style(ui.Style { offset_y: 7.0, bg: .Some(t.paper), radius: p.r(5.0), border: .Some(t.line), border_w: 1.0 })
         v.col("page", ui.Box { w: .Fixed(92.0), h: .Fixed(72.0), gap: 5.0, pad: ui.Insets { top: 6.0, left: 8.0, right: 14.0 }, style: page }) { mut v =>
