@@ -123,10 +123,8 @@ the first release's object files showed 1,157,294 bytes of lexer code and 2,602,
 `Vec.swap_remove` (49 KB) and `Vec.swap` (48 KB). Check the cost of emitting moves for large
 window slots. These are object sizes, so some of the code may be discarded at link time.
 
-Mdow asks `wgpu-native` for Vulkan and supplies WGSL. In the unstripped library, the union
-of text symbol ranges for GLES, glow, EGL, GLSL input/output and SPIR-V input was 927,091 bytes.
-That's a rough estimate for a narrower build. It excludes SPIR-V output, which Vulkan needs.
-We haven't changed or rebuilt that library.
+`wgpu-native`, a library of 7.7 MB, gave way to `bgpu`, 1.8 MB inside the program: [what that did](perf/bgpu.md).
+The numbers below that name `wgpu-native` are from before.
 
 ### Program size (Blood 0.0.19)
 
@@ -160,7 +158,7 @@ Round two of [the build lane](perf/build.md).
 - **The driver looks its symbols up in the whole program.** LLVM, in Mesa's driver, has 20,000 of them. Loading it
   first with `RTLD_DEEPBIND` took 20 of 254 million instructions off a launch.
 - **WGSL is read and checked at every launch**, 29 million instructions for all the shaders. The card now gets the
-  part a frame draws with. Shaders already compiled when the program is built would cost nothing here.
+  part a frame draws with. Since `bgpu`, shaders are compiled before the program is built and cost nothing here.
 - **A first frame needn't wait for the card.** A painter on the processor shows the page while the card gets ready
   (`linux/paint_linux.c`): the window came in half the time, and any app on the toolkit could have that.
 - **ThreadSanitizer reports `std.sync.Channel` and `std.sys.Waker` being freed.** `shared_dec` and `wake_cell_dec`
