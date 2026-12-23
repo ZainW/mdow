@@ -23,7 +23,7 @@ folder search. No views. Paths are `str`; anything that reads or starts somethin
   to `run(job, mut out)`, and the app hands what comes out to `land`. A job is at most 1 MiB of documents, so
   a new query waits only for the stretch being read.
 - **Omarchy:** `start(headless)`; when `fd()` can be read or `due()` has passed, `poll(now)`. If that returns true, either
-  `reload()`, or `load()` on a worker and `land(theme)`. The app makes the palette: `look.omarchy(theme)`.
+  `reload()`, or `load()` on a worker and `land` with what it returns (`None` when there's no theme). The app makes the palette: `look.omarchy(theme)`.
 - **Desktop:** provide `Desktop.Live(std.sys.Env.snapshot())`.
 
 ## Differences from Rust

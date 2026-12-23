@@ -16,18 +16,19 @@ agents: read them, never write to them.
 
 | Package | Namespace | Rust source | May depend on |
 |---|---|---|---|
-| `doc` | `doc`, `doc.html` | `doc.rs`, `doc/html.rs` | std, Blood's packages |
-| `data` | `data.files`, `data.prefs`, `data.search`, `data.watch`, `data.platform`, `data.omarchy`, `data.rex` | `files.rs`, `prefs.rs`, the engine half of `folder_search.rs`, `watch.rs`, `platform.rs`, `omarchy.rs`, `rex_themes.rs` | `doc` |
-| `look` | `look` | `theme.rs`, `highlight.rs` | `data`, `doc`, `kit`, `highlights` |
-| `companion` | `companion`, `companion.<module>` | `companion/*` less `view`, `picker`, `settings`, `icons` | `data` |
-| `notion` | `notion`, `notion.<module>` | `notion/*` less `settings` | `data`, `doc` |
-| `media` | `media`, `media.export`, `media.tex` | `media.rs`, `export.rs` | `look`, `data`, `doc`, `svg` |
+| `doc` | `doc`, `doc.html` | `doc.rs`, `doc/html.rs` | `md` |
+| `data` | `data.files`, `data.prefs`, `data.search`, `data.watch`, `data.platform`, `data.omarchy`, `data.rex`, and small ones for text (`data.texts`, `data.paths`, `data.collate`, `data.fold`, `data.space`) | `files.rs`, `prefs.rs`, the engine half of `folder_search.rs`, `watch.rs`, `platform.rs`, `omarchy.rs`, `rex_themes.rs` | `doc`, `desktop` |
+| `look` | `look` | `theme.rs`, `highlight.rs` | `data`, `doc`, `kit`, `highlights`, `ui` |
+| `companion` | `companion`, `companion.<module>` | `companion/*` less `view`, `picker`, `settings`, `icons` | `data`, `http` |
+| `notion` | `notion`, `notion.<module>` | `notion/*` less `settings` | `data`, `doc`, `md`, `http` |
+| `media` | `media`, `media.export`, `media.tex`, `media.sheet` | `media.rs`, `export.rs`, and the `latex-rust` crate in `tex/` | `look`, `data`, `doc`, `svg`, `diagrams`, `image`, `rational`, `http`, `ui` |
 | `kit` | `kit` | what Mdow uses of rune-kit and Rune | `ui` |
-| `reader` | `reader`, `reader.<module>` | `reader/*`, `LoadedDoc` from `app.rs`, `zoom.rs`'s walk over pictures | `kit`, `look`, `media`, `data`, `doc`, `highlights`, `diagrams` |
-| `mdow` (in `app/`) | `mdow`, `mdow.<module>` | everything else | all |
+| `reader` | `reader`, `reader.<module>` | `reader/*`, `LoadedDoc` from `app.rs`, `zoom.rs`'s walk over pictures | `kit`, `look`, `media`, `data`, `doc`, `highlights`, `diagrams`, `ui` |
+| `mdow` (in `app/`) | `mdow`, `mdow.<module>` | everything else | all of them |
+| `pkg/*` | their own | Blood's packages with patches (`ui`, `md`, `svg`, `abi`), and those copied from Mrow (`desktop`, `dbus`, `diagrams`, `highlights`) | each other |
 
 - Blood has no imports: other namespaces are written in full. One Rust file is one Blood file of the
-  same name; tests sit beside it in `<name>_tests.blood`. Split a file past about 1,500 lines.
+  same name, or several where it was long (`app.rs` is `app`, `desk`, `frame`, `pages`, …); tests sit beside it in `<name>_tests.blood`. Split a file past about 1,500 lines.
 - **Public names are Rust's**: `files::scan_folder` is `data.files.scan_folder`, `Doc` is `doc.Doc`.
   Views are written against your package by someone reading only the Rust, so keep names, argument
   order and meaning, and list every difference in the package's `README.md`.
@@ -45,9 +46,9 @@ agents: read them, never write to them.
 - **Files in a handler.** `app/turn.blood` lets handlers name `std.sys.Fs` and the like in `needs`, so
   what Rust reads at once is read at once.
 - **Background work.** `thread::spawn(closure)` becomes a value: push a `Job`, a worker runs
-  `run(job) -> Landed`, the loop hands it to `land(landed)`. Long-lived work (an agent process, an
-  event stream) sends many `Landed`. Tests read the jobs pushed; nothing sleeps.
-- **The outside world** is a service in `needs` (`std.sys.{Fs, Clock, Env, Process, Net}` or the
+  `run(job, mut out: Vec<Landed>)`, the loop hands each `Landed` to `land(landed)`. The companion's
+  long-lived work runs on tasks of its own (`companion.service.serve`), which send `Landed` as it comes. Tests read the jobs pushed; nothing sleeps.
+- **The outside world** is a service in `needs` (`std.sys.{Fs, Clock, Env, Process, Net, …}` or the
   package's own), so tests give fakes. Never widen `needs` to `std.sys.Host`.
 - **Time** is an argument (`now`), never read inside logic.
 - `Rc`/`Arc` go: one owner, views borrow. Don't clone a document to draw it.
@@ -59,6 +60,7 @@ agents: read them, never write to them.
 - A module in `app/` has `Msg`, `on(mut g, mut s, move m, mut tx)` and `view(g, s, p, …, mut v: ui.View<mdow.Msg>)`. Inside,
   draw with `v.scope("name", |move m: Msg| -> mdow.Msg { .Sidebar(move m) }) { mut v => … }`, or send `mdow.Msg` straight.
   `app/msg.blood` hands each module its messages. A button that runs a command sends `.Run(cmd)`.
+  Three differ: `zoom.on` needs no `g`, `pages.on` also takes the pane, and `companion_settings` only draws.
 - Keys are Rust's, word for word (`sidebar-toggle`, `t-2`, `outline-0`): scripts, tests, focus and scrolling find elements by them.
 - `p: look.Palette` has Rust's colours; `p.kit()` and `p.controls()` give `kit` its own. Sizes, gaps and radii are the numbers
   in the Rust source; where Rust gets them from Rune Kit (a control's height), read them off the reference's tree.
@@ -68,35 +70,9 @@ agents: read them, never write to them.
   `LD_LIBRARY_PATH=$B/bin/lib $B/bin/mdow --snap out.png --tree out.json --theme dark --settle --scene settings README.md`
   (`B` is `apps/blood`). `tools/parity.py settings` scores it. Put the two pictures side by side, crop, and look:
   a score doesn't see a wrong icon. Both themes, and hover, focus and pressed where Rust has them.
-- Tests: `app/rig.blood` is Rune's headless `Runtime` (`Rig.click("sidebar-toggle")`, `Rig.key`, `Rig.presented`, `Rig.update`).
+- Tests: `app/rig.blood` is Rune's headless `Runtime` (`Rig.key`, `Rig.presented`, `Rig.update`; `Rig.click("sidebar-toggle")` is in `rig_tests.blood`).
 
-## Who writes which screen
-
-The core (`app/` apart from these files) compiles, builds and captures; these draw nothing yet. Each is
-rebuilt from its Rust file until its scenes match the reference in light and dark.
-
-| Branch | Files in `app/` | Rust | Scenes |
-|---|---|---|---|
-| `view-shell` | `frame`, `pages`, `popups`, `find` | `app.rs`, `ui.rs`, `menu.rs` | `reader*`, `dark-memo`, `page-*`, `no-sidebar`, `split`, the header in all |
-| `view-sidebar` | `sidebar`, `folder_search`, `welcome`, `quick_open` | the same names | `files`, `recents`, `search`, `welcome`, `quick-open`, the sidebar in all |
-| `view-settings` | `sheets`, `themes`, `notion_settings`, `companion_settings` | `sheets.rs`, `themes.rs`, `notion/settings.rs`, the companion's settings | `settings`, `themes*`, `shortcuts`, `notion*` that show Settings |
-| `view-companion` | `companion_view` (and `companion_picker`), `zoom` | `companion/view.rs`, `companion/picker.rs`, `zoom.rs` | `companion`, `companion-demo`, `notion-companion`, `image-zoom` |
-
-`apps/rune/src/tests.rs` is shared out by what a test presses, by its place in the file (1 to 69):
-
-- shell: 1-8, 22, 23, 25-27, 29-33, 36-39, 41-45, 47, 49-53, 56, 57, 60, 64, 65, 67
-- sidebar: 9-21, 24, 28, 48, 58, 59, 61, 62, 66, 68, and the tests in `sidebar.rs`, `folder_search.rs`, `quick_open.rs`
-- settings: 46, 69, and the tests in `sheets.rs`, `themes.rs`, `notion/settings.rs`
-- companion: 34, 35, 40, 54, 55, 63, and the tests in `companion/view.rs`, `companion/picker.rs`
-
-12 needs a web view, which Linux doesn't have. A test already ported in the package that has the logic (`data`, `doc`, …)
-isn't ported twice. Put them in `app/<module>_tests.blood`. A test that needs another writer's screen is written now, run
-once that screen is merged, and named in the report until then.
-
-The core is everyone's: when a screen shows a bug in it, fix it where it is, in a commit of its own (`fix(blood): …`), as
-small as it can be. Merge `blood/port` often (`git merge blood/port`), and run `tools/setup.sh` once.
-
-What costs the most time in Blood here:
+## What costs the most time in Blood
 
 - `if s.x() is .Some(p) { s.change(p) }` is refused (`p` borrows `s`): copy what's needed out first, then change.
 - `for x in std.mem.take(mut v)` lends its elements; `let all = std.mem.take(mut v); for x in move all` owns them.
@@ -111,9 +87,9 @@ What costs the most time in Blood here:
 Use as much Blood as possible: look in `/tmp/opencode/blood/pkg` for a package, then write it. Compiling
 the Rust to something and running that isn't a port. What isn't Blood is listed here with its reason:
 
-- `pkg/ui/linux`, `wgpu-native`, HarfBuzz and FreeType: the host under Blood's own toolkit.
-- Programs the Rust app starts too (`opencode`, `claude`, `codex`, `ntn`, `xdg-open`, `xdg-mime`,
-  `gtk-launch`, `omarchy-launch-editor`).
+- `pkg/ui/linux`, `wgpu-native`, HarfBuzz, FreeType, FriBidi and Fontconfig: the host under Blood's own toolkit.
+- Programs the Rust app starts too (`opencode`, `claude`, `codex`, `cursor-agent`, `ntn`, `xdg-open`, `xdg-mime`,
+  `gtk-launch`, `omarchy-launch-editor`, `ps`, `env` and your login shell).
 - `curl`, for HTTPS that carries a token (Notion). Blood's TLS says it is unaudited and not for
   production. Give it the token on stdin (`--config -`), never in its arguments. Pictures and the local
   companion server carry no secret of the user's and go through `pkg/http`.
@@ -128,8 +104,8 @@ app doesn't do on Linux (printing, PDF export, Share, Look Up, web views, speech
 
 - This app keeps its own folders: `mdow-blood` where the Rust app has `mdow` (config, cache, data), and
   app id `com.zain.mdow-blood`. Formats stay the same JSON. Never read, write or delete the user's
-  `mdow` folders. Tests and captures set `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` to a
-  scratch folder, for the Rust app too.
+  `mdow` folders. Captures and live runs set `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME`
+  to a scratch folder, for the Rust app too; tests keep settings in memory or a temporary folder.
 - Never call Notion's API or send a prompt to a real agent or model. Test against fakes.
 - Fixtures are fictional: no real names, hosts or data.
 - `pkg/ui` changes only for what Mdow can't do without, with a line in `pkg/ui/PATCHES.md`.

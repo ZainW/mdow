@@ -28,7 +28,7 @@ A `Companion` starts nothing. It leaves `jobs`, and shows what's given to `land`
 changed anywhere.**
 
 `now` is the window's clock in seconds. For a picture, `demo()` fills the panel; set `sample` first
-(`Sample.from_env()` reads `MDOW_COMPANION_AGENT`, `_STATE` and `_PICKER`).
+(`Sample.from_env()` reads `MDOW_COMPANION_AGENT`, `MDOW_COMPANION_STATE` and `MDOW_COMPANION_PICKER`).
 
 ## What lasts, and what ends it
 
@@ -43,7 +43,7 @@ No job is short work for a worker: send them all to `orders`, in order. `serve` 
 | From the first chat with Cursor or Codex | One process each, for all their chats | The last window's `Close`, or the app's end |
 | While a panel is in use | `opencode serve`, for all windows | The last window's `Close`, ten minutes with no panel open and no reply, or the app's end |
 
-**`Companion.shutdown()` only leaves a `Close` in `jobs`.** Take the jobs of a window that's closing before dropping it, as
+**`Companion.shutdown()` only leaves jobs in `jobs`**: a `Stop` when a reply is on its way, a `NewChat` and a `Close`. Take the jobs of a window that's closing before dropping it, as
 `Desk.close` does. To quit, closing `orders` is enough. `serve` then ends every agent and the server, which has a
 second to go. TERM, INT and HUP have to become an ordinary quit (`app/run.blood` watches for them): the server is in a
 session of its own, so it outlives an app that is just killed. The next one to start a server stops it.
@@ -52,7 +52,8 @@ session of its own, so it outlives an app that is just killed. The next one to s
 
 - **Names.** `setup(waker)` is `serve` and `Teller`; `Cmd` is `Job` and `Shared`'s updates are `Landed`. Settings are passed in,
   as `prefs`, and what the window shows as `Context`. `attach_for_test` has no counterpart: use `conversation.add_tag`.
-- The composer's text, the picker's query and the copied mark belong to the view (`app/companion_view.blood`).
+- The composer's text and the copied mark belong to the view (`app/companion_view.blood`), and the picker's query to
+  `app/companion_picker.blood`.
 - `poll` returns only whether to draw; Rust's also announced and asked for wake-ups (`said`, `due`).
 - Conversation times are the window's clock in ms, not the time of day.
 - The pid file and settings are in `mdow-blood` folders, so this app and the Rust one leave each other's servers alone.

@@ -19,8 +19,8 @@ after splitting top-level code every 60 lines and lists every 24 items.
   no child calls.
 - `chunk.text()` borrows just that row. Use `document.code_source(chunk)
   { source => ... }` for the full text and language. Only the first row
-  owns the whole fence. Later rows own their slice and copy language names
-  up to 256 bytes. Ranges always refer to the full text. Source IDs hash
+  owns the whole fence. Later rows own their slice and a copy of the language's
+  name, or none when that is longer than 256 bytes. Ranges always refer to the full text. Source IDs hash
   language, ordinal and text; they can repeat across parses.
 - `pkg/md` supplies Markdown events (see its `PATCHES.md`). `doc.html`
   converts pages and fragments with a bounded stack. Malformed HTML and
