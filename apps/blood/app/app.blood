@@ -211,6 +211,7 @@ pub struct App {
     pub edge_drag: kit.SplitDrag = kit.SplitDrag.new()
     /// The line between the panes of a split, while it's dragged.
     pub split_drag: kit.SplitDrag = kit.SplitDrag.new()
+    pub caret: mdow.frame.Caret = mdow.frame.Caret {}
     pub toasts: kit.Toasts = kit.Toasts.new()
     pub popup: Option<mdow.popups.Popup> = .None
     /// The picture open large, and how far it's zoomed and panned.
@@ -329,7 +330,8 @@ pub fn App.document(s: App, id: u64) -> Option<view reader.LoadedDoc> from { s }
 
 /// The palette the window draws in: the settings', or the theme being tried on.
 pub fn App.palette(s: App, g: Shared) -> look.Palette {
-    if s.themes is .Some(picker) { picker.palette(g, s.prefs) } else { g.worn(s.prefs) }
+    let p = if s.themes is .Some(picker) { picker.palette(g, s.prefs) } else { g.worn(s.prefs) }
+    look.Palette { caret_out: s.caret.out, ..p }
 }
 
 /// How long the pointer rests before a tip shows, and how long after one goes the next shows at
