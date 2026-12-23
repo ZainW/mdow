@@ -79,6 +79,8 @@ pub fn Rig.update<R>(mut r: Rig, change: |mut Shared, mut App, mut Tx| -> R) -> 
 
 fn Rig.step(mut r: Rig) needs { ui.WindowHost, std.sys.Fs } {
     let id = r.id
+    let pal = r.state().palette(r.desk.shared).kit()
+    kit.focus_ring(mut r.scene, pal)
     let kind = r.scene.step_host_with(r.desk, mut r.sh) { d, v => draw(id, d, mut v) }
     if !(kind is .Idle) { let _ = r.sh.present_offscreen(mut r.scene, kind, false) }
     if r.desk.find(id) is .Some(i) && mdow.pages.drawn(mut r.desk.shared, mut r.desk.windows[i], mut r.scene) { r.scene.invalidate() }

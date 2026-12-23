@@ -79,6 +79,10 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
         let key = d.windows[i].key
         let tx = Tx { now: now.to_f64() / 1.0e9 }
         if d.windows[i].poll(mut d.shared, tx.now, mut tx) { r.invalidate(key) }
+        if r.find_slot(key) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
+            kit.focus_ring(mut slot.session.scene, d.windows[i].palette(d.shared).kit())
+            r.restore_slot(ix, move slot)
+        }
         let _ = r.with_window(key) { sh =>
             if mdow.pages.pictures(mut d.windows[i], mut sh, now, mut tx) { d.changed = true }
             let dropped = sh.take_drop()
