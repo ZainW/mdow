@@ -128,7 +128,7 @@ fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
         if r.now >= stop { break }
         let to = std.num.min(r.due() ?? stop, stop)
         if next < events.len() { to = std.num.min(to, events[next].at) }
-        r.frame(std.num.max(to, r.now + 1).to_f64() / 1.0e9 - r.now.to_f64() / 1.0e9)
+        r.frame_at(std.num.max(to, r.now + 1))
     }
     r.frame(0.0)
     if opt.settle {
