@@ -1,0 +1,288 @@
+/// Accents, cancels, bars, equation numbers and `\substack`: more of latex-rust's `layout/engine.rs`.
+namespace media.tex
+
+priv fn not_overlay(e: Engine, f: MathFont, base: MathNode, move b: MathBox, style: MathStyle) -> Item fails { Error } {
+    let slash = match (try lay_glyph(e, f, 0x0338, style)) {
+        .Ok(bx) => bx
+        .Err(_) => lay_glyph(e, f, '/', style)?
+    }
+    let width = b.width.max(slash.width)
+    let b_axis = b.height.sub(b.depth).div(two())
+    let s_axis = slash.height.sub(slash.depth).div(two())
+    let raise = b_axis.sub(s_axis)
+    let height = b.height.max(slash.height.add(raise).max(slash.height))
+    let depth = b.depth.max(slash.depth.sub(raise).clamp_nonneg())
+    Item {
+        class: class_of(base)
+        bx: MathBox {
+            width: width.clone()
+            height
+            depth
+            italic: Dim.zero()
+            shift: Dim.zero()
+            content: .Overlap([center_in(move b, width), center_in(move slash, width).with_shift(raise)])
+        }
+    }
+}
+
+priv fn lay_accent(e: Engine, f: MathFont, base: MathNode, kind: AccentKind, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    let b = take_box(mut k)?
+    if kind == .Not { return not_overlay(e, f, base, move b, style)? }
+    if kind == .Boxed { return Item { class: .Some(.Ord), bx: boxed_frame(e, move b, style) } }
+    if kind is .Cancel | .BCancel | .XCancel {
+        let lines = cancel_lines(e, b, kind, style)
+        let width = b.width.clone()
+        let height = b.height.clone()
+        let depth = b.depth.clone()
+        let kids: Vec<MathBox> = [b]
+        for line in move lines { kids.push(move line) }
+        return Item { class: .Some(.Ord), bx: MathBox { width, height, depth, italic: Dim.zero(), shift: Dim.zero(), content: .Overlap(kids) } }
+    }
+    if kind is .Overline | .Underline { return bar_rule(e, move b, kind == .Underline, style) }
+    let acc = accent_glyph(e, f, kind, style)?
+    let stretchy = is_stretchy_accent(kind)
+    let hat_tilde = is_hat_tilde_accent(kind)
+    if kind is .WideHat | .WideTilde {
+        acc = wide_hat_tilde_glyph(e, f, move acc, b.width, kind, style)?
+    } else if stretchy {
+        acc = stretch_h(e, f, move acc, b.width, style)?
+    }
+    if is_under_accent(kind) { return Item { class: .Some(.Ord), bx: place_under(e, move b, move acc, style) } }
+    let nucleus_width = hat_tilde_nucleus_width(b, kind)
+    let x_off = if hat_tilde {
+        hat_tilde_accent_x_off(e, f, b, acc, style)
+    } else if stretchy {
+        b.width.sub(acc.width).div(two())
+    } else {
+        accent_x_off(f, b, acc, kind)
+    }
+    // Hat/tilde compatibility keeps AccentBaseHeight even when
+    // the recursively laid-out nucleus is cramped. The generic
+    // path retains the 2.x flattened-height rule for other accents.
+    let raise = if hat_tilde { hat_tilde_accent_raise(e, b, style) } else { accent_raise(e, b, kind, style) }
+    let placed = overlay_accent(move b, move acc, x_off, raise)
+    if nucleus_width is .Some(width) { placed.width = width }
+    Item { class: .Some(.Ord), bx: placed }
+}
+
+priv fn accent_glyph(e: Engine, f: MathFont, kind: AccentKind, style: MathStyle) -> MathBox fails { Error } {
+    for ch in accent_candidates(kind) {
+        if (try lay_glyph(e, f, ch, style)) is .Ok(bx) { return bx }
+    }
+    fail Error.Unsupported("accent ${kind.gold()}")
+}
+
+// STIX exposes wide hat/tilde variants from
+// the combining U+0302/U+0303 constructions, not from the spacing
+// glyph used for the fixed accent. Take the smallest variant at
+// least as wide as the nucleus so the accent can overhang. If none
+// covers, keep the widest. The spacing glyph is the fallback.
+priv fn wide_hat_tilde_glyph(e: Engine, f: MathFont, move fixed: MathBox, target_width: Dim, kind: AccentKind, style: MathStyle) -> MathBox fails { Error } {
+    let seed_ch: u32 = match kind {
+        .WideHat => 0x0302
+        .WideTilde => 0x0303
+        _ => return fixed
+    }
+    let seed = f.glyph(seed_ch)?
+    let selected = fixed
+    let selected_width = selected.width.clone()
+    let covered = selected_width.ge(target_width)
+    for glyph_id in f.horizontal_variants(seed.glyph_id) {
+        if glyph_id == seed.glyph_id { continue }
+        let candidate = glyph_by_id(e, f, seed_ch, glyph_id, style)?
+        if candidate.width.is_zero() { continue }
+        let covers = candidate.width.ge(target_width)
+        let narrower = candidate.width.lt(selected_width)
+        let wider = candidate.width.gt(selected_width)
+        if covers && (!covered || narrower) {
+            selected_width = candidate.width.clone()
+            selected = candidate
+            covered = true
+        } else if !covered && wider {
+            selected_width = candidate.width.clone()
+            selected = candidate
+        }
+    }
+    selected
+}
+
+// MATH TopAccentAttachment is expressed in font em. Box
+// coordinates are already scaled to the current math style,
+// therefore the attachment coordinate must use the same scale.
+priv fn hat_tilde_accent_x_off(e: Engine, f: MathFont, base: MathBox, acc: MathBox, style: MathStyle) -> Dim {
+    let scale = e.params.scale(style)
+    let base_att = if single_glyph_id(base) is .Some(id) && f.top_accent_attachment(id) is .Some(value) { value.mul(scale) } else { base.width.div(two()) }
+    let acc_att = if single_glyph_id(acc) is .Some(id) && f.top_accent_attachment(id) is .Some(value) { value.mul(scale) } else { acc.width.div(two()) }
+    base_att.sub(acc_att)
+}
+
+// AccentBaseHeight is the largest base ink height that needs no
+// vertical raise. Hat/tilde keep this rule for nested cramped
+// nuclei instead of switching to FlattenedAccentBaseHeight.
+priv fn hat_tilde_accent_raise(e: Engine, base: MathBox, style: MathStyle) -> Dim {
+    let base_height = e.params.accent_base_height.mul(e.params.scale(style))
+    base.height.sub(base_height).clamp_nonneg()
+}
+
+priv fn lay_cancelto(e: Engine, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    let b = take_box(mut k)?
+    let val = take_box(mut k)?
+    let lines = cancel_lines(e, b, .Cancel, style)
+    let gap = e.params.space_after_script.mul(e.params.scale(style))
+    let val_x = b.width.add(gap)
+    let val_shift = b.height.add(val.depth)
+    let val_w = val.width.clone()
+    let val_h = val.height.clone()
+    let height = b.height.max(val_shift.add(val_h))
+    let depth = b.depth.clone()
+    let kids: Vec<MathBox> = [b]
+    for line in move lines { kids.push(move line) }
+    kids.push(shift_x(move val, val_x).with_shift(val_shift))
+    Item {
+        class: .Some(.Ord)
+        bx: MathBox { width: val_x.add(val_w), height, depth, italic: Dim.zero(), shift: Dim.zero(), content: .Overlap(kids) }
+    }
+}
+
+priv fn boxed_frame(e: Engine, move inner: MathBox, style: MathStyle) -> MathBox {
+    let pad = e.params.mu(style).mul(Dim.from_i64(3))
+    let thick = e.params.fraction_rule_thickness.mul(e.params.scale(style))
+    frame_wrap(thick, .None, pad_box(move inner, pad))
+}
+
+priv fn bar_rule(e: Engine, move b: MathBox, under: bool, style: MathStyle) -> Item {
+    let s = e.params.scale(style)
+    let gap = (if under { e.params.underbar_vertical_gap } else { e.params.overbar_vertical_gap }).mul(s)
+    let thick = (if under { e.params.underbar_rule_thickness } else { e.params.overbar_rule_thickness }).mul(s)
+    let extra = (if under { e.params.underbar_extra_descender } else { e.params.overbar_extra_ascender }).mul(s)
+    let height = b.height.clone()
+    let depth = b.depth.clone()
+    let bar = if under {
+        depth = depth.add(gap).add(thick).add(extra)
+        MathBox.rule(b.width, thick, Dim.zero()).with_shift(b.depth.add(gap).neg())
+    } else {
+        height = height.add(gap).add(thick).add(extra)
+        MathBox.rule(b.width, thick, Dim.zero()).with_shift(b.height.add(gap))
+    }
+    Item {
+        class: .Some(.Ord)
+        bx: MathBox { width: b.width.clone(), height, depth, italic: Dim.zero(), shift: Dim.zero(), content: .Overlap([b, bar]) }
+    }
+}
+
+priv fn cancel_line(b: MathBox, t: Dim, x1: Dim, y1: Dim, x2: Dim, y2: Dim) -> MathBox {
+    MathBox {
+        width: b.width.clone()
+        height: b.height.clone()
+        depth: b.depth.clone()
+        italic: Dim.zero()
+        shift: Dim.zero()
+        content: .Line { x1: x1.clone(), y1: y1.clone(), x2: x2.clone(), y2: y2.clone(), thickness: t.clone() }
+    }
+}
+
+priv fn cancel_lines(e: Engine, b: MathBox, kind: AccentKind, style: MathStyle) -> Vec<MathBox> {
+    let t = e.params.fraction_rule_thickness.mul(e.params.scale(style))
+    let up = cancel_line(b, t, Dim.zero(), b.depth.neg(), b.width, b.height)
+    let down = cancel_line(b, t, Dim.zero(), b.height, b.width, b.depth.neg())
+    match kind {
+        .Cancel => [up]
+        .BCancel => [down]
+        .XCancel => [up, down]
+        _ => []
+    }
+}
+
+priv fn accent_x_off(f: MathFont, base: MathBox, acc: MathBox, kind: AccentKind) -> Dim {
+    let base_att = if first_glyph_id(base) is .Some(id) && f.top_accent_attachment(id) is .Some(at) { at } else { base.width.add(base.italic).div(two()) }
+    let acc_att = if first_glyph_id(acc) is .Some(id) && f.top_accent_attachment(id) is .Some(at) { at } else { acc.width.div(two()) }
+    match kind {
+        .Vec | .Overrightarrow | .Underrightarrow => base.width.add(base.italic).sub(acc.width)
+        .Acute => base_att.sub(acc_att).add(acc.width.div(Dim.from_i64(4)))
+        .Grave => base_att.sub(acc_att).sub(acc.width.div(Dim.from_i64(4)))
+        _ => base_att.sub(acc_att)
+    }
+}
+
+priv fn accent_raise(e: Engine, base: MathBox, kind: AccentKind, style: MathStyle) -> Dim {
+    let s = e.params.scale(style)
+    let abh = (if style.is_cramped() { e.params.flattened_accent_base_height } else { e.params.accent_base_height }).mul(s)
+    if is_diacritic_accent(kind) { base.height.sub(abh).clamp_nonneg() } else { base.height.max(abh) }
+}
+
+priv fn place_under(e: Engine, move base: MathBox, move acc: MathBox, style: MathStyle) -> MathBox {
+    let s = e.params.scale(style)
+    let gap = e.params.underbar_vertical_gap.mul(s)
+    let extra = e.params.underbar_extra_descender.mul(s)
+    let raise = base.depth.add(gap).add(acc.height).neg()
+    let width = base.width.max(acc.width)
+    let depth = base.depth.add(gap).add(acc.height).add(acc.depth).add(extra)
+    MathBox {
+        width: width.clone()
+        height: base.height.clone()
+        depth
+        italic: Dim.zero()
+        shift: Dim.zero()
+        content: .Overlap([center_in(move base, width), center_in(move acc, width).with_shift(raise)])
+    }
+}
+
+priv fn take_number(mut e: Engine) -> Option<str> {
+    let i = e.idx
+    e.idx = i + 1
+    e.numbers.assigned(i)
+}
+
+priv fn number_box(e: Engine, f: MathFont, s: str, style: MathStyle) -> MathBox fails { Error } {
+    let it = text_run(e, f, s, .Rm, style)?
+    it.bx
+}
+
+priv fn attach_number(e: Engine, move body: MathBox, move num: Option<MathBox>, style: MathStyle) -> MathBox {
+    let .Some(n) = num else { return body }
+    let gap = e.params.em(style)
+    MathBox.hpack([body, MathBox.kern(gap), n])
+}
+
+priv fn lay_reference(e: Engine, f: MathFont, key: str, style: MathStyle) -> Item fails { Error } {
+    let .Some(s) = e.numbers.lookup(key) else { fail Error.Unsupported("undefined label $key") }
+    text_run(e, f, s, .Rm, style)?
+}
+
+priv fn tag_box(e: Engine, f: MathFont, star: bool, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    let inner = take_box(mut k)?
+    let bx = if star {
+        inner
+    } else {
+        let open = lay_glyph(e, f, '(', style)?
+        let close = lay_glyph(e, f, ')', style)?
+        MathBox.hpack([open, inner, close])
+    }
+    Item { class: .Some(.Ord), bx }
+}
+
+priv fn lay_substack(e: Engine, lines: u64, style: MathStyle, mut k: Kids) -> Item fails { Error } {
+    if lines == 0 { return Item { class: .Some(.Ord), bx: MathBox.empty() } }
+    // AMSMath subarray rows are always Script style,
+    // even when the surrounding expression is already Script.
+    let laid: Vec<MathBox> = []
+    for _ in 0..lines { laid.push(take_box(mut k)?) }
+    let width = Dim.zero()
+    for row in laid { width = width.max(row.width) }
+    let rows: Vec<MathBox> = []
+    for row in move laid { rows.push(center_in(move row, width)) }
+    let gaps = substack_interrow_gaps(e, rows)
+    let stack = center_amsmath_stack(e, move rows, gaps, style)
+    // Large-operator limit placement overwrites the outer
+    // MathBox::shift. Keep substack vcentering on the child.
+    Item { class: .Some(.Ord), bx: shifted_hpack([stack]) }
+}
+
+priv fn substack_interrow_gaps(e: Engine, rows: Vec<MathBox>) -> Vec<Dim> {
+    let gaps: Vec<Dim> = []
+    for i in 1..rows.len() {
+        let candidate = e.substack.baseline_skip.sub(rows[i - 1].depth).sub(rows[i].height)
+        gaps.push(if candidate.ge(e.substack.line_skip) { candidate } else { e.substack.line_skip.clone() })
+    }
+    gaps
+}
