@@ -17,3 +17,22 @@ test "find_counts_and_steps_through_matches" {
         assert (r.state().find ?? return).query.text == "thing"
     }
 }
+
+test "the_wheel_scrolls_the_document" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("long.md")?
+        let text = ""
+        for i in 0..200 { text.push("## Part $i\n\nSome words here.\n\n") }
+        std.sys.write_text(path, text)?
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [path])?
+        defer r.close()
+        r.frame(0.0)
+        r.frame(1.0 / 60.0)
+        r.wheel(700.0, 500.0, 0.0, 300.0)
+        r.frame(0.5)
+        r.frame(0.5)
+        assert r.state().here().visible.start > 0
+    }
+}
