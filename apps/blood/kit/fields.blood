@@ -567,11 +567,8 @@ fn go_to(extend: bool, anchor: u64, to: u64) -> Option<kit.EditKind> {
 /// What was typed or pasted, as a text box keeps it: line ends as "\n" alone, no other controls.
 fn clean_typed(text: str) -> str {
     let out: str = ""
-    for i in 0u64..text.len() {
-        let b = text.byte(i)
-        if b == 13u8 { continue }
-        if b < 32u8 && b != 10u8 && b != 9u8 { continue }
-        out.push_byte(b)
+    for c in text.chars() {
+        if c >= ' ' || c == '\n' || c == '\t' { out.push_char(c) }
     }
     move out
 }
