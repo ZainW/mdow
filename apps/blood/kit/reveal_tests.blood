@@ -1,0 +1,73 @@
+/// Against Rune's `reveal_phase_tests.rs`: when each new word starts, and how much of it shows.
+namespace kit
+
+fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1.0e-6 }
+
+/// A text that grew from `was` to `text` at `now`, its words behind `newest`.
+fn grown(was: str, text: str, now: f64, mut newest: f64) -> kit.Reveal {
+    let r = kit.Reveal {}
+    r.grow(was, text, true, now, false, mut newest)
+    r
+}
+
+test "new words fade in one after another, and closer the more there are" {
+    let newest: f64 = -1.0
+    let two = grown("One ", "One two three", 1.0, mut newest)
+    assert [w.byte for w in two.words] == [4, 8]
+    let apart = 0.020 - 0.0145 * 2.0 / 24.0
+    assert two.words[0].at == 1.0 && near(two.words[1].at, 1.0 + apart) && near(newest, 1.0 + apart)
+    let many = "One"
+    for i in 0..40 { many.push(" w$i") }
+    let far: f64 = -1.0
+    let all = grown("One", many, 1.0, mut far)
+    assert all.words.len() == 40 && near(all.words[39].at, 1.0 + 39.0 * 0.0055)
+}
+
+test "the rest of a word has the time of its start" {
+    let newest: f64 = -1.0
+    let r = grown("One ", "One tw", 1.0, mut newest)
+    r.grow("One tw", "One two three", true, 1.05, false, mut newest)
+    assert [w.byte for w in r.words] == [4, 8]
+    assert r.words[0].at == 1.0 && r.words[1].at == 1.05
+    // One that was whole stays so.
+    let whole = grown("One tw", "One two", 1.0, mut newest)
+    assert whole.words.is_empty()
+}
+
+test "words wait for the newest in another text, but not for a long run" {
+    let newest: f64 = 1.1
+    let r = grown("One", "One two", 1.0, mut newest)
+    assert r.words[0].at > 1.1 && r.words[0].at < 1.121 && newest == r.words[0].at
+    let far: f64 = 1.5
+    assert grown("One", "One two", 1.0, mut far).words[0].at == 1.0
+    assert far == 1.5
+}
+
+test "a word fades in fast and then slowly, and is gone from the list once it shows" {
+    let newest: f64 = -1.0
+    let r = grown("One", "One two", 1.0, mut newest)
+    assert r.shown(1.0) == [kit.Shown { byte: 4, alpha: 0.0 }]
+    assert (r.shown(1.09)[0].alpha - 0.875).abs() < 0.001
+    assert r.busy(1.17) && !r.busy(1.181)
+    assert part_shown(r.shown(1.09), 3) == 1.0 && part_shown(r.shown(1.09), 5) < 0.9
+    r.grow("One two", "One two", true, 1.2, false, mut newest)
+    assert r.words.is_empty()
+}
+
+test "a text that changed shows whole, and the end of a reply lets its words finish" {
+    let newest: f64 = -1.0
+    let r = grown("One", "One two", 1.0, mut newest)
+    let ended = r.clone()
+    ended.grow("One two", "One two three", false, 1.05, false, mut newest)
+    assert [w.byte for w in ended.words] == [4]
+    r.grow("One two", "Two two", true, 1.05, false, mut newest)
+    assert r.words.is_empty()
+}
+
+test "with less motion the words come together and sooner" {
+    let newest: f64 = -1.0
+    let r = kit.Reveal {}
+    r.grow("One", "One two three", true, 1.0, true, mut newest)
+    assert r.words[0].at == 1.0 && r.words[1].at == 1.0
+    assert r.busy(1.149) && !r.busy(1.151)
+}

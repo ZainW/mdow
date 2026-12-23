@@ -105,6 +105,8 @@ pub struct Pen {
     scale: f32
     /// What the next text is ("heading, level 2"), where it isn't only words.
     says: str = ""
+    /// Which of the row's texts have words fading in, and how much of each shows.
+    fades: Vec<(u32, Vec<kit.Shown>)> = []
     /// What was made for the list to know.
     texts: Vec<kit.RowText> = []
     across: Vec<kit.Across> = []
@@ -118,6 +120,8 @@ pub fn Pen.count(pen: kit.Pen) -> u64 { pen.next.to_u64() }
 pub fn Pen.on(mut pen: kit.Pen, ground: ui.Color) -> ui.Color { std.mem.replace(mut pen.ink.ground, ground) }
 /// Says what the next text is to a screen reader: "heading, level 2".
 pub fn Pen.say(mut pen: kit.Pen, what: str) { pen.says = what.clone() }
+/// The text `after` the next one has words that are fading in: `Reveal.shown`.
+pub fn Pen.fade(mut pen: kit.Pen, after: u64, move words: Vec<kit.Shown>) { pen.fades.push((pen.next + after.to_u32(), move words)) }
 /// Counts `n` texts that aren't drawn as text: a closed part's, a formula drawn as a picture.
 pub fn Pen.skip(mut pen: kit.Pen, n: u64) { pen.next += n.to_u32() }
 
@@ -280,13 +284,19 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
         if pen.under is .Link(name, i, link) && name == pen.name && i == index {
             let lit: Vec<kit.Span> = []
             for s in spans { lit.push(if s.link == link + 1u32 { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
-            paint_over(mut v, text, lit, ty, color, laid, 0.0, 0.0, over, hits)
-        } else { paint_over(mut v, text, spans, ty, color, laid, 0.0, 0.0, over, hits) }
+            paint_coming(mut v, text, lit, ty, color, laid, 0.0, 0.0, over, hits, pen.coming(index))
+        } else { paint_coming(mut v, text, spans, ty, color, laid, 0.0, 0.0, over, hits, pen.coming(index)) }
         objects_of(mut v, spans, laid)
         for i in 0..links.len() { link_of(mut v, text, spans, laid, i, follow(links[i])) }
     }
     pen.says = ""
     id
+}
+
+/// How much shows of the words of text `index` that are fading in.
+priv fn Pen.coming(pen: kit.Pen, index: u32) -> Vec<kit.Shown> {
+    for (i, words) in pen.fades { if i == index { return words.clone() } }
+    []
 }
 
 /// Where link `i` stands, for Tab and a screen reader. The page takes the pointer.

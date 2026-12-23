@@ -64,6 +64,8 @@ pub struct Panel {
     pub diffs: Map<str, Diffed> = Map.new<str, Diffed>()
     /// The glyph for a reply's pictures, once there is one.
     pub pictures: kit.Pictures = kit.Pictures {}
+    /// When the newest word that fades in starts to.
+    newest_word: f64 = -1.0
     names: Vec<u32> = []
     version: u64 = 0
 }
@@ -258,8 +260,9 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, menu: u32, id: str, mut tx: m
 // MARK: Between frames
 
 /// Brings the panel level with the conversation: reads the replies and edits that changed, names
-/// its rows, and gives the composer the keyboard when it's asked for. Whether anything changed.
-pub fn sync(mut s: mdow.App, now: f64, mut tx: mdow.Tx) -> bool {
+/// its rows, and gives the composer the keyboard when it's asked for. `calm`: with less motion.
+/// Whether anything changed.
+pub fn sync(mut s: mdow.App, now: f64, calm: bool, mut tx: mdow.Tx) -> bool {
     let changed = false
     if s.companion_panel.copied is .Some((_, until)) {
         if now >= until { s.companion_panel.copied = .None; changed = true } else { tx.wake_at(until) }
@@ -272,7 +275,7 @@ pub fn sync(mut s: mdow.App, now: f64, mut tx: mdow.Tx) -> bool {
         s.companion.focus_composer = false
         focus_input(mut tx)
     }
-    if read(mut s.companion_panel, s.companion) { changed = true }
+    if read(mut s.companion_panel, s.companion, now, calm) { changed = true }
     let names = mdow.companion_messages.names(s.companion.conversation)
     if names != s.companion_panel.names {
         if names.is_empty() || s.companion_panel.names.is_empty() || names[0] != s.companion_panel.names[0] {
@@ -285,7 +288,7 @@ pub fn sync(mut s: mdow.App, now: f64, mut tx: mdow.Tx) -> bool {
     changed
 }
 
-priv fn read(mut panel: Panel, c: companion.Companion) -> bool {
+priv fn read(mut panel: Panel, c: companion.Companion, now: f64, calm: bool) -> bool {
     let changed = false
     let held: u64 = 0
     let diffs: u64 = 0
@@ -299,6 +302,7 @@ priv fn read(mut panel: Panel, c: companion.Companion) -> bool {
                     if panel.replies.get_view(key) is .Some(r) && r.is_of(t, live) { continue }
                     let reply = mdow.companion_reply.read(t, live)
                     if reply.has_picture() { panel.pictures.keep_broken() }
+                    if panel.replies.get_view(key) is .Some(was) { reply.grow(was, now, calm, mut panel.newest_word) }
                     let _ = panel.replies.insert(move key, move reply)
                     changed = true
                 }
@@ -328,6 +332,8 @@ pub fn drawn(mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool {
     let at_end = s.companion_panel.list.total() - s.companion_panel.list.view_height() - s.companion_panel.list.offset() < 1.0
     if at_end && !s.companion_panel.list.moving() { s.companion_panel.follow = true }
     else if s.companion_panel.follow && !at_end { s.companion_panel.list.scroll_end(); again = true }
+    // Words are fading in.
+    if s.clock - s.companion_panel.newest_word < kit.REVEAL.to_f64() { again = true }
     again
 }
 

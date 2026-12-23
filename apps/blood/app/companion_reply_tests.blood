@@ -173,3 +173,33 @@ test "a_wide_table_in_a_reply_scrolls_sideways_between_faded_ends" {
         assert after.x < cell.x - 10.0 && after.y == cell.y
     }
 }
+
+test "words_added_to_a_reply_fade_in_and_a_new_paragraph_is_there_at_once" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 1200.0, .Retina2x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.companion.demo() }
+        r.frame(0.0)
+        r.frame(0.1)
+        r.update { mut _, mut s, mut _ =>
+            s.companion.conversation = companion.conversation.Conversation.new()
+            s.companion.conversation.append_user_message("What does it say?")
+            s.companion.conversation.begin_request(0)
+            s.companion.conversation.apply(.Delta("Alpha"), 0)
+        }
+        for _ in 0..3 { r.frame(0.1) }
+        assert (r.ink_of("Alpha") ?? ("", 0.0)).1 == 1.0
+        r.update { mut _, mut s, mut _ => s.companion.conversation.apply(.Delta(" bravo\n\nCharlie"), 0) }
+        r.frame(0.01)
+        // It starts from nothing, and the words before it stay.
+        assert (r.ink_of("Alpha") ?? ("", 0.0)).1 == 1.0 && (r.ink_of("Charlie") ?? ("", 0.0)).1 == 1.0
+        assert r.ink_of("bravo").is_none()
+        assert r.due().is_some()
+        r.frame(0.09)
+        let some = (r.ink_of("bravo") ?? ("", 0.0)).1
+        assert some > 0.7 && some < 1.0
+        r.frame(0.1)
+        // Then the paragraph is one text again.
+        assert (r.ink_of("Alpha bravo") ?? ("", 0.0)).1 == 1.0
+    }
+}

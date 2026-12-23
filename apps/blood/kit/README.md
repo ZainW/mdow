@@ -203,6 +203,8 @@ The rules:
 | `select_all`, `clear` | `sel.select_all(pane)`, `sel.clear()` |
 | `.not_copied(range)`, cells of a table's row | `kit.Piece { uncopied: [range], .. }`, `kit.Piece { beside: true, .. }` (a tab before it) |
 | `.scroll_x()` on wide code or a table | `let part = pen.part(v, l, key, width, inner)`, then `part.show(mut v) { mut v => .. }` with `pen.text` inside |
+| `scroll_edge_fade` | `part.fade(mut v, ground, 24.0)` after `part.show`, both in one stack |
+| `.reveal(0.18)` on a growing text | keep a `kit.Reveal` for it, `words.grow(was, text, arriving, now, calm, mut newest)` when it changes, and `pen.fade(0, words.shown(now))` before drawing it; draw until `newest + kit.REVEAL` |
 
 A wheel, Page Up and Down, Space, the arrows, Home and End, the scroll bar, double, triple and
 shift clicks, dragging past an edge and links are all the list's; the app gets no word of them but
@@ -214,6 +216,7 @@ linear light and Rune in sRGB: take translucent colours from `look.Palette`, whi
 | Rust | Blood |
 |---|---|
 | `Image::from_rgba(..)` kept by the app | `pictures.put(key, move rgba, w, h) -> bool` on a `kit.Pictures`: straight-alpha RGBA, false when it's the wrong length. The same key again takes the new one's place |
+| Rune Kit's glyph for a picture that can't be shown | `pictures.keep_broken()` once, then `kit.broken_picture(mut v, pictures, key, alt, ty, color, width)` |
 | dropping the `Image` | `pictures.drop(key)`, `pictures.keep({ key => still_wanted(key) })`, `pictures.close(mut sh)` with the window |
 | the upload | `pictures.sync(mut sh)` in the loop before each frame. Each picture goes up once |
 | `image(&img).radius(r).border(1.0, c)` | `kit.picture(mut v, key, pictures.id(name), ui.Size { w, h }, r, c)` |

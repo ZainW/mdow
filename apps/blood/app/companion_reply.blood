@@ -9,6 +9,8 @@ pub struct Reply {
     len: u64
     live: bool
     blocks: Vec<Block> = []
+    /// The words fading in, by text in the order of `pieces`.
+    coming: Vec<kit.Reveal> = []
 }
 
 priv enum Block {
@@ -44,6 +46,20 @@ pub fn read(markdown: str, live: bool) -> Reply {
 
 /// Whether `markdown` is what was read.
 pub fn Reply.is_of(r: Reply, markdown: str, live: bool) -> bool { r.len == markdown.len() && r.live == live }
+
+/// The reply was `was` until `now`: the words added to a text it had fade in. A new text is there at
+/// once, as in Rune, which has no entrance for what nobody asked for by hand.
+pub fn Reply.grow(mut r: Reply, was: Reply, now: f64, calm: bool, mut newest: f64) {
+    let had: Vec<kit.Piece> = []
+    let has: Vec<kit.Piece> = []
+    pieces(was, mut had)
+    pieces(r, mut has)
+    for i in 0..has.len() {
+        let words = if i < was.coming.len() { was.coming[i].clone() } else { kit.Reveal {} }
+        if i < had.len() { words.grow(had[i].text, has[i].text, r.live, now, calm, mut newest) }
+        r.coming.push(move words)
+    }
+}
 
 fn words(inlines: [doc.Inline], weight: f32) -> reader.inline.Flat {
     let st = reader.inline.InlineStyle { size: SIZE, base_weight: weight }
@@ -387,10 +403,11 @@ priv fn item_gap(items: [Item], k: u64) -> f32 {
     std.num.max<f32>(ITEM_GAP, std.num.max<f32>(under_item(items[k - 1]), first))
 }
 
-/// What a reply is drawn with: the colours, and the pictures that have the glyph for its own.
-pub struct Look { pub p: look.Palette, pub pictures: view kit.Pictures }
+/// What a reply is drawn with: the colours, the pictures that have the glyph for its own, and the time.
+pub struct Look { pub p: look.Palette, pub pictures: view kit.Pictures, pub now: f64 }
 
 pub fn draw(r: Reply, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    for i in 0..r.coming.len() { if r.coming[i].busy(k.now) { pen.fade(i, r.coming[i].shown(k.now)) } }
     draw_in(r.blocks, k, width, false, mut pen, l, mut v)
 }
 
