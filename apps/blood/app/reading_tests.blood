@@ -58,17 +58,13 @@ test "diagrams_draw_and_keep_their_labels_out_of_a_selection" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
-        sidebar_fixture(dir.path())?
-        let path = dir.join("diagram.md")?
-        std.sys.write_text(path, "Before.\n\n```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo[Gamma]\n```\n\nAfter.\n")?
-        let r = shell_rig([path])?
+        let r = reading_rig(dir, "diagram.md", "Before.\n\n```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo[Gamma]\n```\n\n- One\n- After.\n")?
         defer r.close()
-        r.settle_down(2)
+        // The flowchart draws.
         assert r.keyed("diagram") == 1
-        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
-        r.frame(TURN)
-        let selected = r.state().selection.text()
+        let selected = r.all_text()
         assert selected.contains("Before.") && selected.contains("After.")
+        // A drawn diagram's labels aren't text, and an unknown type shows its source.
         assert !selected.contains("Alpha")
         assert selected.contains("todo[Gamma]")
     }

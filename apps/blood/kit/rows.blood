@@ -104,6 +104,8 @@ pub struct Rows {
     /// Frames an ask has waited for its rows to be measured.
     tries: u32 = 0u32
     ease: Option<kit.Ease> = .None
+    /// How often anything but a frame has said where the page goes.
+    moves: u64 = 0
     bar: kit.Bar = kit.Bar {}
     /// The node the rows are in.
     node: ui.Id = ui.Id.none()
@@ -219,6 +221,7 @@ pub fn Rows.top_row(l: kit.Rows) -> u64 { l.visible().0 }
 
 fn Rows.want(mut l: kit.Rows, ask: kit.Ask) {
     l.ask = ask
+    l.moves += 1
     l.tries = 0u32
     l.ease = .None
 }
@@ -263,6 +266,7 @@ pub fn Rows.scroll_by(mut l: kit.Rows, points: f32, now: f64) -> bool {
     let to = std.num.min<f64>(std.num.max<f64>(here + left + points.to_f64(), 0.0), most)
     let far = to - here
     l.ask = .None
+    l.moves += 1
     if std.f64.abs(far) < 0.01 {
         l.ease = .None
         return false
@@ -279,6 +283,7 @@ pub fn Rows.scroll_by(mut l: kit.Rows, points: f32, now: f64) -> bool {
 /// long scroll.
 pub fn Rows.glide(mut l: kit.Rows, distance: f32, seconds: f64, now: f64) {
     l.ask = .None
+    l.moves += 1
     l.ease = .Some(kit.Ease { far: distance.to_f64(), secs: std.num.max<f64>(seconds, 0.001), began: nanos(now), linear: true })
 }
 
@@ -350,7 +355,7 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
     }
     let out = kit.Rows {
         names: move own, heights: ui.engine.Fenwick.from(std.num.max<u64>(n, 1), 0, heights), known: move known
-        version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, bar: l.bar
+        version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, moves: l.moves, bar: l.bar
         node: l.node, texts: l.texts.clone(), across: l.across.clone(), current: l.current
         under: l.under, over: l.over, pull: l.pull, pulled: l.pulled, epoch: l.epoch
     }
@@ -401,12 +406,6 @@ fn Rows.spot(l: kit.Rows, view: f32) -> (u64, i64) {
     }
 }
 
-/// Whether every row is built where the page stands, a short page's as a rule.
-pub fn Rows.all_built(l: kit.Rows) -> bool {
-    let (row, within) = l.spot(l.view)
-    l.view > 0.0 && l.built(row, within, l.view) == (0, l.len())
-}
-
 /// The rows built for a page that stands at `(row, within)`: those in the view and near it.
 fn Rows.built(l: kit.Rows, row: u64, within: i64, view: f32) -> (u64, u64) {
     let n = l.len()
@@ -441,6 +440,7 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
     match move act {
         .Wheel { dy, precise, now } => if precise {
             l.ask = .None
+            l.moves += 1
             l.ease = .None
             l.put(l.at() + units(dy))
         } else { let _ = l.scroll_by(dy * NOTCH, now.to_f64() / 1.0e9) }
@@ -455,8 +455,12 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
                 named.pull = l.pull
                 named.under = l.under
                 named.over = l.over
-                named.ask = l.ask
-                named.tries = l.tries
+                // An ask that frame looked at with the rows from before has still to be met with these.
+                if named.moves != l.moves {
+                    named.ask = l.ask
+                    named.tries = l.tries
+                    named.moves = l.moves
+                }
                 named.ease = l.ease
                 l = move named
             }
@@ -611,6 +615,7 @@ fn Rows.move_on(mut l: kit.Rows, now: u64) -> bool {
         let speed = std.num.min<f32>(std.num.max<f32>(std.f32.abs(l.pull), 8.0) * 10.0, 4000.0) * (if l.pull < 0.0 { -1.0 } else { 1.0 })
         let was = l.at()
         l.ask = .None
+        l.moves += 1
         l.ease = .None
         l.put(was + units(speed * gone.to_f32()))
         if gone == 0.0 || l.at() != was { again = true }
@@ -658,6 +663,7 @@ fn Rows.drag_bar(mut l: kit.Rows, y: f32, press: bool, now: u64) {
     let track = l.view - BAR_EDGE * 2.0
     let part = std.num.min<f32>(std.num.max<f32>((y - l.bar.grip - BAR_EDGE) / (track - h), 0.0), 1.0)
     l.ask = .None
+    l.moves += 1
     l.ease = .None
     l.put(units(part * (l.total() - l.view)))
 }
