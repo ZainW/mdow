@@ -213,20 +213,14 @@ fn under<M>(w: ui.Scene<M>, start: ui.Id, parts: [str]) -> Option<ui.Id> {
 fn reach<M: std.Clone>(mut w: ui.Scene<M>, e: Effect) {
     match e {
         .Focus(key, ring) | .FocusWhenShown(key, ring) => if element(w, key) is .Some(id) {
-            focus(mut w, id)
+            w.focus_now(id)
             w.eph.pointer_focus = !ring
         }
-        .Blur => focus(mut w, ui.Id.none())
+        .Blur => w.focus_now(ui.Id.none())
         .ScrollIntoView(key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
         .ScrollIntoViewIn(_, key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
         _ => {}
     }
-}
-
-fn focus<M: std.Clone>(mut w: ui.Scene<M>, id: ui.Id) {
-    let cmds = w.begin_handling()
-    cmds.focus(id)
-    w.end_handling(move cmds)
 }
 
 /// Scrolls the nearest scroll view round `id` just far enough to show it.
