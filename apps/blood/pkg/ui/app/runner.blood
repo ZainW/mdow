@@ -161,6 +161,33 @@ priv fn vec_swap_remove_opt<T>(mut v: Vec<T>, ix: u64) -> Option<T> {
     try { Option<T>.Some(v.swap_remove(ix)?) } catch { std.NotFound {} => .None }
 }
 
+/// Moves item `ix` out of `v` and keeps the order of the rest, by way of `aside`. A window slot is
+/// thousands of fields: `remove` and `swap` move each of them by itself (50 KB of code apiece),
+/// `push` and `pop` copy the slot whole.
+@budget(max_heap_allocs: 0)
+priv fn vec_lift_opt<T>(mut v: Vec<T>, mut aside: Vec<T>, ix: u64) -> Option<T> {
+    if ix >= v.len() { return .None }
+    vec_set_aside(mut v, mut aside, ix + 1u64)
+    let lifted = vec_pop_opt(mut v)
+    vec_put_back(mut v, mut aside)
+    move lifted
+}
+
+/// Moves what `v` holds from `from` on to `aside`, last first.
+priv fn vec_set_aside<T>(mut v: Vec<T>, mut aside: Vec<T>, from: u64) {
+    while v.len() > from {
+        let last = vec_pop_opt(mut v)
+        if move last is .Some(item) { aside.push(move item) }
+    }
+}
+
+priv fn vec_put_back<T>(mut v: Vec<T>, mut aside: Vec<T>) {
+    while !aside.is_empty() {
+        let last = vec_pop_opt(mut aside)
+        if move last is .Some(item) { v.push(move item) }
+    }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn slot_wants_display_link<Msg>(session: ui.Session<Msg>) -> bool {
     session.scene.wants_frame_now()
@@ -345,6 +372,8 @@ priv fn diff_window_props<WinId, Msg>(
 pub struct Runner<WinId, Msg> {
     pub sh: ui.app.Shell<WinId, Msg>
     priv live: Vec<ui.app.WindowSlot<WinId, Msg>>
+    /// Where the slots behind a leased one wait while it moves (`vec_lift_opt`); empty in between.
+    priv aside: Vec<ui.app.WindowSlot<WinId, Msg>> = []
     priv fds: Vec<LiveFd>
     priv fonts: ui.app.FontSet
     priv fired_fds: Vec<i32> = []
@@ -457,7 +486,7 @@ priv fn close_live_slot<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, ix: u64) n
     let seq = r.live[ix].seq
     detach_fds_for_seq(mut r, seq)
     r.live[ix].sh.close()
-    let _ = vec_remove_opt(mut r.live, ix)
+    let _ = vec_lift_opt(mut r.live, mut r.aside, ix)
 }
 
 priv fn clear_carried_on_quit<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
@@ -759,19 +788,19 @@ pub fn Runner.find_slot<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: Wi
     find_live(r, id)
 }
 
-/// Internal to `@inline` `Runner` helpers: O(1) removes `ix` without allocating so a caller can
+/// Internal to `@inline` `Runner` helpers: moves `ix` out without allocating so a caller can
 /// pass `mut lw.sh` or `mut lw.session.scene.draft` without indexing; pair with `restore_slot`.
 @budget(max_heap_allocs: 0)
 pub fn Runner.take_slot<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, ix: u64) -> Option<ui.app.WindowSlot<WinId, Msg>> {
-    vec_swap_remove_opt(mut r.live, ix)
+    vec_lift_opt(mut r.live, mut r.aside, ix)
 }
 
-/// Internal to `@inline` `Runner` helpers: O(1) restores a slot taken by `take_slot(ix)`,
+/// Internal to `@inline` `Runner` helpers: restores a slot taken by `take_slot(ix)`,
 /// preserving the original slot ordering.
 pub fn Runner.restore_slot<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, ix: u64, move lw: ui.app.WindowSlot<WinId, Msg>) {
-    let tail = r.live.len()
+    vec_set_aside(mut r.live, mut r.aside, ix)
     r.live.push(move lw)
-    if ix < tail { r.live.swap(ix, tail) }
+    vec_put_back(mut r.live, mut r.aside)
 }
 
 /// Invokes `body` with the mutable `ui.Window` for `id` (e.g. for GPU media cleanup or
@@ -917,6 +946,8 @@ pub fn Runner.reconcile_windows<WinId: std.Copy + std.Eq, Msg>(mut r: ui.app.Run
                     let open_now = sample_host_clock(mut r)
                     if open_now > 0u64 { lw.session.sync_clock(open_now) }
                     r.live.push(move lw)
+                    // `take_slot` may not allocate.
+                    r.aside.reserve(r.live.len() - 1u64)
                     r.had_any_window = true
                     r.quit_fired = false
                 }
