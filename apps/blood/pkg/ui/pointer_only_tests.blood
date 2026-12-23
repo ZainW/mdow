@@ -1,0 +1,35 @@
+namespace ui.pointer_only_tests
+
+enum Msg { Over, Go(u64) }
+
+struct App { over: u64 = 0, went: Vec<u64> = [] }
+
+fn draw(a: App, mut v: ui.View<Msg>) {
+    v.col("all", ui.Box {}) { mut v =>
+        v.rect("one", ui.Box { w: .Fixed(50.0), h: .Fixed(20.0) })
+        v.on_click(.Go(1))
+        v.row("words", ui.Box { w: .Fixed(50.0), h: .Fixed(20.0) }) { mut v => v.spacer("in", .Fixed(5.0), .Fixed(5.0)) }
+        v.on_input { move e => if e.kind is .Move { ui.Reply.Send(.Over) } else { ui.Reply.Pass } }
+        v.pointer_only()
+        v.rect("two", ui.Box { w: .Fixed(50.0), h: .Fixed(20.0) })
+        v.on_click(.Go(2))
+    }
+}
+
+fn on(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match m { .Over => a.over += 1, .Go(n) => a.went.push(n) }
+    move c
+}
+
+test "Tab passes by what only the pointer uses, and the pointer still reaches it" {
+    let w = ui.Scene.open<Msg>(64, 200.0, 200.0)
+    let a = App {}
+    let _ = w.step_with(a, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+    w.input_with(mut a, .Key { key: .Tab }, draw, on)
+    w.input_with(mut a, .Key { key: .Enter }, draw, on)
+    w.input_with(mut a, .Key { key: .Tab }, draw, on)
+    w.input_with(mut a, .Key { key: .Enter }, draw, on)
+    assert a.went == [1u64, 2u64]
+    w.input_with(mut a, .Move { x: 10.0, y: 30.0 }, draw, on)
+    assert a.over == 1
+}

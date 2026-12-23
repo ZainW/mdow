@@ -109,8 +109,7 @@ priv fn open(mut s: mdow.App, menu: Menu, at: ui.Rect, mut tx: mdow.Tx) {
             list.push(kit.PopupItem { id: a.raw(), title: a.menu_label(), ticked: a == s.companion.agent })
         }
         .Model => {
-            s.companion.picker = .Some(.Settings)
-            tx.focus("companion-pick-search/f", false)
+            mdow.companion_picker.open(mut s, .Settings, mut tx)
             return
         }
     }
@@ -134,7 +133,7 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, menu: Menu, id: str) needs { 
 }
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
-    match m {
+    match move m {
         .Close => s.sheet = .None
         .Open(menu, at) => open(mut s, menu, at, mut tx)
         .Flip(toggle) => s.prefs = g.prefs.update { mut pr =>
@@ -192,7 +191,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, hei
                 v.name(title(sheet))
                 v.row("header", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
                     kit.line(mut v, "title", title(sheet), kit.sans(15.0, kit.SEMIBOLD), p.text, .Fill)
-                    icon_button(mut v, p, "sheet-close", "Close", kit.icons.CLOSE, .None, true)
+                    mdow.frame.chrome_button(s.tips, p, "sheet-close", mdow.frame.Button { glyph: kit.icons.CLOSE, label: "Close", floats: true }, .Sheets(.Close), mut v)
                 }
                 body(g, s, sheet, p, 560.0, mut v)
             }
@@ -204,11 +203,13 @@ pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, hei
 pub fn window_view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     let st = v.style(ui.Style { bg: .Some(p.elevated) })
     let width = v.width()
-    v.col("panel-window", ui.Box { h: .Fill, style: st }) { mut v =>
+    v.stack("panel", ui.Box { h: .Fill, style: st }) { mut v =>
+        v.col("panel-window", ui.Box { h: .Fill }) { mut v =>
         v.row("header", ui.Box { h: .Fixed(look.HEADER_HEIGHT), align: .Center, justify: .Center }) { mut v =>
             kit.label(mut v, "title", title(sheet), kit.sans(13.0, kit.SEMIBOLD), p.text)
         }
         body(g, s, sheet, p, width, mut v)
+        }
     }
 }
 
@@ -296,16 +297,19 @@ pub fn dropdown(mut v: ui.View<mdow.Msg>, p: look.Palette, key: str, name: str, 
     kit.opens(mut v) { at => mdow.Msg.Sheets(.Open(menu, at)) }
 }
 
-priv fn icon_button(mut v: ui.View<mdow.Msg>, p: look.Palette, key: str, label: str, icon: kit.Icon, action: Option<Step>, enabled: bool) {
+priv fn step_button(mut v: ui.View<mdow.Msg>, s: mdow.App, p: look.Palette, key: str, label: str, icon: kit.Icon, step: Step) {
+    let enabled = step.enabled(s.prefs)
+    let id = v.scope_id().child(key).bits
     let st = v.style(ui.Style { radius: p.r(6.0), hover_bg: if enabled { .Some(p.hover) } else { .None }, pressed_bg: if enabled { .Some(p.selected) } else { .None } })
     v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
-        if action.is_some() {
-            kit.say(mut v, label, if enabled { 0 } else { ui.DISABLED }, "")
-        } else { kit.press(mut v, .Sheets(.Close), label, 0, "") }
-        kit.icon_lit(mut v, "icon", icon, 17.0, if enabled { p.secondary } else { p.tertiary }, if enabled { p.text } else { p.tertiary })
+        kit.say(mut v, label, if enabled { 0 } else { ui.DISABLED }, "")
+        let rest = if enabled { p.secondary } else { kit.on(p.secondary, 0.5, p.paper) }
+        kit.icon_lit(mut v, "icon", icon, 17.0, rest, if enabled { p.text } else { rest })
     }
-    if enabled && action is .Some(step) {
+    if enabled {
         v.on_input { move e => match e.kind {
+            .Move if s.tips.target != id => .Send(.Tip(.Show { id, anchor: e.rect, text: label.clone(), keys: [], at_ns: e.time_ns, focus: false }))
+            .Leave if s.tips.target == id => .Send(.Tip(.Hide { id, at_ns: e.time_ns }))
             .Down { button: .Left, .. } => .Send(.Sheets(.Step(step, true)))
             .Up { button: .Left } | .Cancel => .Send(.Sheets(.Release))
             .Key { key, repeat: false } if (key is .Enter | .Space) && !e.mods.cmd && !e.mods.opt && !e.mods.ctrl => .Send(.Sheets(.Step(step, false)))
@@ -314,16 +318,16 @@ priv fn icon_button(mut v: ui.View<mdow.Msg>, p: look.Palette, key: str, label: 
     }
 }
 
-priv fn stepper(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, pr: data.prefs.Prefs, zoom: bool) {
+priv fn stepper(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, s: mdow.App, zoom: bool) {
     let less = Step { zoom, up: false }
     let more = Step { zoom, up: true }
     let label = if zoom { "Zoom" } else { "Text size" }
     v.row(label, row_box()) { mut v =>
         setting(mut v, p, label, if zoom { "Scales the page. Zoom In and Zoom Out change it." } else { "" }, width - 156.0)
         v.row("stepper", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-            icon_button(mut v, p, if zoom { "zoom-out" } else { "text-smaller" }, if zoom { "Zoom Out" } else { "Smaller Text" }, kit.icons.MINUS, .Some(less), less.enabled(pr))
-            kit.line_aligned(mut v, "value", value(zoom, pr), kit.sans(12.5, kit.MEDIUM).tabular(), p.text, .Fixed(48.0), .Center)
-            icon_button(mut v, p, if zoom { "zoom-in" } else { "text-larger" }, if zoom { "Zoom In" } else { "Larger Text" }, kit.icons.PLUS, .Some(more), more.enabled(pr))
+            step_button(mut v, s, p, if zoom { "zoom-out" } else { "text-smaller" }, if zoom { "Zoom Out" } else { "Smaller Text" }, kit.icons.MINUS, less)
+            kit.line_aligned(mut v, "value", value(zoom, s.prefs), kit.sans(12.5, kit.MEDIUM).tabular(), p.text, .Fixed(48.0), .Center)
+            step_button(mut v, s, p, if zoom { "zoom-in" } else { "text-larger" }, if zoom { "Zoom In" } else { "Larger Text" }, kit.icons.PLUS, more)
         }
     }
 }
@@ -401,9 +405,9 @@ priv fn settings(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, mut v
                 dropdown(mut v, p, "code-font", "Code font", pr.code_font.name(), .Code, false)
             }
             rule(mut v, "after-code", p, width)
-            stepper(mut v, p, width, pr, false)
+            stepper(mut v, p, width, s, false)
             rule(mut v, "after-size", p, width)
-            stepper(mut v, p, width, pr, true)
+            stepper(mut v, p, width, s, true)
             rule(mut v, "after-zoom", p, width)
             segmented(mut v, p, width, .Spacing, "Line spacing", "", [a.name() for a in data.prefs.LINE_SPACINGS], pr.line_spacing.name())
             rule(mut v, "after-spacing", p, width)

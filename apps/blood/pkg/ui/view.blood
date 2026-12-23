@@ -1769,6 +1769,14 @@ pub fn View.on_input<Msg>(mut v: ui.View<Msg>, send: |move ui.InputEvent| -> ui.
     }
 }
 
+/// Leaves the node closed last, which has an `on_input`, out of the Tab order: it hears the pointer
+/// (a tip on words, a group that lights together) and has nothing for the keyboard.
+pub fn View.pointer_only<Msg>(mut v: ui.View<Msg>) {
+    let node = v.last_closed
+    if node == ui.NO_NODE { return }
+    for m in mut v.decl.marks { if m.node == node && m.input_handler { m.pointer_only = true } }
+}
+
 /// One unhandled key press in the window. `repeat` distinguishes OS auto-repeat.
 @derive(Copy, Eq)
 pub struct KeyPress {
@@ -1912,6 +1920,27 @@ fn is_input_handler_node(d: ui.engine.Decl, node: u64) -> bool {
     loop {
         if i >= n || d.marks[i].node != target { return false }
         if d.marks[i].input_handler { return true }
+        i = i + 1u64
+    }
+}
+
+/// Returns `true` if `View.pointer_only` marked `node`.
+@budget(max_heap_allocs: 0)
+fn is_pointer_only_node(d: ui.engine.Decl, node: u64) -> bool {
+    let n = d.marks.len()
+    if n == 0u64 || node > std.u32.MAX.to_u64() { return false }
+    let target = node.to_u32()
+    let lo: u64 = 0u64
+    let hi: u64 = n
+    loop {
+        if lo >= hi { break () }
+        let mid = lo + (hi - lo) / 2u64
+        if d.marks[mid].node < target { lo = mid + 1u64 } else { hi = mid }
+    }
+    let i = lo
+    loop {
+        if i >= n || d.marks[i].node != target { return false }
+        if d.marks[i].pointer_only { return true }
         i = i + 1u64
     }
 }
@@ -2931,6 +2960,7 @@ pub struct Mark {
     decorative: bool = false
     draggable: bool = false
     input_handler: bool = false
+    pointer_only: bool = false
     edit_rect: Option<ui.Rect> = .None
     flags: u8
     value_at: u32

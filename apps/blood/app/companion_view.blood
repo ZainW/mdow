@@ -387,7 +387,7 @@ priv fn talk(t: Talk, mut v: ui.View<mdow.Msg>) {
         selection: p.selection, hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
         link: p.accent_text, thumb: p.wash(p.text, 0.2)
     }
-    let look = kit.RowsLook { pane: PANE, version: t.version, sizing: t.look.width.to_bits().to_u64(), label: "Conversation", ink }
+    let look = kit.RowsLook { pane: PANE, version: t.version, sizing: t.look.width.to_bits().to_u64(), label: "Conversation", rows_light: true, ink }
     kit.rows(mut v, "companion-list", t.list, t.selection, t.names[..], look,
         |i| 120.0, |i| mdow.companion_messages.pieces(t.s, i), said_by_list,
         |mut v, mut pen, list, i| mdow.companion_messages.row(t.s, t.look, mut pen, list, i, mut v))
@@ -675,7 +675,7 @@ priv fn review_title(s: mdow.App, label: str, p: look.Palette, room: f32, mut v:
         kit.line(mut v, "what", "Suggested edit", kit.sans(12.5, 500.0), p.text, .Fixed(room))
         kit.line_middle(mut v, "path", label, kit.mono(11.0, 400.0), p.tertiary, room)
     }
-    mdow.companion_messages.tip(s, label, mut v)
+    mdow.companion_messages.hint(s, label, mut v)
 }
 
 priv fn review_buttons(s: mdow.App, ch: companion.types.ChangePart, elsewhere: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {

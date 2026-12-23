@@ -1,4 +1,4 @@
-/// Settings › Companion: the agent, its model and its folder.
+/// Settings › Companion: the agent, its status and the model for new chats.
 namespace mdow.companion_settings
 
 priv fn status(c: companion.Companion) -> str {
