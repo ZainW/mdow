@@ -203,7 +203,9 @@ def scroll(apps, rounds):
     sweep = [w for y in [*range(80, 720, 6), *range(720, 80, -6)] for w in ("move", "120", str(y), "sleep", "0.012")]
     with measure.Sway() as sway:
         subprocess.run([hand, "1180", "800", "move", "800", "400"], env=sway.env, check=True)
-        for name, doc, does in (("long", measure.big(), ["fingers", "12", "120", "3"]), ("reader", "reader.md", ["fingers", "6", "120", "3"]), ("hover", "README.md", sweep)):
+        for name, doc, does in (("long", measure.big(), ["fingers", "12", "120", "3"]), ("features", "features.md", ["fingers", "6", "120", "3"]), ("hover", "README.md", sweep)):
+            if not (measure.DOCS / doc).exists():
+                raise SystemExit(f"there's no {doc}")
             for _ in range(rounds):
                 for app, path in apps.items():
                     env = sway.env | {"MDOW_PERF": "1", "MDOW_ACTIONS": "wait;glide=0,2.6;wait;wait;wait;wait;zoom=in;wait"}
