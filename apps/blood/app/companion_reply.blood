@@ -49,6 +49,7 @@ pub fn read(markdown: str, live: bool) -> Reply {
     let blocks = blocks_of(d.blocks)
     // Code still being typed may yet be more than the shortcut it is so far.
     if text.count("`") > markdown.count("`") { plain_end(mut blocks) }
+    if live && !markdown.ends_with("\n") && in_fence(markdown) { plain_line(mut blocks) }
     Reply { len: markdown.len(), live, blocks: move blocks }
 }
 
@@ -68,6 +69,27 @@ priv fn plain_end(mut list: Vec<Block>) {
         other => move other
     }
     list.push(move shut)
+}
+
+/// Leaves the last line of the code that ends `list` without colours: they'd change as it's typed.
+priv fn plain_line(mut list: Vec<Block>) {
+    if list.is_empty() { return }
+    let .Ok(last) = try list.pop() else { return }
+    let whole: Block = match move last {
+        .Code { text, lang, .. } => {
+            let done = text.len()
+            while done > 0 && text.byte(done - 1) != 10u8 { done -= 1 }
+            .Code { spans: look.kinds(lang, text[..done].clone()), text: move text, lang: move lang }
+        }
+        .Quote(inner) => { plain_line(mut inner); .Quote(move inner) }
+        .List { ordered, start, items } => {
+            let n = items.len()
+            if n > 0 { plain_line(mut items[n - 1].blocks) }
+            .List { ordered, start, items: move items }
+        }
+        other => move other
+    }
+    list.push(move whole)
 }
 
 priv fn code_at_end(move t: Text) -> Text {
@@ -162,7 +184,7 @@ priv fn add(b: doc.Block, mut out: Vec<Block>) {
         .Heading { level, inlines, .. } => out.push(.Heading(level, text_of(inlines, 600.0)))
         .Code(chunk) => if chunk.part is .Whole | .First { out.push(code(chunk.source.lang, chunk.source.text)) }
         .Mermaid(src) => out.push(code("mermaid", src))
-        .Math(tex) => out.push(code("latex", tex))
+        .Math(tex) => out.push(code("latex", if tex.starts_with("\n") { tex[1..].clone() } else { tex.clone() }))
         .Quote(inner) => out.push(.Quote(blocks_of(inner)))
         .Alert(_, title, inner) => {
             let all: Vec<Block> = []
@@ -290,6 +312,16 @@ priv fn cells(row: [Vec<doc.Inline>], columns: u64, weight: f32) -> Vec<Text> {
 }
 
 // MARK: What is still arriving
+
+/// Whether `text` ends inside a fence.
+priv fn in_fence(text: str) -> bool {
+    let fenced = false
+    for line in text.split("\n") {
+        let words = data.space.trim(line)
+        if words.starts_with("```") || words.starts_with("~~~") { fenced = !fenced }
+    }
+    fenced
+}
 
 /// `text` as it is about to be: a code span, emphasis or link half typed at its end is closed, so
 /// that no markup shows as words, and a line that may yet begin a table waits until it is one.
@@ -481,7 +513,7 @@ priv fn block(b: Block, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut 
             pen.say("heading, level $level")
             text(t, p, ty, if level <= 3 { p.text } else { p.secondary }, width, .Left, mut pen, l, mut v)
         }
-        .Code { text, spans, .. } => code_block(text, spans, p, width, mut pen, l, mut v)
+        .Code { text, spans, lang } => code_block(text, spans, lang, p, width, mut pen, l, mut v)
         .Diff(lines) => diff_block(lines, p, width, mut pen, l, mut v)
         .Quote(inner) => {
             let bar = v.style(ui.Style { bg: .Some(own(p).layer(3u8)) })
@@ -675,14 +707,16 @@ priv fn card(p: look.Palette, mut v: ui.View<mdow.Msg>) -> ui.StyleId {
 }
 
 /// Code as it is written, a line wider than the card fading at its ends as it scrolls sideways.
-priv fn code_block(src: str, spans: [look.Token], p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+/// It is named by its language, where the fence says one.
+priv fn code_block(src: str, spans: [look.Token], lang: str, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let ty = code_type()
     let widest: f32 = 0.0
     for line in src.split("\n") { widest = std.num.max<f32>(widest, kit.width_of(mut v, line, ty)) }
     let inner = std.num.max<f32>(std.f32.ceil(widest) + 22.0, width)
     v.stack("code", ui.Box { w: .Fixed(width), style: card(p, mut v) }) { mut v =>
+        if lang.is_empty() { v.describe(0u8, "code") } else { kit.say(mut v, lang, 0u8, "group") }
         let part = pen.part(v, l, "scroll", width, inner)
-        part.show(mut v) { mut v => code_lines(src, spans, p, ty, inner, mut pen, l, mut v) }
+        part.show(mut v) { mut v => code_lines(src, spans, !lang.is_empty(), p, ty, inner, mut pen, l, mut v) }
         part.fade(mut v, p.paper, 12.0)
     }
 }
@@ -752,13 +786,15 @@ priv fn Inks.of(mut k: Inks, p: look.Palette, kind: look.Syntax) -> ui.Color {
     ink
 }
 
-priv fn code_lines(src: str, spans: [look.Token], p: look.Palette, ty: kit.Type, inner: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn code_lines(src: str, spans: [look.Token], named: bool, p: look.Palette, ty: kit.Type, inner: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let inks: Vec<kit.Span> = []
     let known = Inks {}
     for s in spans { inks.push(kit.Span { from: s.start.to_u64(), to: s.end.to_u64(), ty, color: known.of(p, s.kind) }) }
     let none: Vec<str> = []
     let hits: Vec<kit.Hit> = []
     v.col("lines", ui.Box { w: .Fixed(inner), pad: ui.Insets.xy(11.0, 9.0) }) { mut v =>
+        // A name goes on a group: `code` can have none.
+        if named { v.describe(0u8, "code") }
         let _ = pen.text(mut v, l, "t", if src.is_empty() { " " } else { src }, inks, none, ty, p.text, kit.Wrap { width: inner - 22.0, single: true }, hits)
     }
 }

@@ -239,6 +239,47 @@ test "a_reply_diffs_lines_are_tinted_and_wrap" {
     }
 }
 
+/// What a screen reader is told is a `kind`, by name.
+fn Rig.named_as(r: Rig, kind: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    let named = (0u32, "")
+    for m in d.marks {
+        if m.name is .Some((at, len)) { named = (m.node, std.text.from_utf8_lossy(d.bytes[at.to_u64()..(at + len).to_u64()])) }
+        let at = m.value_at.to_u64()
+        if std.text.from_utf8_lossy(d.bytes[at..at + m.value_len.to_u64()]) == kind { out.push(if named.0 == m.node { named.1.clone() } else { "" }) }
+    }
+    out
+}
+
+test "code_in_a_reply_is_named_by_its_language" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("```rust\nlet a = 1;\n```\n\nand\n\n```\nplain\n```\n\n$$$$\nx = 1\n$$$$")?
+        defer r.close()
+        let groups = r.named_as("group")
+        assert groups.contains("rust") && !groups.contains("")
+        assert r.named_as("code").len() == 3
+        // The line end after the `$$` isn't a line of it.
+        assert r.painted("x = 1").is_some() && r.text_at("x = 1").is_some()
+    }
+}
+
+test "a_line_of_code_has_its_colours_once_it_is_whole" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for (end, whole) in [("", false), ("\n", true), ("\n```\n\nAfter `it`", true)] {
+            let r = replied("Before")?
+            defer r.close()
+            r.update { mut _, mut s, mut _ =>
+                s.companion.conversation.append_user_message("And then?")
+                s.companion.conversation.begin_request(0)
+                s.companion.conversation.apply(.Delta("```rust\nlet a = 1;\nlet b = 2;$end"), 0)
+            }
+            for _ in 0..8 { r.frame(0.2) }
+            assert r.painted("1").is_some() && r.painted("let b = 2;").is_some() != whole
+        }
+    }
+}
+
 test "code_still_being_typed_is_not_yet_a_shortcut" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         for (md, code) in [("Press `⌘K", true), ("- a\n- `⌘K", true), ("Press `⌘K`", false)] {
