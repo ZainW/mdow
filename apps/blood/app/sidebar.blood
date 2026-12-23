@@ -632,10 +632,12 @@ pub fn field(s: mdow.App, p: look.Palette, search: bool, mut v: ui.View<mdow.Msg
     let clear = !edit.text.is_empty()
     let key = if search { "search-field" } else { "files-filter" }
     let label = if search { "Search this folder" } else { "Filter documents" }
+    // The pointer is on what's inside the shell, never on the shell itself.
+    let over = !edit.focused && v.hover_within(v.scope_id().child("field").child("shell"))
     let st = v.style(ui.Style {
-        bg: .Some(p.elevated), radius: p.r(6.0), border_w: if edit.focused { 1.0 } else { 0.0 }
+        bg: .Some(if over { p.on_elevated.hover } else { p.elevated }), radius: p.r(6.0), border_w: if edit.focused { 1.0 } else { 0.0 }
         shadow_dy: 1.0, shadow_blur: 2.0, shadow_alpha: if edit.focused { 0.0 } else { 0.24 }
-        border: .Some(p.controls().focus), hover_bg: if edit.focused { .None } else { .Some(p.on_elevated.hover) }
+        border: .Some(p.controls().focus)
     })
     v.col("field", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v =>
         if !edit.focused {
