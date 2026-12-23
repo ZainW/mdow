@@ -1,17 +1,19 @@
 // What a registered face slot asks of its font file beyond the file itself: a place on a variable
 // font's weight axis, a synthetic slant, and OpenType features. Shared by the shaper
 // (text_linux.c) and the measurer (wgpu_linux.c), which each open their own FT_Face and must set
-// it the same way or widths and glyphs disagree.
+// it the same way or widths and glyphs disagree: ui_face_sized below does it for both.
 #ifndef UI_LINUX_FACE_STYLE_H
 #define UI_LINUX_FACE_STYLE_H
 
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_MULTIPLE_MASTERS_H
+#include FT_SIZES_H
 #include <hb.h>
 #include <hb-ft.h>
 #include "../ui_ime.h"
@@ -142,6 +144,134 @@ static inline float ui_face_set_size(FT_Face face, uint32_t px_q4) {
     }
     if (best < 0 || FT_Select_Size(face, best) != 0) return 0.0f;
     return want / ((float)face->available_sizes[best].y_ppem / 64.0f);
+}
+
+// One opened font file. What FreeType finds out about a font to hint it by, which is most of what a
+// first glyph costs, belongs to the face it opened, and HarfBuzz's plans to the font made from that.
+// So every slot and size of a font without axes shares one. A font with axes is set to one slot's
+// style and one size, and has a face of its own for each.
+typedef struct {
+    char      *path;
+    int        index;
+    FT_Face    ft;
+    hb_font_t *hb;
+    uint32_t   users;
+} UiOpenFace;
+
+#define UI_OPEN_FACES 64u
+typedef struct {
+    FT_Library  ft;
+    UiOpenFace *open[UI_OPEN_FACES];
+} UiOpenFaces;
+
+// An opened file at one size.
+typedef struct {
+    UiOpenFace *open;
+    FT_Face     ft;
+    hb_font_t  *hb;
+    // Its size where the face is shared, NULL where it's this one's alone.
+    FT_Size     size;
+    // What the face's glyphs are scaled by: 1, except a colour font's one size of bitmaps.
+    float       fix;
+} UiSizedFace;
+
+static inline void ui_face_close(UiOpenFace *o) {
+    if (!o) return;
+    if (o->hb) hb_font_destroy(o->hb);
+    if (o->ft) FT_Done_Face(o->ft);
+    free(o->path);
+    free(o);
+}
+
+// The file opened, kept in 'all' when it can be shared. '*own' is set when it isn't, and then it's
+// the caller's to close. NULL when FreeType opens no face in it.
+static inline UiOpenFace *ui_face_open(UiOpenFaces *all, const char *path, int index, bool *own) {
+    *own = false;
+    uint32_t at = UI_OPEN_FACES;
+    for (uint32_t i = 0; i < UI_OPEN_FACES; i++) {
+        UiOpenFace *o = all->open[i];
+        if (!o) {
+            if (at == UI_OPEN_FACES) at = i;
+        } else if (o->index == index && strcmp(o->path, path) == 0) {
+            return o;
+        }
+    }
+    for (uint32_t i = 0; at == UI_OPEN_FACES && i < UI_OPEN_FACES; i++) {
+        if (all->open[i]->users != 0u) continue;
+        ui_face_close(all->open[i]);
+        all->open[i] = NULL;
+        at = i;
+    }
+    UiOpenFace *o = calloc(1, sizeof(*o));
+    if (!o) return NULL;
+    o->index = index;
+    o->path = strdup(path);
+    if (!o->path || FT_New_Face(all->ft, path, index, &o->ft) != 0) {
+        ui_face_close(o);
+        return NULL;
+    }
+    *own = FT_HAS_MULTIPLE_MASTERS(o->ft) || at == UI_OPEN_FACES;
+    if (!*own) all->open[at] = o;
+    return o;
+}
+
+// Whether FreeType opens a face in the file.
+static inline bool ui_face_opens(UiOpenFaces *all, const char *path) {
+    bool own = false;
+    UiOpenFace *o = ui_face_open(all, path, 0, &own);
+    if (own) ui_face_close(o);
+    return o != NULL;
+}
+
+// Has the face at the size this one is, before anything asks it for a glyph, an advance or a shape.
+static inline void ui_face_use(const UiSizedFace *f) {
+    if (!f->size || f->ft->size == f->size) return;
+    FT_Activate_Size(f->size);
+    hb_ft_font_changed(f->hb);
+}
+
+static inline void ui_face_drop(UiSizedFace *f) {
+    if (f->size) {
+        FT_Done_Size(f->size);
+        f->open->users--;
+    } else {
+        ui_face_close(f->open);
+    }
+    memset(f, 0, sizeof(*f));
+}
+
+// The file at 'px_q4' quarter pixels in slot style 'st', which is 'size_pt' points.
+static inline bool ui_face_sized(UiOpenFaces *all, const char *path, int index, uint32_t px_q4, const UiFaceStyle *st, float size_pt, UiSizedFace *f) {
+    bool own = false;
+    memset(f, 0, sizeof(*f));
+    f->open = ui_face_open(all, path, index, &own);
+    if (!f->open) return false;
+    f->ft = f->open->ft;
+    if (!own) {
+        if (FT_New_Size(f->ft, &f->size) != 0) {
+            memset(f, 0, sizeof(*f));
+            return false;
+        }
+        f->open->users++;
+        FT_Activate_Size(f->size);
+    }
+    f->fix = ui_face_set_size(f->ft, px_q4);
+    if (f->fix > 0.0f) {
+        ui_face_apply_axes(all->ft, f->ft, st, size_pt);
+        if (f->open->hb) hb_ft_font_changed(f->open->hb);
+        else f->open->hb = hb_ft_font_create_referenced(f->ft);
+        f->hb = f->open->hb;
+    }
+    if (f->hb) return true;
+    ui_face_drop(f);
+    return false;
+}
+
+static inline void ui_faces_close(UiOpenFaces *all) {
+    for (uint32_t i = 0; i < UI_OPEN_FACES; i++) {
+        ui_face_close(all->open[i]);
+        all->open[i] = NULL;
+    }
 }
 
 static inline bool ui_is_rtl(uint32_t c) { return (c >= 0x0590u && c <= 0x08FFu) || (c >= 0xFB1Du && c <= 0xFDFFu) || (c >= 0xFE70u && c <= 0xFEFCu); }

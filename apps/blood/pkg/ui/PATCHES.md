@@ -87,6 +87,12 @@ are their own files in their own slots and need none of this.
 leans the upright when it has none. The file the shaper takes for a slot is the one the measurer
 opens: it used to ask Fontconfig by itself, and could be given another.
 
+### A line isn't cut at its own top and bottom (`linux/text_linux.c`)
+
+A run was clipped to its rect, so a label whose line is about as tall as its letters lost the ends of
+its "g" and the ring of its "Å": 13 points of text in 13 points of line, as in a segmented control. The
+clip of one line now reaches half the text's size further up and down. What holds the line still cuts it.
+
 ### OpenType features (`Window.font_features` on Linux)
 
 `blood_ui_font_features` was a stub that returned 0 on Linux. It now takes HarfBuzz's feature
@@ -351,6 +357,59 @@ it's no longer built, the next Tab goes on from the end of the list that row was
 A square quad covered both pixels whose centres its edges fell on, so a half-point rule that starts
 between two pixels was drawn two pixels thick. The test is half open now: each edge goes to one side.
 
+## A window before its graphics card (`linux/paint_linux.c`, `wgpu_linux.c`, `wayland_linux.c`, `shell_linux.c`)
+
+Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the first frame.
+
+- `blood_ui_warm_up`, which an app calls as soon as it knows it will open a window, starts a thread
+  that makes the instance, then waits for the window and makes the rest. `ui_gpu_create` takes that
+  thread over; an app that never calls it gets its card the old way, before the window's first frame.
+- Until the card is ready, frames are painted on the processor into `wl_shm` pages by
+  `paint_linux.c`: the shaders' own arithmetic, blended as the card blends into an sRGB target.
+  `ui_gpu_render_scene` is in two halves for it, so both follow one list of draws.
+- `paint_can` says which frames it paints: plain rectangles with their corners, borders and shadows,
+  and letters, those on the move and those of their own colours too. Strokes, pictures, triangles,
+  scales under 1 and very large shadows make a frame wait for the card, as every frame did.
+- glibc starts no thread while another loads a library, so whoever starts one while the drivers load
+  waits for all of them. The painter's helpers (`PaintCrew`) are there before, and end at the
+  hand-over. An app that needs a thread for its first frame starts it before `blood_ui_warm_up`.
+- The hand-over is in the window's poll (`settle_gpu`): the card draws the frame that's on the screen
+  again, and no page is attached after that.
+- With no card for the window it closes, and `blood_ui_cardless` tells why. A painted page isn't
+  shown until it's known that there is a card (`sure_driver`, `card_found`).
+  Without any Vulkan driver `wgpuInstanceCreateSurface` ends the program, so that's looked at first.
+- `blood_ui_paint_apart` is for tests: how far the painter is from the card in a headless window's last
+  frame. Mdow's `app/painter_tests.blood` asks it of every scene.
+- `shaders.wgsl.inc`: a pixel's point comes from its own position, not from a varying, and by the
+  scale's inverse as the processor works it out (`Uniforms.inv_scale`): each card rounds both its own
+  way, and a pixel on an edge would be in on one and out on another. A letter's full coverage is
+  exactly full.
+- X11 windows wait for the card as before.
+- The glyph atlas is neither emptied nor uploaded before it holds a glyph: `ui_text_create` and the
+  first `ui_text_set_scale` each wrote 4 MB of zeros.
+- A page asks for large memory pages (`MADV_HUGEPAGE`), which most systems allow for shared memory.
+- `load_driver`: the card's thread loads Mesa's driver itself, with `RTLD_DEEPBIND`, so that LLVM's
+  symbols aren't first looked up in every library of the app. Not under a sanitizer or `LD_PRELOAD`,
+  either of which may have swapped `malloc`.
+
+## A frame just like the last one (`linux/wgpu_linux.c`, `wayland_linux.c`)
+
+An app draws whenever something may have changed, and often nothing on the screen has. The host keeps
+a copy of the last frame's instances (`Kept`) and doesn't draw one that equals them. On Wayland it
+commits only the request for the next refresh, so an animating app stays in step. X11 windows and
+headless ones draw every frame, as before.
+
+## Shaders by what a frame draws (`linux/shaders.wgsl.inc`, `wgpu_linux.c`)
+
+Checking the whole shader file and making six pipelines took the card's thread longer than anything
+else of ours. Rectangles and letters are made with the card. Strokes, pictures, triangles and holes
+wait for the first frame that has one (`pipeline`), and each is given only its `// part:` of the file.
+
+## Whether text is in cells (`host/text.blood`, `slab/layout.blood`)
+
+Every layout asked for the metrics of the body font at 13 points to learn whether it was in a
+terminal. In a window that's known, and asking loaded the system's font, and Fontconfig to find it.
+
 ## Descriptors, several windows and the app id on Linux (`linux/shell_linux.c`, `wayland_linux.c`, `app/runner.blood`)
 
 - `blood_ui_watch_fd` returned 0, so `Shell.fd` fell back to waking the app every 4 ms, and each wake
@@ -378,6 +437,13 @@ One child-launch request can be outstanding per source window. `ui.raise_at`,
 `ui.request_activation_token_at`, and `ui.take_activation_token_at` take `Runner.window_handle(id)`.
 All calls run on the UI thread. The regular Wayland poll delivers replies; no round-trip is used.
 The shared Wayland wait includes the other windows' drop pipes and activation deadlines.
+
+## An opacity that a spring moves (`slab/motion.blood`, `routing/projection.blood`)
+
+A message that came while a spring faded something in started a transition to the opacity of that
+moment. Frames the spring asks for start no tracks, so that opacity was the last one shown: Mdow's
+sidebar stayed at nine tenths when the window lost the keyboard on the way. `Tracks.follow_opacity`
+sends such a transition on to what the style says now.
 
 ## A picture that flies (`gpu/encode.blood`, `slab/motion.blood`)
 

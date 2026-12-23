@@ -3,7 +3,7 @@ namespace mdow
 
 const TURN: f64 = 1.0 / 60.0
 
-fn shell_rig(paths: [str]) -> Rig needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work } fails { Invalid } {
+fn shell_rig(paths: [str]) -> Rig needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
     let r = settings_rig(false, 1100.0, 800.0, .Retina2x, paths)?
     // Tests say what changed themselves: the system's word comes when it likes.
     r.desk.windows[0].watcher.close()

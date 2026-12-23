@@ -2,12 +2,12 @@
 /// windows' work goes to `SettingsWork`, which only loads pictures.
 namespace mdow
 
-fn companion_rig(width: f32, height: f32) -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost } fails { Invalid } {
+fn companion_rig(width: f32, height: f32) -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
     settings_rig(false, width, height, .Retina2x, [])?
 }
 
 /// A window with the sample conversation, whose last edit waits.
-fn companion_window() -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work } fails { Invalid } {
+fn companion_window() -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
     let r = companion_rig(1100.0, 800.0)?
     r.update { mut _, mut s, mut _ => s.companion.demo() }
     r.frame(0.0)

@@ -157,7 +157,8 @@ pub struct Shared {
 }
 
 /// What the windows share at launch: the settings as they were left, or, `headless`, as they come.
-pub fn Shared.open(headless: bool, system_dark: bool) -> Shared needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn Shared.open(headless: bool, system_dark: bool) -> Shared
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let prefs = data.prefs.Store.open(headless)
     let g = Shared { notion: notion.Notion.new(headless), omarchy: data.omarchy.start(headless), prefs: move prefs, system_dark, headless }
     g.home = data.platform.home()
@@ -199,6 +200,8 @@ pub struct App {
     prefs_revision: u64
     /// The fonts for reading the window has been given, which start as the kit starts them.
     pub faces: Faces = Faces {}
+    /// Its window on the screen has Mdow's fonts.
+    dressed: bool = false
     pub media: media.Media = media.Media.new()
     pub files_filter: kit.TextEdit = kit.TextEdit.new("")
     pub sidebar: mdow.sidebar.State = mdow.sidebar.State.new()

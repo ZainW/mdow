@@ -44,6 +44,15 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include <xcb/xcb.h>
+#ifndef MFD_CLOEXEC
+// Linux's own, which POSIX's headers leave out.
+extern int memfd_create(const char *name, unsigned int flags);
+#define MFD_CLOEXEC 1u
+#endif
+#ifndef MADV_HUGEPAGE
+extern int madvise(void *addr, size_t len, int advice);
+#define MADV_HUGEPAGE 14
+#endif
 extern void blood_linux_window_opened(struct xdg_toplevel *, xcb_connection_t *, xcb_window_t) __attribute__((weak));
 extern void blood_linux_placement_changed(void) __attribute__((weak));
 #include <xcb/xcbext.h>
@@ -99,6 +108,17 @@ extern void blood_linux_placement_changed(void) __attribute__((weak));
 #define MOD_REPEAT  16u
 _Static_assert(MOD_REPEAT == UI_MOD_REPEAT, "MOD_REPEAT must match UI_MOD_REPEAT");
 
+// A frame in shared memory, for a window whose card isn't ready.
+typedef struct WlPage {
+    struct WlPage    *next;
+    struct LinuxShell *shell;
+    struct wl_buffer *buf;
+    uint32_t         *px;
+    uint32_t          w, h;
+    // The compositor may still read it.
+    bool              lent;
+} WlPage;
+
 typedef struct LinuxShell {
     UiSurfaceKind kind;
     uint64_t      handle;
@@ -137,6 +157,8 @@ typedef struct LinuxShell {
     struct wl_registry   *wl_reg;
     struct wl_compositor *wl_comp;
     uint32_t              wl_comp_ver;
+    struct wl_shm        *wl_shm;
+    WlPage               *pages;
     int32_t               wl_buffer_scale;
     struct xdg_wm_base   *xdg_base;
     struct zxdg_decoration_manager_v1 *deco_mgr;
@@ -206,6 +228,8 @@ typedef struct LinuxShell {
     bool                  ptr_inside;
     uint32_t              cursor_kind;
     struct wl_callback   *frame_cb;
+    // Its surface holds a frame.
+    bool                  mapped;
     bool                  frame_skipped;
     bool                  configured;
     int32_t               pending_w, pending_h;
@@ -308,6 +332,7 @@ UI_LINUX_INTERNAL bool     ui_linux_push_locked(LinuxShell *s, HostEvent ev);
 #endif
 UI_LINUX_INTERNAL void     ui_linux_push(LinuxShell *s, HostEvent ev);
 UI_LINUX_INTERNAL void     ui_linux_request_repaint(LinuxShell *s);
+UI_LINUX_INTERNAL void     ui_linux_card_ready(void *ctx);
 UI_LINUX_INTERNAL void     drain_wake(LinuxShell *s);
 UI_LINUX_INTERNAL void     set_focus(LinuxShell *s, bool on);
 UI_LINUX_INTERNAL int32_t  clamp_fp16(double v);
@@ -335,6 +360,7 @@ UI_LINUX_INTERNAL void     ui_linux_ime_queue_commit_locked(LinuxShell *s, const
 UI_LINUX_INTERNAL void     sync_wayland_min_size(LinuxShell *s);
 UI_LINUX_INTERNAL void     teardown_wayland(LinuxShell *s);
 UI_LINUX_INTERNAL bool     open_wayland(LinuxShell *s);
+UI_LINUX_INTERNAL void     wayland_drop_pages(LinuxShell *s, bool lent_too);
 UI_LINUX_INTERNAL bool     wayland_wait(LinuxShell *s, int timeout);
 UI_LINUX_INTERNAL nfds_t   linux_peers(LinuxShell *s, struct pollfd *fds, int *timeout);
 UI_LINUX_INTERNAL struct pollfd wayland_transfers(LinuxShell *s, uint64_t now, int *timeout);

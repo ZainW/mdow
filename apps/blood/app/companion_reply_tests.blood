@@ -2,7 +2,7 @@
 namespace mdow
 
 /// A window whose conversation holds one reply, `md`.
-fn replied(md: str, theme_dark: bool = false) -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work } fails { Invalid } {
+fn replied(md: str, theme_dark: bool = false) -> Rig needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work } fails { Invalid } {
     let r = settings_rig(theme_dark, 1100.0, 1200.0, .Retina2x, [])?
     r.update { mut _, mut s, mut _ => s.companion.demo() }
     r.frame(0.0)
