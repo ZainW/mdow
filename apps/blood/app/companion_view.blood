@@ -671,7 +671,9 @@ priv fn empty(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, mut v: u
         v.col("companion-greeting", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 20.0, right: 20.0, bottom: 16.0 } }) { mut v =>
             let ty = kit.serif(22.0, 400.0)
             let title = if scope is .Some(x) { "Ask about $x" } else { "Ask about your documents" }
-            kit.label(mut v, "title", kit.fit_middle(mut v, title, ty, width - 40.0), ty, p.text)
+            let shown = kit.fit_middle(mut v, title, ty, width - 40.0)
+            // One that's cut fills the width it was cut to, from the left; a whole one stands in the middle.
+            if shown == title { kit.label(mut v, "title", title, ty, p.text) } else { kit.line(mut v, "title", shown, ty, p.text, .Fixed(width - 40.0)) }
             v.name(title)
             let says = if about.page { "${agent.name()} reads the copy saved on this computer. Asking sends it to the model you’ve chosen." } else { "${agent.name()} ${agent.reach()}" }
             let none: Vec<kit.Span> = []
