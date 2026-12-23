@@ -10,19 +10,23 @@ pub fn button_width(mut v: ui.View<mdow.Msg>, title: str) -> f32 {
 
 pub fn button(mut v: ui.View<mdow.Msg>, p: look.Palette, key: str, title: str, kind: Variant, enabled: bool, move msg: mdow.Msg) {
     let c = p.controls()
-    let ink = if kind == .Submit { c.on_submit } else { p.text }
+    // Mixed here rather than by the row's opacity, which would fade the label over a faded fill.
+    let width = button_width(mut v, title)
+    let shown: f32 = if enabled { 1.0 } else if kind == .Submit { 0.4 } else { 0.5 }
+    let ink = look.over(kit.alpha(if kind == .Submit { c.on_submit } else { p.text }, shown), p.elevated)
+    let raised = kit.Pal { paper: p.elevated, ..p.kit() }.layer(1)
     let skin = kit.Skin {
-        fill: if kind == .Submit { c.submit } else if kind == .Default { p.elevated } else { ui.Color.clear() }
+        fill: if kind == .Submit { look.over(kit.alpha(c.submit, shown), p.elevated) } else if kind == .Default { look.over(kit.alpha(raised, shown), p.paper) } else { ui.Color.clear() }
         hover: if kind == .Submit { c.submit_hover } else { c.hover }
-        press: c.pressed, ink, border: if kind == .Outline || kind == .Default { p.line } else { ui.Color.clear() }
+        press: c.pressed, ink, border: if kind == .Outline { p.line } else { ui.Color.clear() }
     }
     let st = v.style(ui.Style {
-        opacity: if enabled { 1.0 } else { 0.45 }
-        shadow_dy: 1.0, shadow_blur: 2.0, shadow_alpha: if kind == .Default && enabled { p.shadow.a } else { 0.0 }
+        shadow_dy: 1.0, shadow_blur: 1.5, shadow_alpha: if kind == .Default { shown * (if p.dark { 0.3 } else { 0.12 }) } else { 0.0 }
         ..skin.style(p.r(6.0), enabled)
     })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
         kit.press(mut v, msg.clone(), title, if enabled { 0 } else { ui.DISABLED }, "")
+        if kind == .Default { ringed(mut v, ui.Rect.new(0.0, 0.0, width, 24.0), p.r(6.0), ui.Color.clear(), 0.5, kit.alpha(p.line, p.line.a * shown)) }
         kit.label(mut v, "label", title, kit.sans(13.0, kit.MEDIUM).lh_pt(20.0), ink)
     }
 }
@@ -168,7 +172,7 @@ priv fn title(sheet: mdow.Sheet) -> str { if sheet == .Settings { "Settings" } e
 /// The sheet over the window.
 pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {
     let h = std.num.clamp(height - 160.0, 240.0, 600.0) + 48.0
-    let dim = kit.for_blend(kit.shade(if p.dark { 0.35 } else { 0.12 }), p.chrome)
+    let dim = p.scrim(if p.dark { 0.35 } else { 0.12 })
     let layer = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(dim) })
     v.stack("sheet-layer", ui.Box { h: .Fill, style: layer }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Sheets(.Close))
@@ -180,6 +184,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, hei
             }
             .Pass
         }
+        v.pointer_only()
         v.decorative()
         v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             let st = v.style(ui.Style {
@@ -228,8 +233,13 @@ priv fn body(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, wi
 @inline
 pub fn group(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, key: str, name: str, note: str, rows: |mut ui.View<mdow.Msg>| -> ()) {
     v.col(key, ui.Box { gap: 8.0 }) { mut v =>
-        v.row("heading", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-            kit.line(mut v, "title", name.upper(), kit.sans(10.5, kit.SEMIBOLD), p.tertiary, .Fill)
+        v.row("heading", ui.Box {}) { mut v =>
+            let title = name.upper()
+            let ty = kit.Type { track: 0.5, ..kit.sans(10.5, kit.SEMIBOLD) }
+            let laid = kit.lay(mut v, title, [], ty, kit.Wrap { width })
+            kit.paint_laid(mut v, title, [], ty, p.tertiary, laid, 14.0, 0.0, kit.Range {}, ui.Color.clear())
+            // The words are painted apart by the row; this says them.
+            kit.line(mut v, "title", title, ty, ui.Color.clear(), .Fill)
         }
         let card = v.style(ui.Style { bg: .Some(p.paper), radius: p.r(10.0), border_w: 1.0, border: .Some(p.line) })
         let box = v.open_col("rows", ui.Box { style: card })
@@ -269,7 +279,7 @@ pub fn switch(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, key: str, l
     let c = p.controls()
     v.row("$key-row", row_box()) { mut v =>
         v.on_click(.Sheets(.Flip(toggle)))
-        v.name(label)
+        v.pointer_only()
         setting(mut v, p, label, detail, width - 80.0)
         let st = v.style(ui.Style {
             bg: .Some(if enabled { p.accent } else { c.switch_off }), radius: 8.0
@@ -302,7 +312,7 @@ priv fn step_button(mut v: ui.View<mdow.Msg>, s: mdow.App, p: look.Palette, key:
     let id = v.scope_id().child(key).bits
     let st = v.style(ui.Style { radius: p.r(6.0), hover_bg: if enabled { .Some(p.hover) } else { .None }, pressed_bg: if enabled { .Some(p.selected) } else { .None } })
     v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
-        kit.say(mut v, label, if enabled { 0 } else { ui.DISABLED }, "")
+        kit.say(mut v, label, if enabled { 0 } else { ui.DISABLED }, "button")
         let rest = if enabled { p.secondary } else { kit.on(p.secondary, 0.5, p.paper) }
         kit.icon_lit(mut v, "icon", icon, 17.0, rest, if enabled { p.text } else { rest })
     }
@@ -332,6 +342,15 @@ priv fn stepper(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, s: mdow.A
     }
 }
 
+/// A filled box with a ring round the outside of it, `at` in the open group, which layout knows
+/// nothing of. Call it before the group's first child.
+pub fn ringed(mut v: ui.View<mdow.Msg>, at: ui.Rect, radius: f32, fill: ui.Color, ring: f32, color: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(at.x - ring, at.y - ring, at.w + ring * 2.0, at.h + ring * 2.0)
+        fill, radius: radius + ring, border_w: ring, border_color: color
+    })
+}
+
 priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: Segment, label: str, detail: str, names: Vec<str>, current: str) {
     let c = p.controls()
     let ty = kit.sans(13.0, kit.REGULAR).lh_pt(13.0)
@@ -341,16 +360,14 @@ priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: 
     let selected = names.find_index({ name => name == current }) ?? 0
     v.row(label, row_box()) { mut v =>
         setting(mut v, p, label, detail, width - 44.0 - cell * n.to_f32())
-        let track = v.style(ui.Style { bg: .Some(c.track), radius: p.r(6.0) })
+        let track = v.style(ui.Style { radius: p.r(6.0) })
         v.row("segments", ui.Box { w: .Fixed(cell * n.to_f32()), h: .Fixed(28.0), style: track }) { mut v =>
             kit.say(mut v, label, 0, "radiogroup")
+            ringed(mut v, ui.Rect.new(0.0, 0.0, cell * n.to_f32(), 28.0), p.r(6.0), c.track, 0.5, p.line)
+            ringed(mut v, ui.Rect.new(cell * selected.to_f32(), 0.0, cell, 28.0), p.r(6.0), c.segment, 0.5, kit.on(p.text, 0.2, p.paper))
             for i in 0..n {
                 let here = i == selected
-                let st = v.style(ui.Style {
-                    bg: if here { .Some(c.segment) } else { .None }, radius: p.r(6.0)
-                    border: if here { .Some(p.line) } else { .None }, border_w: if here { 1.0 } else { 0.0 }
-                })
-                v.row("segment$i", ui.Box { w: .Fixed(cell), h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+                v.row("segment$i", ui.Box { w: .Fixed(cell), h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     kit.say(mut v, names[i], if here { ui.CHECKED } else { 0 }, "radio")
                     v.position(i + 1, n)
                     kit.label(mut v, "label", names[i], ty, if here { p.text } else { p.secondary })

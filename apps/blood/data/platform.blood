@@ -260,7 +260,7 @@ pub fn KeyPlatform.current() -> KeyPlatform { if MAC { .Mac } else if WINDOWS { 
 /// have alternatives ("a or b") and a range ("a–b"). Nothing for one that isn't a shortcut.
 pub fn keys(specs: str) -> str { keys_on(specs, KeyPlatform.current()) }
 
-priv fn keys_on(specs: str, platform: KeyPlatform) -> str {
+pub fn keys_on(specs: str, platform: KeyPlatform) -> str {
     let range: Vec<str> = []
     for list in specs.split("–") {
         let any: Vec<str> = []

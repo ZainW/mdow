@@ -261,6 +261,8 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
     let id = ui.Id.none()
     v.stack(key, ui.Box { w: .Fixed(if wrap.single { std.num.max<f32>(laid.width, wrap.width) } else { wrap.width }), h: .Fixed(laid.tall) }) { mut v =>
         id = v.scope_id()
+        // Before any child: after one, that child would be described.
+        v.describe(0u8, text)
         if pen.under is .Link(name, i, link) && name == pen.name && i == index {
             let lit: Vec<kit.Span> = []
             for s in spans { lit.push(if s.link == link + 1u32 { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
@@ -268,7 +270,6 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
         } else { paint_over(mut v, text, spans, ty, color, laid, 0.0, 0.0, over, hits) }
         objects_of(mut v, spans, laid)
     }
-    v.describe(0u8, text)
     id
 }
 

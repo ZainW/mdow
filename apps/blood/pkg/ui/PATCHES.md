@@ -212,6 +212,8 @@ nodes (an icon, a label, a count) had none, and only a list's rows knew their pl
   this way wins over the label it shows as its placeholder.
 - `View.position(pos, of)` says where the node stands in its set: a tab, a menu item, a tree row.
 - `View.describe_switch` takes a control made by `on_click` as well as a `button_box`.
+- A row, column or stack that has a name and is itself `DISABLED` is read as a button. It has no
+  press message, which is what made it one, so it was read as a group.
 
 All of them are marks like `describe`'s; the node record handed to the host is unchanged (the name
 goes where the label went, the place where a list row's went). Roles are still the engine's twelve.
@@ -243,7 +245,7 @@ Blood:
 - `View.tell(msg)` sends `msg` to `on` once the frame is laid out, by the queue `Cmds.after` uses
   with no delay. A draw run to look something up (an input probe) tells nothing. What is told inside
   a `View.scope` goes through its `wrap` like the scope's other messages.
-- `View.pointer_only` (`view.blood`, `routing/routes.blood`): a node with an `on_input` that the pointer
+- `View.input_pointer_only` (`view.blood`, `routing/routes.blood`): a node with an `on_input` that the pointer
   alone uses, left out of the Tab order. A tip on plain words made them a stop.
 - `Drift.Breathe.behind_ns` (`canvas.blood`): strokes that breathe one after another.
 
@@ -285,6 +287,26 @@ Two tests that pin the size of `Style` say 432 bytes for 424.
 
 `View.on_window_key` is a single fallback for unhandled presses after focused inputs, scoped
 bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the host repeat bit.
+A window without a single `on_input` node takes a shorter way through `begin_input_with_meta`; that
+way passed the fallback by, so the Keyboard Shortcuts window heard no keys.
+
+## Pressed, but no Tab stop (`view.blood`, `routing/routes.blood`, `a11y.blood`)
+
+Every node with a press was a Tab stop. `View.pointer_only()` leaves the node declared last out of
+the Tab order: a row that passes its press on to the switch in it, the options of a list whose field
+keeps the keyboard, the swatches the arrows walk. One without a name isn't a button to a screen
+reader either.
+
+## Tab into what is scrolled away (`step.blood`, `routing/projection.blood`)
+
+The Tab order held only what was in sight, so nothing below the fold of a scroll view could be
+reached from the keyboard. Tab now stops at such a control too, and scrolls its view to show it
+first. A view behind a modal's backdrop is still left alone.
+
+## Hairlines one pixel thick (`linux/shaders.wgsl.inc`)
+
+A square quad covered both pixels whose centres its edges fell on, so a half-point rule that starts
+between two pixels was drawn two pixels thick. The test is half open now: each edge goes to one side.
 
 ## Descriptors, several windows and the app id on Linux (`linux/shell_linux.c`, `wayland_linux.c`, `app/runner.blood`)
 
@@ -294,6 +316,9 @@ bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the h
 - With two windows open `Runner` woke 60 times a second, as each window has its own connection and only
   one was waited on. The Wayland wait now covers every window's; an app says so with
   `Runner.set_shared_wait(true)` and then sleeps until something happens.
+- `ui_gpu_create` makes a Vulkan instance, not one of every backend: the adapter is asked of Vulkan
+  anyway, and loading Mesa's OpenGL held the first window up for 0.2 s. It also leaves out NVIDIA's
+  driver where its kernel module isn't loaded: that took 0.5 s to find no card.
 - `blood_ui_app_takes_quit_key`: Ctrl+Q closed the window in front, not the app, when there were several.
 - `blood_ui_set_app_id`, which `app` declares for itself so that the host's ABI stays as it is: the app id was the window's title in lower case, which
   no launcher entry or window rule can name.

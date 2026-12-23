@@ -227,3 +227,16 @@ test "a formula never shows its source between two themes" {
         r.finish_formulas()
     }
 }
+
+test "Tab goes from the search past the themes to the buttons" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 800.0, .Scale1x, [])?
+        defer r.close()
+        r.update { mut g, mut s, mut tx => s.run(mut g, .Themes, mut tx) }
+        for _ in 0..4 { r.frame(0.1) }
+        assert r.has_focus("themes-field/f")
+        r.key(.Tab, ui.Mods {})
+        r.frame(0.1)
+        assert r.has_focus("themes-cancel")
+    }
+}

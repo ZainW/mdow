@@ -286,7 +286,7 @@ fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, sh
     if target.window != r.window { return }
     let lane: ui.authority.Lane = if h.kind is .Scroll { .Scroll } else { .Control }
     add_region(mut r, h.overlay, ui.authority.Region { lane, target: .Some(target), ..area })
-    if h.kind is .Button && !ui.engine.is_pointer_only_node(decl, h.node.to_u64()) { r.staged.tabs.push(target) }
+    if h.kind is .Button && !ui.engine.is_pointer_only(decl, h.node.to_u64()) { r.staged.tabs.push(target) }
     if h.kind is .Scroll {
         let i = h.node.to_u64()
         let height = scroll_viewport_h(decl, i, laid.target[i])

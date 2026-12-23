@@ -200,7 +200,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, centered: 
         }
         // A press on what isn't a control of its own puts the caret in the message.
         v.on_input { move e => if e.kind is .Down { button: .Left, .. } { ui.Reply.Send(send(.Focus)) } else { ui.Reply.Pass } }
-        v.pointer_only()
+        v.input_pointer_only()
     }
 }
 
@@ -227,7 +227,7 @@ priv fn foot(s: mdow.App, about: companion.Context, p: look.Palette, room: f32, 
                 kit.line(mut v, "t", kit.fit_end(mut v, name, named, w + 0.5), named, p.secondary, .Fixed(w))
             }
             mdow.companion_messages.tip(s, "${c.agent.name()} can read ${about.path.clone() ?? ""} $reach.", mut v)
-            v.pointer_only()
+            v.input_pointer_only()
         }
         v.spacer("room", .Fill, .Fixed(1.0))
         model_button(s, model, model_w * fit, p, mut v)

@@ -144,7 +144,7 @@ pub enum RowsAct {
     Across { name: u32, index: u32, dx: f32 }
     /// The pointer came to `what`, or left it for the page. `row` is the row it's over in a list
     /// that lights them, and `at` a link's line in the window.
-    Under { what: kit.Under, row: Option<u32>, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    Under { what: kit.Under, row: Option<u32> = .None, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 }
 
 /// Where rows that only touch the view's top edge stop counting as read.

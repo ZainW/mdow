@@ -1,0 +1,38 @@
+namespace mdow.menu
+
+test "every listed shortcut is one" {
+    for (_, items) in shortcuts() {
+        for (_, spec) in items { assert !data.platform.keys(spec).is_empty() }
+    }
+}
+
+test "the website lists every shortcut as the app spells it" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("../web/content/docs/shortcuts.md") ?? ""
+        assert !text.is_empty()
+        let listed: Vec<str> = []
+        for line in text.replace("\\\\", "\\").split("\n") {
+            if !line.starts_with("|") { continue }
+            for cell in line.split("|") {
+                for some in data.space.trim(cell).split(", ") {
+                    for one in some.split(" or ") {
+                        for end in one.split("–") { listed.push(end.clone()) }
+                    }
+                }
+            }
+        }
+        let missing: Vec<str> = []
+        for (_, items) in shortcuts() {
+            for (label, spec) in items {
+                for platform in [data.platform.KeyPlatform.Mac, data.platform.KeyPlatform.Linux] {
+                    // Full screen has no shortcut of its own off the Mac.
+                    if platform is .Linux && spec == "mod+ctrl+f" { continue }
+                    for some in data.platform.keys_on(spec, platform).split(" or ") {
+                        for chord in some.split("–") { if !listed.contains(chord) { missing.push("$label: $chord") } }
+                    }
+                }
+            }
+        }
+        assert missing.is_empty()
+    }
+}
