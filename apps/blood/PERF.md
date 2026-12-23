@@ -55,9 +55,9 @@ there 16 to 28 later, the adapter 8, the device 9 to 19, text 10 to 27, pipeline
 and the first frame is done 10 to 25 after that. All of it one after the other, on one thread.
 
 Rust doesn't wait for the graphics card: Rune paints the first frames on the processor into shared
-memory (`render/cpu_boot.rs` and `render/cpu_boot/` in
-`~/.cargo/git/checkouts/rune-c9b805e9ed8a3730/dbd9335/crates/rune/src`) while the renderer starts on
-another thread, then hands over with the same pixels.
+memory while the renderer starts on another thread, then hands over with the same pixels. See
+`rune-host/src/render/cpu_boot.rs` and `rune-cpu-boot/src/` in
+`~/.cargo/git/checkouts/rune-c9b805e9ed8a3730/ad90f01/crates/`.
 
 Everything the toolkit draws goes through one call, `ui_gpu_render_scene` (triangles, rectangles, text
 runs, strokes, pictures and clips), which is where such a painter would stand.
@@ -65,3 +65,25 @@ runs, strokes, pictures and clips), which is where such a painter would stand.
 ## For Blood
 
 What we found slow or missing in the compiler, the standard library and the toolkit, for its authors.
+
+### Frames
+
+- In `App.sync_notion` and `mdow.pages.drawn`, `for p in s.tab().panes` retained a whole
+  `Vec<Pane>` to read a path or an id. Its elements own documents and rows. Both calls to
+  `retain_t_Vec_Pane` disappeared with `.view_of()`. On the same sources, replaying 40 wheel
+  events on `long.md` fell from 11,591 to 2,175 million instructions. A lint for an implicit
+  copy when a loop could borrow would have caught both.
+- A `View.on_input` probe asks for one handler by id, but the draw callback can rebuild every
+  visible row to find it. The list's own handler can use the last frame's geometry. Building
+  just that handler saved 139 million instructions in the same replay. A way to skip subtrees
+  outside the requested path would also help the outline, where probing just one heading saved 42.
+- A clock held still for a capture can leave a spring or track busy forever. `--settle` drew
+  the long document 64 times at the same timestamp. `Scene.wants_frame_at_same_time` lets the
+  caller drain invalidations, scroll changes and deferred pointer leave separately. One more
+  draw lets the scrollbar use the heights measured on the previous pass. This saved 431 million
+  instructions per long capture.
+- The same Wayland finger gesture covers different distances. `ptr_axis` in `pkg/ui/linux/wayland_linux.c`
+  takes one point per axis unit. Rune `ad90f01` takes 12 in `rune-window/src/unix/wayland/seat/axis.rs`.
+  In a trace of the long scroll, Blood reached row 50 and Rust reached row 535. Compare the two
+  builds of Blood for work on the same pages. Keep the pointer connected between gestures:
+  a new pointer can deliver axis events without a motion event at the intended location.
