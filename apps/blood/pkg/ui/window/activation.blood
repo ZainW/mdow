@@ -1,0 +1,53 @@
+namespace ui.engine
+
+/// A Wayland token request completed. Drain its result, which may be empty.
+pub const EV_ACTIVATION_TOKEN: u32 = 21u32
+
+namespace ui
+
+/// Requests Wayland activation for this window. An empty token uses the last press or key
+/// in the process. Must run on the UI thread. Returns without waiting for the compositor.
+pub fn Window.raise(mut sh: ui.Window, token: str) needs { ui.WindowHost } {
+    raise_at(sh.host_handle(), token)
+}
+
+/// Requests a token to pass to a launched application. Call on the window that handled the
+/// press or key. If true, wait for `EV_ACTIVATION_TOKEN` and drain `take_activation_token`.
+/// False means no request was started; launch without a token.
+pub fn Window.activation_token(mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    request_activation_token_at(sh.host_handle())
+}
+
+/// Reads the result once. `None` means the compositor did not grant a token.
+pub fn Window.take_activation_token(mut sh: ui.Window) -> Option<str> needs { ui.WindowHost } {
+    take_activation_token_at(sh.host_handle())
+}
+
+/// `Window.raise` for the handle returned by `Runner.window_handle`.
+pub fn raise_at(host: u64, token: str) needs { ui.WindowHost } {
+    if std.os.target() is .Linux && host != 0u64 {
+        ui.WindowHost.raise(host, ui.engine.shell_bytes(token))
+    }
+}
+
+/// `Window.activation_token` for the handle returned by `Runner.window_handle`.
+pub fn request_activation_token_at(host: u64) -> bool needs { ui.WindowHost } {
+    if std.os.target() is .Linux && host != 0u64 {
+        return ui.WindowHost.request_activation_token(host) != 0u64
+    }
+    false
+}
+
+/// `Window.take_activation_token` for the handle returned by `Runner.window_handle`.
+pub fn take_activation_token_at(host: u64) -> Option<str> needs { ui.WindowHost } {
+    if !(std.os.target() is .Linux) || host == 0u64 { return .None }
+    provide { std.mem.Arena } {
+        let empty: [u8] = std.slice.new<u8>(0, 0)
+        let n = ui.WindowHost.take_activation_token(host, mut empty)
+        if n == 0 || n > 4096 { return .None }
+        let bytes: [u8] = std.slice.new<u8>(n, 0)
+        if ui.WindowHost.take_activation_token(host, mut bytes) != n { return .None }
+        let text: Option<str> = try std.text.from_utf8_slice(bytes)
+        text
+    }
+}

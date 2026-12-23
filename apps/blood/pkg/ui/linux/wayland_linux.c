@@ -10,6 +10,9 @@ UI_LINUX_DEP_LIB("wayland-client");
 
 #include <signal.h>
 
+#undef WL_PRIVATE
+#include "third_party/xdg-activation-v1-protocol.c"
+
 // The generated code of the optional protocols, here and nowhere else: each defines its
 // interfaces with hidden visibility, and this file is their only user.
 #if UI_LINUX_HAS_TEXT_INPUT
@@ -28,6 +31,123 @@ UI_LINUX_DEP_LIB("wayland-client");
 #undef WL_PRIVATE
 #include "third_party/cursor-shape-v1-protocol.c"
 #endif
+
+#define WL_ACTIVATION_TOKEN_CAP 4096u
+#define WL_ACTIVATION_TIMEOUT_NS 400000000uLL
+#define WL_ACTIVATION_REQUEST_CAP 16u
+
+typedef struct WlActivationRequest {
+    struct WlActivationRequest *next;
+    struct xdg_activation_token_v1 *proxy;
+    LinuxShell *origin;
+    uint64_t target; // A raise uses a generation-checked handle; zero returns a token to origin.
+    uint64_t deadline;
+} WlActivationRequest;
+
+static _Atomic uint64_t last_activation_origin;
+
+UI_LINUX_INTERNAL uint64_t wayland_activation_origin(void) {
+    return atomic_load_explicit(&last_activation_origin, memory_order_acquire);
+}
+
+static void wl_activation_press(LinuxShell *s, uint32_t serial) {
+    if (!s->handle) return;
+    s->activation_serial = serial;
+    s->activation_has_serial = true;
+    atomic_store_explicit(&last_activation_origin, s->handle, memory_order_release);
+}
+
+UI_LINUX_INTERNAL void wayland_raise(LinuxShell *s, const uint8_t *token, uint64_t len) {
+    if (!s->activation || !s->wl_surf || !token || !len || len > WL_ACTIVATION_TOKEN_CAP ||
+        memchr(token, '\0', (size_t)len)) return;
+    char text[WL_ACTIVATION_TOKEN_CAP + 1u];
+    memcpy(text, token, (size_t)len);
+    text[len] = '\0';
+    xdg_activation_v1_activate(s->activation, text, s->wl_surf);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+}
+
+static void wl_activation_destroy(WlActivationRequest **at) {
+    WlActivationRequest *request = *at;
+    *at = request->next;
+    xdg_activation_token_v1_destroy(request->proxy);
+    free(request);
+}
+
+static void wl_activation_deliver(LinuxShell *s, const char *token) {
+    if (token && token[0] && strnlen(token, WL_ACTIVATION_TOKEN_CAP + 1u) <= WL_ACTIVATION_TOKEN_CAP) {
+        s->activation_ready = strdup(token);
+    }
+    s->activation_event_pending = true;
+}
+
+static void wl_activation_done(void *data, struct xdg_activation_token_v1 *proxy, const char *token) {
+    (void)proxy;
+    WlActivationRequest *request = data;
+    LinuxShell *s = request->origin;
+    if (request->target) {
+        if (token && token[0]) blood_ui_raise(request->target, (const uint8_t *)token, strlen(token));
+    } else { wl_activation_deliver(s, token); }
+    WlActivationRequest **at = &s->activation_requests;
+    while (*at != request) at = &(*at)->next;
+    wl_activation_destroy(at);
+}
+
+static const struct xdg_activation_token_v1_listener wl_activation_listener = { .done = wl_activation_done };
+
+UI_LINUX_INTERNAL bool wayland_request_activation(LinuxShell *s, uint64_t target) {
+    if (!s->activation || !s->wl_seat || !s->wl_surf || !s->activation_has_serial) return false;
+    if (!target && (s->activation_ready || s->activation_event_pending)) return false;
+    unsigned count = 0u;
+    for (WlActivationRequest *r = s->activation_requests; r; r = r->next) {
+        if (!target && !r->target) return false;
+        if (++count == WL_ACTIVATION_REQUEST_CAP) return false;
+    }
+    WlActivationRequest *request = calloc(1u, sizeof(*request));
+    if (!request) return false;
+    request->proxy = xdg_activation_v1_get_activation_token(s->activation);
+    if (!request->proxy) { free(request); return false; }
+    request->origin = s;
+    request->target = target;
+    request->deadline = mono_ns() + WL_ACTIVATION_TIMEOUT_NS;
+    if (xdg_activation_token_v1_add_listener(request->proxy, &wl_activation_listener, request) != 0) {
+        xdg_activation_token_v1_destroy(request->proxy);
+        free(request);
+        return false;
+    }
+    request->next = s->activation_requests;
+    s->activation_requests = request;
+    // The serial, seat and source surface must all belong to the initiating connection.
+    xdg_activation_token_v1_set_serial(request->proxy, s->activation_serial, s->wl_seat);
+    xdg_activation_token_v1_set_surface(request->proxy, s->wl_surf);
+    xdg_activation_token_v1_commit(request->proxy);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
+        wl_activation_destroy(&s->activation_requests);
+        shell_die(s);
+        return false;
+    }
+    return true;
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_take_activation_token(LinuxShell *s, uint8_t *out, uint64_t cap) {
+    if (!s->activation_ready) return 0u;
+    size_t len = strlen(s->activation_ready);
+    if (out && cap >= len) {
+        memcpy(out, s->activation_ready, len);
+        free(s->activation_ready);
+        s->activation_ready = NULL;
+    }
+    return len;
+}
+
+static void wl_activation_expire(LinuxShell *s, uint64_t now) {
+    WlActivationRequest **at = &s->activation_requests;
+    while (*at) {
+        if ((*at)->deadline > now) { at = &(*at)->next; continue; }
+        if (!(*at)->target) wl_activation_deliver(s, NULL);
+        wl_activation_destroy(at);
+    }
+}
 
 #define WL_CLIP_MAX              (4u * 1024u * 1024u)
 #define WL_CLIP_TIMEOUT_NS       100000000uLL
@@ -543,6 +663,7 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
     uint32_t kc = key + 8u;
     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
         wl_clip_set_serial(s, ser);
+        wl_activation_press(s, ser);
         key_down(s, kc);
         if (s->xkb_map && s->rep_rate > 0 && xkb_keymap_key_repeats(s->xkb_map, kc)) {
             s->rep_active = true;
@@ -638,7 +759,10 @@ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, 
 static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
     (void)p; (void)t;
     LinuxShell *s = d;
-    if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        wl_clip_set_serial(s, ser);
+        wl_activation_press(s, ser);
+    }
     // BTN_LEFT, BTN_RIGHT and BTN_MIDDLE; a side button is nobody's.
     if (button < 0x110u || button > 0x112u) return;
     uint32_t which = button == 0x110u ? 0u : (button == 0x111u ? 1u : 2u);
@@ -957,6 +1081,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         if (s->xdg_base) xdg_wm_base_add_listener(s->xdg_base, &wm_l, s);
     } else if (strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0 && !s->deco_mgr) {
         s->deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
+    } else if (strcmp(iface, xdg_activation_v1_interface.name) == 0 && !s->activation) {
+        s->activation = wl_registry_bind(reg, name, &xdg_activation_v1_interface, 1);
 #if UI_LINUX_HAS_TEXT_INPUT
     } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
         s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
@@ -1014,6 +1140,11 @@ static void app_id_of(const char *title, char *out, size_t cap) {
 }
 
 UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+    while (s->activation_requests) wl_activation_destroy(&s->activation_requests);
+    free(s->activation_ready);
+    s->activation_ready = NULL;
+    s->activation_event_pending = false;
+    if (s->activation) { xdg_activation_v1_destroy(s->activation); s->activation = NULL; }
     wl_clip_release(s);
 #if UI_LINUX_HAS_TEXT_INPUT
     if (s->ti) { zwp_text_input_v3_destroy(s->ti); s->ti = NULL; }
@@ -1194,9 +1325,14 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, int timeout) {
     }
     WlClipState *cs = wl_clip_find(s);
     int drop_fd = cs && cs->drop_offer ? cs->drop_fd : -1;
+    uint64_t now = mono_ns();
     if (drop_fd >= 0) {
-        uint64_t now = mono_ns();
         uint64_t remaining = cs->drop_deadline > now ? cs->drop_deadline - now : 0u;
+        int ms = (int)((remaining + 999999uLL) / 1000000uLL);
+        if (ms < timeout) timeout = ms;
+    }
+    for (WlActivationRequest *r = s->activation_requests; r; r = r->next) {
+        uint64_t remaining = r->deadline > now ? r->deadline - now : 0u;
         int ms = (int)((remaining + 999999uLL) / 1000000uLL);
         if (ms < timeout) timeout = ms;
     }
@@ -1223,6 +1359,7 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, int timeout) {
 UI_LINUX_INTERNAL void wayland_dispatch_pending(LinuxShell *s) {
     if (wl_display_dispatch_pending(s->wl_dpy) < 0 || wl_display_get_error(s->wl_dpy) != 0) shell_die(s);
     else {
+        wl_activation_expire(s, mono_ns());
         wl_drop_read(wl_clip_find(s));
         if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
     }
