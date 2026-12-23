@@ -10,6 +10,9 @@ UI_LINUX_DEP_LIB("wayland-client");
 
 #include <signal.h>
 
+#undef WL_PRIVATE
+#include "third_party/xdg-activation-v1-protocol.c"
+
 // The generated code of the optional protocols, here and nowhere else: each defines its
 // interfaces with hidden visibility, and this file is their only user.
 #if UI_LINUX_HAS_TEXT_INPUT
@@ -29,6 +32,123 @@ UI_LINUX_DEP_LIB("wayland-client");
 #include "third_party/cursor-shape-v1-protocol.c"
 #endif
 
+#define WL_ACTIVATION_TOKEN_CAP 4096u
+#define WL_ACTIVATION_TIMEOUT_NS 400000000uLL
+#define WL_ACTIVATION_REQUEST_CAP 16u
+
+typedef struct WlActivationRequest {
+    struct WlActivationRequest *next;
+    struct xdg_activation_token_v1 *proxy;
+    LinuxShell *origin;
+    uint64_t target; // A raise uses a generation-checked handle; zero returns a token to origin.
+    uint64_t deadline;
+} WlActivationRequest;
+
+static _Atomic uint64_t last_activation_origin;
+
+UI_LINUX_INTERNAL uint64_t wayland_activation_origin(void) {
+    return atomic_load_explicit(&last_activation_origin, memory_order_acquire);
+}
+
+static void wl_activation_press(LinuxShell *s, uint32_t serial) {
+    if (!s->handle) return;
+    s->activation_serial = serial;
+    s->activation_has_serial = true;
+    atomic_store_explicit(&last_activation_origin, s->handle, memory_order_release);
+}
+
+UI_LINUX_INTERNAL void wayland_raise(LinuxShell *s, const uint8_t *token, uint64_t len) {
+    if (!s->activation || !s->wl_surf || !token || !len || len > WL_ACTIVATION_TOKEN_CAP ||
+        memchr(token, '\0', (size_t)len)) return;
+    char text[WL_ACTIVATION_TOKEN_CAP + 1u];
+    memcpy(text, token, (size_t)len);
+    text[len] = '\0';
+    xdg_activation_v1_activate(s->activation, text, s->wl_surf);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+}
+
+static void wl_activation_destroy(WlActivationRequest **at) {
+    WlActivationRequest *request = *at;
+    *at = request->next;
+    xdg_activation_token_v1_destroy(request->proxy);
+    free(request);
+}
+
+static void wl_activation_deliver(LinuxShell *s, const char *token) {
+    if (token && token[0] && strnlen(token, WL_ACTIVATION_TOKEN_CAP + 1u) <= WL_ACTIVATION_TOKEN_CAP) {
+        s->activation_ready = strdup(token);
+    }
+    s->activation_event_pending = true;
+}
+
+static void wl_activation_done(void *data, struct xdg_activation_token_v1 *proxy, const char *token) {
+    (void)proxy;
+    WlActivationRequest *request = data;
+    LinuxShell *s = request->origin;
+    if (request->target) {
+        if (token && token[0]) blood_ui_raise(request->target, (const uint8_t *)token, strlen(token));
+    } else { wl_activation_deliver(s, token); }
+    WlActivationRequest **at = &s->activation_requests;
+    while (*at != request) at = &(*at)->next;
+    wl_activation_destroy(at);
+}
+
+static const struct xdg_activation_token_v1_listener wl_activation_listener = { .done = wl_activation_done };
+
+UI_LINUX_INTERNAL bool wayland_request_activation(LinuxShell *s, uint64_t target) {
+    if (!s->activation || !s->wl_seat || !s->wl_surf || !s->activation_has_serial) return false;
+    if (!target && (s->activation_ready || s->activation_event_pending)) return false;
+    unsigned count = 0u;
+    for (WlActivationRequest *r = s->activation_requests; r; r = r->next) {
+        if (!target && !r->target) return false;
+        if (++count == WL_ACTIVATION_REQUEST_CAP) return false;
+    }
+    WlActivationRequest *request = calloc(1u, sizeof(*request));
+    if (!request) return false;
+    request->proxy = xdg_activation_v1_get_activation_token(s->activation);
+    if (!request->proxy) { free(request); return false; }
+    request->origin = s;
+    request->target = target;
+    request->deadline = mono_ns() + WL_ACTIVATION_TIMEOUT_NS;
+    if (xdg_activation_token_v1_add_listener(request->proxy, &wl_activation_listener, request) != 0) {
+        xdg_activation_token_v1_destroy(request->proxy);
+        free(request);
+        return false;
+    }
+    request->next = s->activation_requests;
+    s->activation_requests = request;
+    // The serial, seat and source surface must all belong to the initiating connection.
+    xdg_activation_token_v1_set_serial(request->proxy, s->activation_serial, s->wl_seat);
+    xdg_activation_token_v1_set_surface(request->proxy, s->wl_surf);
+    xdg_activation_token_v1_commit(request->proxy);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
+        wl_activation_destroy(&s->activation_requests);
+        shell_die(s);
+        return false;
+    }
+    return true;
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_take_activation_token(LinuxShell *s, uint8_t *out, uint64_t cap) {
+    if (!s->activation_ready) return 0u;
+    size_t len = strlen(s->activation_ready);
+    if (out && cap >= len) {
+        memcpy(out, s->activation_ready, len);
+        free(s->activation_ready);
+        s->activation_ready = NULL;
+    }
+    return len;
+}
+
+static void wl_activation_expire(LinuxShell *s, uint64_t now) {
+    WlActivationRequest **at = &s->activation_requests;
+    while (*at) {
+        if ((*at)->deadline > now) { at = &(*at)->next; continue; }
+        if (!(*at)->target) wl_activation_deliver(s, NULL);
+        wl_activation_destroy(at);
+    }
+}
+
 #define WL_CLIP_MAX              (4u * 1024u * 1024u)
 #define WL_CLIP_TIMEOUT_NS       100000000uLL
 #define WL_CLIP_HARD_TIMEOUT_NS  500000000uLL
@@ -36,15 +156,19 @@ UI_LINUX_DEP_LIB("wayland-client");
 #define WL_CLIP_PEND_TTL_NS      1000000000uLL
 #define WL_CLIP_MIME_CAP         128u
 #define WL_CLIP_PENDING_CAP      8u
+#define WL_DROP_MIME             "text/uri-list"
+#define WL_DROP_MAX              (4u * 1024u * 1024u)
+#define WL_DROP_TIMEOUT_NS       5000000000uLL
 
 typedef struct WlClipOffer {
     struct wl_data_offer *offer;
     char                  mime[WL_CLIP_MIME_CAP];
     int                   rank;
+    bool                  uri_list;
 } WlClipOffer;
 
 typedef struct WlClipState {
-    const LinuxShell              *owner;
+    LinuxShell                    *owner;
     struct wl_data_device_manager *mgr;
     uint32_t                       mgr_ver;
     struct wl_data_device         *dev;
@@ -53,6 +177,15 @@ typedef struct WlClipState {
     char                           sel_mime[WL_CLIP_MIME_CAP];
     int                            sel_rank;
     struct wl_data_offer          *dnd_offer;
+    bool                           dnd_accept;
+    uint32_t                       dnd_action;
+    struct wl_data_offer          *drop_offer;
+    int                            drop_fd;
+    uint64_t                       drop_deadline;
+    uint8_t                       *drop_buf;
+    size_t                         drop_len, drop_cap;
+    uint8_t                       *drop_ready;
+    size_t                         drop_ready_len;
     WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
     uint32_t                       last_serial;
     bool                           has_serial;
@@ -93,6 +226,12 @@ static void wl_clip_destroy_slot(WlClipState *cs) {
     if (cs->src) { wl_data_source_destroy(cs->src); cs->src = NULL; }
     if (cs->sel_offer) { wl_data_offer_destroy(cs->sel_offer); cs->sel_offer = NULL; }
     if (cs->dnd_offer) { wl_data_offer_destroy(cs->dnd_offer); cs->dnd_offer = NULL; }
+    if (cs->drop_offer) {
+        close(cs->drop_fd);
+        wl_data_offer_destroy(cs->drop_offer);
+    }
+    free(cs->drop_buf);
+    free(cs->drop_ready);
     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
         if (cs->pending_offers[i].offer) {
             wl_data_offer_destroy(cs->pending_offers[i].offer);
@@ -110,7 +249,7 @@ static void wl_clip_destroy_slot(WlClipState *cs) {
     memset(cs, 0, sizeof(*cs));
 }
 
-static WlClipState *wl_clip_acquire(const LinuxShell *s) {
+static WlClipState *wl_clip_acquire(LinuxShell *s) {
     if (!s) return NULL;
     pthread_mutex_lock(&g_wl_clip_mu);
     WlClipState *slot = NULL;
@@ -177,6 +316,7 @@ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *m
     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
         if (cs->pending_offers[i].offer == offer) {
             wl_clip_record_mime(cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime);
+            if (strcmp(mime, WL_DROP_MIME) == 0) cs->pending_offers[i].uri_list = true;
             return;
         }
     }
@@ -185,18 +325,22 @@ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *m
     }
 }
 static void wl_clip_offer_src_actions(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
-static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
+static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) {
+    WlClipState *cs = d;
+    if (cs->dnd_offer == o) cs->dnd_action = a;
+}
 static const struct wl_data_offer_listener wl_clip_offer_l = {
     .offer = wl_clip_offer_ev,
     .source_actions = wl_clip_offer_src_actions,
     .action = wl_clip_offer_action,
 };
 
-static bool wl_clip_take_pending(WlClipState *cs, struct wl_data_offer *id, char *mime_out, int *rank_out) {
+static bool wl_clip_take_pending(WlClipState *cs, struct wl_data_offer *id, char *mime_out, int *rank_out, bool *uri_out) {
     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
         if (cs->pending_offers[i].offer == id) {
             if (mime_out) memcpy(mime_out, cs->pending_offers[i].mime, WL_CLIP_MIME_CAP);
             if (rank_out) *rank_out = cs->pending_offers[i].rank;
+            if (uri_out) *uri_out = cs->pending_offers[i].uri_list;
             memset(&cs->pending_offers[i], 0, sizeof(cs->pending_offers[i]));
             return true;
         }
@@ -224,14 +368,21 @@ static void wl_clip_dd_offer(void *d, struct wl_data_device *dev, struct wl_data
 }
 
 static void wl_clip_dd_enter(void *d, struct wl_data_device *dev, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *id) {
-    (void)dev; (void)sf; (void)x; (void)y;
+    (void)dev; (void)x; (void)y;
     WlClipState *cs = (WlClipState *)d;
     if (!cs) { if (id) wl_data_offer_destroy(id); return; }
     if (cs->dnd_offer && cs->dnd_offer != id) wl_data_offer_destroy(cs->dnd_offer);
     cs->dnd_offer = id;
+    cs->dnd_accept = false;
+    cs->dnd_action = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
     if (id) {
-        (void)wl_clip_take_pending(cs, id, NULL, NULL);
-        wl_data_offer_accept(id, ser, NULL);
+        bool uris = false;
+        (void)wl_clip_take_pending(cs, id, NULL, NULL, &uris);
+        cs->dnd_accept = uris && sf == cs->owner->wl_surf;
+        wl_data_offer_accept(id, ser, cs->dnd_accept ? WL_DROP_MIME : NULL);
+        if (cs->dnd_accept && wl_data_offer_get_version(id) >= WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION) {
+            wl_data_offer_set_actions(id, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+        }
     }
 }
 
@@ -246,7 +397,92 @@ static void wl_clip_dd_leave(void *d, struct wl_data_device *dev) {
 static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
     (void)d; (void)dev; (void)tm; (void)x; (void)y;
 }
-static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+static void wl_drop_finish(WlClipState *cs, bool complete) {
+    close(cs->drop_fd);
+    if (complete && wl_data_offer_get_version(cs->drop_offer) >= WL_DATA_OFFER_FINISH_SINCE_VERSION) {
+        wl_data_offer_finish(cs->drop_offer);
+    }
+    wl_data_offer_destroy(cs->drop_offer);
+    cs->drop_offer = NULL;
+    if (complete && cs->drop_len > 0u) {
+        if (cs->drop_ready_len == 0u) {
+            cs->drop_ready = cs->drop_buf;
+            cs->drop_ready_len = cs->drop_len;
+            cs->drop_buf = NULL;
+        } else if (cs->drop_ready_len + cs->drop_len + 1u <= WL_DROP_MAX) {
+            size_t a = cs->drop_ready_len;
+            size_t n = a + cs->drop_len + 1u;
+            uint8_t *both = realloc(cs->drop_ready, n);
+            if (both) {
+                both[a] = '\n';
+                memcpy(both + a + 1u, cs->drop_buf, cs->drop_len);
+                cs->drop_ready = both;
+                cs->drop_ready_len = n;
+            }
+        }
+        ui_linux_push(cs->owner, (HostEvent){ .kind = UI_EV_FILE_DROP, .t_ns = mono_ns() });
+    }
+    free(cs->drop_buf);
+    cs->drop_buf = NULL;
+    cs->drop_len = 0u;
+    cs->drop_cap = 0u;
+}
+
+static void wl_drop_read(WlClipState *cs) {
+    if (!cs || !cs->drop_offer) return;
+    if (mono_ns() >= cs->drop_deadline) { wl_drop_finish(cs, false); return; }
+    for (int i = 0; i < 8; i++) {
+        uint8_t chunk[8192];
+        ssize_t got = read(cs->drop_fd, chunk, sizeof(chunk));
+        if (got == 0) { wl_drop_finish(cs, true); return; }
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            if (errno != EAGAIN && errno != EWOULDBLOCK) wl_drop_finish(cs, false);
+            return;
+        }
+        size_t len = cs->drop_len + (size_t)got;
+        if (len > WL_DROP_MAX) { wl_drop_finish(cs, false); return; }
+        if (len > cs->drop_cap) {
+            size_t cap = cs->drop_cap ? cs->drop_cap * 2u : sizeof(chunk);
+            if (cap < len) cap = len;
+            if (cap > WL_DROP_MAX) cap = WL_DROP_MAX;
+            uint8_t *next = realloc(cs->drop_buf, cap);
+            if (!next) { wl_drop_finish(cs, false); return; }
+            cs->drop_buf = next;
+            cs->drop_cap = cap;
+        }
+        memcpy(cs->drop_buf + cs->drop_len, chunk, (size_t)got);
+        cs->drop_len = len;
+    }
+}
+
+static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) {
+    (void)dev;
+    WlClipState *cs = d;
+    if (!cs->dnd_offer) return;
+    struct wl_data_offer *offer = cs->dnd_offer;
+    cs->dnd_offer = NULL;
+    if (!cs->dnd_accept || (wl_data_offer_get_version(offer) >= WL_DATA_OFFER_FINISH_SINCE_VERSION
+                            && cs->dnd_action != WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY)) {
+        wl_data_offer_destroy(offer);
+        return;
+    }
+    int fds[2];
+    if (pipe(fds) != 0) { wl_data_offer_destroy(offer); return; }
+    if (fcntl(fds[0], F_SETFL, O_NONBLOCK) < 0 ||
+        fcntl(fds[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(fds[1], F_SETFD, FD_CLOEXEC) < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        wl_data_offer_destroy(offer);
+        return;
+    }
+    if (cs->drop_offer) wl_drop_finish(cs, false);
+    cs->drop_offer = offer;
+    cs->drop_fd = fds[0];
+    cs->drop_deadline = mono_ns() + WL_DROP_TIMEOUT_NS;
+    wl_data_offer_receive(offer, WL_DROP_MIME, fds[1]);
+    close(fds[1]);
+}
 
 static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
     (void)dev;
@@ -256,10 +492,9 @@ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_
     cs->sel_offer = NULL;
     cs->sel_mime[0] = '\0';
     cs->sel_rank = 0;
-    wl_clip_clear_pend(cs);
     if (id) {
         cs->sel_offer = id;
-        (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank);
+        (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank, NULL);
     }
     if (!cs->owns_sel) {
         cs->has_local = false;
@@ -428,6 +663,7 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
     uint32_t kc = key + 8u;
     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
         wl_clip_set_serial(s, ser);
+        wl_activation_press(s, ser);
         key_down(s, kc);
         if (s->xkb_map && s->rep_rate > 0 && xkb_keymap_key_repeats(s->xkb_map, kc)) {
             s->rep_active = true;
@@ -523,7 +759,10 @@ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, 
 static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
     (void)p; (void)t;
     LinuxShell *s = d;
-    if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        wl_clip_set_serial(s, ser);
+        wl_activation_press(s, ser);
+    }
     // BTN_LEFT, BTN_RIGHT and BTN_MIDDLE; a side button is nobody's.
     if (button < 0x110u || button > 0x112u) return;
     uint32_t which = button == 0x110u ? 0u : (button == 0x111u ? 1u : 2u);
@@ -842,6 +1081,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         if (s->xdg_base) xdg_wm_base_add_listener(s->xdg_base, &wm_l, s);
     } else if (strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0 && !s->deco_mgr) {
         s->deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
+    } else if (strcmp(iface, xdg_activation_v1_interface.name) == 0 && !s->activation) {
+        s->activation = wl_registry_bind(reg, name, &xdg_activation_v1_interface, 1);
 #if UI_LINUX_HAS_TEXT_INPUT
     } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
         s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
@@ -899,6 +1140,11 @@ static void app_id_of(const char *title, char *out, size_t cap) {
 }
 
 UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+    while (s->activation_requests) wl_activation_destroy(&s->activation_requests);
+    free(s->activation_ready);
+    s->activation_ready = NULL;
+    s->activation_event_pending = false;
+    if (s->activation) { xdg_activation_v1_destroy(s->activation); s->activation = NULL; }
     wl_clip_release(s);
 #if UI_LINUX_HAS_TEXT_INPUT
     if (s->ti) { zwp_text_input_v3_destroy(s->ti); s->ti = NULL; }
@@ -1003,7 +1249,8 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     if (!s->xdg_top) goto fail;
     xdg_toplevel_add_listener(s->xdg_top, &top_l, s);
     char app_id[256];
-    app_id_of(s->title, app_id, sizeof(app_id));
+    if (linux_app_id()[0]) snprintf(app_id, sizeof(app_id), "%s", linux_app_id());
+    else app_id_of(s->title, app_id, sizeof(app_id));
     xdg_toplevel_set_title(s->xdg_top, s->title);
     if (blood_linux_window_opened) blood_linux_window_opened(s->xdg_top, NULL, 0);
     else xdg_toplevel_set_app_id(s->xdg_top, app_id);
@@ -1061,6 +1308,21 @@ fail:
     return false;
 }
 
+UI_LINUX_INTERNAL struct pollfd wayland_transfers(LinuxShell *s, uint64_t now, int *timeout) {
+    WlClipState *cs = wl_clip_find(s);
+    int drop_fd = cs && cs->drop_offer ? cs->drop_fd : -1;
+    uint64_t deadline = drop_fd >= 0 ? cs->drop_deadline : UINT64_MAX;
+    for (WlActivationRequest *r = s->activation_requests; r; r = r->next) {
+        if (r->deadline < deadline) deadline = r->deadline;
+    }
+    if (deadline != UINT64_MAX) {
+        uint64_t remaining = deadline > now ? deadline - now : 0u;
+        int ms = (int)((remaining + 999999uLL) / 1000000uLL);
+        if (ms < *timeout) *timeout = ms;
+    }
+    return (struct pollfd){ .fd = drop_fd, .events = POLLIN };
+}
+
 // Waits for compositor input; false when the connection is gone and will never answer again.
 UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, int timeout) {
     // Read through prepare_read so no other reader of this display can lose an event.
@@ -1077,26 +1339,46 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, int timeout) {
         }
         wl_events |= POLLOUT;
     }
-    struct pollfd pfds[2] = {
+    struct pollfd pfds[3u * UI_MAX_WINDOWS] = {
         { .fd = wl_display_get_fd(s->wl_dpy), .events = wl_events },
         { .fd = s->wake_fds[0], .events = POLLIN },
+        wayland_transfers(s, mono_ns(), &timeout),
     };
-    nfds_t nfds = s->wake_fds[0] >= 0 ? 2u : 1u;
-    int n = poll(pfds, nfds, timeout);
+    nfds_t peers = linux_peers(s, &pfds[3], &timeout);
+    int n = poll(pfds, 3u + peers, timeout);
     if (n < 0) {
         wl_display_cancel_read(s->wl_dpy);
         return errno == EINTR;
     }
-    if (nfds == 2u && (pfds[1].revents & POLLIN)) drain_wake(s);
-    if (n > 0 && (pfds[0].revents & POLLIN)) return wl_display_read_events(s->wl_dpy) >= 0;
-    wl_display_cancel_read(s->wl_dpy);
+    if (pfds[1].revents & POLLIN) drain_wake(s);
+    if (n > 0 && (pfds[0].revents & POLLIN)) {
+        if (wl_display_read_events(s->wl_dpy) < 0) return false;
+    } else {
+        wl_display_cancel_read(s->wl_dpy);
+    }
     // A hung-up display reports readable forever: the caller quits instead of polling it again.
     return n == 0 || !(pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL));
 }
 
 UI_LINUX_INTERNAL void wayland_dispatch_pending(LinuxShell *s) {
     if (wl_display_dispatch_pending(s->wl_dpy) < 0 || wl_display_get_error(s->wl_dpy) != 0) shell_die(s);
-    else if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+    else {
+        wl_activation_expire(s, mono_ns());
+        wl_drop_read(wl_clip_find(s));
+        if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+    }
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_take_drop(LinuxShell *s, uint8_t *out, uint64_t cap) {
+    WlClipState *cs = wl_clip_find(s);
+    if (!cs) return 0u;
+    uint64_t got = wl_clip_copy_out(cs->drop_ready, cs->drop_ready_len, out, cap);
+    if (out && cap > 0u && got > 0u) {
+        free(cs->drop_ready);
+        cs->drop_ready = NULL;
+        cs->drop_ready_len = 0u;
+    }
+    return got;
 }
 
 static void frame_done(void *d, struct wl_callback *cb, uint32_t t) {

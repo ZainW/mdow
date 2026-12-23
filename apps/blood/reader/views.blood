@@ -1,0 +1,133 @@
+/// The document in a pane, and what stands there when it can't be read.
+namespace reader
+
+/// Draws row `i` of `d`, with the room around it, in a column `st.column` wide between margins of
+/// `side`.
+priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.Palette, list: kit.Rows, mut pen: kit.Pen, mut v: ui.View<Msg>) {
+    if i >= d.doc.blocks.len() { return }
+    let hits: Vec<Hit> = []
+    // Matches are in reading order.
+    let k: u64 = 0
+    let end = page.matches.len()
+    while k < end {
+        let mid = k + (end - k) / 2
+        if page.matches[mid].row < i { k = mid + 1 } else { end = mid }
+    }
+    while k < page.matches.len() && page.matches[k].row == i {
+        hits.push(Hit { text: page.matches[k].text, range: page.matches[k].range, current: page.current == .Some(k) })
+        k += 1
+    }
+    let zoomed: Option<u64> = if page.zoomed is .Some(z) && z.0 == i { .Some(z.1) } else { .None }
+    let c = reader.blocks.Ctx {
+        p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, zoomed
+    }
+    let pictures: u64 = 0
+    let (top, bottom) = around(d, i, st)
+    v.row(row_key(page.pane, d.rows[i]), ui.Box { justify: .Center, pad: ui.Insets { left: side, right: side, top, bottom } }) { mut v =>
+        v.col("block", ui.Box { w: .Fixed(st.column) }) { mut v =>
+            reader.blocks.block(c, mut pen, mut pictures, d.doc.blocks[i], st.column, p.text, 0, mut v)
+        }
+    }
+}
+
+/// Draws `d` in the pane's list, which builds the rows in view and near it.
+pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) {
+    let (side, column) = measure(page.prefs, page.width)
+    let st = ReadStyle { column, ..page.style }
+    let ink = kit.PageInk {
+        selection: p.selection, hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
+        link: p.accent_text, thumb: p.wash(p.text, 0.2)
+    }
+    let sizing: u64 = 0xCBF29CE484222325
+    for x in [st.size, st.line, st.column] { sizing = (sizing ^ x.to_bits().to_u64()).wrapping_mul(0x100000001B3) }
+    let each = if d.doc.blocks.len() > ESTIMATED_ROWS { average_height(d, st) } else { 0.0 }
+    let look = kit.RowsLook { pane: page.pane, version: d.version, sizing, label: d.title(), ink }
+    // All of a document is copied as its text, with what's folded away and drawn as pictures.
+    let whole = whole_from(d.doc, page)
+    kit.rows(mut v, scroll_key(page.pane), page.list, page.selection, d.rows, look,
+        |i| if each > 0.0 { each } else { row_estimate(d, i, st) },
+        |i| if whole.is_none() { pieces(d, page.media, st, p.id, i) } else if whole == .Some(i) { [kit.Piece { text: plain_text(d.doc) }] } else { [] }, said_by_list,
+        |mut v, mut pen, list, i| row(d, page, i, side, st, p, list, mut pen, mut v))
+}
+
+/// The row a selection of the whole document starts in, if all of it is selected.
+priv fn whole_from(d: doc.Doc, page: Page) -> Option<u64> {
+    let .Some((from, to)) = page.selection.ends(page.pane, page.list) else { return .None }
+    let end = (to.0, to.2.to_u64())
+    let start = from.0
+    if to.0 >= d.blocks.len() {
+        // Select All: from the first row to past the last.
+        let i = d.blocks.len()
+        while i > 0 && end.0 >= d.blocks.len() {
+            i -= 1
+            let texts = row_texts(d.blocks[i])
+            if !texts.is_empty() { end = (i, texts[texts.len() - 1].len()) }
+        }
+        while start < end.0 && row_texts(d.blocks[start]).is_empty() { start += 1 }
+    }
+    if whole_document(d, (start, from.2.to_u64()), end) { .Some(start) } else { .None }
+}
+
+/// What the list has to say, as a message.
+priv fn said_by_list(move act: kit.PageAct) -> Msg {
+    match move act {
+        .Rows(a) => .Rows(move a)
+        .Selection(a) => .Selection(move a)
+        .Link(to) => .Link(move to)
+        .Menu { at, .. } => .Menu(.None, at)
+    }
+}
+
+/// Draws why the document at `path` couldn't be read. `home` is the reader's folder, shown as `~`.
+pub fn error(kind: data.files.ErrorKind, path: str, home: str, page: Page, p: look.Palette, mut v: ui.View<Msg>) {
+    let full = "${data.files.display_dir(path, home)}/${data.files.display_name(path)}"
+    let room = std.num.max(page.width - 80.0, 40.0)
+    v.col(scroll_key(page.pane), ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: ui.Insets.xy(40.0, 0.0) }) { mut v =>
+        v.name(kind.title())
+        kit.label(mut v, "title", kind.title(), kit.serif(19.0, kit.SEMIBOLD), p.text)
+        said(mut v, "body", kind.body(), kit.sans(13.0, kit.REGULAR).lh_pt(19.0), p.secondary, std.num.min(room, 420.0))
+        v.row("path", ui.Box { w: .Hug, pad: ui.Insets { top: 6.0 } }) { mut v =>
+            let ty = kit.mono(11.0, kit.REGULAR)
+            let wide = std.f32.ceil(kit.width_of(mut v, full, ty)) + 2.0
+            kit.line_middle(mut v, "p", full, ty, p.tertiary, std.num.min(wide, std.num.min(room, 520.0)))
+        }
+        v.row("act", ui.Box { w: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v => action(mut v, "error-retry", "Try Again", true, .TryAgain, p) }
+    }
+}
+
+/// Draws a Notion page called `title` that isn't saved here: on its way, or why it isn't.
+pub fn unread(title: str, why: Unread, page: Page, p: look.Palette, mut v: ui.View<Msg>) {
+    let room = std.num.max(page.width - 80.0, 40.0)
+    let body: str = match why {
+        .Loading => "Opening from Notion…"
+        .Disconnected => "Connect Notion to read this page here."
+        .Failed(reason) => reason.clone()
+    }
+    v.col(scroll_key(page.pane), ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: ui.Insets.xy(40.0, 0.0) }) { mut v =>
+        v.name("$title. $body")
+        said(mut v, "title", title, kit.serif(19.0, kit.SEMIBOLD), p.text, std.num.min(room, 520.0))
+        said(mut v, "body", body, kit.sans(13.0, kit.REGULAR).lh_pt(19.0), p.secondary, std.num.min(room, 420.0))
+        if !(why is .Loading) {
+            v.row("act", ui.Box { w: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                if why is .Disconnected { action(mut v, "error-retry", "Connect Notion…", true, .ConnectNotion, p) }
+                else { action(mut v, "error-retry", "Try Again", true, .TryAgain, p) }
+                action(mut v, "open-in-notion", "Open in Notion", false, .OpenInNotion, p)
+            }
+        }
+    }
+}
+
+/// Centred words that wrap.
+priv fn said(mut v: ui.View<Msg>, key: str, words: str, ty: kit.Type, ink: ui.Color, width: f32) {
+    let _ = kit.para_with(mut v, key, words, [], ty, ink, kit.Wrap { width, align: .Center })
+}
+
+priv fn action(mut v: ui.View<Msg>, key: str, label: str, filled: bool, move msg: Msg, p: look.Palette) {
+    let none = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    let skin = kit.Skin { fill: if filled { p.elevated } else { none }, hover: p.hover, press: p.selected, ink: p.text, border: if filled { p.line } else { none } }
+    let st = v.style(skin.style(p.r(6.0), true))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        kit.press(mut v, move msg, label, 0u8, "")
+        kit.face(mut v, "label", label, kit.sans(13.0, kit.MEDIUM), p.text, p.text)
+    }
+}

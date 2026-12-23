@@ -5,14 +5,13 @@ struct Deck {
     sheet: bool = false
     menu: kit.MenuState = kit.MenuState {}
     tips: kit.Tips = kit.Tips {}
-    toasts: kit.Toasts = kit.Toasts {}
+    toasts: kit.Toasts = kit.Toasts.new()
     hover: kit.Hover = kit.Hover {}
     picked: u32 = 0u32
-    undone: u64 = 0
     inside: u64 = 0
 }
 
-enum DeckMsg { Panel(ui.Rect), PanelClose, Sheet, SheetClose, Menu(kit.MenuAct), Tip(kit.TipAct), Toast(kit.ToastAct), Inside, Over(ui.Id, ui.Rect, u64), Say, Nop }
+enum DeckMsg { Panel(ui.Rect), PanelClose, Sheet, SheetClose, Menu(kit.MenuAct), Tip(kit.TipAct), Inside, Over(ui.Id, ui.Rect, u64), Say, Nop }
 
 fn deck_items() -> Vec<kit.MenuItem> {
     let sub: Vec<kit.MenuItem> = [kit.MenuItem.new(21u32, "Tomorrow"), kit.MenuItem.new(22u32, "Next week")]
@@ -56,7 +55,7 @@ fn deck_draw(s: Deck, mut v: ui.View<DeckMsg>) {
         kit.hover_card(mut v, p, s.hover, 220.0, 60.0) { mut v =>
             kit.label(mut v, "name", "Mara Lindqvist", kit.sans(13.0, kit.MEDIUM), p.text)
         }
-        kit.toasts(mut v, p, s.toasts) { a => DeckMsg.Toast(a) }
+        kit.toasts(mut v, p, s.toasts)
         kit.tips(mut v, p, s.tips)
     }
 }
@@ -73,13 +72,9 @@ fn deck_on(mut s: Deck, move m: DeckMsg, move c: ui.Cmds<DeckMsg>) -> ui.Cmds<De
             if s.menu.apply(a, items) is .Picked(id) { s.picked = id }
         }
         .Tip(a) => s.tips.apply(move a)
-        .Toast(a) => {
-            let id = s.toasts.apply(a)
-            if id != 0 { s.undone = id }
-        }
         .Inside => { s.inside += 1 }
         .Over(id, r, what) => s.hover.over(id, r, what)
-        .Say => { let _ = s.toasts.show("Snoozed until tomorrow", true, 0) }
+        .Say => s.toasts.show("Link copied", 2.5, 0)
         .Nop => {}
     }
     move c
@@ -220,6 +215,10 @@ test "a tip follows the pointer onto a control and goes with a press or the poin
     deck_step(mut w, s)
     assert s.tips.target == id.bits && s.tips.anchor == r && s.tips.text == "Refresh" && s.tips.keys.len() == 2 && !s.tips.at_once
     let tip = ui.key("root").child("kit-tip").index(id.bits)
+    assert w.rect_of(tip) is .None && s.tips.due(0) == .Some(500_000_000)
+    w.input_with(mut s, .Tick { now_ns: 500_000_000 }, deck_draw, deck_on)
+    w.invalidate()
+    deck_step(mut w, s)
     let .Some(tr) = w.rect_of(tip) else { assert false; return }
     assert tr.y == r.y + r.h + 4.0
     // A press takes it down, and it stays down while the pointer stays.
@@ -258,34 +257,25 @@ test "a hover card shows while the pointer is on its anchor or on the card" {
     assert w.rect_of(card) is .None
 }
 
-test "messages keep their time, ring when said again, and wait while held" {
-    assert kit.toast_secs("Copied", false) == 2.5
-    assert kit.toast_secs("Snoozed until tomorrow morning at nine", false) == 1.5 + 0.3 * 6.0
-    assert kit.toast_secs("Muted", true) == 6.0
-    let t = kit.Toasts {}
-    let sec: u64 = 1000000000
-    let a = t.show("Copied", false, 0)
-    let b = t.show("Muted fieldnotes/ledger", true, sec)
-    assert t.due() == 2 * sec + sec / 2 && t.undoable() == b
-    // Said again, it is the newest and its time starts over.
-    assert t.show("Copied", false, 2 * sec) == a && t.items.len() == 2 && t.items[1].id == a
-    assert !t.tick(4 * sec) && t.tick(4 * sec + sec / 2 + 1) && t.items.len() == 1
-    // Held for three seconds, the one left gets them back.
-    t.hold(true, 5 * sec)
-    assert t.due() == 0 && !t.tick(20 * sec)
-    t.hold(false, 8 * sec)
-    assert t.due() == 10 * sec
-    assert t.apply(kit.ToastAct.Undo { id: b }) == b && t.items.len() == 0
+test "a message replaces the previous one and its timer pauses while hidden" {
+    let t = kit.Toasts.new()
+    let sec: u64 = 1_000_000_000
+    t.show("Copied", 2.5, 0)
+    assert t.due() == .Some(2 * sec + sec / 2)
+    t.show("Reloaded", 4.0, sec)
+    assert t.text == "Reloaded" && t.due() == .Some(5 * sec)
+    t.apply(.Page { visible: false, now: 3 * sec })
+    assert t.due().is_none() && !t.poll(20 * sec)
+    t.apply(.Page { visible: true, now: 21 * sec })
+    assert t.due() == .Some(23 * sec) && !t.poll(23 * sec - 1)
+    assert t.poll(23 * sec) && t.text.is_empty()
 }
 
-test "a message's Undo is pressed over the page" {
+test "the toast is centred above the foot of the window" {
     let (w, s) = deck_open()
     deck_click(mut w, mut s, page("say"))
-    let id = s.toasts.undoable()
-    let pill = ui.key("root").child("kit-toasts").index(id)
+    let pill = ui.key("root").child("toast").child("toast-text")
     let .Some(r) = w.rect_of(pill) else { assert false; return }
-    assert r.y + r.h == 400.0 - 28.0 && r.w <= 360.0
-    assert w.a11y.speak(pill).starts_with("Snoozed until tomorrow")
-    deck_click(mut w, mut s, pill.child("undo"))
-    assert s.undone == id && s.toasts.items.len() == 0
+    assert r.y + r.h == 400.0 - 28.0 && r.x + r.w / 2.0 == 300.0
+    assert w.a11y.speak(pill.child("words")).starts_with("Link copied")
 }

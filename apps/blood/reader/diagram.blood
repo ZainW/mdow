@@ -1,0 +1,150 @@
+/// Mermaid diagrams in the reader, laid out by `diagrams` and drawn as shapes and labels, and
+/// their colours. Labels aren't selectable, so find and copying the whole document read the
+/// diagram's source.
+namespace reader.diagram
+
+/// The card's padding on each side.
+priv const PAD: f32 = 16.0
+
+priv fn into(c: ui.Color) -> diagrams.Color { diagrams.Color { r: c.r, g: c.g, b: c.b, a: c.a } }
+
+/// A diagram's colour as Blood must be given it to look as Rune paints it over `under`.
+priv fn shown(c: diagrams.Color, under: ui.Color) -> ui.Color { kit.for_blend(ui.Color { r: c.r, g: c.g, b: c.b, a: c.a }, under) }
+
+/// Mermaid colours from the Mdow palette: nodes on the well of code blocks, lines in secondary
+/// ink, labels in the text colour, groups and notes a step lighter. Labels set a little smaller
+/// than the body text, and the diagram shrinks as far as it must to fit `width`.
+pub fn style(p: look.Palette, size: f32, width: f32) -> diagrams.Style {
+    let label = std.f32.round(size * 0.82)
+    let border = kit.mix(kit.alpha(p.strong_line, 1.0), p.paper, 0.75)
+    let half = kit.mix(p.well, p.paper, 0.5)
+    let s = if p.dark { diagrams.Style.dark() } else { diagrams.Style.light() }
+    s.palette = diagrams.Palette {
+        text: into(p.text), muted: into(p.secondary), surface: into(p.paper), surface_border: into(p.line)
+        node_fill: into(p.well), node_border: into(border), line: into(p.secondary), cluster_fill: into(half)
+        note_fill: into(half), note_border: into(border)
+    }
+    s.font = diagrams.Font { size: label, line_height: std.f32.round(label * 1.38) }
+    s.hover_color = .Some(into(p.accent))
+    s.max_width = width
+    s.min_scale = 0.0
+    s
+}
+
+priv fn type_of(f: diagrams.Font, scale: f32) -> kit.Type {
+    let leading = if f.line_height > 0.0 { f.line_height } else { 1.4 * f.size }
+    let t = kit.sans(f.size * scale, f.weight).lh_pt(leading * scale)
+    if f.italic { t.slanted() } else { t }
+}
+
+priv fn code_of(code: [diagrams.Span], scale: f32, ink: ui.Color) -> Vec<kit.Span> {
+    [kit.Span { from: s.start, to: s.end, ty: kit.mono(s.mono_size * scale, kit.REGULAR), color: ink } for s in code]
+}
+
+/// Whether `diagrams` draws `src`, rather than the reader showing its source.
+pub fn draws(src: str) -> bool {
+    (try diagrams.diagram(src, diagrams.Style.light(), |run| diagrams.Size { width: run.text.len().to_f32() * 8.0, height: 20.0 })).is_ok()
+}
+
+/// `src` laid out for a column `width` wide; none for one `diagrams` doesn't draw.
+pub fn scene(c: reader.blocks.Ctx, src: str, width: f32, mut v: ui.View<reader.Msg>) -> Option<diagrams.Scene> {
+    let made = try diagrams.diagram(src, style(c.p, c.st.size, width), |run| {
+        let looks = code_of(run.code, 1.0, c.p.text)
+        let laid = kit.lay(mut v, run.text, looks, type_of(run.font, 1.0), kit.Wrap { width: run.max_width ?? 1.0e9 })
+        diagrams.Size { width: laid.width, height: laid.height() }
+    })
+    if made is .Ok(s) { .Some(s) } else { .None }
+}
+
+/// The most marks in one canvas: Blood drops a canvas's triangles past 128 without a word.
+priv const MARKS: u64 = 128
+
+/// How many lines or triangles `path` takes.
+priv fn marks(path: diagrams.Path) -> u64 {
+    let n = path.points.len()
+    if n < 2 { 0 } else if path.fill { n - 2 } else if path.closed { n } else { n - 1 }
+}
+
+/// Draws `paths` in canvases named after `key`, as many as they need.
+priv fn trace(mut v: ui.View<reader.Msg>, key: str, size: ui.Size, paths: [diagrams.Path], x: f32, y: f32, scale: f32, under: ui.Color) {
+    let all: u64 = 0
+    for path in paths { all += marks(path) }
+    for k in 0..(all + MARKS - 1) / MARKS {
+        v.canvas_static("$key-$k", size) { mut canvas => some(mut canvas, paths, k * MARKS, x, y, scale, under) }
+        v.decorative()
+    }
+}
+
+/// Draws marks `from` and on, `MARKS` of them.
+priv fn some(mut canvas: ui.canvas.Ctx, paths: [diagrams.Path], from: u64, x: f32, y: f32, scale: f32, under: ui.Color) {
+    let before: u64 = 0
+    for path in paths {
+        let n = marks(path)
+        let first = std.num.max(from, before) - before
+        let end = std.num.min(std.num.max(from + MARKS, before) - before, n)
+        before += n
+        if first >= end { continue }
+        let ink = shown(path.color, under)
+        let st = ui.canvas.StrokeStyle { ink, width: path.width * scale, caps: if path.cap == .Round { ui.CAP_ROUND } else { 0u32 } }
+        for i in first..end {
+            let a = place(path, if path.fill { 0 } else { i }, x, y, scale)
+            let b = place(path, i + 1, x, y, scale)
+            if path.fill { canvas.tri_solid(a, b, place(path, i + 2, x, y, scale), ink, 0u32) } else { canvas.line(a, b, st) }
+        }
+    }
+}
+
+/// Point `i` of `path` on the card. One past the last is the first again.
+priv fn place(path: diagrams.Path, i: u64, x: f32, y: f32, scale: f32) -> ui.canvas.Pt {
+    let p = path.points[if i == path.points.len() { 0 } else { i }]
+    ui.canvas.Pt.new(x + p.x * scale, y + p.y * scale)
+}
+
+priv fn label(mut v: ui.View<reader.Msg>, l: diagrams.Label, ink: ui.Color, x: f32, y: f32, scale: f32) {
+    let ty = type_of(l.font, scale)
+    let looks = code_of(l.code, scale, ink)
+    let laid = kit.lay(mut v, l.text, looks, ty, kit.Wrap { width: l.size.width * scale + 0.5, single: !l.wrap })
+    kit.paint_laid(mut v, l.text, looks, ty, ink, laid, x, y, kit.Range {}, ui.Color.clear())
+}
+
+/// Draws `s` on a card `width` wide. An edge under the pointer lights up with its label, and a
+/// node with its edges.
+pub fn draw(c: reader.blocks.Ctx, s: diagrams.Scene, width: f32, mut v: ui.View<reader.Msg>) {
+    let p = c.p
+    let scale = s.scale
+    let height = s.size().height + 2.0 * PAD
+    let x = (width - s.full.width * scale) * 0.5
+    let y = height - PAD - s.full.height * scale
+    let size = ui.Size { w: width, h: height }
+    let card = v.style(ui.Style { bg: .Some(p.paper), radius: 6.0, border: .Some(p.line), border_w: 0.5, clip_children: true })
+    v.stack("diagram", ui.Box { w: .Fixed(width), h: .Fixed(height), style: card }) { mut v =>
+        // Its words, for a screen reader.
+        v.name(std.text.join([l.text.clone() for l in s.labels], ", "))
+        trace(mut v, "paths", size, s.paths, x, y, scale, p.paper)
+        v.stack("labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.title is .Some(t) { label(mut v, t, shown(t.color, p.paper), (width - t.size.width) * 0.5, PAD, 1.0) }
+            for l in s.labels { label(mut v, l, shown(l.color, p.paper), x + l.at.x * scale, y + l.at.y * scale, scale) }
+        }
+        let lit: Option<u64> = .None
+        for i in 0..s.hovers.len() {
+            let spot: view diagrams.Spot = s.hovers[i]
+            let at = ui.Insets { left: x + spot.at.x * scale, top: y + spot.at.y * scale }
+            v.col_ix(i, ui.Box { w: .Fill, h: .Fill, pad: at }) { mut v =>
+                v.col("spot", ui.Box { w: .Fixed(spot.size.width * scale), h: .Fixed(spot.size.height * scale) }) { _ => {} }
+                v.on_input { move _ => ui.Reply.Pass }
+                v.decorative()
+                let over = v.last_id()
+                if v.is_hovered(over) { lit = .Some(i) }
+            }
+        }
+        if lit is .Some(i) {
+            trace(mut v, "lit", size, s.hovers[i].paths, x, y, scale, p.paper)
+            v.stack("lit-labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for k in s.hovers[i].labels {
+                    let l: view diagrams.Label = s.labels[k]
+                    label(mut v, l, p.accent, x + l.at.x * scale, y + l.at.y * scale, scale)
+                }
+            }
+        }
+    }
+}

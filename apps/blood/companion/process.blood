@@ -1,5 +1,320 @@
 /// Finding `opencode` and running Mdow's private `opencode serve`.
+///
+/// An app launched from a launcher gets a minimal PATH, so the login shell's PATH is asked for as
+/// well as the usual install folders. Mdow owns its server instead of borrowing the user's
+/// background service, so it controls the credentials and the server's lifetime matches the
+/// app's: `companion.workers` stops it on quit and on SIGTERM, SIGINT and SIGHUP, and an orphan
+/// left by a crash is stopped the next time one starts.
 namespace companion.process
+
+@derive(Eq, Show)
+pub struct Resolved {
+    pub path: str
+    pub version: str
+}
+
+/// Where programs are looked for. It runs the login shell (a few hundred milliseconds), so ask
+/// once, away from the window's thread, and keep the answer.
+pub fn search_directories() -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Clock } {
+    companion.logic.search_directories(std.sys.Env.var("PATH"), companion.logic.home(), login_shell_path())
+}
+
+/// PATH for the server process, so OpenCode can find git and its own helpers. A folder with a ":"
+/// in its name can't be in a PATH, and leaves none.
+pub fn environment_path(dirs: Vec<str>) -> str {
+    if dirs.any({ d => d.contains(":") }) { "" } else { std.text.join(dirs, ":") }
+}
+
+/// This process's environment with these variables set instead.
+pub fn environment(set: [(str, str)]) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        let again = false
+        for (other, _) in set { if other == name { again = true } }
+        if !again && !name.is_empty() { out.push("$name=$value") }
+    }
+    for (name, value) in set { out.push("$name=$value") }
+    out
+}
+
+pub fn find(dirs: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for dir in dirs {
+        if program_in(dir, "opencode") is .Some(p) { return .Some(p) }
+    }
+    .None
+}
+
+pub fn detect(dirs: Vec<str>) -> (companion.types.RuntimeStatus, Option<Resolved>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let .Some(path) = find(dirs) else {
+        return (companion.types.RuntimeStatus.new(
+            .Missing,
+            .None,
+            .Some("Install OpenCode 2 from opencode.ai, sign in to a provider, then try again."),
+        ), .None)
+    }
+    let output = run(path, ["--version"], 5_000_000_000, .Some(environment_path(dirs))) ?? ""
+    let .Some(version) = companion.logic.parse_version(output) else {
+        return (companion.types.RuntimeStatus.new(.Failed, .None, .Some("Couldn’t check the OpenCode version at $path.")), .None)
+    }
+    if !companion.logic.is_supported_version(version) {
+        let detail = "Mdow needs OpenCode ${companion.logic.MINIMUM_MAJOR_VERSION} or newer. Run `opencode upgrade`."
+        return (companion.types.RuntimeStatus.new(.Outdated, .Some(version), .Some(detail)), .None)
+    }
+    (companion.types.RuntimeStatus.new(.Available, .Some(version.clone()), .None), .Some(.{ path, version }))
+}
+
+/// Runs a short command and returns its standard output, or None if it failed or timed out.
+pub fn run(executable: str, args: Vec<str>, timeout_ns: u64, path: Option<str>) -> Option<str> needs { std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let command = std.sys.command(executable)
+    command.args = args.clone()
+    command.stderr = .Null
+    if path is .Some(p) { command.env = .Some(environment([("PATH", p.clone())])) }
+    let deadline = std.sys.Clock.now() + timeout_ns
+    let ended = (try output(command, .None, std.u64.MAX, { => std.sys.Clock.now() < deadline && !std.tasks.scope_cancelled() })).ok()?
+    let .Some(done) = ended else { return .None }
+    if done.success { .Some(std.text.from_utf8_lossy(done.stdout)) } else { .None }
+}
+
+/// What a command that ended by itself left.
+pub struct Output {
+    pub success: bool
+    pub code: Option<i32>
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+}
+
+priv const TICK: u64 = 5_000_000
+
+/// Runs `command` with `input`, keeping up to `limit` bytes of what it prints. Ends it, and returns
+/// None, once `wanted` no longer holds; None too if what it printed doesn't end when it does.
+pub fn output(command: std.sys.Command, input: Option<Vec<u8>>, limit: u64, wanted: || -> bool) -> Option<Output> needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    // A session of its own, so an interactive login shell can't take over Mdow's terminal.
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = if input.is_some() { .Pipe } else { .Null }
+    options.stderr = command.stderr.clone()
+    options.detached = true
+    let child = std.sys.spawn_io(command, options)?
+    let left = std.bytes.Bytes.new()
+    if input is .Some(bytes) { left.push_bytes(bytes) }
+    let exit = loop {
+        if left.len() > 0 {
+            let wrote = try child.write_some(left.view_of())
+            match wrote {
+                .Ok(n) => left.consume(n)
+                .Err(e) => if e.kind != .WouldBlock { left.clear() }
+            }
+            if left.len() == 0 { child.close_stdin() }
+        }
+        if (try child.wait_within(TICK)) is .Ok(.Some(exit)) { break exit }
+        if !wanted() {
+            child.abort()
+            return .None
+        }
+    }
+    // A background process the command started can hold the pipe open long after it's gone.
+    let stdout = rest(mut child, true)
+    let stderr = rest(mut child, false)
+    if stdout.is_none() { child.abort() } else { let _ = (try child.close_exit()).is_ok() }
+    let .Some(out) = stdout else { return .None }
+    let code: Option<i32> = if exit is .Code { code } { .Some(code.to_i32()) } else { .None }
+    .Some(.{ success: code == .Some(0), code, stdout: first(out, limit), stderr: first(stderr ?? [], limit) })
+}
+
+priv fn first(move bytes: Vec<u8>, limit: u64) -> Vec<u8> {
+    if bytes.len() > limit { bytes.truncate(limit) }
+    bytes
+}
+
+/// What is left to read of a stream, or None when it doesn't end within half a second.
+priv fn rest(mut child: std.sys.IoChild, stdout: bool) -> Option<Vec<u8>> needs { std.sys.Clock } {
+    let into = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 500_000_000
+    loop {
+        let left = deadline.saturating_sub(std.sys.Clock.now())
+        let read = if stdout { try child.read_stdout_within(mut into, left) } else { try child.read_stderr_within(mut into, left) }
+        match read {
+            .Ok(0) => return .Some(into.view_of().to_vec())
+            .Ok(_) => ()
+            .Err(_) => return .None
+        }
+    }
+}
+
+// MARK: The server
+
+/// A private `opencode serve` bound to loopback on a free port.
+@derive(Eq, Show)
+pub struct Server {
+    pub id: u64
+    pub url: str
+    /// Basic auth password, generated per launch and never written to disk.
+    pub password: str
+}
+
+/// What happens to a server, in this order: `Started` or `Failed` once, then `Exited`, unless it
+/// never ran.
+@derive(Eq, Show)
+pub enum Report {
+    Started(Server)
+    Failed(str)
+    Exited(u64)
+}
+
+/// The running server's pid, 0 when there's none, for stopping it from any task. The task that
+/// runs it takes it out in the same turn as it notices the end, so another process that got the
+/// number is never signalled.
+pub struct Running { priv pid: std.sync.Mutex<u32> }
+
+pub fn Running.new() -> Running { Running { pid: std.sync.Mutex.new(0u32) } }
+
+pub fn Running.release(move r: Running) {
+    let Running { pid } = move r
+    let _ = std.sync.Mutex.into_inner(move pid)
+}
+
+/// Asks the server to end, whether it is running or still starting.
+pub fn Running.stop(r: Running) needs { std.sys.Process } {
+    r.pid.with { mut pid => if pid > 0 { terminate(pid) } }
+}
+
+priv fn Running.set(r: Running, to: u32) { r.pid.with { mut pid => pid = to } }
+
+/// How the server ended, if it did.
+priv fn Running.ended(r: Running, mut child: std.sys.IoChild) -> Option<std.sys.Exit> {
+    r.pid.with { mut pid =>
+        let exit = (try child.try_wait()).ok() ?? .None
+        if exit.is_some() { pid = 0 }
+        exit
+    }
+}
+
+priv const START_TIMEOUT: u64 = 20_000_000_000
+priv const WAIT: u64 = 1_000_000_000
+priv const GRACE: u64 = 1_000_000_000
+
+/// Runs the server until it ends, waiting up to 20 seconds for it to say where it listens. When
+/// the task it runs in is cancelled the server is asked to end, and left to itself if it doesn't.
+pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move Report|) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks, std.sys.Clock } {
+    stop_orphan()
+    let made = try companion.logic.make_password()
+    let .Ok(password) = made else {
+        on(.Failed("Couldn’t make a password for OpenCode."))
+        return
+    }
+    let command = std.sys.command(binary)
+    command.args = ["serve", "--hostname=127.0.0.1", "--port=0"]
+    command.cwd = companion.logic.home()
+    command.env = .Some(environment([("PATH", environment_path(dirs)), ("OPENCODE_SERVER_PASSWORD", password.clone())]))
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stderr = .MergeStdout
+    options.detached = true
+    let spawned = try std.sys.spawn_io(command, options)
+    let child = match move spawned {
+        .Ok(c) => c
+        .Err(e) => {
+            on(.Failed("Couldn’t start OpenCode: ${e.kind.message()}"))
+            return
+        }
+    }
+    let pid = child.pid()
+    running.set(pid)
+    record(pid)
+
+    let said = ""
+    let told = false
+    let open = true
+    let deadline = std.sys.Clock.now() + START_TIMEOUT
+    let exit = loop {
+        // Keep draining after start-up so the server never blocks on a full pipe. A timed read
+        // looks fifty times a second, so a server that runs is only looked at now and then.
+        if told {
+            let _ = (try std.tasks.sleep(std.time.millis(250))).is_ok()
+            while open && drain(mut child, mut said, mut open, 0) {}
+        } else {
+            let _ = drain(mut child, mut said, mut open, WAIT)
+        }
+        if !told && companion.logic.parse_listening_url(said) is .Some(url) {
+            told = true
+            on(.Started(.{ id, url, password: password.clone() }))
+        }
+        if running.ended(mut child) is .Some(exit) { break exit }
+        if std.tasks.scope_cancelled() {
+            running.stop()
+            let until = std.sys.Clock.now() + GRACE
+            let ended = loop {
+                if running.ended(mut child) is .Some(exit) { break Option.Some(exit) }
+                if std.sys.Clock.now() >= until { break Option<std.sys.Exit>.None }
+                let _ = (try child.wait_within(TICK)).is_ok()
+            }
+            if ended is .None {
+                running.set(0)
+                // Only Windows can refuse to let go.
+                if (move child.detach()) is .Err(kept) {
+                    let std.sys.IoDetachError { child, .. } = move kept
+                    child.abort()
+                }
+                return
+            }
+        }
+        if !told && std.sys.Clock.now() >= deadline {
+            told = true
+            running.stop()
+            on(.Failed("OpenCode took longer than 20 seconds to start."))
+        }
+    }
+    clear(pid)
+    // Let the pipe deliver the last words.
+    let until = std.sys.Clock.now() + 300_000_000
+    while open && std.sys.Clock.now() < until { let _ = drain(mut child, mut said, mut open, TICK) }
+    child.abort()
+    if !told {
+        let code: i32 = if exit is .Code { code } { code.to_i32() } else { -1 }
+        let detail = last_lines(said)
+        on(.Failed(if detail.is_empty() { "OpenCode stopped (code $code)." } else { "OpenCode stopped (code $code): $detail" }))
+    }
+    on(.Exited(id))
+}
+
+/// Waits up to `within` for the server to say something and keeps the end of it. Whether it did;
+/// `open` is false once it can't say any more.
+priv fn drain(mut child: std.sys.IoChild, mut said: str, mut open: bool, within: u64) -> bool {
+    if !open {
+        let _ = (try child.wait_within(TICK)).is_ok()
+        return false
+    }
+    let got = std.bytes.Bytes.new()
+    let read = try child.read_stdout_within(mut got, within)
+    match read {
+        .Ok(0) => { open = false; return false }
+        .Ok(_) => ()
+        .Err(e) => {
+            open = e.kind == .TimedOut || std.tasks.scope_cancelled()
+            return false
+        }
+    }
+    said.push(std.text.from_utf8_lossy(got.view_of()))
+    if said.len() > 8_000 {
+        let cut = said.len() - 8_000
+        while !said.is_char_boundary(cut) { cut += 1 }
+        said = said[cut..].clone()
+    }
+    true
+}
+
+priv fn last_lines(said: str) -> str {
+    let lines = data.space.trim(said).split("\n")
+    let out: Vec<str> = []
+    for i in lines.len().saturating_sub(3)..lines.len() {
+        let end = if lines[i].ends_with("\r") { lines[i].len() - 1 } else { lines[i].len() }
+        out.push(lines[i][..end].clone())
+    }
+    std.text.join(out, "\n")
+}
+
+// MARK: Processes on Linux
+
+pub fn terminate(pid: u32) needs { std.sys.Process } { let _ = (try std.sys.Process.kill(pid.to_u64(), 15)).is_ok() }
 
 pub fn is_executable(path: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(st) && st.kind == .File && (st.mode & 0o111) != 0
@@ -9,4 +324,68 @@ pub fn is_executable(path: str) -> bool needs { std.sys.Fs } {
 pub fn program_in(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
     let path = std.path.join(dir, name)
     if is_executable(path) { .Some(path) } else { .None }
+}
+
+/// The user's login shell PATH, read in a few hundred milliseconds.
+pub fn login_shell_path() -> Option<str> needs { std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let shell = std.sys.Env.var("SHELL") ?? "/bin/zsh"
+    let marker = companion.logic.PATH_MARKER
+    let script = "printf '$marker%s$marker' \"$$PATH\""
+    companion.logic.parse_shell_path(run(shell, ["-l", "-i", "-c", script], 4_000_000_000, .None)?)
+}
+
+// MARK: Cleanup
+
+/// Caches on the Mac, the XDG cache folder on Linux.
+priv fn pid_file() -> str needs { std.sys.Env } {
+    let home = companion.logic.home()
+    let dir = if std.os.target() is .MacOs {
+        std.path.join(home, "Library/Caches/com.zain.mdow-blood")
+    } else {
+        let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+        std.path.join(if cache.starts_with("/") { cache } else { std.path.join(home, ".cache") }, "mdow-blood")
+    }
+    std.path.join(dir, "opencode-server.pid")
+}
+
+/// The server's pid and the pid of the Mdow that started it.
+priv fn recorded() -> Option<(i64, Option<i64>)> needs { std.sys.Fs, std.sys.Env } {
+    let words = data.space.split_whitespace((try std.sys.Fs.read_text(pid_file())).ok()?)
+    if words.is_empty() { return .None }
+    let pid = number(words[0])?
+    .Some((pid, if words.len() > 1 { number(words[1]) } else { .None }))
+}
+
+priv fn number(word: str) -> Option<i64> { let n: Option<i64> = try std.num.parse_i64(word); n }
+
+priv fn record(pid: u32) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let file = pid_file()
+    if data.paths.parent(file) is .Some(dir) { let _ = (try std.sys.Fs.make_dir_all(dir)).is_ok() }
+    let _ = (try std.sys.write_text(file, "$pid ${std.sys.Process.pid()}")).is_ok()
+}
+
+priv fn clear(pid: u32) needs { std.sys.Fs, std.sys.Env } {
+    if recorded() is .Some((other, _)) && other == pid.to_i64() { let _ = (try std.sys.Fs.remove(pid_file())).is_ok() }
+}
+
+/// Whether `ps -o ppid=,args=` shows Mdow's server living on without the Mdow (`owner`) that
+/// started it: it has another parent now (launchd on the Mac, the user's systemd or pid 1 on
+/// Linux) and is still `opencode serve` as Mdow runs it, so it can't be anything else.
+priv fn is_orphan(ps: str, owner: Option<i64>) -> bool {
+    let line = data.space.trim(ps)
+    let words = data.space.split_whitespace(line)
+    if words.len() < 2 { return false }
+    let .Some(ppid) = number(words[0]) else { return false }
+    let args = line[words[0].len()..].clone()
+    let ours = args.contains("opencode") && args.contains(" serve --hostname=127.0.0.1 --port=0")
+    ours && (if owner is .Some(o) { ppid != o } else { ppid == 1 })
+}
+
+/// Stops a server recorded by an earlier Mdow that is still running without it.
+pub fn stop_orphan() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let .Some((pid, owner)) = recorded() else { return }
+    if pid <= 1 { return }
+    let _ = (try std.sys.Fs.remove(pid_file())).is_ok()
+    let .Some(out) = run("/bin/ps", ["-o", "ppid=,args=", "-p", "$pid"], 2_000_000_000, .None) else { return }
+    if is_orphan(out, owner) { terminate(pid.to_u32()) }
 }

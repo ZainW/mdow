@@ -611,7 +611,15 @@ priv fn resolve_target(s: [u8], open: u64, close: u64, mut sc: InlScratch) -> Op
     if close + 1 < s.len && s[close + 1] == '(' {
         if inline_target(s, close + 1, mut sc.pool, sc.reader) is .Some(found) { return .Some(found) }
     }
-    ref_resolve(sc.refs, s, open, close)
+    let .Some(found) = ref_resolve(sc.refs, s, open, close) else { return .None }
+    if sc.reader {
+        let target = found.0
+        let size = target.dest.end - target.dest.start
+        if target.title is .Some(title) { size += title.end - title.start }
+        if size > sc.ref_budget { return .None }
+        sc.ref_budget -= size
+    }
+    .Some(found)
 }
 
 /// Group adjacent openers in one frame. Keep a literal token for each:

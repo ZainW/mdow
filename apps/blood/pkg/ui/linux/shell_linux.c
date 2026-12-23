@@ -48,6 +48,9 @@ _Static_assert(EV_TEXT == UI_INBOX_EV_TEXT, "EV_TEXT must match UI_INBOX_EV_TEXT
 _Static_assert(EV_QUIT == UI_INBOX_EV_QUIT, "EV_QUIT must match UI_INBOX_EV_QUIT");
 
 static UiHostTable g_shells = UI_HOST_TABLE_INIT;
+static char g_app_id[256];
+static _Atomic bool g_app_takes_quit_key;
+UI_LINUX_INTERNAL const char *linux_app_id(void) { return g_app_id; }
 
 #define BORROW_SHELL(var, host) UI_HOST_BORROW(LinuxShell, var, &g_shells, (host))
 
@@ -525,7 +528,7 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
     // and nowhere else.
     bool primary = (mods & MOD_PRIMARY) != 0;
     if (primary && (mods & MOD_SUPER) == 0 && (sym == XKB_KEY_q || sym == XKB_KEY_Q) &&
-        !(blood_linux_app_handles_quit && blood_linux_app_handles_quit())) {
+        !atomic_load_explicit(&g_app_takes_quit_key, memory_order_acquire) && !(blood_linux_app_handles_quit && blood_linux_app_handles_quit())) {
         push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = ts });
     } else if ((sym == XKB_KEY_F11 && mods == 0u) || ((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F))) {
         (void)toggle_fullscreen(s);
@@ -719,6 +722,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
         destroy_shell(s, false);
         return 0uLL;
     }
+    s->handle = handle;
     uint32_t slot = linux_host_slot(handle);
     if (slot < UI_MAX_WINDOWS) {
         pthread_mutex_lock(&g_linux_slot_mu);
@@ -750,6 +754,40 @@ static uint64_t headless_next_event(LinuxShell *s, HostEvent *ev_buf) {
     }
     ev_buf[0] = ev;
     return 1;
+}
+
+static int ms_until(uint64_t when, uint64_t now);
+
+typedef struct LinuxPeers {
+    LinuxShell    *self;
+    struct pollfd *fds;
+    nfds_t         n;
+    uint64_t       now;
+    int            timeout;
+} LinuxPeers;
+
+static bool add_peer(void *ptr, void *ctx) {
+    LinuxShell *o = (LinuxShell *)ptr;
+    LinuxPeers *p = (LinuxPeers *)ctx;
+    if (o == p->self || o->kind != UI_SURFACE_WAYLAND || !o->wl_dpy || atomic_load_explicit(&o->dead, memory_order_acquire)) return false;
+    p->fds[p->n++] = (struct pollfd){ .fd = wl_display_get_fd(o->wl_dpy), .events = POLLIN };
+    p->fds[p->n++] = (struct pollfd){ .fd = o->wake_fds[0], .events = POLLIN };
+    p->fds[p->n++] = wayland_transfers(o, p->now, &p->timeout);
+    if (o->rep_active) {
+        int t = ms_until(o->rep_next_ns, p->now);
+        if (t < p->timeout) p->timeout = t;
+    }
+    return false;
+}
+
+// Every window has a connection of its own and the loop sleeps on one of them: what the others wait
+// for ends that sleep too, and is read when their turn comes.
+UI_LINUX_INTERNAL nfds_t linux_peers(LinuxShell *s, struct pollfd *fds, int *timeout) {
+    if (*timeout <= 0) return 0u;
+    LinuxPeers p = { .self = s, .fds = fds, .now = mono_ns(), .timeout = *timeout };
+    (void)ui_host_table_for_each(&g_shells, add_peer, &p);
+    *timeout = p.timeout;
+    return p.n;
 }
 
 static int ms_until(uint64_t when, uint64_t now) {
@@ -826,6 +864,10 @@ static uint64_t drain_inbox(LinuxShell *s, HostEvent *ev_buf, uint64_t ev_cap) {
             ev_buf, written, ev_cap, mono_ns()
         );
     }
+    if (s->activation_event_pending && written < ev_cap) {
+        ev_buf[written++] = (HostEvent){ .kind = UI_EV_ACTIVATION_TOKEN, .t_ns = mono_ns() };
+        s->activation_event_pending = false;
+    }
     pthread_mutex_unlock(&s->mu);
     return written;
 }
@@ -876,7 +918,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
     pthread_mutex_lock(&s->mu);
     bool is_dead = atomic_load_explicit(&s->dead, memory_order_acquire);
     bool repaint_ready = s->repaint_pending && !is_dead && ui_shell_core_is_visible(&s->core) && s->w_pt > 0u && s->h_pt > 0u;
-    bool empty = s->head == s->tail && !s->quit_pending && !repaint_ready;
+    bool empty = s->head == s->tail && !s->quit_pending && !repaint_ready && !s->activation_event_pending;
     bool drive_ticks = linux_live_drive_ticks(s->animating, s->live_frame_limit, s->live_quit_sent, !ui_shell_core_is_visible(&s->core), is_dead);
     pthread_mutex_unlock(&s->mu);
     if (drive_ticks && s->next_tick_ns == 0uLL) s->next_tick_ns = now;
@@ -2156,11 +2198,133 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
     return 0u;
 #endif
 }
-uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
-    (void)host; (void)fd; (void)event_kind; return 0u;
+
+// FD watches: one thread sleeps in epoll on a duplicate of each watched descriptor and wakes the
+// window that asked. EPOLLONESHOT is the disarm-until-rearm the Blood side expects.
+enum { UI_FD_WATCH_CAP = 256 };
+typedef struct LinuxFdWatch {
+    uint64_t host;
+    int      orig_fd;
+    int      dup_fd; // -1 when the slot is free
+    uint32_t event_kind;
+    uint32_t gen;
+    bool     armed;
+} LinuxFdWatch;
+static pthread_mutex_t g_fd_mu = PTHREAD_MUTEX_INITIALIZER;
+static LinuxFdWatch g_fd_watches[UI_FD_WATCH_CAP];
+static int g_fd_epoll = -1;
+
+static uint64_t fd_watch_handle(uint32_t i) { return ((uint64_t)g_fd_watches[i].gen << 32) | (uint64_t)(i + 1u); }
+
+// With g_fd_mu held. NULL for a handle that was closed, even if its slot is used again.
+static LinuxFdWatch *fd_watch_find(uint64_t watch) {
+    uint32_t i = (uint32_t)(watch & 0xffffffffuLL);
+    if (i == 0u || i > UI_FD_WATCH_CAP) return NULL;
+    LinuxFdWatch *w = &g_fd_watches[i - 1u];
+    return w->host != 0uLL && w->gen == (uint32_t)(watch >> 32) ? w : NULL;
 }
-uint64_t blood_ui_rearm_fd(uint64_t watch) { (void)watch; return 0u; }
-uint64_t blood_ui_unwatch_fd(uint64_t watch) { (void)watch; return 0u; }
+
+static void *fd_watch_loop(void *arg) {
+    (void)arg;
+    for (;;) {
+        struct epoll_event evs[16];
+        int n = epoll_wait(g_fd_epoll, evs, 16, -1);
+        if (n < 0 && errno != EINTR) return NULL;
+        for (int i = 0; i < n; i++) {
+            // Held while posting, so that nothing is posted once unwatch returns.
+            pthread_mutex_lock(&g_fd_mu);
+            LinuxFdWatch *w = fd_watch_find(evs[i].data.u64);
+            if (w && w->armed) {
+                w->armed = false;
+                if (w->event_kind != 0u) (void)blood_linux_post_event(w->host, w->event_kind, 0uLL, w->orig_fd, 0);
+                else {
+                    BORROW_SHELL(s, w->host);
+                    if (s) signal_wake(s);
+                }
+            }
+            pthread_mutex_unlock(&g_fd_mu);
+        }
+    }
+}
+
+static bool fd_watch_start(void) {
+    if (g_fd_epoll >= 0) return true;
+    int ep = epoll_create1(EPOLL_CLOEXEC);
+    if (ep < 0) return false;
+    g_fd_epoll = ep;
+    pthread_t t;
+    if (pthread_create(&t, NULL, fd_watch_loop, NULL) != 0) {
+        close(ep);
+        g_fd_epoll = -1;
+        return false;
+    }
+    pthread_detach(t);
+    return true;
+}
+
+uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
+    if (host == 0uLL || fd < 0) return 0uLL;
+    {
+        BORROW_SHELL(s, host);
+        if (!s) return 0uLL;
+    }
+    int dup_fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (dup_fd < 0) return 0uLL;
+    uint64_t watch = 0uLL;
+    pthread_mutex_lock(&g_fd_mu);
+    if (fd_watch_start()) {
+        for (uint32_t i = 0u; i < UI_FD_WATCH_CAP && watch == 0uLL; i++) {
+            LinuxFdWatch *w = &g_fd_watches[i];
+            if (w->host != 0uLL) continue;
+            uint32_t gen = w->gen + 1u;
+            *w = (LinuxFdWatch){ .host = host, .orig_fd = fd, .dup_fd = dup_fd, .event_kind = event_kind, .gen = gen, .armed = true };
+            struct epoll_event ev = { .events = EPOLLIN | EPOLLRDHUP | EPOLLONESHOT, .data.u64 = fd_watch_handle(i) };
+            if (epoll_ctl(g_fd_epoll, EPOLL_CTL_ADD, dup_fd, &ev) == 0) watch = fd_watch_handle(i);
+            else w->host = 0uLL;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_fd_mu);
+    if (watch == 0uLL) close(dup_fd);
+    return watch;
+}
+
+uint64_t blood_ui_rearm_fd(uint64_t watch) {
+    pthread_mutex_lock(&g_fd_mu);
+    LinuxFdWatch *w = fd_watch_find(watch);
+    bool ok = w != NULL;
+    if (w && !w->armed) {
+        struct epoll_event ev = { .events = EPOLLIN | EPOLLRDHUP | EPOLLONESHOT, .data.u64 = watch };
+        ok = epoll_ctl(g_fd_epoll, EPOLL_CTL_MOD, w->dup_fd, &ev) == 0;
+        w->armed = ok;
+    }
+    pthread_mutex_unlock(&g_fd_mu);
+    return ok ? 1uLL : 0uLL;
+}
+
+uint64_t blood_ui_unwatch_fd(uint64_t watch) {
+    pthread_mutex_lock(&g_fd_mu);
+    LinuxFdWatch *w = fd_watch_find(watch);
+    if (w) {
+        (void)epoll_ctl(g_fd_epoll, EPOLL_CTL_DEL, w->dup_fd, NULL);
+        close(w->dup_fd);
+        w->host = 0uLL;
+        w->armed = false;
+    }
+    pthread_mutex_unlock(&g_fd_mu);
+    return w ? 1uLL : 0uLL;
+}
+
+// Whether Ctrl+Q goes to the app as a key, for one that has several windows and its own way to quit.
+void blood_ui_app_takes_quit_key(uint64_t on) { atomic_store_explicit(&g_app_takes_quit_key, on != 0uLL, memory_order_release); }
+
+// The id every window opened from now on gives its desktop, which finds the app's name and icon by it.
+uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len) {
+    if (!id || len >= sizeof(g_app_id)) return 0uLL;
+    memcpy(g_app_id, id, len);
+    g_app_id[len] = 0;
+    return 1uLL;
+}
 uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
     BORROW_SHELL(s, host);
     if (!s || !s->gpu || face > 255u) return 0uLL;
@@ -2174,6 +2338,7 @@ void blood_ui_wait(uint64_t wait_ms) {
 
 #ifndef UI_LINUX_SHELL_UNITY
 UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
+UI_LINUX_INTERNAL uint64_t wayland_take_drop(LinuxShell *s, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len);
 UI_LINUX_INTERNAL uint64_t x11_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len);
@@ -2188,6 +2353,29 @@ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
     if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_read(s, out, cap);
     if (s->kind == UI_SURFACE_XCB) return x11_clipboard_read(s, out, cap);
     return 0uLL;
+}
+
+uint64_t blood_ui_take_drop(uint64_t host, uint8_t *out, uint64_t cap) {
+    BORROW_SHELL(s, host);
+    return s && s->kind == UI_SURFACE_WAYLAND ? wayland_take_drop(s, out, cap) : 0u;
+}
+
+void blood_ui_raise(uint64_t host, const uint8_t *token, uint64_t len) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->activation) return;
+    if (len) { wayland_raise(s, token, len); return; }
+    BORROW_SHELL(origin, wayland_activation_origin());
+    if (origin && !origin->dead) (void)wayland_request_activation(origin, host);
+}
+
+uint64_t blood_ui_request_activation_token(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s && !s->dead && s->kind == UI_SURFACE_WAYLAND && wayland_request_activation(s, 0u);
+}
+
+uint64_t blood_ui_take_activation_token(uint64_t host, uint8_t *out, uint64_t cap) {
+    BORROW_SHELL(s, host);
+    return s && s->kind == UI_SURFACE_WAYLAND ? wayland_take_activation_token(s, out, cap) : 0u;
 }
 
 uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
@@ -2476,11 +2664,24 @@ uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
     (void)host; (void)fd; (void)event_kind; return 0u;
 }
 uint64_t blood_ui_rearm_fd(uint64_t watch) { (void)watch; return 0u; }
+void blood_ui_app_takes_quit_key(uint64_t on) { (void)on; }
+uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len) { (void)id; (void)len; return 0uLL; }
 uint64_t blood_ui_unwatch_fd(uint64_t watch) { (void)watch; return 0u; }
 uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
 }
 void blood_ui_wait(uint64_t wait_ms) { (void)wait_ms; }
+void blood_ui_raise(uint64_t host, const uint8_t *token, uint64_t len) {
+    (void)host; (void)token; (void)len;
+}
+uint64_t blood_ui_request_activation_token(uint64_t host) { (void)host; return 0u; }
+uint64_t blood_ui_take_activation_token(uint64_t host, uint8_t *out, uint64_t cap) {
+    (void)host; (void)out; (void)cap; return 0u;
+}
+uint64_t blood_ui_take_drop(uint64_t host, uint8_t *out, uint64_t cap) {
+    (void)host; (void)out; (void)cap;
+    return 0u;
+}
 uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
     (void)host; (void)out; (void)cap;
     errno = ENOSYS;

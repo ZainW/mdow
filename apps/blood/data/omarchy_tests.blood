@@ -1,0 +1,68 @@
+namespace data.omarchy
+
+test "reads a flat file's pairs" {
+    let pairs = parse_pairs("# a theme\n[section]\n\"bg\" = \"#101010\" # the page\nfg='#eeeeee'\nmode = light # not dark\n\nnothing\nempty =\na = \"x = y\"\r\n")
+    let expected: [(str, str); 5] = [("bg", "#101010"), ("fg", "#eeeeee"), ("mode", "light"), ("empty", ""), ("a", "x = y")]
+    assert pairs.len() == expected.len()
+    for (key, value) in expected { assert pairs.lookup(key) == .Some(value.clone()) }
+}
+
+test "Hyprland's rounding, or none" {
+    assert rounding_of("{\"option\": \"decoration:rounding\", \"int\": 12, \"set\": true}") == 12.0
+    for bad in ["", "no such option", "{}", "[1]", "{\"int\": \"12\"}"] { assert rounding_of(bad) == 0.0 }
+}
+
+test "a theme that's swapped is read again once it's quiet" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-omarchy")?
+        let current = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let theme = data.paths.join(current, "theme")
+        std.sys.Fs.make_dir_all(theme)?
+        let o = Omarchy {}
+        assert o.fd().is_none() && !o.poll(0)
+        follow(mut o, current)
+        assert o.fd().is_some() && !o.poll(0) && o.due().is_none()
+        std.sys.Fs.rename(theme, data.paths.join(current, "old"))?
+        std.sys.Fs.make_dir_all(theme)?
+        assert o.watcher.wait(1000)
+        assert !o.poll(1000)
+        assert o.due() == .Some(1000 + SETTLE_NS)
+        // More of the swap puts it off.
+        std.sys.Fs.remove_tree(data.paths.join(current, "old"))?
+        assert o.watcher.wait(1000)
+        assert !o.poll(2000 + SETTLE_NS / 2)
+        assert !o.poll(1000 + SETTLE_NS)
+        assert o.poll(2000 + SETTLE_NS / 2 + SETTLE_NS)
+        assert o.due().is_none()
+        o.close()
+    }
+}
+
+test "another theme bumps the revision and the same one doesn't" {
+    let o = Omarchy {}
+    assert !o.land(.None)
+    assert o.land(.Some(Theme { colors: "bg = \"#101010\"" })) && o.revision == 1
+    assert !o.land(.Some(Theme { colors: "bg = \"#101010\"" })) && o.revision == 1
+    assert o.land(.Some(Theme { colors: "bg = \"#101010\"", light: true })) && o.revision == 2
+}
+
+test "a headless run wears only the theme it's given" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-omarchy")?
+        let theme = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(data.paths.join(theme, "colors.toml"), "bg = \"#101010\"")?
+        std.sys.write_text(data.paths.join(theme, "light.mode"), "")?
+        let given = std.sys.EnvMap.from([("MDOW_OMARCHY_THEME", theme.clone())])?
+        provide { std.sys.Env.Fixed(given.clone()) } {
+            let o = start(true)
+            let .Some(t) = o.theme else { assert false; return }
+            assert t.colors == "bg = \"#101010\"" && t.light
+            // It was asked for by name, so nothing is followed.
+            assert o.fd().is_none()
+        }
+        provide { std.sys.Env.Empty } { assert start(true).theme.is_none() }
+        provide { std.sys.Env.Fixed(given.set("MDOW_OMARCHY", "off")?) } { assert start(true).theme.is_none() }
+    }
+}

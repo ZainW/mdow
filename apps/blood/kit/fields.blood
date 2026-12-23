@@ -14,6 +14,7 @@ pub struct Field {
     pub ty: kit.Type = kit.Type { size: 13.0, weight: 400.0 }
     /// A glyph before the words (the search field's).
     pub icon: Option<kit.Icon> = .None
+    pub icon_size: f32 = 16.0
     /// No box at all: the words alone, for a field that is a panel's own head (the palette's).
     pub plain: bool = false
     pub invalid: bool = false
@@ -54,7 +55,7 @@ pub fn text_input_with<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Fi
     let empty = send("")
     v.row(key, frame) { mut v =>
         if f.icon is .Some(i) {
-            kit.icon(mut v, "i", i, 16.0, p.tertiary)
+            kit.icon(mut v, "i", i, f.icon_size, p.tertiary)
             v.decorative()
         }
         // The toolkit's field would paint a box and padding of its own inside ours, and shows the
@@ -142,11 +143,10 @@ pub fn number_field<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, l
 
 // ---- the box of several lines
 
-struct EditSnap { text: str, anchor: u64, caret: u64 }
+priv struct EditSnap { text: str, anchor: u64, caret: u64 }
 
-/// The words of a box of several lines and where the caret stands in them. Keep one for each
-/// box, hand it to `kit.editor` to be drawn, and give every `EditAct` it sends to `apply`.
-pub struct Editor {
+/// The contents of a field and its directional selection in UTF-8 bytes.
+pub struct TextEdit {
     pub text: str = ""
     /// The selection runs from `anchor` to `caret`, in bytes; equal when there is none.
     pub anchor: u64 = 0
@@ -157,17 +157,18 @@ pub struct Editor {
     /// How far its lines are scrolled, once there are more than it shows.
     pub scroll: f32 = 0.0
     /// The view follows the caret; the wheel lets go of it until the next key.
-    follow: bool = true
-    pressed: bool = false
+    priv follow: bool = true
+    priv pressed: bool = false
     /// The word or line a double or triple press took, which a drag then grows from.
-    held: kit.Range = kit.Range {}
-    past: Vec<kit.EditSnap> = []
-    ahead: Vec<kit.EditSnap> = []
+    priv held: kit.Range = kit.Range {}
+    priv past: Vec<kit.EditSnap> = []
+    priv ahead: Vec<kit.EditSnap> = []
     /// The last change was a letter typed, which the next letter joins for Undo.
-    typing: bool = false
+    priv typing: bool = false
+    priv secret: bool = false
 }
 
-/// What happened in an editor. Opaque to the app: hand it to `Editor.apply`.
+/// What happened in an editor. Opaque to the app: hand it to `TextEdit.apply`.
 pub enum EditKind {
     Put { from: u64, to: u64, text: str, typed: bool }
     Select { anchor: u64, caret: u64 }
@@ -197,45 +198,65 @@ pub struct Edited {
     pub copy: str = ""
 }
 
-pub fn Editor.of(move text: str) -> kit.Editor {
+pub fn TextEdit.new(text: str) -> kit.TextEdit {
     let n = text.len()
-    kit.Editor { text: move text, anchor: n, caret: n }
+    kit.TextEdit { text: text.clone(), anchor: n, caret: n }
 }
 
 /// The selection, lower end first.
-pub fn Editor.selection(e: kit.Editor) -> kit.Range {
+pub fn TextEdit.selection(e: kit.TextEdit) -> kit.Range {
     kit.Range { from: std.num.min<u64>(e.anchor, e.caret), to: std.num.max<u64>(e.anchor, e.caret) }
 }
 
 /// The selected words.
-pub fn Editor.selected(e: kit.Editor) -> str {
+pub fn TextEdit.selected(e: kit.TextEdit) -> str {
+    if e.secret { return "" }
     let r = e.selection()
     let piece: view str = e.text[r.from..r.to]
     piece.to_owned()
 }
 
 /// Empties the box, as after its words are sent. Undo brings them back.
-pub fn Editor.clear(mut e: kit.Editor) {
+pub fn TextEdit.clear(mut e: kit.TextEdit) {
     let n = e.text.len()
     let _ = e.put(0, n, "", false)
 }
 
 /// Sets its words from outside (a draft read back, a suggestion taken), caret at their end.
-pub fn Editor.set(mut e: kit.Editor, text: str) {
+pub fn TextEdit.replace_text(mut e: kit.TextEdit, text: str) {
+    let focused = e.focused
+    let secret = e.secret
+    e = TextEdit.new(text)
+    e.focused = focused
+    e.secret = secret
+}
+
+/// Changes the selection without changing the text or the undo stack.
+pub fn TextEdit.set_selection(mut e: kit.TextEdit, from: u64, to: u64) {
+    e.anchor = ui.doc.boundary(e.text, from, .Before)
+    e.caret = ui.doc.boundary(e.text, to, .Before)
+    e.preedit = ""
+    e.typing = false
+}
+
+pub fn TextEdit.replace_text_recorded(mut e: kit.TextEdit, text: str) {
     let n = e.text.len()
     let _ = e.put(0, n, text, false)
 }
 
-const HISTORY: u64 = 200
+priv const HISTORY: u64 = 200
 
-fn Editor.put(mut e: kit.Editor, from: u64, to: u64, text: str, typed: bool) -> bool {
+priv fn TextEdit.put(mut e: kit.TextEdit, from: u64, to: u64, text: str, typed: bool) -> bool {
     let n = e.text.len()
     let a = e.text.floor_char_boundary(std.num.min<u64>(from, n))
     let b = e.text.floor_char_boundary(std.num.min<u64>(std.num.max<u64>(to, a), n))
-    if a == b && text.is_empty() { return false }
+    if e.text[a..b] == text {
+        e.set_selection(b, b)
+        return false
+    }
     // Letters typed one after another are one step for Undo.
     let joins = typed && e.typing && a == b && a == e.caret && e.past.len() > 0
-    if !joins {
+    if !joins && !e.secret {
         if e.past.len() >= HISTORY {
             // Forget the older half.
             let kept: Vec<kit.EditSnap> = []
@@ -257,7 +278,7 @@ fn Editor.put(mut e: kit.Editor, from: u64, to: u64, text: str, typed: bool) -> 
 
 /// Carries out what a box sent. Says whether its words changed, and hands back anything that
 /// is for the clipboard.
-pub fn Editor.apply(mut e: kit.Editor, move act: kit.EditAct) -> kit.Edited {
+pub fn TextEdit.apply(mut e: kit.TextEdit, move act: kit.EditAct) -> kit.Edited {
     let scrolls = act.kind is .Scroll { .. }
     if !scrolls {
         e.scroll = act.seen
@@ -269,10 +290,7 @@ pub fn Editor.apply(mut e: kit.Editor, move act: kit.EditAct) -> kit.Edited {
             kit.Edited { changed: e.put(from, to, text, typed) }
         }
         .Select { anchor, caret } => {
-            let n = e.text.len()
-            e.anchor = std.num.min<u64>(anchor, n)
-            e.caret = std.num.min<u64>(caret, n)
-            e.typing = false
+            e.set_selection(anchor, caret)
             kit.Edited {}
         }
         .Press { at, clicks, extend } => {
@@ -391,7 +409,7 @@ pub struct EditorLook {
 }
 
 /// How tall `editor` draws `e`.
-pub fn editor_height<Msg>(mut v: ui.View<Msg>, e: kit.Editor, look: kit.EditorLook) -> f32 {
+pub fn editor_height<Msg>(mut v: ui.View<Msg>, e: kit.TextEdit, look: kit.EditorLook) -> f32 {
     let wrap = kit.Wrap { width: std.num.max<f32>(look.width - look.pad * 2.0, 1.0), anywhere: true }
     let shown = shown_text(e)
     let none: Vec<kit.Span> = []
@@ -401,7 +419,7 @@ pub fn editor_height<Msg>(mut v: ui.View<Msg>, e: kit.Editor, look: kit.EditorLo
 }
 
 /// The words with what is being composed set in at the caret.
-fn shown_text(e: kit.Editor) -> str {
+priv fn shown_text(e: kit.TextEdit) -> str {
     if e.preedit.is_empty() { return e.text.clone() }
     let r = e.selection()
     let head: view str = e.text[0..r.from]
@@ -413,9 +431,9 @@ fn shown_text(e: kit.Editor) -> str {
 /// scrolls, shows `placeholder` while empty, and edits as a text box does (the arrows with
 /// Shift and by word, Home and End, a double press for a word and a triple for a line, undo,
 /// cut, copy and paste, an input method's composing). `wrap` makes the message for an `EditAct`;
-/// hand each to `Editor.apply`. Keys of your own (`v.on_key(.Enter, cmd, post)`) go straight
+/// hand each to `TextEdit.apply`. Keys of your own (`v.on_key(.Enter, cmd, post)`) go straight
 /// after this call and are heard first.
-pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.Editor, look: kit.EditorLook, wrap: |move kit.EditAct| -> Msg) {
+pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, look: kit.EditorLook, wrap: |move kit.EditAct| -> Msg) {
     let ty = look.ty
     let lh = ty.line_height()
     let pad = look.pad
@@ -465,6 +483,7 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.Editor, loo
     let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, pressed_border: .None, ..shell })
     v.row(key, ui.Box { w: .Fixed(look.width), h: .Fixed(view_h + pad * 2.0), style: st }) { mut v =>
         let y = pad - scroll
+        v.edit_cursor(ui.Rect.new(pad + cx, y + cline.to_f32() * lh + 1.0, 1.5, lh - 2.0))
         if shown.is_empty() {
             let _ = v.paint_text(look.placeholder, ui.PaintText { at: ui.Rect.new(pad, pad, inner, lh), color: p.tertiary, font: ty.font() })
         } else {
@@ -548,11 +567,8 @@ fn go_to(extend: bool, anchor: u64, to: u64) -> Option<kit.EditKind> {
 /// What was typed or pasted, as a text box keeps it: line ends as "\n" alone, no other controls.
 fn clean_typed(text: str) -> str {
     let out: str = ""
-    for i in 0u64..text.len() {
-        let b = text.byte(i)
-        if b == 13u8 { continue }
-        if b < 32u8 && b != 10u8 && b != 9u8 { continue }
-        out.push_byte(b)
+    for c in text.chars() {
+        if c >= ' ' || c == '\n' || c == '\t' { out.push_char(c) }
     }
     move out
 }

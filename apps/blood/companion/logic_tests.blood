@@ -37,8 +37,12 @@ test "shell commands are denied everywhere, and other folders to a Notion page" 
     // A folder whose name only starts the same is the user's own.
     assert !about_notion("$NOTION-notes", NOTION)
     assert about_notion("$NOTION/", NOTION) && about_notion(NOTION, NOTION)
+    // ".." isn't followed, so a path that leaves the folder by it stays read-only.
+    assert about_notion("$NOTION/a/../../docs", NOTION) && about_notion("/$NOTION//a/./b", NOTION)
     // Without the folder's name nothing is edited, rather than everything.
-    assert about_notion("/docs", "")
+    for directory in ["/docs", "/", "docs", ""] { assert about_notion(directory, "") }
+    let rules = session_permissions("/docs", "")
+    assert rules.any({ r => r.action == "edit" && r.effect == "deny" }) && !rules.any({ r => r.effect == "ask" })
 }
 
 test "prefixes the prompt with what the user is viewing" {
@@ -115,4 +119,11 @@ test "the instructions are the Rust app's, to the letter" {
     // Lengths in bytes of `INSTRUCTIONS` and `NOTION_INSTRUCTIONS` in `logic.rs`.
     assert INSTRUCTIONS.len() == 792
     assert NOTION_INSTRUCTIONS.len() == 668
+}
+
+test "a folder holds what is in it by whole names, however it's written" {
+    assert data.paths.starts_with("/docs/guide/a.md", "/docs/") && data.paths.starts_with("/docs", "/docs")
+    assert !data.paths.starts_with("/docs-old/a.md", "/docs") && !data.paths.starts_with("docs/a.md", "/docs")
+    // ".." is a name like any other here: only a normalized path says where it is.
+    assert data.paths.strip_prefix("/docs/../etc", "/docs") == .Some("../etc")
 }

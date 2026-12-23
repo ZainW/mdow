@@ -1,0 +1,167 @@
+namespace companion.claude
+
+priv layer Quiet: companion.acp.Wake {
+    fn notify() {}
+}
+
+test "a fake Claude checks startup, control framing and a read permission" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?.set("CLAUDECODE", "1")?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = companion.acp.scripted(.Claude, """
+                test -z "$$CLAUDECODE" && test "$$CLAUDE_AGENT_SDK_CLIENT_APP" = Mdow && test "$$NO_COLOR" = 1 || exit 1
+                test "$$PWD" = "$$HOME" || exit 2
+                case "$$*" in
+                    *'--permission-prompt-tool stdio --permission-mode default --tools Read,Glob,Grep,Edit,Write --setting-sources= --strict-mcp-config'*'--session-id='*'--append-system-prompt'*) ;;
+                    *) exit 3 ;;
+                esac
+                read -r hello
+                case "$$hello" in *control_request*mdow_1*initialize*) ;; *) exit 4 ;; esac
+                echo '{"type":"control_response","response":{"request_id":"mdow_1","subtype":"success","response":{"models":[{"value":"default"}]}}}'
+                echo '{"type":"control_request","request_id":"can-read","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file_path":"note.md"}}}'
+                read -r decision
+                case "$$decision" in *control_response*can-read*allow*updatedInput*note.md*) ;; *) exit 5 ;; esac
+                echo '{"type":"assistant","message":{"id":"ok","content":[{"type":"text","text":"allowed"}]}}'
+                """, dir.path(), false, [], 3)
+            assert events.len() == 3
+            assert events[0] is .Reply { key: 1, result: .Ok(v), .. } && companion.json.word(v, "sessionId").len() == 36 &&
+                companion.acp.models_in(v) == [("default", "default")]
+            assert events[1] is .Event { key: 1, event: .Update(u) } && u.encode().contains("allowed")
+            assert events[2] is .Exited(1)
+        }
+    }
+}
+
+test "control errors leave options alone and a successful switch drops unsupported effort" {
+    let c = companion.acp.Client { agent: .Claude, ready: true, claude: .{ id: "t", key: 8, effort: "low" } }
+    let out = companion.acp.Output {}
+    let (method, params) = companion.acp.set_option("t", "effort", "high")
+    c.request(.{ to: .{ key: 8, ticket: 7 }, method, params }, mut out)
+    assert out.lines[0].contains("apply_flag_settings") && out.lines[0].contains("effortLevel")
+    let failure = c.line(r#"{"type":"control_response","response":{"request_id":"mdow_1","subtype":"error","error":"login required"}}"#)
+    assert failure.landed[0] is .Reply { ticket: 7, result: .Err(e), .. } && e == companion.agents.Agent.Claude.sign_in()
+    assert c.claude.effort == "low"
+    let (model, value) = companion.acp.set_model("t", [], "other")
+    c.request(.{ to: .{ key: 8, ticket: 8 }, method: model, params: value }, mut out)
+    assert out.lines[1].contains("set_model") && c.claude.model == "default"
+    let ok = c.line(r#"{"type":"control_response","response":{"request_id":"mdow_2","subtype":"success"}}"#)
+    assert ok.landed[0] is .Reply { ticket: 8, result: .Ok(_), .. }
+    assert c.claude.model == "other" && c.claude.effort.is_empty()
+}
+
+test "edits become diffs and tools get kinds" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("note.md")?
+        let folder = dir.path()
+        std.sys.write_text(path, "Teh cat. Teh mat.\n")?
+        let edit = companion.json.object([("file_path", .Str(path.clone())), ("old_string", .Str("Teh")), ("new_string", .Str("The"))])
+        let d = diff("Edit", edit, folder) ?? .Null
+        assert companion.json.word(d, "newText") == "The cat. Teh mat.\n"
+        assert companion.json.word(d, "oldText") == "Teh cat. Teh mat.\n"
+        let every = companion.acp.extended(edit, [("replace_all", .Bool(true))])
+        assert companion.json.word(diff("Edit", every, folder) ?? .Null, "newText") == "The cat. The mat.\n"
+        let new = companion.json.object([("file_path", .Str(dir.join("new.md")?)), ("content", .Str("Hi\n"))])
+        assert (diff("Write", new, folder) ?? .Null).get("oldText")?.is_null()
+        assert describe("Grep", std.json.Value.parse(r#"{"pattern":"cat"}"#)?) == ("search", "Search for cat")
+        assert describe("Bash", companion.json.object([])).0 == "other"
+        assert inside(edit, folder)
+        assert inside(std.json.Value.parse(r#"{"pattern":"*.md"}"#)?, folder)
+        assert !inside(std.json.Value.parse(r#"{"file_path":"/etc/hosts"}"#)?, folder)
+        assert !inside(std.json.Value.parse(r#"{"file_path":"../../.zshrc"}"#)?, folder)
+        let multi = std.json.Value.parse(r#"{"file_path":"note.md","edits":[{"old_string":"Teh","new_string":"The"},{"old_string":"The cat","new_string":"A cat"}]}"#)?
+        assert companion.json.word(diff("MultiEdit", multi, folder) ?? .Null, "newText") == "A cat. Teh mat.\n"
+    }
+}
+
+test "an edit to a crlf file shows its change" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("note.md")?
+        std.sys.write_text(path, "# Note\r\n\r\nTeh cat.\r\nSat.\r\n")?
+        let edit = companion.json.object([("file_path", .Str(path)), ("old_string", .Str("Teh cat.\nSat.")), ("new_string", .Str("The cat.\nSat."))])
+        let d = diff("Edit", edit, dir.path()) ?? .Null
+        let (_, add, del) = companion.acp.unified_diff("note.md", companion.json.word(d, "oldText"), companion.json.word(d, "newText"))
+        assert add == 1 && del == 1
+    }
+}
+
+priv fn prompt(ticket: u64) -> companion.acp.Request {
+    .{ to: .{ key: 8, ticket }, method: "session/prompt", params: companion.json.object([("sessionId", .Str("t"))]) }
+}
+
+test "a stopped turns result doesnt end the next" {
+    let c = companion.acp.Client { agent: .Claude, ready: true, claude: .{ id: "t", key: 8 } }
+    let out = companion.acp.Output {}
+    c.request(prompt(1), mut out)
+    c.cancel(8, false, mut out)
+    assert out.lines[1].contains("interrupt")
+    c.request(prompt(2), mut out)
+    assert out.landed[0] is .Reply { ticket: 1, result: .Err(_), .. }
+    assert c.line(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"late"}}}"#).landed.is_empty()
+    assert c.claude.streamed.is_empty()
+    assert c.line(r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#).landed.is_empty()
+    let last = c.line(r#"{"type":"result","subtype":"success","stop_reason":"end_turn"}"#)
+    assert last.landed[0] is .Reply { ticket: 2, result: .Ok(r), .. } && companion.json.word(r, "stopReason") == "end_turn"
+}
+
+test "options follow the model" {
+    let s = State { models: [
+        std.json.Value.parse(r#"{"value":"default","displayName":"Default (recommended)","supportedEffortLevels":["low","xhigh"]}"#)?,
+        std.json.Value.parse(r#"{"value":"claude-haiku-4-5","displayName":"Haiku 4.5"}"#)?
+    ] }
+    assert companion.acp.efforts(options(s)) is .Some((_, effort)) && effort.values[1].name == "Extra high"
+    s.model = "claude-haiku-4-5"
+    assert options(s).len() == 1
+    assert companion.acp.models_in(companion.json.object([("configOptions", companion.acp.list(options(s)))])).len() == 2
+}
+
+test "streamed text is not replayed and tool results include the output" {
+    let c = companion.acp.Client { agent: .Claude, ready: true, claude: .{ id: "t", key: 8 } }
+    let _ = c.line(r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"a"}}}"#)
+    let chunk = c.line(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}"#)
+    assert chunk.landed[0] is .Event { key: 8, event: .Update(u) } && companion.json.word(u, "sessionUpdate") == "agent_message_chunk"
+    let tool = c.line(r#"{"type":"assistant","message":{"id":"a","content":[{"type":"text","text":"hello"},{"type":"tool_use","name":"Read","id":"r","input":{"file_path":"a.md"}}]}}"#)
+    assert tool.landed.len() == 1 && tool.landed[0] is .Event { event: .Update(u), .. } && companion.json.word(u, "kind") == "read"
+    let result = c.line(r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":[{"text":"a"},{"text":"b"}]}]}}"#)
+    assert result.landed[0] is .Event { event: .Update(u), .. } && u.encode().contains("a\\nb")
+    assert c.line(r#"{"type":"assistant","parent_tool_use_id":"sub","message":{"content":[{"type":"text","text":"skip"}]}}"#).landed.is_empty()
+}
+
+test "edits wait for review, reads run and outside paths are denied without preview" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.join("docs")?
+        std.sys.Fs.make_dir_all(d)?
+        std.sys.write_text(dir.join("outside")?, "private")?
+        std.sys.Fs.symlink(dir.join("outside")?, "$d/link")?
+        let c = companion.acp.Client { agent: .Claude, ready: true, claude: .{ id: "t", key: 8, directory: d } }
+        c.sessions.insert(8, "t")
+        for path in ["../outside", "link", "/etc/hosts"] {
+            let msg = std.json.Value.parse("""
+                {"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"$path"}}}
+                """)?
+            let out = companion.acp.Output {}
+            permission(mut c, msg, mut out)
+            assert out.lines[0].contains(DECLINED_BY_MDOW)
+            assert out.landed[0] is .Event { event: .Update(u), .. } && !u.encode().contains("private") && u.encode().contains("mdow_declined")
+        }
+        let ask = c.line(r#"{"type":"control_request","request_id":"w","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"x","content":"preview"}}}"#)
+        let out = companion.acp.Output {}
+        c.inspect(ask.checks[0], mut out)
+        assert out.lines.is_empty() && out.landed[0] is .Event { event: .Permission { call, .. }, .. } && call.encode().contains("newText")
+        let id = std.json.Value.parse(r#"{"session":"t","request":"w"}"#)?
+        c.respond(id, [], false, mut out)
+        assert out.lines[0].contains(DECLINED_BY_USER)
+        c.respond(id, [], true, mut out)
+        assert out.lines.len() == 1
+        let read = c.line(r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file_path":"x"}}}"#)
+        c.inspect(read.checks[0], mut out)
+        assert out.lines[1].contains(r#""behavior":"allow""#) && out.lines[1].contains("updatedInput")
+    }
+}

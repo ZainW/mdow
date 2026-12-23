@@ -1,6 +1,7 @@
 Package {
     name: "notion"
     deps: [
+        Dep { name: "data", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }
         Dep { name: "doc" }
         Dep { name: "md" }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

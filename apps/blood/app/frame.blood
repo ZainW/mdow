@@ -1,11 +1,270 @@
 /// The window: a header with tabs and actions, the sidebar, and the document on a card of paper, with find floating over it.
 namespace mdow.frame
 
-pub enum Msg { None }
+pub enum Msg {
+    Tab(kit.TabAct)
+    /// The edge between the sidebar and the card.
+    Edge(kit.SplitAct)
+    /// The line between the panes of a split.
+    Split(kit.SplitAct)
+    /// A press in a pane, which gives it the keyboard's commands.
+    Pane(u64)
+    More(ui.Rect)
+    FindEdit(kit.EditAct)
+    FindStep(bool)
+    FindClose
+}
+
+const HEADER: f32 = 40.0
+/// The gap between the window's edge and the card.
+const GUTTER: f32 = 8.0
+const EDGE: f32 = 8.0
+/// The window's buttons at either end of the header, and the gaps round the tabs.
+const LEADING: f32 = 96.0
+const TRAILING: f32 = 96.0
+const PANE_MIN: f32 = 200.0
+
+/// How wide the tab strip is in a window `w` wide.
+fn strip_width(w: f32) -> f32 { std.num.max(w - LEADING - TRAILING - 16.0, 0.0) }
+
+/// The width the companion is drawn at.
+pub fn companion_width(s: mdow.App) -> f32 {
+    std.f32.round(std.num.clamp(s.companion.width, companion.MIN_WIDTH, companion_max_width(s)))
+}
+
+/// The most it may take of the window.
+pub fn companion_max_width(s: mdow.App) -> f32 {
+    let sidebar: f32 = if s.sidebar_shown() { s.prefs.sidebar_width } else { 0.0 }
+    std.f32.round(std.num.clamp(s.window_width - sidebar - companion.MIN_CARD, companion.MIN_WIDTH, companion.MAX_WIDTH))
+}
+
+priv fn companion_shown(s: mdow.App) -> bool { s.companion.open && !(s.themes.is_some() && s.companion_hides_sidebar()) }
+
+/// The card's width in a window `w` wide.
+fn card_width(s: mdow.App, w: f32) -> f32 {
+    let left = if s.sidebar_shown() || s.themes.is_some() { s.sidebar_width() + EDGE } else { GUTTER }
+    let right = GUTTER + (if companion_shown(s) { companion_width(s) } else { 0.0 })
+    std.num.max(w - left - right, 0.0)
+}
+
+priv fn edge_limits(s: mdow.App) -> kit.SplitLimits {
+    let (min, _) = data.prefs.SIDEBAR_WIDTHS
+    kit.SplitLimits { min, max: s.sidebar_max_width() }
+}
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
-    match m { .None => {} }
+    match move m {
+        .Tab(act) => match s.tab_drag.apply(act) {
+            .Nothing => {}
+            .Select(i) => s.select_tab(i)
+            .Close(i) => s.close_tab(i, mut tx)
+            .New => s.run(mut g, .NewTab, mut tx)
+            .Reorder { from, to } => s.move_tab(from, to)
+        }
+        .Edge(act) => {
+            let limits = edge_limits(s)
+            match s.edge_drag.apply(act, s.sidebar_width(), limits) {
+                .Nothing => {}
+                .Live(w) => s.prefs.sidebar_width = w
+                .Restore(_) => s.prefs.sidebar_width = g.prefs.get().sidebar_width
+                .Save(w) => s.prefs = g.prefs.update { mut p => p.sidebar_width = w }
+                .Default => s.prefs = g.prefs.update { mut p => p.sidebar_width = 240.0 }
+            }
+        }
+        .Split(act) => {
+            let limits = kit.split_limits(card_width(s, s.window_width), PANE_MIN, PANE_MIN)
+            let at = s.tab().split
+            match s.split_drag.apply(act, at, limits) {
+                .Nothing => {}
+                .Live(r) | .Restore(r) | .Save(r) => s.tab_mut { mut t => t.split = r }
+                .Default => s.tab_mut { mut t => t.split = 0.5 }
+            }
+        }
+        .Pane(id) => s.focus_pane(id)
+        .More(at) => mdow.popups.more(g, mut s, at)
+        .FindEdit(act) => {
+            let done = kit.Edited {}
+            if s.find is .Some(f) { done = f.query.apply(move act) }
+            if done.changed { s.find_changed() }
+            if !done.copy.is_empty() { tx.copy_text(move done.copy) }
+        }
+        .FindStep(forward) => s.find_step(forward)
+        .FindClose => s.leave_find(mut tx)
+    }
 }
 
 /// Everything in the window `s`: its panel, or its header, sidebar, card and what floats over them.
-pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {}
+pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
+    let p = s.palette(g)
+    let pal = p.kit()
+    let size = v.vp()
+    let ground = v.style(ui.Style { bg: .Some(p.chrome) })
+    v.stack("kit-root", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        if s.panel is .Some(kind) {
+            v.col("window", ui.Box { w: .Fill, h: .Fill }) { mut v => mdow.sheets.window_view(g, s, kind, p, mut v) }
+        } else {
+            v.col("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                header(g, s, p, pal, size.w, mut v)
+                v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v => body(g, s, p, pal, size, mut v) }
+            }
+            kit.toasts(mut v, pal, s.toasts)
+            if s.quick_open is .Some(q) { mdow.quick_open.view(g, s, q, p, size.h, mut v) }
+            if s.sheet is .Some(sheet) { mdow.sheets.view(g, s, sheet, p, size.h, mut v) }
+            mdow.zoom.view(g, s, p, mut v)
+        }
+        if s.popup is .Some(popup) {
+            kit.popup_menu(mut v, pal, "popup", "Menu", popup.menu, 0.0) { act => mdow.Msg.Popup(act) }
+        }
+        kit.tips(mut v, pal, s.tips)
+    }
+    v.on_window_key { k => Option.Some(mdow.Msg.Key(k.key, k.mods, k.repeat)) }
+}
+
+/// One of the header's buttons: `keys` as `data.platform.keys` takes them.
+priv fn button(s: mdow.App, pal: kit.Pal, key: str, glyph: kit.Icon, label: str, keys: str, on: bool, enabled: bool, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>) {
+    let caps: Vec<str> = if keys.is_empty() { [] } else { data.platform.keycaps(keys) }
+    kit.chrome_button(mut v, pal, key, kit.ChromeButton { icon: .Some(glyph), icon_size: 17.0, title: label.clone(), on, enabled, keys_said: said(caps) }, move msg)
+    kit.tip(mut v, s.tips, label, caps) { move act => mdow.Msg.Tip(move act) }
+}
+
+/// A shortcut as a screen reader hears it: "Ctrl+K".
+priv fn said(caps: [str]) -> str {
+    let out = ""
+    for cap in caps {
+        if !out.is_empty() { out.push("+") }
+        out.push(cap)
+    }
+    out
+}
+
+priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width: f32, mut v: ui.View<mdow.Msg>) {
+    v.row("header", ui.Box { w: .Fill, h: .Fixed(HEADER), gap: 8.0, align: .Center }) { mut v =>
+        v.row("leading", ui.Box { w: .Fixed(LEADING), h: .Fixed(28.0), gap: 2.0, align: .Center, pad: ui.Insets { left: GUTTER } }) { mut v =>
+            let shown = s.sidebar_shown()
+            button(s, pal, "sidebar-toggle", kit.icons.SIDEBAR, if shown { "Hide Sidebar" } else { "Show Sidebar" }, "mod+ctrl+s", shown, true, .Run(.ToggleSidebar), mut v)
+            button(s, pal, "back", kit.icons.BACK, "Back", "mod+[", false, s.can_go(false), .Run(.Back), mut v)
+            button(s, pal, "forward", kit.icons.FORWARD, "Forward", "mod+]", false, s.can_go(true), .Run(.Forward), mut v)
+        }
+        let items: Vec<kit.TabItem> = []
+        let pending = s.companion.pending_review_paths()
+        for t in s.tabs {
+            let page = false
+            let waiting = false
+            if t.path() is .Some(path) {
+                page = g.notion.page_id(path).is_some()
+                waiting = pending.any({ q => q == path })
+            }
+            items.push(kit.TabItem { id: "t-${t.id}", title: t.title(), icon: .Some(if page { kit.icons.NOTION } else { kit.icons.DOC }), attention: waiting })
+        }
+        v.col("tabs", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+            kit.tab_strip(mut v, pal, "tabs", items, "t-${s.tab().id}", s.tab_drag, strip_width(width), true) { act => mdow.Msg.Frame(.Tab(act)) }
+        }
+        v.row("trailing", ui.Box { w: .Fixed(TRAILING), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
+            button(s, pal, "quick-open", kit.icons.SEARCH, "Quick Open", "mod+k", s.quick_open.is_some(), true, .Run(.QuickOpen), mut v)
+            button(s, pal, "companion", kit.icons.CHAT, if s.companion.open { "Hide Companion" } else { "Show Companion" }, "mod+alt+0", s.companion.open, true, .Run(.ToggleCompanion), mut v)
+            button(s, pal, "more", kit.icons.MORE, "More Actions", "", false, s.here().doc.is_some(), .Frame(.More(ui.Rect.new(width - 36.0, 6.0, 28.0, 28.0))), mut v)
+        }
+    }
+}
+
+priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: ui.Size, mut v: ui.View<mdow.Msg>) {
+    let beside = s.sidebar_shown() || s.themes.is_some()
+    if beside {
+        // The theme picker takes the sidebar's place, so the document it dresses is never under it.
+        v.col("sidebar-slot", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill }) { mut v =>
+            if s.themes is .Some(picker) { mdow.themes.view(g, s, picker, p, size.h, mut v) }
+            else { mdow.sidebar.view(g, s, p, mut v) }
+        }
+        kit.panel_edge(mut v, pal, "sidebar-resize", s.sidebar_width(), kit.EdgeLook { label: "Sidebar width" }) { act => mdow.Msg.Frame(.Edge(act)) }
+    }
+    let width = card_width(s, size.w)
+    v.col("card-column", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: if beside { 0.0 } else { GUTTER }, right: GUTTER, bottom: GUTTER } }) { mut v =>
+        card(g, s, p, pal, ui.Size { w: width, h: std.num.max(size.h - HEADER - GUTTER, 0.0) }, mut v)
+    }
+    if companion_shown(s) {
+        v.col("companion-slot", ui.Box { w: .Fixed(companion_width(s)), h: .Fill }) { mut v => mdow.companion_view.panel(g, s, p, mut v) }
+    }
+}
+
+priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: ui.Size, mut v: ui.View<mdow.Msg>) {
+    let sheet = v.style(ui.Style {
+        bg: .Some(p.paper), radius: p.radius, border_w: 1.0, border: .Some(p.line)
+        shadow_dy: 1.0, shadow_blur: 3.0, shadow_alpha: p.shadow.a * 0.5
+    })
+    v.stack("card", ui.Box { w: .Fill, h: .Fill, style: sheet }) { mut v =>
+        // The clip is on a box inside: on the card itself it would cut the card's shadow off.
+        let clip = v.style(ui.Style { clip_children: true, radius: p.radius })
+        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+            let tab: view mdow.Tab = s.tab()
+            if tab.panes.len() < 2 { pane(g, s, 0, size, p, pal, mut v) } else {
+                let limits = kit.split_limits(size.w, PANE_MIN, PANE_MIN)
+                let at = std.num.clamp(tab.split, limits.min, limits.max)
+                // Less the 1 point divider between them.
+                kit.split_pane(mut v, pal, "split", tab.split, limits, { act => mdow.Msg.Frame(.Split(act)) },
+                    { mut v => pane(g, s, 0, ui.Size { w: (size.w - 1.0) * at, h: size.h }, p, pal, mut v) },
+                    { mut v => pane(g, s, 1, ui.Size { w: (size.w - 1.0) * (1.0 - at), h: size.h }, p, pal, mut v) })
+            }
+        }
+    }
+}
+
+/// Find's matches in pane `id`, or `none`.
+priv fn matches(s: mdow.App, id: u64, none: Vec<reader.Match>) -> view Vec<reader.Match> from { s, none } {
+    if s.find is .Some(f) && f.pane == id { f.matches } else { none }
+}
+
+/// Pane `i` of the tab in front, `size` big.
+priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette, pal: kit.Pal, mut v: ui.View<mdow.Msg>) {
+    let tab: view mdow.Tab = s.tab()
+    let here: view mdow.Pane = tab.panes[i]
+    let id = here.id
+    v.stack("pane-$id", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if here.doc is .Some(d) {
+            let none: Vec<reader.Match> = []
+            let page = reader.Page {
+                pane: id, width: size.w, height: size.h, prefs: s.prefs, style: s.read_style()
+                list: here.list, selection: s.selection, media: s.media
+                matches: matches(s, id, none)
+                current: if s.find is .Some(f) && f.pane == id { f.current } else { .None }
+                copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }
+                zoomed: if s.zoomed is .Some(z) && z.pane == id { .Some((z.row, z.index)) } else { .None }
+            }
+            v.scope("doc", |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
+                if d.error is .Some(kind) { mdow.pages.unreadable(g, d, kind, page, p, mut v) }
+                else { reader.document(d, page, p, mut v) }
+            }
+        } else { mdow.welcome.view(g, s, p, size.h, mut v) }
+        if tab.panes.len() > 1 && i == tab.focused() {
+            let line = v.style(ui.Style { bg: .Some(p.accent) })
+            v.col("focused", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: p.radius, right: p.radius, top: 1.0 } }) { mut v =>
+                v.rect("line", ui.Box { w: .Fill, h: .Fixed(2.0), style: line })
+                v.decorative()
+            }
+        }
+        if s.find is .Some(f) && f.pane == id { find_bar(f, size.w, p, pal, mut v) }
+    }
+    if tab.panes.len() > 1 {
+        v.on_input { move e => if e.kind is .Down { button: .Left, .. } { ui.Reply.Send(mdow.Msg.Frame(.Pane(id))) } else { ui.Reply.Pass } }
+    }
+}
+
+/// Find, over the top right corner of a pane `width` wide.
+priv fn find_bar(f: mdow.FindState, width: f32, p: look.Palette, pal: kit.Pal, mut v: ui.View<mdow.Msg>) {
+    v.row("find-bar", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 10.0, right: 14.0 } }) { mut v =>
+        let wide = std.num.clamp(width - 28.0, 160.0, 380.0)
+        let bar = v.style(ui.Style { bg: .Some(p.elevated), radius: p.r(8.0), border_w: 1.0, border: .Some(p.float_line()), shadow_dy: 4.0, shadow_blur: 14.0, shadow_alpha: p.shadow.a })
+        v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(40.0), gap: 4.0, align: .Center, style: bar, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            let look = kit.Field { label: "Find in document", placeholder: "Find", plain: true }
+            kit.text_edit_with(mut v, pal, "find-input", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
+                v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
+                v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))
+            }
+            let n = f.matches.len()
+            let status = if f.query.text.is_empty() { "" } else if n == 0 { "No matches" } else { "${(f.current ?? 0) + 1} of $n" }
+            kit.label(mut v, "status", status, kit.sans(12.0, kit.REGULAR).tabular(), p.tertiary)
+            kit.chrome_button(mut v, pal, "previous", kit.ChromeButton { icon: .Some(kit.icons.CHEVRON_UP), title: "Previous match", enabled: n > 0 }, .Frame(.FindStep(false)))
+            kit.chrome_button(mut v, pal, "next", kit.ChromeButton { icon: .Some(kit.icons.CHEVRON_DOWN), title: "Next match", enabled: n > 0 }, .Frame(.FindStep(true)))
+            kit.chrome_button(mut v, pal, "close", kit.ChromeButton { icon: .Some(kit.icons.CLOSE), title: "Close find" }, .Frame(.FindClose))
+        }
+    }
+}

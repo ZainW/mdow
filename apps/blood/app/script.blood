@@ -62,9 +62,12 @@ pub fn chord(text: str) -> Option<(ui.KeyIn, ui.Mods)> {
         "down" => .Down
         "f5" => .F { n: 5 }
         one => {
-            let chars = one.chars()
-            if chars.len() != 1 { return .None }
-            .Char { ch: chars[0] }
+            let first = Option<u32>.None
+            let count = 0u64
+            for c in one.chars() { if first.is_none() { first = .Some(c) }; count += 1 }
+            let .Some(ch) = first else { return .None }
+            if count != 1 { return .None }
+            .Char { ch }
         }
     }
     .Some((key, mods))

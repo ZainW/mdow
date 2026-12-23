@@ -463,6 +463,14 @@ pub extern service WindowHost {
     fn field_offsets(host: u64, text: [u8], size_pt: f32, face: u64, bytes: [u64], mut out: [f32]) -> u64 = "blood_ui_field_offsets"
     fn clipboard_read(host: u64, mut out: [u8]) -> u64 = "blood_ui_clipboard_read"
     fn clipboard_write(host: u64, text: [u8]) -> u64 = "blood_ui_clipboard_write"
+    @target(os: "linux")
+    fn take_drop(host: u64, mut out: [u8]) -> u64 = "blood_ui_take_drop"
+    @target(os: "linux")
+    fn raise(host: u64, token: [u8]) = "blood_ui_raise"
+    @target(os: "linux")
+    fn request_activation_token(host: u64) -> u64 = "blood_ui_request_activation_token"
+    @target(os: "linux")
+    fn take_activation_token(host: u64, mut out: [u8]) -> u64 = "blood_ui_take_activation_token"
     fn measure_text(host: u64, text: [u8], size_pt: f32, weight: u64, family: [u8]) -> f32 = "blood_ui_measure_text"
     /// Fills `out` with `ui.FONT_METRICS_LEN` points (ascent, descent, leading, cap height) of
     /// slot `face` at `size_pt`; returns how many it wrote, zero when the host has no metrics.
@@ -533,6 +541,11 @@ priv fn host_abi_c_protos() -> str {
     for line in std.text.lines(ui.C_for_WindowHost()) {
         if !line.starts_with("extern ") { continue }
         if line == "extern void blood_ui_live_relayout_cb(void);" { continue }
+        if line.starts_with("extern uint64_t blood_ui_take_drop(") { continue }
+        if line.starts_with("extern void blood_ui_raise(") { continue }
+        if line.starts_with("extern uint64_t blood_ui_request_activation_token(") { continue }
+        if line.starts_with("extern uint64_t blood_ui_take_activation_token(") { continue }
+        if line.starts_with("extern uint64_t blood_ui_set_app_id(") { continue }
         let s: str = std.text.replace(line, "blood_cfn_t on_live", "UiLiveEventFn on_live")
         out.push(std.text.replace(s, ", size_t ", ", uint64_t "))
         out.push("\n")

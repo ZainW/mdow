@@ -1,0 +1,105 @@
+namespace reader
+
+
+test "reload keeps row names on both sides of an edit" {
+    let old = of_text("One\n\nTwo\n\nTwo\n\nThree")
+    let new = of_text("**ONE**\n\nTwo\n\nThree").keeping(.Some(old))
+    assert new.rows == [0, 1, 3]
+    let new = of_text("One\n\nTwo\n\nNew\n\nThree").keeping(.Some(new))
+    assert new.rows == [0, 1, 4, 3]
+    let new = of_text("Zero\n\nOne\n\nTwo\n\nNew\n\nThree\n\nFour").keeping(.Some(new))
+    assert new.rows == [5, 0, 1, 4, 3, 6]
+}
+
+test "find stops at its limit" {
+    for query in ["a", "é"] {
+        let d = of_text("${query.repeat(500_000)}\n")
+        let found = find(mut d, query)
+        assert found.len() == FIND_LIMIT
+        assert found.cap() < 20_000
+    }
+}
+
+test "find reads each piece of a text where it is" {
+    let d = of_text("Café `run` Cafe\n\nstraße STRASSE\n")
+    let at = find(mut d, "cafe")
+    assert at.len() == 2
+    assert at[0].range == doc.Range { start: 0, end: 5 }
+    // The thin spaces around inline code are in the text and take three bytes each.
+    assert at[1].range == doc.Range { start: 16, end: 20 }
+    let at = find(mut d, "strasse")
+    assert at.len() == 2 && at[0].row == 1 && at[0].range == doc.Range { start: 0, end: 7 }
+}
+
+test "narrow panes keep their text inside" {
+    let prefs = data.prefs.Prefs {}
+    for width in [160.0f32, 190.0f32, 240.0f32, 300.0f32, 384.0f32] {
+        let (side, column) = measure(prefs, width)
+        assert 2.0 * side + column <= width
+    }
+    assert measure(prefs, 1000.0).0 == SIDE
+    assert measure(prefs, 384.0) == (20.0, 344.0)
+    assert measure(prefs, 1000.0).1 == 720.0
+}
+
+priv fn st(column: f32) -> ReadStyle { ReadStyle { size: 16.0, line: 1.6, column } }
+
+test "headings shrink to a narrow column but not under the text" {
+    assert st(640.0).fitted_heading_size(1) == 32.0
+    assert st(159.0).fitted_heading_size(1) == 23.0
+    assert st(60.0).fitted_heading_size(1) == 16.0
+}
+
+test "find reaches into closed details" {
+    let d = doc.parse_markdown("<details>\n<summary>Outer</summary>\n\nfirst\n\n<details open><summary>Inner</summary>needle</details>\n\n</details>\n", "/a.md")
+    let found: Vec<str> = []
+    texts(d.blocks[0], mut found)
+    assert found == ["Outer", "first", "Inner", "needle"]
+    assert details_around(d.blocks[0], 3) == [(2, true), (1, false)]
+    assert details_around(d.blocks[0], 0).is_empty()
+
+    // Thousands of unclosed details nest only so deep, so walking them can't overflow.
+    let deep = doc.parse_markdown("${"<details>\n".repeat(20_000)}needle\n", "/a.md")
+    let found: Vec<str> = []
+    for b in deep.blocks { texts(b, mut found) }
+    let any = false
+    for t in found { any = any || t.contains("needle") }
+    assert any
+}
+
+test "a copy of all of it is the document as text" {
+    let d = doc.parse_markdown("# One\n\n- a\n- b\n\n![x](x.png)\n\nLast **bold**\n", "/a.md")
+    assert plain_text(d) == "One\na\nb\nLast bold"
+    let last = d.blocks.len() - 1
+    assert whole_document(d, (0, 0), (last, 9))
+    assert !whole_document(d, (0, 1), (last, 9))
+    assert !whole_document(d, (0, 0), (last, 8))
+    // A list's rows don't say which text an end is in.
+    let list = doc.parse_markdown("- a\n- b\n", "/a.md")
+    assert !whole_document(list, (0, 0), (0, 1))
+}
+
+test "pictures keep their numbers inside closed details" {
+    let d = of_text("![a](a.png)\n\n<details>\n<summary>More</summary>\n\n![b](b.png)\n\n</details>\n")
+    assert every_picture(d, 7).len() == 1
+    let closed = d.doc.blocks.len() - 1
+    assert picture_count(d.doc.blocks[closed]) == 1
+    d.toggled.insert(1)
+    let all = every_picture(d, 7)
+    assert all.len() == 2 && all[1].0 == Zoomed { pane: 7, row: closed, index: 0 }
+    assert image(d, all[1].0) is .Some(i) && i.alt == "b"
+    assert image(d, Zoomed { pane: 7, row: closed, index: 1 }).is_none()
+    assert all[1].0.id() == "picture-7-$closed-0"
+}
+
+test "a row's name comes back out of its key" {
+    assert row_name(row_key(3, 41)) == .Some(41)
+    assert row_name("rows").is_none()
+}
+
+test "pictures in a line keep to it" {
+    assert reader.blocks.inline_size((90.0, 20.0), 24.0, 600.0) == (90.0, 20.0)
+    assert reader.blocks.inline_size((40.0, 40.0), 24.0, 600.0) == (24.0, 24.0)
+    assert reader.blocks.inline_size((200.0, 100.0), 24.0, 600.0) == (200.0, 100.0)
+    assert reader.blocks.inline_size((1200.0, 300.0), 24.0, 600.0) == (600.0, 150.0)
+}

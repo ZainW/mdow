@@ -1,0 +1,19 @@
+namespace reader.table
+
+priv fn total(xs: [f32]) -> f32 {
+    let n: f32 = 0.0
+    for x in xs { n += x }
+    n
+}
+
+test "table columns take their content width" {
+    // Room for everything: each column as wide as its content on one line.
+    assert column_widths([40.0, 60.0], [80.0, 100.0], 400.0) == [80.0, 100.0]
+    // Too narrow even for the longest words: the table keeps them and scrolls.
+    assert column_widths([300.0, 300.0], [900.0, 400.0], 500.0) == [300.0, 300.0]
+    // In between: the short column keeps its line and the prose column wraps in the rest.
+    assert column_widths([50.0, 100.0], [60.0, 1000.0], 500.0) == [60.0, 440.0]
+    // Long columns share by how much more they want.
+    let w = column_widths([100.0, 100.0], [300.0, 700.0], 500.0)
+    assert total(w) <= 500.0 && w[1] > w[0] && w[0] > 100.0
+}

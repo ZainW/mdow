@@ -1,0 +1,99 @@
+namespace notion.markdown
+
+priv const ID: str = "0123456789abcdef0123456789abcdef"
+
+priv fn text(source: str) -> str {
+    let lib = notion.library.Library.new()
+    lib.add([notion.library.Entry { id: ID, title: "Known page" }])
+    convert(source, Context { page_url: "https://www.notion.so/page", title_of: lib }).text
+}
+
+// Rust's manual file converter, with both paths confined to the fixture.
+test "convert_a_file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let input = dir.join("source.md")?
+        let output = dir.join("page.md")?
+        std.sys.write_text(input, "## Notes\r\n\r\n<mention url=\"https://www.notion.so/$ID\"/>\r\n")?
+        let lib = notion.library.Library.new()
+        let cx = Context { page_url: "https://www.notion.so/page", title_of: lib }
+        std.sys.write_text(output, convert(std.sys.Fs.read_text(input)?, cx).text)?
+        assert std.sys.Fs.read_text(output)? == "## Notes\n\n[Notion page](https://www.notion.so/$ID)\n"
+    }
+}
+
+test "plain_markdown_stays_as_it_is" {
+    let plain = "## Why\n\nSome **bold** text, `a <callout> b` and $$x < y$$.\n\n- [x] Done\n  - Nested\n- [ ] Not\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```html\n<callout>\n\n\nkept\n</callout>\n```\n\n$$$$\nx < y\n$$$$\n\n> Quoted\n"
+    assert text(plain) == plain
+}
+
+test "callouts_keep_their_icon_colour_and_children" {
+    assert text("Before\n<callout icon=\"💡\" color=\"yellow_bg\">\nBy **Friday**\n\n- one\n</callout>\nAfter") == "Before\n\n> [!WARNING] 💡\n> By **Friday**\n>\n> - one\n\nAfter\n"
+    assert text("<callout icon=\"icons/pizza_blue\">\nHi\n</callout>") == "> [!NOTE] •\n> Hi\n"
+}
+
+test "toggles_fold_and_toggle_headings_join_the_outline" {
+    assert text("<toggle>\nSee **more**\n\nHidden\n\n<toggle>\nInner\n\nDeep\n</toggle>\n</toggle>") == "<details>\n<summary>See <strong>more</strong></summary>\n\nHidden\n\n<details>\n<summary>Inner</summary>\n\nDeep\n\n</details>\n\n</details>\n"
+    assert text("<toggle heading=\"h2\">\nOptions\n\n- Kafka\n</toggle>") == "## Options\n\n- Kafka\n"
+}
+
+test "mentions_dates_and_colours_read_as_text" {
+    assert text("Ask <mention url=\"user://1\">Sam Lee</mention> by <date start=\"2027-01-05\" />.") == "Ask @Sam Lee by Jan 5, 2027.\n"
+    assert text("<date start=\"2027-01-05\" end=\"2027-02-01\" start-time=\"09:00\" />") == "Jan 5, 2027, 09:00 – Feb 1, 2027\n"
+    let page = ("<mention url=\"https://www.notion.so/$ID\" />")
+    assert text(page) == ("[Known page](https://www.notion.so/$ID)\n")
+    assert text("<span color=\"red\">a <span color=\"blue_bg\">b</span> c</span>") == "a <mark>b</mark> c\n"
+}
+
+test "styled_tables_become_plain_ones" {
+    let table = "<table header-row=\"true\">\n<colgroup><col width=\"10\" /></colgroup>\n<tr color=\"red\">\n<th>A</th>\n<th>B</th>\n</tr>\n<tr>\n<td>x | y</td>\n<td>1<br />2</td>\n</tr>\n</table>"
+    assert text(table) == "| A | B |\n| --- | --- |\n| x \\| y | 1<br>2 |\n"
+    assert text("<table>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</table>") == "|  |  |\n| --- | --- |\n| 1 | 2 |\n"
+}
+
+test "blocks_inside_list_items_stay_inside" {
+    assert text("- Step\n  <callout icon=\"⚠️\" color=\"red_bg\">\n  Careful\n  </callout>\n- Next") == "- Step\n\n  > [!CAUTION] ⚠️\n  > Careful\n\n- Next\n"
+    assert text("<ol type=\"a\">\n<li color=\"red\">\nOne\n\nMore\n</li>\n<li>Two</li>\n</ol>") == "1. One\n\n   More\n2. Two\n"
+    assert text("<todo checked=\"true\" color=\"red\">Done</todo>") == "- [x] Done\n"
+}
+
+test "columns_and_synced_blocks_read_top_to_bottom" {
+    assert text("<columns>\n<column ratio=\"50\">\n### Pros\n\n- Fast\n</column>\n<column>\n### Cons\n</column>\n</columns>") == "### Pros\n\n- Fast\n\n### Cons\n"
+}
+
+test "pictures_that_expire_are_kept_under_one_name" {
+    let url = "https://prod-files-secure.s3.us-west-2.amazonaws.com/a/b/plan.PNG?X-Amz-Signature="
+    let lib = notion.library.Library.new()
+    let cx = Context { page_url: "", title_of: lib }
+    let got = convert("![The plan](${url}1)\n\n![Web](https://x.dev/a.png)", cx)
+    assert got.images.len() == 1
+    let name = got.images[0].1.clone()
+    assert got.images[0].0 == "${url}1" && name.ends_with(".png")
+    assert got.text == "![The plan]($name)\n\n![Web](https://x.dev/a.png)\n"
+    let again = convert("![](${url}2)", cx)
+    assert again.images[0].1 == name
+}
+
+test "a toggle with strikethrough leaves bare addresses alone" {
+    assert text("<toggle>\n~~hey~~ https://url.test\n\nbody\n</toggle>") == "<details>\n<summary><del>hey</del> https://url.test</summary>\n\nbody\n\n</details>\n"
+}
+
+test "what_only_notion_shows_links_there" {
+    assert text("<database url=\"https://www.notion.so/db\">Tasks</database>") == "[Tasks (database in Notion)](https://www.notion.so/db?v=)\n"
+    assert text("<unknown url=\"https://www.notion.so/x\" alt=\"link_preview\" />") == "[See link preview in Notion](https://www.notion.so/x)\n"
+    let file = "<pdf source=\"https://files.notion.so/f/a%20b.pdf?exp=1\"></pdf>"
+    assert text(file) == "[a b.pdf (pdf in Notion)](https://www.notion.so/page)\n"
+    assert text("<bookmark source=\"https://www.example.com/post?x=1\" />") == "[example.com/post](https://www.example.com/post?x=1)\n"
+}
+
+test "stray_and_broken_tags_lose_nothing_else" {
+    assert text("a < b and <https://x.dev>") == "a < b and <https://x.dev>\n"
+    assert text("\\<callout> is text") == "\\<callout> is text\n"
+    assert text("<callout icon=\"x\">\nNever closed") == "Never closed\n"
+    assert text("<future-tag a=\"b\">Kept</future-tag>") == "Kept\n"
+    for broken in ["<", "</", "<a b=", "![", "![a](", "`", "\\", "<table><tr", "[^http", "é<é"]
+    {
+        let _ = text(broken)
+    }
+}

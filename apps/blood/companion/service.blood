@@ -1,0 +1,1313 @@
+/// The companion's service, away from the window's thread.
+///
+/// - The private OpenCode server, its status and the live model list are shared by every window:
+///   it is started when a companion first opens, and stopped when the app quits, the last window
+///   goes, or no panel has been used for ten minutes. The other agents' processes are run by
+///   `companion.acp.serve`.
+/// - Each window has an actor in a task of its own. It owns the window's session, the event
+///   stream and the turn in flight, and does what the window asks one thing after another.
+///
+/// Everything a window is told goes through `mail`, so it hears things in the order they happened.
+namespace companion.service
+
+/// How long the server keeps running with every panel closed and nothing in flight.
+priv const IDLE_TIMEOUT: u64 = 600_000_000_000
+priv const MODEL_WARMUP_ATTEMPTS: u64 = 8
+priv const EVENT_STREAM_TIMEOUT: u64 = 10_000_000_000
+
+/// Gets a window what to give its `Companion.land`, in the task `serve` runs in.
+pub shareable service Teller { fn tell(window: u64, move l: companion.Landed); }
+
+/// A window's job for the service. `window` is any number that names the window.
+pub struct Order { pub window: u64, pub job: companion.Job }
+
+/// Does what windows ask until `orders` is closed, then ends everything it started. Run it in a
+/// task of its own for as long as the app runs. `pages` is the folder Notion's pages are saved in,
+/// where no agent may change anything; while it's empty nothing may be changed anywhere.
+pub fn serve(orders: std.sync.Channel<Order>, pages: str)
+    needs { Teller, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let w = World.new(pages)
+    provide { companion.client.Loopback, Quiet } {
+        scope {
+            let taking = fork { w.take_orders(orders) }
+            let hearing = fork { w.hear_agents() }
+            let agents = fork { companion.acp.serve(w.asked, w.heard) }
+            // In a scope of its own, as cancelling a task cancels all of its scope.
+            scope {
+                let keeper = fork { w.keep_server() }
+                w.attend()
+                std.tasks.Task.cancel(move keeper)
+            }
+            w.asked.close()
+            std.tasks.Task.join_ok(move taking)
+            std.tasks.Task.join_ok(move agents)
+            w.heard.close()
+            std.tasks.Task.join_ok(move hearing)
+        }
+    }
+    w.release()
+}
+
+/// `companion.acp` wakes nobody here: a task waits for what it says.
+priv layer Quiet: companion.acp.Wake { fn notify() {} }
+
+// MARK: What everyone shares
+
+/// An agent other than OpenCode.
+priv struct AcpRuntime {
+    /// None while the agent starts.
+    priv status: Option<companion.types.RuntimeStatus> = .None
+    priv models: companion.types.ModelState = companion.types.ModelState.loading()
+    /// Each model's effort setting, as the agent last described it.
+    priv efforts: Map<str, companion.acp.Efforts> = Map.new<str, companion.acp.Efforts>()
+}
+
+/// A window, as the runtime counts it.
+@derive(Copy)
+priv struct Seat {
+    priv id: u64
+    priv window: u64
+    priv visible: bool = false
+    priv turn: bool = false
+    /// The window's, bumped when the reader stops or starts over.
+    priv epoch: u64 = 0
+}
+
+priv struct Runtime {
+    /// None until the first check finishes (or after the server was stopped).
+    priv status: Option<companion.types.RuntimeStatus> = .None
+    priv models: companion.types.ModelState = companion.types.ModelState.loading()
+    priv server: Option<companion.process.Server> = .None
+    /// The last server to end: one may before it's noted here.
+    priv ended: u64 = 0
+    priv stopping: bool = false
+    priv seats: Vec<Seat> = []
+    /// When the server has been unused for long enough.
+    priv idle_at: Option<u64> = .None
+    priv agents: Map<companion.agents.Agent, AcpRuntime> = Map.new<companion.agents.Agent, AcpRuntime>()
+    /// The seat each chat with an ACP agent belongs to.
+    priv chats: Map<u64, u64> = Map.new<u64, u64>()
+    priv next: u64 = 0
+}
+
+priv enum Mail {
+    Order(Order)
+    /// For a window to hear.
+    Say(u64, companion.Landed)
+    Agent(companion.acp.Landed)
+    ServerStopped
+    /// An actor has finished.
+    Gone(u64)
+    Quit
+}
+
+/// A server to start.
+priv struct Want { priv id: u64, priv binary: str, priv dirs: Vec<str> }
+
+priv struct World {
+    priv pages: str
+    priv mail: std.sync.Channel<Mail>
+    priv runtime: std.sync.Mutex<Runtime>
+    /// Starting the server is done by one actor at a time. Counts the servers.
+    priv start: std.sync.Mutex<u64>
+    priv wants: std.sync.Channel<Want>
+    priv started: std.sync.Channel<Result<companion.process.Server, str>>
+    priv running: companion.process.Running
+    /// Where programs are. The login shell is asked once.
+    priv dirs: std.sync.Mutex<Option<Vec<str>>>
+    /// Where a new actor leaves the way to reach it.
+    priv doors: std.sync.Channel<std.sync.Sink<Cmd>>
+    priv asked: std.sync.Channel<companion.acp.Job>
+    priv heard: std.sync.Channel<companion.acp.Landed>
+}
+
+priv fn World.new(pages: str) -> World {
+    World {
+        pages: pages.clone()
+        mail: std.sync.Channel.unbounded<Mail>()
+        runtime: std.sync.Mutex.new(Runtime {})
+        start: std.sync.Mutex.new(0u64)
+        wants: std.sync.Channel.unbounded<Want>()
+        started: std.sync.Channel.unbounded<Result<companion.process.Server, str>>()
+        running: companion.process.Running.new()
+        dirs: std.sync.Mutex.new(Option<Vec<str>>.None)
+        doors: std.sync.Channel.unbounded<std.sync.Sink<Cmd>>()
+        asked: std.sync.Channel.unbounded<companion.acp.Job>()
+        heard: std.sync.Channel.unbounded<companion.acp.Landed>()
+    }
+}
+
+priv fn World.release(move w: World) {
+    let World { mail, runtime, start, wants, started, running, dirs, doors, asked, heard, .. } = move w
+    mail.release()
+    let _ = std.sync.Mutex.into_inner(move runtime)
+    let _ = std.sync.Mutex.into_inner(move start)
+    wants.release()
+    started.release()
+    running.release()
+    let _ = std.sync.Mutex.into_inner(move dirs)
+    doors.close_drain({ move s => s.release() })
+    asked.release()
+    heard.release()
+}
+
+priv fn World.post(w: World, move m: Mail) { let _ = w.mail.send(move m) }
+
+/// Tells every window how `agent` is now. Called with the runtime held, so they hear of changes in
+/// the order they were made.
+priv fn World.announce(w: World, r: Runtime, agent: companion.agents.Agent) {
+    for s in r.seats { w.post(.Say(s.window, .State(r.state(agent)))) }
+}
+
+/// Lifts out an agent's part of the runtime, to change it. `World.put` puts it back.
+priv fn Runtime.lift(mut r: Runtime, agent: companion.agents.Agent) -> AcpRuntime { r.agents.remove(agent) ?? AcpRuntime {} }
+
+priv fn World.put(w: World, mut r: Runtime, agent: companion.agents.Agent, move to: AcpRuntime) {
+    r.agents.insert(agent, move to)
+    w.announce(r, agent)
+}
+
+priv fn Runtime.state(r: Runtime, agent: companion.agents.Agent) -> companion.AgentState {
+    if !agent.is_acp() { return .{ agent, status: r.status.clone(), models: r.models.clone() } }
+    if r.agents.get_view(agent) is .Some(a) { .{ agent, status: a.status.clone(), models: a.models.clone() } }
+    else { .{ agent } }
+}
+
+priv fn Runtime.available(r: Runtime) -> bool { r.status is .Some(s) && s.availability == .Available }
+
+/// Decides anew when the server has been idle for long enough.
+priv fn rest(mut r: Runtime, now: u64) {
+    let used = r.server.is_none() || r.seats.any { s => s.visible || s.turn }
+    r.idle_at = if used { .None } else { .Some(now + IDLE_TIMEOUT) }
+}
+
+priv fn client_of(s: companion.process.Server) -> companion.client.Client { companion.client.Client.new(s.url, s.password) }
+
+/// The client of the running server, without starting one.
+priv fn World.running_client(w: World) -> Option<companion.client.Client> {
+    w.runtime.with { mut r => if r.server is .Some(s) { .Some(client_of(s)) } else { .None } }
+}
+
+/// The same, while the server is known to work.
+priv fn World.current_client(w: World) -> Option<companion.client.Client> {
+    w.runtime.with { mut r => if r.available() && r.server is .Some(s) { .Some(client_of(s)) } else { .None } }
+}
+
+priv fn World.directories(w: World) -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Clock } {
+    w.dirs.with { mut dirs =>
+        if dirs is .Some(known) { return known.clone() }
+        let found = companion.process.search_directories()
+        dirs = .Some(found.clone())
+        found
+    }
+}
+
+/// The running server's client, starting it if need be.
+priv fn World.ensure_client(w: World) -> companion.client.Client
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { companion.types.Failed } {
+    if w.running_client() is .Some(c) { return c }
+    w.start.with_try { mut count =>
+        if w.running_client() is .Some(c) { return c }
+        let dirs = w.directories()
+        let (status, binary) = companion.process.detect(dirs)
+        let .Some(found) = binary else {
+            fail companion.types.Failed { message: status.detail.clone() ?? "OpenCode isn’t running. Check again to restart it." }
+        }
+        count += 1
+        let id = count
+        let stopped = companion.types.Failed { message: "OpenCode stopped. Check again to restart it." }
+        if w.wants.send(.{ id, binary: found.path.clone(), dirs }).is_err() { fail stopped }
+        let .Some(answer) = (try w.started.recv()).ok() else { fail stopped }
+        let server = match move answer {
+            .Ok(s) => s
+            .Err(message) => fail companion.types.Failed { message }
+        }
+        let client = client_of(server)
+        let now = std.sys.Clock.now()
+        let alive = w.runtime.with { mut r =>
+            if r.ended != id {
+                r.server = .Some(server.clone())
+                r.stopping = false
+                r.status = .Some(.{ availability: .Available, version: .Some(found.version.clone()) })
+                rest(mut r, now)
+                w.announce(r, .OpenCode)
+            }
+            r.ended != id
+        }
+        if !alive { fail stopped }
+        client
+    }
+}
+
+// MARK: The tasks beside the actors
+
+priv fn World.take_orders(w: World, orders: std.sync.Channel<Order>) {
+    while (try orders.recv()) is .Ok(o) { w.post(.Order(o)) }
+    w.post(.Quit)
+}
+
+priv fn World.hear_agents(w: World) {
+    while (try w.heard.recv()) is .Ok(l) { w.post(.Agent(l)) }
+}
+
+/// Runs one server after another, each for its whole life.
+priv fn World.keep_server(w: World)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks, std.sys.Clock } {
+    while (try w.wants.recv()) is .Ok(want) {
+        companion.process.serve(want.id, want.binary, want.dirs, w.running, { move r => w.report(move r) })
+    }
+}
+
+priv fn World.report(w: World, move r: companion.process.Report) {
+    match move r {
+        .Started(server) => { let _ = w.started.send(.Ok(server)) }
+        .Failed(why) => { let _ = w.started.send(.Err(why)) }
+        .Exited(id) => w.server_exited(id)
+    }
+}
+
+priv fn World.server_exited(w: World, id: u64) {
+    let ours = w.runtime.with { mut r =>
+        r.ended = id
+        let ours = r.server is .Some(s) && s.id == id
+        if ours {
+            let unexpected = !r.stopping
+            r.server = .None
+            r.idle_at = .None
+            r.stopping = false
+            r.status = if unexpected && r.seats.any({ s => s.visible }) {
+                .Some(.{ availability: .Failed, detail: .Some("OpenCode stopped. Check again to restart it.") })
+            } else { .None }
+            r.models = companion.types.ModelState.loading()
+            w.announce(r, .OpenCode)
+        }
+        ours
+    }
+    if ours { w.post(.ServerStopped) }
+}
+
+// MARK: The hub
+
+/// A window's actor, as the hub keeps it.
+priv linear struct Chair {
+    priv id: u64
+    priv window: u64
+    /// The window is gone, and the actor is putting things away.
+    priv leaving: bool
+    priv inbox: std.sync.Sink<Cmd>
+    priv task: std.tasks.Task<(), std.tasks.NoError>
+}
+
+/// Hands out what comes in: to the actors, and by [[Teller]] to the windows.
+priv fn World.attend(w: World)
+    needs { Teller, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, companion.client.Transport } {
+    scope {
+        let chairs = Vec.new_linear<Chair>()
+        loop {
+            let mail = w.next_mail()
+            match move mail {
+                .None => w.stop_now(chairs)
+                .Some(.Quit) => break
+                .Some(.Say(window, landed)) => Teller.tell(window, move landed)
+                .Some(.Order(o)) => {
+                    let Order { window, job } = o
+                    let id = chair_of(chairs, window) ?? 0
+                    if id == 0 {
+                        id = w.sit(window)
+                        let task = fork { act(w, id, window) }
+                        // The actor's first act is to say how to reach it.
+                        let door = try w.doors.recv()
+                        match move door {
+                            .Ok(inbox) => chairs.push_linear(Chair { id, window, leaving: false, inbox: move inbox, task: move task })
+                            .Err(_) => std.tasks.Task.join_ok(move task)
+                        }
+                    }
+                    w.order(mut chairs, id, move job)
+                }
+                .Some(.Agent(l)) => w.route(chairs, l)
+                .Some(.ServerStopped) => tell_all(chairs)
+                .Some(.Gone(id)) => {
+                    for i in 0..chairs.len() {
+                        if chairs[i].id != id { continue }
+                        if (move try chairs.swap_remove(i)) is .Ok(c) { c.clear() }
+                        break
+                    }
+                }
+            }
+        }
+        // Whatever the actors wait for isn't coming.
+        w.running.stop()
+        w.wants.close()
+        w.started.close()
+        chairs.drain_with { move c =>
+            let Chair { inbox, task, .. } = move c
+            inbox.close()
+            inbox.release()
+            std.tasks.Task.cancel(move task)
+        }
+    }
+}
+
+priv fn Chair.clear(move c: Chair) needs { std.tasks.Tasks } {
+    let Chair { inbox, task, .. } = move c
+    std.tasks.Task.join_ok(move task)
+    inbox.release()
+}
+
+/// The next thing to see to, or none when it's time to let the idle server go.
+priv fn World.next_mail(w: World) -> Option<Mail> needs { std.sys.Clock } {
+    loop {
+        let idle_at = w.runtime.with { mut r => r.idle_at }
+        let .Some(at) = idle_at else { return .Some((try w.mail.recv()).ok() ?? .Quit) }
+        let now = std.sys.Clock.now()
+        if now >= at { return .None }
+        if (move w.mail.recv_timeout(at - now)) is .Ok(m) { return .Some(m) }
+    }
+}
+
+priv fn chair_of(chairs: Vec<Chair>, window: u64) -> Option<u64> {
+    for c in chairs { if c.window == window && !c.leaving { return .Some(c.id) } }
+    .None
+}
+
+priv fn tell(chairs: Vec<Chair>, id: u64, move cmd: Cmd) {
+    for c in chairs {
+        if c.id == id {
+            let _ = c.inbox.send(move cmd)
+            return
+        }
+    }
+}
+
+priv fn tell_all(chairs: Vec<Chair>) { for c in chairs { let _ = c.inbox.send(.ServerStopped) } }
+
+/// Gives a window a place, and says how each agent is.
+priv fn World.sit(w: World, window: u64) -> u64 {
+    w.runtime.with { mut r =>
+        r.next += 1
+        r.seats.push(Seat { id: r.next, window })
+        for agent in companion.agents.ALL { w.post(.Say(window, .State(r.state(agent)))) }
+        r.next
+    }
+}
+
+/// Counts seat `id` as having a turn in flight, or not.
+priv fn World.count_turn(w: World, id: u64, turn: bool) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    w.runtime.with { mut r =>
+        for s in mut r.seats { if s.id == id { s.turn = turn } }
+        rest(mut r, now)
+    }
+}
+
+priv fn World.count_visible(w: World, id: u64, visible: bool) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    w.runtime.with { mut r =>
+        for s in mut r.seats { if s.id == id { s.visible = visible } }
+        rest(mut r, now)
+    }
+}
+
+priv fn World.set_epoch(w: World, id: u64, epoch: u64) {
+    w.runtime.with { mut r => for s in mut r.seats { if s.id == id { s.epoch = epoch } } }
+}
+
+/// Does the part of a job that every window shares, right away, and passes it on.
+priv fn World.order(w: World, mut chairs: Vec<Chair>, id: u64, move job: companion.Job) needs { std.sys.Process, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    match job {
+        .Hello => return
+        .Visible(visible) => { w.count_visible(id, visible); return }
+        .Stop(epoch) | .NewChat(epoch) => w.set_epoch(id, epoch)
+        .SwitchModel { agent, value, settings } => w.choose_model(agent, value, settings)
+        .SwitchEffort { agent, value } => w.runtime.with { mut r =>
+            let a = r.lift(agent)
+            a.models.effort = .Some(value.clone())
+            w.put(mut r, agent, move a)
+        }
+        .DefaultModel(value) => {
+            w.runtime.with { mut r =>
+                if value is .Some(v) && r.models.has(v) { r.models.current = .Some(v.clone()) }
+                w.announce(r, .OpenCode)
+            }
+            return
+        }
+        .Close => {
+            for c in mut chairs { if c.id == id { c.leaving = true } }
+            tell(chairs, id, .Shutdown)
+            let last = w.runtime.with { mut r =>
+                r.seats.retain { s => s.id != id }
+                rest(mut r, now)
+                r.seats.is_empty()
+            }
+            if last {
+                w.stop_now(chairs)
+                let _ = w.asked.send(.StopAll)
+            }
+            return
+        }
+        _ => {}
+    }
+    tell(chairs, id, .Job(move job))
+}
+
+/// Takes what an agent says to the window whose chat it's about.
+priv fn World.route(w: World, chairs: Vec<Chair>, move l: companion.acp.Landed) {
+    let key = match l {
+        .Reply { key, .. } => key
+        .Event { key, .. } => key
+        .Exited(key) => key
+    }
+    let id = w.runtime.with { mut r => r.chats.get_cloned(key) }
+    if id is .Some(id) { tell(chairs, id, .Agent(move l)) }
+}
+
+/// Stops the server right away, for idle time, the last window going away and the app quitting.
+priv fn World.stop_now(w: World, chairs: Vec<Chair>) needs { std.sys.Process } {
+    let runs = w.runtime.with { mut r =>
+        r.idle_at = .None
+        r.stopping = r.server.is_some()
+        r.stopping
+    }
+    if !runs { return }
+    tell_all(chairs)
+    w.running.stop()
+}
+
+// MARK: Models
+
+/// Remembers the choice for new conversations; actors switch their own session.
+priv fn World.choose_model(w: World, agent: companion.agents.Agent, value: str, settings: companion.Settings) {
+    if !agent.is_acp() {
+        w.runtime.with { mut r =>
+            r.models.current = .Some(value.clone())
+            w.announce(r, agent)
+        }
+        return
+    }
+    w.runtime.with { mut r =>
+        let a = r.lift(agent)
+        a.models.current = .Some(value.clone())
+        let e = a.efforts.get_cloned(value)
+        a.models.efforts = if e is .Some(e) { e.values.clone() } else { [] }
+        a.models.effort = if e is .Some(e) { .Some(settings.effort(agent, value) ?? e.current.clone()) } else { .None }
+        w.put(mut r, agent, move a)
+    }
+}
+
+/// Checks for OpenCode, starts its server and loads the live model list.
+priv fn World.connect(w: World, directory: str, settings: companion.Settings)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, companion.client.Transport } {
+    w.runtime.with { mut r =>
+        if !r.available() { r.status = .None }
+        w.announce(r, .OpenCode)
+    }
+    let made: Result<companion.client.Client, companion.types.Failed> = try w.ensure_client()
+    if made is .Err(e) {
+        let status = companion.process.detect(w.directories()).0
+        if status.availability == .Available {
+            status = .{ availability: .Failed, version: status.version.clone(), detail: .Some(e.message.clone()) }
+        }
+        w.runtime.with { mut r =>
+            r.models = companion.types.ModelState.unavailable(status.detail.clone())
+            r.status = .Some(status.clone())
+            w.announce(r, .OpenCode)
+        }
+        return
+    }
+    w.load_models(directory, settings)
+}
+
+priv fn World.load_models(w: World, directory: str, settings: companion.Settings)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, companion.client.Transport } {
+    let state = try {
+        let client = w.ensure_client()?
+        fetch_models(client, directory, settings.model)?
+    } catch {
+        companion.types.Failed { message } => companion.types.ModelState.unavailable(.Some(message))
+        companion.client.HttpError { message, .. } => companion.types.ModelState.unavailable(.Some(message))
+    }
+    w.runtime.with { mut r =>
+        r.models = state.clone()
+        w.announce(r, .OpenCode)
+    }
+}
+
+priv fn fetch_models(client: companion.client.Client, directory: str, saved: Option<str>) -> companion.types.ModelState
+    needs { std.tasks.Tasks, companion.client.Transport } fails { companion.client.HttpError } {
+    // A fresh server loads the model catalog in the background, so the first answers can be empty.
+    let models = client.list_models(directory)?
+    let attempt: u64 = 1
+    while models.is_empty() && attempt < MODEL_WARMUP_ATTEMPTS {
+        std.tasks.sleep(std.time.millis(500)) catch { std.tasks.Cancelled { .. } => break }
+        models = client.list_models(directory)?
+        attempt += 1
+    }
+    let providers: Vec<companion.client.ProviderInfo> = (try client.list_providers(directory)).ok() ?? []
+    let state = companion.types.ModelState { options: companion.logic.model_options(models, providers), stale: false }
+    if saved is .Some(value) && state.has(value) { state.current = .Some(value.clone()) }
+    if state.current.is_none() {
+        let fallback = (try client.default_model(directory)).ok() ?? .None
+        if fallback is .Some(m) && state.has(m.value()) { state.current = .Some(m.value()) }
+    }
+    if state.options.is_empty() { state.unavailable_reason = .Some("No models. Run opencode auth login.") }
+    state
+}
+
+/// The saved model when OpenCode still offers it, otherwise OpenCode's own default.
+priv fn World.session_model(w: World, directory: str, settings: companion.Settings) -> Option<companion.client.ModelRef>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, companion.client.Transport } {
+    let .Some(saved) = settings.model.clone() else { return .None }
+    if w.runtime.with({ mut r => r.models.options.is_empty() }) { w.load_models(directory, settings) }
+    if w.runtime.with({ mut r => r.models.has(saved) }) { companion.client.ModelRef.parse(saved) } else { .None }
+}
+
+// MARK: Actors
+//
+// What a window asks is done here one thing after another, each to its end. While an actor waits
+// for one answer, whatever else comes in is kept in `backlog` and seen to afterwards, in order.
+
+/// What a window asks of its actor, and what the other tasks tell it.
+priv enum Cmd {
+    Job(companion.Job)
+    /// From the agent of this window's session.
+    Agent(companion.acp.Landed)
+    Stream { generation: u64, item: companion.client.StreamItem }
+    StreamFailed { generation: u64, error: str }
+    ServerStopped
+    Shutdown
+}
+
+/// The events to listen to, for the task beside the actor.
+priv enum Listen {
+    To { client: companion.client.Client, directory: str, generation: u64 }
+    Nothing
+}
+
+priv struct ActiveSession {
+    priv id: str
+    priv directory: str
+    priv translator: companion.events.Translator
+    priv generation: u64
+}
+
+priv struct Turn {
+    priv message_id: str
+    /// When the prompt was sent (ms since 1970), to tell this turn's finish from an earlier run's.
+    priv prompted_at: f64
+    /// Set once OpenCode starts the run for this prompt. Until then, events still arriving from a
+    /// run the reader stopped are ignored, so a late "interrupted" can't end this turn.
+    priv started: bool
+}
+
+/// An edit by an ACP agent that waits for review.
+priv struct Review {
+    priv id: str
+    priv request: std.json.Value
+    priv options: Vec<std.json.Value>
+    priv tool_call_id: str
+}
+
+priv struct AcpSession {
+    priv agent: companion.agents.Agent
+    /// What `companion.acp` knows this chat by.
+    priv key: u64
+    priv id: str
+    priv directory: str
+    priv translator: companion.acp.Translator
+    priv reviews: Vec<Review> = []
+    /// The session's settings as last reported, for switching models.
+    priv options: Vec<std.json.Value> = []
+    /// The instructions go with the first prompt.
+    priv instructed: bool
+}
+
+priv struct Actor {
+    /// Its seat, and the window it's for.
+    priv id: u64
+    priv window: u64
+    priv active: Option<ActiveSession> = .None
+    priv turn: Option<Turn> = .None
+    /// The edits OpenCode waits to hear about.
+    priv pending: Set<str> = Set.new<str>()
+    priv generation: u64 = 0
+    /// The window's session with an ACP agent, when it runs one.
+    priv acp: Option<AcpSession> = .None
+    /// The number of the last request to an agent, and of the prompt whose reply ends the turn.
+    priv ticket: u64 = 0
+    priv prompt: Option<u64> = .None
+    priv settings: companion.Settings = companion.Settings {}
+    priv backlog: Vec<Cmd> = []
+    priv ids: companion.types.Ids = companion.types.Ids.new()
+}
+
+/// Both ends of what an actor hears by.
+priv struct Ears {
+    priv inbox: std.sync.Channel<Cmd>
+    priv listen: std.sync.Channel<Listen>
+}
+
+/// Runs a window's actor until the window goes or the app quits.
+priv fn act(w: World, id: u64, window: u64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, companion.client.Transport } {
+    let ears = Ears { inbox: std.sync.Channel.unbounded<Cmd>(), listen: std.sync.Channel.unbounded<Listen>() }
+    let left = w.doors.send(ears.inbox.sink())
+    match move left {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.release()
+        .Err(.Closed { item }) => item.release()
+    }
+    scope {
+        let listener = fork { ears.listen_to_events() }
+        let a = Actor { id, window }
+        while a.next(ears) is .Some(cmd) {
+            if cmd is .Shutdown { break }
+            a.handle(w, ears, move cmd)
+        }
+        if a.turn.is_some() { a.cancel(w) }
+        a.close_session(ears)
+        a.close_acp(w)
+        ears.listen.close()
+        std.tasks.Task.join_ok(move listener)
+    }
+    let Ears { inbox, listen } = move ears
+    inbox.release()
+    listen.release()
+    w.post(.Gone(id))
+}
+
+/// Streams the events of one session after another.
+priv fn Ears.listen_to_events(e: Ears) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let next = (try e.listen.recv()).ok()
+    loop {
+        let .Some(now) = next.take() else { return }
+        match move now {
+            .Nothing => next = (try e.listen.recv()).ok()
+            .To { client, directory, generation } => next = e.stream_until_told(client, directory, generation)
+        }
+    }
+}
+
+/// Streams a session's events until there's something else to do, which it answers.
+priv fn Ears.stream_until_told(e: Ears, client: companion.client.Client, directory: str, generation: u64) -> Option<Listen>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let stream = fork { e.stream(client, directory, generation) }
+        let next = (try e.listen.recv()).ok()
+        std.tasks.Task.cancel(move stream)
+        next
+    }
+}
+
+priv fn Ears.stream(e: Ears, client: companion.client.Client, directory: str, generation: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    companion.client.stream_events(client, directory, { move item => let _ = e.inbox.send(.Stream { generation, item }) }) catch { companion.client.HttpError { message, .. } => { let _ = e.inbox.send(.StreamFailed { generation, error: message }) } }
+}
+
+priv fn Actor.next(mut a: Actor, ears: Ears) -> Option<Cmd> {
+    if !a.backlog.is_empty() { return (try a.backlog.remove(0)).ok() }
+    (try ears.inbox.recv()).ok()
+}
+
+priv fn Actor.handle(mut a: Actor, w: World, ears: Ears, move cmd: Cmd)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, companion.client.Transport } {
+    match move cmd {
+        .Job(job) => a.work(w, ears, move job)
+        .Agent(.Reply { ticket, result, .. }) => if a.prompt == .Some(ticket) { a.acp_done(w, move result) }
+        .Agent(.Event { key, event }) => if a.chat() == .Some(key) { a.acp_event(w, move event) }
+        // The agent stopped: its sessions went with it.
+        .Agent(.Exited(key)) => if a.chat() == .Some(key) { a.close_acp(w) }
+        .Stream { generation, item } => {
+            if !(a.active is .Some(s) && s.generation == generation) { return }
+            match move item {
+                .Opened { reconnected } => if reconnected { a.reconcile_turn(w) }
+                .Event(event) => a.handle_event(w, event)
+            }
+        }
+        .StreamFailed { generation, error } => {
+            if a.active is .Some(s) && s.generation == generation && a.turn.is_some() { a.fail_turn(w, error) }
+        }
+        .ServerStopped => {
+            a.close_session(ears)
+            // The other agents don't run on it.
+            if a.turn.is_some() && a.acp.is_none() { a.fail_turn(w, "OpenCode stopped. Send your message again to restart it.") }
+        }
+        .Shutdown => {}
+    }
+}
+
+priv fn Actor.work(mut a: Actor, w: World, ears: Ears, move job: companion.Job)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, companion.client.Transport } {
+    match move job {
+        .Connect { agent, directory, settings } => {
+            let directory = at_home(directory)
+            a.settings = move settings
+            if agent.is_acp() { a.acp_connect(w, ears, agent, directory) } else { w.connect(directory, a.settings) }
+        }
+        .Send { agent, text, active_path, tags, directory, settings, epoch } => {
+            a.settings = move settings
+            if a.turn.is_some() {
+                a.update(w, .Warning("Wait for this reply to finish, or stop it."))
+                return
+            }
+            let directory = at_home(directory)
+            let prompt = companion.logic.compose_prompt(text, active_path, tags, directory)
+            if agent.is_acp() { a.acp_send(w, ears, agent, prompt, directory, epoch) } else { a.send(w, ears, prompt, directory, epoch) }
+        }
+        .Stop(_) => a.cancel(w)
+        .NewChat(_) => {
+            if a.turn.is_some() { a.cancel(w) }
+            a.close_session(ears)
+            a.close_acp(w)
+        }
+        .Review { permission_id, tool_call_id, decision } => a.review(w, permission_id, tool_call_id, decision)
+        .SwitchModel { value, settings, .. } => {
+            a.settings = move settings
+            a.switch_model(w, ears, value)
+        }
+        .SwitchEffort { value, .. } => a.acp_switch_effort(w, ears, value)
+        .Hello | .Visible(_) | .DefaultModel(_) | .Close => {}
+    }
+}
+
+priv fn at_home(directory: str) -> str needs { std.sys.Env } {
+    if directory.is_empty() { companion.logic.home() } else { directory.clone() }
+}
+
+priv fn Actor.say(a: Actor, w: World, move l: companion.Landed) { w.post(.Say(a.window, move l)) }
+
+priv fn Actor.update(a: Actor, w: World, move u: companion.types.Update) { a.say(w, .Update(move u)) }
+
+priv fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1.0e6 }
+
+/// Nothing stopped this turn since the window sent it.
+priv fn Actor.live(a: Actor, w: World, epoch: u64) -> bool {
+    let id = a.id
+    w.runtime.with { mut r =>
+        let live = false
+        for s in r.seats { if s.id == id && s.epoch == epoch { live = true } }
+        live
+    }
+}
+
+priv fn Actor.begin_turn(mut a: Actor, w: World, started: bool) needs { std.sys.Clock } {
+    a.turn = .Some(Turn { message_id: a.ids.new_id("turn"), prompted_at: now_ms(), started })
+    w.count_turn(a.id, true)
+}
+
+/// Ends the turn, if there's one, and answers its message's id.
+priv fn Actor.end_turn(mut a: Actor, w: World) -> Option<str> needs { std.sys.Clock } {
+    let turn = std.mem.replace(mut a.turn, .None)
+    w.count_turn(a.id, false)
+    let .Some(turn) = turn else { return .None }
+    .Some(turn.message_id)
+}
+
+priv fn Actor.fail_turn(mut a: Actor, w: World, why: str) needs { std.sys.Clock } {
+    a.update(w, .Error(why.clone()))
+    let _ = a.end_turn(w)
+}
+
+// MARK: OpenCode
+
+priv fn Actor.send(mut a: Actor, w: World, ears: Ears, prompt: str, directory: str, epoch: u64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, companion.client.Transport } {
+    a.begin_turn(w, false)
+    a.prompt(w, ears, prompt, directory, epoch) catch {
+        companion.types.Failed { message } => if a.live(w, epoch) { a.fail_turn(w, message) }
+    }
+}
+
+priv fn Actor.prompt(mut a: Actor, w: World, ears: Ears, prompt: str, directory: str, epoch: u64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, companion.client.Transport } fails { companion.types.Failed } {
+    let client = w.ensure_client()?
+    // Stopped while OpenCode was starting: nothing is waiting for a response any more.
+    if !a.live(w, epoch) { return }
+    a.ensure_session(w, ears, client, directory)?
+    if !a.live(w, epoch) { return }
+    let .Some(session) = a.active.take() else { return }
+    session.translator.begin_turn()
+    let id = session.id.clone()
+    a.active = .Some(session)
+    if a.turn.take() is .Some(turn) { a.turn = .Some(Turn { prompted_at: now_ms(), message_id: turn.message_id, started: turn.started }) }
+    client.prompt(id, prompt) catch { companion.client.HttpError { message, .. } => fail companion.types.Failed { message } }
+}
+
+priv fn Actor.ensure_session(mut a: Actor, w: World, ears: Ears, client: companion.client.Client, directory: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, companion.client.Transport } fails { companion.types.Failed } {
+    if a.active is .Some(s) && s.directory == directory { return }
+    a.close_session(ears)
+    let model = w.session_model(directory, a.settings)
+    let rules = companion.logic.session_permissions(directory, w.pages)
+    let id = client.create_session(directory, model, rules) catch { companion.client.HttpError { message, .. } => fail companion.types.Failed { message } }
+    // Older 2.x servers may lack session instructions; the permission rules still apply.
+    let _ = (try client.set_instructions(id, "mdow", companion.logic.instructions(.OpenCode, directory, w.pages))).is_ok()
+    a.generation += 1
+    let generation = a.generation
+    let _ = ears.listen.send(.To { client: client.clone(), directory: directory.clone(), generation })
+    a.active = .Some(ActiveSession { translator: companion.events.Translator.new(id, directory), id, directory: directory.clone(), generation })
+    // Prompting before the stream is open would lose the start of the response, so wait.
+    a.wait_for_stream(ears, generation) catch {
+        companion.types.Failed { message } => {
+            a.close_session(ears)
+            fail companion.types.Failed { message }
+        }
+    }
+}
+
+priv fn Actor.wait_for_stream(mut a: Actor, ears: Ears, generation: u64) needs { std.sys.Clock } fails { companion.types.Failed } {
+    let deadline = std.sys.Clock.now() + EVENT_STREAM_TIMEOUT
+    loop {
+        let left = deadline.saturating_sub(std.sys.Clock.now())
+        if left == 0 { fail companion.types.Failed { message: "OpenCode didn’t respond. Try again." } }
+        match move ears.inbox.recv_timeout(left) {
+            .Ok(.Stream { generation: g, item: .Opened { .. } }) if g == generation => return
+            .Ok(.StreamFailed { generation: g, error }) if g == generation => fail companion.types.Failed { message: error }
+            .Ok(other) => a.backlog.push(other)
+            .Err(.Timeout) => {}
+            .Err(.Closed) => fail companion.types.Failed { message: "OpenCode didn’t respond. Try again." }
+        }
+    }
+}
+
+priv fn Actor.close_session(mut a: Actor, ears: Ears) {
+    if a.active.is_some() { let _ = ears.listen.send(.Nothing) }
+    a.active = .None
+    a.pending.clear()
+}
+
+/// Events sent while the stream was reconnecting are not replayed. If the turn finished in that
+/// gap, read how it ended from the session instead of waiting forever.
+priv fn Actor.reconcile_turn(mut a: Actor, w: World) needs { std.sys.Clock, companion.client.Transport } {
+    let .Some(client) = w.current_client() else { return }
+    let .Some(session) = a.active else { return }
+    let .Some(turn) = a.turn else { return }
+    let .Some(info) = (try client.get_session(session.id)).ok() else { return }
+    let .Some(outcome) = info.outcome else { return }
+    let .Some(idle) = info.idle else { return }
+    if idle < turn.prompted_at { return }
+    a.finish_turn(w, companion.events.TurnFinish.new(companion.events.Outcome.parse(outcome)))
+}
+
+priv fn Actor.handle_event(mut a: Actor, w: World, event: companion.events.OpencodeEvent) needs { std.sys.Clock, companion.client.Transport } {
+    let .Some(session) = a.active.take() else { return }
+    let session_id = session.id.clone()
+    let result = session.translator.translate(event)
+    a.active = .Some(session)
+    if result.started && a.turn.take() is .Some(t) { a.turn = .Some(Turn { started: true, message_id: t.message_id, prompted_at: t.prompted_at }) }
+    let live = a.turn is .Some(t) && t.started
+    if live {
+        for u in result.updates {
+            if u is .Change { permission_id: .Some(p), status: .Pending, .. } { let _ = a.pending.insert(p.clone()) }
+            a.update(w, u.clone())
+        }
+    }
+    if result.auto_reject is .Some((permission_id, reason)) && w.current_client() is .Some(client) {
+        let _ = (try client.reply_permission(session_id, permission_id, .Reject, .Some(reason.clone()))).is_ok()
+    }
+    if live && result.finish is .Some(finish) { a.finish_turn(w, finish) }
+}
+
+priv fn Actor.finish_turn(mut a: Actor, w: World, finish: companion.events.TurnFinish) needs { std.sys.Clock } {
+    let .Some(id) = a.end_turn(w) else { return }
+    a.update(w, match finish.outcome {
+        .Failed => .Error(finish.error.clone() ?? companion.events.UNFINISHED)
+        .Interrupted => .Cancelled(id)
+        .Succeeded => .Done(id)
+    })
+    a.pending.clear()
+}
+
+priv fn Actor.reply_permission(mut a: Actor, w: World, permission_id: str, decision: companion.types.Decision)
+    needs { companion.client.Transport } fails { companion.types.Failed } {
+    let stale = companion.types.Failed { message: "This edit is no longer waiting for you." }
+    let .Some(client) = w.current_client() else { fail stale }
+    let .Some(session) = a.active else { fail stale }
+    if !a.pending.contains(permission_id) { fail stale }
+    // `always` would save the rule in OpenCode's global config, so Mdow only answers once.
+    let sent = match decision {
+        .Approve => try client.reply_permission(session.id, permission_id, .Once, .None)
+        .Reject => try client.reply_permission(session.id, permission_id, .Reject, .Some("The user rejected this change."))
+    }
+    if sent is .Err(e) { fail companion.types.Failed { message: e.message.clone() } }
+    let _ = a.pending.remove(permission_id)
+}
+
+priv fn Actor.review(mut a: Actor, w: World, permission_id: str, tool_call_id: str, decision: companion.types.Decision)
+    needs { companion.client.Transport } {
+    if a.acp is .Some(s) && s.reviews.any({ r => r.id == permission_id }) {
+        a.acp_review(w, permission_id, decision)
+        return
+    }
+    a.reply_permission(w, permission_id, decision) catch {
+        companion.types.Failed { message } => {
+            let waiting = a.pending.contains(permission_id)
+            if waiting || decision == .Approve {
+                a.say(w, .ReviewFailed { tool_call_id: tool_call_id.clone(), permission_id: if waiting { .Some(permission_id.clone()) } else { .None } })
+            }
+            a.say(w, .Error(message))
+        }
+    }
+}
+
+/// Stops the turn in flight, on whichever agent it is.
+priv fn Actor.cancel(mut a: Actor, w: World) needs { std.sys.Clock, companion.client.Transport } {
+    let turn = a.end_turn(w)
+    if a.acp.is_some() { a.acp_interrupt(w) }
+    else if a.active is .Some(session) && w.current_client() is .Some(client) {
+        let _ = (try client.interrupt(session.id)).is_ok()
+        for id in a.pending.items() {
+            let _ = (try client.reply_permission(session.id, id, .Reject, .Some("The user stopped the response."))).is_ok()
+        }
+    }
+    a.pending.clear()
+    if turn is .Some(id) { a.update(w, .Cancelled(id)) }
+}
+
+priv fn Actor.switch_model(mut a: Actor, w: World, ears: Ears, value: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, companion.client.Transport } {
+    if a.acp.is_some() {
+        a.acp_switch_model(w, ears, value)
+        return
+    }
+    let .Some(session) = a.active else { return }
+    let .Some(model) = companion.client.ModelRef.parse(value) else { return }
+    let .Some(client) = (try w.ensure_client()).ok() else { return }
+    client.switch_model(session.id, model) catch { companion.client.HttpError { message, .. } => a.say(w, .Error(message)) }
+}
+
+// MARK: ACP agents
+
+/// "Anthropic", "OpenAI"…: how a model list groups an agent's models.
+priv fn maker(model: str) -> str {
+    let id = data.space.lowercase(model)
+    if id.starts_with("auto") || id.starts_with("composer") { return "Cursor" }
+    if names(id, ["claude", "anthropic", "opus", "sonnet", "haiku", "fable"]) { "Anthropic" }
+    else if names(id, ["gpt", "openai", "codex", "o3", "o4"]) { "OpenAI" }
+    else if names(id, ["gemini", "google"]) { "Google" }
+    else if names(id, ["grok", "xai"]) { "xAI" }
+    else { "Other" }
+}
+
+priv fn names(id: str, words: [str]) -> bool {
+    for word in words { if id.contains(word) { return true } }
+    false
+}
+
+/// Notes the models a session reply lists.
+priv fn World.absorb_models(w: World, agent: companion.agents.Agent, reply: std.json.Value) {
+    let listed = companion.acp.models_in(reply)
+    w.runtime.with { mut r =>
+        let a = r.lift(agent)
+        if !listed.is_empty() {
+            a.models.options = [.{ value: value.clone(), name: name.clone(), provider_id: maker(value), provider_name: maker(value) } for (value, name) in listed]
+        }
+        a.models.stale = false
+        a.models.unavailable_reason = if a.models.options.is_empty() { .Some("This agent chooses its own model.") } else { .None }
+        w.put(mut r, agent, move a)
+    }
+}
+
+priv fn effort_of(e: companion.acp.Efforts) -> Option<str> { if e.current.is_empty() { .None } else { .Some(e.current.clone()) } }
+
+/// The session this window has with an ACP agent.
+priv fn Actor.chat(a: Actor) -> Option<u64> { if a.acp is .Some(s) { .Some(s.key) } else { .None } }
+
+/// Whether this window's chat is with `agent` in `directory`. One whose agent stopped is closed.
+priv fn Actor.has_session(a: Actor, agent: companion.agents.Agent, directory: str) -> bool {
+    a.acp is .Some(s) && s.agent == agent && s.directory == directory
+}
+
+/// Asks the agent of chat `key` for something and waits for the answer.
+priv fn Actor.ask(mut a: Actor, w: World, ears: Ears, agent: companion.agents.Agent, key: u64, method: str, move params: std.json.Value) -> std.json.Value
+    fails { companion.types.Failed } {
+    a.ticket += 1
+    let _ = w.asked.send(.Request { key, ticket: a.ticket, method: method.clone(), params: move params })
+    a.answer(w, ears, agent, key)?
+}
+
+/// Waits for the answer to the last request. The agent itself gives up on one that never comes.
+priv fn Actor.answer(mut a: Actor, w: World, ears: Ears, agent: companion.agents.Agent, key: u64) -> std.json.Value fails { companion.types.Failed } {
+    let ticket = a.ticket
+    loop {
+        let .Some(cmd) = (try ears.inbox.recv()).ok() else { fail companion.types.Failed { message: "${agent.process()} stopped." } }
+        match move cmd {
+            .Agent(.Reply { ticket: t, result, .. }) if t == ticket => match move result {
+                .Ok(reply) => return reply
+                .Err(message) => fail companion.types.Failed { message }
+            }
+            // Nothing is shown of a chat before it has begun, and nothing allowed in it.
+            .Agent(.Event { key: k, event }) if k == key && a.acp.is_none() => {
+                if event is .Permission { id, options, .. } { let _ = w.asked.send(.Respond { key, id: id.clone(), options: options.clone(), allow: false }) }
+            }
+            other => a.backlog.push(other)
+        }
+    }
+}
+
+/// Takes a session's settings: noted for the agent's next chats, and shown in this window.
+priv fn Actor.take_options(mut a: Actor, w: World, move options: Vec<std.json.Value>) {
+    let .Some(session) = a.acp.take() else { return }
+    let agent = session.agent
+    let found = companion.acp.efforts(options)
+    session.options = move options
+    a.acp = .Some(session)
+    let .Some((model, e)) = found else { return }
+    w.runtime.with { mut r =>
+        let known = r.lift(agent)
+        known.models.current = .Some(model.clone())
+        known.models.efforts = e.values.clone()
+        known.models.effort = effort_of(e)
+        known.efforts.insert(model.clone(), e.clone())
+        w.put(mut r, agent, move known)
+    }
+    a.say(w, .Session(.{ agent, model: model.clone(), efforts: e.values.clone(), effort: effort_of(e) }))
+}
+
+/// Starts the agent and a session in `directory`, which lists the models.
+priv fn Actor.acp_connect(mut a: Actor, w: World, ears: Ears, agent: companion.agents.Agent, directory: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    a.acp_session(w, ears, agent, directory) catch {
+        companion.types.Failed { message } => {
+            let missing = (try agent.command(a.settings.commands, w.directories())).is_err()
+            w.runtime.with { mut r =>
+                let known = r.lift(agent)
+                known.status = .Some(.{ availability: if missing { .Missing } else { .Failed }, detail: .Some(message.clone()) })
+                known.models = companion.types.ModelState.unavailable(.Some(message.clone()))
+                w.put(mut r, agent, move known)
+            }
+        }
+    }
+}
+
+priv fn Actor.acp_session(mut a: Actor, w: World, ears: Ears, agent: companion.agents.Agent, directory: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { companion.types.Failed } {
+    if a.has_session(agent, directory) { return }
+    a.close_acp(w)
+    w.runtime.with { mut r =>
+        let known = r.lift(agent)
+        if !(known.status is .Some(s) && s.availability == .Available) { known.status = .None }
+        w.put(mut r, agent, move known)
+    }
+    let dirs = w.directories()
+    let program = agent.command(a.settings.commands, dirs)?
+    let page = companion.logic.about_notion(directory, w.pages)
+    let launch = companion.acp.Launch.new(agent, program, companion.process.environment_path(dirs), page)
+    let key = w.runtime.with { mut r =>
+        r.next += 1
+        r.chats.insert(r.next, a.id)
+        r.next
+    }
+    a.ticket += 1
+    let _ = w.asked.send(.Open { key, ticket: a.ticket, launch, params: companion.acp.session_params(agent, directory, w.pages) })
+    a.begin_chat(w, ears, agent, key, directory) catch {
+        companion.types.Failed { message } => {
+            w.end_chat(key)
+            fail companion.types.Failed { message }
+        }
+    }
+}
+
+priv fn World.end_chat(w: World, key: u64) {
+    let _ = w.asked.send(.Close(key))
+    w.runtime.with { mut r => let _ = r.chats.remove(key) }
+}
+
+/// Sets a new chat up once the agent has answered for it.
+priv fn Actor.begin_chat(mut a: Actor, w: World, ears: Ears, agent: companion.agents.Agent, key: u64, directory: str) fails { companion.types.Failed } {
+    let reply = a.answer(w, ears, agent, key)?
+    let .Some(id) = companion.acp.text(reply, "sessionId") else { fail companion.types.Failed { message: "${agent.process()} didn’t start a chat." } }
+    w.runtime.with { mut r =>
+        let known = r.lift(agent)
+        known.status = .Some(.{ availability: .Available })
+        w.put(mut r, agent, move known)
+    }
+    w.absorb_models(agent, reply)
+    // The mode that keeps the agent to reading and reviewed edits, where it has modes.
+    if agent.mode() is .Some(mode) {
+        let modes = [companion.acp.string(m, "id") for m in companion.acp.array(companion.acp.field(reply, "modes"), "availableModes")]
+        if !modes.is_empty() && !modes.contains(mode) {
+            fail companion.types.Failed { message: "This version of ${agent.name()} has no read-only mode, so Mdow won’t run it." }
+        }
+        let params = companion.acp.obj([("sessionId", .Str(id.clone())), ("modeId", .Str(mode.clone()))])
+        let _ = a.ask(w, ears, agent, key, "session/set_mode", params) catch {
+            companion.types.Failed { message } => fail companion.types.Failed { message: "Couldn’t make ${agent.name()} read-only, so Mdow didn’t start it: $message" }
+        }
+    }
+    let options = companion.acp.options(reply)
+    let current: Option<str> = if companion.acp.efforts(options) is .Some((model, _)) { .Some(model) } else { .None }
+    if a.settings.models.get_cloned(agent.raw()) is .Some(model) && current != .Some(model.clone())
+        && companion.acp.models_in(reply).any({ m => m.0 == model }) {
+        if (try a.set_model(w, ears, agent, key, id, options, model)) is .Ok(o) { options = o }
+    }
+    if a.wanted_effort(agent, options) is .Some((config, value))
+        && (try a.set_option(w, ears, agent, key, id, config, value)) is .Ok(o) { options = o }
+    a.acp = .Some(AcpSession {
+        agent, key, id, directory: directory.clone(), translator: companion.acp.Translator.new(directory)
+        // Claude and Codex have them in their system prompt.
+        instructed: agent.native()
+    })
+    a.take_options(w, move options)
+}
+
+/// The setting and the effort picked for the model `options` are on, where it isn't at that yet.
+priv fn Actor.wanted_effort(a: Actor, agent: companion.agents.Agent, options: Vec<std.json.Value>) -> Option<(str, str)> {
+    let .Some((model, e)) = companion.acp.efforts(options) else { return .None }
+    let .Some(chosen) = a.settings.effort(agent, model) else { return .None }
+    if chosen == e.current || !e.values.any({ v => v.value == chosen }) { return .None }
+    .Some((e.config_id.clone(), chosen))
+}
+
+priv fn Actor.set_option(mut a: Actor, w: World, ears: Ears, agent: companion.agents.Agent, key: u64, id: str, option: str, value: str) -> Vec<std.json.Value>
+    fails { companion.types.Failed } {
+    let (method, params) = companion.acp.set_option(id, option, value)
+    let reply = a.ask(w, ears, agent, key, method, move params)?
+    companion.acp.options(reply)
+}
+
+/// Puts a session on a model. Answers its settings after that.
+priv fn Actor.set_model(mut a: Actor, w: World, ears: Ears, agent: companion.agents.Agent, key: u64, id: str, options: Vec<std.json.Value>, model: str) -> Vec<std.json.Value>
+    fails { companion.types.Failed } {
+    let (method, params) = companion.acp.set_model(id, options, model)
+    let reply = a.ask(w, ears, agent, key, method, move params)?
+    if method == "session/set_config_option" { companion.acp.options(reply) } else { companion.acp.model_options(options, model) }
+}
+
+/// Declines whatever waits for review.
+priv fn Actor.decline_all(mut a: Actor, w: World) {
+    let .Some(session) = a.acp.take() else { return }
+    for r in std.mem.take(mut session.reviews) {
+        let _ = w.asked.send(.Respond { key: session.key, id: r.request.clone(), options: r.options.clone(), allow: false })
+    }
+    a.acp = .Some(session)
+}
+
+priv fn Actor.close_acp(mut a: Actor, w: World) {
+    a.decline_all(w)
+    if a.acp is .Some(session) { w.end_chat(session.key) }
+    a.acp = .None
+}
+
+priv fn Actor.acp_send(mut a: Actor, w: World, ears: Ears, agent: companion.agents.Agent, text: str, directory: str, epoch: u64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    a.begin_turn(w, true)
+    a.acp_session(w, ears, agent, directory) catch {
+        companion.types.Failed { message } => {
+            if a.live(w, epoch) { a.update(w, .Error(message)) }
+            let _ = a.end_turn(w)
+            return
+        }
+    }
+    if !a.live(w, epoch) {
+        let _ = a.end_turn(w)
+        return
+    }
+    let .Some(session) = a.acp.take() else { return }
+    let prompt = text.clone()
+    if !session.instructed {
+        session.instructed = true
+        prompt = "<mdow-instructions>\n${companion.logic.instructions(agent, directory, w.pages)}\n</mdow-instructions>\n\n$prompt"
+    }
+    let part = companion.acp.obj([("type", .Str("text")), ("text", .Str(prompt))])
+    let params = companion.acp.obj([("sessionId", .Str(session.id.clone())), ("prompt", companion.acp.list([part]))])
+    a.ticket += 1
+    a.prompt = .Some(a.ticket)
+    let _ = w.asked.send(.Request { key: session.key, ticket: a.ticket, method: "session/prompt", params: move params })
+    a.acp = .Some(session)
+}
+
+priv fn Actor.acp_event(mut a: Actor, w: World, move event: companion.acp.Event) {
+    match move event {
+        .Update(update) => {
+            if companion.acp.string(update, "sessionUpdate") == "config_option_update" {
+                a.take_options(w, companion.acp.options(update))
+                return
+            }
+            let .Some(session) = a.acp.take() else { return }
+            let updates = session.translator.translate(update)
+            a.acp = .Some(session)
+            if a.turn.is_some() { for u in updates { a.update(w, u.clone()) } }
+        }
+        .Permission { id, call, options } => {
+            let .Some(session) = a.acp.take() else { return }
+            // Nothing Mdow saved from Notion is edited.
+            if a.turn.is_none() || companion.logic.about_notion(session.directory, w.pages) {
+                let _ = w.asked.send(.Respond { key: session.key, id, options, allow: false })
+                a.acp = .Some(session)
+                return
+            }
+            let permission_id = a.ids.new_id("acp-review")
+            let update = session.translator.permission(permission_id, call)
+            if update is .Change { tool_call_id, .. } {
+                session.reviews.push(Review { id: permission_id, request: id, options, tool_call_id: tool_call_id.clone() })
+            }
+            a.acp = .Some(session)
+            a.update(w, move update)
+        }
+    }
+}
+
+priv fn Actor.acp_review(mut a: Actor, w: World, permission_id: str, decision: companion.types.Decision) {
+    let .Some(session) = a.acp.take() else { return }
+    let allow = decision == .Approve
+    let declined: Option<str> = .None
+    if session.reviews.find_index({ r => r.id == permission_id }) is .Some(i) {
+        let r = session.reviews.remove(i) ?? return
+        let _ = w.asked.send(.Respond { key: session.key, id: r.request.clone(), options: r.options.clone(), allow })
+        if !allow {
+            session.translator.declined(r.tool_call_id)
+            declined = .Some(r.tool_call_id.clone())
+        }
+    }
+    a.acp = .Some(session)
+    if declined is .Some(id) { a.update(w, companion.types.Update.change(id, .Rejected)) }
+}
+
+priv fn Actor.acp_done(mut a: Actor, w: World, move result: Result<std.json.Value, str>) needs { std.sys.Clock } {
+    a.prompt = .None
+    let .Some(id) = a.end_turn(w) else { return }
+    a.decline_all(w)
+    let reply = match move result {
+        .Ok(reply) => reply
+        .Err(why) => { a.update(w, .Error(why)); return }
+    }
+    match companion.acp.string(reply, "stopReason") {
+        "cancelled" => a.update(w, .Cancelled(id))
+        "refusal" => a.update(w, .Error("The model declined to answer."))
+        "max_tokens" | "max_turn_requests" => {
+            a.update(w, .Warning("The reply hit the agent’s limit and was cut off."))
+            a.update(w, .Done(id))
+        }
+        _ => a.update(w, .Done(id))
+    }
+}
+
+/// Tells the agent to stop. The prompt's reply ("cancelled") ends nothing now.
+priv fn Actor.acp_interrupt(mut a: Actor, w: World) {
+    a.prompt = .None
+    a.decline_all(w)
+    if a.chat() is .Some(key) { let _ = w.asked.send(.Cancel(key)) }
+}
+
+priv fn Actor.acp_switch_model(mut a: Actor, w: World, ears: Ears, value: str) {
+    let .Some(session) = a.acp else { return }
+    let (agent, key, id, known) = (session.agent, session.key, session.id.clone(), session.options.clone())
+    let options = a.set_model(w, ears, agent, key, id, known, value) catch {
+        companion.types.Failed { message } => { a.say(w, .Error(message)); return }
+    }
+    // The new model's own effort, when one was picked for it.
+    let wanted = a.wanted_effort(agent, options)
+    a.take_options(w, move options)
+    if wanted is .Some((_, effort)) { a.acp_switch_effort(w, ears, effort) }
+}
+
+priv fn Actor.acp_switch_effort(mut a: Actor, w: World, ears: Ears, value: str) {
+    let .Some(session) = a.acp else { return }
+    let .Some((_, e)) = companion.acp.efforts(session.options) else { return }
+    if e.config_id.is_empty() { return }
+    let (agent, key, id) = (session.agent, session.key, session.id.clone())
+    let options = a.set_option(w, ears, agent, key, id, e.config_id, value) catch {
+        companion.types.Failed { message } => { a.say(w, .Error(message)); return }
+    }
+    a.take_options(w, move options)
+}

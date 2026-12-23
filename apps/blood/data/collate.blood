@@ -36,6 +36,7 @@ pub fn weigh(name: str) -> Key {
         for i in 0..name.len() { cs.push(name.byte(i).to_u32()) }
     } else {
         data.fold.nfd(name, mut cs)
+        say_in_order(mut cs)
     }
     let i: u64 = 0
     while i < cs.len() {
@@ -52,6 +53,22 @@ pub fn weigh(name: str) -> Key {
         i += 1
     }
     key
+}
+
+/// Thai and Lao write some vowels before the consonant they're said after, and sort them after it.
+priv fn say_in_order(mut cs: Vec<u32>) {
+    let i: u64 = 0
+    while i + 1 < cs.len() {
+        let (vowel, next) = (cs[i], cs[i + 1])
+        let thai = vowel >= 0xE40 && vowel <= 0xE44 && next >= 0xE01 && next <= 0xE2E
+        let lao = vowel >= 0xEC0 && vowel <= 0xEC4 && ((next >= 0xE81 && next <= 0xEAE) || (next >= 0xEDC && next <= 0xEDF))
+        if thai || lao {
+            cs[i] = next
+            cs[i + 1] = vowel
+            i += 1
+        }
+        i += 1
+    }
 }
 
 /// The digits from `from`: how many there are after the zeros they start with, then each.

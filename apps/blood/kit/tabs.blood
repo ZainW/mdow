@@ -1,0 +1,199 @@
+namespace kit
+
+priv const TAB_H: f32 = 28.0
+priv const TAB_GAP: f32 = 6.0
+priv const TAB_MIN: f32 = 112.0
+priv const TAB_MAX: f32 = 224.0
+
+pub struct TabItem {
+    pub id: str
+    pub title: str
+    pub icon: Option<kit.Icon> = .None
+    pub attention: bool = false
+    pub closable: bool = true
+}
+
+@derive(Copy)
+priv struct TabGrab {
+    priv from: u64
+    priv to: u64
+    priv delta: f32 = 0.0
+    priv scroll: f32
+}
+
+@derive(Copy)
+pub struct TabDrag {
+    pub scroll: f32 = 0.0
+    pub width_lock: Option<f32> = .None
+    priv grab: Option<TabGrab> = .None
+}
+
+pub fn TabDrag.new() -> TabDrag { TabDrag {} }
+pub fn TabDrag.cancel(mut d: TabDrag) { d.grab = .None }
+
+@derive(Copy)
+pub enum TabAct {
+    Select(u64)
+    Close { index: u64, width: Option<f32> }
+    New
+    Scroll(f32)
+    Leave
+    Drag { index: u64, event: ui.DragEvent, pitch: f32, count: u64 }
+}
+
+@derive(Copy, Eq)
+pub enum TabDone {
+    Nothing
+    Select(u64)
+    Close(u64)
+    New
+    Reorder { from: u64, to: u64 }
+}
+
+pub fn TabDrag.apply(mut d: TabDrag, act: TabAct) -> TabDone {
+    match act {
+        .Select(i) => .Select(i)
+        .Close { index, width } => { d.width_lock = width; .Close(index) }
+        .New => .New
+        .Leave => { d.width_lock = .None; .Nothing }
+        .Scroll(to) => { d.scroll = std.num.max<f32>(0.0, to); .Nothing }
+        .Drag { index, event, pitch, count } => {
+            match event.kind {
+                .Start => { d.grab = .Some(TabGrab { from: index, to: index, scroll: d.scroll }); .Nothing }
+                .Cancel => { d.cancel(); .Nothing }
+                .Move | .End => {
+                    let g = d.grab ?? return .Nothing
+                    if g.from != index || pitch <= 0.0 || index >= count || !std.f32.is_finite(event.dx) { d.cancel(); return .Nothing }
+                    let delta = clamp(event.dx + d.scroll - g.scroll, -g.from.to_f32() * pitch, (count - 1 - g.from).to_f32() * pitch)
+                    let to = std.f32.round(g.from.to_f32() + delta / pitch).to_u64()
+                    if event.kind is .End {
+                        d.cancel()
+                        if std.f32.abs(event.dx) <= 4.0 && std.f32.abs(event.dy) <= 4.0 { .Select(g.from) }
+                        else if to == g.from { .Nothing }
+                        else { .Reorder { from: g.from, to } }
+                    } else {
+                        d.grab = .Some(TabGrab { to, delta: if std.f32.abs(delta) > 4.0 { delta } else { 0.0 }, ..g })
+                        .Nothing
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// As when a tab is opened or selected from the keyboard: bring it into the viewport.
+pub fn TabDrag.reveal(mut d: TabDrag, index: u64, layout: TabLayout) {
+    let begin = index.to_f32() * (layout.width + TAB_GAP)
+    let end = begin + layout.width
+    let left = if begin < d.scroll { begin } else { std.num.max<f32>(d.scroll, end - layout.viewport) }
+    d.scroll = clamp(left, 0.0, layout.max_scroll)
+}
+
+@derive(Copy)
+pub struct TabLayout {
+    pub width: f32
+    pub content: f32
+    pub viewport: f32
+    pub max_scroll: f32
+}
+
+pub fn tab_layout(available: f32, count: u64, trailing: bool, lock: Option<f32>) -> TabLayout {
+    let reserve = if trailing { TAB_H + TAB_GAP } else { 0.0 }
+    let room = std.num.max<f32>(available - reserve, 0.0)
+    if count == 0 { return TabLayout { width: TAB_MAX, content: 0.0, viewport: 0.0, max_scroll: 0.0 } }
+    let n = count.to_f32()
+    let gaps = (n - 1.0) * TAB_GAP
+    let width = lock ?? clamp((room - gaps) / n, TAB_MIN, TAB_MAX)
+    let content = width * n + gaps
+    TabLayout { width, content, viewport: std.num.min<f32>(content, room), max_scroll: std.num.max<f32>(content - room, 0.0) }
+}
+
+/// Mdow's horizontal `TabStrip`: shrink each tab to 112 points, then scroll the strip.
+pub fn tab_strip<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, items: [TabItem], active: str, drag: TabDrag,
+    width: f32, trailing: bool, wrap: TabAct -> Msg) {
+    let n = items.len()
+    let layout = tab_layout(width, n, trailing, drag.width_lock)
+    let pitch = layout.width + TAB_GAP
+    let scroll = clamp(drag.scroll, 0.0, layout.max_scroll)
+    let clip = v.style(ui.Style { clip_children: true })
+    let slid = v.style(ui.Style { offset_x: -scroll })
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(TAB_H), gap: TAB_GAP }) { mut v =>
+        v.stack("viewport", ui.Box { w: .Fixed(layout.viewport), h: .Fixed(TAB_H), style: clip }) { mut v =>
+            v.row("tablist", ui.Box { w: .Fixed(layout.content), h: .Fixed(TAB_H), style: slid, gap: TAB_GAP }) { mut v =>
+                v.name("Tabs")
+                for i in 0..n {
+                    let dx = tab_shift(drag, i, pitch)
+                    tab_slot(mut v, p, items[i], i, n, active, layout, scroll, dx, wrap)
+                }
+            }
+            if scroll > 0.0 { tab_fade(mut v, p.chrome, 0.0, false) }
+            if scroll < layout.max_scroll { tab_fade(mut v, p.chrome, std.num.max<f32>(0.0, layout.viewport - 24.0), true) }
+        }
+        if trailing {
+            kit.chrome_button(mut v, p, "new-tab", kit.ChromeButton { title: "New Tab", icon: .Some(kit.icons.PLUS) }, wrap(.New))
+        }
+    }
+}
+
+priv fn tab_shift(drag: TabDrag, i: u64, pitch: f32) -> f32 {
+    let g = drag.grab ?? return 0.0
+    if i == g.from { g.delta }
+    else if i > g.from && i <= g.to { -pitch }
+    else if i < g.from && i >= g.to { pitch }
+    else { 0.0 }
+}
+
+priv fn tab_fade<Msg>(mut v: ui.View<Msg>, fill: ui.Color, x: f32, right: bool) {
+    let clear = kit.alpha(fill, 0.0)
+    let st = v.style(ui.Style {
+        offset_x: x, bg: .Some(fill),
+        gradient: .Some(ui.Gradient { from: if right { clear } else { fill }, to: if right { fill } else { clear }, vertical: false })
+    })
+    v.rect(if right { "fade-right" } else { "fade-left" }, ui.Box { w: .Fixed(24.0), h: .Fill, style: st })
+    v.decorative()
+}
+
+priv fn tab_slot<Msg>(mut v: ui.View<Msg>, p: kit.Pal, item: TabItem, i: u64, n: u64, active: str, layout: TabLayout, scroll: f32, dx: f32,
+    wrap: TabAct -> Msg) {
+    let id = v.scope_id().child(item.id)
+    let hover = v.hover_within(id)
+    let on = item.id == active
+    let st = v.style(ui.Style {
+        bg: .Some(if on { kit.over(p.selected, p.chrome) } else { p.chrome }),
+        hover_bg: .Some(kit.over(if on { p.selected } else { p.hover }, p.chrome)),
+        radius: 6.0, offset_x: dx
+    })
+    let pitch = layout.width + TAB_GAP
+    let key = item.id.clone()
+    v.row(key, ui.Box { w: .Fixed(layout.width), h: .Fixed(TAB_H), align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+        kit.press(mut v, wrap(.Select(i)), item.title, if on { ui.SELECTED } else { 0u8 }, if item.attention { "Needs attention" } else { "" })
+        v.position(i + 1, n)
+        v.on_drag { event => .Some(wrap(.Drag { index: i, event, pitch, count: n })) }
+        if item.icon is .Some(glyph) { kit.icon(mut v, "icon", glyph, 16.0, if on { p.text } else { p.secondary }) }
+        kit.line(mut v, "title", item.title, kit.sans(12.5, kit.REGULAR), if on { p.text } else { p.secondary }, .Fill)
+        if item.closable && hover {
+            let close = v.style(ui.Style { hover_bg: .Some(kit.over(p.hover, if on { kit.over(p.selected, p.chrome) } else { p.chrome })), radius: 6.0 })
+            v.row("close", ui.Box { w: .Fixed(18.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: close }) { mut v =>
+                kit.press(mut v, wrap(.Close { index: i, width: .Some(layout.width) }), "Close tab", 0u8, "")
+                kit.icon(mut v, "icon", kit.icons.CLOSE, 13.0, p.secondary)
+            }
+        } else if item.attention {
+            let dot = v.style(ui.Style { bg: .Some(p.accent), radius: 3.5 })
+            v.rect("attention", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
+            v.decorative()
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Middle, .. } if item.closable => .Send(wrap(.Close { index: i, width: .Some(layout.width) }))
+            .Wheel { dx: x, dy: y, .. } => {
+                let next = clamp(scroll + (if x == 0.0 { y } else { x }), 0.0, layout.max_scroll)
+                if scroll != next { .Send(wrap(.Scroll(next))) } else { .Pass }
+            }
+            .Leave => .Send(wrap(.Leave))
+            .Key { key: .Left, .. } if i > 0 => .Send(wrap(.Select(i - 1)))
+            .Key { key: .Right, .. } if i + 1 < n => .Send(wrap(.Select(i + 1)))
+            _ => .Pass
+        }
+    }
+}

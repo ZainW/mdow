@@ -396,6 +396,9 @@ pub struct Style {
     inherit_hover: bool = false
     /// Presentation-only opacity window over the resolved presence opacity.
     opacity_window: ui.OpacityWindow = ui.OpacityWindow {}
+    /// Signed offset from the layout slot, moving this node and its descendants without taking space.
+    offset_x: f32 = 0.0
+    offset_y: f32 = 0.0
     /// Local transition override, resolved via `ui.motion.Curve.resolve` (`Reduced` keeps fade and scroll lanes animated and snaps geometry; `Instant` snaps all). `.Inherit` uses the property default, `.Snap` lands immediately (and suppresses the node's own exit ghost), and `.Curve(spring)` uses an explicit spring and opts into FLIP/style motion; that exit curve applies to the node itself and is not inherited into descendant `Style.transition`.
     transition: ui.Transition = ui.Transition.Inherit
     /// Opt this node into automatic FLIP X/Y layout springs and style-property transitions.
@@ -894,6 +897,8 @@ pub struct Decl {
     surfaces: Vec<ui.engine.SurfaceAt> = []
     tris: Vec<ui.engine.TriAt> = []
     keys: Vec<ui.engine.KeyBind>
+    window_key: bool = false
+    custom_edit: bool = false
     has_routes: bool = false
     /// Conservative latch: `true` once any `Style` with `overlay == true` is interned since `clear`.
     /// Private-tail truncation never clears it; `Decl.clear` resets it to `false`.
@@ -1030,6 +1035,8 @@ pub fn Decl.drifting(d: ui.engine.Decl) -> bool {
 
 @budget(max_heap_allocs: 0)
 pub fn Decl.clear(mut d: ui.engine.Decl) {
+    d.window_key = false
+    d.custom_edit = false
     d.id.clear()
     d.kind.clear()
     d.w.clear()

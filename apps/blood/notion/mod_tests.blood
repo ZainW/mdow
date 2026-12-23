@@ -1,0 +1,837 @@
+namespace notion
+
+priv const TOKEN: str = "ntn_secret"
+priv const PROPOSAL: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const HIDDEN: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+priv const TEAM: str = "cccccccccccccccccccccccccccccccc"
+priv const PHOTO: str = "![A chart](https://files.example.test/chart.png?X-Amz-Signature=1)"
+
+priv fn page_json(id: str, title: str, parent: str) -> str {
+    let above = if parent.is_empty() { "{}" } else { "{\"page_id\":\"$parent\"}" }
+    "{\"object\":\"page\",\"id\":\"$id\",\"parent\":$above,\"last_edited_time\":\"2026-12-20T10:00:00.000Z\",\"properties\":{\"title\":{\"type\":\"title\",\"title\":[{\"plain_text\":\"$title\"}]}}}"
+}
+
+priv fn member(owner: str) -> str {
+    "{\"bot\":{\"workspace_id\":\"w-1\",\"workspace_name\":\"Acme\",\"owner\":{\"user\":{\"id\":\"$owner\"}}}}"
+}
+
+priv fn answer(json: str) -> api.Reply fails { api.Error } {
+    api.Reply { status: 200, json: std.json.Value.parse(json) ?? (fail .Offline) }
+}
+
+priv layer Server(dir: str): api.Transport needs { std.sys.Fs } {
+    fn send(token: str, path: str, body: Option<str>) -> api.Reply fails { api.Error } {
+        if data.paths.is_file("$dir/down") { return api.Reply { status: 404 } }
+        if token != TOKEN { return api.Reply { status: 401 } }
+        let proposal = page_json(PROPOSAL, "Move ingest to queues", TEAM)
+        if path == "/v1/users/me" { return answer(member(std.sys.Fs.read_text("$dir/owner") ?? "u1"))? }
+        if path == "/v1/search" {
+            let req = std.json.Value.parse(body ?? "") ?? (fail .Offline)
+            let size = req.get("page_size") ?? (fail .Offline)
+            if req.get_view("query") is .Some(query) {
+                assert size.as_u64() == .Some(25)
+                let asked = std.sys.Fs.read_text("$dir/queries") ?? ""
+                std.sys.write_text("$dir/queries", "$asked${query.as_str() ?? ""}\n") ?? (fail .Offline)
+                let result = if query.as_str() == .Some("team") { page_json(TEAM, "Engineering", "") }
+                    else { page_json(HIDDEN, "Quarterly plan", "") }
+                return answer("{\"results\":[$result],\"has_more\":false}")?
+            }
+            assert size.as_u64() == .Some(100)
+            let sort = req.get("sort") ?? (fail .Offline)
+            assert sort.get_view("direction") is .Some(d) && d.as_str() == .Some("descending")
+            assert sort.get_view("timestamp") is .Some(t) && t.as_str() == .Some("last_edited_time")
+            let team = page_json(TEAM, "Engineering", "")
+            if req.get_view("start_cursor").is_none() {
+                return answer("{\"results\":[$proposal],\"has_more\":true,\"next_cursor\":\"second\"}")?
+            }
+            assert req.get_view("start_cursor") is .Some(c) && c.as_str() == .Some("second")
+            return answer("{\"results\":[$team],\"has_more\":false}")?
+        }
+        if path == "/v1/pages/$PROPOSAL" { return answer(proposal)? }
+        if path == "/v1/pages/$PROPOSAL/markdown?markdown_version=v2" {
+            let text = std.sys.Fs.read_text("$dir/text") ?? "## Why\n\nPolling is **slow**.\n"
+            return answer("{\"markdown\":${std.json.encode(text)}}")?
+        }
+        api.Reply { status: 404 }
+    }
+    fn picture(url: str) -> Option<Vec<u8>> {
+        std.sys.write_text("$dir/picture", url) ?? (return .None)
+        .Some([1, 2, 3])
+    }
+    fn pause(_seconds: u64) { assert false }
+}
+
+// The only executable this worker can launch is /bin/sh with our script.
+priv layer Script(dir: str): ntn.Program needs { std.sys.Fs, ntn.Program } {
+    fn find() -> Option<ntn.Ntn> {
+        if !data.paths.is_file("$dir/ntn.sh") { return .None }
+        .Some(ntn.Ntn { program: ["/bin/sh", "$dir/ntn.sh"], env: [("DIR", dir.clone())], dirs: ["/usr/bin", "/bin"] })
+    }
+    fn run(program: ntn.Ntn, args: Vec<str>, input: Option<str>, timeout: u64) -> ntn.Output fails { api.Error } {
+        assert program.program[0] == "/bin/sh" && program.program[1] == "$dir/ntn.sh"
+        ntn.Program.run(program, args, input, timeout)?
+    }
+}
+
+priv fn scenario(dir: str) -> Notion {
+    let n = Notion { root: "$dir/notion", headless: false }
+    n.turn_on()
+    n
+}
+
+priv fn work_one(mut n: Notion) -> Landed needs { std.sys.Fs, api.Transport, ntn.Program } fails { NotFound } {
+    assert !n.jobs.is_empty()
+    let out: Vec<Landed> = []
+    let job = n.jobs.remove(0)?
+    run(move job, mut out)
+    assert out.len() == 1
+    out.remove(0)?
+}
+
+priv fn settle(mut n: Notion) needs { std.sys.Fs, api.Transport, ntn.Program } fails { NotFound } {
+    while !n.jobs.is_empty() {
+        let result = work_one(mut n)?
+        n.land(move result)
+    }
+}
+
+priv fn connected(dir: str) -> Notion needs { std.sys.Fs, api.Transport, ntn.Program } fails { NotFound } {
+    let n = scenario(dir)
+    n.connect(TOKEN)
+    settle(mut n)?
+    assert n.status() == .On && n.account().listed
+    n
+}
+
+priv fn read_now(mut n: Notion) needs { std.sys.Fs, api.Transport, ntn.Program } fails { NotFound } {
+    n.read(PROPOSAL, true)
+    settle(mut n)?
+}
+
+test "page_addresses_are_known_and_others_left_alone" {
+    let dashed = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    for url in [
+        "https://www.notion.so/acme/Move-ingest-$PROPOSAL?pvs=4#$TEAM",
+        "https://notion.so/$dashed",
+        " https://app.notion.com/p/acme/Move-$PROPOSAL/ ",
+        "https://www.notion.so/acme/$TEAM?v=$HIDDEN&p=$PROPOSAL&pm=s",
+        "notion://www.notion.so/$PROPOSAL",
+    ] { assert Link.parse(url) == .Some(Link { id: PROPOSAL }) }
+    for url in [
+        "https://www.notion.so/acme/$TEAM?v=$HIDDEN",
+        "https://notion.so.evil.com/$PROPOSAL",
+        "https://www.notion.so/pricing",
+        "https://www.notion.so/é€aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa€",
+        "proposal",
+    ] { assert Link.parse(url).is_none() }
+}
+
+test "a saved page names its tab before the library loads" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let n = scenario(temp.path())
+        let path = n.page_path(PROPOSAL)
+        assert n.title(path) == .Some("Notion page")
+        assert n.title(temp.join("page.md")?).is_none()
+        std.sys.Fs.make_dir_all("${n.root}/$PROPOSAL")?
+        std.sys.write_text(path, "#  A \\*proposal\\* \r\n\n## Details\n")?
+        assert n.title(path) == .Some("A *proposal*")
+        std.sys.write_text(path, "# No newline")?
+        assert n.title(path) == .Some("No newline")
+        std.sys.write_text(path, "## Details\n")?
+        assert n.title(path) == .Some("Notion page")
+    }
+}
+
+test "a_page_is_saved_as_a_document_and_kept_current" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            assert n.account().workspace == "Acme" && n.account().pages == 2
+            read_now(mut n)?
+            let path = n.page_path(PROPOSAL)
+            assert std.sys.Fs.read_text(path)? == "# Move ingest to queues\n\n## Why\n\nPolling is **slow**.\n"
+            assert n.page_id(path) == .Some(PROPOSAL)
+            assert n.title(path) == .Some("Move ingest to queues")
+            assert n.place(path) == .Some("Notion / Engineering")
+            std.sys.write_text(dir.join("text")?, "Decided.\n")?
+            n.read(PROPOSAL, false)
+            assert n.reading(PROPOSAL) == .Done && n.jobs.is_empty()
+            read_now(mut n)?
+            assert std.sys.Fs.read_text(path)? == "# Move ingest to queues\n\nDecided.\n"
+            std.sys.write_text(dir.join("down")?, "")?
+            read_now(mut n)?
+            assert n.reading(PROPOSAL) == .Failed(api.Error.Missing.to_string())
+            assert std.sys.Fs.read_text(path)?.contains("Decided")
+        }
+    }
+}
+
+test "a_wrong_token_says_so_and_saves_nothing" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = scenario(dir.path())
+            n.connect("ntn_wrong")
+            settle(mut n)?
+            assert n.status() == .Off && n.account().problem == .Some(api.Error.Token.to_string())
+            assert !data.paths.exists(n.root)
+            n.connect("  $TOKEN\n")
+            settle(mut n)?
+            assert n.status() == .On && n.account().problem.is_none()
+        }
+    }
+}
+
+test "connecting_again_starts_over_what_was_under_way" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = scenario(dir.path())
+            n.st.status = .Expired
+            n.epoch = 1
+            n.st.listing = true
+            n.st.searching = .Some("plan")
+            n.connect(TOKEN)
+            settle(mut n)?
+            assert n.account().listed
+            n.search("plan")
+            settle(mut n)?
+            assert n.found("plan").is_some()
+        }
+    }
+}
+
+test "saved_pages_are_only_for_the_member_who_saved_them" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            n.opened(PROPOSAL)
+            let path = n.page_path(PROPOSAL)
+            for owner in ["u1", "u2", "", ""] {
+                read_now(mut n)?
+                assert data.paths.is_file(path)
+                failed(mut n, api.Error.Token)
+                std.sys.write_text(dir.join("owner")?, owner)?
+                n.connect(TOKEN)
+                settle(mut n)?
+                assert n.account().listed && n.status() == .On
+                assert data.paths.is_file(path) == (owner == "u1")
+                assert n.library().get(PROPOSAL) is .Some(e) && (e.opened > 0) == (owner == "u1")
+            }
+        }
+    }
+}
+
+test "another_member_connecting_waits_for_a_save_under_way" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            read_now(mut n)?
+            let path = n.page_path(PROPOSAL)
+            n.read(PROPOSAL, true)
+            let late = work_one(mut n)?
+            failed(mut n, api.Error.Token)
+            std.sys.write_text(dir.join("owner")?, "u2")?
+            n.connect(TOKEN)
+            let connection = work_one(mut n)?
+            assert data.paths.is_file(path)
+            n.land(move connection)
+            assert !data.paths.exists(path)
+            n.land(move late)
+            assert !data.paths.exists(path)
+        }
+    }
+}
+
+test "no work can use the old login during a new connection" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Server(temp.path()), Script(temp.path()) } {
+            let n = connected(temp.path())?
+            n.tick(31.0, n.now() + 31)
+            n.read(PROPOSAL, true)
+            let old = work_one(mut n)?
+            n.connect("wrong")
+            n.read(TEAM, false)
+            n.list()
+            n.search("plan")
+            assert n.jobs.len() == 1
+            settle(mut n)?
+            assert n.status() == .On
+            n.land(move old)
+            assert !data.paths.exists(n.page_path(PROPOSAL))
+            read_now(mut n)?
+            assert n.reading(PROPOSAL) == .Done
+        }
+    }
+}
+
+test "a_connection_outlives_the_app_until_it_is_ended" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            n.opened(PROPOSAL)
+            read_now(mut n)?
+            let token = "${n.root}/token"
+            assert std.sys.Fs.stat(n.root)?.mode & 0o777 == 0o700
+            assert std.sys.Fs.stat(token)?.mode & 0o777 == 0o600
+            let saved = std.sys.Fs.read_text("${n.root}/library.json")?
+            assert !saved.contains(TOKEN)
+            assert library.Library.decode(saved)?.get(PROPOSAL) is .Some(e) && e.opened > 0
+            let next = scenario(dir.path())
+            assert next.status() == .Off
+            next.start(true)
+            settle(mut next)?
+            assert next.status() == .On
+            assert next.library().get(PROPOSAL) is .Some(e) && e.title == "Move ingest to queues"
+            let fd = std.sys.Fs.open(token, .Read)?
+            let mode = try std.sys.set_file_mode(fd, 0o644)
+            std.sys.close_quiet(move fd)
+            assert mode.is_ok()
+            let unsafe = scenario(dir.path())
+            unsafe.start(true)
+            settle(mut unsafe)?
+            assert unsafe.status() == .Expired
+            std.sys.Fs.remove(token)?
+            let expired = scenario(dir.path())
+            expired.start(true)
+            settle(mut expired)?
+            assert expired.status() == .Expired && expired.reading(PROPOSAL) == .Disconnected
+            expired.disconnect()
+            assert expired.status() == .Off && expired.account().pages == 0
+            assert !data.paths.exists(expired.root)
+            let recents: Vec<str> = [expired.page_path(PROPOSAL), "/notes"]
+            expired.forget_recents(mut recents)
+            assert recents.len() == 1 && recents[0] == "/notes"
+        }
+    }
+}
+
+test "notion_is_asked_for_what_the_list_lacks" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            assert n.library().get(HIDDEN).is_none() && n.found("plan").is_none()
+            n.search("plan")
+            settle(mut n)?
+            let hits = n.found("plan") ?? []
+            assert hits.len() == 1 && hits[0].title == "Quarterly plan"
+            assert n.library().get(HIDDEN).is_some()
+        }
+    }
+}
+
+test "a_search_that_failed_is_no_answer_the_next_time" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            std.sys.write_text(dir.join("down")?, "")?
+            for count in [0u64, 1, 1] {
+                n.search_again()
+                n.search("plan")
+                settle(mut n)?
+                assert n.found("plan") is .Some(hits) && hits.len() == count
+                if count == 0 { std.sys.Fs.remove(dir.join("down")?)? }
+            }
+            assert std.sys.Fs.read_text(dir.join("queries")?)? == "plan\n"
+            n.connect(TOKEN)
+            settle(mut n)?
+            assert n.found("plan").is_none()
+        }
+    }
+}
+
+test "a_read_under_way_when_notion_is_turned_off_leaves_the_saved_page_alone" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            read_now(mut n)?
+            let old = "${n.root}/$PROPOSAL/image-old.png"
+            std.sys.write_text(old, "saved")?
+            let before = std.sys.Fs.read_text(n.page_path(PROPOSAL))?
+            std.sys.write_text(dir.join("text")?, "New.\n\n$PHOTO\n")?
+            n.read(PROPOSAL, true)
+            let answer = work_one(mut n)?
+            assert n.follow(false)
+            n.land(move answer)
+            settle(mut n)?
+            assert std.sys.Fs.read_text(n.page_path(PROPOSAL))? == before
+            assert data.paths.is_file(old) && !data.paths.exists(dir.join("picture")?)
+            assert n.follow(true)
+            settle(mut n)?
+            read_now(mut n)?
+            assert n.reading(PROPOSAL) == .Done
+            assert !data.paths.exists(old) && data.paths.is_file(dir.join("picture")?)
+        }
+    }
+}
+
+test "a_token_the_keychain_could_not_keep_lasts_while_notion_is_off" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            std.sys.Fs.remove("${n.root}/token")?
+            n.st.kept = false
+            for _ in 0..2 {
+                assert n.follow(false) && n.st.way.is_none()
+                assert n.follow(true) && n.follow(false) && n.follow(true)
+                settle(mut n)?
+                assert n.status() == .On && !n.account().kept
+                read_now(mut n)?
+                assert n.reading(PROPOSAL) == .Done
+            }
+            n.disconnect()
+            assert n.follow(false) && n.follow(true)
+            assert n.st.resting.is_none()
+        }
+    }
+}
+
+priv const SCRIPT: str = r#"
+[ "$PWD" = "$DIR" ] && [ "$NO_COLOR" = 1 ] || exit 7
+case "$1 $2" in
+  "login --no-browser")
+    echo "Open this URL in your browser to log in:"
+    echo "  https://app.notion.com/workers/cli-login?verificationCode=PE7-XCD"
+    exit 0;;
+  "login poll")
+    [ -f approve ] && mv approve me || exit 6
+    exit 0;;
+esac
+[ "$1" = api ] && [ "$3" = --notion-version ] && [ "$4" = 2026-12-01 ] && [ "$#" = 4 ] || exit 7
+[ -n "$NOTION_API_TOKEN" ] && echo "a stray token" >> asked
+echo "$NOTION_WORKSPACE_ID $2 $(cat)" >> asked
+[ -f offline ] && { echo "error: Failed to execute public API request" >&2; exit 5; }
+[ -f unpinnable ] && [ -n "$NOTION_WORKSPACE_ID" ] && {
+  cat unpinnable >&2; [ -s unpinnable ] && exit 5; exit 4; }
+[ -f refused ] && [ "$2" = /v1/users/me ] && {
+  echo "error: Public API request failed (403 Forbidden restricted_resource): No" >&2; exit 5; }
+[ -f me ] || { echo "error: No workspace selected." >&2; exit 4; }
+case "$2" in
+  /v1/users/me) cat me;;
+  /v1/search) cat search;;
+  */markdown*) cat markdown;;
+  /v1/pages/aaaa*) [ -f page ] && cat page && exit 0
+    echo "error: Public API request failed (404 Not Found object_not_found): No" >&2; exit 5;;
+  *) echo "error: Public API request failed (404 Not Found object_not_found): No" >&2; exit 5;;
+esac
+"#
+
+priv fn fake(dir: str) -> std.sys.EnvMap needs { std.sys.Fs } fails { std.sys.IoError, Malformed } {
+    let page = page_json(PROPOSAL, "Move ingest", "")
+    std.sys.write_text("$dir/ntn.sh", SCRIPT)?
+    std.sys.write_text("$dir/page", page)?
+    std.sys.write_text("$dir/search", "{\"results\":[$page],\"has_more\":false}")?
+    std.sys.write_text("$dir/markdown", r#"{"markdown":"By **ntn**.\n"}"#)?
+    std.sys.EnvMap.from([("HOME", dir.clone()), ("SHELL", "/bin/false"), ("PATH", dir.clone()),
+        ("NOTION_API_TOKEN", "stray"), ("NOTION_WORKSPACE_ID", "stray")])?
+}
+
+priv fn logged_in(dir: str) -> Notion needs { std.sys.Fs, api.Transport, ntn.Program } fails { std.sys.IoError, NotFound } {
+    let n = scenario(dir)
+    std.sys.write_text("$dir/me", member("u1"))?
+    n.connect_ntn()
+    settle(mut n)?
+    assert n.account().listed && n.status() == .On && n.account().by_ntn
+    n
+}
+
+test "its_login_reads_everything_and_mdow_keeps_no_token" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        provide { std.sys.Env.Fixed(fake(dir)?), ntn.Program.Live, Server(dir.clone()), Script(dir.clone()) } {
+            let n = logged_in(dir)?
+            assert n.account().workspace == "Acme"
+            read_now(mut n)?
+            assert std.sys.Fs.read_text(n.page_path(PROPOSAL))? == "# Move ingest\n\nBy **ntn**.\n"
+            let q = "a \"b\" --spec"
+            n.search(q)
+            settle(mut n)?
+            assert n.found(q).is_some()
+            let asked = std.sys.Fs.read_text("$dir/asked")?
+            assert asked.contains(r#""query":"a \"b\" --spec""#)
+            assert asked.contains("w-1 /v1/pages/$PROPOSAL/markdown")
+            assert !asked.contains("stray")
+            assert !data.paths.exists("${n.root}/token")
+            n.read(HIDDEN, true)
+            settle(mut n)?
+            assert n.reading(HIDDEN) == .Failed(api.Error.Missing.to_string())
+            let saved = std.sys.Fs.read_text("${n.root}/library.json")?
+            assert saved.contains("\"ntn\":true") && saved.contains("\"pinned\":true")
+            let next = scenario(dir)
+            next.start(true)
+            settle(mut next)?
+            assert next.status() == .On && next.account().listed
+            read_now(mut next)?
+            assert next.reading(PROPOSAL) == .Done
+        }
+    }
+}
+
+// Exercise the live process layer with a test-owned CLI. Never run an installed ntn.
+test "live_ntn" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        provide { std.sys.Env.Fixed(fake(dir)?), ntn.Program.Live, Server(dir.clone()), Script(dir.clone()) } {
+            let proposal = page_json(PROPOSAL, "Move ingest", TEAM)
+            let team = page_json(TEAM, "Engineering", "")
+            std.sys.write_text("$dir/search", "{\"results\":[$proposal,$team]}")?
+            let n = logged_in(dir)?
+            assert n.account().workspace == "Acme" && n.account().pages == 2
+            read_now(mut n)?
+            assert n.reading(PROPOSAL) == .Done
+            n.search("plan")
+            settle(mut n)?
+            assert n.found("plan").is_some()
+            let asked = std.sys.Fs.read_text("$dir/asked")?
+            assert asked.contains("w-1 /v1/search") && asked.contains(r#""query":"plan""#)
+            assert !data.paths.exists("$dir/queries")
+            n.read(HIDDEN, true)
+            settle(mut n)?
+            assert n.reading(HIDDEN) == .Failed(api.Error.Missing.to_string())
+        }
+    }
+}
+
+test "logging_in_waits_for_the_browser_and_can_be_given_up" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        provide { std.sys.Env.Fixed(fake(dir)?), ntn.Program.Live, Server(dir.clone()), Script(dir.clone()) } {
+            let n = scenario(dir)
+            n.connect_ntn()
+            let login = work_one(mut n)?
+            n.land(move login)
+            assert n.account().code == .Some("PE7-XCD")
+            let url = "https://app.notion.com/workers/cli-login?verificationCode=PE7-XCD"
+            assert n.login_to_open(false) == .Some(url.clone())
+            assert n.login_to_open(false).is_none()
+            assert n.login_to_open(true) == .Some(url)
+            let approval = n.jobs.remove(0)?
+            n.cancel()
+            assert n.status() == .Off && n.account().code.is_none()
+            let out: Vec<Landed> = []
+            run(move approval, mut out)
+            assert out[0].answer is .Connected(.Err(.Offline))
+            n.connect_ntn()
+            let again = work_one(mut n)?
+            n.land(move again)
+            assert n.account().code.is_some()
+            n.land(out.remove(0)?)
+            assert n.account().code.is_some()
+            std.sys.write_text("$dir/approve", member("u1"))?
+            settle(mut n)?
+            assert n.status() == .On && n.account().listed && n.account().code.is_none()
+        }
+    }
+}
+
+test "someone_else_logged_in_does_not_read_into_these_pages" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        provide { std.sys.Env.Fixed(fake(dir)?), ntn.Program.Live, Server(dir.clone()), Script(dir.clone()) } {
+            let n = logged_in(dir)?
+            read_now(mut n)?
+            let path = n.page_path(PROPOSAL)
+            std.sys.write_text("$dir/offline", "")?
+            read_now(mut n)?
+            assert n.reading(PROPOSAL) == .Failed(api.Error.Offline.to_string()) && n.status() == .On
+            std.sys.Fs.remove("$dir/offline")?
+            std.sys.write_text("$dir/me", member("u2"))?
+            std.sys.write_text("$dir/markdown", r#"{"markdown":"Theirs.\n"}"#)?
+            read_now(mut n)?
+            assert n.status() == .Expired && n.account().problem == .Some(api.Error.Changed.to_string())
+            assert std.sys.Fs.read_text(path)?.contains("By **ntn**") && n.account().pages == 1
+            n.connect_ntn()
+            settle(mut n)?
+            assert n.status() == .On && !data.paths.exists(path)
+            std.sys.Fs.remove("$dir/me")?
+            read_now(mut n)?
+            assert n.status() == .Expired && n.account().problem == .Some(TURNED_DOWN)
+        }
+    }
+}
+
+test "nothing_someone_else_is_shown_is_kept" {
+    provide { std.sys.Host } {
+        for action in ["search", "list", "read"] {
+            let temp = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move temp)
+            let dir = temp.path()
+            provide { std.sys.Env.Fixed(fake(dir)?), ntn.Program.Live, Server(dir.clone()), Script(dir.clone()) } {
+                let n = logged_in(dir)?
+                std.sys.write_text("$dir/me", member("u2"))?
+                let theirs = page_json(HIDDEN, "Theirs", "")
+                std.sys.write_text("$dir/search", "{\"results\":[$theirs],\"has_more\":false}")?
+                std.sys.Fs.remove("$dir/page")?
+                match action {
+                    "search" => n.search("theirs"),
+                    "list" => {
+                        n.tick(31.0, n.unix)
+                        n.list()
+                    },
+                    _ => n.read(PROPOSAL, true),
+                }
+                settle(mut n)?
+                assert n.status() == .Expired
+                assert n.library().entries().len() == 1 && n.library().entries()[0].id == PROPOSAL
+            }
+        }
+    }
+}
+
+test "a_page_is_not_missing_because_its_reader_is_unknown" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        provide { std.sys.Env.Fixed(fake(dir)?), ntn.Program.Live, Server(dir.clone()), Script(dir.clone()) } {
+            let n = scenario(dir)
+            std.sys.write_text("$dir/me", member("u1"))?
+            std.sys.write_text("$dir/refused", "")?
+            n.connect_ntn()
+            settle(mut n)?
+            assert n.account().problem is .Some(why) && why.contains("ask its admin")
+            std.sys.Fs.remove("$dir/refused")?
+            n.connect_ntn()
+            settle(mut n)?
+            assert n.account().listed
+            std.sys.write_text("$dir/refused", "")?
+            read_now(mut n)?
+            assert n.reading(PROPOSAL) is .Failed(reason) && reason.contains("ask its admin")
+            assert n.account().pages == 1
+        }
+    }
+}
+
+test "the_workspace_is_asked_for_by_name_unless_ntn_does_not_know_it" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        provide { std.sys.Env.Fixed(fake(dir)?), ntn.Program.Live, Server(dir.clone()), Script(dir.clone()) } {
+            let n = scenario(dir)
+            std.sys.write_text("$dir/me", member("u1"))?
+            std.sys.write_text("$dir/unpinnable", "error: Failed to execute public API request")?
+            n.connect_ntn()
+            settle(mut n)?
+            assert n.account().problem == .Some(api.Error.Offline.to_string()) && n.status() == .Off
+            std.sys.write_text("$dir/unpinnable", "")?
+            n.connect_ntn()
+            settle(mut n)?
+            assert n.account().listed && !n.library().pinned
+            std.sys.Fs.remove("$dir/unpinnable")?
+            n.connect_ntn()
+            settle(mut n)?
+            assert n.status() == .On && n.library().pinned
+        }
+    }
+}
+
+test "it_is_offered_where_it_is_installed" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let env = fake(dir)?
+        std.sys.Fs.rename("$dir/ntn.sh", "$dir/ntn")?
+        let fd = std.sys.Fs.open("$dir/ntn", .Read)?
+        let mode = try std.sys.set_file_mode(fd, 0o700)
+        std.sys.close_quiet(move fd)
+        assert mode.is_ok()
+        provide { std.sys.Env.Fixed(env), ntn.Program.Live, Server(dir.clone()) } {
+            assert ntn.find() is .Some(found) && found[0] == "$dir/ntn"
+            let n = scenario(dir)
+            assert !n.account().has_ntn
+            n.look_for_ntn()
+            settle(mut n)?
+            assert n.account().has_ntn
+            n.disconnect()
+            assert n.account().has_ntn
+            n.look_for_ntn()
+            assert n.jobs.is_empty()
+            n.tick(10.0, n.unix)
+            n.look_for_ntn()
+            assert n.jobs.len() == 1
+        }
+    }
+}
+
+test "settings_connect_with_it_and_say_which_way_failed" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        provide { std.sys.Env.Fixed(fake(dir)?), ntn.Program.Live, Server(dir.clone()), Script(dir.clone()) } {
+            let n = scenario(dir)
+            n.look_for_ntn()
+            settle(mut n)?
+            assert n.account().has_ntn
+            n.connect("nonsense")
+            settle(mut n)?
+            assert !n.account().trying_ntn && n.account().problem == .Some(api.Error.Token.to_string())
+            std.sys.write_text("$dir/offline", "")?
+            n.connect_ntn()
+            settle(mut n)?
+            assert n.account().trying_ntn && n.account().problem == .Some(api.Error.Offline.to_string())
+            std.sys.Fs.remove("$dir/offline")?
+            n.connect_ntn()
+            let login = work_one(mut n)?
+            n.land(move login)
+            assert n.account().code == .Some("PE7-XCD") && n.account().problem.is_none()
+            assert n.login_to_open(false).is_some() && n.login_to_open(false).is_none()
+            n.cancel()
+            assert n.account().code.is_none()
+            std.sys.write_text("$dir/me", member("u1"))?
+            n.connect_ntn()
+            settle(mut n)?
+            assert n.account().workspace == "Acme" && n.account().listed && n.account().by_ntn
+        }
+    }
+}
+
+test "a superseded search adds titles without displacing the new answer" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Server(temp.path()), Script(temp.path()) } {
+            let n = connected(temp.path())?
+            assert !n.searchable(" 🧑 ") && n.searchable(" 文é ") && !n.searchable(page_url(TEAM))
+            n.search("plan")
+            let late = work_one(mut n)?
+            n.search("team")
+            n.search("team")
+            assert n.jobs.len() == 1
+            settle(mut n)?
+            assert n.library().get(HIDDEN).is_none()
+            n.land(move late)
+            assert n.library().get(HIDDEN).is_some() && n.found("plan").is_none()
+            assert n.found("team") is .Some(hits) && hits.len() == 1 && hits[0].id == TEAM
+        }
+    }
+}
+
+test "listing stops at old edits and prunes only after a complete daily refresh" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Server(temp.path()), Script(temp.path()) } {
+            let n = connected(temp.path())?
+            let listed = n.library().listed
+            let edited = n.library().newest() + 121
+            n.library.add([library.Entry { id: HIDDEN, title: "Old", edited }])
+            n.opened("read")
+            n.tick(29.9, listed + 29)
+            n.list()
+            assert n.jobs.is_empty()
+            n.tick(30.0, listed + 30)
+            n.list()
+            n.list()
+            assert n.jobs.len() == 1
+            let first = work_one(mut n)?
+            n.land(move first)
+            assert n.jobs.is_empty() && !n.account().listing && n.library().listed == listed
+            assert n.library().get(HIDDEN).is_some()
+            n.tick(90.0, listed + 86401)
+            n.list()
+            let full = work_one(mut n)?
+            n.land(move full)
+            assert n.account().listing && n.jobs.len() == 1 && n.library().get(HIDDEN).is_some()
+            settle(mut n)?
+            assert n.library().listed == listed + 86401 && n.library().get(HIDDEN).is_none()
+            assert n.library().get("read").is_some()
+        }
+    }
+}
+
+test "pictures arrive six at a time after the text and cannot revive a disconnected page" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Server(temp.path()), Script(temp.path()) } {
+            let n = connected(temp.path())?
+            let text = ""
+            for i in 0..13 { text.push("![$i](https://files.notion.so/$i.png)\n") }
+            std.sys.write_text(temp.join("text")?, text)?
+            n.read(PROPOSAL, false)
+            n.read(PROPOSAL, true)
+            assert n.jobs.len() == 1
+            let page = work_one(mut n)?
+            n.land(move page)
+            assert std.sys.Fs.read_text(n.page_path(PROPOSAL))?.contains("![12](image-")
+            assert n.reading(PROPOSAL) == .Loading && n.jobs.len() == 6
+            for _ in 0..2 {
+                for i in 0..6 {
+                    assert n.jobs.len() == 6 - i
+                    let pic = work_one(mut n)?
+                    let .Picture(_, name, _) = pic.answer else { fail NotFound {} }
+                    let path = "${n.root}/$PROPOSAL/$name"
+                    assert n.awaits(path)
+                    n.land(move pic)
+                    assert n.arrived(path) && !n.awaits(path)
+                }
+            }
+            assert n.jobs.len() == 1
+            let late = work_one(mut n)?
+            n.disconnect()
+            n.land(move late)
+            assert !data.paths.exists(n.root) && n.jobs.is_empty()
+        }
+    }
+}
+
+test "headless demos use isolated storage and never resume or discover a CLI" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("TMPDIR", dir.clone()), ("XDG_DATA_HOME", dir.clone())])?
+        provide { std.sys.Env.Fixed(env) } {
+            let desktop = Notion.new(false)
+            assert desktop.root() == "$dir/mdow-blood/notion"
+            let n = Notion.new(true)
+            assert n.root() != desktop.root() && data.paths.starts_with(n.root(), dir)
+            n.start(true)
+            n.demo()
+            n.look_for_ntn()
+            assert n.status() == .On && n.account().pages == 7 && n.account().listed
+            assert std.sys.Fs.read_text(n.page_path("1".repeat(32)))? == DEMO
+            assert n.jobs.is_empty() && !data.paths.exists(desktop.root())
+            n.demo_expired()
+            assert n.status() == .Expired && n.account().pages == 7
+            let login = Notion.new(true)
+            login.demo_login()
+            assert login.account().has_ntn && login.status() == .Connecting
+            assert login.login_to_open(false).is_none() && login.account().code == .Some("PE7-XCD")
+            assert login.jobs.is_empty()
+        }
+    }
+}

@@ -1,0 +1,62 @@
+namespace notion.ntn
+
+test "failures_are_read_from_what_it_says" {
+    assert refusal(.Some(5), "error: Public API request failed (404 Not Found object_not_found): Gone\n")?.status == 404
+    assert refusal(.Some(5), "error: Public API request failed (529 <unknown status code> x): msg")?.status == 529
+    let bad = "error: Public API request failed (400 Bad Request validation_error): No (x): y"
+    assert refusal(.Some(5), bad)?.json.get("message")?.as_str() == .Some("No (x): y")
+    assert (try refusal(.Some(5), "error: Failed to execute public API request\n")) is .Err(.Offline)
+    assert (try refusal(.Some(4), "error: No workspace selected.\n")) is .Err(.Token)
+    assert (try refusal(.Some(5), "error: unexpected argument '--x'\n\n  tip: y\n")) is .Err(.Other("ntn: unexpected argument '--x'"))
+}
+
+test "a_login_opens_only_notion" {
+    let url = "https://app.notion.com/workers/cli-login?verificationCode=PE7-XCD"
+    let said = "Open this URL in your browser to log in:\n\n  $url\n\nConfirm that\n\n  PE7-XCD\n"
+    assert parse_login(said) == .Some(Login { url, code: "PE7-XCD" })
+    for other in [
+        "https://notion.com.evil.dev/x?verificationCode=A",
+        "https://evil.dev/notion.com?verificationCode=A",
+        "https://app.notion.com/login",
+        "file:///x?verificationCode=A",
+        "https://evil.dev\\.notion.so/?verificationCode=B",
+    ] { assert parse_login(other).is_none() }
+}
+
+test "a cancelled approval does not start a child" {
+    provide { std.sys.Host, Program.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let program = Ntn { program: ["/bin/false"], pending: .Some(temp.join("missing")?), dirs: ["/usr/bin"] }
+        assert (try program.approved()) is .Err(.Offline)
+    }
+}
+
+test "cancellation stops and reaps an approval already in progress" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let env = std.sys.EnvMap.from([("HOME", temp.path())])?
+        provide { std.sys.Env.Fixed(env), Program.Live } {
+            let pending = temp.join("pending")?
+            std.sys.write_text(pending, "")?
+            let script = r#"echo $$ > pid; rm pending; exec sleep 5"#
+            let program = Ntn { program: ["/bin/sh", "-c", script], pending: .Some(pending), dirs: ["/bin", "/usr/bin"] }
+            assert (try program.approved()) is .Err(.Offline)
+            let pid = data.space.trim(std.sys.Fs.read_text(temp.join("pid")?)?)
+            assert !pid.is_empty() && !data.paths.exists("/proc/$pid")
+        }
+    }
+}
+
+test "an inherited pipe cannot hold up login after the CLI exits" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let env = std.sys.EnvMap.from([("HOME", temp.path())])?
+        provide { std.sys.Env.Fixed(env), Program.Live } {
+            let program = Ntn { program: ["/bin/sh", "-c", "sleep 4 & exit 0"], dirs: ["/bin", "/usr/bin"] }
+            assert (try program.approved()) is .Err(.Offline)
+        }
+    }
+}

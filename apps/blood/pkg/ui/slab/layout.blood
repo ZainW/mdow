@@ -592,6 +592,8 @@ priv fn grow_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Siz
     if i == 0u64 {
         laid.target[0u64].w = clamp_w(decl, 0u64, laid.target[0u64].w)
     }
+    let dx = decl.styles[decl.style[i].to_u64()].offset_x
+    if std.f32.is_finite(dx) { laid.target[i].x += dx }
     let r = laid.target[i]
     let end = decl.end[i].to_u64()
     let pad = pad_of(decl, i)
@@ -906,6 +908,8 @@ priv fn grow_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mut laid: 
     if i == 0u64 {
         laid.target[0u64].h = clamp_h(decl, 0u64, laid.target[0u64].h)
     }
+    let dy = decl.styles[decl.style[i].to_u64()].offset_y
+    if std.f32.is_finite(dy) { laid.target[i].y += dy }
     let r = laid.target[i]
     let end = decl.end[i].to_u64()
     let pad = pad_of(decl, i)

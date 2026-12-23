@@ -1,13 +1,17 @@
 /// Every piece of the kit on one sheet, light beside dark, drawn headless to a PNG:
 ///
 ///     blood build kit.gallery.main -o /tmp/kit-gallery
-///     /tmp/kit-gallery out.png ../rune/assets/fonts kit/assets/mdow-icons.ttf [sheet]
+///     /tmp/kit-gallery out.png kit/assets/fonts kit/assets/mdow-icons.ttf [sheet]
 ///
 /// from `apps/blood`. `sheet` is one of `page_name`'s (text, controls, ...); text when left out. The PNG is 2x: measure it against the Rune references.
 namespace kit.gallery
 
 @derive(Copy, Eq) pub enum Msg { Nop }
-@derive(Copy) pub struct State { page: u8 = 0u8 }
+@derive(Copy) pub struct State {
+    page: u8 = 0u8
+    dark: bool = false
+    picture: ui.ImageId = ui.ImageId { raw: 0u32 }
+}
 
 pub const HALF: f32 = 640.0
 pub const PAD: f32 = 20.0
@@ -98,11 +102,12 @@ fn page(p: kit.Pal, key: str, which: u8, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(p.paper) })
     v.col(key, ui.Box { w: .Fixed(HALF), h: .Fill, gap: 4.0, style: st, pad: ui.Insets.all(PAD) }) { mut v =>
         let theme = if p.dark { "dark" } else { "light" }
-        kit.label(mut v, "title", "Mrow kit: ${page_name(which)}, ${theme}", kit.sans(22.0, kit.SEMIBOLD), p.text)
+        kit.label(mut v, "title", "Mdow kit: ${page_name(which)}, ${theme}", kit.sans(22.0, kit.SEMIBOLD), p.text)
         match which {
             1u8 => controls(mut v, p)
             2u8 => floats_page(mut v, p)
             3u8 => {}
+            4u8 => mdow_controls(mut v, p)
             _ => {
                 type_scale(mut v, p)
                 paragraphs(mut v, p)
@@ -118,6 +123,9 @@ pub fn page_name(which: u8) -> str {
         1u8 => "controls"
         2u8 => "floats"
         3u8 => "sheet"
+        4u8 => "window"
+        5u8 => "image-zoom"
+        6u8 => "quick-open"
         _ => "text"
     }
 }
@@ -127,41 +135,55 @@ fn page_of(name: str) -> u8 {
     0u8
 }
 
-pub const PAGES: u8 = 4u8
+pub const PAGES: u8 = 7u8
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if s.page == 3u8 || s.page >= 5u8 {
+            let p = mdow_palette(s.dark)
+            let bg = v.style(ui.Style { bg: .Some(p.paper) })
+            v.rect("page", ui.Box { h: .Fill, style: bg })
+            if s.page == 3u8 { sheet_page(mut v, p) }
+            else if s.page == 5u8 {
+                kit.image_preview(mut v, p, "picture", "Preview", s.picture, ui.Size { w: 640.0, h: 360.0 }, kit.ImageZoom.new(), true) { _ => Msg.Nop }
+            } else { quick_open_sample(mut v, p) }
+            return
+        }
         v.row("pages", ui.Box { h: .Fill }) { mut v =>
-            page(kit.Pal.new(false), "light", s.page, mut v)
-            page(kit.Pal.new(true), "dark", s.page, mut v)
+            page(mdow_palette(false), "light", s.page, mut v)
+            page(mdow_palette(true), "dark", s.page, mut v)
         }
         if s.page == 2u8 {
             // Each half is a window of its own to the floats in it.
             v.row("floats", ui.Box { h: .Fill }) { mut v =>
-                v.stack("light", ui.Box { w: .Fixed(HALF), h: .Fill }) { mut v => floats(mut v, kit.Pal.new(false)) }
-                v.stack("dark", ui.Box { w: .Fixed(HALF), h: .Fill }) { mut v => floats(mut v, kit.Pal.new(true)) }
+                v.stack("light", ui.Box { w: .Fixed(HALF), h: .Fill }) { mut v => floats(mut v, mdow_palette(false)) }
+                v.stack("dark", ui.Box { w: .Fixed(HALF), h: .Fill }) { mut v => floats(mut v, mdow_palette(true)) }
             }
         }
-        if s.page == 3u8 { sheet_page(mut v, kit.Pal.new(true)) }
     }
 }
 
-fn shot(path: str, fonts: str, icons: str, page: u8) -> u8 needs { ui.WindowHost } {
-    let w_pt: f32 = HALF * 2.0
-    let h_pt: f32 = 1400.0
-    let sh = ui.Window.open(w_pt, h_pt, "Mrow kit", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
+fn shot(path: str, fonts: str, icons: str, page: u8, picture_path: str, dark: bool) -> u8 needs { ui.WindowHost, std.sys.Fs } {
+    let w_pt: f32 = if page == 3u8 || page >= 5u8 { 1180.0 } else { HALF * 2.0 }
+    let h_pt: f32 = 800.0
+    let sh = ui.Window.open(w_pt, h_pt, "Mdow kit", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
     if !sh.is_open() { return 2 }
+    defer sh.close()
     if !kit.register_fonts(mut sh, fonts, icons) { return 3 }
     let w = ui.Scene.open<Msg>(4096, w_pt, h_pt)
     w.prefer(.Instant)
-    let s = State { page }
+    let s = State { page, dark }
+    if page == 5u8 {
+        let rgba = std.sys.Fs.read(picture_path) ?? return 4
+        if rgba.len() != 640 * 360 * 4 { return 4 }
+        s.picture = sh.upload_image(rgba, 640, 360)
+    }
     // A second step lets widths measured in the first settle.
     let _ = w.step_host_with(s, mut sh, draw)
     w.invalidate()
     let kind = w.step_host_with(s, mut sh, draw)
     let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
     let ok = sh.screenshot(path)
-    sh.close()
     if ok { 0 } else { 5 }
 }
 
@@ -173,5 +195,7 @@ pub fn main() -> u8 {
         return if got == "no window" { 2 } else { 0 }
     }
     let page = if a.len() > 3 { page_of(a[3]) } else { 0u8 }
-    provide { ui.WindowHost } { shot(a[0], a[1], a[2], page) }
+    let image = a.get_cloned(4) ?? ""
+    let dark = (a.get_cloned(5) ?? "") == "dark"
+    provide { ui.WindowHost, std.sys.SystemFs } { shot(a[0], a[1], a[2], page, image, dark) }
 }

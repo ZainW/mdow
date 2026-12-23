@@ -12,6 +12,22 @@ pub struct Look {
     priv animations: Option<bool> = .None
 }
 
+pub fn Look.dark(l: Look) -> Option<bool> { l.dark }
+
+/// A snapshot of the desktop's preferences for a worker without a `Station`.
+/// Apps that serve a station already receive `Dark` and `Reduced` events.
+pub fn appearance() -> Look needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { Error, std.sys.IoError, dbus.Bad } {
+    let call = portal(PORTAL_SETTINGS).call("ReadAll").with([dbus.strings([APPEARANCE, GNOME])])?
+    let message = remote_call(call)?
+    let values = message.values()?
+    if values.len() != 1 || message.signature != "a{sa{sv}}" { fail Error.Protocol }
+    let look = Look {}
+    let changes: Vec<Event> = []
+    look.set_all(values[0], mut changes)
+    look
+}
+
 /// Less motion when either key asks for it, once one has answered.
 pub fn Look.reduced(l: Look) -> Option<bool> {
     if l.reduced_motion.is_none() && l.animations.is_none() { return .None }

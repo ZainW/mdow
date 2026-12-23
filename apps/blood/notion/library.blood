@@ -233,6 +233,8 @@ pub fn seconds(iso: str) -> Option<i64> {
     .Some(days * 86_400 + h * 3600 + min * 60 + s)
 }
 
+pub fn now() -> i64 needs { std.sys.Clock } { std.num.max(0, std.time.wall_ns() / 1_000_000_000) }
+
 pub fn ago(then: i64, now: i64) -> str {
     let s = now.saturating_sub(then)
     if then == 0 { "" }
