@@ -599,3 +599,28 @@ test "quitting while a page is on its way leaves the saved one whole" {
         }
     }
 }
+
+test "a page with no name in the library that can't be read goes by the title of its saved copy" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()), Work.Real } {
+            let w = NotionWindow.open(temp.path(), false)?
+            let path = w.g.notion.page_path(HIDDEN)
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+            // Too large to read, but for its first line.
+            let saved: Vec<u8> = []
+            saved.push_bytes("# Saved title\n\n")
+            saved.push_bytes(Vec.filled(data.files.MAX_DOCUMENT_BYTES, 32u8))
+            std.sys.Fs.write(path, saved)?
+            w.s.show(mut w.g, path)
+            let desk = Desk { shared: move w.g, windows: [move w.s] }
+            let r = Rig.open(move desk, mdow.windows.MAIN, 1100.0, 800.0, false, .Scale1x, find_fonts()?)?
+            defer r.close()
+            r.settled()
+            assert r.state().here().doc is .Some(d) && d.error.is_some()
+            assert tree(r, 1.0).elements.any({ e => e.role == "document" && e.label.starts_with("Saved title. ") })
+            r.desk.windows[0].watcher.close()
+        }
+    }
+}
