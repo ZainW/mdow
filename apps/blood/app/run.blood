@@ -14,6 +14,12 @@ priv fn size_of(s: App) -> ((f32, f32), (f32, f32)) {
     }
 }
 
+/// How long a link waits for the desktop's leave, before it's opened without.
+priv const LEAVE_NS: u64 = 200_000_000
+
+/// A link waiting for the desktop's leave.
+pub struct Link { window: u64, url: str, until: u64 }
+
 /// The windows there should be, and when to wake next.
 fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
     for s in d.windows {
@@ -98,7 +104,11 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
     for (id, effect) in move effects {
         match move effect {
             .Copy(text) => { let _ = r.with_window(id) { sh => let _ = sh.clipboard_write(text) } }
-            .OpenUrl(url) => send(out, .Open(id, move url))
+            .OpenUrl(url) => {
+                let asked = false
+                let _ = r.with_window(id) { sh => asked = sh.activation_token() }
+                if asked { d.links.push(Link { window: id, url: move url, until: r.now_ns() + LEAVE_NS }) } else { send(out, .Open(id, move url, "")) }
+            }
             .RevealPath(path) => send(out, .Reveal(id, move path))
             .Launch(l) => send(out, .Launch(id, move l))
             .OpenFile => send(out, .AskFile(id))
@@ -115,6 +125,17 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
             }
         }
     }
+    let links = std.mem.take(mut d.links)
+    for l in move links {
+        let token: Option<str> = .None
+        let _ = r.with_window(l.window) { sh => token = sh.take_activation_token() }
+        if token.is_none() && r.now_ns() < l.until {
+            d.wake = .Some(std.num.min(d.wake ?? l.until, l.until))
+            d.links.push(move l)
+        } else { send(out, .Open(l.window, l.url.clone(), token ?? "")) }
+    }
+    let raise = std.mem.take(mut d.raise)
+    for (id, token) in move raise { let _ = r.with_window(id) { sh => sh.raise(token) } }
     // A key that never shows is given up on after a few frames.
     d.patience = if later.is_empty() { PATIENCE } else { d.patience - 1 }
     d.effects = move later
@@ -137,7 +158,8 @@ fn send(out: std.sync.Channel<Errand>, move e: Errand) {
 /// What a worker is given: a package's job, or something to ask of the desktop.
 pub enum Errand {
     Job(Job)
-    Open(u64, str)
+    /// A link, and the desktop's leave for the browser to come forward.
+    Open(u64, str, str)
     Reveal(u64, str)
     Launch(u64, data.platform.Launch)
     AskFile(u64)
@@ -210,7 +232,7 @@ fn answer(move e: Errand) -> Vec<Reply> needs { Work, data.platform.Desktop } {
             Work.run(move job, mut landed)
             for l in move landed { out.push(.Landed(move l)) }
         }
-        .Open(id, url) => if !data.platform.Desktop.open_url(url) { out.push(.Say(id, "Couldn’t open the link.")) }
+        .Open(id, url, token) => if !data.platform.Desktop.open_url(url, token) { out.push(.Say(id, "Couldn’t open the link.")) }
         .Reveal(id, path) => if !data.platform.Desktop.reveal(path) { out.push(.Say(id, "Couldn’t open the folder.")) }
         .Launch(id, l) => if data.platform.Desktop.launch(l) is .Err(why) { out.push(.Say(id, move why)) }
         .AskFile(id) => out.push(.Picked(id, data.platform.Desktop.pick_files()))
