@@ -4,3 +4,4 @@ fr1 borrow tab panes in poll and after draw	avoid deep copies of every document 
 fr2 test resize keys at the hovered node and its parent	six whole-tree searches per turn dominated cursor work	sidebar sweep Minstr (fr1 to fr2, median 5)	764.46	211.90	yes
 fr3 skip children in a list's own input probe	the list handler uses the last presented geometry	long 40-wheel replay Minstr (fr2 to fr3, median 5)	2174.27	2035.44	yes
 fr4 index names only for reusable heights or a displaced anchor	zoom discarded heights and kept the row order	long two zoom pairs Minstr (fr3 to fr4, median 5)	854.14	819.16	yes
+fr5 fold one-byte graphemes directly	mixed text made every ASCII letter go through decomposition	long type gauge Minstr (fr4 to fr5, median 5)	1200.75	1052.74	yes
