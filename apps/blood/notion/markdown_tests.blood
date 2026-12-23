@@ -8,6 +8,21 @@ priv fn text(source: str) -> str {
     convert(source, Context { page_url: "https://www.notion.so/page", title_of: lib }).text
 }
 
+// Rust's manual file converter, with both paths confined to the fixture.
+test "convert_a_file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let input = dir.join("source.md")?
+        let output = dir.join("page.md")?
+        std.sys.write_text(input, "## Notes\r\n\r\n<mention url=\"https://www.notion.so/$ID\"/>\r\n")?
+        let lib = notion.library.Library.new()
+        let cx = Context { page_url: "https://www.notion.so/page", title_of: lib }
+        std.sys.write_text(output, convert(std.sys.Fs.read_text(input)?, cx).text)?
+        assert std.sys.Fs.read_text(output)? == "## Notes\n\n[Notion page](https://www.notion.so/$ID)\n"
+    }
+}
+
 test "plain_markdown_stays_as_it_is" {
     let plain = "## Why\n\nSome **bold** text, `a <callout> b` and $$x < y$$.\n\n- [x] Done\n  - Nested\n- [ ] Not\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```html\n<callout>\n\n\nkept\n</callout>\n```\n\n$$$$\nx < y\n$$$$\n\n> Quoted\n"
     assert text(plain) == plain

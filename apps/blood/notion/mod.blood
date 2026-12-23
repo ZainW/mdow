@@ -260,6 +260,11 @@ priv fn Notion.begin(mut n: Notion, by_ntn: bool) needs { std.sys.Fs } {
     n.st.listing = false
     n.st.searching = .None
     n.st.found = .None
+    // The old workers can no longer finish these reads, even if login is cancelled.
+    let pages = std.mem.take(mut n.st.pages)
+    pages.for_each { id, page =>
+        if !page.busy { n.st.pages.insert(id.clone(), page.clone()) }
+    }
 }
 
 pub fn Notion.connect(mut n: Notion, token: str) needs { std.sys.Fs } {
@@ -303,7 +308,7 @@ pub fn Notion.login_to_open(mut n: Notion, again: bool) -> Option<str> {
 }
 
 pub fn Notion.list(mut n: Notion) {
-    if n.st.listing { return }
+    if n.st.status != .On || n.st.listing { return }
     if n.st.listed is .Some(at) && n.now - at < FRESH { return }
     let .Some(way) = n.st.way else { return }
     let listing = Listing {
@@ -326,6 +331,7 @@ pub fn Notion.search_again(mut n: Notion) {
 }
 
 pub fn Notion.search(mut n: Notion, query: str) {
+    if n.st.status != .On { return }
     if n.st.found is .Some(pair) && pair.0 == query { return }
     if n.st.searching is .Some(q) && q == query { return }
     let .Some(way) = n.st.way else { return }
@@ -354,8 +360,8 @@ priv fn valid_id(id: str) -> bool {
 }
 
 pub fn Notion.read(mut n: Notion, id: str, force: bool) {
+    if n.st.status != .On || !valid_id(id) { return }
     let .Some(way) = n.st.way else { return }
-    if !valid_id(id) { return }
     if n.st.pages.get_view(id) is .Some(page) {
         if page.busy { return }
         if page.done is .Some(at) && !force && n.now - at < FRESH { return }
@@ -665,10 +671,7 @@ priv fn Notion.adopt(mut n: Notion, move way: api.Way, move who: api.Identity)
         n.st.way = .Some(.Ntn(connected))
     } else { n.st.way = .Some(way) }
     n.st.listed = .None
-    let pages = std.mem.take(mut n.st.pages)
-    pages.for_each { id, page =>
-        if page.busy { n.st.pages.insert(id.clone(), Page { done: page.done, error: page.error.clone() }) }
-    }
+    n.st.pages.clear()
     save_library(n)
     n.list()
 }

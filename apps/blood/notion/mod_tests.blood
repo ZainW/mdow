@@ -235,6 +235,30 @@ test "another_member_connecting_waits_for_a_save_under_way" {
     }
 }
 
+test "no work can use the old login during a new connection" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Server(temp.path()), Script(temp.path()) } {
+            let n = connected(temp.path())?
+            n.tick(31.0, n.now() + 31)
+            n.read(PROPOSAL, true)
+            let old = work_one(mut n)?
+            n.connect("wrong")
+            n.read(TEAM, false)
+            n.list()
+            n.search("plan")
+            assert n.jobs.len() == 1
+            settle(mut n)?
+            assert n.status() == .On
+            n.land(move old)
+            assert !data.paths.exists(n.page_path(PROPOSAL))
+            read_now(mut n)?
+            assert n.reading(PROPOSAL) == .Done
+        }
+    }
+}
+
 test "a_connection_outlives_the_app_until_it_is_ended" {
     provide { std.sys.Host, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
@@ -445,6 +469,33 @@ test "its_login_reads_everything_and_mdow_keeps_no_token" {
             assert next.status() == .On && next.account().listed
             read_now(mut next)?
             assert next.reading(PROPOSAL) == .Done
+        }
+    }
+}
+
+// Exercise the live process layer with a test-owned CLI. Never run an installed ntn.
+test "live_ntn" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        provide { std.sys.Env.Fixed(fake(dir)?), ntn.Program.Live, Server(dir.clone()), Script(dir.clone()) } {
+            let proposal = page_json(PROPOSAL, "Move ingest", TEAM)
+            let team = page_json(TEAM, "Engineering", "")
+            std.sys.write_text("$dir/search", "{\"results\":[$proposal,$team]}")?
+            let n = logged_in(dir)?
+            assert n.account().workspace == "Acme" && n.account().pages == 2
+            read_now(mut n)?
+            assert n.reading(PROPOSAL) == .Done
+            n.search("plan")
+            settle(mut n)?
+            assert n.found("plan").is_some()
+            let asked = std.sys.Fs.read_text("$dir/asked")?
+            assert asked.contains("w-1 /v1/search") && asked.contains(r#""query":"plan""#)
+            assert !data.paths.exists("$dir/queries")
+            n.read(HIDDEN, true)
+            settle(mut n)?
+            assert n.reading(HIDDEN) == .Failed(api.Error.Missing.to_string())
         }
     }
 }

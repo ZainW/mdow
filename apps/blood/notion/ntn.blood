@@ -83,9 +83,15 @@ priv fn capture(mut child: std.sys.IoChild, pending: Option<str>, deadline: u64)
     let err = std.bytes.Bytes.new()
     let eof = false
     let ended = false
+    let until = deadline
     loop {
-        if std.sys.Clock.now() >= deadline { return .None }
+        let now = std.sys.Clock.now()
+        if now >= until { return .None }
         if pending is .Some(path) && !data.paths.is_file(path) { return .None }
+        // A background process can keep a pipe open after ntn exits.
+        if until == deadline && (try child.try_wait()).ok()?.is_some() {
+            until = std.num.min(deadline, now + 500_000_000)
+        }
         if !eof {
             match (try drain(mut child, true, mut out)) {
                 .Ok(done) => eof = done,
@@ -121,10 +127,10 @@ pub layer Program.Live: Program needs { std.sys.Fs, std.sys.Env, std.sys.Process
         .None
     }
     fn run(ntn: Ntn, args: Vec<str>, input: Option<str>, timeout: u64) -> Output fails { notion.api.Error } {
+        if ntn.pending is .Some(path) && !data.paths.is_file(path) { fail .Offline }
         let dirs = if ntn.dirs.is_empty() { directories() } else { ntn.dirs.clone() }
         let cmd = command(ntn, args, dirs, timeout)
         let deadline = std.sys.Clock.now() + cmd.timeout_ns
-        if ntn.pending is .Some(path) && !data.paths.is_file(path) { fail .Offline }
         let options = std.sys.SpawnOptions.piped()
         options.detached = true
         let child = std.sys.spawn_io(cmd, options) catch {
