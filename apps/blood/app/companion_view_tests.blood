@@ -146,7 +146,7 @@ test "accepting_an_edit_that_no_longer_waits_fails_it" {
             // What it says ends with why.
             loop {
                 let .Ok(l) = move said.recv_timeout(15_000_000_000) else { break }
-                let last = l is .Error(_)
+                let last = l is .Chat { reply: .Update(.Error(_)), .. }
                 r.desk.windows[0].companion.land(move l)
                 if last { break }
             }
