@@ -32,7 +32,8 @@ priv layer Server(dir: str): api.Transport needs { std.sys.Fs } {
                 assert size.as_u64() == .Some(25)
                 let asked = std.sys.Fs.read_text("$dir/queries") ?? ""
                 std.sys.write_text("$dir/queries", "$asked${query.as_str() ?? ""}\n") ?? (fail .Offline)
-                let result = page_json(HIDDEN, "Quarterly plan", "")
+                let result = if query.as_str() == .Some("team") { page_json(TEAM, "Engineering", "") }
+                    else { page_json(HIDDEN, "Quarterly plan", "") }
                 return answer("{\"results\":[$result],\"has_more\":false}")?
             }
             assert size.as_u64() == .Some(100)
@@ -611,6 +612,157 @@ test "it_is_offered_where_it_is_installed" {
             n.tick(10.0, n.unix)
             n.look_for_ntn()
             assert n.jobs.len() == 1
+        }
+    }
+}
+
+test "settings_connect_with_it_and_say_which_way_failed" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        provide { std.sys.Env.Fixed(fake(dir)?), ntn.Program.Live, Server(dir.clone()), Script(dir.clone()) } {
+            let n = scenario(dir)
+            n.look_for_ntn()
+            settle(mut n)?
+            assert n.account().has_ntn
+            n.connect("nonsense")
+            settle(mut n)?
+            assert !n.account().trying_ntn && n.account().problem == .Some(api.Error.Token.to_string())
+            std.sys.write_text("$dir/offline", "")?
+            n.connect_ntn()
+            settle(mut n)?
+            assert n.account().trying_ntn && n.account().problem == .Some(api.Error.Offline.to_string())
+            std.sys.Fs.remove("$dir/offline")?
+            n.connect_ntn()
+            let login = work_one(mut n)?
+            n.land(move login)
+            assert n.account().code == .Some("PE7-XCD") && n.account().problem.is_none()
+            assert n.login_to_open(false).is_some() && n.login_to_open(false).is_none()
+            n.cancel()
+            assert n.account().code.is_none()
+            std.sys.write_text("$dir/me", member("u1"))?
+            n.connect_ntn()
+            settle(mut n)?
+            assert n.account().workspace == "Acme" && n.account().listed && n.account().by_ntn
+        }
+    }
+}
+
+test "a superseded search adds titles without displacing the new answer" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Server(temp.path()), Script(temp.path()) } {
+            let n = connected(temp.path())?
+            assert !n.searchable(" 🧑 ") && n.searchable(" 文é ") && !n.searchable(page_url(TEAM))
+            n.search("plan")
+            let late = work_one(mut n)?
+            n.search("team")
+            n.search("team")
+            assert n.jobs.len() == 1
+            settle(mut n)?
+            assert n.library().get(HIDDEN).is_none()
+            n.land(move late)
+            assert n.library().get(HIDDEN).is_some() && n.found("plan").is_none()
+            assert n.found("team") is .Some(hits) && hits.len() == 1 && hits[0].id == TEAM
+        }
+    }
+}
+
+test "listing stops at old edits and prunes only after a complete daily refresh" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Server(temp.path()), Script(temp.path()) } {
+            let n = connected(temp.path())?
+            let listed = n.library().listed
+            let edited = n.library().newest() + 121
+            n.library.add([library.Entry { id: HIDDEN, title: "Old", edited }])
+            n.opened("read")
+            n.tick(29.9, listed + 29)
+            n.list()
+            assert n.jobs.is_empty()
+            n.tick(30.0, listed + 30)
+            n.list()
+            n.list()
+            assert n.jobs.len() == 1
+            let first = work_one(mut n)?
+            n.land(move first)
+            assert n.jobs.is_empty() && !n.account().listing && n.library().listed == listed
+            assert n.library().get(HIDDEN).is_some()
+            n.tick(90.0, listed + 86401)
+            n.list()
+            let full = work_one(mut n)?
+            n.land(move full)
+            assert n.account().listing && n.jobs.len() == 1 && n.library().get(HIDDEN).is_some()
+            settle(mut n)?
+            assert n.library().listed == listed + 86401 && n.library().get(HIDDEN).is_none()
+            assert n.library().get("read").is_some()
+        }
+    }
+}
+
+test "pictures arrive six at a time after the text and cannot revive a disconnected page" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Server(temp.path()), Script(temp.path()) } {
+            let n = connected(temp.path())?
+            let text = ""
+            for i in 0..13 { text.push("![$i](https://files.notion.so/$i.png)\n") }
+            std.sys.write_text(temp.join("text")?, text)?
+            n.read(PROPOSAL, false)
+            n.read(PROPOSAL, true)
+            assert n.jobs.len() == 1
+            let page = work_one(mut n)?
+            n.land(move page)
+            assert std.sys.Fs.read_text(n.page_path(PROPOSAL))?.contains("![12](image-")
+            assert n.reading(PROPOSAL) == .Loading && n.jobs.len() == 6
+            for _ in 0..2 {
+                for i in 0..6 {
+                    assert n.jobs.len() == 6 - i
+                    let pic = work_one(mut n)?
+                    let .Picture(_, name, _) = pic.answer else { fail NotFound {} }
+                    let path = "${n.root}/$PROPOSAL/$name"
+                    assert n.awaits(path)
+                    n.land(move pic)
+                    assert n.arrived(path) && !n.awaits(path)
+                }
+            }
+            assert n.jobs.len() == 1
+            let late = work_one(mut n)?
+            n.disconnect()
+            n.land(move late)
+            assert !data.paths.exists(n.root) && n.jobs.is_empty()
+        }
+    }
+}
+
+test "headless demos use isolated storage and never resume or discover a CLI" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("TMPDIR", dir.clone()), ("XDG_DATA_HOME", dir.clone())])?
+        provide { std.sys.Env.Fixed(env) } {
+            let desktop = Notion.new(false)
+            assert desktop.root() == "$dir/mdow-blood/notion"
+            let n = Notion.new(true)
+            assert n.root() != desktop.root() && data.paths.starts_with(n.root(), dir)
+            n.start(true)
+            n.demo()
+            n.look_for_ntn()
+            assert n.status() == .On && n.account().pages == 7 && n.account().listed
+            assert std.sys.Fs.read_text(n.page_path("1".repeat(32)))? == DEMO
+            assert n.jobs.is_empty() && !data.paths.exists(desktop.root())
+            n.demo_expired()
+            assert n.status() == .Expired && n.account().pages == 7
+            let login = Notion.new(true)
+            login.demo_login()
+            assert login.account().has_ntn && login.status() == .Connecting
+            assert login.login_to_open(false).is_none() && login.account().code == .Some("PE7-XCD")
+            assert login.jobs.is_empty()
         }
     }
 }
