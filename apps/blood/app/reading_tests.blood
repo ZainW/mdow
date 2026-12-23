@@ -133,7 +133,7 @@ test "pictures_and_formulas_in_a_line_stand_in_it_follow_links_and_copy_as_text"
 
 /// How long the frame that first draws twenty Mermaid diagrams takes, and one that draws them again.
 /// On its own it only checks that they're drawn; for the times:
-/// `MDOW_BENCH=1 tools/test.sh mdow.bench_diagram_rows --release`.
+/// `MDOW_BENCH=1 tools/test.sh mdow.bench_diagram_rows --release --show-output`.
 test "bench_diagram_rows" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let timed = std.sys.Env.var("MDOW_BENCH").is_some()

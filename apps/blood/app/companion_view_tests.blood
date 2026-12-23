@@ -287,7 +287,7 @@ test "the_pointer_is_a_hand_over_a_link_in_a_reply_and_a_bar_over_its_words" {
 }
 
 /// How long a frame takes while a reply streams into a long chat. On its own it only checks that the
-/// words arrive; for the times: `MDOW_BENCH=1 tools/test.sh mdow.bench_companion_frame --release`.
+/// words arrive; for the times: `MDOW_BENCH=1 tools/test.sh mdow.bench_companion_frame --release --show-output`.
 test "bench_companion_frame" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let timed = std.sys.Env.var("MDOW_BENCH").is_some()
