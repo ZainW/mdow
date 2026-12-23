@@ -257,26 +257,29 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
 priv fn field(g: mdow.Shared, q: mdow.QuickOpen, p: look.Palette, n: u64, selected: u64, chosen: str, mut v: ui.View<mdow.Msg>) {
     let waiting = "Searching Notion…"
     let ty = kit.sans(11.5, kit.REGULAR)
-    let trailing = if q.waiting() { kit.width_of(mut v, waiting, ty) + 6.0 } else { 0.0 }
+    // What's said at the end of the field is over it, and leaves the pointer to it.
+    let trailing = if q.waiting() { kit.width_of(mut v, waiting, ty) + 14.0 } else { 0.0 }
     let f = kit.Field {
         label: if q.notion_only { "Open from Notion" } else { "Quick Open" }
         placeholder: if q.notion_only { "Search Notion or paste a link" }
             else if g.notion.status() is .On { "Search documents, headings, Notion and commands" }
             else { "Search headings, documents and commands" }
-        plain: true, icon: .Some(kit.icons.SEARCH), width: 564.0 - trailing, height: 30.75, ty: kit.sans(15.0, kit.REGULAR)
+        plain: true, pad: ui.Insets { left: 8.0, right: 8.0 + trailing }, icon: .Some(kit.icons.SEARCH), width: 580.0, height: 30.75, ty: kit.sans(15.0, kit.REGULAR)
     }
-    v.row("query", ui.Box { pad: ui.Insets.xy(18.0, 6.0), align: .Center }) { mut v =>
+    v.stack("query", ui.Box { pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 42.25, 600.0, 0.5), fill: p.line })
         kit.text_edit_with(mut v, p.kit(), "quick-open-field", f, q.query, |move a| -> mdow.Msg { .QuickOpen(.Edit(move a)) }) { mut v =>
             v.describe(0, mdow.folder_search.spoken(q.query.text, chosen))
             v.on_key(.Escape, ui.Mods {}, .QuickOpen(.Close))
-            for cmd in [false, true] {
-                v.on_key(.Up, ui.Mods { cmd }, .QuickOpen(.Step(false, n)))
-                v.on_key(.Down, ui.Mods { cmd }, .QuickOpen(.Step(true, n)))
-                v.on_key(.Enter, ui.Mods { cmd }, .QuickOpen(.Choose(selected, cmd)))
+            kit.on_key_held(mut v, .Up) { _ => mdow.Msg.QuickOpen(.Step(false, n)) }
+            kit.on_key_held(mut v, .Down) { _ => mdow.Msg.QuickOpen(.Step(true, n)) }
+            kit.on_key_held(mut v, .Enter) { cmd => mdow.Msg.QuickOpen(.Choose(selected, cmd)) }
+        }
+        if q.waiting() {
+            v.row("trailing", ui.Box { h: .Fixed(30.75), justify: .End, align: .Center, pad: ui.Insets { right: 14.0 } }) { mut v =>
+                kit.label(mut v, "waiting", waiting, ty, p.tertiary)
             }
         }
-        if q.waiting() { kit.label(mut v, "waiting", waiting, ty, p.tertiary) }
     }
 }
 
@@ -294,10 +297,16 @@ priv fn result(s: mdow.App, p: look.Palette, item: Item, i: u64, on: bool, mut v
     let title = std.f32.min(name, room)
     let rest = room - title
     let id = v.scope_id().child("qo-$i")
-    let help = if name > room { item.title.clone() }
-        else if kit.width_of(mut v, item.detail, detail) > rest { item.detail.clone() } else { "" }
+    // Beside a cut title there's no room left for the detail, so only one of them is ever cut in view.
+    let (at, help) = if name > room { (ui.Rect.new(35.0, (36.0 - ty.line_height()) / 2.0, title, ty.line_height()), item.title.clone()) }
+        else {
+            let cut = kit.width_of(mut v, item.detail, detail) > rest
+            (ui.Rect.new(45.0 + title, (36.0 - detail.line_height()) / 2.0, rest, detail.line_height()), if cut { item.detail.clone() } else { "" })
+        }
     v.row("qo-$i", ui.Box { style: st, h: .Fixed(36.0), gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
         kit.press(mut v, .QuickOpen(.Choose(i, false)), item.title, if on { ui.CHECKED } else { 0u8 }, "option")
+        // The field is the only Tab stop: the arrows move the highlight from there.
+        v.pointer_only()
         kit.icon(mut v, "icon", item.glyph, 15.0, if on { p.accent } else { p.tertiary })
         kit.line(mut v, "title", item.title, ty, p.text, .Fixed(title))
         kit.line_middle(mut v, "detail", item.detail, detail, p.tertiary, rest)
@@ -305,8 +314,9 @@ priv fn result(s: mdow.App, p: look.Palette, item: Item, i: u64, on: bool, mut v
     }
     v.on_input { move e =>
         if e.kind is .Move && !on { ui.Reply.Send(mdow.Msg.QuickOpen(.Hover(i))) }
-        else { mdow.sidebar.tip(s, id, help, e) }
+        else { mdow.sidebar.cut_tip(s, id, at, help, e) }
     }
+    v.input_pointer_only()
 }
 
 pub fn view(g: mdow.Shared, s: mdow.App, q: mdow.QuickOpen, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {
@@ -320,6 +330,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, q: mdow.QuickOpen, p: look.Palette, hei
         v.key(.Escape, ui.Mods {}, .QuickOpen(.Close))
         v.rect("outside", ui.Box { h: .Fill })
         v.on_click(.QuickOpen(.Close))
+        v.pointer_only()
         v.decorative()
         v.col("mid", ui.Box { h: .Fill, pad: ui.Insets { top: 72.0 }, align: .Center }) { mut v =>
             let st = v.style(ui.Style { bg: .Some(p.elevated), radius, shadow_dy: 18.0, shadow_blur: 48.0, shadow_alpha: p.shadow.a })
