@@ -1221,7 +1221,19 @@ static uint32_t adler32_of(const uint8_t *p, size_t n) {
     while (i < n) {
         size_t chunk = n - i;
         if (chunk > 5552u) chunk = 5552u;
-        for (size_t k = 0u; k < chunk; k++) { a += p[i + k]; b += a; }
+        size_t k = 0u;
+        for (; k + 32u <= chunk; k += 32u) {
+            // In 32 steps the first byte contributes to b 32 times, the last once.
+            uint32_t sum = 0u, weighted = 0u;
+            for (uint32_t j = 0u; j < 32u; j++) {
+                uint32_t v = p[i + k + j];
+                sum += v;
+                weighted += (32u - j) * v;
+            }
+            b += 32u * a + weighted;
+            a += sum;
+        }
+        for (; k < chunk; k++) { a += p[i + k]; b += a; }
         a %= 65521u;
         b %= 65521u;
         i += chunk;

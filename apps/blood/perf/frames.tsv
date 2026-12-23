@@ -10,3 +10,4 @@ fr6 compare full PNG matches in one call	88% of filtered reader bytes were in fu
 fr7 stop settling at the first idle pass with only motion	64 draws at one timestamp cannot advance animation	long snap Minstr (fr6 to fr7, median 5)	1173.86	736.67	no (Find Next thumb shifted 0.015 pt)
 fr7b allow one more draw with the measured row heights	the scroll thumb uses heights from the previous draw	long snap Minstr (fr6 to fr7b, median 5)	1174.01	743.22	yes
 fr8 reuse the plain text walker for find	find discarded spans and link targets after flattening every block	long type gauge Minstr (fr7 to fr8, median 5)	1052.75	1044.20	yes
+fr9 sum 32 bytes at a time in Adler-32	weighted sums remove the byte dependency in the inner loop	README snap Minstr (fr8 to fr9, median 5)	582.4	553.1	yes
