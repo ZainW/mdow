@@ -101,8 +101,8 @@ struct UiGpu {
     // NULL once the card is this thread's to use.
     Warm               *warm;
     UiSurface           window;
-    // The last frame that was painted, which the card draws again when it takes over.
-    Frame               painted;
+    // The last frame. If it was painted, the card draws it again when it takes over.
+    Frame               last;
     bool                has_painted;
     Kept                kept;
     UiLinuxPostPass     post_next;
@@ -1583,21 +1583,24 @@ static void keep_frame(UiGpu *g, const Frame *f, bool shown) {
     k->shown = true;
 }
 
-// Paints a frame into a page of the window's own. 0 when it can't: the card has to draw it.
-static uint64_t paint_window(UiGpu *g, const Frame *frame) {
-    uint64_t t0 = now_ns();
-    Paint p = {
+static Paint painting(UiGpu *g, const Frame *frame) {
+    return (Paint){
         .draws = g->draws, .draw_n = g->draw_n, .quads = g->quads, .glyphs = g->glyphs,
         .clips = g->clips, .clip_n = frame->clips, .atlas = ui_text_atlas(g->text), .color = ui_text_color(g->text), .scale = g->scale,
         .backing = { 22, 22, 24 }, .w = px_of(g->width_pt, g->scale), .h = px_of(g->height_pt, g->scale),
     };
+}
+
+// Paints a frame into a page of the window's own. 0 when it can't: the card has to draw it.
+static uint64_t paint_window(UiGpu *g, const Frame *frame) {
+    uint64_t t0 = now_ns();
+    Paint p = painting(g, frame);
     if (g->post_next || !paint_can(&p)) return 0;
     p.px = g->window.page(g->window.ctx, p.w, p.h);
     if (!p.px) return 0;
     if (!paint_frame(&p, &g->warm->crew)) return 0;
     // Where no card can ever draw this window, it mustn't be on the screen at all.
     if (!card_found(g) || !g->window.show(g->window.ctx)) return 0;
-    g->painted = *frame;
     g->has_painted = true;
     return present_elapsed_us(true, t0, now_ns());
 }
@@ -1624,6 +1627,7 @@ uint64_t ui_gpu_render_scene(
         g->has_painted = g->kept.shown = false;
         return 0;
     }
+    g->last = frame;
     if (frame_shown(g, &frame) && g->window.again(g->window.ctx)) return 1u;
     g->has_painted = false;
     uint64_t us = g->warm ? paint_window(g, &frame) : 0u;
@@ -1642,7 +1646,7 @@ bool ui_gpu_settle(UiGpu *g) {
     pthread_mutex_unlock(&g->warm->mu);
     if (!done) return true;
     if (!take_over(g)) return false;
-    if (g->has_painted && draw_frame(g, &g->painted) == 0u) g->kept.shown = false;
+    if (g->has_painted && draw_frame(g, &g->last) == 0u) g->kept.shown = false;
     g->has_painted = false;
     return true;
 }
@@ -1984,6 +1988,27 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
     return tight_total;
 }
 
+uint64_t ui_gpu_paint_apart(UiGpu *g) {
+    uint64_t len = g ? (uint64_t)g->px_w * g->px_h * 4uLL : 0uLL;
+    Paint p = len ? painting(g, &g->last) : (Paint){ 0 };
+    if (!len || !paint_can(&p)) return UINT64_MAX;
+    uint8_t *drawn = malloc(len);
+    p.px = malloc(len);
+    uint64_t off = 0uLL, most = 0uLL;
+    bool ok = drawn && p.px && ui_gpu_read_pixels(g, drawn, len) == len && paint_frame(&p, NULL);
+    for (uint64_t i = 0; ok && i < len; i += 4u) {
+        uint64_t far = 0uLL;
+        for (uint64_t k = i; k < i + 3u; k++) {
+            uint64_t d = (uint64_t)abs(drawn[k] - ((const uint8_t *)p.px)[k]);
+            if (d > far) far = d;
+        }
+        off += far != 0uLL;
+        if (far > most) most = far;
+    }
+    free(drawn); free(p.px);
+    return ok ? most << 32 | off : UINT64_MAX - 1u;
+}
+
 bool ui_gpu_save_png(UiGpu *g, const char *path) {
     if (!g || !g->headless || !g->target_tex || !path || g->px_w == 0 || g->px_h == 0) return false;
     uint64_t tight_bpr = (uint64_t)g->px_w * 4uLL;
@@ -2120,6 +2145,7 @@ bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx) {
     (void)g; (void)fn; (void)ctx;
     return false;
 }
+uint64_t ui_gpu_paint_apart(UiGpu *g) { (void)g; return UINT64_MAX; }
 uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
     (void)g; (void)dst; (void)dst_cap;
     errno = ENOSYS;

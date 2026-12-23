@@ -2391,6 +2391,17 @@ void blood_ui_app_takes_quit_key(uint64_t on) { atomic_store_explicit(&g_app_tak
 // else it has to. The window's frames are painted without it until it is.
 void blood_ui_warm_up(void) { ui_gpu_warm(); }
 
+// For tests: how far the painter is from the card in the last frame of a window with no screen (see
+// ui_gpu_paint_apart), which draws at another scale from the next frame on.
+uint64_t blood_ui_paint_apart(uint64_t host, uint64_t next_milli) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->gpu || s->kind != UI_SURFACE_HEADLESS) return UINT64_MAX;
+    uint64_t apart = ui_gpu_paint_apart(s->gpu);
+    s->scale = (float)next_milli / 1000.0f;
+    resize_gpu_for_shell(s);
+    return apart;
+}
+
 // The id every window opened from now on gives its desktop, which finds the app's name and icon by it.
 uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len) {
     if (!id || len >= sizeof(g_app_id)) return 0uLL;
@@ -2741,6 +2752,7 @@ void blood_ui_app_takes_quit_key(uint64_t on) { (void)on; }
 uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len) { (void)id; (void)len; return 0uLL; }
 void blood_ui_warm_up(void) {}
 uint64_t blood_ui_cardless(void) { return 0uLL; }
+uint64_t blood_ui_paint_apart(uint64_t host, uint64_t next_milli) { (void)host; (void)next_milli; return UINT64_MAX; }
 uint64_t blood_ui_unwatch_fd(uint64_t watch) { (void)watch; return 0u; }
 uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;

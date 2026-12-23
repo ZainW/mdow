@@ -372,6 +372,8 @@ Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the fi
 - With no card for the window it closes, and `blood_ui_cardless` tells why. A painted page isn't
   shown until it's known that there is a card (`sure_driver`, `card_found`).
   Without any Vulkan driver `wgpuInstanceCreateSurface` ends the program, so that's looked at first.
+- `blood_ui_paint_apart` is for tests: how far the painter is from the card in a headless window's last
+  frame. Mdow's `app/painter_tests.blood` asks it of every scene.
 - `shaders.wgsl.inc`: a pixel's point comes from its own position, not from a varying, and by the
   scale's inverse as the processor works it out (`Uniforms.inv_scale`): each card rounds both its own
   way, and a pixel on an edge would be in on one and out on another. A letter's full coverage is

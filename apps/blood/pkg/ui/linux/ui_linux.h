@@ -111,6 +111,7 @@ uint64_t blood_ui_take_activation_token(uint64_t host, uint8_t *out, uint64_t ca
 uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len);
 void     blood_ui_warm_up(void);
 uint64_t blood_ui_cardless(void);
+uint64_t blood_ui_paint_apart(uint64_t host, uint64_t next_milli);
 uint64_t blood_linux_present(
     uint64_t host,
     const QuadInst *quads, uint64_t quad_count,
@@ -288,6 +289,9 @@ void     ui_gpu_release_image(UiGpu *g, uint32_t image);
 UiText  *ui_gpu_text(UiGpu *g);
 bool     ui_gpu_save_png(UiGpu *g, const char *path);
 uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap);
+// Paints the frame a headless card drew last, and compares: how many pixels aren't the same, and above
+// bit 32 by how much at most. UINT64_MAX for a frame the painter leaves to the card.
+uint64_t ui_gpu_paint_apart(UiGpu *g);
 void     ui_gpu_destroy(UiGpu *g);
 
 #ifdef __cplusplus

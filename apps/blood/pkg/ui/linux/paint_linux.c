@@ -538,7 +538,8 @@ PAINT_IN void paint_glyph(const PaintBand *b, const GlyphInst *g, PaintTone *ton
                     float u = (float)i + 0.5f - fx, v = (float)j + 0.5f - fy;
                     if (u < 0.0f || v < 0.0f || u > (float)iw || v > (float)ih) continue;
                     const uint8_t *at = p->color + ((size_t)(ty + (int32_t)v) * UI_COLOR_ATLAS_DIM + (size_t)(tx + (int32_t)u)) * 4u;
-                    if (at[3] == 0u) continue;
+                    // Colour is kept in finer steps near none than alpha: there can be some without it.
+                    if ((at[0] | at[1] | at[2] | at[3]) == 0u) continue;
                     ink = (PaintInk){ g_paint.light[at[0]], g_paint.light[at[1]], g_paint.light[at[2]], (float)at[3] / 255.0f };
                 } else {
                     const uint8_t *at = p->atlas + (size_t)(ty + j) * UI_ATLAS_DIM + tx + i;
