@@ -580,6 +580,8 @@ priv fn outline(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
     for h in heads { level = std.num.min(level, h.level) }
     let current = pane.current_heading()
     let name = data.paths.file_name(d.path) ?? ""
+    let normal = v.style(row_style(p, false))
+    let active = v.style(row_style(p, true))
     v.scroll("outline", ui.Box { h: .Fill }) { mut v =>
         rows(s, "outline-rows", heads.len(), mut v) { (i: u64, mut v: ui.View<mdow.Msg>) -> () =>
             // Only the row itself handles input. Probe draws need no other headings.
@@ -588,7 +590,7 @@ priv fn outline(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
             let h: view doc.Heading = heads[i]
             let depth = (h.level - level).to_u64()
             let on = current == .Some(i)
-            let st = v.style(row_style(p, on))
+            let st = if on { active } else { normal }
             let ty = kit.sans(12.5, kit.REGULAR)
             let left = 10.0 + depth.to_f32() * 12.0
             let cut = kit.width_of(mut v, h.text, ty) > s.sidebar_width() - left - 24.0

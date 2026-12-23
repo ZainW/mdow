@@ -13,3 +13,5 @@ fr8 reuse the plain text walker for find	find discarded spans and link targets a
 fr9 sum 32 bytes at a time in Adler-32	weighted sums remove the byte dependency in the inner loop	README snap Minstr (fr8 to fr9, median 5)	582.4	553.1	yes
 fr10 look up the PNG CRC one byte at a time	eight shift and xor steps per byte dominated chunk writing	README snap Minstr (fr9 to fr10, median 5)	553.1	538.0	yes
 fr11 probe only the requested outline heading	the outline rebuilt every visible row for one input handler	long 40-wheel replay Minstr (fr10 to fr11, median 5)	2031.04	1989.07	yes
+fr12 skip lists after a probe has its answer	hover drew rows mainly in displayed frames, outside that branch	sidebar sweep Minstr (fr11 to fr12, median 5)	207.83	208.11	no
+fr13 register each outline row style once per draw	style interning repeated for every visible heading	long 40-wheel replay Minstr (fr11 to fr13, median 5)	1989.53	1978.23	yes
