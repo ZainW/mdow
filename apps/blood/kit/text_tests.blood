@@ -41,6 +41,26 @@ test "a short last word brings another down with it" {
     }
 }
 
+test "a greedy paragraph leaves a short last line that others break again to fill" {
+    provide { ui.WindowHost } {
+        let text = "one two three four five six seven eight nine ten eleven twelve thirteen on"
+        let short: u64 = 0
+        for width in [120.0f32, 150.0f32, 180.0f32, 210.0f32, 240.0f32, 270.0f32, 300.0f32, 330.0f32] {
+            let .Some(even) = laid(text, [], body(), kit.Wrap { width }) else { return }
+            let .Some(greedy) = laid(text, [], body(), kit.Wrap { width, greedy: true }) else { return }
+            assert greedy.rows.len() == even.rows.len()
+            // No line of it has room for the word after.
+            for i in 1..greedy.rows.len() {
+                let next = word(text, greedy.rows[i].from)
+                let .Some(more) = laid(" $next", [], body(), kit.Wrap { width: 1000.0 }) else { return }
+                assert greedy.rows[i - 1].w + more.width > width - 0.5
+            }
+            if greedy.rows[greedy.rows.len() - 1].from != even.rows[even.rows.len() - 1].from { short += 1 }
+        }
+        assert short > 0
+    }
+}
+
 test "the thin space before a code chip hangs on the line above, and counts at the end" {
     provide { ui.WindowHost } {
         let text = "aaaa aaaa aaaa \u{2009}code\u{2009} b"

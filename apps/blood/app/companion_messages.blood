@@ -355,7 +355,7 @@ priv fn thought(s: mdow.App, m: companion.types.Message, i: u64, text: str, live
     let body = data.space.trim(text)
     v.col("thought", ui.Box { w: .Fixed(width), gap: 4.0 }) { mut v =>
         v.row("title", ui.Box { h: .Fixed(18.0), align: .Center }) { mut v => kit.label(mut v, "t", title, kit.sans(12.0, 500.0), p.secondary) }
-        words("t", body, kit.sans(12.0, 400.0).lh_pt(17.0), p.tertiary, kit.Wrap { width, max_lines: if whole { 0u32 } else { 4u32 } }, mut pen, l, mut v)
+        words("t", body, kit.sans(12.0, 400.0).lh_pt(17.0), p.tertiary, kit.Wrap { width, max_lines: if whole { 0u32 } else { 4u32 }, greedy: true }, mut pen, l, mut v)
         if !whole && long(body) {
             let st = v.style(ui.Style { offset_x: -4.0, ..kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.accent_text }.style(p.r(4.0), true) })
             v.row("companion-show-$key", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: st }) { mut v =>

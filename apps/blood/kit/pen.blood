@@ -168,7 +168,7 @@ fn type_stamp(h: u64, t: kit.Type) -> u64 {
 fn stamp_of<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], ty: kit.Type, wrap: kit.Wrap) -> u64 {
     let h = type_stamp(0xCBF29CE484222325, ty)
     h = mix_f(mix_f(h, wrap.width), wrap.hang)
-    h = mix_in(h, wrap.max_lines.to_u64() * 8 + (if wrap.anywhere { 1 } else { 0 }) + (if wrap.single { 2 } else { 0 }))
+    h = mix_in(h, wrap.max_lines.to_u64() * 8 + (if wrap.anywhere { 1 } else { 0 }) + (if wrap.single { 2 } else { 0 }) + (if wrap.greedy { 4 } else { 0 }))
     h = mix_in(h, match wrap.align { .Left => 0, .Center => 1, _ => 2 })
     let b = v.font_box(ty.font())
     h = mix_f(mix_f(h, b.ascent), v.measure_text("mno", ty.font()))

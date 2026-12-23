@@ -205,6 +205,8 @@ pub struct Wrap {
     pub hang: f32 = 0.0
     /// Where each line stands in the width: `.align(Align::Center)`.
     pub align: ui.TextAlign = .Left
+    /// Fill each line before the next, whatever the last is left with: `.wrap_greedy()`.
+    pub greedy: bool = false
 }
 
 /// One painted run of a laid-out paragraph: bytes `from..to` at `x` on line `line`.
@@ -598,7 +600,7 @@ pub fn lay<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Typ
     let lo: u64 = 0
     let x: f32 = 0.0
     let para: u64 = 0
-    let pretty = !wrap.single && base.family != kit.Family.Mono && base.family != kit.Family.Code
+    let pretty = !wrap.single && !wrap.greedy && base.family != kit.Family.Mono && base.family != kit.Family.Code
     for i in 0u64..words.len() {
         let w = words[i]
         let hang = if rows.len() == para { 0.0 } else { wrap.hang }
