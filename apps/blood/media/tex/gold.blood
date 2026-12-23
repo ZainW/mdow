@@ -1,0 +1,237 @@
+/// The gold printer: a tree written as one S-expression, to compare with latex-rust's.
+namespace media.tex
+
+/// Gold-stable S-expression. One space between items; no trailing space.
+///
+/// latex-rust walks an explicit heap stack of borrowed nodes. A Blood `Vec` can't keep views of
+/// the tree it is walking, so this walk recurses, as deep as the parser let the tree nest.
+pub fn MathNode.gold(n: MathNode) -> str {
+    let out = ""
+    gold_node(n, mut out)
+    out
+}
+
+priv fn gold_opt(node: Option<MathNode>, mut out: str) {
+    if node is .Some(n) { gold_node(n, mut out) } else { out.push("_") }
+}
+
+/// `(name a b)`.
+priv fn gold_two(name: str, a: MathNode, b: MathNode, mut out: str) {
+    out.push("($name ")
+    gold_node(a, mut out)
+    out.push(" ")
+    gold_node(b, mut out)
+    out.push(")")
+}
+
+/// `(name body)`.
+priv fn gold_one(name: str, body: MathNode, mut out: str) {
+    out.push("($name ")
+    gold_node(body, mut out)
+    out.push(")")
+}
+
+/// `(name lo hi)`, each limit `_` when there is none.
+priv fn gold_limits(name: str, lo: Option<MathNode>, hi: Option<MathNode>, mut out: str) {
+    out.push("($name ")
+    gold_opt(lo, mut out)
+    out.push(" ")
+    gold_opt(hi, mut out)
+    out.push(")")
+}
+
+priv fn gold_node(node: MathNode, mut out: str) {
+    match node {
+        .Atom(c, k) => out.push("(atom ${k.gold()} ${quote_atom(c)})")
+        .Fraction(style, n, d) => gold_two(style.gold(), n, d, mut out)
+        .Radical(index, r) => {
+            if index is .Some(i) { gold_two("sqrtn", i, r, mut out) } else { gold_one("sqrt", r, mut out) }
+        }
+        .Superscript(b, e) => gold_two("sup", b, e, mut out)
+        .Subscript(b, s) => gold_two("sub", b, s, mut out)
+        .SubSup(b, s, e) => {
+            out.push("(subsup ")
+            gold_node(b, mut out)
+            out.push(" ")
+            gold_node(s, mut out)
+            out.push(" ")
+            gold_node(e, mut out)
+            out.push(")")
+        }
+        .Delimited(l, b, r) => {
+            out.push("(delim ${l.gold()} ")
+            gold_node(b, mut out)
+            out.push(" ${r.gold()})")
+        }
+        .SizedDelim(d, sz, k) => out.push("(big ${sz.gold()} ${k.gold()} ${quote_delim(d)})")
+        .Row(items) => {
+            out.push("(row")
+            for it in items {
+                out.push(" ")
+                gold_node(it, mut out)
+            }
+            out.push(")")
+        }
+        .Matrix(style, spec, rows) => {
+            out.push("(matrix ${style.gold()}")
+            if !spec.is_empty() {
+                out.push(" ")
+                for c in spec { out.push(c.gold()) }
+            }
+            for row in rows {
+                out.push(" ")
+                gold_row(row, mut out)
+            }
+            out.push(")")
+        }
+        .Substack(lines) => {
+            out.push("(substack")
+            for ln in lines {
+                out.push(" ")
+                gold_node(ln, mut out)
+            }
+            out.push(")")
+        }
+        .Ref(k) => out.push("(ref $k)")
+        .Tag { star, body } => gold_one(if star { "tagstar" } else { "tag" }, body, mut out)
+        .Label(k) => out.push("(label $k)")
+        .NoNumber => out.push("(nonumber)")
+        .Hline => out.push("(hline)")
+        .Intertext(n) => gold_one("intertext", n, mut out)
+        .Sum(lo, hi) => gold_limits("sum", lo, hi, mut out)
+        .Integral(k, lo, hi) => gold_limits(k.gold(), lo, hi, mut out)
+        .Product(lo, hi) => gold_limits("prod", lo, hi, mut out)
+        .Limit(lo) => {
+            out.push("(lim ")
+            gold_opt(lo, mut out)
+            out.push(")")
+        }
+        .OverUnder(b, over, under) => {
+            out.push("(overunder ")
+            gold_node(b, mut out)
+            out.push(" ")
+            gold_opt(over, mut out)
+            out.push(" ")
+            gold_opt(under, mut out)
+            out.push(")")
+        }
+        .Accent(b, a) => gold_one("accent ${a.gold()}", b, mut out)
+        .CancelTo(v, e) => gold_two("cancelto", v, e, mut out)
+        .Text(t, st) => {
+            let plain = true
+            for item in t.items() {
+                if !(item is .Str(_) | .Space) { plain = false }
+            }
+            if plain {
+                out.push("(text ${st.gold()} ${quote_text(t.to_plain_string())})")
+            } else {
+                out.push("(text ${st.gold()} ")
+                gold_run(t, mut out)
+                out.push(")")
+            }
+        }
+        .Space(kind) => {
+            match kind {
+                .Thin => out.push("(space thin)")
+                .Medium => out.push("(space medium)")
+                .Thick => out.push("(space thick)")
+                .NegThin => out.push("(space negthin)")
+                .Quad => out.push("(space quad)")
+                .Qquad => out.push("(space qquad)")
+                .ControlSpace => out.push("(space control)")
+                .Hspace(d) => out.push("(space hspace ${dim_gold(d)})")
+            }
+        }
+        .Operator(name, limits) => out.push(if limits { "(op $name limits)" } else { "(op $name)" })
+        .Symbol(name) => out.push("(symbol $name)")
+        .Color(c, b) => gold_one("color ${c.css_hex()}", b, mut out)
+        .TextColor(c, b) => gold_one("textcolor ${c.css_hex()}", b, mut out)
+        .ColorBox(c, b) => gold_one("colorbox ${c.css_hex()}", b, mut out)
+        .FColorBox(border, fill, b) => gold_one("fcolorbox ${border.css_hex()} ${fill.css_hex()}", b, mut out)
+        .Strut(h, d) => out.push("(strut ${dim_gold(h)} ${dim_gold(d)})")
+        .Phantom(k, b) => gold_one(k.gold(), b, mut out)
+    }
+}
+
+priv fn gold_row(row: EnvRow, mut out: str) {
+    match row {
+        .Hline => out.push("(hline)")
+        .Intertext(n) => gold_one("intertext", n, mut out)
+        .Cells { cells, number, labels } => {
+            out.push("(")
+            for i in 0..cells.len() {
+                if i > 0 { out.push(" ") }
+                gold_node(cells[i], mut out)
+            }
+            match number {
+                .Default => {}
+                .Suppress => out.push(" (nonumber)")
+                .Tag { star, body } => {
+                    out.push(if star { " (tagstar " } else { " (tag " })
+                    gold_node(body, mut out)
+                    out.push(")")
+                }
+            }
+            for lab in labels { out.push(" (label $lab)") }
+            out.push(")")
+        }
+    }
+}
+
+priv fn quote_delim(d: Delimiter) -> str {
+    match d {
+        .Empty => "."
+        .Char(c) => quote_atom(c)
+        .Named(n) => n.clone()
+    }
+}
+
+priv fn quote_atom(c: u32) -> str {
+    if c == '"' { return "'\"'" }
+    if c == '\'' { return "\"'\"" }
+    "\"${std.text.from_scalar(c)}\""
+}
+
+/// `(run item…)` for a text run that is not plain characters and spaces.
+priv fn gold_run(run: TextRun, mut out: str) {
+    out.push("(run")
+    for item in run.items() {
+        match item {
+            .Str(s) => out.push(" ${quote_text(s)}")
+            .Space => out.push(" space")
+            .ControlSpace => out.push(" ctrlspace")
+            .NoBreakSpace => out.push(" nbsp")
+            .Symbol(n) => out.push(" (symbol $n)")
+            .Nested(st, r) => {
+                out.push(" (nested ${st.gold()} ")
+                gold_run(r, mut out)
+                out.push(")")
+            }
+            .Math(m) => {
+                out.push(" (math ")
+                gold_node(m, mut out)
+                out.push(")")
+            }
+        }
+    }
+    out.push(")")
+}
+
+priv fn quote_text(t: str) -> str { "\"${t.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+priv const GOLD_RATIOS: [(i64, i64); 10] = [(0, 1), (1, 1), (2, 1), (1, 2), (1, 18), (2, 18), (3, 18), (7, 10), (3, 10), (1, 10)]
+
+priv fn dim_gold(d: Dim) -> str {
+    for ratio in GOLD_RATIOS {
+        if d.eq_dim(Dim.ratio(ratio.0, ratio.1)) {
+            if ratio.1 == 1 { return "${ratio.0}" }
+            return "${ratio.0}/${ratio.1}"
+        }
+    }
+    let i: i64 = -64
+    while i < 65 {
+        if d.eq_dim(Dim.from_i64(i)) { return "$i" }
+        i += 1
+    }
+    d.to_dec_string()
+}

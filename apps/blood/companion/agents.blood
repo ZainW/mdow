@@ -12,8 +12,8 @@ namespace companion.agents
 
 /// Where an agent's own command can be set (Settings has no field for it).
 priv fn settings() -> str needs { std.sys.Env } {
-    let file = companion.outside.settings_file()
-    if companion.outside.strip_prefix(file, companion.logic.home()) is .Some(rest) { "~/$rest" } else { file }
+    let file = data.platform.settings_file()
+    if data.paths.strip_prefix(file, companion.logic.home()) is .Some(rest) { "~/$rest" } else { file }
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -140,7 +140,7 @@ priv fn missing(name: str) -> companion.types.Failed needs { std.sys.Env } {
 /// The program and its arguments for an ACP agent. `commands` is `companionAgentCommands` from the
 /// settings, and `dirs` where programs are looked for: `companion.process.search_directories`.
 pub fn Agent.command(a: Agent, commands: Map<str, str>, dirs: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { companion.types.Failed } {
-    let words = companion.outside.split_whitespace(commands.get_cloned(a.raw()) ?? "")
+    let words = data.space.split_whitespace(commands.get_cloned(a.raw()) ?? "")
     if !words.is_empty() {
         if find(words[0], dirs).is_none() {
             fail companion.types.Failed {

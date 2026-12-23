@@ -165,11 +165,7 @@ pub struct Landed {
 pub fn Notion.new(headless: bool) -> Notion needs { std.sys.Env, std.sys.Process } {
     let dir = if headless {
         std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mdow-blood-${std.sys.Process.pid()}")
-    } else {
-        let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
-        if !data.starts_with("/") { data = std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share") }
-        std.path.join(data, "mdow-blood")
-    }
+    } else { data.platform.data_dir() }
     Notion { root: std.path.join(dir, "notion"), headless }
 }
 
@@ -264,6 +260,11 @@ priv fn Notion.begin(mut n: Notion, by_ntn: bool) needs { std.sys.Fs } {
     n.st.listing = false
     n.st.searching = .None
     n.st.found = .None
+    // The old workers can no longer finish these reads, even if login is cancelled.
+    let pages = std.mem.take(mut n.st.pages)
+    pages.for_each { id, page =>
+        if !page.busy { n.st.pages.insert(id.clone(), page.clone()) }
+    }
 }
 
 pub fn Notion.connect(mut n: Notion, token: str) needs { std.sys.Fs } {
@@ -307,7 +308,7 @@ pub fn Notion.login_to_open(mut n: Notion, again: bool) -> Option<str> {
 }
 
 pub fn Notion.list(mut n: Notion) {
-    if n.st.listing { return }
+    if n.st.status != .On || n.st.listing { return }
     if n.st.listed is .Some(at) && n.now - at < FRESH { return }
     let .Some(way) = n.st.way else { return }
     let listing = Listing {
@@ -330,6 +331,7 @@ pub fn Notion.search_again(mut n: Notion) {
 }
 
 pub fn Notion.search(mut n: Notion, query: str) {
+    if n.st.status != .On { return }
     if n.st.found is .Some(pair) && pair.0 == query { return }
     if n.st.searching is .Some(q) && q == query { return }
     let .Some(way) = n.st.way else { return }
@@ -358,8 +360,8 @@ priv fn valid_id(id: str) -> bool {
 }
 
 pub fn Notion.read(mut n: Notion, id: str, force: bool) {
+    if n.st.status != .On || !valid_id(id) { return }
     let .Some(way) = n.st.way else { return }
-    if !valid_id(id) { return }
     if n.st.pages.get_view(id) is .Some(page) {
         if page.busy { return }
         if page.done is .Some(at) && !force && n.now - at < FRESH { return }
@@ -386,6 +388,8 @@ pub fn Notion.page_path(n: Notion, id: str) -> str {
     std.path.join(std.path.join(n.root, id), "page.md")
 }
 
+pub fn Notion.root(n: Notion) -> view str { n.root }
+
 pub fn Notion.page_id(n: Notion, path: str) -> Option<str> {
     let parts = data.paths.components(data.paths.strip_prefix(path, n.root)?)
     if parts.len() == 2 && parts[1] == "page.md" { parts.get_cloned(0) } else { .None }
@@ -407,11 +411,24 @@ pub fn Notion.arrived(n: Notion, path: str) -> bool needs { std.sys.Fs } {
 pub fn Notion.title(n: Notion, path: str) -> Option<str> needs { std.sys.Fs } {
     let id = n.page_id(path)?
     if n.library.get(id) is .Some(e) && !e.title.is_empty() { return .Some(e.title.clone()) }
-    if (try std.sys.Fs.read_text(path)).ok() is .Some(text) && text.starts_with("# ") {
-        let line = text[2..text.find("\n") ?? text.len()].clone()
-        return .Some(data.space.trim(line).replace("\\", ""))
+    .Some(saved_title(path) ?? "Notion page")
+}
+
+// At launch the window can open before the library arrives.
+priv fn saved_title(path: str) -> Option<str> needs { std.sys.Fs } {
+    let fd = (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)).ok()?
+    defer std.sys.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let start = bytes.len()
+        let count = (try std.sys.Fs.read_some(fd, mut bytes)).ok()?
+        let end = std.bytes.find_byte(bytes.view_of(), start, bytes.len(), '\n')
+        if count == 0 || end < bytes.len() {
+            let line = (try bytes.to_str_range(0, end)).ok()?
+            if !line.starts_with("# ") { return .None }
+            return .Some(data.space.trim(line[2..]).replace("\\", ""))
+        }
     }
-    .Some("Notion page")
 }
 
 pub fn Notion.place(n: Notion, path: str) -> Option<str> {
@@ -434,6 +451,12 @@ pub fn Notion.disconnect(mut n: Notion) needs { std.sys.Fs } {
 pub fn Notion.forget_recents(mut n: Notion, mut recents: Vec<str>) {
     if std.mem.replace(mut n.forget, false) {
         recents.retain { path => n.page_id(path).is_none() }
+    }
+}
+
+pub fn Notion.sync_recents(mut n: Notion, mut prefs: data.prefs.Store) needs { std.sys.Fs } {
+    if n.forget {
+        let _ = prefs.update { mut p => n.forget_recents(mut p.recents) }
     }
 }
 
@@ -661,10 +684,7 @@ priv fn Notion.adopt(mut n: Notion, move way: api.Way, move who: api.Identity)
         n.st.way = .Some(.Ntn(connected))
     } else { n.st.way = .Some(way) }
     n.st.listed = .None
-    let pages = std.mem.take(mut n.st.pages)
-    pages.for_each { id, page =>
-        if page.busy { n.st.pages.insert(id.clone(), Page { done: page.done, error: page.error.clone() }) }
-    }
+    n.st.pages.clear()
     save_library(n)
     n.list()
 }

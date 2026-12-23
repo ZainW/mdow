@@ -31,3 +31,32 @@ test "a cancelled approval does not start a child" {
         assert (try program.approved()) is .Err(.Offline)
     }
 }
+
+test "cancellation stops and reaps an approval already in progress" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let env = std.sys.EnvMap.from([("HOME", temp.path())])?
+        provide { std.sys.Env.Fixed(env), Program.Live } {
+            let pending = temp.join("pending")?
+            std.sys.write_text(pending, "")?
+            let script = r#"echo $$ > pid; rm pending; exec sleep 5"#
+            let program = Ntn { program: ["/bin/sh", "-c", script], pending: .Some(pending), dirs: ["/bin", "/usr/bin"] }
+            assert (try program.approved()) is .Err(.Offline)
+            let pid = data.space.trim(std.sys.Fs.read_text(temp.join("pid")?)?)
+            assert !pid.is_empty() && !data.paths.exists("/proc/$pid")
+        }
+    }
+}
+
+test "an inherited pipe cannot hold up login after the CLI exits" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let env = std.sys.EnvMap.from([("HOME", temp.path())])?
+        provide { std.sys.Env.Fixed(env), Program.Live } {
+            let program = Ntn { program: ["/bin/sh", "-c", "sleep 4 & exit 0"], dirs: ["/bin", "/usr/bin"] }
+            assert (try program.approved()) is .Err(.Offline)
+        }
+    }
+}

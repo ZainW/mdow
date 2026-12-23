@@ -1,0 +1,233 @@
+/// Equation numbers, `\tag`, `\label`, and `\ref` for display environments.
+///
+/// `align` and `gather` number each row. `equation` and `multline` number once. Call
+/// `NumberingState.collect` before layout so forward `\ref` resolves.
+namespace media.tex
+
+/// Shape of an automatic equation number.
+@derive(Copy, Eq)
+pub enum NumberStyle {
+    /// 1, 2, 3, …
+    Arabic
+    /// i, ii, iii, …
+    Roman
+    /// a, b, c, …
+    Alphabetic
+}
+
+/// Wrapper around the number body.
+@derive(Copy, Eq)
+pub enum NumberFormat {
+    /// `(1)`
+    Parenthesized
+    /// `[1]`
+    Bracketed
+    /// `1`
+    Plain
+}
+
+/// Options for automatic equation numbers.
+@derive(Copy, Eq)
+pub struct NumberingConfig {
+    /// Digit or letter shape.
+    pub style: NumberStyle = .Arabic
+    /// First automatic number (default 1).
+    pub start: u64 = 1
+    /// Parentheses, brackets, or none.
+    pub format: NumberFormat = .Parenthesized
+}
+
+/// Default: Arabic, start at 1, parenthesised.
+pub fn NumberingConfig.new() -> NumberingConfig { NumberingConfig {} }
+
+/// Counter and label table shared across layouts in one document.
+pub struct NumberingState {
+    priv config: NumberingConfig
+    priv next: u64
+    priv labels: Map<str, str>
+    /// Display string per numbered slot, in tree order.
+    priv assigned: Vec<Option<str>>
+}
+
+/// New state from `config`.
+pub fn NumberingState.new(config: NumberingConfig) -> NumberingState {
+    NumberingState { config, next: config.start, labels: Map.new(), assigned: [] }
+}
+
+/// Display string for a `\label` key, if known.
+pub fn NumberingState.label(s: NumberingState, key: str) -> Option<str> { s.labels.lookup_str(key) }
+
+pub fn NumberingState.lookup(s: NumberingState, key: str) -> Option<str> { s.label(key) }
+
+pub fn NumberingState.assigned(s: NumberingState, i: u64) -> Option<str> {
+    if i < s.assigned.len() { s.assigned[i].clone() } else { .None }
+}
+
+/// Walk `node` and assign numbers and labels. Returns the index of the first slot this call added.
+pub fn NumberingState.collect(mut s: NumberingState, node: MathNode) -> u64 {
+    let start = s.assigned.len()
+    collect_node(node, mut s)
+    start
+}
+
+priv fn NumberingState.wrap(s: NumberingState, body: str) -> str {
+    match s.config.format {
+        .Parenthesized => "($body)"
+        .Bracketed => "[$body]"
+        .Plain => body.clone()
+    }
+}
+
+priv fn NumberingState.auto_body(s: NumberingState, n: u64) -> str {
+    match s.config.style {
+        .Arabic => "$n"
+        .Roman => to_roman(n)
+        .Alphabetic => to_alpha(n)
+    }
+}
+
+priv fn NumberingState.auto_display(mut s: NumberingState) -> str {
+    let n = s.next
+    s.next = if n == u64.MAX { n } else { n + 1 }
+    s.wrap(s.auto_body(n))
+}
+
+priv fn NumberingState.bind(mut s: NumberingState, labels: [str], display: str) {
+    for k in labels { s.labels.insert(k.clone(), display.clone()) }
+}
+
+priv fn collect_node(node: MathNode, mut st: NumberingState) {
+    match node {
+        .Matrix(style, _, rows) => {
+            for row in rows {
+                match row {
+                    .Cells { cells, .. } => for cell in cells { collect_node(cell, mut st) }
+                    .Intertext(body) => collect_node(body, mut st)
+                    .Hline => {}
+                }
+            }
+            number_matrix(style, rows, mut st)
+        }
+        .Row(v) | .Substack(v) => for child in v { collect_node(child, mut st) }
+        .Fraction(_, a, b) => {
+            collect_node(a, mut st)
+            collect_node(b, mut st)
+        }
+        .Superscript(a, b) | .Subscript(a, b) | .CancelTo(a, b) => {
+            collect_node(a, mut st)
+            collect_node(b, mut st)
+        }
+        .SubSup(a, b, c) => {
+            collect_node(a, mut st)
+            collect_node(b, mut st)
+            collect_node(c, mut st)
+        }
+        .Radical(deg, body) => {
+            if deg is .Some(d) { collect_node(d, mut st) }
+            collect_node(body, mut st)
+        }
+        .Delimited(_, body, _) => collect_node(body, mut st)
+        .Accent(body, _) => collect_node(body, mut st)
+        .Color(_, body) | .TextColor(_, body) | .ColorBox(_, body) => collect_node(body, mut st)
+        .Phantom(_, body) => collect_node(body, mut st)
+        .Intertext(body) => collect_node(body, mut st)
+        .Tag { body, .. } => collect_node(body, mut st)
+        .FColorBox(_, _, body) => collect_node(body, mut st)
+        .Sum(lo, hi) | .Product(lo, hi) => {
+            if lo is .Some(l) { collect_node(l, mut st) }
+            if hi is .Some(h) { collect_node(h, mut st) }
+        }
+        .Integral(_, lo, hi) => {
+            if lo is .Some(l) { collect_node(l, mut st) }
+            if hi is .Some(h) { collect_node(h, mut st) }
+        }
+        .Limit(lo) => if lo is .Some(l) { collect_node(l, mut st) }
+        .OverUnder(base, over, under) => {
+            collect_node(base, mut st)
+            if over is .Some(o) { collect_node(o, mut st) }
+            if under is .Some(u) { collect_node(u, mut st) }
+        }
+        .Atom(_, _) | .SizedDelim(_, _, _) | .Text(_, _) | .Space(_) | .Operator(_, _) | .Symbol(_) | .Strut(_, _) | .Ref(_)
+        | .Label(_) | .NoNumber | .Hline => {}
+    }
+}
+
+priv fn number_matrix(style: MatrixStyle, rows: [EnvRow], mut st: NumberingState) {
+    if style.numbers_rows() {
+        for row in rows {
+            let .Cells { number, labels, .. } = row else { continue }
+            let display = assign(number, mut st)
+            if display is .Some(d) { st.bind(labels, d) }
+            st.assigned.push(move display)
+        }
+    } else if style.numbers_once() {
+        let number: EqNumber = .Default
+        let labels: Vec<str> = []
+        for row in rows {
+            let .Cells { number: n, labels: l, .. } = row else { continue }
+            if !(n is .Default) { number = n.clone() }
+            for label in l { labels.push(label.clone()) }
+        }
+        let display = assign(number, mut st)
+        if display is .Some(d) { st.bind(labels, d) }
+        st.assigned.push(move display)
+    }
+}
+
+priv fn assign(number: EqNumber, mut st: NumberingState) -> Option<str> {
+    match number {
+        .Suppress => .None
+        .Tag { star, body } => {
+            let plain = ""
+            node_plain(body, mut plain)
+            .Some(if star { plain } else { st.wrap(plain) })
+        }
+        .Default => .Some(st.auto_display())
+    }
+}
+
+priv fn node_plain(n: MathNode, mut out: str) {
+    match n {
+        .Atom(c, _) => out.push_scalar(c)
+        .Text(s, _) => out.push(s.to_plain_string())
+        .Symbol(name) => out.push(name)
+        .Row(v) => for child in v { node_plain(child, mut out) }
+        .Tag { body, .. } => node_plain(body, mut out)
+        other => out.push(other.gold())
+    }
+}
+
+priv fn to_roman(n: u64) -> str {
+    if n == 0 { return "0" }
+    let pairs: [(u64, str); 13] = [
+        (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"),
+        (5, "v"), (4, "iv"), (1, "i"),
+    ]
+    let left = n
+    let s = ""
+    for p in pairs {
+        while left >= p.0 {
+            s.push(p.1)
+            left -= p.0
+        }
+    }
+    s
+}
+
+priv fn to_alpha(n: u64) -> str {
+    if n == 0 { return "0" }
+    let left = n
+    let letters: Vec<u8> = []
+    while left > 0 {
+        left -= 1
+        letters.push('a' + (left % 26).to_u8())
+        left = left / 26
+    }
+    let s = ""
+    let i = letters.len()
+    while i > 0 {
+        i -= 1
+        s.push_scalar(letters[i].to_u32())
+    }
+    s
+}

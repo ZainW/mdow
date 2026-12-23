@@ -1,0 +1,39 @@
+namespace kit
+
+/// Rune's subsequence score for Quick Open and the companion's picker. The query is already
+/// lowercased. Contiguous letters and starts of words rank higher, skipped letters rank lower.
+pub fn score_combobox_match(query: str, value: str) -> Option<i32> {
+    if std.text.is_ascii(query) && std.text.is_ascii(value) {
+        let at: u64 = 0
+        let score: i64 = 0
+        let previous = false
+        let boundary = true
+        for i in 0..value.len() {
+            let c = std.text.ascii_lower(value.byte(i))
+            let hit = at < query.len() && c == query.byte(at)
+            score += letter_score(hit, previous, boundary)
+            if hit { at += 1 }
+            previous = hit
+            boundary = !std.text.is_ascii_alnum(c)
+        }
+        if at == query.len() { .Some(score.to_i32()) } else { .None }
+    } else {
+        let lowered = value.lower()
+        let at: u64 = 0
+        let score: i64 = 0
+        let previous = false
+        let boundary = true
+        for c in lowered.chars() {
+            let hit = at < query.len() && c == std.text.decode_char(query, at).c
+            score += letter_score(hit, previous, boundary)
+            if hit { at += std.text.decode_char(query, at).len }
+            previous = hit
+            boundary = !std.text.is_alphanumeric(c)
+        }
+        if at == query.len() { .Some(score.to_i32()) } else { .None }
+    }
+}
+
+priv fn letter_score(hit: bool, previous: bool, boundary: bool) -> i64 {
+    if hit { 10 + (if previous { 12 } else { 0 }) + (if boundary { 8 } else { 0 }) } else { -1 }
+}

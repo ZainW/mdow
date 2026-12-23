@@ -1,0 +1,54 @@
+/// TeXbook p. 170 inter-atom spacing.
+namespace media.tex
+
+/// Space in mu between two atoms (TeXbook p. 170).
+///
+/// Thin is 3 mu, medium 4, thick 5. Some pairs are zero in script and scriptscript style.
+pub fn atom_space_mu(left: AtomKind, right: AtomKind, style: MathStyle) -> i64 {
+    let raw = SPACE_TABLE[atom_idx(left)][atom_idx(right)]
+    if raw < 0 {
+        if style.script_level() > 0 { 0 } else { 0 - raw }
+    } else {
+        raw
+    }
+}
+
+/// Turn a binary operator into ordinary when it has no left or right operand.
+pub fn convert_bin(prev: Option<AtomKind>, this: AtomKind, next: Option<AtomKind>) -> AtomKind {
+    if this != .Bin { return this }
+    let prev_bad = prev is .None | .Some(.Bin) | .Some(.Op) | .Some(.Rel) | .Some(.Open) | .Some(.Punct)
+    let next_bad = next is .None | .Some(.Rel) | .Some(.Close) | .Some(.Punct)
+    if prev_bad || next_bad { .Ord } else { .Bin }
+}
+
+/// Convert mu to em at `style`.
+pub fn space_width(mu: i64, params: MathParams, style: MathStyle) -> Dim {
+    if mu == 0 { return Dim.zero() }
+    params.mu(style).mul(Dim.from_i64(mu))
+}
+
+priv fn atom_idx(k: AtomKind) -> u64 {
+    match k {
+        .Ord => 0
+        .Op => 1
+        .Bin => 2
+        .Rel => 3
+        .Open => 4
+        .Close => 5
+        .Punct => 6
+        .Inner => 7
+    }
+}
+
+// TeXbook p. 170. Values 0, 3, 4, 5 mu. Negative = not in script style.
+priv const SPACE_TABLE: [[i64; 8]; 8] = [
+    // Ord Op Bin Rel Open Close Punct Inner
+    [0, 3, -4, -5, 0, 0, 0, -3], // Ord
+    [3, 3, 0, -5, 0, 0, 0, -3], // Op
+    [-4, -4, 0, 0, -4, 0, 0, -4], // Bin
+    [-5, -5, 0, 0, 5, 0, 0, -5], // Rel
+    [0, 0, 0, 0, 0, 0, 0, 0], // Open
+    [0, 3, -4, -5, 0, 0, 0, -3], // Close
+    [-3, -3, 0, -3, -3, -3, -3, -3], // Punct
+    [-3, 3, -4, -5, -3, 0, -3, -3], // Inner
+]

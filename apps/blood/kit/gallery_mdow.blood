@@ -1,0 +1,96 @@
+namespace kit.gallery
+
+priv fn rgb(dark: bool, day: u32, night: u32) -> ui.Color { kit.hex(if dark { night } else { day }) }
+
+/// The reader's initial light and dark surfaces, so these captures can be compared with Rune.
+priv fn mdow_palette(dark: bool) -> kit.Pal {
+    let ink = rgb(dark, 0x3C2D1E, 0xFFFFFF)
+    let accent = rgb(dark, 0xB95A33, 0xE08A66)
+    kit.Pal {
+        chrome: rgb(dark, 0xF3F1EB, 0x131313), paper: rgb(dark, 0xFDFCF9, 0x1B1B1B),
+        elevated: rgb(dark, 0xFFFFFF, 0x242424), well: rgb(dark, 0xF5F3ED, 0x161616),
+        text: rgb(dark, 0x1E1C19, 0xECECEC), secondary: rgb(dark, 0x5C5750, 0xA8A8A8), tertiary: rgb(dark, 0x6C675E, 0x8B8B8B),
+        line: kit.alpha(ink, if dark { 0.08 } else { 0.10 }), strong_line: kit.alpha(ink, if dark { 0.14 } else { 0.16 }),
+        hover: kit.alpha(ink, 0.05), selected: kit.alpha(ink, 0.085), accent,
+        accent_soft: kit.alpha(accent, if dark { 0.16 } else { 0.12 }),
+        ..kit.Pal.new(dark)
+    }
+}
+
+priv fn mdow_controls(mut v: ui.View<Msg>, p: kit.Pal) {
+    head(mut v, p, "window-h", "TABS AND SPLIT PANE")
+    let tabs: Vec<kit.TabItem> = [
+        kit.TabItem { id: "reef", title: "README.md", icon: .Some(kit.icons.DOC) },
+        kit.TabItem { id: "stations", title: "Tide stations", icon: .Some(kit.icons.NOTION), attention: true },
+        kit.TabItem { id: "forecast", title: "Forecast.md", icon: .Some(kit.icons.DOC) },
+        kit.TabItem { id: "coast", title: "Coastline.md", icon: .Some(kit.icons.DOC) },
+        kit.TabItem { id: "marks", title: "Channel markers.md", icon: .Some(kit.icons.DOC) },
+        kit.TabItem { id: "log", title: "Logbook.md", icon: .Some(kit.icons.DOC) },
+    ]
+    let nav = v.style(ui.Style { bg: .Some(p.chrome) })
+    v.row("nav", ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), gap: 2.0, style: nav }) { mut v =>
+        kit.chrome_button(mut v, p, "sidebar", kit.ChromeButton { title: "Hide Sidebar", icon: .Some(kit.icons.SIDEBAR), on: true }, Msg.Nop)
+        kit.tab_strip(mut v, p, "tabs", tabs, "reef", kit.TabDrag.new(), 540.0, true) { _ => Msg.Nop }
+    }
+    v.col("documents", ui.Box { h: .Fixed(104.0) }) { mut v =>
+        kit.split_pane(mut v, p, "split", 0.5, kit.split_limits(INNER, 200.0, 200.0), { _ => Msg.Nop },
+            { mut v => kit.label(mut v, "title", "Harbour field guide", kit.serif(23.0, kit.SEMIBOLD), p.text) },
+            { mut v => kit.label(mut v, "title", "Before the tide", kit.serif(23.0, kit.SEMIBOLD), p.text) })
+    }
+    head(mut v, p, "files-h", "FILES AND DOCUMENT FIND")
+    let empty = kit.TextEdit.new("")
+    kit.text_edit(mut v, p, "files-filter", kit.Field { label: "Filter documents", width: 224.0, icon: .Some(kit.icons.SEARCH) }, empty) { move _ => Msg.Nop }
+    let rows: Vec<kit.TreeItem> = [
+        kit.TreeItem { id: "notes", label: "notes", open: .Some(true) },
+        kit.TreeItem { id: "tide", label: "tide.md", level: 1, icon: .Some(kit.icons.DOC) },
+        kit.TreeItem { id: "readme", label: "README.md", icon: .Some(kit.icons.DOC) },
+    ]
+    v.col("tree", ui.Box { w: .Fixed(224.0), h: .Hug }) { mut v =>
+        for i in 0..rows.len() { kit.tree_row(mut v, p, rows, i, 2) { _ => Msg.Nop } }
+    }
+    let query = kit.TextEdit.new("tide")
+    query.focused = true
+    query.set_selection(0, 4)
+    kit.find_bar(mut v, p, "find", query, kit.FindLook { width: 380.0, current: .Some(2), count: 8 }) { move _ => Msg.Nop }
+    head(mut v, p, "settings-h", "SETTINGS")
+    v.row("settings", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        kit.dropdown(mut v, p, "body-font", kit.Dropdown { name: "Text font", shown: "Charter" }) { _ => Msg.Nop }
+        let modes: Vec<str> = ["Automatic", "Light", "Dark"]
+        kit.segmented(mut v, p, "mode", "Mode", modes, if p.dark { 2 } else { 0 }) { _ => Msg.Nop }
+        kit.stepper(mut v, p, "text-size", kit.StepperLook { value: "16 pt", less_label: "Decrease text size", more_label: "Increase text size" }) { _ => Msg.Nop }
+        kit.switch(mut v, p, "reload", "Reload when the file changes", true, true, Msg.Nop)
+    }
+    head(mut v, p, "notion-h", "NOTION TOKEN AND COMPANION COMPOSER")
+    kit.secret_input(mut v, p, "secret", kit.Field { label: "Integration token", width: 232.0 }, kit.SecretInput.new("fake-token")) { move _ => Msg.Nop }
+    let compose = kit.TextEdit.new("Which section explains the tide tables?")
+    kit.editor(mut v, p, "composer", compose, kit.EditorLook {
+        label: "Message the companion", width: 340.0, min_rows: 1u32, max_rows: 10u32, ty: kit.sans(13.5, kit.REGULAR).lh_pt(19.0), plain: true
+    }) { move _ => Msg.Nop }
+}
+
+priv fn quick_open_sample(mut v: ui.View<Msg>, p: kit.Pal) {
+    kit.dialog(mut v, p, "quick-open", kit.DialogLook {
+        title: "Quick Open", width: 600.0, top: .Some(72.0), shadow_y: 18.0, shadow_blur: 48.0
+    }, Msg.Nop) { mut v =>
+        let query = kit.TextEdit.new("tide")
+        query.focused = true
+        v.col("query", ui.Box { pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+            kit.text_edit(mut v, p, "quick-query", kit.Field {
+                label: "Quick Open", icon: .Some(kit.icons.SEARCH), width: 580.0, height: 30.75, plain: true, ty: kit.sans(15.0, kit.REGULAR)
+            }, query) { move _ => Msg.Nop }
+        }
+        kit.rule(mut v, p, "line")
+        v.col("results", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
+            let names: Vec<str> = ["Tide stations.md", "Tide tables.md", "Guide to the tide.md"]
+            for i in 0..names.len() {
+                let name = names[i].clone()
+                kit.list_row(mut v, kit.Pal { selected: p.accent_soft, ..p }, name, name, i == 0, 36.0, Msg.Nop) { mut v =>
+                    v.row("content", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        kit.icon(mut v, "doc", kit.icons.DOC, 15.0, if i == 0 { p.accent } else { p.tertiary })
+                        kit.label(mut v, "name", name, kit.sans(13.5, kit.MEDIUM), p.text)
+                    }
+                }
+            }
+        }
+    }
+}

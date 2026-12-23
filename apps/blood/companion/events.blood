@@ -89,7 +89,7 @@ pub struct TranslateResult {
 }
 
 pub fn basename(path: str) -> str {
-    companion.outside.file_name(path) ?? path.clone()
+    data.paths.file_name(path) ?? path.clone()
 }
 
 /// `path` made absolute against `directory`, with `.` and `..` resolved.
@@ -150,7 +150,7 @@ pub fn tool_title(name: str, input: Option<view std.json.Value>) -> str {
         "webfetch" => if field(input, "url") is .Some(u) { "Fetched $u" } else { "Fetched a page" }
         "websearch" => if field(input, "query") is .Some(q) { "Searched the web for “$q”" } else { "Searched the web" }
         "todowrite" | "todoread" => "Updated its plan"
-        _ => companion.outside.capitalize(name)
+        _ => capitalize(name)
     }
 }
 
@@ -291,7 +291,7 @@ priv fn Translator.tool_called(mut t: Translator, id: Option<str>, input: Option
         state: .Running
         input: format_input(input)
     })]
-    if name == "read" && input_path(input) is .Some(path) && companion.outside.is_document(path) {
+    if name == "read" && input_path(input) is .Some(path) && data.files.is_document(path) {
         let absolute = resolve(path, t.directory)
         if t.cited.insert(absolute.clone()) {
             updates.push(.Citation(.{ source_id: "read:$absolute", label: basename(absolute), path: absolute }))
@@ -379,4 +379,15 @@ priv fn Translator.permission_replied(mut t: Translator, id: Option<str>, reply:
     let _ = t.rejected.insert(permission_id.clone())
     if t.tool_names.lookup(tool_call_id) is .Some(name) && !is_write_tool(name) { return [] }
     [companion.types.Update.change(tool_call_id, .Rejected)]
+}
+
+/// `name` with its first character in capitals.
+priv fn capitalize(name: str) -> str {
+    let out = ""
+    let first = true
+    for c in name.chars() {
+        if first { out.push_char(std.text.upper_char(std.text.Char(c))) } else { out.push_scalar(c) }
+        first = false
+    }
+    out
 }

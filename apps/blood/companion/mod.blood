@@ -404,7 +404,7 @@ pub fn Companion.tags(c: Companion, page: bool) -> Vec<companion.types.ContextTa
 
 /// Sends `text` with what the window shows as context. `now` is the window's clock.
 pub fn Companion.send(mut c: Companion, prefs: data.prefs.Prefs, text: str, about: Context, now: f64) {
-    let trimmed = companion.outside.trim(text)
+    let trimmed = data.space.trim(text)
     if trimmed.is_empty() || c.conversation.streaming { return }
     c.clock = ms(now)
     c.settings = Settings.of(prefs)
@@ -545,7 +545,10 @@ pub fn Companion.demo_ready(mut c: Companion) {
     c.conversation = companion.conversation.Conversation.new()
 }
 
-priv fn option(agent: companion.agents.Agent, provider: str, provider_name: str, id: str, name: str) -> companion.types.ModelOption {
+/// A model for the sample, each as its id and its name.
+priv fn option(agent: companion.agents.Agent, by: (str, str), model: (str, str)) -> companion.types.ModelOption {
+    let (provider, provider_name) = by
+    let (id, name) = model
     .{
         value: if agent.is_acp() { id.clone() } else { "$provider/$id" }
         name: name.clone()
@@ -557,19 +560,19 @@ priv fn option(agent: companion.agents.Agent, provider: str, provider_name: str,
 priv fn models(agent: companion.agents.Agent) -> companion.types.ModelState {
     let (options, current): (Vec<companion.types.ModelOption>, str) = match agent {
         .Codex => ([
-            option(agent, "OpenAI", "OpenAI", "gpt-6-codex", "GPT-6 Codex"),
-            option(agent, "OpenAI", "OpenAI", "gpt-6", "GPT-6"),
-            option(agent, "OpenAI", "OpenAI", "gpt-6-mini", "GPT-6 Mini"),
+            option(agent, ("OpenAI", "OpenAI"), ("gpt-6-codex", "GPT-6 Codex")),
+            option(agent, ("OpenAI", "OpenAI"), ("gpt-6", "GPT-6")),
+            option(agent, ("OpenAI", "OpenAI"), ("gpt-6-mini", "GPT-6 Mini")),
         ], "gpt-6-codex")
         .OpenCode => ([
-            option(agent, "opencode", "OpenCode Zen", "claude-sonnet-5-5", "Claude Sonnet 5.5"),
-            option(agent, "opencode", "OpenCode Zen", "gpt-6", "GPT-6"),
-            option(agent, "openrouter", "OpenRouter", "deepseek-v4", "DeepSeek V4"),
+            option(agent, ("opencode", "OpenCode Zen"), ("claude-sonnet-5-5", "Claude Sonnet 5.5")),
+            option(agent, ("opencode", "OpenCode Zen"), ("gpt-6", "GPT-6")),
+            option(agent, ("openrouter", "OpenRouter"), ("deepseek-v4", "DeepSeek V4")),
         ], "opencode/claude-sonnet-5-5")
         _ => ([
-            option(agent, "Anthropic", "Anthropic", "claude-opus-5-5", "Claude Opus 5.5"),
-            option(agent, "Anthropic", "Anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5"),
-            option(agent, "Anthropic", "Anthropic", "claude-haiku-5-5", "Claude Haiku 5.5"),
+            option(agent, ("Anthropic", "Anthropic"), ("claude-opus-5-5", "Claude Opus 5.5")),
+            option(agent, ("Anthropic", "Anthropic"), ("claude-sonnet-5-5", "Claude Sonnet 5.5")),
+            option(agent, ("Anthropic", "Anthropic"), ("claude-haiku-5-5", "Claude Haiku 5.5")),
         ], "claude-sonnet-5-5")
     }
     let state = companion.types.ModelState { options, current: .Some(current), stale: false }

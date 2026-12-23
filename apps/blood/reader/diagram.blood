@@ -9,7 +9,7 @@ priv const PAD: f32 = 16.0
 priv fn into(c: ui.Color) -> diagrams.Color { diagrams.Color { r: c.r, g: c.g, b: c.b, a: c.a } }
 
 /// A diagram's colour as Blood must be given it to look as Rune paints it over `under`.
-priv fn from(c: diagrams.Color, under: ui.Color) -> ui.Color { kit.for_blend(ui.Color { r: c.r, g: c.g, b: c.b, a: c.a }, under) }
+priv fn shown(c: diagrams.Color, under: ui.Color) -> ui.Color { kit.for_blend(ui.Color { r: c.r, g: c.g, b: c.b, a: c.a }, under) }
 
 /// Mermaid colours from the Mdow palette: nodes on the well of code blocks, lines in secondary
 /// ink, labels in the text colour, groups and notes a step lighter. Labels set a little smaller
@@ -56,20 +56,48 @@ pub fn scene(c: reader.blocks.Ctx, src: str, width: f32, mut v: ui.View<reader.M
     if made is .Ok(s) { .Some(s) } else { .None }
 }
 
-priv fn trace(mut canvas: ui.canvas.Ctx, paths: [diagrams.Path], x: f32, y: f32, scale: f32, under: ui.Color) {
-    for path in paths {
-        if path.points.len() < 2 { continue }
-        let ink = from(path.color, under)
-        let st = ui.canvas.StrokeStyle { ink, width: path.width * scale, caps: if path.cap == .Round { ui.CAP_ROUND } else { 0u32 } }
-        let first = ui.canvas.Pt.new(x + path.points[0].x * scale, y + path.points[0].y * scale)
-        let prev = first
-        for i in 1..path.points.len() {
-            let at = ui.canvas.Pt.new(x + path.points[i].x * scale, y + path.points[i].y * scale)
-            if !path.fill { canvas.line(prev, at, st) } else if i > 1 { canvas.tri_solid(first, prev, at, ink, 0u32) }
-            prev = at
-        }
-        if path.closed && !path.fill { canvas.line(prev, first, st) }
+/// The most marks in one canvas: Blood drops a canvas's triangles past 128 without a word.
+priv const MARKS: u64 = 128
+
+/// How many lines or triangles `path` takes.
+priv fn marks(path: diagrams.Path) -> u64 {
+    let n = path.points.len()
+    if n < 2 { 0 } else if path.fill { n - 2 } else if path.closed { n } else { n - 1 }
+}
+
+/// Draws `paths` in canvases named after `key`, as many as they need.
+priv fn trace(mut v: ui.View<reader.Msg>, key: str, size: ui.Size, paths: [diagrams.Path], x: f32, y: f32, scale: f32, under: ui.Color) {
+    let all: u64 = 0
+    for path in paths { all += marks(path) }
+    for k in 0..(all + MARKS - 1) / MARKS {
+        v.canvas_static("$key-$k", size) { mut canvas => some(mut canvas, paths, k * MARKS, x, y, scale, under) }
+        v.decorative()
     }
+}
+
+/// Draws marks `from` and on, `MARKS` of them.
+priv fn some(mut canvas: ui.canvas.Ctx, paths: [diagrams.Path], from: u64, x: f32, y: f32, scale: f32, under: ui.Color) {
+    let before: u64 = 0
+    for path in paths {
+        let n = marks(path)
+        let first = std.num.max(from, before) - before
+        let end = std.num.min(std.num.max(from + MARKS, before) - before, n)
+        before += n
+        if first >= end { continue }
+        let ink = shown(path.color, under)
+        let st = ui.canvas.StrokeStyle { ink, width: path.width * scale, caps: if path.cap == .Round { ui.CAP_ROUND } else { 0u32 } }
+        for i in first..end {
+            let a = place(path, if path.fill { 0 } else { i }, x, y, scale)
+            let b = place(path, i + 1, x, y, scale)
+            if path.fill { canvas.tri_solid(a, b, place(path, i + 2, x, y, scale), ink, 0u32) } else { canvas.line(a, b, st) }
+        }
+    }
+}
+
+/// Point `i` of `path` on the card. One past the last is the first again.
+priv fn place(path: diagrams.Path, i: u64, x: f32, y: f32, scale: f32) -> ui.canvas.Pt {
+    let p = path.points[if i == path.points.len() { 0 } else { i }]
+    ui.canvas.Pt.new(x + p.x * scale, y + p.y * scale)
 }
 
 priv fn label(mut v: ui.View<reader.Msg>, l: diagrams.Label, ink: ui.Color, x: f32, y: f32, scale: f32) {
@@ -90,18 +118,19 @@ pub fn draw(c: reader.blocks.Ctx, s: diagrams.Scene, width: f32, mut v: ui.View<
     let size = ui.Size { w: width, h: height }
     let card = v.style(ui.Style { bg: .Some(p.paper), radius: 6.0, border: .Some(p.line), border_w: 0.5, clip_children: true })
     v.stack("diagram", ui.Box { w: .Fixed(width), h: .Fixed(height), style: card }) { mut v =>
-        v.canvas_static("paths", size) { mut canvas => trace(mut canvas, s.paths, x, y, scale, p.paper) }
-        v.decorative()
+        // Its words, for a screen reader.
+        v.name(std.text.join([l.text.clone() for l in s.labels], ", "))
+        trace(mut v, "paths", size, s.paths, x, y, scale, p.paper)
         v.stack("labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if s.title is .Some(t) { label(mut v, t, from(t.color, p.paper), (width - t.size.width) * 0.5, PAD, 1.0) }
-            for l in s.labels { label(mut v, l, from(l.color, p.paper), x + l.at.x * scale, y + l.at.y * scale, scale) }
+            if s.title is .Some(t) { label(mut v, t, shown(t.color, p.paper), (width - t.size.width) * 0.5, PAD, 1.0) }
+            for l in s.labels { label(mut v, l, shown(l.color, p.paper), x + l.at.x * scale, y + l.at.y * scale, scale) }
         }
         let lit: Option<u64> = .None
         for i in 0..s.hovers.len() {
             let spot: view diagrams.Spot = s.hovers[i]
             let at = ui.Insets { left: x + spot.at.x * scale, top: y + spot.at.y * scale }
             v.col_ix(i, ui.Box { w: .Fill, h: .Fill, pad: at }) { mut v =>
-                v.col("spot", ui.Box { w: .Fixed(spot.size.width * scale), h: .Fixed(spot.size.height * scale) }) { mut v => {} }
+                v.col("spot", ui.Box { w: .Fixed(spot.size.width * scale), h: .Fixed(spot.size.height * scale) }) { _ => {} }
                 v.on_input { move _ => ui.Reply.Pass }
                 v.decorative()
                 let over = v.last_id()
@@ -109,8 +138,7 @@ pub fn draw(c: reader.blocks.Ctx, s: diagrams.Scene, width: f32, mut v: ui.View<
             }
         }
         if lit is .Some(i) {
-            v.canvas_static("lit", size) { mut canvas => trace(mut canvas, s.hovers[i].paths, x, y, scale, p.paper) }
-            v.decorative()
+            trace(mut v, "lit", size, s.hovers[i].paths, x, y, scale, p.paper)
             v.stack("lit-labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 for k in s.hovers[i].labels {
                     let l: view diagrams.Label = s.labels[k]

@@ -10,6 +10,7 @@
 #if UI_LINUX_HAS_SHELL
 #include "third_party/xdg-shell-client-protocol.h"
 #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
+#include "third_party/xdg-activation-v1-client-protocol.h"
 #if UI_LINUX_HAS_TEXT_INPUT
 #include "third_party/text-input-unstable-v3-client-protocol.h"
 #endif
@@ -32,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
@@ -96,6 +98,7 @@ _Static_assert(MOD_REPEAT == UI_MOD_REPEAT, "MOD_REPEAT must match UI_MOD_REPEAT
 
 typedef struct LinuxShell {
     UiSurfaceKind kind;
+    uint64_t      handle;
     UiGpu        *gpu;
     uint32_t      w_pt, h_pt;
     float         scale;
@@ -151,6 +154,12 @@ typedef struct LinuxShell {
     struct wl_surface    *wl_surf;
     struct xdg_surface   *xdg_surf;
     struct xdg_toplevel  *xdg_top;
+    struct xdg_activation_v1 *activation;
+    struct WlActivationRequest *activation_requests;
+    uint32_t              activation_serial;
+    bool                  activation_has_serial;
+    bool                  activation_event_pending;
+    char                 *activation_ready;
 #if UI_LINUX_HAS_TEXT_INPUT
     struct zwp_text_input_manager_v3 *ti_mgr;
     struct zwp_text_input_v3         *ti;
@@ -295,6 +304,10 @@ UI_LINUX_INTERNAL void     set_focus(LinuxShell *s, bool on);
 UI_LINUX_INTERNAL int32_t  clamp_fp16(double v);
 UI_LINUX_INTERNAL void     push_point(LinuxShell *s, uint32_t kind, double x_pt, double y_pt);
 UI_LINUX_INTERNAL void     push_button(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t button, uint32_t mods);
+UI_LINUX_INTERNAL uint64_t wayland_activation_origin(void);
+UI_LINUX_INTERNAL bool     wayland_request_activation(LinuxShell *s, uint64_t target);
+UI_LINUX_INTERNAL void     wayland_raise(LinuxShell *s, const uint8_t *token, uint64_t len);
+UI_LINUX_INTERNAL uint64_t wayland_take_activation_token(LinuxShell *s, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
 UI_LINUX_INTERNAL float    effective_scale(const LinuxShell *s);
 UI_LINUX_INTERNAL void     ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out);
@@ -314,6 +327,9 @@ UI_LINUX_INTERNAL void     sync_wayland_min_size(LinuxShell *s);
 UI_LINUX_INTERNAL void     teardown_wayland(LinuxShell *s);
 UI_LINUX_INTERNAL bool     open_wayland(LinuxShell *s);
 UI_LINUX_INTERNAL bool     wayland_wait(LinuxShell *s, int timeout);
+UI_LINUX_INTERNAL nfds_t   linux_peers(LinuxShell *s, struct pollfd *fds, int *timeout);
+UI_LINUX_INTERNAL struct pollfd wayland_transfers(LinuxShell *s, uint64_t now, int *timeout);
+UI_LINUX_INTERNAL const char *linux_app_id(void);
 UI_LINUX_INTERNAL void     wayland_dispatch_pending(LinuxShell *s);
 UI_LINUX_INTERNAL void     wayland_request_frame(LinuxShell *s);
 UI_LINUX_INTERNAL void     wayland_drop_frame(LinuxShell *s);

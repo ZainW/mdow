@@ -205,16 +205,43 @@ pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, s: kit.P
 /// Escape sends `close`. Draw it last in the window's root stack.
 @inline
 pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, title: str, width: f32, height: f32, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let tint = kit.shade(if p.dark { 0.35 } else { 0.12 })
+    let look = kit.DialogLook { title: title.clone(), width, height, tint, radius: 14.0, padding: 16.0, shadow_y: 20.0, shadow_blur: 60.0 }
+    dialog(mut v, p, key, look, close) { mut v => body(mut v) }
+}
+
+pub struct DialogLook {
+    pub title: str
+    pub width: f32
+    pub height: f32 = 0.0
+    /// `None` centres the dialog. Quick Open supplies 72 points.
+    pub top: Option<f32> = .None
+    pub tint: ui.Color = ui.Color.clear()
+    pub radius: f32 = 12.0
+    pub padding: f32 = 0.0
+    pub shadow_y: f32 = 12.0
+    pub shadow_blur: f32 = 40.0
+}
+
+/// A dialog at a known height or fitted to its content. The caller supplies its inside,
+/// including any scroll container and header.
+@inline
+pub fn dialog<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, look: kit.DialogLook, close: Msg, body: |mut ui.View<Msg>| -> ()) {
     let vp = v.vp()
-    let w = std.num.min<f32>(width, std.num.max<f32>(vp.w - 32.0, 1.0))
-    let most = std.num.max<f32>(vp.h - 32.0, 1.0)
-    let tall: ui.Sizing = if height > 0.0 { .Fixed(std.num.min<f32>(height, most)) } else { .Hug }
-    kit.modal(mut v, key, p.scrim(), close) { mut v =>
-        v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            let st = v.style(ui.Style { clip_children: true, fade_enter: true, enter_dy: 6.0, ..kit.surface(p, kit.Raise.Sheet) })
-            v.col("sheet", ui.Box { w: .Fixed(w), h: tall, max_h: most, style: st, pad: ui.Insets.all(16.0) }) { mut v =>
+    let w = std.num.min<f32>(look.width, std.num.max<f32>(vp.w - 32.0, 1.0))
+    let top = clamp(look.top ?? 0.0, 0.0, std.num.max<f32>(vp.h - 32.0, 0.0))
+    let most = std.num.max<f32>(vp.h - (if look.top.is_some() { top + 16.0 } else { 32.0 }), 1.0)
+    let tall: ui.Sizing = if look.height > 0.0 { .Fixed(std.num.min<f32>(look.height, most)) } else { .Hug }
+    kit.modal(mut v, key, look.tint, close) { mut v =>
+        v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: if look.top.is_some() { .Start } else { .Center },
+            pad: ui.Insets { top } }) { mut v =>
+            let st = v.style(ui.Style {
+                clip_children: true, fade_enter: true, radius: look.radius, shadow_dy: look.shadow_y, shadow_blur: look.shadow_blur,
+                ..kit.surface(p, kit.Raise.Sheet)
+            })
+            v.col("sheet", ui.Box { w: .Fixed(w), h: tall, max_h: most, style: st, pad: ui.Insets.all(look.padding) }) { mut v =>
                 v.describe_dialog()
-                v.name(title)
+                v.name(look.title)
                 body(mut v)
             }
         }
@@ -223,8 +250,8 @@ pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, title: s
 
 // ---- tips
 
-const TIP_DELAY_NS: u64 = 600000000u64
-const TIP_WARM_NS: u64 = 300000000u64
+priv const TIP_DELAY_NS: u64 = 500_000_000
+priv const TIP_WARM_NS: u64 = 300_000_000
 
 /// The window's one tip: which control it is for and what it says. Keep one for each window.
 pub struct Tips {
@@ -239,6 +266,7 @@ pub struct Tips {
     /// Put away by a press or a key; it stays away until the pointer has left and come back.
     pub quiet: bool = false
     hidden_ns: u64 = 0
+    show_ns: u64 = 0
 }
 
 /// What a control with a tip sends. Hand it to `Tips.apply`.
@@ -251,7 +279,9 @@ pub fn Tips.apply(mut t: kit.Tips, move act: kit.TipAct) {
     match move act {
         .Show { id, anchor, text, keys, at_ns, focus } => {
             // A tip opens at once within 300 ms of another hiding, and on keyboard focus.
-            t.at_once = focus || (t.hidden_ns > 0 && at_ns >= t.hidden_ns && at_ns - t.hidden_ns < TIP_WARM_NS) || (t.target != 0 && t.target != id && !t.quiet)
+            t.at_once = focus || (t.hidden_ns > 0 && at_ns >= t.hidden_ns && at_ns - t.hidden_ns < TIP_WARM_NS)
+                || (t.target != 0 && t.target != id && !t.quiet && at_ns >= t.show_ns)
+            t.show_ns = if t.at_once { at_ns } else { at_ns.saturating_add(TIP_DELAY_NS) }
             t.target = id
             t.anchor = anchor
             t.text = move text
@@ -261,7 +291,7 @@ pub fn Tips.apply(mut t: kit.Tips, move act: kit.TipAct) {
         }
         .Hide { id, at_ns } => {
             if t.target == id {
-                if !t.quiet { t.hidden_ns = at_ns }
+                if !t.quiet && at_ns >= t.show_ns { t.hidden_ns = at_ns }
                 t.target = 0
                 t.quiet = false
             }
@@ -275,8 +305,13 @@ pub fn Tips.dismiss(mut t: kit.Tips) {
     if t.target != 0 { t.quiet = true }
 }
 
+/// The clock deadline for the pending tip. Invalidate the view once at this time.
+pub fn Tips.due(t: kit.Tips, now: u64) -> Option<u64> {
+    if t.target != 0 && !t.quiet && now < t.show_ns { .Some(t.show_ns) } else { .None }
+}
+
 /// Gives the control declared just before this one a tip: `text`, then `keys` as keycaps (one
-/// string a cap, from the command's shortcut). It shows 0.6 s after the pointer rests on the
+/// string a cap, from the command's shortcut). It shows 0.5 s after the pointer rests on the
 /// control, at once when the keyboard lands on it, and never tells a screen reader, which has
 /// the control's own description. `wrap` makes the message for a `TipAct`.
 pub fn tip<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, keys: [str], wrap: |move kit.TipAct| -> Msg) {
@@ -308,7 +343,7 @@ fn caps_of(keys: [str]) -> Vec<str> {
 /// Draws the window's tip, if one is up: rune-kit's compact tooltip look. Call it last in the
 /// window's root stack, after every other float.
 pub fn tips<Msg>(mut v: ui.View<Msg>, p: kit.Pal, t: kit.Tips) {
-    if t.target == 0 || t.quiet || (t.text.is_empty() && t.keys.len() == 0) { return }
+    if t.target == 0 || t.quiet || v.now_ns < t.show_ns || (t.text.is_empty() && t.keys.len() == 0) { return }
     let ty = kit.sans(12.0, kit.MEDIUM).lh_pt(16.0)
     let caps_w = kit.keycaps_width(mut v, t.keys)
     let room = 300.0 - 16.0 - (if caps_w > 0.0 { caps_w + 6.0 } else { 0.0 })
@@ -319,13 +354,7 @@ pub fn tips<Msg>(mut v: ui.View<Msg>, p: kit.Pal, t: kit.Tips) {
     let h = std.num.max<f32>(l.height(), 16.0) + 10.0
     let at = kit.Spot { anchor: t.anchor, side: kit.Side.Below, align: kit.Align.Center, gap: 4.0, margin: 4.0 }.place(v.vp(), w, h)
     kit.stand(mut v, "kit-tip", at, true) { mut v =>
-        // The wait is the fade's own: a slow spring whose first nine tenths are shown as nothing.
-        let look = kit.surface(p, kit.Raise.Tip)
-        let st = v.style(if t.at_once {
-            ui.Style { blocks_input: false, ..look }
-        } else {
-            ui.Style { blocks_input: false, fade_enter: true, transition: .Curve(ui.motion.Spring { duration: 0.97, bounce: 0.0 }), opacity_window: ui.OpacityWindow.new(0.9, 0.97), ..look }
-        })
+        let st = v.style(ui.Style { radius: 5.0, blocks_input: false, ..kit.surface(p, kit.Raise.Tip) })
         // A fresh node for each control, so one tip's wait is never another's.
         v.row_ix(t.target, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
             v.decorative()

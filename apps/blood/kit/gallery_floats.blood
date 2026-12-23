@@ -7,7 +7,7 @@ fn floats_page(mut v: ui.View<Msg>, p: kit.Pal) {
     v.row("anchors", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         kit.chrome_button(mut v, p, "a", kit.ChromeButton { title: "Back", icon: .Some(kit.icons.BACK) }, Msg.Nop)
         kit.chrome_button(mut v, p, "b", kit.ChromeButton { title: "Recent Files", icon: .Some(kit.icons.CLOCK), on: true }, Msg.Nop)
-        v.spacer("gap", .Fixed(180.0), .Fixed(1.0))
+        v.spacer("gap", .Fixed(132.0), .Fixed(1.0))
         kit.chrome_button(mut v, p, "c", kit.ChromeButton { title: "Unified", style: kit.Chrome.Text, on: true }, Msg.Nop)
     }
     v.spacer("room", .Fixed(1.0), .Fixed(330.0))
@@ -37,7 +37,7 @@ fn floats(mut v: ui.View<Msg>, p: kit.Pal) {
         kit.MenuItem { danger: true, icon: .Some(kit.icons.CLOSE), ..kit.MenuItem.new(6u32, "Discard Draft") },
     ]
     let lit: Vec<u64> = [4, 1]
-    let state = kit.MenuState { open: true, anchor: ui.Rect.new(PAD + 252.0, top, 70.0, 28.0), lit: move lit }
+    let state = kit.MenuState { open: true, anchor: ui.Rect.new(PAD + 204.0, top, 70.0, 28.0), lit: move lit }
     kit.menu(mut v, p, "menu", "Diff layout", state, items, 0.0) { a => Msg.Nop }
     // The card over a name.
     let hover = kit.Hover { target: ui.key("x"), anchor: ui.Rect.new(PAD, top + 362.0, 110.0, 18.0), what: 1 }
@@ -67,15 +67,43 @@ fn hover_demo(mut v: ui.View<Msg>, p: kit.Pal, h: kit.Hover) {
 }
 
 fn sheet_page(mut v: ui.View<Msg>, p: kit.Pal) {
-    kit.sheet(mut v, p, "sheet", "Settings", 480.0, 0.0, Msg.Nop) { mut v =>
-        kit.label(mut v, "t", "Settings", kit.serif(20.0, kit.SEMIBOLD), p.text)
-        v.spacer("g", .Fixed(1.0), .Fixed(10.0))
-        kit.checkbox(mut v, p, "a", "Notify me when a review is asked of me", "A banner, and a count on the dock.", true, Msg.Nop)
-        kit.checkbox(mut v, p, "b", "Play a sound", "", false, Msg.Nop)
-        v.spacer("g2", .Fixed(1.0), .Fixed(12.0))
-        v.row("foot", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-            kit.action_button(mut v, p, "c", kit.ActionButton { title: "Cancel" }, Msg.Nop)
-            kit.action_button(mut v, p, "d", kit.ActionButton { title: "Done", prominent: true }, Msg.Nop)
+    let tint = kit.shade(if p.dark { 0.35 } else { 0.12 })
+    kit.dialog(mut v, p, "sheet", kit.DialogLook {
+        title: "Settings", width: 560.0, tint, radius: 14.0, shadow_y: 20.0, shadow_blur: 60.0
+    }, Msg.Nop) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+            kit.line(mut v, "t", "Settings", kit.sans(15.0, kit.SEMIBOLD), p.text, .Fill)
+            kit.chrome_button(mut v, p, "close", kit.ChromeButton { title: "Close", icon: .Some(kit.icons.CLOSE) }, Msg.Nop)
+        }
+        kit.rule(mut v, p, "header-line")
+        v.col("body", ui.Box { pad: ui.Insets.all(20.0) }) { mut v =>
+            head(mut v, p, "appearance", "APPEARANCE")
+            let card = v.style(ui.Style { bg: .Some(p.paper), border: .Some(p.line), border_w: 0.5, radius: 10.0 })
+            v.col("appearance-card", ui.Box { style: card }) { mut v =>
+                v.row("mode", ui.Box { h: .Fixed(64.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                    kit.line(mut v, "label", "Mode", kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
+                    let modes: Vec<str> = ["Automatic", "Light", "Dark"]
+                    kit.segmented(mut v, p, "options", "Mode", modes, if p.dark { 2 } else { 0 }) { _ => Msg.Nop }
+                }
+            }
+            head(mut v, p, "reading", "READING")
+            v.col("reading-card", ui.Box { style: card }) { mut v =>
+                let spec = ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }
+                v.row("font", spec) { mut v =>
+                    kit.line(mut v, "label", "Text font", kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
+                    kit.dropdown(mut v, p, "choice", kit.Dropdown { name: "Text font", shown: "Charter" }) { _ => Msg.Nop }
+                }
+                kit.rule(mut v, p, "font-line")
+                v.row("size", spec) { mut v =>
+                    kit.line(mut v, "label", "Text size", kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
+                    kit.stepper(mut v, p, "adjust", kit.StepperLook { value: "16 pt", less_label: "Decrease text size", more_label: "Increase text size" }) { _ => Msg.Nop }
+                }
+                kit.rule(mut v, p, "size-line")
+                v.row("reload", spec) { mut v =>
+                    kit.line(mut v, "label", "Reload when the file changes", kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
+                    kit.switch(mut v, p, "toggle", "Reload when the file changes", true, true, Msg.Nop)
+                }
+            }
         }
     }
 }
