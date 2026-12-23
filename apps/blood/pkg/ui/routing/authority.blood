@@ -635,6 +635,7 @@ pub fn Scene.release_unmounted<Msg>(mut w: Scene<Msg>) -> bool {
     let replaced = live is .Some(r) && w.eph.focus_owner is .Some(o)
         && o.key == id.bits && o != r.target.owner
     if lost || retired || replaced {
+        if id == w.tab_row.id { w.tab_row.lost = true }
         ui.engine.clear_focus_state(mut w.eph)
         return true
     }
