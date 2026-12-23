@@ -109,7 +109,8 @@ pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Wor
     // What waits for an element to be there may move or focus it, which takes another pass.
     let later = std.mem.take(mut r.later)
     if !later.is_empty() || changed {
-        for e in move later { reach(mut r.scene, e) }
+        // As the app's loop: a focus waits until what it names is drawn.
+        for e in move later { if e is .FocusWhenShown(_, _) && !shown(r.scene, e) { r.later.push(move e) } else { reach(mut r.scene, e) } }
         r.scene.invalidate()
         r.step()
     }

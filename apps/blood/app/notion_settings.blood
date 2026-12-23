@@ -42,7 +42,7 @@ pub fn count(n: u64) -> str {
     let out = ""
     for i in 0..digits.len() {
         if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
-        out.push_byte(digits.byte(i))
+        out.push(digits[i..i + 1])
     }
     if n == 1 { "$out page" } else { "$out pages" }
 }

@@ -505,6 +505,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             shown.bounds_settled = true
         }
     }
+    ring_itself(decl, eph.focus, mut shown)
     if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
         shown.focus_anchor = ui.NO_NODE
     }
@@ -806,7 +807,18 @@ priv fn button_covered(d: Decl, s: Shown, i: u64, at: ui.Rect) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn is_focusable_node(d: Decl, i: u64) -> bool {
-    d.kind[i] is .Button || d.msg[i] is .Some(_) || (!(d.kind[i] is .Scroll) && d.has_routes && is_input_handler_node(d, i))
+    d.kind[i] is .Button || (!(d.kind[i] is .Scroll) && d.has_routes && (d.msg[i] is .Some(_) || is_input_handler_node(d, i)))
+}
+
+/// The nearest scroll view round node `i`.
+@budget(max_heap_allocs: 0)
+fn scroll_round(d: Decl, i: u64) -> Option<u64> {
+    loop (k: u64 = i) {
+        let p = d.parent[k]
+        if p == ui.NO_NODE { break .None }
+        if d.kind[p.to_u64()] is .Scroll { break .Some(p.to_u64()) }
+        continue(p.to_u64())
+    }
 }
 
 /// Whether node `i` is a Tab stop that only a scroll view hides, and that view's node. The view
@@ -817,16 +829,10 @@ fn scrolled_away(d: Decl, s: Shown, i: u64) -> Option<u64> {
     if !(s.alpha[i] > 0.0) || !(s.presented[i].w > 0.0 && s.presented[i].h > 0.0) { return .None }
     let at = clip_to(s.clip[i], s.presented[i])
     if at.w > 0.0 && at.h > 0.0 { return .None }
-    let k = i
-    loop {
-        let p = d.parent[k]
-        if p == ui.NO_NODE { return .None }
-        k = p.to_u64()
-        if !(d.kind[k] is .Scroll) { continue }
-        let view_at = clip_to(s.clip[k], s.presented[k])
-        if !(view_at.w > 0.0 && view_at.h > 0.0) || button_covered(d, s, k, view_at) { return .None }
-        return .Some(k)
-    }
+    let k = scroll_round(d, i)?
+    let view_at = clip_to(s.clip[k], s.presented[k])
+    if !(view_at.w > 0.0 && view_at.h > 0.0) || button_covered(d, s, k, view_at) { return .None }
+    .Some(k)
 }
 
 /// Choose a focus ring against the same clipped button and modal rules as
@@ -840,6 +846,24 @@ fn ring_visible(d: Decl, s: Shown, focus: ui.Id) -> bool {
     let at = clip_to(s.clip[i], s.presented[i])
     if !(at.w > 0.0 && at.h > 0.0) { return false }
     !button_covered(d, s, i, at)
+}
+
+/// With an app's own ring set, a control that says its name (`View.name`) wears the ring itself
+/// when no style says it's `focus_for` it. A text field shows the keyboard by its caret.
+@budget(max_heap_allocs: 0)
+priv fn ring_itself(d: Decl, focus: ui.Id, mut s: Shown) {
+    s.ring_own = false
+    if !s.focus_visible || !s.ring_set || s.focus_anchor != ui.NO_NODE { return }
+    let .Some(node) = d.find(focus) else { return }
+    let named = false
+    for mk in d.marks {
+        if mk.node != node { continue }
+        if mk.decorative || mk.edit_rect.is_some() { return }
+        named = named || mk.name.is_some()
+    }
+    if !named || node.to_u64() >= s.alpha.len() || !(s.alpha[node.to_u64()] > 0.0) { return }
+    s.focus_anchor = node
+    s.ring_own = true
 }
 
 /// Returns `Some(node)` when `focus` is a live, enabled, unclipped, non-occluded button
@@ -896,6 +920,7 @@ fn sync_focus_shown(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: ui
             shown.focus_anchor = i.to_u32()
         }
     }
+    ring_itself(decl, eph.focus, mut shown)
     if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
         shown.focus_anchor = ui.NO_NODE
     }
@@ -939,6 +964,7 @@ fn sync_hover_effects(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: 
             shown.focus_anchor = i.to_u32()
         }
     }
+    ring_itself(decl, eph.focus, mut shown)
     if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
         shown.focus_anchor = ui.NO_NODE
     }

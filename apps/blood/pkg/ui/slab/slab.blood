@@ -1255,9 +1255,11 @@ pub struct Shown {
     focus_anchor: u32 = ui.NO_NODE
     /// True when logical focus should render visible focus chrome on this committed frame.
     focus_visible: bool = false
+    /// The ring goes round the focused control itself, so its fill stays as it is at rest.
+    ring_own: bool = false
     /// The focus ring's look, kept across frames (`Scene.set_focus_ring`): its colour (the
     /// theme's text at 0.8 until one is set), its width, and how far its outer edge stands off
-    /// the control (at most `FOCUS_OUTSET`, the room every focused quad reserves).
+    /// the control (at most `FOCUS_ROOM`, the room every focused quad reserves).
     ring_set: bool = false
     ring_color: ui.Color = ui.Color.clear()
     ring_w: f32 = 1.5
@@ -1336,6 +1338,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
     s.ime_cursor = ui.ImeCursor.inactive()
     s.focus_anchor = ui.NO_NODE
     s.focus_visible = false
+    s.ring_own = false
     s.has_hover_effects = false
     s.cancel_ime = false
     s.moving = false
