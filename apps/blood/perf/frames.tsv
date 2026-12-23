@@ -25,3 +25,7 @@ fr20 keep glyph sizes as half floats, no libm rounding	six half-float conversion
 fr21 lay a diagram out once, average rows only when naming them	every visible diagram was parsed and laid out each frame, and 64 rows measured by guess	long scroll, live, Minstr (h5 to h9, median 3)	2633.81	2244.26	yes
 fr22 give freed memory back when work goes quiet	glibc kept 17 MB a picture worker had freed, and a clear atlas was cleared into 4 MB of pages	PSS after the action script, MB (h5 to h9, one run each)	82.4	61.3	yes
 fr23 search a node's marks once	draggable and input handler were two searches of the same marks for every node	sidebar sweep with no glide, live, Minstr (h9 to h10, median 3)	82.44	81.32	yes
+fr24 fold ASCII without looking for graphemes	find looked for a grapheme's end at every letter of the texts it folds	long type gauge Minstr (m1 to f1, median 3)	1089.50	1028.78	yes
+fr25 hand over again a frame that looks like the last one	a frame declared the same was still projected and encoded	sidebar sweep, live, Minstr (f1 to f2, median 5)	348.06	290.05	yes
+fr26 look for a row's place from the last one found	each row, text and anchor searched the declaration from its start	sidebar sweep, live, Minstr (f2 to h12, median 5)	290.05	282.50	yes
+fr27 keep a document's short lists in no more room than they take	26,000 lists of one or two inlines each had room for four, 6 MB of the long document	PSS after the long scroll, live, MB (h12 to f5, median 5)	67.8	60.9	yes
