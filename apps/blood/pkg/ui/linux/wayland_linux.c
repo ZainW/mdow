@@ -1189,6 +1189,8 @@ static uint32_t *wayland_page(void *ctx, uint32_t w, uint32_t h) {
     int fd = memfd_create("ui-frame", MFD_CLOEXEC);
     if (fd >= 0 && ftruncate(fd, (off_t)len) == 0) {
         p->px = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        // Where the system allows it for memory like this, 8 large pages to fetch, not 4000 small ones.
+        if (p->px != MAP_FAILED) (void)madvise(p->px, len, MADV_HUGEPAGE);
         struct wl_shm_pool *pool = p->px != MAP_FAILED ? wl_shm_create_pool(s->wl_shm, fd, (int32_t)len) : NULL;
         if (pool) {
             p->buf = wl_shm_pool_create_buffer(pool, 0, (int32_t)w, (int32_t)h, (int32_t)(w * 4u), WL_SHM_FORMAT_XRGB8888);

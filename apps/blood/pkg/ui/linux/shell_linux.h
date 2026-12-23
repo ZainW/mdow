@@ -46,6 +46,10 @@
 extern int memfd_create(const char *name, unsigned int flags);
 #define MFD_CLOEXEC 1u
 #endif
+#ifndef MADV_HUGEPAGE
+extern int madvise(void *addr, size_t len, int advice);
+#define MADV_HUGEPAGE 14
+#endif
 extern void blood_linux_window_opened(struct xdg_toplevel *, xcb_connection_t *, xcb_window_t) __attribute__((weak));
 extern void blood_linux_placement_changed(void) __attribute__((weak));
 #include <xcb/xcbext.h>

@@ -359,6 +359,7 @@ Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the fi
 - X11 windows wait for the card as before.
 - The glyph atlas is neither emptied nor uploaded before it holds a glyph: `ui_text_create` and the
   first `ui_text_set_scale` each wrote 4 MB of zeros.
+- A page asks for large memory pages (`MADV_HUGEPAGE`), which most systems allow for shared memory.
 
 ## A frame just like the last one (`linux/wgpu_linux.c`, `wayland_linux.c`)
 
