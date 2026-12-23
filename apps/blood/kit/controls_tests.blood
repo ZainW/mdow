@@ -98,7 +98,8 @@ test "a disabled button and one that waits take no press, and say why" {
     assert s.presses == 0 && s.waiting == 0
     let said = w.a11y.speak(ui.key("root").child("waits"))
     assert said.starts_with("Approve") && said.contains("still loading") && said.contains("dimmed")
-    assert w.a11y.speak(ui.key("root").child("gone")).contains("dimmed")
+    let gone = w.a11y.speak(ui.key("root").child("gone"))
+    assert gone.contains("dimmed") && gone.contains("button")
 }
 
 test "a button says its name, what it is and its keys" {

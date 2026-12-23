@@ -489,7 +489,7 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
         } else {
             kit.paint_laid(mut v, shown, spans, ty, p.text, l, pad, y, if composing { kit.Range {} } else { sel }, p.selection())
         }
-        if e.focused && (composing || sel.is_empty()) {
+        if e.focused && !p.caret_out && (composing || sel.is_empty()) {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(pad + cx - 0.5, y + cline.to_f32() * lh + 1.0, 1.5, lh - 2.0), fill: p.text })
         }
     }
