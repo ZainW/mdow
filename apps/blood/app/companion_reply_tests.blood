@@ -91,13 +91,13 @@ test "a_task_in_a_reply_is_a_checkbox_that_only_reads" {
 
 test "items_stand_as_far_apart_as_the_blocks_that_meet_ask" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
-        let r = replied("- One\n- Two\n\n  ```\n  code\n  ```\n- Three\n\n  > Quoted\n- Four\n  - Nested\n- Five")?
+        let r = replied("- One\n- Two\n\n  ```\n  typed\n  ```\n- Three\n\n  > Quoted\n- Four\n  - Nested\n- Five")?
         defer r.close()
         let line: f32 = 21.5
         assert (r.top_of("Two") - r.top_of("One") - line - 5.0).abs() < 0.3
         // The quote's own 16 points; the code's 9 are under its card, which is 16 and 20 of its own high.
         assert (r.top_of("Four") - r.top_of("Quoted") - line - 16.0).abs() < 0.3
-        assert (r.top_of("Three") - r.top_of("code") - 16.0 - 10.0 - 9.0).abs() < 1.1
+        assert (r.top_of("Three") - r.top_of("typed") - 16.0 - 10.0 - 9.0).abs() < 1.1
         assert (r.top_of("Five") - r.top_of("Nested") - line - 5.0).abs() < 0.3
     }
 }
