@@ -138,13 +138,13 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
             }
             .Selection(a) => s.selection.apply(PANE, move a)
             .Link(href) => open_link(mut g, mut s, href, mut tx)
-            .Menu { at, .. } => mdow.popups.reader(mut s, .None, at)
+            .Menu { at, on, link, .. } => if on { mdow.popups.words(mut s, link, at) }
         }
         .Setup(act) => match move act {
             .Rows(a) => s.companion_panel.setup.apply(move a)
             .Selection(a) => s.selection.apply(SETUP, move a)
             .Link(_) => {}
-            .Menu { at, .. } => mdow.popups.reader(mut s, .None, at)
+            .Menu { at, on, link, .. } => if on { mdow.popups.words(mut s, link, at) }
         }
         .Compose(m) => mdow.companion_composer.on(mut g, mut s, move m, mut tx)
         .Picker(m) => mdow.companion_picker.on(mut g, mut s, move m, mut tx)
@@ -178,7 +178,7 @@ fn reply_link(href: str, directory: str) -> Option<data.files.LinkTarget> {
     }
 }
 
-priv fn open_link(mut g: mdow.Shared, mut s: mdow.App, href: str, mut tx: mdow.Tx) needs { std.sys.Fs } {
+pub fn open_link(mut g: mdow.Shared, mut s: mdow.App, href: str, mut tx: mdow.Tx) needs { std.sys.Fs } {
     match reply_link(href, directory(g, s)) {
         .Some(.External(url)) => tx.open_url(url)
         .Some(.Document(path, anchor)) => {

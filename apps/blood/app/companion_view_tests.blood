@@ -403,6 +403,63 @@ test "the_pointer_shows_the_copy_button_of_its_reply_only" {
     }
 }
 
+test "a_selection_in_the_companion_stays_in_its_message" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ =>
+            s.companion.conversation = companion.conversation.Conversation.new()
+            for words in ["First words\n\n[Second words](https://example.com/a)", "Third words"] {
+                s.companion.conversation.append_user_message("Go on")
+                s.companion.conversation.begin_request(0)
+                s.companion.conversation.apply(.Delta(words.clone()), 0)
+                s.companion.conversation.apply(.Done("x"), 0)
+            }
+        }
+        for _ in 0..3 { r.frame(0.1) }
+        let (one, two) = (r.text_at("First words") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0), r.text_at("Third words") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0))
+        let next = r.text_at("Second words") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert next.y > one.y && two.y > next.y
+        r.drag((one.x + 1.0, one.y + 8.0), (two.x + 60.0, two.y + 8.0))
+        let both = r.state().selection.text().to_owned()
+        assert both.starts_with("First words") && both.ends_with("Second words")
+        // All of it from a click there, and only then all of the document.
+        r.drag((two.x + 5.0, two.y + 8.0), (two.x + 5.0, two.y + 8.0))
+        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.frame(0.1)
+        assert r.state().selection.text() == "Third words"
+        // The menu copies, and has the link the pointer is on; there's none between the words.
+        r.right_click(two.x + 5.0, two.y + 8.0)
+        assert r.offered() == ["copy"]
+        r.update { mut g, mut s, mut tx => mdow.popups.picked(mut g, mut s, .Some("copy"), mut tx) }
+        r.settle_down(2)
+        r.right_click(next.x + 5.0, next.y + 8.0)
+        assert r.offered() == ["open", "link", "copy"]
+        r.update { mut _, mut s, mut _ => s.popup = .None }
+        r.settle_down(2)
+        r.right_click(next.x + 5.0, next.y - 5.0)
+        assert r.state().popup.is_none()
+    }
+}
+
+test "a_diffs_lines_are_selected_apart_from_the_answer_around_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.companion_panel.follow = true }
+        for _ in 0..3 { r.frame(0.1) }
+        let i = r.state().companion.conversation.messages.len() - 1
+        let answer = 0u32
+        let diffs = Set.new<u32>()
+        for p in mdow.companion_messages.pieces(r.state(), i) { if p.group == 1u32 { answer += 1u32 } else { let _ = diffs.insert(p.group) } }
+        assert answer > 0u32 && diffs.len() == 1 && !diffs.contains(0u32)
+        let line = r.text_at("A quiet") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert line.w > 0.0
+        r.drag((line.x + 1.0, line.y + 5.0), (line.x + 40.0, 60.0))
+        assert !r.state().selection.text().is_empty() && !r.state().selection.text().contains("quiet reader for Markdwon")
+    }
+}
+
 test "a_setup_command_copies_and_its_button_stays_as_it_is" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let r = companion_window()?

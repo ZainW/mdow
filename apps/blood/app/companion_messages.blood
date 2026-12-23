@@ -1,6 +1,6 @@
 /// The conversation: a list with one row a message, so that a long chat costs a frame no more than
 /// a short one, then the failed turn's error and any warnings. `pieces` names a row's texts for
-/// copying in the order `row` draws them.
+/// copying in the order `row` draws them. A selection stays in its question, its answer or its diff.
 namespace mdow.companion_messages
 
 pub const LEADING: f32 = 4.0
@@ -8,6 +8,9 @@ pub const TRAILING: f32 = kit.GUTTER
 /// Lines a long diff shows before "Show All".
 priv const PREVIEW_LINES: u64 = 14
 priv const AFTER: u32 = 0xF0000000u32
+/// The group of an answer's texts, and that of a diff which comes after `n` of them.
+priv const ANSWER: u32 = 1u32
+priv fn diff_group(n: u64) -> u32 { ANSWER + 1u32 + n.to_u32() }
 
 priv fn send(move m: mdow.companion_view.Msg) -> mdow.Msg { mdow.Msg.Companion(move m) }
 
@@ -60,11 +63,11 @@ pub fn pieces(s: mdow.App, i: u64) -> Vec<kit.Piece> {
     let out: Vec<kit.Piece> = []
     let c: view companion.conversation.Conversation = s.companion.conversation
     if i >= c.messages.len() {
-        if failed(c) && i == c.messages.len() { out.push(kit.Piece { text: why(c) }) }
+        if failed(c) && i == c.messages.len() { out.push(kit.Piece { text: why(c), group: kit.ALONE }) }
         return out
     }
     let m: view companion.types.Message = c.messages[i]
-    if m.role == .User { out.push(kit.Piece { text: m.content.clone() }); return out }
+    if m.role == .User { out.push(kit.Piece { text: m.content.clone(), group: kit.ALONE }); return out }
     let j: u64 = 0
     while j < m.parts.len() {
         if is_step(m.parts[j]) {
@@ -80,6 +83,7 @@ pub fn pieces(s: mdow.App, i: u64) -> Vec<kit.Piece> {
         }
         j += 1
     }
+    for x in mut out { if x.group == 0u32 { x.group = ANSWER } }
     out
 }
 
@@ -134,6 +138,7 @@ priv fn user_message(s: mdow.App, m: companion.types.Message, k: Look, mut pen: 
             hairline("line", p, mut v)
         }
         v.col("words", ui.Box { w: .Fill, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+            pen.group = kit.ALONE
             words("t", m.content, kit.sans(13.5, 400.0).lh_pt(19.0), p.text, kit.Wrap { width: k.width - 24.0 }, mut pen, l, mut v)
         }
     }
@@ -449,6 +454,7 @@ priv fn working(s: mdow.App, label: str, k: Look, mut v: ui.View<mdow.Msg>) {
 priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let streaming = m.status == .Some(.Streaming)
+    pen.group = ANSWER
     v.col("companion-m-${m.id}", ui.Box { w: .Fixed(k.width), gap: 12.0 }) { mut v =>
         let i: u64 = 0
         while i < m.parts.len() {
@@ -512,6 +518,7 @@ priv fn turn_error(s: mdow.App, c: companion.conversation.Conversation, k: Look,
         kit.say(mut v, why(c), 0u8, "alert")
         v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), align: .Center }) { mut v => kit.icon(mut v, "icon", kit.companion.icons.WARNING, 16.0, look.danger_icon) }
         v.col("in", ui.Box { w: .Fixed(k.width - 52.0), gap: 8.0 }) { mut v =>
+            pen.group = kit.ALONE
             words("t", why(c), kit.sans(12.5, 400.0).lh_pt(18.0), p.text, kit.Wrap { width: k.width - 52.0 }, mut pen, l, mut v)
             mdow.companion_view.pill("companion-retry", "Try Again", .Secondary, p, send(.Retry(retry)), mut v)
         }
@@ -722,8 +729,9 @@ priv fn shown_lines(s: mdow.App, ch: companion.types.ChangePart, f: companion.ty
 }
 
 priv fn diff_pieces(s: mdow.App, ch: companion.types.ChangePart, f: companion.types.FileChange, mut out: Vec<kit.Piece>) {
+    let group = diff_group(out.len())
     let .Some(read) = s.companion_panel.diffs.get_view(diff_key(ch, f)) else { return }
-    for (h, n) in shown_lines(s, ch, f).0 { for i in 0..n { out.push(kit.Piece { text: read.hunks[h][i].text.clone() }) } }
+    for (h, n) in shown_lines(s, ch, f).0 { for i in 0..n { out.push(kit.Piece { text: read.hunks[h][i].text.clone(), group }) } }
 }
 
 /// A unified diff, long ones cut to a preview so the conversation stays readable.
@@ -739,6 +747,7 @@ priv fn diff(s: mdow.App, ch: companion.types.ChangePart, f: companion.types.Fil
     }
     let key = diff_key(ch, f)
     let .Some(read) = s.companion_panel.diffs.get_view(key) else { return }
+    pen.group = diff_group(pen.count())
     v.col("diff", ui.Box { w: .Fixed(k.width), pad: ui.Insets.xy(0.0, 4.0), style: well }) { mut v =>
         for (h, n) in shown {
             if h > 0 { v.col("gap$h", ui.Box { pad: ui.Insets { left: 34.0, top: 1.0, bottom: 1.0 } }) { mut v => kit.label(mut v, "t", "⋯", line_type(), p.tertiary) } }
@@ -753,6 +762,7 @@ priv fn diff(s: mdow.App, ch: companion.types.ChangePart, f: companion.types.Fil
             }
         }
     }
+    pen.group = ANSWER
 }
 
 priv fn line_type() -> kit.Type { kit.mono(11.0, 400.0).lh_pt(16.0) }

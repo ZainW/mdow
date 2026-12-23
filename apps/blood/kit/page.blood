@@ -10,8 +10,9 @@ pub enum PageAct {
     /// A link was clicked, by its target.
     Link(str)
     /// A secondary press: the row it is in, by its place, the text nearest it, and where, in the
-    /// window, with what the zone it is in holds.
-    Menu { row: u64, text: u32, at: ui.Rect, holds: Option<str> }
+    /// window, with what the zone it is in holds, whether it is on that text's own box, and the target
+    /// of the link it is on.
+    Menu { row: u64, text: u32, at: ui.Rect, holds: Option<str>, on: bool, link: str }
 }
 
 /// What the list is of and how it looks.
@@ -333,7 +334,7 @@ fn Rows.menu_at(l: kit.Rows, e: ui.InputEvent) -> Option<kit.PageAct> {
     let .Some((i, _, _)) = l.text_near(e.x, e.y, .None) else { return .None }
     let at = ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)
     let holds: Option<str> = if l.zone_at(e.x, e.y) is .Some(z) { .Some(l.zones[z].holds.clone()) } else { .None }
-    .Some(.Menu { row: l.index_of(l.texts[i].name) ?? 0, text: l.texts[i].index, at, holds })
+    .Some(.Menu { row: l.index_of(l.texts[i].name) ?? 0, text: l.texts[i].index, at, holds, on: l.starts_at(e.x, e.y, 2u32, false), link: l.link_to(l.what_is_at(e.x, e.y)) })
 }
 
 /// The bar over the page's right edge: unseen until the page is scrolled or the pointer is on it.
