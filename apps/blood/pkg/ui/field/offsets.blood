@@ -15,10 +15,27 @@ pub layer HostSpanWidth(host: u64, size_pt: f32, face: u64): ui.SpanWidth needs 
     fn width(text: Vec<u8>, lo: u64, hi: u64) -> f32 {
         if hi <= lo || hi > text.len() { return 0.0 }
         let all: [u8] = text.view_of()
-        let sub: [u8] = all[lo..hi]
         let empty: [u8] = all[0u64..0u64]
+        if joins(text, hi) {
+            // Cut inside an Arabic word, the last letter would take its wide final form: a joiner
+            // after it keeps the one it has in the word.
+            let held: Vec<u8> = []
+            for i in lo..hi { held.push(text[i]) }
+            held.push(0xE2u8)
+            held.push(0x80u8)
+            held.push(0x8Du8)
+            return ui.WindowHost.measure_text(host, held.view_of(), size_pt, face, empty)
+        }
+        let sub: [u8] = all[lo..hi]
         ui.WindowHost.measure_text(host, sub, size_pt, face, empty)
     }
+}
+
+/// Whether an Arabic letter starts at byte `at` of `text`, after another.
+priv fn joins(text: Vec<u8>, at: u64) -> bool {
+    if at < 2 || at + 1 >= text.len() { return false }
+    let (c, d) = (text[at], text[at - 2])
+    c >= 0xD8u8 && c <= 0xDBu8 && d >= 0xD8u8 && d <= 0xDBu8
 }
 
 /// Longest line `bidi_offsets` lays out, in bytes.
