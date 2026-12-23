@@ -91,7 +91,7 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
             } else if !sel.is_empty() {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(edge_a, y, std.num.max<f32>(0.0, edge_b - edge_a), lh), fill: p.selection() })
             }
-            if focused && (sel.is_empty() || composing) {
+            if focused && !p.caret_out && (sel.is_empty() || composing) {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(caret_x - scroll, y, 1.5, lh), fill: p.text })
             }
             let empty = shown.is_empty()
