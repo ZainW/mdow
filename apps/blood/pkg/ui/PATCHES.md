@@ -252,7 +252,8 @@ bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the h
 - With two windows open `Runner` woke 60 times a second, as each window has its own connection and only
   one was waited on. The Wayland wait now covers every window's; an app says so with
   `Runner.set_shared_wait(true)` and then sleeps until something happens.
-- `WindowHost.set_app_id` (`blood_ui_set_app_id`): the app id was the window's title in lower case, which
+- `blood_ui_app_takes_quit_key`: Ctrl+Q closed the window in front, not the app, when there were several.
+- `blood_ui_set_app_id`, which `app` declares for itself so that the host's ABI stays as it is: the app id was the window's title in lower case, which
   no launcher entry or window rule can name.
 `View.edit_cursor` marks a custom `on_input` editor as a text field and gives the window the
 caret's local rectangle for input methods. Only the currently focused mark enables composition.

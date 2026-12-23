@@ -71,6 +71,8 @@ pub fn join(base: str, child: str) -> str {
 
 /// `path` from inside `dir`: nothing for `dir` itself, None if it isn't in it.
 pub fn strip_prefix(path: str, dir: str) -> Option<str> {
+    // Every path is inside the one that names nothing, as Rust has it.
+    if dir.is_empty() { return .Some(path.clone()) }
     if rooted(path) != rooted(dir) { return .None }
     let names = places(path)
     let above = components(dir)
