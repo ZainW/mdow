@@ -215,6 +215,10 @@ test "a tip follows the pointer onto a control and goes with a press or the poin
     deck_step(mut w, s)
     assert s.tips.target == id.bits && s.tips.anchor == r && s.tips.text == "Refresh" && s.tips.keys.len() == 2 && !s.tips.at_once
     let tip = ui.key("root").child("kit-tip").index(id.bits)
+    assert w.rect_of(tip) is .None && s.tips.due(0) == .Some(500_000_000)
+    w.input_with(mut s, .Tick { now_ns: 500_000_000 }, deck_draw, deck_on)
+    w.invalidate()
+    deck_step(mut w, s)
     let .Some(tr) = w.rect_of(tip) else { assert false; return }
     assert tr.y == r.y + r.h + 4.0
     // A press takes it down, and it stays down while the pointer stays.

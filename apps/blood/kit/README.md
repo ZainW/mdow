@@ -179,16 +179,38 @@ control's action in `mdow.Msg`. Give the action back to the state in the handler
 | `SecretInput::empty`, `.as_secure_edit()` | `kit.SecretInput.empty()`, `kit.secret_input(…, secret, wrap)`, `secret.apply(move act)`. Use `secret.with_text` only when the handler needs the token; the display, accessibility value and clipboard never contain it |
 | `rune::text_input`, `auto_grow` | `kit.editor(…, edit: kit.TextEdit, kit.EditorLook { width, min_rows, max_rows, … }, wrap)`; `kit.editor_height` gives the clamped height |
 | `TabStrip`, `TabDragState` | `kit.tab_strip(mut v, p, key, items, active_id, drag, width, trailing, wrap)`, `kit.TabDrag.new()`, `drag.apply(act)`; handle `TabDone.Select/Close/Reorder` (indices) and `TabDone.New` |
+| `scroll_tab_into_view` | `drag.reveal(index, kit.tab_layout(width, count, trailing, drag.width_lock))` when the app opens or selects a tab |
 | `SplitPane::horizontal` | `kit.split_pane(mut v, p, key, ratio, kit.split_limits(width, min_first, min_second), wrap, first, second)` |
 | `SplitDragState`, `PanelEdge` | `kit.SplitDrag.new()`, `kit.panel_edge(mut v, p, key, value, kit.EdgeLook { label, handle, … }, wrap)`; `drag.apply(act, value, limits)` returns `EdgeWidth` (`Restore` includes the press value) |
 | `ImageZoom`, `Preview` | `kit.ImageZoom.new()`, `.reset()`, `.view()`, `.gliding()`, `.poll(now_ns)`; `kit.image_preview(mut v, p, photo_key, label, image_id, natural_size, zoom, reduced_motion, wrap)`; `zoom.apply(act)` gives `ZoomDone` for close/previous/next |
 | `PopupMenu`, `PopupItem` | `kit.PopupMenu.at(x, y)` or `.under(rect)`; `menu.push(kit.PopupItem.new(id, title))`; `kit.popup_menu(mut v, p, key, label, menu, minimum_width, wrap)`; `menu.apply(act)` returns `PopupDone.Picked(id)` or `.Closed` |
 | `.popup_menu_under`, pointer menu | `kit.opens` or `kit.opens_at_pointer` sends the actual control/point rect; store a `PopupMenu.under(rect)` in the app in response |
+| `FindBar` | `kit.find_bar(mut v, p, key, query, kit.FindLook { width, current, count, … }, wrap)` sends `FindAct.Edit`, `.Step`, `.Close`. Pass `.status: .Some(text)` to override the count |
+| Settings dropdown and `.picker` | `kit.dropdown` / `kit.select` with `kit.Dropdown { name, shown, … }` sends the button's anchor. Populate a `kit.PopupMenu.under(anchor)` using `.push(item)` |
+| Settings stepper | `kit.stepper` with `StepperLook`; store `kit.Stepper.new()`, step through `.apply(act)` or `.poll(now_ns, less_enabled, more_enabled)`, and schedule `.due()` for repeats |
+| `Switch`, `Checkbox`, `SegmentedControl`, `Keybind` | `kit.switch` (or `kit.switch_with` for custom theme knob and track), `kit.checkbox`, `kit.segmented`, `kit.keycaps` |
+| `Tree`, `TreeItem`, `TreeModel`, `TreeSelectCause` | Store and flatten the app's own tree, then `kit.tree_row` over the visible `kit.TreeItem`s in a `v.scroll`. `RowAct.Select { pointer, index }` distinguishes which kind of selection moved; the app handles expand/open/menu |
+| `RadioGroup`, `Disclosure`, custom pickers and result rows | `kit.segmented` for fitted radio strips, `kit.disclosure` or `kit.list_row` for custom themes and rows. `kit.list_position` and `kit.tree_key` give keyboard navigation from the current row |
+| `score_combobox_match` | `kit.score_combobox_match(lowercase_query, option_text)` |
 | `ToastStack` | `kit.Toasts.new()`; `.show(text, seconds, now_ns)` replaces the current text, `.apply(.Page { visible, now })` pauses/resumes, `.due()` is an absolute deadline, `.poll(now_ns)` expires the text, `kit.toasts(mut v, p, toasts)` draws it |
-| `.help`, `.shortcut` | `kit.tip(mut v, tips, text, keys, wrap)` on the control, `tips.apply(move act)` in the handler, `kit.tips(mut v, p, tips)` last in the root stack |
+| `.help`, `.shortcut` | `kit.tip(mut v, tips, text, keys, wrap)` on the control, `tips.apply(move act)` in the handler, `kit.tips(mut v, p, tips)` last in the root stack. Schedule a redraw at `tips.due(now_ns)` for the 500 ms delay; neighbouring visible tips have a 300 ms skip window |
+| `.on_key` on the window | `v.on_window_key { e => .Some(Msg.Key(e)) }` at the root. `ui.KeyPress` carries `key`, `mods`, and `repeat`; focused and scoped bindings run first |
 
 `kit.Field` is shared with the older `text_input` convenience function. `text_input` lets Blood
 own the selection; Mdow's searches and token field use the app-owned state above.
+
+For the main window, the table covers `ui.rs`'s `TabStrip`, `SplitPane`, `PanelEdge`, `FindBar`,
+root/key routes, tips, menus and live announcement (`Window.a11y_announce`). `sidebar.rs` uses
+the tree/row helpers; `quick_open.rs`, `folder_search.rs`, `themes.rs` and `companion/picker.rs`
+compose fields, rows, and a `kit.panel` or `kit.sheet` where the Rust builds a dialog/popover.
+`sheets.rs`, `notion/settings.rs` and `companion/settings.rs` compose settings rows, switches,
+outlined buttons, and `dropdown`. `welcome.rs` uses `action_button`/`chrome_button` with custom
+content slots made as `v.row` plus `kit.press` and `kit.icon`. `zoom.rs` overlays
+`image_preview`, matching the picture's tag with `v.shared`. `companion/view.rs` uses
+`kit.editor`, `kit.disclosure`, `kit.spinner`, clips, `kit.panel`, `kit.action_button` and
+`kit.press` for status rows, copy buttons and callouts; Markdown blocks use the reader's
+document and text APIs. Application-specific menu meanings, sorting, scroll-to-row, cut/copy
+effects, and search/file jobs stay with those screens.
 
 ## Gaps
 
@@ -210,6 +232,20 @@ Each of these is something a person would notice.
   divider have to be set from the loop with `Window.set_cursor`.
 - **Copying.** There is no clipboard effect for `on`; only the loop, which holds the `ui.Window`,
   can write the clipboard.
+- **Scroll bars.** `View.scroll` supplies scrolling but there is no Rune-style draggable,
+  auto-hiding scrollbar yet. A caller can inspect the current offset via `Scene.scroll_of`.
+- **Keyboard and screen readers.** Programmatic field focus uses `Cmds.focus`; changing
+  `focused` alone does not request host focus. Custom text fields publish their label/value,
+  but not an editable accessibility text range. The toolkit's roles cover basic controls;
+  tab, tree row, separator, combobox and radio roles are approximations, and AT-SPI support is
+  disabled in the vendored Linux build.
+- **Secrets.** No clipboard, history or accessibility value is exposed. Blood's owned `str`
+  is not zeroized when freed, so this is not the same memory contract as Rune's `SecretInput`.
+- **Tabs and zoom.** The strip supports local reorder and wheel scrolling; it does not spring
+  neighbouring tabs or auto-scroll during a drag. Dragging out of the strip does not tear tabs
+  into windows. Zoom supports wheel, Ctrl+wheel, drag and double-click; Wayland pinch gestures
+  are not exposed. Eased zoom is a 300 ms interpolation rather than Rune's spring.
+- **Combobox Unicode.** Blood's lowercase mapping lacks context-sensitive final sigma.
 
 ## Traps
 

@@ -1,0 +1,62 @@
+namespace desktop
+
+test "file paths preserve plus and percent-encoded Unicode and reject remote and malformed URIs" {
+    assert file_uri("/fictional/é #+.md")? == "file:///fictional/%C3%A9%20%23%2B.md"
+    assert file_path("file:///fictional/%C3%A9%20%23+.md")? == "/fictional/é #+.md"
+    assert file_path("file://localhost/fictional")? == "/fictional"
+    assert (try file_path("file://remote/path")).is_err()
+    assert (try file_path("file:///nul%00")).is_err()
+    assert (try file_path("file:///invalid%FF")).is_err()
+    assert (try file_path("file:///invalid%5")).is_err()
+    assert (try file_path("file:///unquoted#name")).is_err()
+}
+
+priv fn stop_portal(move child: std.sys.PipeChild) needs { std.sys.Process } {
+    let _ = try child.close_exit()
+}
+
+priv fn portal_address(path: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for _ in 0..250 {
+        let address: Option<str> = try std.sys.Fs.read_text(path)
+        if address is .Some(found) { return found.clone() }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail std.sys.io(.TimedOut, "private session bus")
+}
+
+test "file actions and launch handover go through a private D-Bus session" {
+    provide { std.sys.Host, std.os.Libc, dbus.Kernel, dbus.Dial.Live } {
+        let folder = std.r#test.TempDir.with_prefix("mdow-portal")?
+        defer folder.close_quiet()
+        let child = std.sys.command("dbus-run-session")
+        child.args = ["--", "/usr/bin/python3", "pkg/desktop/tools/fake_portal.py", folder.path()]
+        child.stdout = .Null
+        child.stderr = .Inherit
+        let running = std.sys.spawn_stdin(child)?
+        defer stop_portal(move running)
+        let path = folder.join("address")?
+        let address = portal_address(path)?
+        let fake = std.sys.EnvMap.from([
+            ("DBUS_SESSION_BUS_ADDRESS", address), ("XDG_RUNTIME_DIR", folder.path()), ("XDG_ACTIVATION_TOKEN", "fake-token")
+        ])?
+        provide { std.sys.Env.Fixed(move fake) } {
+            let o = FileDialogOptions { title: "Open", directory: .Some("/fictional"), parent: "wayland:fixture" }
+            assert open_file(o.filter("Documents", ["md", "html"]))? == .Some("/fictional/one file.md")
+            assert open_folder(FileDialogOptions { title: "Open Folder" })? == .Some("/fictional")
+            assert open_file(FileDialogOptions { title: "Cancel" })? == .None
+            assert save_file(FileDialogOptions { title: "Save", file_name: .Some("notes.md") })? == .Some("/fictional/notes.md")
+            open_url("https://example.invalid/guide")?
+            reveal_path("/fictional/a #+.md")?
+            let look = appearance()?
+            assert look.dark() == .Some(true) && look.reduced() == .Some(true)
+            let second = single_instance(App { id: "com.example.Existing", name: "Existing" }, ["--new-window", "a b.md"], "/fictional/launch")?
+            assert reject_second(move second)
+            assert std.sys.Fs.read_text(folder.join("handover")?)? == "handed over"
+        }
+    }
+}
+
+priv fn reject_second(move station: Option<Station>) -> bool needs { std.os.Libc, std.sys.Poll, std.sys.Net } {
+    if move station is .Some(value) { value.close(); return false }
+    true
+}

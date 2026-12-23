@@ -31,8 +31,8 @@ fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
     for s in d.windows {
         if s.watcher.fd() is .Some(fd) { sh.fd(fd, Event { window: s.key, msg: .Woken }) }
     }
-    if d.signals is .Some(fd) { sh.fd(fd, Event { window: mdow.windows.MAIN, msg: .Woken }) }
     if d.shared.omarchy.fd() is .Some(fd) { sh.fd(fd, Event { window: mdow.windows.MAIN, msg: .Woken }) }
+    if d.signals is .Some(fd) { sh.fd(fd, Event { window: mdow.windows.MAIN, msg: .Woken }) }
     if d.wake is .Some(at) { sh.at(POLL, at, Event { window: mdow.windows.MAIN, msg: .Woken }) }
 }
 
@@ -289,8 +289,8 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
 
 /// Opens the windows and runs the app until it's closed. `door` is where other launches come.
 fn run(move g: Shared, opt: Options, fonts: Fonts, door: Option<mdow.launch.Door>) -> u8
-    needs { std.sys.Signals, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Unix
-            ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks } fails { std.sys.IoError } {
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Unix
+            std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks } fails { std.sys.IoError } {
     // Before anything starts a thread: they all have to leave these signals to the loop.
     let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
     defer { let _ = try signals.close() }
@@ -306,7 +306,6 @@ fn run(move g: Shared, opt: Options, fonts: Fonts, door: Option<mdow.launch.Door
         }
         d.keep(mdow.windows.MAIN, move tx)
     }
-    d.shared.notion.start(d.shared.prefs.get().experimental_notion)
     let r = ui.app.Runner.open<u64, Event>()
     defer r.close()
     r.set_idle_wait_ms(2_147_483_647)
@@ -322,7 +321,7 @@ fn run(move g: Shared, opt: Options, fonts: Fonts, door: Option<mdow.launch.Door
     let jobs = std.sync.Channel.unbounded<Errand>()
     let replies = std.sync.Channel.unbounded<Reply>()
     let orders = std.sync.Channel.unbounded<companion.service.Order>()
-    let pages = d.shared.notion.root.clone()
+    let pages = d.shared.notion.root().to_owned()
     let steps = mdow.actions.steps(std.sys.Env.var("MDOW_ACTIONS") ?? "")
     let code = scope(max_concurrency = 6) {
         let a = fork { worker(jobs, replies, host) }

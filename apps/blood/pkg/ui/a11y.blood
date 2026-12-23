@@ -721,6 +721,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         let is_switch = false
         let is_dialog = false
         let field_label = Option<(u32, u32)>.None
+        let custom_edit = false
         let name = Option<(u32, u32)>.None
         let mark_pos: u64 = 0u64
         let mark_of: u64 = 0u64
@@ -737,6 +738,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 is_switch = is_switch || mk.is_switch
                 is_dialog = is_dialog || mk.is_dialog
                 if mk.field_label is .Some(_) { field_label = mk.field_label }
+                custom_edit = custom_edit || mk.edit_rect.is_some()
                 if mk.name is .Some(_) { name = mk.name }
                 if mk.pos != 0u32 {
                     mark_pos = mk.pos.to_u64()
@@ -831,7 +833,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             a.curr.nodes.push(ui.engine.Sem {
                 id
                 parent: sem_parent
-                role: if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
+                role: if field_label.is_some() || custom_edit { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
                 label_at: lat
                 label_len: llen
                 label: if llen == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, label_at, llen) }
@@ -945,6 +947,7 @@ fn mark_signature(decl: Decl) -> u64 {
             | (if mark.field_label is .Some(_) { 16u64 } else { 0u64 })
             | (if mark.draggable { 32u64 } else { 0u64 })
             | (if mark.input_handler { 64u64 } else { 0u64 })
+            | (if mark.edit_rect.is_some() { 128u64 } else { 0u64 })
         h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
         h = (h ^ ((mark.flags.to_u64() << 8u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
         if mark.field_label is .Some((lat, llen)) {

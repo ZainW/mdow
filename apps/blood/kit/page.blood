@@ -60,6 +60,7 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
         let clip = v.style(ui.Style { clip_children: true })
         v.list("rows", ui.Box { w: .Fill, h: .Fill, style: clip }, at) { mut v =>
             node = v.scope_id()
+            if !look.label.is_empty() { v.name(look.label) }
             for i in first..end {
                 let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under }
                 v.col_ix(l.names[i].to_u64(), ui.Box { w: .Fill, h: .Hug }) { mut v => row(mut v, mut pen, kept, i) }
@@ -68,7 +69,6 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
                 if pen.current.is_some() { current = pen.current }
             }
         }
-        if !look.label.is_empty() { v.name(look.label) }
         bar(mut v, l, look, send)
     }
     if fresh || node != l.node || !texts.is_empty() || !across.is_empty() || (current.is_some() && current != l.current) {

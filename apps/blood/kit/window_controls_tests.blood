@@ -1,0 +1,136 @@
+namespace kit.tests
+
+priv struct WindowControls {
+    line: kit.TextEdit = kit.TextEdit.new("é one three")
+    secret: kit.SecretInput = kit.SecretInput.new("sample-token")
+    tab: kit.TabDrag = kit.TabDrag.new()
+    selected: u64 = 0
+    reorder: Option<(u64, u64)> = .None
+    keys: Vec<ui.KeyPress> = []
+}
+
+priv enum WindowControlMsg { Line(kit.EditAct), Secret(kit.EditAct), Tab(kit.TabAct), Key(ui.KeyPress) }
+
+priv fn window_draw(s: WindowControls, mut v: ui.View<WindowControlMsg>) {
+    let p = kit.Pal.new(false)
+    v.on_window_key { key => .Some(WindowControlMsg.Key(key)) }
+    v.col("root", ui.Box { gap: 4.0 }) { mut v =>
+        kit.text_edit(mut v, p, "query", kit.Field { label: "Find", width: 200.0 }, s.line) { move act => WindowControlMsg.Line(move act) }
+        kit.secret_input(mut v, p, "token", kit.Field { label: "Token", width: 200.0 }, s.secret) { move act => WindowControlMsg.Secret(move act) }
+        let items: Vec<kit.TabItem> = [
+            kit.TabItem { id: "one", title: "One" },
+            kit.TabItem { id: "two", title: "Two" },
+            kit.TabItem { id: "three", title: "Three" },
+        ]
+        kit.tab_strip(mut v, p, "tabs", items, items[s.selected].id, s.tab, 360.0, false) { act => WindowControlMsg.Tab(act) }
+    }
+}
+
+priv fn window_on(mut s: WindowControls, move msg: WindowControlMsg, move cmds: ui.Cmds<WindowControlMsg>) -> ui.Cmds<WindowControlMsg> {
+    match move msg {
+        .Line(act) => { let _ = s.line.apply(move act) }
+        .Secret(act) => { let _ = s.secret.apply(move act) }
+        .Tab(act) => match s.tab.apply(act) {
+            .Select(i) => s.selected = i
+            .Reorder { from, to } => s.reorder = .Some((from, to))
+            _ => {}
+        }
+        .Key(key) => s.keys.push(key)
+    }
+    move cmds
+}
+
+priv fn controls_step(mut w: ui.Scene<WindowControlMsg>, s: WindowControls) {
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, window_draw)
+}
+
+priv fn controls_input(mut w: ui.Scene<WindowControlMsg>, mut s: WindowControls, event: ui.Input) {
+    w.input_with(mut s, event, window_draw, window_on)
+    controls_step(mut w, s)
+}
+
+test "a controlled search field takes program focus, paste, word moves and undo; other keys reach the window" {
+    let (w, s) = (ui.Scene.new<WindowControlMsg>(380.0, 200.0), WindowControls {})
+    controls_step(mut w, s)
+    let id = kit.text_edit_id(ui.key("root"), "query")
+    controls_input(mut w, mut s, .Focus { id })
+    assert s.line.focused && w.a11y.speak(id).starts_with("Find, text field")
+    s.line.set_selection(1, 2)
+    assert s.line.selection() == kit.Range { from: 0, to: 2 }
+    s.line.replace_text("one three")
+    s.line.set_selection(4, 4)
+    w.invalidate()
+    controls_step(mut w, s)
+    w.clipboard = "two\r\n"
+    controls_input(mut w, mut s, .Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } })
+    assert s.line.text == "one two three"
+    controls_input(mut w, mut s, .Key { key: .Left, mods: ui.Mods { cmd: true } })
+    assert s.line.caret == 4 && s.keys.is_empty()
+    controls_input(mut w, mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert s.line.text == "one three"
+    controls_input(mut w, mut s, .Key { key: .Escape })
+    assert s.keys.len() == 1 && s.keys[0].key is .Escape
+    let token = kit.text_edit_id(ui.key("root"), "token")
+    controls_input(mut w, mut s, .Focus { id: token })
+    assert !s.line.focused && s.secret.focused
+    assert !w.a11y.speak(token).contains("sample-token")
+}
+
+test "the tab strip selects on click and reorders through a real captured drag" {
+    let (w, s) = (ui.Scene.new<WindowControlMsg>(380.0, 200.0), WindowControls {})
+    controls_step(mut w, s)
+    let id = ui.key("root").child("tabs").child("viewport").child("tablist").child("one")
+    let .Some(box) = w.rect_of(id) else { assert false; return }
+    let x = box.x + 10.0
+    let y = box.y + 10.0
+    controls_input(mut w, mut s, .Down { x: x + 116.0, y })
+    controls_input(mut w, mut s, .Up { x: x + 116.0, y })
+    assert s.selected == 1
+    controls_input(mut w, mut s, .Down { x, y })
+    controls_input(mut w, mut s, .Move { x: x + 170.0, y })
+    controls_input(mut w, mut s, .Up { x: x + 170.0, y })
+    assert s.reorder == .Some((0u64, 1u64))
+}
+
+test "tab overflow shrinks first, then scrolls enough to reveal the last tab" {
+    let small = kit.tab_layout(240.0, 2, false, .None)
+    assert small.width == 117.0 && small.max_scroll == 0.0
+    let many = kit.tab_layout(240.0, 4, true, .None)
+    assert many.width == 112.0 && many.viewport == 206.0
+    let drag = kit.TabDrag.new()
+    drag.reveal(3, many)
+    assert drag.scroll == many.max_scroll
+}
+
+test "split drag uses the start value, clamps both widths, and restores it on cancellation" {
+    let s = kit.SplitDrag.new()
+    let lim = kit.split_limits(800.0, 200.0, 200.0)
+    assert s.apply(.Begin(0.5), 0.5, lim) is .Nothing
+    assert (s.apply(.Move(600.0), 0.5, lim) is .Live(at)) && at == 0.75
+    assert (s.apply(.Cancel, 0.75, lim) is .Restore(at)) && at == 0.5 && !s.is_dragging()
+    let reverse = kit.SplitLimits { min: 200.0, max: 300.0, direction: .Reverse }
+    assert (s.apply(.Step(8.0), 240.0, reverse) is .Save(at)) && at == 232.0
+}
+
+test "image zoom steps, clamps a pan, and Escape fits before closing" {
+    let z = kit.ImageZoom.new()
+    let b = kit.ZoomBounds.measure(ui.Size { w: 1180.0, h: 800.0 }, ui.Size { w: 640.0, h: 360.0 })
+    assert b.ratio == 1.0 && z.view().scale == 1.0
+    let act = kit.ZoomAct { kind: .In, bounds: b, now: 100, reduced: false }
+    assert z.apply(act) is .Nothing && z.gliding()
+    assert z.poll(300_000_100) && !z.gliding() && z.view().scale > 1.4
+    assert z.apply(kit.ZoomAct { kind: .Pan { dx: 10000.0, dy: 10000.0 }, ..act }) is .Nothing
+    assert z.view().x == 0.0 && z.view().y == 0.0
+    assert z.apply(kit.ZoomAct { kind: .Escape, reduced: true, ..act }) is .Nothing
+    assert z.view().scale == 1.0 && z.apply(kit.ZoomAct { kind: .Escape, ..act }) is .Close
+}
+
+test "settings stepper repeats at the same intervals as Mdow" {
+    let s = kit.Stepper.new()
+    assert s.apply(.Press { up: true, now: 5 }) == .Some(true)
+    assert s.due() == .Some(400_000_005)
+    assert s.poll(400_000_004, true, true).is_none()
+    assert s.poll(400_000_005, true, true) == .Some(true)
+    assert s.due() == .Some(460_000_005)
+    assert s.poll(460_000_005, true, false).is_none() && s.due().is_none()
+}
