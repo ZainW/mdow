@@ -20,7 +20,7 @@ pub struct Match { pub row: u64, pub text: u64, pub range: doc.Range }
 /// the style or palette, so a document flattens them once rather than on every find keystroke.
 pub fn row_texts(block: doc.Block) -> Vec<str> {
     let out: Vec<str> = []
-    texts(block, mut out)
+    data.texts.texts(block, mut out)
     for t in mut out { t = std.text.ascii_lower_str(t) }
     out
 }

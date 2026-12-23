@@ -9,3 +9,4 @@ fr5 fold one-byte graphemes directly	mixed text made every ASCII letter go throu
 fr6 compare full PNG matches in one call	88% of filtered reader bytes were in full zero runs	README snap Minstr (fr5 to fr6, median 5)	653.3	582.3	yes
 fr7 stop settling at the first idle pass with only motion	64 draws at one timestamp cannot advance animation	long snap Minstr (fr6 to fr7, median 5)	1173.86	736.67	no (Find Next thumb shifted 0.015 pt)
 fr7b allow one more draw with the measured row heights	the scroll thumb uses heights from the previous draw	long snap Minstr (fr6 to fr7b, median 5)	1174.01	743.22	yes
+fr8 reuse the plain text walker for find	find discarded spans and link targets after flattening every block	long type gauge Minstr (fr7 to fr8, median 5)	1052.75	1044.20	yes
