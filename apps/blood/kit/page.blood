@@ -165,13 +165,14 @@ fn Rows.reach(l: kit.Rows, x: f32, y: f32, grain: u32) -> Option<(kit.Caret, kit
     .Some((kit.Caret { name: t.name, text: t.index, at: r.from.to_u32() }, kit.Caret { name: t.name, text: t.index, at: r.to.to_u32() }))
 }
 
-/// Whether a press at `(x, y)` starts a selection: one on a text's box does, and with `gaps` a drag
-/// from between texts, or a double press on what a list marks its first line with.
+/// Whether a press at `(x, y)` starts a selection: one on a text's box or its bullet does, and with
+/// `gaps` a drag from between texts.
 fn Rows.starts_at(l: kit.Rows, x: f32, y: f32, grain: u32, gaps: bool) -> bool {
     let .Some((i, px, py)) = l.text_near(x, y) else { return false }
-    let beside = py >= 0.0 && py < l.texts[i].laid.tall
-    if beside && px >= 0.0 && px < l.texts[i].w { return true }
-    gaps && (grain == 1u32 || (beside && px < 0.0))
+    let t: view kit.RowText = l.texts[i]
+    if py >= 0.0 && py < t.laid.tall && px >= 0.0 && px < t.w { return true }
+    if px < 0.0 && px >= -t.bullet && py >= 0.0 && !t.laid.rows.is_empty() && py < t.laid.rows[0].h { return true }
+    gaps && grain == 1u32
 }
 
 /// The line of `text`, between its own line ends, that byte `at` is in.
