@@ -328,7 +328,7 @@ priv fn sources(all: [doc.Block], mut found: Vec<str>) {
 /// `diagram.style(p, 16.0, 680.0)` for the light palette), their words measured by `measure` and
 /// broken into lines by `lines`, which only a window can do.
 pub fn html(document: doc.Doc, title: str, body_family: str, style: diagrams.Style, measure: diagrams.Run -> diagrams.Size,
-    lines: diagrams.Run -> Vec<Line>) -> str needs { std.sys.Fs } {
+    lines: diagrams.Run -> Vec<Line>) -> str needs { std.sys.Fs, std.sys.Env } {
     let p = look.Palette.get(false)
     let text = hex(p.text)
     let secondary = hex(p.secondary)

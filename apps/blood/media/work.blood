@@ -69,8 +69,8 @@ priv fn fetch(url: str, timeout: u64) -> Result<Vec<u8>, str> needs { Web } {
 }
 
 /// Where STIX Two Math is kept: beside the program, or in the source it was built from.
-pub fn math_font() -> Option<media.tex.MathFont> needs { std.sys.Fs } {
-    let exe = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+pub fn math_font() -> Option<media.tex.MathFont> needs { std.sys.Fs, std.sys.Env } {
+    let exe = data.paths.program()
     let bin = std.path.parent(exe) ?? "."
     for assets in [std.path.join(bin, "assets"), std.path.join(bin, "../media/assets"), "media/assets", "apps/blood/media/assets"] {
         if (try media.tex.MathFont.stix_two_math(assets)) is .Ok(font) { return .Some(font) }

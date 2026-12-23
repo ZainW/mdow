@@ -571,3 +571,11 @@ included from `wayland_linux.c`.
   SPIR-V made from `shaders.wgsl.inc` ahead of time (`pkg/shaders`). `bgpu` allocates on Blood's heap, so the nine
   functions that reach it through the host lost `@budget(max_heap_allocs: 0)`. `gpu_names` keeps the linker from
   dropping what C calls.
+
+## The Mac's host (`mac/`)
+
+- `metal_mac.m`, `shaders.metal.inc` and its built library are the ones made for Mrow in Blood: fonts from files, with
+  their weight, slant and features, and colour emoji. `#italic` and `#fallback` are read from a font's name here too.
+- `ui_metal_measure_box` answers `View.font_box`, `font_routes` and `route_box`, as the Linux host does. Without it text
+  stood too high in its line.
+- `shell_mac.m` has the calls Mdow makes beside the toolkit's own (`Wake` in `app/run.blood`).

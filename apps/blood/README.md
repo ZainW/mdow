@@ -36,7 +36,10 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 
 **Missing**
 
-- macOS and Windows. The toolkit can open a window on X11 too, but Mdow hasn't been tried there.
+- Windows.
+- On a Mac it builds (`blood build mdow.main --release -o bin/mdow-release`), opens and reads documents, drawing with
+  Metal. It has no app bundle, no menu bar of its own, no dialogs for opening a file or a folder, and doesn't notice a file
+  that changed or the system going dark while it runs. Paragraphs in Arabic and Hebrew start at the left.
 
 **Different**
 

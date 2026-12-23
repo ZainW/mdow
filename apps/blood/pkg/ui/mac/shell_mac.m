@@ -30,9 +30,11 @@
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
+#include <malloc/malloc.h>
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3548,7 +3550,7 @@ uint64_t blood_ui_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64
     if (!s || !s->metal || face > 255u) return 0;
     bool ok;
     @autoreleasepool {
-        ok = ui_metal_register_face(s->metal, (uint32_t)face, spec, spec_len, (uint32_t)(weight > 3u ? 3u : weight));
+        ok = ui_metal_register_face(s->metal, (uint32_t)face, spec, spec_len, (uint32_t)MIN(weight, 99u));
     }
     return ok ? 1u : 0u;
 }
@@ -3656,6 +3658,10 @@ float blood_ui_measure_text(
     BORROW_SHELL(s, host);
     if (!s || !s->metal || weight > UINT32_MAX) return 0.0f;
     float w = 0.0f;
+    if (text_len >= 2u && text && text[0] == 1u) {
+        @autoreleasepool { (void)ui_metal_measure_box(s->metal, text, text_len, size_pt, (uint32_t)weight, &w); }
+        return w;
+    }
     if (!family_len && ui_metal_measure_text_cached(s->metal, text, text_len, size_pt, (uint32_t)weight, &w)) return w;
     @autoreleasepool {
         w = ui_metal_measure_text(s->metal, text, text_len, size_pt, (uint32_t)weight, family, family_len);
@@ -6373,3 +6379,31 @@ bool ui_shell_test_modal_present_no_glyph_budget(void) {
 
 uint64_t blood_ui_capabilities(void) { return UI_CAP_MAC_ALL; }
 uint64_t blood_ui_now_ns(void) { return any_scripted_headless() ? 0uLL : mac_mono_ns(); }
+
+// What Mdow asks of its host beside the toolkit's own calls (`Wake` in app/run.blood). The bundle names a Mac
+// app, a Mac always has a card, and the menu bar's Quit reaches the app by itself.
+uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len) { (void)id; (void)len; return 1uLL; }
+void blood_ui_app_takes_quit_key(uint64_t on) { (void)on; }
+uint64_t blood_ui_cardless(void) { return 0uLL; }
+void blood_ui_warm_up(void) {}
+void blood_ui_trim_memory(void) { (void)malloc_zone_pressure_relief(NULL, 0); }
+uint64_t blood_ui_interface_setting(const uint8_t *key, uint64_t len, uint8_t *out, uint64_t cap) {
+    if (len != 12 || memcmp(key, "color-scheme", 12) != 0) return 0uLL;
+    @autoreleasepool {
+        NSString *style = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"];
+        const char *said = [style isEqualToString:@"Dark"] ? "prefer-dark" : "default";
+        uint64_t n = strlen(said);
+        if (n <= cap) memcpy(out, said, n);
+        return n;
+    }
+}
+
+// Graphics trouble, as metal_mac.m reports it.
+void ui_mac_diagnostic(const char *code, const char *format, ...) {
+    (void)code;
+    va_list args;
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+    fputc('\n', stderr);
+}

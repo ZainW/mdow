@@ -7,8 +7,8 @@ pub const APP_ID: str = "com.zain.mdow-blood"
 /// Where the app's fonts are: beside the program, or in the source it was built from.
 struct Fonts { priv dir: str, priv icons: str }
 
-fn find_fonts() -> Fonts needs { std.sys.Fs } fails { Invalid } {
-    let exe = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+fn find_fonts() -> Fonts needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let exe = data.paths.program()
     let bin = std.path.parent(exe) ?? "."
     for assets in [std.path.join(bin, "assets"), std.path.join(bin, "../kit/assets"), "kit/assets", "apps/blood/kit/assets"] {
         let icons = std.path.join(assets, "mdow-icons.ttf")
@@ -18,7 +18,7 @@ fn find_fonts() -> Fonts needs { std.sys.Fs } fails { Invalid } {
 }
 
 /// The folder paths on the command line are from.
-fn working_folder() -> str needs { std.sys.Fs } { std.sys.Fs.read_link("/proc/self/cwd") ?? "/" }
+fn working_folder() -> str needs { std.sys.Fs } { std.sys.Fs.resolve(".") ?? "/" }
 
 /// Starts getting the graphics card ready while the settings and the document are read.
 fn warm_up() needs { Wake } {

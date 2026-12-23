@@ -219,7 +219,7 @@ pub fn ShellCore.is_open(c: ui.engine.ShellCore) -> bool { c.handle != 0u64 }
 /// Opens a native host surface and wraps the resulting handle in a fresh `ShellCore`.
 pub fn ShellCore.open_host(w: u64, h: u64, title: [u8], flags: u64, theme: ui.tokens.Theme) -> ui.engine.ShellCore needs { ui.WindowHost } {
     let open_flags = flags | (if theme is ui.tokens.Theme.Light { ui.WINDOW_LIGHT } else { 0u64 })
-    assert ui.WindowHost.gpu_names_sym().raw() != 0
+    if std.os.linux() { assert ui.WindowHost.gpu_names_sym().raw() != 0 }
     let handle = ui.WindowHost.open(w, h, title, open_flags)
     let core = ui.engine.ShellCore.new(0u64, theme)
     core.handle = handle

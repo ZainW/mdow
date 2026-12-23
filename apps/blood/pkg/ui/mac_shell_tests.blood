@@ -1985,7 +1985,7 @@ test "macOS app-quit UI_QUIT_APP, Dock reopen, window tabbing opt-out, and OpenT
         for row in [
             "ui_metal_set_face_features",
             "kCTFontOpenTypeFeatureTag",
-            "cur_has_features",
+            "f->features != NULL || f->track != 0.0",
         ] { assert metal.contains(row) }
     }
     if std.os.target_os() != 1u8 { return }

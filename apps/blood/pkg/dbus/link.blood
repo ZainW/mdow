@@ -29,6 +29,7 @@ pub shareable extern service Kernel {
 }
 
 priv fn connect_abstract(name: [u8]) -> std.os.Fd needs { Kernel, std.os.Libc } fails { std.os.Errno } {
+    if !std.os.linux() { fail std.os.Errno { code: std.os.ENOSYS } }
     if name.len() > 107 { fail std.os.Errno { code: std.os.ENAMETOOLONG } }
     let to = Address { bytes: [0; 110] }
     to.bytes[0] = std.os.AF_UNIX.to_u8()
