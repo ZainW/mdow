@@ -33,5 +33,3 @@ fn pal(dark: bool) -> kit.Pal {
 
 fn item(id: u32, title: str) -> kit.MenuItem { kit.MenuItem { id, title: title.clone() } }
 fn choice(id: u32, title: str, ticked: bool) -> kit.MenuItem { kit.MenuItem { id, title: title.clone(), tickable: true, ticked } }
-
-fn nothing_selected(s: kit.Selection) -> bool { s.pane.is_none() || (!s.all && s.a0 == s.b1 && s.a1 == s.b0) }

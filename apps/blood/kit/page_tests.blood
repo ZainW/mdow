@@ -1,5 +1,7 @@
 namespace kit.page_tests
 
+fn nothing_selected(s: kit.Selection) -> bool { s.pane.is_none() || (!s.all && s.a0 == s.b1 && s.a1 == s.b0) }
+
 /// A row's texts: one, or cells side by side.
 struct Block { name: u32, cells: Vec<str>, above: f32 = 0.0, link: str = "", wide: f32 = 0.0, hit: Option<kit.Hit> = .None, boxed: bool = false, group: u32 = 0u32 }
 
