@@ -486,8 +486,9 @@ priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut p
 /// Copies the reply's Markdown, ready to paste.
 priv fn copy_reply(m: companion.types.Message, copied: bool, stays: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
-    let st = v.style(skin.style(p.r(12.0), true))
-    let around = v.style(ui.Style { offset_x: -10.0, offset_y: -6.0, opacity: if stays { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+    // Not quite clear: what can't be seen at all can't be reached by Tab or a screen reader, and Tab shows it.
+    let st = v.style(ui.Style { opacity: if stays { 1.0 } else { 0.0001 }, hover_opacity: .Some(1.0), ..skin.style(p.r(12.0), true) })
+    let around = v.style(ui.Style { offset_x: -10.0, offset_y: -6.0 })
     // It stands 6 points into the gap above it, and takes that much less room.
     v.col("copy", ui.Box { w: .Hug, h: .Fixed(18.0), style: around }) { mut v =>
         v.row("companion-copy-${m.id}", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
@@ -506,7 +507,7 @@ priv fn turn_error(s: mdow.App, c: companion.conversation.Conversation, k: Look,
     let look = p.controls()
     let retry = ""
     for m in c.messages { if m.role == .User { retry = m.content.clone() } }
-    let card = v.style(ui.Style { bg: .Some(over(p.removed, 0.07, p.chrome)), border: .Some(over(p.removed, 0.22, over(p.removed, 0.07, p.chrome))), border_w: 1.0, radius: p.r(8.0) })
+    let card = v.style(ui.Style { bg: .Some(over(p.removed, 0.07, p.chrome)), border: .Some(over(p.removed, 0.22, over(p.removed, 0.07, p.chrome))), border_w: 1.0, radius: p.r(10.0) })
     v.row("companion-error", ui.Box { w: .Fixed(k.width), gap: 10.0, pad: ui.Insets.xy(13.0, 11.0), style: card }) { mut v =>
         kit.say(mut v, why(c), 0u8, "alert")
         v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), align: .Center }) { mut v => kit.icon(mut v, "icon", kit.companion.icons.WARNING, 16.0, look.danger_icon) }

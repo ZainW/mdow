@@ -552,7 +552,6 @@ priv fn wrapped(labels: [str], ty: kit.Type, pad: f32, room: f32, mut v: ui.View
 priv fn command_line(s: mdow.App, i: u64, command: str, p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
     let ty = kit.mono(11.5, 400.0)
     let key = "companion-copy-command-$i"
-    let copied = s.companion_panel.copied is .Some(x) && x.0 == key
     let card = v.style(ui.Style { bg: .Some(p.paper), border: .Some(p.line), border_w: 1.0, radius: p.r(8.0) })
     v.row("companion-command-$i", ui.Box { w: .Fixed(room), gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, right: 4.0, top: 4.0, bottom: 4.0 }, style: card }) { mut v =>
         kit.label(mut v, "prompt", "$", ty, p.tertiary)
@@ -562,8 +561,8 @@ priv fn command_line(s: mdow.App, i: u64, command: str, p: look.Palette, room: f
         let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
         let st = v.style(skin.style(p.r(6.0), true))
         v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
-            kit.press(mut v, send(.CopyReply(key.clone(), command.clone())), if copied { "Copied" } else { "Copy" }, 0u8, command)
-            kit.icon(mut v, "icon", if copied { kit.icons.CHECK } else { kit.icons.COPY }, 14.0, p.secondary)
+            kit.press(mut v, send(.CopyReply(key.clone(), command.clone())), "Copy", 0u8, command)
+            kit.icon_lit(mut v, "icon", kit.icons.COPY, 14.0, p.secondary, p.text)
         }
         mdow.companion_messages.tip(s, "Copy", mut v)
     }

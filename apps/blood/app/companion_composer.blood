@@ -347,6 +347,17 @@ priv fn attached(s: mdow.App, tags: [companion.types.ContextTag], p: look.Palett
     }
 }
 
+/// The tip of a row whose name and folder are both cut: the one the pointer is on, the folder being
+/// from `folder_x` on.
+priv fn cut_tip(s: mdow.App, id: ui.Id, name: str, folder: str, folder_x: f32, mut v: ui.View<mdow.Msg>) {
+    let from = id.child("from")
+    v.on_input { move e =>
+        // The pointer leaves from the one whose tip is up.
+        let over = if e.kind is .Leave | .Blur { s.tips.target == from.bits } else { !folder.is_empty() && e.x >= folder_x }
+        if over { mdow.sidebar.tip(s, from, folder, e) } else { mdow.sidebar.tip(s, id, name, e) }
+    }
+}
+
 priv fn mentions(s: mdow.App, results: [str], folder: Option<str>, p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
     let float = v.style(ui.Style { bg: .Some(p.elevated), radius: p.r(10.0), border_w: 1.0, border: .Some(p.float_line()), shadow_dy: 3.0, shadow_blur: 20.0, shadow_alpha: p.shadow.a })
     let ty = kit.sans(12.5, 400.0)
@@ -364,16 +375,17 @@ priv fn mentions(s: mdow.App, results: [str], folder: Option<str>, p: look.Palet
                 let parent = data.paths.parent(path)
                 let from = if parent == folder { "" } else if parent is .Some(up) { relative(up, folder) } else { "" }
                 let st = v.style(kit.Skin { fill: if i == lit { p.on_elevated.selected } else { ui.Color.clear() }, hover: p.hover, press: p.selected, ink: p.text }.style(p.r(6.0), true))
+                let free = room - 8.0 - 16.0 - 12.0 - 16.0
+                let (a, b) = (kit.width_of(mut v, name, ty), kit.width_of(mut v, from, small))
+                let fit = std.num.min<f32>(free / (a + b), 1.0)
                 v.row("companion-mention-$i", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
                     kit.press(mut v, send(.Pick(path.clone())), name, if i == lit { ui.CHECKED } else { 0u8 }, from)
                     kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.tertiary)
-                    let free = room - 8.0 - 16.0 - 12.0 - 16.0
-                    let (a, b) = (kit.width_of(mut v, name, ty), kit.width_of(mut v, from, small))
-                    let fit = std.num.min<f32>(free / (a + b), 1.0)
                     kit.line(mut v, "t", kit.fit_end(mut v, name, ty, a * fit + 0.5), ty, p.text, .Fixed(a * fit))
                     v.spacer("room", .Fill, .Fixed(1.0))
                     if !from.is_empty() { kit.line_head(mut v, "from", from, small, p.tertiary, b * fit + 0.5) }
                 }
+                if a + b > free { cut_tip(s, v.scope_id().child("companion-mention-$i"), name, from, room - 16.0 - b * fit, mut v) }
             }
         }
     }
