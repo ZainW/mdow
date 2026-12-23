@@ -22,6 +22,8 @@ priv enum Ask {
     Center(u32)
     Highlight(u32)
     Show(u32)
+    /// The element in the row with this id.
+    Part(u32, ui.Id)
 }
 
 /// A scroll on its way: how far in all, how much of it is done, and Chromium's curve for it.
@@ -115,6 +117,8 @@ pub struct Rows {
     grids: Vec<kit.Grid> = []
     /// Where find's current match stands in its text: row, text, top, height.
     current: Option<(u32, u32, f32, f32)> = .None
+    /// Where the element asked for stands in its row, once that is built: its top and its height.
+    part: Option<(f32, f32)> = .None
     under: kit.Under = kit.Under.Page
     /// The row the pointer is over, for a list whose rows light (`RowsLook.rows_light`).
     pub over: Option<u32> = .None
@@ -246,6 +250,14 @@ pub fn Rows.scroll_center_highlight(mut l: kit.Rows, name: u32) {
 }
 /// Scrolls the least that brings row `name` whole into the view.
 pub fn Rows.scroll_into_view(mut l: kit.Rows, name: u32) { l.want(.Show(name)) }
+/// The id of row `name`, which those of the elements in it are made from.
+pub fn Rows.row_id(l: kit.Rows, name: u32) -> ui.Id { l.node.index(name.to_u64()) }
+/// Scrolls the least that brings `part`, an element in row `name`, into the view: not at all when
+/// it's there already. A row that isn't built is brought up to the view's edge first.
+pub fn Rows.scroll_part_into_view(mut l: kit.Rows, name: u32, part: ui.Id) {
+    l.part = .None
+    l.want(.Part(name, part))
+}
 pub fn Rows.scroll_top(mut l: kit.Rows) { l.want(.Top) }
 pub fn Rows.scroll_end(mut l: kit.Rows) { l.want(.End) }
 
@@ -354,7 +366,7 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
     let out = kit.Rows {
         names: move own, heights: ui.engine.Fenwick.from(std.num.max<u64>(n, 1), 0, heights), known: move known
         version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, moves: l.moves, bar: l.bar
-        node: l.node, texts: l.texts.clone(), across: l.across.clone(), current: l.current
+        node: l.node, texts: l.texts.clone(), across: l.across.clone(), current: l.current, part: l.part
         under: l.under, over: l.over, pull: l.pull, pulled: l.pulled, epoch: l.epoch
     }
     if l.len() == 0 { return out }
@@ -389,7 +401,7 @@ fn Rows.spot(l: kit.Rows, view: f32) -> (u64, i64) {
         .Top => return (0, 0)
         .End => return l.seek(l.heights.total(), view)
         .To(a) => a.name
-        .Center(n) | .Highlight(n) | .Show(n) => n
+        .Center(n) | .Highlight(n) | .Show(n) | .Part(n, _) => n
     }
     let .Some(i) = l.index_of(name) else { return l.seek(l.at(), view) }
     let top = l.heights.top(i)
@@ -406,8 +418,22 @@ fn Rows.spot(l: kit.Rows, view: f32) -> (u64, i64) {
             let (at, foot) = (l.at(), top + units(h))
             l.seek(if top < at || h > view { top } else if foot > at + units(view) { foot - units(view) } else { at }, view)
         }
+        .Part(_, _) => {
+            let at = l.at()
+            let by: i64 = if l.part is .Some((y, tall)) { units(into_view(pt(top - at) + y, tall, view)) }
+                else if top > at + units(view) { top - units(view) - at }
+                else if top + units(h) < at { top + units(h) - at } else { 0 }
+            l.seek(at + by, view)
+        }
         _ => l.seek(l.at(), view)
     }
+}
+
+/// How far to scroll to bring what stands `top` under the view's top, `tall` high, into a view
+/// `view` high: no further than it takes, and to the start of what doesn't fit.
+fn into_view(top: f32, tall: f32, view: f32) -> f32 {
+    let below = top + tall - view
+    if top < 0.0 { top } else if below > 0.0 { std.num.min<f32>(below, top) } else { 0.0 }
 }
 
 /// The rows built for a page that stands at `(row, within)`: those in the view and near it.
@@ -517,6 +543,9 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
     l.row = drawn.0
     l.within = drawn.1
     let again = resized
+    if l.ask is .Part(name, id) {
+        if tops.find_index({ o => o.0 == name }) is .Some(i) && w.rect_of(id) is .Some(at) { l.part = .Some((at.y - tops[i].1, at.h)) }
+    }
     if !(l.ask is .None) {
         l.tries += 1u32
         let (row, within) = l.spot(l.view)
@@ -525,6 +554,7 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
         let ready = true
         for i in a..b { if !l.known[i] { ready = false } }
         if l.ask is .Highlight(name) && l.highlight_in(name).is_none() { ready = false }
+        if l.ask is .Part(_, _) && l.part.is_none() { ready = false }
         l.row = row
         l.within = within
         if ready || l.tries > TRIES { l.ask = .None }
@@ -538,9 +568,7 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
     // What Tab went to is brought into view, now and no further than it takes.
     l.tabbed = false
     if w.tabbed_into(l.node) is .Some(at) {
-        let above = at.y - box.y
-        let below = at.y + at.h - box.y - box.h
-        let by = if above < 0.0 { above } else if below > 0.0 { std.num.min<f32>(below, above) } else { 0.0 }
+        let by = into_view(at.y - box.y, at.h, box.h)
         if by != 0.0 {
             l.ask = .None
             l.ease = .None

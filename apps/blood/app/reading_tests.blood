@@ -366,3 +366,134 @@ test "Tab comes into a scrolled page where the reader is" {
         assert r.scrolled() > 2000.0
     }
 }
+
+/// Goes to footnote `n` from where the page is. How far that scrolled it, and where the note is in the pane.
+fn Rig.to_note(mut r: Rig, n: u64) -> (f32, ui.Rect, f32) needs { ui.WindowHost, std.sys.Fs, Work } {
+    let pane = r.state().here().id
+    let from = r.scrolled()
+    r.update { mut g, mut s, mut tx => s.open_link(mut g, pane, "#fn-$n", mut tx) }
+    r.settle_down(6)
+    let none = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let view = r.presented(reader.scroll_key(pane)) ?? none
+    let at = r.presented(reader.note_key(pane, "$n")) ?? none
+    (r.scrolled() - from, ui.Rect.new(at.x, at.y - view.y, at.w, at.h), view.h)
+}
+
+/// A page with `before` paragraphs, then six references and as many footnotes, `lines` long.
+fn noted(before: u64, lines: u64) -> str {
+    let out = "# Top\n\n${"The tide came in.\n\n".repeat(before)}"
+    for i in 1..7 { out.push("See this[^$i].\n\n") }
+    for i in 1..7 { out.push("[^$i]: Note $i. ${"The tide came in over the flats. ".repeat(lines * 3)}\n\n") }
+    out
+}
+
+test "a footnote gone to is scrolled no further than it takes to show it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // All on the screen: nothing moves.
+        let r = reading_rig(dir, "short.md", noted(2, 1))?
+        let (by, at, _) = r.to_note(1)
+        assert by == 0.0 && at.h > 0.0
+        r.close()
+
+        // Its row isn't built yet: it comes in at the foot of the pane.
+        let r = reading_rig(dir, "long.md", noted(300, 6))?
+        defer r.close()
+        assert r.presented(reader.note_key(r.state().here().id, "2")).is_none()
+        let (by, at, view) = r.to_note(2)
+        assert by > view && at.h > 0.0 && (at.y + at.h - view).abs() < 1.0
+        // There, it stays put.
+        assert r.to_note(2).0 == 0.0
+        // One below comes up to the foot, and one above down to the top.
+        let (by, at, view) = r.to_note(6)
+        assert by > 0.0 && (at.y + at.h - view).abs() < 1.0
+        assert r.to_note(6).0 == 0.0
+        let (by, at, _) = r.to_note(1)
+        if by == 0.0 { assert at.y >= 0.0 } else { assert by < 0.0 && at.y.abs() < 1.0 }
+    }
+}
+
+test "the way back from a footnote is a link, underlined under the pointer" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", noted(1, 1))?
+        defer r.close()
+        let at = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        for e in tree(r, 1.0).elements {
+            if e.label == "Back to reference" && at.w == 0.0 {
+                assert e.role == "link"
+                at = ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32())
+            }
+        }
+        assert at.w > 0.0
+        let line = r.presented("${reader.note_key(r.state().here().id, "1")}/back/link/line") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert line.h == 1.0 && line.w == at.w && r.side_fill(line) is .None
+        r.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0)
+        r.frame(1.0)
+        assert r.side_fill(line).is_some()
+    }
+}
+
+test "a document that can't be read is one to a screen reader, and has its whole path in a tip when it's cut" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let long = "gone-${"a-long-name-".repeat(12)}.md"
+        for (name, cut) in [("${dir.path()}/$long", true), ("/gone.md", false)] {
+            let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [name.clone()])?
+            r.settle_down(5)
+            assert r.state().here().doc is .Some(d) && d.error.is_some()
+            assert tree(r, 1.0).elements.any({ e => e.role == "document" })
+            let at = r.presented("path/p") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+            assert at.w > 0.0
+            r.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0)
+            r.frame(1.0)
+            r.frame(1.0 / 60.0)
+            assert (r.state().tips.target != 0) == cut
+            assert !cut || r.state().tips.text.ends_with(long)
+            r.close()
+        }
+    }
+}
+
+test "code in parts has no line where they meet" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", "```\n${"let a = 1\n".repeat(150)}```\n", 4000.0)?
+        defer r.close()
+        assert r.state().here().doc is .Some(d) && d.doc.blocks.len() == 3
+        assert r.keyed("code") == 3 && r.keyed("edge") == 3
+        // The corners are the first's at the top and the last's at the foot.
+        assert r.keyed("top") == 1 && r.keyed("foot") == 1 && r.keyed("sides") == 3
+        let d: view ui.engine.Decl = r.scene.slab.v.decl
+        for i in 1..d.id.len() {
+            if d.parent[i] == ui.NO_NODE || d.id[d.parent[i].to_u64()].child("code") != d.id[i] { continue }
+            let at = r.scene.slab.shown.presented[i]
+            for q in r.sh.core.fb.quads {
+                let b = std.simd.f32x4.to_array(q.rect)
+                // Nothing outlines a part as a whole.
+                if (b[2] - at.w).abs() < 0.1 && (b[3] - at.h).abs() < 0.1 && (b[1] - at.y).abs() < 0.1 { assert std.simd.f16x4.to_array(q.border)[0].to_f32() == 0.0 }
+            }
+        }
+    }
+}
+
+test "a table's rows tell a screen reader no place" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n")?
+        defer r.close()
+        let sem = r.scene.a11y.curr
+        let rows: u64 = 0
+        for node in sem.nodes {
+            if std.text.from_utf8_lossy(sem.bytes[node.value_at.to_u64()..(node.value_at + node.value_len).to_u64()]) != "row" { continue }
+            rows += 1
+            assert node.pos_in_set == 0 && node.set_size == 0
+        }
+        assert rows == 3
+    }
+}

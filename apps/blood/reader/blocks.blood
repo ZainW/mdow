@@ -385,15 +385,20 @@ priv fn footnotes(c: Ctx, mut pen: kit.Pen, mut n: u64, notes: [doc.Footnote], w
     v.col("notes", ui.Box { w: .Fixed(width), gap: 6.0 }) { mut v =>
         v.col("top", ui.Box { pad: ui.Insets { bottom: 10.0 } }) { mut v => reader.blocks.slab(mut v, "rule", .Fill, .Fixed(1.0), rule) }
         for i in 0..notes.len() {
-            v.row("fn-${c.pane}-${notes[i].label}", ui.Box {}) { mut v =>
+            v.row(reader.note_key(c.pane, notes[i].label), ui.Box {}) { mut v =>
                 kit.line(mut v, "n", "${notes[i].label}.", small.st.body_type(400.0).tabular(), p.tertiary, .Fixed(28.0))
                 v.col("body", ui.Box { w: .Fixed(width - 56.0) }) { mut v =>
                     blocks(small, mut pen, mut n, notes[i].blocks, width - 56.0, p.secondary, depth, reader.BLOCK_GAP, mut v)
                 }
                 // Back to where it's referenced.
-                kit.line_aligned(mut v, "back", "↩", kit.sans(small.st.size, kit.MEDIUM).lh_pt(line), p.accent_text, .Fixed(28.0), .Right)
-                v.on_click(reader.Msg.Link("#fnref-${notes[i].label}"))
-                v.name("Back to reference")
+                let ty = kit.sans(small.st.size, kit.MEDIUM).lh_pt(line)
+                v.row("back", ui.Box { w: .Fixed(28.0), justify: .End }) { mut v =>
+                    v.stack("link", ui.Box { w: .Hug, h: .Fixed(line), style: v.style(ui.Style { radius: 3.0 }) }) { mut v =>
+                        kit.press(mut v, reader.Msg.Link("#fnref-${notes[i].label}"), "Back to reference", 0u8, "link")
+                        kit.face(mut v, "mark", "↩", ty, p.accent_text, p.accent_text)
+                        kit.hover_line(mut v, "line", ty, p.accent_text)
+                    }
+                }
             }
         }
     }
@@ -426,14 +431,16 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
     let r = p.r(8.0)
     let above: f32 = if top { r } else { 0.0 }
     let below: f32 = if bottom { r } else { 0.0 }
+    let whole_edge = top && bottom
     let well = v.style(ui.Style {
-        bg: .Some(p.well), border: .Some(p.line), border_w: 1.0, clip_children: true
+        bg: .Some(p.well), border: if whole_edge { .Some(p.line) } else { .None }, border_w: if whole_edge { 1.0 } else { 0.0 }, clip_children: true
         radii: .Some(ui.CornerRadii { tl: above, tr: above, br: below, bl: below })
     })
     let label: Option<str> = if top && id.is_some() { look.display_name(lang) } else { .None }
     let ty = st.code_type(st.code_size())
     let inner = std.num.max(widest(mut v, flat.text, ty) + 28.0, width)
     v.stack("code", ui.Box { w: .Fixed(width), style: well }) { mut v =>
+        if !whole_edge { part_edge(mut v, top, bottom, r, p) }
         v.col("lines", ui.Box {}) { mut v =>
             if label is .Some(name) {
                 v.row("strip", ui.Box { h: .Fixed(reader.CODE_STRIP), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
@@ -462,6 +469,25 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
         }
         v.input_pointer_only()
     }
+}
+
+/// The edge of a part of long code, which has none where it meets the next part: a line down each
+/// side, and at an end of the code the top or the foot of a box with its corners.
+priv fn part_edge(mut v: ui.View<reader.Msg>, top: bool, bottom: bool, r: f32, p: look.Palette) {
+    let side = v.style(ui.Style { bg: .Some(p.line) })
+    let cut = v.style(ui.Style { clip_children: true })
+    let tall = std.f32.ceil(r) + 1.0
+    let end = tall * 2.0 + 2.0
+    let whole = v.style(ui.Style { border: .Some(p.line), border_w: 1.0, radius: r, offset_y: if top { 0.0 } else { tall - end } })
+    v.col("edge", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if top { v.col("top", ui.Box { w: .Fill, h: .Fixed(tall), style: cut }) { mut v => reader.blocks.slab(mut v, "box", .Fill, .Fixed(end), whole) } }
+        v.row("sides", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween }) { mut v =>
+            reader.blocks.slab(mut v, "left", .Fixed(1.0), .Fill, side)
+            reader.blocks.slab(mut v, "right", .Fixed(1.0), .Fill, side)
+        }
+        if bottom { v.col("foot", ui.Box { w: .Fill, h: .Fixed(tall), style: cut }) { mut v => reader.blocks.slab(mut v, "box", .Fill, .Fixed(end), whole) } }
+    }
+    v.decorative()
 }
 
 priv fn padded(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
