@@ -311,3 +311,18 @@ test "a value is found by its key, out of its variants" {
     assert b.as_str() is .Some("x")
     assert d.lookup("c") is .None && text("a").lookup("a") is .None
 }
+
+// The same with `--fuzz`, which looks for bytes that reach new code.
+test "fuzz: a damaged message is read or refused" (seed: u64, mut t: std.Tape) {
+    let bytes = signal("/a", "com.example.Ledger", "Changed").with(any_values(mut t))?.encode(1)?
+    for _ in 0..1 + t.pick(6) { bytes[t.pick(bytes.len())] = t.pick(256).to_u8() }
+    let read: Option<Message> = (try Message.decode(bytes)).ok()
+    if read is .Some(back) && (try back.values()).ok() is .Some(values) { assert signature_of(values) == back.signature }
+}
+
+test "fuzz: random bytes under any signature are read or refused" (seed: u64, mut t: std.Tape) {
+    let bytes: Vec<u8> = [t.pick(256).to_u8() for _ in 0..t.pick(80)]
+    let codes = any_type(mut t, 3)
+    let values = unpack(bytes, codes, t.bool()) ?? []
+    assert values.is_empty() || signature_of(values) == codes
+}

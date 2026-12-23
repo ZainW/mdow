@@ -163,9 +163,11 @@ Round two of [the build lane](perf/build.md).
   part a frame draws with. Shaders already compiled when the program is built would cost nothing here.
 - **A first frame needn't wait for the card.** A painter on the processor shows the page while the card gets ready
   (`linux/paint_linux.c`): the window came in half the time, and any app on the toolkit could have that.
-- **ThreadSanitizer reports `std.sync.Channel` being freed.** `shared_dec` drops its count with `Release` and then
-  has an `Acquire` fence, which is right, but the sanitizer doesn't follow fences. An `AcqRel` decrement under
-  `--tsan` would keep the report clean.
+- **ThreadSanitizer reports `std.sync.Channel` and `std.sys.Waker` being freed.** `shared_dec` and `wake_cell_dec`
+  drop their count with `Release` and then have an `Acquire` fence, which is right, but the sanitizer doesn't
+  follow fences. An `AcqRel` decrement under `--tsan` would keep the report clean.
+- **`--guard` runs out of its own memory** (`arena_out_of_memory`) on a model search of a few hundred thousand states,
+  or takes over 25 minutes. `--asan` runs the same ones in seconds.
 
 ### Frames
 

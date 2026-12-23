@@ -74,3 +74,11 @@ test "a change shown is the change made, forwards and back" (seed: u64) {
             && add + del == fewest(source(old), source(new))
     }
 }
+
+// The same with `--fuzz`.
+test "fuzz: a change shown is the change made" (seed: u64, mut t: std.Tape) {
+    let old = any_file(mut t).replace("\r\n", "\n")
+    let new = any_file(mut t)
+    let (patch, _, _) = unified_diff("a.md", old, new)
+    assert patched(old, patch, false) == .Some(new.replace("\r\n", "\n"))
+}

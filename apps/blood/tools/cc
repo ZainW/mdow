@@ -3,6 +3,8 @@
 # - lld, because GNU ld refuses the standard library's archive in some dev test programs
 #   ("error adding symbols: bad value"). The system's lld, or else the one rustup ships.
 # - the folder wgpu-native is in, because test programs run from /tmp with a clean environment.
+# A test that only checks C with this doesn't link, and may take an unused flag for an error.
 . "${0%/*}/lld.sh"
-if command -v ld.lld >/dev/null 2>&1; then set -- -fuse-ld=lld "$@"; fi
-exec clang ${MDOW_RPATH:+"-Wl,-rpath,$MDOW_RPATH"} "$@"
+linker=
+if command -v ld.lld >/dev/null 2>&1; then linker=-fuse-ld=lld; fi
+exec clang --start-no-unused-arguments $linker ${MDOW_RPATH:+"-Wl,-rpath,$MDOW_RPATH"} --end-no-unused-arguments "$@"
