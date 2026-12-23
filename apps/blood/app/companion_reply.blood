@@ -651,23 +651,21 @@ priv fn table(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], columns: u64
     let total: f32 = 1.0
     for w in widths { total += w }
     let shown = std.num.min<f32>(total, width)
-    let frame = v.style(ui.Style { border: .Some(p.line), border_w: 0.5, radius: p.r(6.0), clip_children: true })
     v.stack("table", ui.Box { w: .Fixed(shown) }) { mut v =>
         v.describe(0u8, "table")
         let part = pen.part(v, l, "scroll", shown, total)
-        part.show(mut v) { mut v =>
-            v.col("frame", ui.Box { w: .Fixed(total), style: frame }) { mut v => table_rows(aligns, rows, widths, headed, p, mut pen, l, mut v) }
-        }
+        part.show(mut v) { mut v => table_rows(aligns, rows, widths, total, headed, p, mut pen, l, mut v) }
         part.fade(mut v, p.chrome, 24.0)
     }
 }
 
 fn cell_type(head: bool) -> kit.Type { kit.serif(SIZE, if head { 670.0 } else { 400.0 }).lh_pt(LINE).tabular() }
 
-priv fn table_rows(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], widths: [f32], headed: bool, p: look.Palette, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn table_rows(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], widths: [f32], total: f32, headed: bool, p: look.Palette, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let head = v.style(ui.Style { bg: .Some(p.well) })
     let line = v.style(ui.Style { bg: .Some(p.line) })
-    v.col("rows", ui.Box { w: .Hug, pad: ui.Insets.all(0.5) }) { mut v =>
+    let frame = v.style(ui.Style { border: .Some(p.line), border_w: 0.5, radius: p.r(6.0), clip_children: true })
+    v.col("rows", ui.Box { w: .Fixed(total), pad: ui.Insets.all(0.5), style: frame }) { mut v =>
         for r in 0..rows.len() {
             if r > 0 { v.rect("s$r", ui.Box { w: .Fill, h: .Fixed(0.5), style: line }); v.decorative() }
             let top = headed && r == 0
