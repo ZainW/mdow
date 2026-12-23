@@ -28,6 +28,8 @@ pub struct Desk {
     icons: str = ""
     /// The desktop was asked whether it's dark, and the first window waits for the answer.
     asked: bool = false
+    /// It said whether it is.
+    told: bool = false
     /// A window couldn't be given Mdow's fonts.
     fontless: bool = false
 }

@@ -8,6 +8,14 @@ priv const MARKS: [str; 64] = [
     "\\end{array}", "\\hat", "\\overline", "\\underbrace", "\\over", "\\color{red}", "\\textcolor", "\\hspace{", "1e9em", "-1pt", "\\tag{", "\\label", "\\big", "\\binom", "\\limits", "\\not", "\\phantom", "\\substack", "\\operatorname",
 ]
 
+/// A whole picture with nothing in it that isn't a number, or a reason.
+fn drawn_or_refused(got: Result<(str, f32), str>) -> bool {
+    match got {
+        .Ok((drawn, depth)) => drawn.starts_with("<?xml") && drawn.ends_with("</svg>\n") && !drawn.contains("NaN") && !drawn.contains("inf") && depth.is_finite()
+        .Err(why) => !why.is_empty()
+    }
+}
+
 test "any formula is drawn or refused" (seed: u64) {
     provide { std.sys.Host } {
         let .Some(font) = media.math_font() else { assert false; return }
@@ -15,10 +23,7 @@ test "any formula is drawn or refused" (seed: u64) {
             let tex = ""
             for _ in 0..t.pick(30) { tex.push(MARKS[t.pick(MARKS.len())]) }
             t.show("tex", tex)
-            match media.math_svg(font, tex, "#112233", 16.0, t.bool()) {
-                .Ok((drawn, depth)) => drawn.starts_with("<?xml") && drawn.ends_with("</svg>\n") && !drawn.contains("NaN") && !drawn.contains("inf") && depth.is_finite()
-                .Err(why) => !why.is_empty()
-            }
+            drawn_or_refused(media.math_svg(font, tex, "#112233", 16.0, t.bool()))
         }
     }
 }
@@ -26,6 +31,6 @@ test "any formula is drawn or refused" (seed: u64) {
 test "a mark a thousand times over is drawn or refused" {
     provide { std.sys.Host } {
         let .Some(font) = media.math_font() else { assert false; return }
-        for m in MARKS { let _ = media.math_svg(font, m.repeat(1000), "#112233", 16.0, true) }
+        for m in MARKS { assert drawn_or_refused(media.math_svg(font, m.repeat(1000), "#112233", 16.0, true)) }
     }
 }

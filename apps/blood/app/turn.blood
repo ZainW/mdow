@@ -24,7 +24,7 @@ priv fn measure(mut r: ui.app.Runner<u64, Event>, mut g: Desk) needs { std.sys.F
 priv fn dress(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Channel<Option<desktop.Look>>) -> bool needs { ui.WindowHost, std.sys.Clock } {
     if g.asked {
         g.asked = false
-        if looks.recv_timeout(DARK_NS) is .Ok(said) { g.shared.suit(said) }
+        if looks.recv_timeout(DARK_NS) is .Ok(said) { g.told = g.shared.suit(said) }
     }
     for s in mut g.windows {
         // One that opens again is a new window to the toolkit.

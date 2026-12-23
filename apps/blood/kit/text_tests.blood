@@ -31,6 +31,44 @@ fn lines(l: kit.Laid, text: str) -> str {
 
 fn body() -> kit.Type { kit.reading(16.0, 400.0).lh_pt(25.0) }
 
+test "a paragraph's levels cross spans and reorder each wrapped line" {
+    provide { ui.WindowHost } {
+        let text = "אב (abc) 12 גד\nabc אב"
+        let spans = [kit.Span { from: 6, to: 9, ty: body().weighted(700.0), color: ui.Color.clear(), link: 1u32 }]
+        let .Some(l) = laid(text, spans, body(), kit.Wrap { width: 300.0 }) else { return }
+        assert l.rows.len() == 2 && l.rows[0].rtl && !l.rows[1].rtl
+        assert l.rows[0].x > 100.0 && l.rows[1].x == 0.0
+        assert l.segs[0].level == 1u8 && l.segs[0].to == 18
+        let link = l.segs.find_index({ s => s.from == 6 }) ?? l.segs.len()
+        assert link < l.segs.len() && l.segs[link].level == 2u8
+        assert spans[l.segs[link].span.to_u64()].link == 1u32
+        let .Some(w) = laid("אב abc 123 abc 123", [], body(), kit.Wrap { width: 75.0 }) else { return }
+        assert w.rows.len() > 1 && w.rows[1].rtl
+    }
+}
+
+test "visual positions reverse within Hebrew; copied ranges stay logical" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "text", .Light, .Headless {})
+        defer sh.close()
+        assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+        let scene = ui.Scene.open<Msg>(256, 400.0, 300.0)
+        let text = "abc אבג 12"
+        let result = false
+        for _ in 0..3 {
+            scene.invalidate()
+            let _ = scene.step_host_with(0u8, mut sh, { _, mut v =>
+                let l = kit.lay(mut v, text, [], body(), kit.Wrap { width: 300.0 })
+                let a = kit.place_of(mut v, text, [], body(), l, 6).0
+                let b = kit.place_of(mut v, text, [], body(), l, 8).0
+                let rects = kit.rects_of(mut v, text, [], body(), l, 6, 8)
+                result = b < a && kit.index_at(mut v, text, [], body(), l, b, 1.0) == 8 && rects.len() == 1 && rects[0].1 == b && rects[0].2 == a
+            })
+        }
+        assert result
+    }
+}
+
 test "a short last word brings another down with it" {
     provide { ui.WindowHost } {
         let text = "How Mdow runs it"
@@ -38,6 +76,26 @@ test "a short last word brings another down with it" {
             assert lines(l, text) == "How Mdow|runs it"
             assert std.f32.abs(l.tall - 46.0) < 0.01
         }
+    }
+}
+
+test "a greedy paragraph leaves a short last line that others break again to fill" {
+    provide { ui.WindowHost } {
+        let text = "one two three four five six seven eight nine ten eleven twelve thirteen on"
+        let short: u64 = 0
+        for width in [120.0f32, 150.0f32, 180.0f32, 210.0f32, 240.0f32, 270.0f32, 300.0f32, 330.0f32] {
+            let .Some(even) = laid(text, [], body(), kit.Wrap { width }) else { return }
+            let .Some(greedy) = laid(text, [], body(), kit.Wrap { width, greedy: true }) else { return }
+            assert greedy.rows.len() == even.rows.len()
+            // No line of it has room for the word after.
+            for i in 1..greedy.rows.len() {
+                let next = word(text, greedy.rows[i].from)
+                let .Some(more) = laid(" $next", [], body(), kit.Wrap { width: 1000.0 }) else { return }
+                assert greedy.rows[i - 1].w + more.width > width - 0.5
+            }
+            if greedy.rows[greedy.rows.len() - 1].from != even.rows[even.rows.len() - 1].from { short += 1 }
+        }
+        assert short > 0
     }
 }
 
@@ -81,7 +139,7 @@ test "an object stands on the baseline and makes room for itself" {
 fn pictured(mut v: ui.View<Msg>, image: ui.ImageId) {
     let thing = [kit.Span { from: 2, to: 4, ty: body(), color: kit.hex(0u32), object: .Some(kit.Object { w: 40.0, up: 30.0, down: 10.0, image }) }]
     v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        let _ = kit.rich(mut v, "p", "a xx b", thing, body(), kit.hex(0u32), 300.0)
+        let _ = kit.para_with(mut v, "p", "a xx b", thing, body(), kit.hex(0u32), kit.Wrap { width: 300.0 })
     }
 }
 
@@ -116,36 +174,15 @@ test "the machine's own fonts have all the document's looks" {
     }
 }
 
-fn texels(n: u64) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
-    for _ in 0..n * 4 { out.push_byte(200u8) }
-    out
-}
-
-test "pictures go to the window once, keep their place when changed and are freed when let go" {
+test "the glyph for a broken picture goes to the window once, and only when it's wanted" {
     provide { ui.WindowHost } {
         if ui.host_capabilities().is_empty() { return }
-        let sh = ui.Window.open(40.0, 30.0, "pictures", .Light, .Headless {})
+        let sh = ui.Window.open(40.0, 30.0, "glyph", .Light, .Headless {})
         defer sh.close()
-        let p = kit.Pictures {}
-        assert !p.put("bad", texels(3), 2, 2)
-        assert p.put("a", texels(4), 2, 2) && p.put("b", texels(4), 2, 2) && p.put("c", texels(4), 2, 2)
-        assert p.id("a").is_none()
-        p.sync(mut sh)
-        let (a, b, c) = (p.id("a"), p.id("b"), p.id("c"))
-        assert !a.is_none() && !b.is_none() && a != b && b != c
-        p.sync(mut sh)
-        assert p.id("a") == a
-        assert p.put("a", texels(6), 3, 2)
-        p.sync(mut sh)
-        assert !p.id("a").is_none()
-        p.drop("a")
-        assert p.id("a").is_none() && p.id("b") == b && p.id("c") == c && p.len() == 2
-        p.keep({ k => k == "c" })
-        p.sync(mut sh)
-        assert !p.has("b") && p.id("c") == c
-        p.close(mut sh)
-        assert p.len() == 0
+        let b = kit.BrokenPicture {}
+        assert !b.sync(mut sh)
+        b.want()
+        assert b.sync(mut sh) && !b.sync(mut sh)
     }
 }
 
@@ -161,4 +198,14 @@ test "a double click's word keeps its apostrophe and leaves quotes and dashes" {
     assert word("at example.com.", 5) == "example.com" && word("3.14, or 3,000", 1) == "3.14" && word("3.14, or 3,000", 10) == "3,000"
     assert word("a  b", 1) == "  " && word("(a)", 0) == "(" && word("naïve café", 8) == "café"
     assert word("end.", 3) == "." && word("", 0) == ""
+}
+
+test "a part fades at an end by how much is beyond it" {
+    let part = kit.Part { key: "p", w: 100.0, inner: 130.0, x: 0.0 }
+    assert part.fades() == (0.0, 1.0)
+    part.x = 7.5
+    assert part.fades() == (0.5, 1.0)
+    part.x = 30.0
+    assert part.fades() == (1.0, 0.0)
+    assert kit.Part { key: "p", w: 100.0, inner: 100.0, x: 0.0 }.fades() == (0.0, 0.0)
 }

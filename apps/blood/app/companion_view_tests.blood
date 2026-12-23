@@ -374,3 +374,168 @@ test "tab_goes_round_the_companion_as_it_does_in_rust" {
         assert r.has_focus("companion-new-chat")
     }
 }
+
+/// Whether each reply's copy button shows, the oldest first.
+fn Rig.copies(r: Rig) -> Vec<bool> { [x.2 > 0.5 for x in r.side_shown() if x.1.starts_with("Copy Response")] }
+
+test "the_pointer_shows_the_copy_button_of_its_reply_only" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ =>
+            s.companion.conversation = companion.conversation.Conversation.new()
+            for words in ["First words", "Second words", "Third words"] {
+                s.companion.conversation.append_user_message("Go on")
+                s.companion.conversation.begin_request(0)
+                s.companion.conversation.apply(.Delta(words.clone()), 0)
+                s.companion.conversation.apply(.Done("x"), 0)
+            }
+        }
+        for _ in 0..3 { r.frame(0.1) }
+        // The latest has its own at all times.
+        assert r.copies() == [false, false, true]
+        for (words, shown) in [("First words", [true, false, true]), ("Second words", [false, true, true]), ("Go on", [false, false, true])] {
+            let at = r.text_at(words) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+            r.pointer_move(at.x + 5.0, at.y + 5.0)
+            for _ in 0..3 { r.frame(0.1) }
+            assert r.copies() == shown
+        }
+    }
+}
+
+test "a_setup_command_copies_and_its_button_stays_as_it_is" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.companion.status = .Some(companion.types.RuntimeStatus { availability: .Missing }) }
+        r.frame(0.1)
+        let before = r.side_shown()
+        assert r.click("companion-copy-command-0")
+        r.frame(0.1)
+        assert r.state().companion_panel.copied is .Some(_)
+        assert r.side_shown() == before
+    }
+}
+
+test "the_composers_picker_stands_over_its_button_and_in_the_window" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut tx => mdow.companion_picker.open(mut s, .Composer, mut tx) }
+        for _ in 0..4 { r.frame(0.2) }
+        let button = r.presented("companion-model") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let panel = r.presented("companion-picker/at/panel") ?? r.presented("panel") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        // There's no room for it from the button's start, so it ends where the button does.
+        assert button.x + 300.0 > 1092.0 && (panel.x + panel.w - button.x - button.w).abs() < 1.0
+        assert (panel.y + panel.h - (button.y - 6.0)).abs() < 1.0
+    }
+}
+
+/// The tip that comes up when the pointer rests `x` points into the row called `key`.
+fn Rig.tip_on(mut r: Rig, key: str, x: f32) -> str needs { ui.WindowHost, std.sys.Fs, Work } {
+    let at = r.presented(key) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    r.pointer_move(at.x + x, at.y + 10.0)
+    r.frame(1.0)
+    r.frame(0.1)
+    let t = r.state().tips.clone()
+    let out = if t.target != 0 && !t.quiet { t.text.clone() } else { "" }
+    r.pointer_move(5.0, 5.0)
+    r.frame(1.0)
+    assert r.state().tips.target == 0
+    out
+}
+
+test "a_model_with_a_cut_name_says_it_whole" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        let long = "A model whose name goes on for longer than the picker has any room for"
+        r.update { mut _, mut s, mut tx =>
+            s.companion.models.options[1].name = long.clone()
+            mdow.companion_picker.open(mut s, .Composer, mut tx)
+        }
+        for _ in 0..4 { r.frame(0.2) }
+        assert r.tip_on("companion-pick-0", 30.0) == ""
+        assert r.tip_on("companion-pick-1", 30.0) == long
+    }
+}
+
+test "a_mention_with_cut_words_says_the_one_under_the_pointer" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let name = "notes about something that needs a long name"
+        let inner = "a folder with a long name/and another inside it"
+        std.sys.Fs.make_dir_all("$dir/$inner")?
+        std.sys.write_text("$dir/$inner/$name.md", "# Notes\n")?
+        std.sys.write_text("$dir/nob.md", "# Nob\n")?
+        for (typed, wanted) in [("@nob", ["", ""]), ("@notes", ["$name.md", inner])] {
+            let r = companion_window()?
+            defer r.close()
+            r.update { mut _, mut s, mut _ =>
+                s.tabs[0].folder = .Some(dir.clone())
+                s.tabs[0].scan = .Some(data.files.scan_folder(dir))
+            }
+            r.in_field(true)
+            r.write(typed)
+            for _ in 0..3 { r.frame(0.2) }
+            let row = r.presented("companion-mention-0") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+            assert [r.tip_on("companion-mention-0", 40.0), r.tip_on("companion-mention-0", row.w - 20.0)] == wanted
+        }
+    }
+}
+
+test "attached_documents_stand_in_one_line_that_scrolls_sideways" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        let keys = ["companion-chip-tag:/docs/a rather long name $i.md" for i in 0..5]
+        r.update { mut _, mut s, mut _ =>
+            s.companion.conversation.tags.clear()
+            for i in 0..5 { s.companion.conversation.add_tag(companion.types.ContextTag.new("/docs/a rather long name $i.md")) }
+        }
+        for _ in 0..3 { r.frame(0.1) }
+        let line = r.presented("companion-tags") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let first = r.presented(keys[0]) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let last = r.presented(keys[4]) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert line.h == 34.0 && first.x == line.x + 12.0 && first.y == last.y && last.x > line.x + line.w
+        // Down it stays; sideways it goes to its end, 12 points after the last.
+        let (x, y) = (first.x + 30.0, first.y + 10.0)
+        r.wheel(x, y, 0.0, 80.0)
+        r.frame(0.1)
+        assert (r.presented(keys[0]) ?? first).x == first.x
+        r.wheel(x, y, 50.0, 0.0)
+        r.frame(0.1)
+        assert ((r.presented(keys[0]) ?? first).x - (first.x - 50.0)).abs() < 0.6
+        r.wheel(x, y, 5000.0, 0.0)
+        r.frame(0.1)
+        let end = r.presented(keys[4]) ?? first
+        assert (end.x + end.w + 12.0 - line.x - line.w).abs() < 0.6
+        // Without them it's back at its start for the next.
+        r.update { mut _, mut s, mut _ => s.companion.conversation.tags.clear() }
+        r.frame(0.1)
+        r.frame(0.1)
+        assert r.state().companion_panel.tags.x == 0.0
+    }
+}
+
+test "tab_brings_an_attached_document_into_view" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ =>
+            s.companion.conversation.tags.clear()
+            for i in 0..5 { s.companion.conversation.add_tag(companion.types.ContextTag.new("/docs/a rather long name $i.md")) }
+        }
+        r.in_field(true)
+        let line = r.presented("companion-tags") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        // Back from the message, the last document's button is next.
+        r.companion_key(.Tab, ui.Mods { shift: true })
+        r.frame(0.1)
+        let key = "companion-chip-tag:/docs/a rather long name 4.md-remove"
+        assert r.has_focus(key)
+        let at = r.presented(key) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert at.x >= line.x && at.x + at.w <= line.x + line.w + 0.5
+    }
+}

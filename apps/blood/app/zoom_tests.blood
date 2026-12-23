@@ -52,6 +52,19 @@ test "pictures_open_large_step_and_close" {
         assert mdow.frame.cursor(r.scene, r.state()) == ui.PointerCursor.Pointer
         r.enlarge(a)
         assert r.presented(kit.IMAGE_ZOOM_KEY).is_some()
+        // The bar holds its four buttons and the line between them, each an element of its own.
+        let elements = tree(r, 1.0).elements
+        let bar = ""
+        for e in elements {
+            if e.label != "Zoom out" { continue }
+            let own = e.path.len()
+            while e.path.byte(own - 1) != 0x2F { own -= 1 }
+            bar = e.path[0..own].clone()
+        }
+        let held: u64 = 0
+        for e in elements { if e.path.starts_with(bar) { held += 1 } }
+        // Three icons and a number are in the buttons.
+        assert !bar.is_empty() && held == 9
         // Its place in the page is kept.
         assert r.presented("${a.id()}-open").is_some()
         r.tap(.Right)

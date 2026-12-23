@@ -240,9 +240,6 @@ pub fn Rows.visible(l: kit.Rows) -> (u64, u64) {
     (first, end)
 }
 
-/// The row at the top of the view.
-pub fn Rows.top_row(l: kit.Rows) -> u64 { l.visible().0 }
-
 fn Rows.want(mut l: kit.Rows, ask: kit.Ask) {
     l.ask = ask
     l.moves += 1
@@ -459,8 +456,8 @@ priv fn Rows.spot_for(l: kit.Rows, ask: kit.Ask, view: f32) -> (u64, i64) {
             l.seek(top + units(y - std.num.max<f32>((view - tall) / 2.0, 0.0)), view)
         }
         .Show(_) => {
-            let (at, foot) = (l.at(), top + units(h))
-            l.seek(if top < at || h > view { top } else if foot > at + units(view) { foot - units(view) } else { at }, view)
+            let at = l.at()
+            l.seek(at + units(into_view(pt(top - at), h, view)), view)
         }
         .Part(_, _) => {
             let at = l.at()
@@ -473,11 +470,12 @@ priv fn Rows.spot_for(l: kit.Rows, ask: kit.Ask, view: f32) -> (u64, i64) {
     }
 }
 
-/// How far to scroll to bring what stands `top` under the view's top, `tall` high, into a view
-/// `view` high: no further than it takes, and to the start of what doesn't fit.
+/// How far to scroll to bring what starts `top` past a view's start, `tall` long, into a view `view`
+/// long: no further than it takes. What doesn't fit stays when it fills the view, and otherwise
+/// comes in by the end that is out. Rune's `scroll_edge::reveal`; it goes for sideways too.
 fn into_view(top: f32, tall: f32, view: f32) -> f32 {
     let below = top + tall - view
-    if top < 0.0 { top } else if below > 0.0 { std.num.min<f32>(below, top) } else { 0.0 }
+    if top <= 0.0 && below >= 0.0 { 0.0 } else if top < 0.0 { top } else if below > 0.0 { below } else { 0.0 }
 }
 
 /// The rows built for a page that stands at `(row, within)`: those in the view and near it.
@@ -623,6 +621,14 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
             l.put(l.at() + units(by))
             l.tabbed = true
             again = true
+        }
+        // And in what scrolls sideways round it.
+        for a in l.across.clone() {
+            if !(a.most > 0.0) { continue }
+            let .Some(part) = w.rect_of(a.id) else { continue }
+            let middle = at.y + at.h / 2.0
+            if middle < part.y || middle >= part.y + part.h { continue }
+            if l.move_across(a.name, a.index, into_view(at.x - part.x, at.w, part.w)) { again = true }
         }
     }
     if w.preference() is .Instant {
@@ -828,11 +834,4 @@ fn Rows.drag_bar(mut l: kit.Rows, y: f32, press: bool, now: u64) {
 /// The cursor the pointer should have over the page.
 pub fn Rows.cursor(l: kit.Rows) -> ui.PointerCursor {
     match l.under { .Page => ui.PointerCursor.Default, .Text => ui.PointerCursor.Text, .Link(_, _, _) => ui.PointerCursor.Pointer }
-}
-
-/// Where the link under the pointer goes, for a tip.
-pub fn Rows.link_under(l: kit.Rows) -> Option<str> {
-    let .Link(name, index, link) = l.under else { return .None }
-    let .Some(i) = l.texts.find_index({ t => t.name == name && t.index == index }) else { return .None }
-    if link.to_u64() < l.texts[i].links.len() { .Some(l.texts[i].links[link.to_u64()].to.clone()) } else { .None }
 }

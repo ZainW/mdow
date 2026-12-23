@@ -336,7 +336,7 @@ priv fn weigh(mut rgba: Vec<u8>, weights: [u8]) {
 }
 
 /// What a worker needs to do a job: files, and the network for a remote one.
-pub bundle Works = { std.sys.Fs, Web }
+pub bundle Works = { std.sys.Fs, std.sys.Env, Web }
 
 /// Does `job` and adds what comes of it to `out`.
 pub fn run(move job: Job, mut out: Vec<Landed>) needs { Works } {

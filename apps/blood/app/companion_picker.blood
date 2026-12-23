@@ -136,6 +136,8 @@ priv const MOST: f32 = 378.0
 priv const SEARCH: f32 = 44.0
 priv const ROW: f32 = 26.0
 priv const HEADING: f32 = 26.75
+/// The room a model's name has without a tick after it.
+const NAME: f32 = WIDTH - 28.0
 
 priv fn send(move m: Msg) -> mdow.Msg { mdow.Msg.Companion(.Picker(move m)) }
 
@@ -161,8 +163,10 @@ pub fn overlay(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     }
     let state = kit.Panel { open: true, anchor }
     let up = target == .Composer
+    // Over the composer's button from its start, or to its end where that leaves no room, and under
+    // Settings' to its end.
     let look = kit.PanelLook {
-        label: "Models", width: WIDTH, side: if up { .Above } else { .Below }, align: .End
+        label: "Models", width: WIDTH, side: if up { .Above } else { .Below }, align: if up { .Start } else { .End }
         gap: 6.0, min_h: SEARCH + 1.0 + std.num.min<f32>(tall, MOST - SEARCH - 1.0), max_h: MOST, pad: 0.0
     }
     kit.panel(mut v, kp, "companion-picker", state, look, send(.Close)) { mut v => body(s, target, list, std.num.min<f32>(tall, MOST - SEARCH - 1.0), p, mut v) }
@@ -196,7 +200,7 @@ priv fn body(s: mdow.App, target: companion.PickerFor, list: [Choice], tall: f32
                     kit.line(mut v, "t", c.provider, kit.sans(11.0, 500.0), p.tertiary, .Fill)
                 }
             }
-            row(c, i, i == lit, c.value == now, p, mut v)
+            row(s, c, i, i == lit, c.value == now, p, mut v)
             if c.value.is_none() {
                 v.col("after", ui.Box { w: .Fill, h: .Fixed(9.0), pad: ui.Insets.xy(2.0, 4.0) }) { mut v => mdow.companion_messages.hairline("rule", p, mut v) }
             }
@@ -204,13 +208,16 @@ priv fn body(s: mdow.App, target: companion.PickerFor, list: [Choice], tall: f32
     }
 }
 
-priv fn row(c: Choice, i: u64, lit: bool, now: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+priv fn row(s: mdow.App, c: Choice, i: u64, lit: bool, now: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     let st = v.style(kit.Skin { fill: if lit { p.on_elevated.selected } else { ui.Color.clear() }, hover: p.hover, press: p.selected, ink: p.text }.style(p.r(4.0), true))
+    let ty = kit.sans(12.5, 400.0)
+    let cut = kit.width_of(mut v, c.name, ty) > NAME - (if now { 20.0 } else { 0.0 })
     v.row(row_key(i), ui.Box { w: .Fill, h: .Fixed(ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
         kit.press(mut v, send(.Choose(c.value.clone())), c.name, if now { ui.CHECKED } else { 0u8 }, "option")
         // The search keeps the keyboard; its arrows walk the list.
         v.pointer_only()
-        kit.line(mut v, "name", c.name, kit.sans(12.5, 400.0), p.text, .Fill)
+        kit.line(mut v, "name", c.name, ty, p.text, .Fill)
         if now { kit.icon(mut v, "check", kit.icons.CHECK, 12.0, p.accent) }
     }
+    if cut { mdow.companion_messages.tip(s, c.name, mut v) }
 }

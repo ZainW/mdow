@@ -475,7 +475,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     }
     s.speak(mut tx)
     if s.companion.poll(now) { changed = true }
-    if mdow.companion_view.sync(mut s, now, mut tx) { changed = true }
+    if mdow.companion_view.sync(mut s, now, g.reduced_motion, mut tx) { changed = true }
     if s.companion.due(now) is .Some(at) { tx.wake_at(at) }
     // The scroll bars of what is on screen go a while after the last scroll.
     let front = s.front()

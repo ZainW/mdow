@@ -4,30 +4,8 @@ The parts of Rune and rune-kit that Mdow uses, drawn on Blood's `ui`. Port a scr
 reading its Rust, finding each call in the tables below, and writing what the right column says.
 What has no answer yet is under [Gaps](#gaps): don't work around those quietly, say so.
 
-`kit.gallery.main` draws the controls headlessly. The `window` and `floats` pages show both
-themes side by side; `sheet`, `quick-open`, and `image-zoom` take a theme argument.
-
-```sh
-cd apps/blood
-mkdir -p /tmp/opencode/mdow-controls
-BLOOD_CC="$PWD/tools/cc" MDOW_RPATH="$PWD/pkg/ui/linux/third_party/wgpu/lib" \
-  blood build kit.gallery.main -o /tmp/opencode/mdow-controls/gallery
-/tmp/opencode/mdow-controls/gallery /tmp/opencode/mdow-controls/window.png \
-  kit/assets/fonts kit/assets/mdow-icons.ttf window
-magick parity/docs/pictures/dusk.png -depth 8 rgba:/tmp/opencode/mdow-controls/dusk.rgba
-/tmp/opencode/mdow-controls/gallery /tmp/opencode/mdow-controls/image-dark.png \
-  kit/assets/fonts kit/assets/mdow-icons.ttf image-zoom /tmp/opencode/mdow-controls/dusk.rgba dark
-```
-
-The same program draws a page of a document, and times a long one:
-
-```sh
-/tmp/opencode/mdow-controls/gallery --reading out.png light    # or dark
-/tmp/opencode/mdow-controls/gallery --time 20000               # rows
-```
-
-For a dark settings or Quick Open sample, pass `sheet "" dark` or `quick-open "" dark`
-after the icon font. Run `tools/test.sh kit pkg/desktop pkg/ui --all-reaching` from `apps/blood`.
+Run `tools/test.sh kit` from `apps/blood` for its tests, and see it drawn with the app's own scenes:
+`bin/mdow --snap out.png --scene settings README.md`.
 
 ## How a view is put together
 
@@ -60,23 +38,18 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 
 and before the first frame of each window, `kit.register_fonts(mut sh, fonts_dir, icons_ttf)`.
 
-## Theme (`theme.blood`, `rex_themes.blood`)
+## Theme (`theme.blood`)
 
 | Rust | Blood |
 |---|---|
-| Mdow `Palette::get(dark)`, `p.kit()` | `look.Palette.get(dark).kit()` in the app; `kit.Pal.new(dark)` is the kit fallback |
-| `theme::pal_for(dark, id)` | `kit.pal_for(dark, id)` |
-| `Pal::from_rex(t)`, `rex_themes::THEMES` | `kit.Pal.from_rex(t)`, `kit.rex.THEMES` (41, with `kit.rex.id(i)`, `kit.rex.name(i)`) |
-| `theme_options(dark)` | `kit.theme_options(dark)` → `Vec<kit.ThemeOption>` |
+| Mdow `Palette::get(dark)`, `p.kit()` | `look.Palette.get(dark).kit()` |
 | `p.paper`, `p.text`, `p.line`, … (every field) | the same names on `kit.Pal` |
-| `p.scrim()`, `p.merged_line()` | `p.scrim()`, `p.merged_line()` |
-| `p.label_colors("#hex")` | `kit.parse_hex(s)` then `p.label_colors(color)` → `(fill, ink)` |
+| `p.scrim()` | `p.scrim()` |
 | `k.c.border_focus` | `p.focus()` (accent at 55%) |
-| `k.c.success.bg` / `.border` (and warning, danger, info) | `p.state_bg(p.green)`, `p.state_border(p.green)` |
 | `hex("#A64B26")`, `c.alpha(a)`, `a.mix(b, t)`, `c.luminance()` | `kit.hex(0xA64B26)`, `kit.alpha(c, a)`, `kit.mix(a, b, t)`, `kit.luminance(c)` |
-| `shade(a)`, `glow(a)` | `kit.shade(a)`, `kit.glow(a)` |
+| `shade(a)` | `kit.shade(a)` |
 | `rune::color::over(top, bottom)` | `kit.over(top, bottom)` |
-| `HEADER_HEIGHT`, `GUTTER`, `CARD_RADIUS`, `SHEET_RADIUS`, `READING_WIDTH`, `ACTION_HEIGHT`, `CHROME_HEIGHT`, `BAR_HEIGHT`, `TRAFFIC_LIGHTS_WIDTH` | `kit.HEADER_HEIGHT` and so on, the same numbers (`TRAFFIC_LIGHTS_WIDTH` is 8: this build is Linux's) |
+| `GUTTER`, `CHROME_HEIGHT` | `kit.GUTTER`, `kit.CHROME_HEIGHT` |
 | `k.radius.xs/sm/md/lg/xl` | `kit.RADIUS_XS` 4, `_SM` 6, `_MD` 8, `_LG` 10, `_XL` 12 |
 
 Colours are `ui.Color`, linear like Rune's, so `mix` and `over` give Rune's numbers.
@@ -100,8 +73,7 @@ Colours are `ui.Color`, linear like Rune's, so `mix` and `over` give Rune's numb
 
 A `kit.Type` is a value like `TextStyle`; `ty.font()` is the `ui.Font` for a raw `ui.Style`.
 Weights fall to the nearest of 400, 500, 600, 700. The face slots start at 16 (`kit.FACE_SANS`,
-`FACE_MONO`, `FACE_SERIF`, `FACE_READING`, `FACE_CODE`, `FACE_ICONS`); your own fonts start at
-`kit.FACE_FREE`. Call `set_reading_fonts` when the person picks a font and for each window opened;
+`FACE_MONO`, `FACE_SERIF`, `FACE_READING`, `FACE_CODE`, `FACE_ICONS`). Call `set_reading_fonts` when the person picks a font and for each window opened;
 then raise `RowsLook.sizing`, since every height changes.
 
 A character a font lacks comes from Inter, then from DejaVu Sans, Noto Sans, Noto's two symbol
@@ -118,9 +90,9 @@ Sans Math. In code each takes whole cells. Nothing has to be asked for.
 | `.truncate_head()` | `kit.line_head(mut v, key, s, ty, c, width_pt)` |
 | `.truncate_middle()` | `kit.line_middle(mut v, key, s, ty, c, width_pt)` |
 | `.wrap()` | `kit.para(mut v, key, s, ty, c, width_pt)` → its height |
-| `.wrap().max_lines(n)` | `kit.para_clamped(mut v, key, s, ty, c, width_pt, n)` |
+| `.wrap().max_lines(n)` | `kit.para_with(..., kit.Wrap { width, max_lines: n })` |
 | `.wrap_anywhere()`, `.hanging_indent(pt)` | `kit.para_with(..., kit.Wrap { width, anywhere: true, hang: pt })` |
-| `rich(s, spans)`, `Span::new(range).color(c).font(f)` | `kit.rich(mut v, key, s, spans, ty, c, width_pt)` with `kit.Span { from, to, ty, color }` |
+| `rich(s, spans)`, `Span::new(range).color(c).font(f)` | `kit.para_with(mut v, key, s, spans, ty, c, kit.Wrap { width })` with `kit.Span { from, to, ty, color }` |
 | `.pill(range, PillStyle)` | `kit.Span { bg: fill, pad: 3.0, .. }`: the chip takes that room either side |
 | `Span::bg(c, pad)`, markdown's inline code and marks | `kit.Span { bg: fill, halo: 3.0, .. }`: the chip reaches that far and takes none |
 | `.baseline_offset(pt)` (small raised or lowered text) | `kit.Span { raise: pt, .. }`, below zero to lower it |
@@ -140,6 +112,8 @@ point into a byte and a byte into a word.
 
 Paragraphs wrap as Rune's do, without a last line of one short word (its "pretty" wrap); code and
 `single` text don't. `Laid.width` is the widest line; `Laid.right` is how far right the words reach.
+`Laid.segs` run left to right across the screen, keeping their original byte ranges for copying.
+On Linux the text host needs FriBidi's headers and library to resolve paragraph directions.
 
 ## A long page (`rows.blood`, `page.blood`, `pen.blood`, `selection.blood`)
 
@@ -203,24 +177,21 @@ The rules:
 | `select_all`, `clear` | `sel.select_all(pane)`, `sel.clear()` |
 | `.not_copied(range)`, cells of a table's row | `kit.Piece { uncopied: [range], .. }`, `kit.Piece { beside: true, .. }` (a tab before it) |
 | `.scroll_x()` on wide code or a table | `let part = pen.part(v, l, key, width, inner)`, then `part.show(mut v) { mut v => .. }` with `pen.text` inside |
+| `.scroll_x()` on a row of controls | keep a `kit.Strip`: `kit.strip(mut v, strip, key, width, height, inner, send) { mut v => .. }`, `strip.apply(slide, calm)` when it's told, and `strip.after_draw(mut scene, id)` once a frame; draw again while that's true |
+| `scroll_edge_fade` | `part.fade(mut v, ground, 24.0)` after `part.show`, both in one stack |
+| `.reveal(0.18)` on a growing text | keep a `kit.Reveal` for it, `words.grow(was, text, arriving, now, calm, mut newest)` when it changes, and `pen.fade(0, words.shown(now))` before drawing it; draw until `newest + kit.REVEAL` |
 
 A wheel, Page Up and Down, Space, the arrows, Home and End, the scroll bar, double, triple and
 shift clicks, dragging past an edge and links are all the list's; the app gets no word of them but
 the acts above. `kit.PageInk` holds the colours of what it draws over the texts. Blood blends in
 linear light and Rune in sRGB: take translucent colours from `look.Palette`, which allows for it.
 
-## Pictures (`pictures.blood`)
+## Pictures
 
-| Rust | Blood |
-|---|---|
-| `Image::from_rgba(..)` kept by the app | `pictures.put(key, move rgba, w, h) -> bool` on a `kit.Pictures`: straight-alpha RGBA, false when it's the wrong length. The same key again takes the new one's place |
-| dropping the `Image` | `pictures.drop(key)`, `pictures.keep({ key => still_wanted(key) })`, `pictures.close(mut sh)` with the window |
-| the upload | `pictures.sync(mut sh)` in the loop before each frame. Each picture goes up once |
-| `image(&img).radius(r).border(1.0, c)` | `kit.picture(mut v, key, pictures.id(name), ui.Size { w, h }, r, c)` |
-| a picture on a line of text | `pictures.id(name)` as a `kit.Object`'s `image` |
-
-Images belong to a window: keep a `kit.Pictures` for each. `id` is `ui.ImageId.none()` until the
-picture has been through `sync`, and drawing that draws nothing.
+Documents' pictures are uploaded by `media.Media`. The kit has one of its own, Rune Kit's glyph for a
+picture that can't be shown (`broken_picture.blood`): keep a `kit.BrokenPicture` for each window,
+call `.want()` when something shows it and `.sync(mut sh)` before each frame, then draw it with
+`kit.broken_picture(mut v, broken, key, alt, ty, color, width)`.
 
 ## Icons (`icon.blood`, `icons.blood`)
 
@@ -285,52 +256,26 @@ control's action in `mdow.Msg`. Give the action back to the state in the handler
 | Rune | Blood |
 |---|---|
 | `TextEdit::new(text)`, `.text`, `.focused` | `kit.TextEdit.new(text)`, `.text`, `.focused`; also `.replace_text(text)`, `.replace_text_recorded(text)`, `.set_selection(from, to)` and `.selection()` (directional byte offsets in the setters) |
-| `TextInput::new(edit)` | `kit.text_edit(mut v, p, key, kit.Field { label, placeholder, width, … }, edit, wrap)`. Specify width in points for the caret to stay visible. `kit.text_edit_with` takes a last callback for focused `v.on_key` bindings |
+| `TextInput::new(edit)` | `kit.text_edit_with(mut v, p, key, kit.Field { label, placeholder, width, … }, edit, wrap, keys)`. Specify width in points for the caret to stay visible. `keys` declares `v.on_key` bindings for while it has the keyboard; `kit.on_key_held` binds one whatever modifiers are held |
 | `.on_edit`, `.on_change`, `tx.focus(field, …)` | In the handler `edit.apply(move act)` returns `kit.Edited { changed, copy }`. Queue the clipboard write if `copy` is nonempty. Focus the target with `cmds.focus(kit.text_edit_id(parent_id, key))`; the field sends `EditKind.Focus` for both focus and blur |
 | `SecretInput::empty`, `.as_secure_edit()` | `kit.SecretInput.empty()`, `kit.secret_input(…, secret, wrap)`, `secret.apply(move act)`. Use `secret.with_text` only when the handler needs the token; the display, accessibility value and clipboard never contain it |
-| `rune::text_input`, `auto_grow` | `kit.editor(…, edit: kit.TextEdit, kit.EditorLook { width, min_rows, max_rows, … }, wrap)`; `kit.editor_height` gives the clamped height |
+| `rune::text_input`, `auto_grow` | `kit.editor(…, edit: kit.TextEdit, kit.EditorLook { width, min_rows, max_rows, … }, wrap)` |
 | `TabStrip`, `TabDragState` | `kit.tab_strip(mut v, kit.TabLook.of(p), key, items, active_id, drag, width, trailing, wrap)`, `kit.TabDrag.new()`, `drag.apply(act)`; handle `TabDone.Select/Close/Reorder` (indices) and `TabDone.New` |
 | `scroll_tab_into_view` | `drag.reveal(index, kit.tab_layout(width, count, trailing, drag.width_lock))` when the app opens or selects a tab |
 | `SplitPane::horizontal` | `kit.split_pane(mut v, p, key, ratio, kit.split_limits(width, min_first, min_second), wrap, first, second)` |
 | `SplitDragState`, `PanelEdge` | `kit.SplitDrag.new()`, `kit.panel_edge(mut v, p, key, value, kit.EdgeLook { label, handle, … }, wrap)`; `drag.apply(act, value, limits)` returns `EdgeWidth` (`Restore` includes the press value) |
-| `ImageZoom`, `Preview` | `kit.ImageZoom.new()`, `.reset()`, `.view()`, `.gliding()`, `.poll(now_ns)`; `kit.image_preview(mut v, p, photo_key, label, image_id, natural_size, zoom, reduced_motion, wrap)`; `zoom.apply(act)` gives `ZoomDone` for close/previous/next |
+| `ImageZoom`, `Preview` | `kit.ImageZoom.new()`, `.reset()`, `.shown`, `.gliding()`, `.poll(now_ns)`; `kit.image_preview(mut v, p, photo_key, label, image_id, natural_size, zoom, reduced_motion, wrap)`; `zoom.apply(act)` gives `ZoomDone` for close/previous/next |
 | `PopupMenu`, `PopupItem` | `kit.PopupMenu.at(x, y)` or `.under(rect)`; `menu.push(kit.PopupItem.new(id, title))`; `kit.popup_menu(mut v, p, key, label, menu, minimum_width, wrap)`; `menu.apply(act)` returns `PopupDone.Picked(id)` or `.Closed` |
-| `.popup_menu_under`, pointer menu | `kit.opens` or `kit.opens_at_pointer` sends the actual control/point rect; store a `PopupMenu.under(rect)` in the app in response |
-| `FindBar` | `kit.find_bar(mut v, p, key, query, kit.FindLook { width, current, count, … }, wrap)` sends `FindAct.Edit`, `.Step`, `.Close`. Pass `.status: .Some(text)` to override the count |
-| Settings dropdown and `.picker` | `kit.dropdown` / `kit.select` with `kit.Dropdown { name, shown, … }` sends the button's anchor. Populate a `kit.PopupMenu.under(anchor)` using `.push(item)` |
-| `Dialog`, `Popover`, `.content_key`, `.layer_box` | `kit.dialog` / `kit.sheet` / `kit.panel`; declare last and name the content and its focus targets by their stable keys. Quick Open is `DialogLook { width: 600, top: .Some(72), .. }` |
-| Settings stepper | `kit.stepper` with `StepperLook`; store `kit.Stepper.new()`, step through `.apply(act)` or `.poll(now_ns, less_enabled, more_enabled)`, and schedule `.due()` for repeats |
-| `Switch`, `Checkbox`, `SegmentedControl`, `Keybind` | `kit.switch` (or `kit.switch_with` for custom theme knob and track), `kit.checkbox`, `kit.segmented`, `kit.keycaps` |
-| `Tree`, `TreeItem`, `TreeModel`, `TreeSelectCause` | Store and flatten the app's own tree, then `kit.tree_row` over the visible `kit.TreeItem`s in a `v.scroll`. `RowAct.Select { pointer, index }` distinguishes which kind of selection moved; the app handles expand/open/menu |
-| `RadioGroup`, `Disclosure`, custom pickers and result rows | `kit.segmented` for fitted radio strips, `kit.disclosure` or `kit.list_row` for custom themes and rows. `kit.list_position` and `kit.tree_key` give keyboard navigation from the current row |
+| `.popup_menu_under` | `kit.opens` sends the control's rect; store a `PopupMenu.under(rect)` in the app in response |
+| `Popover`, `.content_key`, `.layer_box` | `kit.panel`; declare it last and name the content and its focus targets by their stable keys |
+| `Keybind` | `kit.keycaps` |
 | `score_combobox_match` | `kit.score_combobox_match(lowercase_query, option_text)` |
 | `ToastStack` | `kit.Toasts.new()`; `.show(text, seconds, now_ns)` replaces the current text, `.apply(.Page { visible, now })` pauses/resumes, `.due()` is an absolute deadline, `.poll(now_ns)` expires the text, `kit.toasts(mut v, p, toasts)` draws it |
-| `.help`, `.shortcut` | `kit.tip(mut v, tips, text, keys, wrap)` on the control, `tips.apply(move act)` in the handler, `kit.tips(mut v, p, tips)` last in the root stack. Schedule a redraw at `tips.due(now_ns)` for the 500 ms delay; neighbouring visible tips have a 300 ms skip window |
+| `.help`, `.shortcut` | `kit.tip(mut v, tips, text, keys, wrap)` on the control, `tips.apply(move act)` in the handler, `kit.help_tip(mut v, look, tips)` last in the root stack |
 | `.on_key` on the window | `v.on_window_key { e => .Some(Msg.Key(e)) }` at the root. `ui.KeyPress` carries `key`, `mods`, and `repeat`; focused and scoped bindings run first |
 
-`kit.Field` is shared with the older `text_input` convenience function. `text_input` lets Blood
-own the selection; Mdow's searches and token field use the app-owned state above.
-
-### Which calls each screen uses
-
-The layout and text tables above apply to the `El` builders in all of these files. For focus
-and scroll effects use the corresponding `mdow.Tx` methods; keep model changes in the screen
-handler and wrap a typed action in the screen's message.
-
-| Rune file | Control and effect calls |
-|---|---|
-| `ui.rs` | `TabStrip`, item/trailing action and `tab_into_view` → `tab_strip`, `TabItem`, `TabDone.New` and `TabDrag.reveal`. `SplitPane`, `PanelEdge`, range steps and cancellation → `split_pane`, `panel_edge`, `SplitDrag.apply`. `FindBar` and match status → `find_bar`, `FindLook` and `FindAct`. `IconButton` → `chrome_button`. `PopupMenu`/`Menu::from_popup_menu`, help/shortcuts and toast → `popup_menu`, `tip`, `Toasts`. Window keys → `on_window_key`; `.live_region` → `Window.a11y_announce`. `on_drop_files` is below. The app owns native window chrome, window focus and drag requests. |
-| `sidebar.rs` | File/outline `Tree`, `TreeItem`, `TreeStyle` and selection causes → `TreeItem`, `tree_row`, `tree_key` and `RowAct`; caller flattens/expands the tree. `virtual_rows`/`scroll_to_row` → `ui.VList` and scroll effects. Filter/clear → `text_edit` and `Field.clear`; `Button` and tablist chrome → `chrome_button` and scoped bindings. File menus → `opens_at_pointer` and `popup_menu`. |
-| `quick_open.rs` | Plain `TextInput`/leading icon/type → `text_edit_with` and `Field`; Up/Down/Return → focused keys, `list_position` and scroll-to-item. `Dialog`/scrim/layer → `dialog`; rows and pointer selection → `list_row`, `on_input` and a selected index. `score_combobox_match` → the kit function of that name; app owns filename ranking, Notion and command results. |
-| `folder_search.rs` | Filter/clear → `text_edit` and `Field.clear`; spinner → `spinner`; result/section action → `list_row` or `tree_row`, rich spans for matched text, `list_position` and `ui.VList` for stable selection/scroll. Starting/stopping the search and taking the result to a document are app work. |
-| `sheets.rs` | `Dialog`/scrim/background press/on-close → `dialog` (560 pt, radius 14, 48 pt caller-drawn header). `Switch`/custom track → `switch`/`switch_with`, `SegmentedControl` → `segmented`, dropdown `PopupMenu::picker` → `dropdown` and `PopupMenu.picker`, `drag_repeat_after` → `stepper` and `Stepper.due/poll`, `Keybind` → `keycaps`. Copy and announcements go to the window loop. |
-| `themes.rs` | `TextInput`, `RadioGroup`, `Disclosure`, `Button` → `text_edit_with`, `list_row` or fitted `segmented`, `disclosure` and `action_button`. Hover/press temporary preview → `on_input` and selection in the app; `wake_at` → `Tx.wake_at`. Draw swatches with `v.rect` and method-supplied colors. |
-| `welcome.rs` | Skinned `Button` with custom leading/trailing slots → styled `v.row` with `kit.press` and `kit.icon`, or `action_button`/`chrome_button` for standard slots. `scroll`, wrapping recent actions and truncated paths → `v.scroll`, separate rows and `line_middle`. Open commands stay in the app. |
-| `zoom.rs` | `Preview`, `ImageZoom`, `.pixels` and `.matched` → `image_preview`, `ImageZoom.apply/poll`, `Window.upload_image` and `View.shared`. Escape/fit, previous/next and focus restoration belong to the zoom action handler. |
-| `notion/settings.rs` | Secure `TextInput`/`SecretInput` → `secret_input`, `SecretInput`, the exact field key and `EditAct.Focus`. Use a focused/global Return binding for submit, `action_button` for connect/disconnect, and desktop URL opening for Get a Token. Token storage and validation are app effects. |
-| `companion/view.rs` | Auto-grow `rune::text_input` → `editor`, `editor_height`, `TextEdit` and `EditAct`. Context tags/copy/icon/stop actions → `v.row`, `press`, `icon` or `chrome_button`; `Callout`, `Disclosure`, `Spinner` → styled column, `disclosure`, `spinner`. Link/diff/Markdown rows use reader blocks and `kit.rows`; `scroll_wide`, `scroll_xy`, and anchored scroll use the reader's scroll handling. Help, submenu and copied notice use `tip`, `menu` and `toasts`. Key repeat uses host repeat bits or the app's timer. |
-| `companion/picker.rs` | `Popover`/`anchor_key` → `panel` from `opens`' anchor; `TextInput` → `text_edit_with`; checked rows/scroll and active item → `list_row`, `list_position`, focus keys and caller scroll-to-item; ranking → `score_combobox_match`. |
-| `companion/settings.rs` | Agent/provider `PopupItem`/`PopupMenu`/`menu_label` → `PopupItem`, `PopupMenu`, `dropdown` and app-owned ID/label mapping. Status and wrapping copy are kit text. |
+The app's own controls (switches, steppers, segments, the find bar, the file tree) are drawn in `app/`,
+and its buttons in `look/button.blood`.
 
 ### Linux services
 
@@ -389,20 +334,6 @@ Each of these is something a person would notice.
   so opening a local path cannot use portal OpenFile. Local file drops are Wayland only and
   accept UTF-8 local `file:` URIs. Without a D-Bus session, the station lock prevents a second
   instance but cannot relay its arguments; Mdow's app-owned socket has its own contract.
-
-### Reference captures
-
-Compare the `window` page to Rune's `files`, `search`, `split`, `themes`, `notion-connect`,
-and `companion-demo`. The reference trees have 28 pt tabs, a 7 pt split handle, 8/10 pt
-sidebar/companion handles, 26 pt file rows, 24 pt search hits, and a 224 × 28 pt file filter.
-The gallery illustrates the controls independently of their screen-owned layouts.
-
-The `sheet` samples compare the Settings header, 560 pt surface, segmented control, stepper,
-dropdown, and 36 × 16 pt switch in both themes. The `quick-open` samples use the reference's
-600 pt width, 72 pt top inset, 30.75 pt field, and 36 pt rows. Their shorter list is fixture
-content. `image-zoom` uses the Rune fixture image at 640 × 360 pt, centered at 100%, with the
-169 × 32 pt toolbar inset 12 pt from the bottom. The gallery has no underlying document to
-show through the scrim. Dark overlays and selection washes render somewhat brighter in Blood.
 
 ## Traps
 

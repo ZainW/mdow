@@ -151,7 +151,7 @@ test "twenty thousand rows build only the ones near the view" {
     let took = r.settle()
     assert took < 6
     assert near(r.top(0, 12_000), 0.0)
-    assert r.a.sides[0].list.top_row() == 12_000
+    assert r.a.sides[0].list.visible().0 == 12_000
     assert r.w.node_count() < 400
 }
 
@@ -271,11 +271,11 @@ test "a jump to the middle glides, from two views away at most, and lands on the
     r.a.sides[0].list.scroll_center(300)
     let _ = r.frame(16)
     // By rows: how far down the page they are changes as they turn out lower than the guess of 30.
-    let from = r.a.sides[0].list.top_row()
+    let from = r.a.sides[0].list.visible().0
     let was = from
     let frames: u64 = 0
     while r.frame(16) && frames < 100 {
-        let now = r.a.sides[0].list.top_row()
+        let now = r.a.sides[0].list.visible().0
         assert now >= was
         was = now
         frames += 1
@@ -489,7 +489,6 @@ test "a link opens on a click, once, and not after a drag" {
     let r = rig([move s], 600.0)
     r.send(.Move { x: 5.0, y: 10.0 })
     assert r.a.sides[0].list.cursor() == ui.PointerCursor.Pointer
-    assert r.a.sides[0].list.link_under() == .Some("guide.md")
     r.send(.Down { x: 5.0, y: 10.0 })
     assert r.a.followed == ""
     r.send(.Up { x: 5.0, y: 10.0 })

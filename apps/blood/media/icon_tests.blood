@@ -1,0 +1,56 @@
+namespace media
+
+priv fn compressed(w: u8, four: bool, stream: [u8]) -> Vec<u8> {
+    let file: Vec<u8> = Vec.filled(70, 0u8)
+    file[2] = 1
+    file[4] = 1
+    file[6] = w
+    file[7] = 2
+    file[10] = 1
+    file[12] = if four { 4 } else { 8 }
+    file[14] = (48 + stream.len()).to_u8()
+    file[18] = 22
+    file[22] = 40
+    file[26] = w
+    file[30] = 4
+    file[34] = 1
+    file[36] = file[12]
+    file[38] = if four { 2 } else { 1 }
+    file[54] = 2
+    file[63] = 255
+    file[68] = 255
+    file.push_bytes(stream)
+    file
+}
+
+test "ico_cur_type_tie_break_rle8_and_mask_size_validation" {
+    let file = compressed(2, false, [0, 2, 1, 0, 1, 0, 0, 0, 2, 0, 0, 1, 0, 0, 0, 0, 128, 0, 0, 0])
+    let .Ok(image) = icon(file) else { assert false; return }
+    assert image.pixels == [0u8,255,0,0, 0,255,0,255, 0,0,0,0, 0,255,0,255]
+    file[2] = 2
+    assert icon(file).is_ok()
+    file[14] -= 1u8
+    assert icon(file).is_err()
+    file[14] = 0
+    assert icon(file).is_err()
+}
+
+test "RLE4 alternates nibbles and absolute runs are word padded" {
+    let .Ok(i) = icon(compressed(5, true, [5, 1, 0, 0, 0, 5, 16, 16, 16, 0, 0, 1])) else { assert false; return }
+    assert i.pixels[0] == 255 && i.pixels[5] == 255 && i.pixels[16] == 255
+    assert i.pixels[21] == 255 && i.pixels[24] == 255
+    assert icon(compressed(3, false, [0, 3, 0, 1, 0, 0, 0, 1])).is_ok()
+}
+
+test "compressed icons refuse oversized dimensions, truncated commands and runs crossing the edge" {
+    let file = compressed(2, false, [2, 0, 0, 1])
+    for i in 0..file.len() { assert icon(file[..i]).is_err() }
+    for i in 26..30 { file[i] = 255 }
+    assert icon(file).is_err()
+    file[29] = 127
+    assert icon(file).is_err()
+    let bad: Vec<Vec<u8>> = [[], [2], [2, 0], [3, 0, 0, 1], [0, 2, 1], [0, 2, 3, 0, 0, 1], [0, 2, 0, 2, 0, 1], [0, 0, 0, 0, 1, 0, 0, 1], [1, 2, 0, 1]]
+    for stream in bad { assert icon(compressed(2, false, stream)).is_err() }
+    assert icon(compressed(5, true, [0, 5, 0, 0, 0])).is_err()
+    assert icon(compressed(3, false, [0, 3, 0, 1, 0])).is_err()
+}

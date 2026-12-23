@@ -16,7 +16,6 @@ pub fn SecretInput.new(text: str) -> SecretInput {
 pub fn SecretInput.empty() -> SecretInput { SecretInput.new("") }
 pub fn SecretInput.is_empty(s: SecretInput) -> bool { s.edit.text.is_empty() }
 pub fn SecretInput.with_text<T>(s: SecretInput, use_: str -> T) -> T { use_(s.edit.text) }
-pub fn SecretInput.replace_text(mut s: SecretInput, text: str) { s.edit.replace_text(text) }
 pub fn SecretInput.set_selection(mut s: SecretInput, from: u64, to: u64) { s.edit.set_selection(from, to) }
 
 pub fn SecretInput.apply(mut s: SecretInput, move act: EditAct) -> Edited {
@@ -28,10 +27,6 @@ pub fn SecretInput.apply(mut s: SecretInput, move act: EditAct) -> Edited {
 
 /// Stable focus target relative to the current draw scope, also used with `Cmds.focus`.
 pub fn text_edit_id(scope: ui.Id, key: str) -> ui.Id { scope.child(key).child("f") }
-
-pub fn text_edit<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, edit: TextEdit, wrap: (move EditAct) -> Msg) {
-    text_edit_with(mut v, p, key, f, edit, wrap) { mut _ => }
-}
 
 /// Binds `key` on the node declared last whatever is held with it, as a handler hears it in Rune
 /// that looks at the key alone. `msg` is told whether Command is, which opens in a new tab.
@@ -66,13 +61,17 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
     let sel = e.selection()
     let composing = !e.preedit.is_empty()
     let at = if composing { sel.from + e.preedit.len() } else { e.caret }
-    let caret_x = edit_x(mut v, words, shown, e.secret, at, f.ty)
+    let mixed = !e.secret && needs_bidi(shown)
+    let laid = if mixed { lay(mut v, shown, [], f.ty, Wrap { width: inner, single: true }) } else { Laid {} }
+    let origin = if mixed && !laid.rows.is_empty() && laid.rows[0].rtl { std.num.max<f32>(0.0, inner - laid.width - 2.0) } else { 0.0 }
+    let caret_x = if mixed { origin + place_of(mut v, shown, [], f.ty, laid, at, e.upstream && !composing).0 } else { edit_x(mut v, words, shown, e.secret, at, f.ty) }
     let span = kit.width_of(mut v, shown, f.ty)
     let scroll = clamp(if caret_x < e.scroll { caret_x } else { std.num.max<f32>(e.scroll, caret_x + 2.0 - inner) }, 0.0, std.num.max<f32>(0.0, span + 2.0 - inner))
     let edge_a = edit_x(mut v, words, shown, e.secret, sel.from, f.ty) - scroll
     let edge_b = edit_x(mut v, words, shown, e.secret, if composing { at } else { sel.to }, f.ty) - scroll
     let hit: u64 = if v.input_request is .Some(r) && r.key == id.bits {
-        line_hit(mut v, words, shown, e.secret, r.event.x - lead + scroll, f.ty)
+        if mixed { index_at(mut v, shown, [], f.ty, laid, r.event.x - lead + scroll - origin, 0.0) }
+        else { line_hit(mut v, words, shown, e.secret, r.event.x - lead + scroll, f.ty) }
     } else { 0 }
     // Whoever draws a plain field's box shows that it has the keyboard.
     let frame = if f.plain { ui.Style {} } else {
@@ -113,13 +112,14 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
             }
             // Words that fit need nothing round them to cut them off.
             let fits = wide + 2.0 <= inner
-            if fits { paint_line(mut v, p, line, lead) }
+            let marked = Range { from: sel.from, to: if composing { at } else { sel.to } }
+            if fits { paint_line(mut v, p, line, lead, laid, origin, marked) }
             if f.icon is .Some(glyph) { kit.icon(mut v, "i", glyph, f.icon_size, p.secondary) }
             if !fits {
                 let clip = v.style(ui.Style { clip_children: true })
                 v.row("words", ui.Box { w: .Fill, h: .Fixed(f.height), style: clip }) { mut v =>
                     v.decorative()
-                    paint_line(mut v, p, line, 0.0)
+                    paint_line(mut v, p, line, 0.0, laid, origin, marked)
                 }
             }
         }
@@ -133,7 +133,7 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
                 .Down { button: .Left, clicks } if !composing => .Some(EditKind.Press { at: hit, clicks, extend: ev.mods.shift })
                 .Move if e.pressed && !composing => .Some(EditKind.Drag { at: hit })
                 .Up { button: .Left } | .Cancel => .Some(EditKind.Release)
-                .Key { key: k, .. } if !composing => line_key(e, k, ev.mods)
+                .Key { key: k, .. } if !composing => line_key(e, k, ev.mods, laid)
                 _ => .None
             }
             if action is .Some(kind) { .Send(wrap(EditAct { kind: kind.clone(), seen: scroll })) } else { .Pass }
@@ -167,9 +167,17 @@ priv struct EditLine {
 }
 
 /// Paints `l` in the open group, which has no child yet, `x` in from its edge.
-priv fn paint_line<Msg>(mut v: ui.View<Msg>, p: Pal, l: EditLine, x: f32) {
+priv fn paint_line<Msg>(mut v: ui.View<Msg>, p: Pal, l: EditLine, x: f32, laid: Laid, origin: f32, marked: Range) {
     let lh = l.ty.line_height()
-    if l.composing {
+    if !laid.rows.is_empty() {
+        let left = x + origin - l.scroll
+        if l.composing {
+            for (_, a, b) in rects_of(mut v, l.text, [], l.ty, laid, marked.from, marked.to) {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left + a, l.y + lh - 2.0, b - a, 1.0), fill: p.text })
+            }
+        }
+        paint_laid(mut v, l.text, [], l.ty, p.text, laid, left, l.y, if l.composing { Range {} } else { marked }, p.selection())
+    } else if l.composing {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + l.from, l.y + lh - 2.0, l.to - l.from, 1.0), fill: p.text })
     } else if l.selected {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + l.from, l.y, l.to - l.from, lh), fill: p.selection() })
@@ -177,6 +185,7 @@ priv fn paint_line<Msg>(mut v: ui.View<Msg>, p: Pal, l: EditLine, x: f32) {
     if l.caret is .Some(at) {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + at, l.y, 1.5, std.f32.round(lh)), fill: p.text })
     }
+    if !laid.rows.is_empty() { return }
     let _ = v.paint_text(l.text, ui.PaintText {
         at: ui.Rect.new(x, l.y, l.wide, lh), shift_x: -l.scroll, color: if l.empty { p.tertiary } else { p.text }, font: l.ty.font()
     })
@@ -236,12 +245,56 @@ priv fn put_line(sel: Range, text: str, typed: bool) -> Option<EditKind> {
     .Some(.Put { from: sel.from, to: sel.to, text: move clean, typed })
 }
 
-priv fn line_key(e: TextEdit, k: ui.KeyIn, mods: ui.Mods) -> Option<EditKind> {
+/// A logical byte shared by two runs may have two screen positions. Keep
+/// which side the arrow reached so the next step continues across the join.
+fn visual_move(e: TextEdit, l: Laid, right: bool, word: bool, extend: bool) -> Option<EditKind> {
+    let at = e.caret
+    let i = l.segs.len()
+    for j in 0..l.segs.len() {
+        let s = l.segs[j]
+        if at < s.from || at > s.to { continue }
+        i = j
+        if (if e.upstream { at > s.from } else { at < s.to }) { break }
+    }
+    if i == l.segs.len() { return go_to(extend, e.anchor, caret_step(e.text, at, right)) }
+    let pos = at
+    loop {
+        let s = l.segs[i]
+        let forward = right == (s.level & 1u8 == 0u8)
+        if forward && pos < s.to {
+            let caret = std.num.min(s.to, if word { word_after(e.text, pos) } else { caret_step(e.text, pos, true) })
+            if caret == s.to { return .Some(.SelectUpstream { anchor: if extend { e.anchor } else { caret }, caret }) }
+            return go_to(extend, e.anchor, caret)
+        }
+        if !forward && pos > s.from {
+            return go_to(extend, e.anchor, std.num.max(s.from, if word { word_before(e.text, pos) } else { caret_step(e.text, pos, false) }))
+        }
+        let edge = if right { i + 1 == l.segs.len() } else { i == 0 }
+        if edge || l.segs[if right { i + 1 } else { i - 1 }].line != s.line {
+            let ahead = right != l.rows[s.line.to_u64()].rtl
+            let row = l.rows[s.line.to_u64()]
+            let dest = if ahead { row.to } else { row.from }
+            return go_to(extend, e.anchor, if dest == at { caret_step(e.text, at, ahead) } else { dest })
+        }
+        i = if right { i + 1 } else { i - 1 }
+        let next = l.segs[i]
+        pos = if right == (next.level & 1u8 == 0u8) { next.from } else { next.to }
+    }
+}
+
+priv fn line_key(e: TextEdit, k: ui.KeyIn, mods: ui.Mods, laid: Laid) -> Option<EditKind> {
     let sel = e.selection()
     let word = if std.os.macos() { mods.opt } else { mods.cmd }
     let edge = std.os.macos() && mods.cmd
     let before = if edge { 0 } else if word && !e.secret { word_before(e.text, e.caret) } else { caret_step(e.text, e.caret, false) }
     let after = if edge { e.text.len() } else if word && !e.secret { word_after(e.text, e.caret) } else { caret_step(e.text, e.caret, true) }
+    if !laid.segs.is_empty() && !edge && (k is .Left || k is .Right) {
+        let right = k is .Right
+        if !mods.shift && !sel.is_empty() && !word {
+            return go_to(false, e.anchor, if right == laid.rows[0].rtl { sel.from } else { sel.to })
+        }
+        return visual_move(e, laid, right, word, mods.shift)
+    }
     match k {
         // The host sends the space bar as a key, and never as text.
         .Space if !mods.cmd && !mods.ctrl && !mods.opt => put_line(sel, " ", sel.is_empty())

@@ -66,6 +66,68 @@ runs, strokes, pictures and clips), which is where such a painter would stand.
 
 What we found slow or missing in the compiler, the standard library and the toolkit, for its authors.
 
+### Building on Arch Linux (Blood 0.0.19)
+
+[Build and install measurements](perf/build.md) and [each change tried](perf/build.tsv).
+
+`blood --self-profile build mdow.main --release` with an empty store and object cache at
+`9677885` spent 520.5 of 604.8 seconds in Clang, compiling 278 objects. This was during heavy
+contention. The other stages included 2.0 s importing 645 files, 32.0 s checking and specialising
+the reachable code, 8.1 s writing receipts, 2.3 s closing the graph, 27.2 s emitting 16,402 units
+(9.3 s generating LLVM IR), and 8.8 s linking, including the five Linux C files. With
+`BLOOD_QUERY_PROFILE=1` the query wave reported 17,069 checks and 17,767 instance passes.
+The per-worker times overlap. Parsing is included in import.
+
+`blood --self-profile check mdow` with a fresh store after `22503f2` read 916 files.
+Of 18.0 s, 11.1 went to the query wave (17,406 checks, 6,454 retries), 4.7 to opening the
+store and 1.5 to import. These are individual profiles, not estimates of how long a build
+usually takes.
+
+On that tree, `blood check mdow` repeated all 17,406 checks for each invocation: clean,
+unchanged and after a one-line edit. `BLOOD_QUERY_PROFILE=1` showed `path=overlay edits=44351`
+each time and the store stayed below 1 MB. `blood check` without a selector wrote a 290 MB
+store and then checked zero and one definitions respectively. It cost 607 billion instructions
+up front (34,715 checks) against 186 billion scoped, then 0.137 and 2.407 billion against
+184 and 185 billion. For repeated checks use the workspace command. A reusable cache for a
+package selection would avoid the extra cold work without claiming the whole workspace passed.
+
+The 152-test run (`tools/test.sh mdow`, in-process LLVM) compiled 166 objects. The unchanged
+run recompiled none but still took 182 billion instructions. Editing the sidebar changed
+one check and compiled one object, with 814 pages and 56,712 blobs read and 329 billion
+instructions in total. `BLOOD_QUERY_PROFILE=1 BLOOD_TEST_PROFILE=1` shows both counts.
+
+With `BLOOD_QUERY_PROFILE=1 BLOOD_TEST_PROFILE=1`, an unchanged release reported
+`artifact miss=none`, then `hits=278 misses=0 compiled=0` and `native_stage jobs=0`.
+It still spent 0.54 s closing the graph, 0.92 s in emit and 1.12 s linking (2.97 s total).
+Changing `see its outline` to `see its headings` in `app/sidebar.blood` checked one definition
+and compiled one object. It read 810 pages and 2,875 blobs, retried 187 queries and produced
+a 7,783,750-byte link plan. Of 17.07 s, 4.20 went to checks, 7.71 to emit (2.88 publishing),
+1.14 to Clang and 2.28 to linking. Reporting why `prove_native_inputs` declines a receipt
+would help distinguish a change in native inputs from a toolchain it can't track.
+
+With all 278 objects cached, letting Blood find Rustup's `ld.lld` reduced the median from
+19.585 to 18.449 billion instructions over five alternating builds. It also dropped 668,663
+bytes of unreferenced names in `.blood_blame`. Decoding the offsets in `.rodata` as in
+`compiler/llvm/runtime/trap_sites.blood` gave the same 13,975 owner/location pairs and
+45 owner/expression pairs with both linkers. The overall executable shrank by 830,504 bytes.
+
+`compiler/emit/libllvm/locate.blood` checks Debian's multiarch and versioned LLVM directories.
+Arch puts the library in `/usr/lib/libLLVM.so.23.1`, also named `/usr/lib/libLLVM.so`. Check
+those paths too, keeping the version and symbol checks when loading it. `BLOOD_TEST_CC=libllvm`
+alone still falls back to Clang when Blood can't find the library.
+
+The GNU release already used packed relative relocations, section garbage collection and symbol
+stripping. It kept 972,713 bytes of `.blood_blame` for diagnostics. `nm -S --size-sort` on
+the first release's object files showed 1,157,294 bytes of lexer code and 2,602,316 bytes of
+`std` code before linking. Three large instances stand out: `ui.app.close_live_slot` (50 KB),
+`Vec.swap_remove` (49 KB) and `Vec.swap` (48 KB). Check the cost of emitting moves for large
+window slots. These are object sizes, so some of the code may be discarded at link time.
+
+Mdow asks `wgpu-native` for Vulkan and supplies WGSL. In the unstripped library, the union
+of text symbol ranges for GLES, glow, EGL, GLSL input/output and SPIR-V input was 927,091 bytes.
+That's a rough estimate for a narrower build. It excludes SPIR-V output, which Vulkan needs.
+We haven't changed or rebuilt that library.
+
 ### Frames
 
 [Results for all three builds](perf/frames.md) and [each change tried](perf/frames.tsv).

@@ -1,0 +1,38 @@
+/// Against Rune's `scroll/x.rs`: which turns of the wheel move a strip, and how far.
+namespace kit
+
+fn turn(dx: f32, dy: f32, precise: bool, shift: bool) -> Option<kit.Slide> {
+    slide_of(ui.InputEvent { kind: .Wheel { dx, dy, precise }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 100.0, 24.0), mods: ui.Mods { shift }, time_ns: 1 }, 300.0)
+}
+
+test "a strip takes what goes sideways, and a mouse's wheel only with shift" {
+    assert turn(0.0, 36.0, false, false).is_none() && turn(0.0, 20.0, true, false).is_none()
+    assert turn(5.0, 20.0, true, false).is_none()
+    assert turn(20.0, 5.0, true, false) is .Some(a) && a.dx == 20.0 && !a.glides
+    assert turn(0.0, 36.0, false, true) is .Some(b) && b.glides && (b.dx - 120.0).abs() < 0.01
+}
+
+test "a strip follows two fingers at once and stops at its ends" {
+    let s = kit.Strip {}
+    s.apply(kit.Slide { dx: 40.0, glides: false, most: 300.0, now: 1 }, false)
+    assert s.x == 40.0
+    s.apply(kit.Slide { dx: 400.0, glides: false, most: 300.0, now: 1 }, false)
+    assert s.x == 300.0
+    s.apply(kit.Slide { dx: -900.0, glides: false, most: 300.0, now: 1 }, false)
+    assert s.x == 0.0
+}
+
+test "a notch glides, another adds to it, and with less motion it jumps" {
+    let s = kit.Strip {}
+    s.apply(kit.Slide { dx: 120.0, glides: true, most: 300.0, now: 1_000_000_000 }, false)
+    let .Some(g) = s.glide else { assert false; return }
+    assert s.x == 0.0 && g.secs == 0.2
+    assert g.at(0.0) == 0.0 && (g.at(0.1) - 60.0).abs() < 1.0 && g.at(0.2) == 120.0
+    s.x = g.at(0.1).to_f32()
+    s.apply(kit.Slide { dx: 120.0, glides: true, most: 300.0, now: 1_100_000_000 }, false)
+    let .Some(more) = s.glide else { assert false; return }
+    assert (more.from + more.far - 240.0).abs() < 0.01 && more.slope > 1.0
+    let calm = kit.Strip {}
+    calm.apply(kit.Slide { dx: 120.0, glides: true, most: 300.0, now: 1 }, true)
+    assert calm.x == 120.0 && calm.glide.is_none()
+}

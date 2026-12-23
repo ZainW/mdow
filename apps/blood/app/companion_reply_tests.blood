@@ -1,0 +1,205 @@
+/// How a reply's Markdown is drawn, against Rune Kit's `markdown` tests and what it draws.
+namespace mdow
+
+/// A window whose conversation holds one reply, `md`.
+fn replied(md: str, theme_dark: bool = false) -> Rig needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work } fails { Invalid } {
+    let r = settings_rig(theme_dark, 1100.0, 1200.0, .Retina2x, [])?
+    r.update { mut _, mut s, mut _ => s.companion.demo() }
+    r.frame(0.0)
+    r.frame(0.1)
+    r.update { mut _, mut s, mut _ =>
+        s.companion.conversation = companion.conversation.Conversation.new()
+        s.companion.conversation.append_user_message("What does it say?")
+        s.companion.conversation.begin_request(0)
+        s.companion.conversation.apply(.Delta(md.clone()), 0)
+        s.companion.conversation.apply(.Done("x"), 0)
+    }
+    for _ in 0..3 { r.frame(0.1) }
+    r
+}
+
+/// The colour the words that start with `words` are painted in, and how much of it shows.
+fn Rig.ink_of(r: Rig, words: str) -> Option<(str, f32)> {
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    for t in d.paint_texts {
+        let at = t.byte_off.to_u64()
+        if !std.text.from_utf8_lossy(d.bytes[at..at + t.byte_len.to_u64()]).starts_with(words) { continue }
+        return .Some((look.to_hex(ui.Color.from_rgb((t.rgb[0].to_u32() << 16u32) | (t.rgb[1].to_u32() << 8u32) | t.rgb[2].to_u32(), 1.0)), t.color_a))
+    }
+    .None
+}
+
+/// What a screen reader is told of the control called `name`: its state and what it is. And where it stands.
+fn Rig.told(r: Rig, name: str) -> Option<(u8, str, ui.Rect)> {
+    let sem = r.scene.a11y.curr
+    for id in r.scene.slab.v.decl.id {
+        let .Some(j) = sem.find(id) else { continue }
+        let n = sem.nodes[j]
+        let at = n.label_at.to_u64()
+        if std.text.from_utf8_lossy(sem.bytes[at..at + n.label_len.to_u64()]) != name || n.value_len == 0u32 { continue }
+        let value = n.value_at.to_u64()
+        return .Some((n.flags, std.text.from_utf8_lossy(sem.bytes[value..value + n.value_len.to_u64()]), r.scene.rect_of(id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)))
+    }
+    .None
+}
+
+fn Rig.top_of(r: Rig, words: str) -> f32 {
+    let .Some(at) = r.text_at(words) else { assert false; return 0.0 }
+    at.y
+}
+
+test "a_task_in_a_reply_is_a_checkbox_that_only_reads" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("- [x] Write `it` down\n- [ ] Send it\n- Plain")?
+        defer r.close()
+        let .Some((done, what, at)) = r.told("Write it down") else { assert false; return }
+        assert what.contains("checkbox") && done & ui.CHECKED != 0u8 && done & ui.READ_ONLY != 0u8
+        let .Some((open, _, _)) = r.told("Send it") else { assert false; return }
+        assert open & ui.CHECKED == 0u8 && open & ui.READ_ONLY != 0u8
+        // Its words stand clear of a box of 16 points, further in than a bullet's.
+        let .Some(task) = r.text_at("Send it") else { assert false; return }
+        let .Some(plain) = r.text_at("Plain") else { assert false; return }
+        assert (task.x - plain.x - 4.0).abs() < 0.1
+        assert at.w == 16.0 && at.h == 16.0
+    }
+}
+
+test "items_stand_as_far_apart_as_the_blocks_that_meet_ask" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("- One\n- Two\n\n  ```\n  code\n  ```\n- Three\n\n  > Quoted\n- Four\n  - Nested\n- Five")?
+        defer r.close()
+        let line: f32 = 21.5
+        assert (r.top_of("Two") - r.top_of("One") - line - 5.0).abs() < 0.3
+        // The quote's own 16 points; the code's 9 are under its card, which is 16 and 20 of its own high.
+        assert (r.top_of("Four") - r.top_of("Quoted") - line - 16.0).abs() < 0.3
+        assert (r.top_of("Three") - r.top_of("code") - 16.0 - 10.0 - 9.0).abs() < 1.1
+        assert (r.top_of("Five") - r.top_of("Nested") - line - 5.0).abs() < 0.3
+    }
+}
+
+test "what_follows_a_heading_stays_close_to_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("### Title\n\n> Quoted\n\nBetween\n\n> Again")?
+        defer r.close()
+        assert (r.top_of("Quoted") - r.top_of("Title") - 21.5 - 9.0).abs() < 0.3
+        assert (r.top_of("Again") - r.top_of("Between") - 21.5 - 16.0).abs() < 0.3
+    }
+}
+
+test "quotes_are_as_dark_as_the_rest_and_small_headings_are_quiet" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for dark in [false, true] {
+            let r = replied("### Three\n\n#### Four\n\n> Quoted", dark)?
+            defer r.close()
+            let p = r.settings_palette()
+            assert r.ink_of("Three") == .Some((look.to_hex(p.text), 1.0))
+            assert r.ink_of("Four") == .Some((look.to_hex(p.secondary), 1.0))
+            assert r.ink_of("Quoted") == .Some((look.to_hex(p.text), 1.0))
+        }
+    }
+}
+
+test "code_in_a_link_is_the_links_words" {
+    let d = doc.parse_markdown("Go to [the `main` part](a.md), `not` it", "/r.md")
+    let .Paragraph(inlines) = d.blocks[0] else { assert false; return }
+    let f = mdow.companion_reply.words(inlines, 400.0)
+    assert f.text == "Go to the main part, \u{2009}not\u{2009} it"
+    assert f.links.len() == 1 && f.text[f.links[0].range.start..f.links[0].range.end] == "the main part"
+    let boxed = [f.text[s.start..s.end].clone() for s in f.spans if s.boxed]
+    assert boxed == ["not"]
+    let mono = [f.text[s.start..s.end].clone() for s in f.spans if s.mono]
+    assert mono == ["main", "not"]
+    // What is copied has no room about the code either.
+    assert mdow.companion_reply.spoken(f) == "Go to the main part, not it"
+}
+
+test "code_is_as_heavy_in_bold_words_as_anywhere" {
+    let p = look.Palette.get(false)
+    let d = doc.parse_markdown("**bold `code`**", "/r.md")
+    let .Paragraph(inlines) = d.blocks[0] else { assert false; return }
+    let ty = kit.serif(14.5, 400.0)
+    let f = mdow.companion_reply.words(inlines, 400.0)
+    let seen: Vec<f32> = [s.ty.weight for s in mdow.companion_reply.looks(f, p, ty, p.secondary)]
+    assert seen.contains(400.0) && seen.contains(700.0) && !seen.contains(600.0)
+    for s in mdow.companion_reply.looks(f, p, ty, p.secondary) { if s.ty.family == .Mono { assert s.color == p.text } }
+}
+
+test "digits_in_a_reply_table_are_as_wide_as_each_other" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let widths: Vec<f32> = []
+        for digit in ["1", "8"] {
+            let r = replied("| A |\n| --- |\n| ${digit}${digit}${digit}${digit}${digit}${digit}${digit}${digit} |")?
+            defer r.close()
+            let .Some(at) = r.text_at("$digit$digit") else { assert false; return }
+            widths.push(at.w)
+        }
+        assert widths[0] == widths[1]
+    }
+}
+
+test "a_picture_in_a_reply_is_a_glyph_and_its_words" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("Before ![A chart](https://example.com/a.png) after\n\n![](b.png)\n\nSee [![Badge](c.png)](d.md) and **![Bold](e.png)**")?
+        defer r.close()
+        assert r.scene.slab.v.decl.images.len() == 1
+        let .Some((_, what, at)) = r.told("A chart") else { assert false; return }
+        assert what.contains("img")
+        // The words around it are blocks of their own, and its own stand clear of the glyph.
+        assert (r.top_of("A chart") - r.top_of("Before") - 21.5 - 24.0).abs() < 0.3
+        assert (r.top_of(" after") - r.top_of("A chart") - 21.5 - 24.0).abs() < 0.3
+        let .Some(words) = r.text_at("A chart") else { assert false; return }
+        assert (words.x - at.x - 22.0).abs() < 0.1
+        // In a link or in emphasis there's only what it shows.
+        assert r.text_at("See Badge and Bold").is_some()
+    }
+}
+
+test "a_reply_without_pictures_uploads_no_glyph" {
+    for (md, has) in [("Words", false), ("- a\n\n  > ![x](y.png)", true), ("![](y.png)", false), ("[![x](y.png)](z)", false)] {
+        assert mdow.companion_reply.read(md, false).has_picture() == has
+    }
+}
+
+test "a_wide_table_in_a_reply_scrolls_sideways_between_faded_ends" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("| Name | Note |\n| --- | --- |\n| One | A cell with a good many words in it that would take several lines were it to wrap |\n| Two | b |")?
+        defer r.close()
+        let .Some(cell) = r.text_at("A cell with") else { assert false; return }
+        assert cell.h < 22.0 && cell.w > 400.0
+        assert (r.top_of("Two") - r.top_of("One") - 21.5 - 12.5).abs() < 0.6
+        r.wheel(cell.x + 20.0, cell.y + 10.0, 60.0, 0.0)
+        for _ in 0..4 { r.frame(0.1) }
+        let .Some(after) = r.text_at("A cell with") else { assert false; return }
+        assert after.x < cell.x - 10.0 && after.y == cell.y
+    }
+}
+
+test "words_added_to_a_reply_fade_in_and_a_new_paragraph_is_there_at_once" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 1200.0, .Retina2x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.companion.demo() }
+        r.frame(0.0)
+        r.frame(0.1)
+        r.update { mut _, mut s, mut _ =>
+            s.companion.conversation = companion.conversation.Conversation.new()
+            s.companion.conversation.append_user_message("What does it say?")
+            s.companion.conversation.begin_request(0)
+            s.companion.conversation.apply(.Delta("Alpha"), 0)
+        }
+        for _ in 0..3 { r.frame(0.1) }
+        assert (r.ink_of("Alpha") ?? ("", 0.0)).1 == 1.0
+        r.update { mut _, mut s, mut _ => s.companion.conversation.apply(.Delta(" bravo\n\nCharlie"), 0) }
+        r.frame(0.01)
+        // It starts from nothing, and the words before it stay.
+        assert (r.ink_of("Alpha") ?? ("", 0.0)).1 == 1.0 && (r.ink_of("Charlie") ?? ("", 0.0)).1 == 1.0
+        assert r.ink_of("bravo").is_none()
+        assert r.due().is_some()
+        r.frame(0.09)
+        let some = (r.ink_of("bravo") ?? ("", 0.0)).1
+        assert some > 0.7 && some < 1.0
+        r.frame(0.1)
+        // Then the paragraph is one text again.
+        assert (r.ink_of("Alpha bravo") ?? ("", 0.0)).1 == 1.0
+    }
+}

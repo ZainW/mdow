@@ -9,6 +9,8 @@ pub struct Reply {
     len: u64
     live: bool
     blocks: Vec<Block> = []
+    /// The words fading in, by text in the order of `pieces`.
+    coming: Vec<kit.Reveal> = []
 }
 
 priv enum Block {
@@ -18,6 +20,8 @@ priv enum Block {
     Quote(Vec<Block>)
     List { ordered: bool, start: u64, items: Vec<Item> }
     Table { aligns: Vec<doc.Align>, rows: Vec<Vec<reader.inline.Flat>>, columns: u64, headed: bool }
+    /// What a picture shows: a reply's are never fetched, so its words stand beside a glyph.
+    Picture(str)
     Rule
 }
 
@@ -27,6 +31,9 @@ priv const SIZE: f32 = 14.5
 priv const LINE: f32 = 21.5
 priv const MARKER: f32 = 20.0
 priv const ITEM_GAP: f32 = 5.0
+/// A task's box, and the room between it and the words.
+priv const TASK: f32 = 16.0
+priv const TASK_GAP: f32 = 8.0
 priv const CELL: (f32, f32) = (10.0, 6.0)
 
 /// Reads `markdown`. `live` is the reply still arriving: what is half typed at its end is read as
@@ -40,9 +47,54 @@ pub fn read(markdown: str, live: bool) -> Reply {
 /// Whether `markdown` is what was read.
 pub fn Reply.is_of(r: Reply, markdown: str, live: bool) -> bool { r.len == markdown.len() && r.live == live }
 
-priv fn words(inlines: [doc.Inline], weight: f32) -> reader.inline.Flat {
-    reader.inline.flatten(inlines, reader.inline.InlineStyle { size: SIZE, base_weight: weight })
+/// The reply was `was` until `now`: the words added to a text it had fade in. A new text is there at
+/// once, as in Rune, which has no entrance for what nobody asked for by hand.
+pub fn Reply.grow(mut r: Reply, was: Reply, now: f64, calm: bool, mut newest: f64) {
+    let had: Vec<kit.Piece> = []
+    let has: Vec<kit.Piece> = []
+    pieces(was, mut had)
+    pieces(r, mut has)
+    for i in 0..has.len() {
+        let words = if i < was.coming.len() { was.coming[i].clone() } else { kit.Reveal {} }
+        if i < had.len() { words.grow(had[i].text, has[i].text, r.live, now, calm, mut newest) }
+        r.coming.push(move words)
+    }
 }
+
+fn words(inlines: [doc.Inline], weight: f32) -> reader.inline.Flat {
+    let st = reader.inline.InlineStyle { size: SIZE, base_weight: weight }
+    let f = if pictured(inlines) { reader.inline.flatten(unpictured(inlines), st) } else { reader.inline.flatten(inlines, st) }
+    // Code in a link is drawn as the link's words are, with no box and no room about it.
+    for i in 0..f.spans.len() {
+        let s = f.spans[i]
+        if !s.boxed || !f.links.any({ x => within(x.range, s.start) }) { continue }
+        f.spans[i].boxed = false
+        cut(mut f, s.end, s.end + THIN)
+        cut(mut f, s.start - THIN, s.start)
+    }
+    f
+}
+
+/// The thin space `flatten` puts either side of code, in bytes.
+priv const THIN: u64 = 3
+
+/// Takes bytes `from..to` out of `f`.
+priv fn cut(mut f: reader.inline.Flat, from: u64, to: u64) {
+    f.text = "${f.text[..from]}${f.text[to..]}"
+    for s in mut f.spans { s.start = after_cut(s.start, from, to); s.end = after_cut(s.end, from, to) }
+    for x in mut f.links { x.range = left_by(x.range, from, to) }
+    for x in mut f.maths { x.range = left_by(x.range, from, to) }
+    for x in mut f.raised { x.range = left_by(x.range, from, to) }
+    for x in mut f.images { x.range = left_by(x.range, from, to) }
+    for r in mut f.strikes { r = left_by(r, from, to) }
+    for r in mut f.uncopied { r = left_by(r, from, to) }
+    f.uncopied.retain({ r => r.end > r.start })
+}
+
+priv fn left_by(r: doc.Range, from: u64, to: u64) -> doc.Range { doc.Range { start: after_cut(r.start, from, to), end: after_cut(r.end, from, to) } }
+
+/// Where byte `at` is once `from..to` are gone.
+priv fn after_cut(at: u64, from: u64, to: u64) -> u64 { if at <= from { at } else if at >= to { at - (to - from) } else { from } }
 
 priv fn said(text: str) -> reader.inline.Flat { reader.inline.Flat { text: text.clone() } }
 
@@ -63,7 +115,7 @@ priv fn blocks_of(list: [doc.Block]) -> Vec<Block> {
 /// are one here; what only a document has a look for reads as the text it holds.
 priv fn add(b: doc.Block, mut out: Vec<Block>) {
     match b {
-        .Paragraph(inlines) => out.push(.Words(words(inlines, 400.0)))
+        .Paragraph(inlines) => paragraph(inlines, mut out)
         .Heading { level, inlines, .. } => out.push(.Heading(level, words(inlines, 600.0)))
         .Code(chunk) => if chunk.part is .Whole | .First { out.push(code(chunk.source.lang, chunk.source.text)) }
         .Mermaid(src) => out.push(code("mermaid", src))
@@ -93,7 +145,14 @@ priv fn add(b: doc.Block, mut out: Vec<Block>) {
             for r in t.rows { rows.push(cells(r, columns, 400.0)) }
             out.push(.Table { aligns: t.aligns.clone(), rows: move rows, columns, headed: !t.head.is_empty() })
         }
-        .Images(images) => { for i in images { out.push(.Words(said(reader.label(i.alt)))) } }
+        .Images(images) => {
+            let line: Vec<doc.Inline> = []
+            for i in images {
+                if !line.is_empty() { line.push(.Text(" ")) }
+                line.push(if i.link is .Some(url) { .Link { url: url.clone(), children: [.Text(i.alt.clone())] } } else { .Image { src: i.src.clone(), alt: i.alt.clone() } })
+            }
+            paragraph(line, mut out)
+        }
         .Rule => out.push(.Rule)
         .Details { summary, blocks, .. } => {
             out.push(.Heading(3, words(summary, 600.0)))
@@ -111,6 +170,74 @@ priv fn add(b: doc.Block, mut out: Vec<Block>) {
             out.push(.List { ordered: true, start: 1, items: move items })
         }
     }
+}
+
+/// A paragraph, or several with the pictures between them. A picture in a link or emphasis is its words,
+/// and so is one still arriving.
+priv fn paragraph(inlines: [doc.Inline], mut out: Vec<Block>) {
+    let from: u64 = 0
+    for i in 0..inlines.len() {
+        let .Image { src, alt } = inlines[i] else { continue }
+        if src is .Missing { continue }
+        words_before(inlines[from..i], mut out)
+        out.push(.Picture(alt.clone()))
+        from = i + 1
+    }
+    if from == 0 { out.push(.Words(words(inlines, 400.0))) } else { words_before(inlines[from..], mut out) }
+}
+
+priv fn words_before(inlines: [doc.Inline], mut out: Vec<Block>) {
+    if inlines.is_empty() { return }
+    let f = words(inlines, 400.0)
+    if !data.space.trim(f.text).is_empty() { out.push(.Words(move f)) }
+}
+
+/// Whether there's a picture among `list` or inside one of them.
+priv fn pictured(list: [doc.Inline]) -> bool {
+    for i in list {
+        let has = match i {
+            .Image { .. } => true
+            .Strong(c) | .Emph(c) | .Strike(c) | .Underline(c) | .Mark(c) | .Sup(c) | .Sub(c) | .Link { children: c, .. } => pictured(c)
+            _ => false
+        }
+        if has { return true }
+    }
+    false
+}
+
+/// `list` with the words of its pictures in their place.
+priv fn unpictured(list: [doc.Inline]) -> Vec<doc.Inline> {
+    let out: Vec<doc.Inline> = []
+    for i in list {
+        out.push(match i {
+            .Image { alt, .. } => .Text(alt.clone())
+            .Strong(c) => .Strong(unpictured(c))
+            .Emph(c) => .Emph(unpictured(c))
+            .Strike(c) => .Strike(unpictured(c))
+            .Underline(c) => .Underline(unpictured(c))
+            .Mark(c) => .Mark(unpictured(c))
+            .Sup(c) => .Sup(unpictured(c))
+            .Sub(c) => .Sub(unpictured(c))
+            .Link { url, children } => .Link { url: url.clone(), children: unpictured(children) }
+            _ => i.clone()
+        })
+    }
+    out
+}
+
+/// Whether the reply has a picture, whose glyph the window then needs.
+pub fn Reply.has_picture(r: Reply) -> bool { picture_in(r.blocks) }
+
+priv fn picture_in(list: [Block]) -> bool {
+    for b in list {
+        match b {
+            .Picture(alt) => if !alt.is_empty() { return true }
+            .Quote(inner) => if picture_in(inner) { return true }
+            .List { items, .. } => { for i in items { if picture_in(i.blocks) { return true } } }
+            _ => {}
+        }
+    }
+    false
 }
 
 priv fn cells(row: [Vec<doc.Inline>], columns: u64, weight: f32) -> Vec<reader.inline.Flat> {
@@ -226,15 +353,14 @@ priv fn pieces_in(list: [Block], mut out: Vec<kit.Piece>) {
             .Quote(inner) => pieces_in(inner, mut out)
             .List { items, .. } => { for i in items { pieces_in(i.blocks, mut out) } }
             .Table { rows, .. } => { for r in rows { for i in 0..r.len() { out.push(piece(r[i], i > 0)) } } }
-            .Rule => {}
+            .Picture(_) | .Rule => {}
         }
     }
 }
 
 // MARK: Drawing
 
-/// The space over and under a block, before it's shared with its neighbour's. `item` is a block of
-/// a list's, `i` its place there.
+/// The space over and under a block by itself. `item` is a block of a list's, `i` its place there.
 priv fn space(b: Block, i: u64, item: bool) -> (f32, f32) {
     match b {
         .Words(_) => if !item { (0.0, 9.0) } else if i == 0 { (0.0, 0.0) } else { (8.0, 12.0) }
@@ -243,47 +369,84 @@ priv fn space(b: Block, i: u64, item: bool) -> (f32, f32) {
         .List { .. } => if item { (4.0, 4.0) } else { (8.0, 12.0) }
         .Quote(_) => (16.0, 16.0)
         .Rule => (32.0, 32.0)
+        .Picture(_) => (24.0, 24.0)
         .Table { .. } => (12.0, 16.0)
     }
 }
 
-pub fn draw(r: Reply, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
-    draw_in(r.blocks, p, p.text, width, false, mut pen, l, mut v)
-}
-
-priv fn draw_in(list: [Block], p: look.Palette, ink: ui.Color, width: f32, item: bool, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
-    let under: f32 = 0.0
-    for i in 0..list.len() {
-        let (top, bottom) = space(list[i], i, item)
-        let gap = if i == 0 { 0.0 } else { std.num.max<f32>(under, top) }
-        under = bottom
-        v.col_ix(i, ui.Box { w: .Fixed(width), pad: ui.Insets { top: gap } }) { mut v => block(list[i], p, ink, width, mut pen, l, mut v) }
+/// The space over a block as it is shared with the first block in it, which stands at its top.
+priv fn over(b: Block, i: u64, item: bool) -> f32 {
+    let own = space(b, i, item).0
+    match b {
+        .Quote(inner) => if inner.is_empty() { own } else { std.num.max<f32>(own, over(inner[0], 0, false)) }
+        .List { items, .. } => if items.is_empty() || items[0].blocks.is_empty() { own } else { std.num.max<f32>(own, over(items[0].blocks[0], 0, true)) }
+        _ => own
     }
 }
 
-priv fn block(b: Block, p: look.Palette, ink: ui.Color, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+/// The space under a block as it is shared with the last block in it.
+priv fn under(b: Block, i: u64, item: bool) -> f32 {
+    let own = space(b, i, item).1
     match b {
-        .Words(f) => text(f, p, kit.serif(SIZE, 400.0).lh_pt(LINE), ink, width, .Left, mut pen, l, mut v)
+        .Quote(inner) => if inner.is_empty() { own } else { std.num.max<f32>(own, under(inner[inner.len() - 1], inner.len() - 1, false)) }
+        .List { items, .. } => if items.is_empty() { own } else { std.num.max<f32>(own, std.num.max<f32>(ITEM_GAP, under_item(items[items.len() - 1]))) }
+        _ => own
+    }
+}
+
+priv fn under_item(x: Item) -> f32 { if x.blocks.is_empty() { 0.0 } else { under(x.blocks[x.blocks.len() - 1], x.blocks.len() - 1, true) } }
+
+/// The space over item `k` of a list: what the items stand apart, or what the blocks that meet there ask for.
+priv fn item_gap(items: [Item], k: u64) -> f32 {
+    if k == 0 { return 0.0 }
+    let first: f32 = if items[k].blocks.is_empty() { 0.0 } else { over(items[k].blocks[0], 0, true) }
+    std.num.max<f32>(ITEM_GAP, std.num.max<f32>(under_item(items[k - 1]), first))
+}
+
+/// What a reply is drawn with: the colours, the glyph for its pictures, and the time.
+pub struct Look { pub p: look.Palette, pub broken: kit.BrokenPicture, pub now: f64 }
+
+pub fn draw(r: Reply, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    for i in 0..r.coming.len() { if r.coming[i].busy(k.now) { pen.fade(i, r.coming[i].shown(k.now)) } }
+    draw_in(r.blocks, k, width, false, mut pen, l, mut v)
+}
+
+priv fn draw_in(list: [Block], k: Look, width: f32, item: bool, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let below: f32 = 0.0
+    for i in 0..list.len() {
+        // Right under a heading only what stands apart by itself keeps its own space.
+        let close = i > 0 && list[i - 1] is .Heading(_, _) && !(list[i] is .Heading(_, _) | .Rule | .Picture(_))
+        let gap = if i == 0 { 0.0 } else if close { below } else { std.num.max<f32>(below, over(list[i], i, item)) }
+        below = under(list[i], i, item)
+        v.col_ix(i, ui.Box { w: .Fixed(width), pad: ui.Insets { top: gap } }) { mut v => block(list[i], k, width, mut pen, l, mut v) }
+    }
+}
+
+priv fn block(b: Block, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
+    match b {
+        .Words(f) => text(f, p, kit.serif(SIZE, 400.0).lh_pt(LINE), p.text, width, .Left, mut pen, l, mut v)
         .Heading(level, f) => {
             let ty = if level <= 2 { kit.serif(16.0, 600.0).lh_pt(22.0) } else { kit.serif(SIZE, 600.0).lh_pt(LINE) }
             pen.say("heading, level $level")
-            text(f, p, ty, ink, width, .Left, mut pen, l, mut v)
+            text(f, p, ty, if level <= 3 { p.text } else { p.secondary }, width, .Left, mut pen, l, mut v)
         }
         .Code { text, spans, .. } => code_block(text, spans, p, width, mut pen, l, mut v)
         .Quote(inner) => {
-            let bar = v.style(ui.Style { bg: .Some(p.strong_line) })
+            let bar = v.style(ui.Style { bg: .Some(own(p).layer(3u8)) })
             v.row("quote", ui.Box { w: .Fixed(width) }) { mut v =>
                 v.describe(0u8, "blockquote")
                 v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fill, style: bar })
                 v.decorative()
-                v.col("in", ui.Box { pad: ui.Insets { left: 12.0 } }) { mut v => draw_in(inner, p, p.secondary, width - 14.0, false, mut pen, l, mut v) }
+                v.col("in", ui.Box { pad: ui.Insets { left: 12.0 } }) { mut v => draw_in(inner, k, width - 14.0, false, mut pen, l, mut v) }
             }
         }
-        .List { ordered, start, items } => list_of(ordered, start, items, p, ink, width, mut pen, l, mut v)
-        .Table { aligns, rows, columns, headed } => table(aligns, rows, columns, headed, p, ink, width, mut pen, l, mut v)
+        .List { ordered, start, items } => list_of(ordered, start, items, k, width, mut pen, l, mut v)
+        .Table { aligns, rows, columns, headed } => table(aligns, rows, columns, headed, p, width, mut pen, l, mut v)
+        .Picture(alt) => if !alt.is_empty() { kit.broken_picture(mut v, k.broken, "picture", alt, kit.serif(SIZE, 400.0).lh_pt(LINE), p.text, width) }
         .Rule => {
             let line = v.style(ui.Style { bg: .Some(p.line) })
-            v.rect("rule", ui.Box { w: .Fixed(width), h: .Fixed(1.0), style: line })
+            v.rect("rule", ui.Box { w: .Fixed(width), h: .Fixed(0.5), style: line })
             v.decorative()
         }
     }
@@ -293,7 +456,7 @@ priv fn text(f: reader.inline.Flat, p: look.Palette, ty: kit.Type, ink: ui.Color
     let to: Vec<str> = []
     for x in f.links { to.push(x.to.clone()) }
     let none: Vec<kit.Hit> = []
-    let _ = pen.linked(mut v, l, "t", f.text, looks(f, p, ty, ink), to, ty, ink, kit.Wrap { width, anywhere: true, align }, none) { to =>
+    let _ = pen.linked(mut v, l, "t", f.text, looks(f, p, ty, ink), to, ty, ink, kit.Wrap { width, anywhere: true, align, greedy: true }, none) { to =>
         .Some(mdow.Msg.Companion(.Rows(.Link(to.clone()))))
     }
 }
@@ -301,7 +464,7 @@ priv fn text(f: reader.inline.Flat, p: look.Palette, ty: kit.Type, ink: ui.Color
 priv fn within(r: doc.Range, at: u64) -> bool { at >= r.start && at < r.end }
 
 /// `f`'s looks as the kit draws them: stretches in order, none over another.
-priv fn looks(f: reader.inline.Flat, p: look.Palette, ty: kit.Type, ink: ui.Color) -> Vec<kit.Span> {
+fn looks(f: reader.inline.Flat, p: look.Palette, ty: kit.Type, ink: ui.Color) -> Vec<kit.Span> {
     let cuts: Vec<u64> = []
     for s in f.spans { cuts.push(s.start); cuts.push(s.end) }
     for x in f.links { cuts.push(x.range.start); cuts.push(x.range.end) }
@@ -323,8 +486,14 @@ priv fn looks(f: reader.inline.Flat, p: look.Palette, ty: kit.Type, ink: ui.Colo
 }
 
 priv fn dress(s: reader.inline.Span, p: look.Palette, ty: kit.Type, mut out: kit.Span) {
-    if s.mono { out.ty = kit.mono(ty.size * 0.9, 400.0).lh_pt(ty.line_height()) } else if s.size > 0.0 { out.ty = out.ty.sized(s.size) }
-    if s.weight > 0.0 { out.ty = out.ty.weighted(s.weight) }
+    // Code is as heavy and as dark in bold words or a quiet heading as anywhere else.
+    if s.mono {
+        out.ty = kit.mono(ty.size * 0.9, 400.0).lh_pt(ty.line_height())
+        out.color = p.text
+    } else {
+        if s.size > 0.0 { out.ty = out.ty.sized(s.size) }
+        if s.weight > 0.0 { out.ty = out.ty.weighted(s.weight) }
+    }
     if s.italic { out.ty = out.ty.slanted() }
     if s.ink is .Accent { out.color = p.accent_text }
     if !(s.underline is .None) {
@@ -338,37 +507,82 @@ priv fn dress(s: reader.inline.Span, p: look.Palette, ty: kit.Type, mut out: kit
     if s.marked { out.bg = p.mark }
 }
 
-priv fn list_of(ordered: bool, start: u64, items: [Item], p: look.Palette, ink: ui.Color, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn list_of(ordered: bool, start: u64, items: [Item], k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
     let ty = kit.serif(SIZE, 400.0).lh_pt(LINE).tabular()
     let marker = MARKER
     // A number too wide for the marker's column widens it.
     if ordered { marker = std.num.max<f32>(marker, std.f32.ceil(kit.width_of(mut v, "${start + items.len() - 1}. ", ty) + 4.0)) }
-    v.col("list", ui.Box { w: .Fixed(width), gap: ITEM_GAP }) { mut v =>
+    v.col("list", ui.Box { w: .Fixed(width) }) { mut v =>
         v.describe(0u8, "list")
         for i in 0..items.len() {
-            v.row_ix(i, ui.Box { w: .Fixed(width) }) { mut v =>
+            let inset = if items[i].task.is_some() { std.num.max<f32>(marker, TASK + TASK_GAP) } else { marker }
+            v.row_ix(i, ui.Box { w: .Fixed(width), pad: ui.Insets { top: item_gap(items, i) } }) { mut v =>
                 v.describe(0u8, "listitem")
                 v.position(i + 1, items.len())
-                if items[i].task is .Some(done) { task(done, p, marker, mut v) }
+                if items[i].task is .Some(done) { task(done, said_as(items[i].blocks), p, inset, mut v) }
                 else if ordered { kit.line_aligned(mut v, "n", "${start + i}.", ty, p.secondary, .Fixed(marker - 4.0), .Right); v.spacer("gap", .Fixed(4.0), .Fixed(1.0)) }
                 else {
                     kit.line_aligned(mut v, "n", "•", ty, p.secondary, .Fixed(marker), .Center)
                     v.decorative()
                     pen.after_bullet(marker)
                 }
-                v.col("in", ui.Box { w: .Fixed(width - marker) }) { mut v => draw_in(items[i].blocks, p, ink, width - marker, true, mut pen, l, mut v) }
+                v.col("in", ui.Box { w: .Fixed(width - inset) }) { mut v => draw_in(items[i].blocks, k, width - inset, true, mut pen, l, mut v) }
                 pen.after_bullet(0.0)
             }
         }
     }
 }
 
-priv fn task(done: bool, p: look.Palette, marker: f32, mut v: ui.View<mdow.Msg>) {
-    let tick = v.style(if done { ui.Style { bg: .Some(p.accent), radius: p.r(4.0) } } else { ui.Style { border: .Some(p.tertiary), border_w: 1.0, radius: p.r(4.0) } })
-    v.row("n", ui.Box { w: .Fixed(marker), h: .Fixed(LINE), align: .Center }) { mut v =>
-        kit.say(mut v, if done { "Done" } else { "Not done" }, 0u8, "img")
-        v.row("box", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center, style: tick }) { mut v =>
-            if done { kit.icon(mut v, "check", kit.icons.CHECK, 10.0, p.on_accent) }
+/// What a task's box is called: the item's words.
+priv fn said_as(list: [Block]) -> str {
+    let out = ""
+    for b in list {
+        let part = match b {
+            .Words(f) | .Heading(_, f) => spoken(f)
+            .Picture(alt) => alt.clone()
+            .Code { text, .. } => if out.is_empty() { text.clone() } else { "" }
+            _ => ""
+        }
+        if data.space.trim(part).is_empty() { continue }
+        if !out.is_empty() { out.push("\n") }
+        out.push(part)
+    }
+    if out.is_empty() { "Task" } else { out }
+}
+
+/// `f`'s text without the room about its code.
+fn spoken(f: reader.inline.Flat) -> str {
+    let out = ""
+    let from: u64 = 0
+    for r in f.uncopied {
+        out.push(f.text[from..r.start])
+        from = r.end
+    }
+    out.push(f.text[from..])
+    out
+}
+
+/// The kit's own colours are made from the ground of its menus and fields, not from the paper.
+priv fn own(p: look.Palette) -> kit.Pal { kit.Pal { paper: p.elevated, ..p.kit() } }
+
+/// A tick's colour: Rune Kit's `std_icon`, part of the way from the ground to the text.
+priv fn tick_ink(p: look.Palette) -> ui.Color {
+    let at = look.lch(p.elevated).0
+    let l = at + (look.lch(p.text).0 - at) * (if p.dark { 0.72 } else { 0.57 })
+    let kit_ = own(p)
+    look.legible_on_all(kit_.lift(if p.dark { l - std.num.max<f32>(at, 0.145) } else { at - l }), [p.elevated, kit_.layer(1u8)], 4.5)
+}
+
+/// A task's box, which shows whether it's done and can't be pressed, at the end of `inset` points.
+priv fn task(done: bool, label: str, p: look.Palette, inset: f32, mut v: ui.View<mdow.Msg>) {
+    let from = own(p)
+    let edge = if !done { 0.12 } else if p.dark { 0.2 } else { 0.18 }
+    let look = v.style(ui.Style { bg: if done { .Some(from.layer(1u8)) } else { .None }, border: .Some(from.lift(edge)), border_w: 1.0, radius: p.r(4.0) })
+    v.row("n", ui.Box { w: .Fixed(inset), h: .Fixed(LINE), align: .Center, pad: ui.Insets { left: inset - TASK - TASK_GAP } }) { mut v =>
+        v.row("box", ui.Box { w: .Fixed(TASK), h: .Fixed(TASK), align: .Center, justify: .Center, style: look }) { mut v =>
+            kit.say(mut v, label, ui.READ_ONLY | (if done { ui.CHECKED } else { 0u8 }), "checkbox")
+            if done { kit.icon(mut v, "check", kit.icons.CHECK, 10.0, tick_ink(p)) }
         }
     }
 }
@@ -425,39 +639,35 @@ priv fn code_lines(src: str, spans: [look.Span], p: look.Palette, ty: kit.Type, 
     }
 }
 
-priv fn table(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], columns: u64, headed: bool, p: look.Palette, ink: ui.Color, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
-    let lo: Vec<f32> = Vec.filled(columns, 0.0f32)
-    let hi: Vec<f32> = Vec.filled(columns, 0.0f32)
+/// A table as wide as its words are: no cell wraps, and one wider than the reply scrolls sideways, its ends
+/// fading into the panel.
+priv fn table(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], columns: u64, headed: bool, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let widths: Vec<f32> = Vec.filled(columns, CELL.0 * 2.0)
     for r in 0..rows.len() {
         let ty = cell_type(headed && r == 0)
         for i in 0..columns {
-            let (a, b) = kit.content_widths(mut v, rows[r][i].text, looks(rows[r][i], p, ty, ink), ty)
-            lo[i] = std.num.max<f32>(lo[i], std.num.min<f32>(a, SIZE * 12.0))
-            hi[i] = std.num.max<f32>(hi[i], b)
+            let across = kit.content_widths(mut v, rows[r][i].text, looks(rows[r][i], p, ty, p.text), ty).1
+            widths[i] = std.num.max<f32>(widths[i], across + CELL.0 * 2.0)
         }
     }
-    for i in 0..columns {
-        hi[i] = std.num.max<f32>(hi[i], lo[i]) + CELL.0 * 2.0
-        lo[i] += CELL.0 * 2.0
-    }
-    let widths = reader.table.column_widths(lo, hi, width - 1.0)
     let total: f32 = 1.0
     for w in widths { total += w }
     let shown = std.num.min<f32>(total, width)
-    let frame = v.style(ui.Style { border: .Some(p.line), border_w: 0.5, radius: p.r(6.0), clip_children: true })
-    v.col("table", ui.Box { w: .Fixed(shown), style: frame }) { mut v =>
+    v.stack("table", ui.Box { w: .Fixed(shown) }) { mut v =>
         v.describe(0u8, "table")
         let part = pen.part(v, l, "scroll", shown, total)
-        part.show(mut v) { mut v => table_rows(aligns, rows, widths, headed, p, ink, mut pen, l, mut v) }
+        part.show(mut v) { mut v => table_rows(aligns, rows, widths, total, headed, p, mut pen, l, mut v) }
+        part.fade(mut v, p.chrome, 24.0)
     }
 }
 
-priv fn cell_type(head: bool) -> kit.Type { kit.serif(SIZE, if head { 670.0 } else { 400.0 }).lh_pt(LINE) }
+fn cell_type(head: bool) -> kit.Type { kit.serif(SIZE, if head { 670.0 } else { 400.0 }).lh_pt(LINE).tabular() }
 
-priv fn table_rows(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], widths: [f32], headed: bool, p: look.Palette, ink: ui.Color, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn table_rows(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], widths: [f32], total: f32, headed: bool, p: look.Palette, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let head = v.style(ui.Style { bg: .Some(p.well) })
     let line = v.style(ui.Style { bg: .Some(p.line) })
-    v.col("rows", ui.Box { w: .Hug, pad: ui.Insets.all(0.5) }) { mut v =>
+    let frame = v.style(ui.Style { border: .Some(p.line), border_w: 0.5, radius: p.r(6.0), clip_children: true })
+    v.col("rows", ui.Box { w: .Fixed(total), pad: ui.Insets.all(0.5), style: frame }) { mut v =>
         for r in 0..rows.len() {
             if r > 0 { v.rect("s$r", ui.Box { w: .Fill, h: .Fixed(0.5), style: line }); v.decorative() }
             let top = headed && r == 0
@@ -468,7 +678,7 @@ priv fn table_rows(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], widths:
                     v.col_ix(i, ui.Box { w: .Fixed(widths[i]), pad: ui.Insets.xy(CELL.0, CELL.1) }) { mut v =>
                         v.describe(0u8, if top { "columnheader" } else { "cell" })
                         let align: ui.TextAlign = if i >= aligns.len() { .Left } else { match aligns[i] { .Center => .Center, .Right => .Right, _ => .Left } }
-                        text(rows[r][i], p, cell_type(top), ink, widths[i] - CELL.0 * 2.0, align, mut pen, l, mut v)
+                        text(rows[r][i], p, cell_type(top), p.text, widths[i] - CELL.0 * 2.0, align, mut pen, l, mut v)
                     }
                 }
             }
