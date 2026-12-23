@@ -449,3 +449,18 @@ test "a line half a pixel down goes down, whichever side of the page's top it's 
     assert kit.to_pixel(271.75, 2.0) == 272.0
     assert kit.to_pixel(-928.25, 2.0) == -928.0
 }
+
+test "a scroll ends exactly as far on as it was asked to go" {
+    for rate in [60.0f64, 90.0f64, 144.0f64] {
+        let l = numbered(300).list
+        l.names = numbered(300).names
+        l.view = 600.0
+        let heights: Vec<i64> = []
+        for _ in 0..300 { heights.push(ui.engine.units(24.0)) }
+        l.heights = ui.engine.Fenwick.from(300, 0, heights)
+        assert l.scroll_by(40.0, 1.0)
+        let now: f64 = 1.0
+        for _ in 0..60 { now += 1.0 / rate; let _ = l.move_on((now * 1.0e9).to_u64()) }
+        assert l.offset() == 40.0
+    }
+}

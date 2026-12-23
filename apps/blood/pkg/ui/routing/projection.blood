@@ -819,15 +819,27 @@ fn scroll_round(d: Decl, i: u64) -> Option<u64> {
 }
 
 /// Ends the choice of the node the focus ring goes round. An app with a ring of its own
-/// (`Scene.set_focus_ring`) has it round whatever has a press and the keyboard's focus, unless a node
-/// asked for it by `focus_for`.
+/// (`Scene.set_focus_ring`) has it round whatever has the keyboard's focus and a press, or a name and
+/// an `on_input` (a segmented control the arrows walk), unless a node asked for it by `focus_for`.
 @budget(max_heap_allocs: 0)
 priv fn settle_ring(decl: Decl, eph: Ephemera, show_focus: bool, mut shown: Shown) {
     if shown.focus_anchor == ui.NO_NODE && show_focus && shown.ring_set && decl.find(eph.focus) is .Some(node)
-        && decl.msg[node.to_u64()] is .Some(_) { shown.focus_anchor = node }
+        && (decl.msg[node.to_u64()] is .Some(_) || is_named_control(decl, node)) { shown.focus_anchor = node }
     if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
         shown.focus_anchor = ui.NO_NODE
     }
+}
+
+/// Whether `node` says its own name (`View.name`). A text field shows the keyboard by its caret.
+@budget(max_heap_allocs: 0)
+priv fn is_named_control(d: Decl, node: u32) -> bool {
+    let named = false
+    for mk in d.marks {
+        if mk.node != node { continue }
+        if mk.decorative || mk.edit_rect.is_some() { return false }
+        named = named || mk.name.is_some()
+    }
+    named
 }
 
 /// Whether node `i` is a Tab stop that only a scroll view hides, and that view's node. The view

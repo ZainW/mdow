@@ -21,9 +21,9 @@ fn routing<Msg>(move pump: ui.engine.Pump<Msg>) -> Routing<Msg> {
     }
 }
 
-pub fn Scene.begin_routing<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, button: ui.Button = ui.Button.Left) -> (Router, Routing<Msg>) {
+pub fn Scene.begin_routing<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, button: ui.Button = ui.Button.Left, repeat: bool = false) -> (Router, Routing<Msg>) {
     let mods = if ev is .Key { mods, .. } { mods } else { ui.Mods {} }
-    let meta = ui.engine.InputMeta { button, mods, time_ns: w.now_ns }
+    let meta = ui.engine.InputMeta { button, mods, time_ns: w.now_ns, repeat }
     let (drv, pump) = ui.engine.InputDriver.begin_input_with_meta(mut w, ev, 0u64, meta)
     (Router { drv }, routing(move pump))
 }

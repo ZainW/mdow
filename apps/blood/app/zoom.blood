@@ -3,9 +3,10 @@
 /// through the document's other pictures; Escape, a press outside or the close button puts it back.
 namespace mdow.zoom
 
+@derive(Copy)
 pub enum Msg { Preview(kit.ZoomAct) }
 
-pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+pub fn on(mut s: mdow.App, m: Msg, mut tx: mdow.Tx) {
     match m {
         .Preview(act) => match s.picture_zoom.apply(act) {
             .Nothing => {}
