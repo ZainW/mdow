@@ -13,6 +13,8 @@ pub struct Location {
 pub struct Pane {
     pub id: u64
     pub doc: Option<reader.LoadedDoc> = .None
+    /// The library can name a page before its document arrives.
+    notion_title: Option<str> = .None
     pub back: Vec<Location> = []
     pub forward: Vec<Location> = []
     /// The rows on screen, from the list.
@@ -55,6 +57,7 @@ fn Tab.focused(t: Tab) -> u64 { std.num.min(t.focus, t.panes.len() - 1) }
 pub fn Tab.pane(t: Tab) -> view Pane from { t } { t.panes[t.focused()] }
 pub fn Tab.path(t: Tab) -> Option<view str> from { t } { t.panes[t.focused()].path() }
 pub fn Tab.title(t: Tab) -> str {
+    if t.pane().notion_title is .Some(title) { return title.clone() }
     let .Some(path) = t.path() else { return "New Tab" }
     let path = path.to_owned()
     data.files.display_name(path)
@@ -322,6 +325,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         s.run(mut g, move cmd, mut tx)
         changed = true
     }
+    g.notion.sync_recents(mut g.prefs)
     if g.prefs.revision() != s.prefs_revision {
         s.prefs_revision = g.prefs.revision()
         s.prefs = g.prefs.get()
@@ -383,11 +387,14 @@ priv fn App.sync_notion(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { s
         if mdow.notion_settings.come_up(mut g, mut s, mut tx) { changed = true }
         g.notion.look_for_ntn()
     }
-    if s.quick_open is .Some(q) && q.notion_only && !g.notion.is_on() {
-        s.quick_open = .None
-        changed = true
+    if s.quick_open.take() is .Some(q) {
+        if q.notion_only && !g.notion.is_on() {
+            changed = true
+        } else {
+            if q.poll(mut g.notion, s.clock, mut tx) { changed = true }
+            s.quick_open = .Some(move q)
+        }
     }
-    if s.quick_open is .Some(q) && q.poll(mut g.notion, s.clock, mut tx) { changed = true }
     if g.notion.login_to_open(false) is .Some(url) { tx.open_url(url) }
     let ids: Vec<str> = []
     for p in s.tab().panes {
@@ -409,13 +416,15 @@ priv fn App.sync_notion(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { s
     if !news { return changed }
     s.notion_revision = revision
     let now = s.clock
-    for t in s.tabs {
-        for p in t.panes {
-            let .Some(d) = p.doc else { continue }
-            if g.notion.page_id(d.path).is_some() && reader.modified(d.path) != d.modified
-                && !s.reloads.any({ r => r.path == d.path }) {
-                s.reloads.push(Reload { path: d.path.clone(), due: now, since: now })
+    for ti in 0..s.tabs.len() {
+        for pi in 0..s.tabs[ti].panes.len() {
+            let .Some(d) = s.tabs[ti].panes[pi].doc else { continue }
+            if g.notion.page_id(d.path).is_none() { continue }
+            let path = d.path.clone()
+            if reader.modified(path) != d.modified && !s.reloads.any({ r => r.path == path }) {
+                s.reloads.push(Reload { path: path.clone(), due: now, since: now })
             }
+            s.tabs[ti].panes[pi].notion_title = g.notion.title(path)
         }
     }
     for id in ids {
@@ -664,6 +673,7 @@ pub fn App.show_missing(mut s: App, path: str) {
 priv fn App.toast_for(mut s: App, text: str, secs: f64) { s.toasts.show(text, secs, nanoseconds(s.clock)) }
 
 pub fn App.window_title(s: App) -> str {
+    if s.here().notion_title is .Some(title) { return title.clone() }
     if s.here().doc is .Some(d) { d.title() } else { "Mdow" }
 }
 

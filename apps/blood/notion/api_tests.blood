@@ -38,3 +38,82 @@ test "curl sends the token on stdin and refuses redirects" {
         assert reply.json.get("ok")?.as_bool() == .Some(true)
     }
 }
+
+test "pictures follow redirects without authorization and do not retry errors" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), Transport.Live } {
+        let headers = http.ClientHeaders.new()
+        headers.set("Location", "https://images.example.test/photo")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Exact("/redirect"), 302, move headers, []))
+        http.ClientStubCtrl.on_get("/photo", 200, "bytes")
+        http.ClientStubCtrl.on_get("/busy", 503, "no")
+        let api = Api.new()
+        let bytes = api.picture("https://example.test/redirect") ?? []
+        assert std.text.from_utf8_lossy(bytes) == "bytes"
+        assert api.picture("https://example.test/busy").is_none()
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 3 && requests[1].url == "https://images.example.test/photo"
+        for req in requests {
+            assert !req.headers.contains("Authorization")
+            assert req.max_response_bytes == 32 * 1024 * 1024
+            assert req.timeout.total_ms <= 60000 && req.timeout.total_ms > 0
+        }
+    }
+}
+
+priv layer Busy(path: str): Transport needs { std.sys.Fs } {
+    fn send(_token: str, _path: str, _body: Option<str>) -> Reply fails { Error } {
+        let log = std.sys.Fs.read_text(path) ?? ""
+        std.sys.write_text(path, "${log}call ") ?? (fail .Offline)
+        match log {
+            "" => Reply { status: 429, wait: .Some(90) },
+            "call 60 " => Reply { status: 502 },
+            "call 60 call 4 " => Reply { status: 503 },
+            _ => Reply { status: 529 },
+        }
+    }
+    fn pause(seconds: u64) {
+        let log = std.sys.Fs.read_text(path) ?? ""
+        assert (try std.sys.write_text(path, "$log$seconds ")).is_ok()
+    }
+    fn picture(_url: str) -> Option<Vec<u8>> { .None }
+}
+
+test "four attempts respect Retry-After up to a minute" {
+    provide { std.sys.Host, notion.ntn.Program.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("log")?
+        provide { Busy(path.clone()) } {
+            let got = try Api.new().identity(.Token("fake"))
+            assert got is .Err(.Other("Notion is busy. Try again in a minute."))
+            assert std.sys.Fs.read_text(path)? == "call 60 call 4 call 8 call "
+        }
+    }
+}
+
+priv layer LongPage: Transport {
+    fn send(_token: str, path: str, _body: Option<str>) -> Reply fails { Error } {
+        assert path.ends_with("/markdown?markdown_version=v2")
+        if path.starts_with("/v1/pages/root/") {
+            let text = ""
+            let ids: Vec<str> = []
+            for i in 0..21 {
+                ids.push("\"abc-$i\"")
+                text.push("<unknown url=\"abc$i\"/>")
+            }
+            let json = "{\"markdown\":${std.json.encode(text)},\"unknown_block_ids\":[${std.text.join(ids, ",")}]}"
+            return Reply { status: 200, json: std.json.Value.parse(json) ?? (fail .Offline) }
+        }
+        if path.starts_with("/v1/pages/abc-1/") { return Reply { status: 403 } }
+        Reply { status: 200, json: std.json.Value.parse(r#"{"markdown":"x"}"#) ?? (fail .Offline) }
+    }
+    fn pause(_seconds: u64) { assert false }
+    fn picture(_url: str) -> Option<Vec<u8>> { .None }
+}
+
+test "markdown fills up to twenty omissions and keeps unreadable placeholders" {
+    provide { std.sys.Host, notion.ntn.Program.Live, LongPage } {
+        let text = Api.new().markdown(.Token("fake"), "root")?
+        assert text == "x<unknown url=\"abc1\"/>${"x".repeat(18)}<unknown url=\"abc20\"/>"
+    }
+}
