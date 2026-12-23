@@ -111,6 +111,7 @@ pub fn overlay(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
                         let st = v.style(ui.Style { radius: p.r(4.0), hover_bg: .Some(p.hover), pressed_bg: .Some(p.selected), bg: if i == index { .Some(p.selected) } else { .None } })
                         v.row("companion-pick-$i", ui.Box { h: .Fixed(26.0), pad: ui.Insets.xy(8.0, 0.0), gap: 8.0, align: .Center, style: st }) { mut v =>
                             kit.press(mut v, .Sheets(.Model(.Choose(item.value.clone()))), item.name, if chosen { ui.CHECKED } else { 0 }, "option")
+                            v.pointer_only()
                             kit.line(mut v, "name", item.name, kit.sans(12.5, kit.REGULAR), p.text, .Fill)
                             if chosen { kit.icon(mut v, "check", kit.icons.CHECK, 12.0, p.accent) }
                         }
