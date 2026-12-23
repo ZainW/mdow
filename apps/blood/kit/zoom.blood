@@ -38,7 +38,6 @@ pub struct ImageZoom {
 
 pub fn ImageZoom.new() -> ImageZoom { ImageZoom {} }
 pub fn ImageZoom.reset(mut z: ImageZoom) { z = ImageZoom.new() }
-pub fn ImageZoom.view(z: ImageZoom) -> ZoomView { z.shown }
 pub fn ImageZoom.gliding(z: ImageZoom) -> bool { z.glide.is_some() }
 
 /// Advances the preview's glide; true if the picture changed. Schedule another frame while

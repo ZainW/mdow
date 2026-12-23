@@ -240,9 +240,6 @@ pub fn Rows.visible(l: kit.Rows) -> (u64, u64) {
     (first, end)
 }
 
-/// The row at the top of the view.
-pub fn Rows.top_row(l: kit.Rows) -> u64 { l.visible().0 }
-
 fn Rows.want(mut l: kit.Rows, ask: kit.Ask) {
     l.ask = ask
     l.moves += 1
@@ -828,11 +825,4 @@ fn Rows.drag_bar(mut l: kit.Rows, y: f32, press: bool, now: u64) {
 /// The cursor the pointer should have over the page.
 pub fn Rows.cursor(l: kit.Rows) -> ui.PointerCursor {
     match l.under { .Page => ui.PointerCursor.Default, .Text => ui.PointerCursor.Text, .Link(_, _, _) => ui.PointerCursor.Pointer }
-}
-
-/// Where the link under the pointer goes, for a tip.
-pub fn Rows.link_under(l: kit.Rows) -> Option<str> {
-    let .Link(name, index, link) = l.under else { return .None }
-    let .Some(i) = l.texts.find_index({ t => t.name == name && t.index == index }) else { return .None }
-    if link.to_u64() < l.texts[i].links.len() { .Some(l.texts[i].links[link.to_u64()].to.clone()) } else { .None }
 }

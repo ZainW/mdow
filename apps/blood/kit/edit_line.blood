@@ -16,7 +16,6 @@ pub fn SecretInput.new(text: str) -> SecretInput {
 pub fn SecretInput.empty() -> SecretInput { SecretInput.new("") }
 pub fn SecretInput.is_empty(s: SecretInput) -> bool { s.edit.text.is_empty() }
 pub fn SecretInput.with_text<T>(s: SecretInput, use_: str -> T) -> T { use_(s.edit.text) }
-pub fn SecretInput.replace_text(mut s: SecretInput, text: str) { s.edit.replace_text(text) }
 pub fn SecretInput.set_selection(mut s: SecretInput, from: u64, to: u64) { s.edit.set_selection(from, to) }
 
 pub fn SecretInput.apply(mut s: SecretInput, move act: EditAct) -> Edited {
@@ -28,10 +27,6 @@ pub fn SecretInput.apply(mut s: SecretInput, move act: EditAct) -> Edited {
 
 /// Stable focus target relative to the current draw scope, also used with `Cmds.focus`.
 pub fn text_edit_id(scope: ui.Id, key: str) -> ui.Id { scope.child(key).child("f") }
-
-pub fn text_edit<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, edit: TextEdit, wrap: (move EditAct) -> Msg) {
-    text_edit_with(mut v, p, key, f, edit, wrap) { mut _ => }
-}
 
 /// Binds `key` on the node declared last whatever is held with it, as a handler hears it in Rune
 /// that looks at the key alone. `msg` is told whether Command is, which opens in a new tab.

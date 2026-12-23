@@ -205,6 +205,8 @@ pub struct Wrap {
     pub hang: f32 = 0.0
     /// Where each line stands in the width: `.align(Align::Center)`.
     pub align: ui.TextAlign = .Left
+    /// Fill each line before the next, whatever the last is left with: `.wrap_greedy()`.
+    pub greedy: bool = false
 }
 
 /// One painted run of a laid-out paragraph: bytes `from..to` at `x` on line `line`.
@@ -609,7 +611,7 @@ pub fn lay<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Typ
     let lo: u64 = 0
     let x: f32 = 0.0
     let para: u64 = 0
-    let pretty = !wrap.single && base.family != kit.Family.Mono && base.family != kit.Family.Code
+    let pretty = !wrap.single && !wrap.greedy && base.family != kit.Family.Mono && base.family != kit.Family.Code
     for i in 0u64..words.len() {
         let w = words[i]
         let hang = if rows.len() == para { 0.0 } else { wrap.hang }
@@ -917,6 +919,20 @@ fn beneath(under: [(ui.Rect, ui.Color)], r: ui.Rect, ground: ui.Color) -> ui.Col
 /// `paint_laid` with find's matches (`hits`, in order) as well.
 pub fn paint_over<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, color: ui.Color, l: kit.Laid,
     x: f32, y: f32, over: kit.Over, hits: [kit.Hit]) {
+    let none: Vec<kit.Shown> = []
+    paint_coming(mut v, text, spans, base, color, l, x, y, over, hits, none)
+}
+
+/// How much shows of what is at `byte`, when `coming` are the words fading in.
+fn part_shown(coming: [kit.Shown], byte: u64) -> f32 {
+    let out: f32 = 1.0
+    for w in coming { if w.byte > byte { break }; out = w.alpha }
+    out
+}
+
+/// `paint_over` of a text with words fading in, and what is under them and through them.
+fn paint_coming<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, color: ui.Color, l: kit.Laid,
+    x: f32, y: f32, over: kit.Over, hits: [kit.Hit], coming: [kit.Shown]) {
     let own = v.font_box(base.font())
     let sc = own.scale
     let n = l.segs.len()
@@ -948,7 +964,7 @@ pub fn paint_over<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: 
         let left = std.f32.round((x + s.x - (if s.from == sp.from { sp.halo } else { 0.0 })) * sc) / sc
         let right = std.f32.round((x + x1 + (if l.segs[k - 1].to == end { sp.halo } else { 0.0 })) * sc) / sc
         let at = ui.Rect.new(left, y + top / sc, right - left, (bottom - top) / sc)
-        let _ = v.paint_rect(ui.PaintRect { at, fill: sp.bg, radius: over.radius })
+        let _ = v.paint_rect(ui.PaintRect { at, fill: faded(sp.bg, part_shown(coming, s.from)), radius: over.radius })
         if exact { under.push((at, kit.over(sp.bg, over.ground))) }
         i = k
     }
@@ -996,22 +1012,22 @@ pub fn paint_over<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: 
                 if h.to <= at || h.from >= s.to { continue }
                 let a = std.num.max<u64>(h.from, at)
                 let b = std.num.min<u64>(h.to, s.to)
-                if a > at { paint_piece(mut v, text, spans, base, s, at, a, ty, ink, f, x, y + row.base - raise, left) }
+                if a > at { words_in(mut v, text, spans, base, s, at, a, ink, f, x, y + row.base - raise, coming) }
                 paint_piece(mut v, text, spans, base, s, a, b, ty, if h.current { over.current_ink } else { over.hit_ink }, f, x, y + row.base - raise, left)
                 at = b
             }
-            if at < s.to { paint_piece(mut v, text, spans, base, s, at, s.to, ty, ink, f, x, y + row.base - raise, left) }
+            if at < s.to { words_in(mut v, text, spans, base, s, at, s.to, ink, f, x, y + row.base - raise, coming) }
         }
         if sp is .Some(k) {
             // It goes on under the space a line was broken at, as Rune's does.
             let w = s.w
             if k.strike {
                 let h = std.num.max<f32>(std.f32.round(std.num.max<f32>(f.strike_h * sc, sc)), 1.0) / sc
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, y + row.base - raise - f.strike, w, h), fill: ink })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, y + row.base - raise - f.strike, w, h), fill: faded(ink, part_shown(coming, s.from)) })
             }
             if k.underline && !whole {
                 let line_y = std.f32.round((y + row.base - raise + 2.0) * sc) / sc
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, line_y, w, std.num.max<f32>(1.0, 1.0 / sc)), fill: if k.under.a > 0.0 { k.under } else { ink } })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, line_y, w, std.num.max<f32>(1.0, 1.0 / sc)), fill: faded(if k.under.a > 0.0 { k.under } else { ink }, part_shown(coming, s.from)) })
             }
         }
         if l.cut && s.line + 1u32 == l.lines && (if row.rtl { i == 0 || l.segs[i - 1].line != s.line } else { i + 1 == n }) {
@@ -1047,6 +1063,22 @@ priv fn paint_piece<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base
     }
     let (a, b) = reach_of(mut v, text, spans, base, s, from, to)
     let _ = v.paint_text(untabbed(text[from..to]), ui.PaintText { at: ui.Rect.new(x + a, y - ty.size - f.middle, b - a + ty.size, ty.size * 2.0), color: ink, font: ty.font(), rtl: true })
+}
+
+priv fn faded(c: ui.Color, much: f32) -> ui.Color { if much >= 1.0 { c } else { kit.alpha(c, c.a * much) } }
+
+/// Bytes `from..to` of the piece `s`, each word of them as much as it shows.
+priv fn words_in<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, s: kit.Seg, from: u64, to: u64, ink: ui.Color, f: ui.FontBox, x: f32, base_y: f32, coming: [kit.Shown]) {
+    let ty = type_of(spans, s.span, base)
+    let left = x + s.x + lead_of(spans, s)
+    let at = from
+    while at < to {
+        let end = to
+        for w in coming { if w.byte > at && w.byte < end { end = w.byte } }
+        let much = part_shown(coming, at)
+        if much > 0.0 { paint_piece(mut v, text, spans, base, s, at, end, ty, faded(ink, much), f, x, base_y, left) }
+        at = end
+    }
 }
 
 /// Bytes `from..to` of `text` with their baseline at `base_y`. A run's first piece starts at
@@ -1141,16 +1173,6 @@ pub fn place_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
     (x, line.to_u32())
 }
 
-/// The link under the point, or 0.
-pub fn link_at(spans: [kit.Span], l: kit.Laid, px: f32, py: f32) -> u32 {
-    if py < 0.0 || py >= l.tall { return 0u32 }
-    let line = line_at(l, py)
-    for s in l.segs {
-        if s.line == line && s.span != NO_SPAN && px >= s.x && px < s.x + s.w { return spans[s.span.to_u64()].link }
-    }
-    0u32
-}
-
 /// The word at byte `at`, as Unicode divides them: letters, digits and `_`, with a mark that stands
 /// between two of them (`don't`, `example.com`, `3,000`). Between words, the run of spaces or the
 /// one sign there. A run of Chinese or Japanese is one word, where Unicode cuts it.
@@ -1215,16 +1237,6 @@ priv fn ascii_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
 /// `width` wide. Returns its height.
 pub fn para<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32) -> f32 {
     para_with(mut v, key, text, [], ty, color, kit.Wrap { width })
-}
-
-/// A wrapped paragraph of at most `max_lines` lines, the last ending in "…": `.max_lines(n)`.
-pub fn para_clamped<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32, max_lines: u32) -> f32 {
-    para_with(mut v, key, text, [], ty, color, kit.Wrap { width, max_lines })
-}
-
-/// A paragraph with styled runs: Rune's `rich(s, spans)`. Returns its height.
-pub fn rich<Msg>(mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span], ty: kit.Type, color: ui.Color, width: f32) -> f32 {
-    para_with(mut v, key, text, spans, ty, color, kit.Wrap { width })
 }
 
 /// Any paragraph. The node is `wrap.width` wide and as tall as its lines; a screen reader hears

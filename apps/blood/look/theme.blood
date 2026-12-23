@@ -11,15 +11,6 @@ pub const TRAFFIC_LIGHTS_WIDTH: f32 = 86.0
 
 /// The interface and code families, from `assets/fonts`.
 pub const UI_FAMILY: str = "Inter Variable"
-pub const MONO_FAMILY: str = "Geist Mono"
-
-/// The font files in `assets/fonts`.
-pub const FONTS: [str; 14] = [
-    "Inter-400.ttf", "Inter-500.ttf", "Inter-600.ttf", "Inter-700.ttf", "Inter-Italic-400.ttf", "Inter-Italic-600.ttf",
-    "GeistMono-400.ttf", "GeistMono-500.ttf", "GeistMono-700.ttf", "GeistMono-Italic-400.ttf",
-    "Charter-Regular.ttf", "Charter-Bold.ttf", "Charter-Italic.ttf", "Charter-BoldItalic.ttf"
-]
-
 /// What the pointer and being chosen make of a surface, worked out for the ones that aren't the
 /// paper: opaque, so exactly what Rune shows there.
 @derive(Copy, Eq)
@@ -520,9 +511,3 @@ pub fn Palette.controls(p: Palette) -> Controls {
         focus: p.accent
     }
 }
-
-/// A UI style in Inter.
-pub fn ui_type(size: f32, weight: f32) -> kit.Type { kit.sans(size, weight) }
-
-/// Geist Mono, for paths, key hints and code.
-pub fn mono(size: f32, weight: f32) -> kit.Type { kit.mono(size, weight) }

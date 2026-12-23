@@ -1,6 +1,6 @@
 # Patches to the vendored toolkit
 
-`pkg/ui` is Blood's `ui` as vendored, plus the changes below. Each is here because Mrow can't be
+`pkg/ui` is Blood's `ui` as vendored, plus the changes below. Each is here because Mdow can't be
 drawn or run without it. An update of the vendored copy has to carry these diffs over.
 
 Two sets: the app shell's hooks (window placement, capture, quit), and the kit's (fonts, the
@@ -21,7 +21,7 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
 - `step.blood`: apply a focus request between frames, after the target has been drawn and the input pump has finished.
 - `step.blood`: `Scene.wants_frame_at_same_time` tells a capture with a frozen clock about
   pending work, scroll changes and deferred pointer leave. `wants_frame_now` still includes motion.
-- `app/runner.blood`: `Runner.next` lends the draw callback mutable state so Mrow can
+- `app/runner.blood`: `Runner.next` lends the draw callback mutable state so Mdow can
   swap a review window’s selection and panels into the shared app around a read-only draw.
   `app/runner_tests.blood` uses that signature for its named callback.
 - `app/package.blood`: allow the runner tests to provide the existing `ui.WindowHost`
@@ -57,7 +57,7 @@ contains only brackets. The host also resolves and truncates single-line labels.
 
 `Window.font(slot, path, weight)` took `weight` only to choose among a family's files through
 fontconfig. For a font *file* it was dropped, and a variable font drew at its default weight:
-Inter and Geist Mono are one file each, so Mrow's 400, 500, 600 and 700 all drew as 400.
+Inter and Geist Mono are one file each, so Mdow's 400, 500, 600 and 700 all drew as 400.
 
 Now a slot registered from a file remembers its weight and sets the file's `wght` axis:
 
@@ -91,7 +91,7 @@ opens: it used to ask Fontconfig by itself, and could be given another.
 
 `blood_ui_font_features` was a stub that returned 0 on Linux. It now takes HarfBuzz's feature
 syntax, comma separated (`"tnum"`, `"-liga"`, `"ss01=1"`), up to 8 features and 95 bytes a slot,
-and both the shaper and the measurer shape with them. Mrow uses `tnum` for every number that
+and both the shaper and the measurer shape with them. Mdow uses `tnum` for every number that
 changes in place. Setting features forgets the measured widths of that window's text.
 
 ### A font's own box (`view.blood`, `wgpu_linux.c`)
@@ -147,7 +147,7 @@ comment, a job's log or a file in Ask is more. It is 4,096 now.
 ### Right and middle buttons (`shell_linux.c`, `shell_linux.h`, `wayland_linux.c`, `x11_linux.c`)
 
 Both Linux backends delivered only the left button; every other press was dropped before the
-toolkit saw it, so `on_input` never heard `Down { button: .Right }`. Mrow's context menus, and
+toolkit saw it, so `on_input` never heard `Down { button: .Right }`. Mdow's context menus, and
 middle-click to close a tab, need them.
 
 `push_button` packs a press as the Mac host does: modifiers in bits 0 to 3 of `HostEvent.mods`, the
@@ -226,7 +226,7 @@ and malformed entries. The text clipboard still uses its own selection and MIME 
 ## The focus ring's look (`slab/slab.blood`, `gpu/encode.blood`, `step.blood`)
 
 The engine draws the keyboard's focus ring itself: the theme's text at 0.8, 1.5 points wide,
-standing 2 points off the control. Mrow's is 2 points of its accent, 1 point off, and nothing in a
+standing 2 points off the control. Mdow's is 2 points of its accent, 1 point off, and nothing in a
 `Style` could say so. `Scene.set_focus_ring(color, width, outset)` sets the ring for a scene
 (`kit.focus_ring` calls it); a scene that never calls it draws the ring it always did. The ring
 reaches at most the 4 points every focused quad reserves (it was 3.5).

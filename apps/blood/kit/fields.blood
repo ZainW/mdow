@@ -39,48 +39,6 @@ fn field_shell(p: kit.Pal, invalid: bool, radius: f32) -> ui.Style {
     }
 }
 
-/// A single-line field holding `value`. `send` makes the message for its words changing.
-pub fn text_input<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg) {
-    text_input_with(mut v, p, key, f, value, send) { mut v => }
-}
-
-/// As `text_input`. `keys` runs with the field the node declared last, which is where
-/// `v.on_key(.Enter, ui.Mods {}, msg)` and its like must be said: Return to submit, the arrows
-/// that move a list under the field, Escape.
-pub fn text_input_with<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg,
-    keys: |mut ui.View<Msg>| -> ()) {
-    let shown = if f.placeholder.is_empty() { f.label.clone() } else { f.placeholder.clone() }
-    let wide: ui.Sizing = if f.width > 0.0 { .Fixed(f.width) } else { .Fill }
-    let id = v.scope_id().child(key).child("f")
-    let shell = if f.plain { ui.Style { focus_for: id } } else { ui.Style { focus_for: id, ..field_shell(p, f.invalid, RADIUS_MD) } }
-    let st = v.style(shell)
-    let frame = ui.Box { w: wide, h: .Fixed(f.height), style: st, gap: 6.0, align: .Center, pad: ui.Insets.xy(if f.plain { 0.0 } else { 8.0 }, 0.0) }
-    let empty = send("")
-    v.row(key, frame) { mut v =>
-        if f.icon is .Some(i) {
-            kit.icon(mut v, "i", i, f.icon_size, p.secondary)
-            v.decorative()
-        }
-        // The toolkit's field would paint a box and padding of its own inside ours, and shows the
-        // placeholder in the field's ink: so the ink is the placeholder's while it is empty.
-        let ink = v.style(ui.Style {
-            bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), caret_ink: .Some(p.text), font: f.ty.font()
-            color: .Some(if value.is_empty() { p.tertiary } else { p.text })
-        })
-        v.field("f", shown, value, ui.FieldSpec { w: .Fill, h: .Fixed(std.num.min<f32>(f.height, std.num.max<f32>(f.ty.line_height() + 4.0, 20.0))), style: ink }, send)
-        v.name(f.label)
-        if f.invalid || !f.says.is_empty() { v.describe(0u8, if f.invalid && f.says.is_empty() { "invalid" } else { f.says }) }
-        keys(mut v)
-        if f.clear && !value.is_empty() {
-            let x = v.style(ui.Style { hover_bg: .Some(p.hover), radius: RADIUS_SM })
-            v.row("x", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: x, align: .Center, justify: .Center }) { mut v =>
-                kit.press(mut v, move empty, "Clear", 0u8, "")
-                kit.icon_lit(mut v, "i", kit.icons.CLOSE, 12.0, p.tertiary, p.text)
-            }
-        }
-    }
-}
-
 /// A whole number being typed: its words as they stand, and the number they last made.
 pub struct Number {
     pub text: str = ""
@@ -105,46 +63,6 @@ pub fn Number.typed(text: str, min: i64, max: i64) -> kit.Number {
     let value = std.num.min<i64>(std.num.max<i64>(if neg { 0 - n } else { n }, min), max)
     kit.Number { text: shown, value, has: true }
 }
-
-/// A box for a whole number between `min` and `max`, with `suffix` after it ("days") and − and +
-/// at its end: rune-kit's `NumberField` with `.integer().stepper()`. ↑ and ↓ step it too.
-/// `send` makes the message for the number as it now stands.
-pub fn number_field<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, n: kit.Number, min: i64, max: i64,
-    suffix: str, width: f32, send: |move kit.Number| -> Msg) {
-    let height: f32 = 30.0
-    let side = std.num.min<f32>(std.num.max<f32>(height - 8.0, 18.0), 24.0)
-    let from = if n.has { n.value } else { min }
-    let up = send(kit.Number.of(std.num.min<i64>(from + 1, max)))
-    let down = send(kit.Number.of(std.num.max<i64>(from - 1, min)))
-    let id = v.scope_id().child(key).child("f")
-    let st = v.style(ui.Style { focus_for: id, ..field_shell(p, false, RADIUS_MD) })
-    let ty = kit.sans(13.0, kit.REGULAR).tabular()
-    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(height), style: st, gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 4.0 } }) { mut v =>
-        let ink = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), color: .Some(p.text), caret_ink: .Some(p.text), font: ty.font() })
-        v.field("f", "", n.text, ui.FieldSpec { w: .Fill, h: .Fixed(22.0), style: ink }) { move t => send(kit.Number.typed(t, min, max)) }
-        v.name(label)
-        v.describe(0u8, if suffix.is_empty() { "${min} to ${max}" } else { "${suffix}, ${min} to ${max}" })
-        v.on_key(.Up, ui.Mods {}, up.clone())
-        v.on_key(.Down, ui.Mods {}, down.clone())
-        if !suffix.is_empty() {
-            kit.label(mut v, "s", suffix, kit.sans(13.0, kit.REGULAR), p.secondary)
-            v.decorative()
-            v.spacer("g", .Fixed(4.0), .Fixed(1.0))
-        }
-        let b = v.style(ui.Style { hover_bg: .Some(p.hover), pressed_bg: .Some(p.selected), radius: RADIUS_SM })
-        v.row("less", ui.Box { w: .Fixed(side), h: .Fixed(side), style: b, align: .Center, justify: .Center }) { mut v =>
-            kit.press(mut v, move down, "Less", 0u8, "")
-            let bar = v.style(ui.Style { bg: .Some(p.secondary), radius: 0.75 })
-            v.rect("m", ui.Box { w: .Fixed(side - 12.0), h: .Fixed(1.5), style: bar })
-        }
-        v.row("more", ui.Box { w: .Fixed(side), h: .Fixed(side), style: b, align: .Center, justify: .Center }) { mut v =>
-            kit.press(mut v, move up, "More", 0u8, "")
-            kit.icon_lit(mut v, "i", kit.icons.PLUS, side - 6.0, p.secondary, p.text)
-        }
-    }
-}
-
-// ---- the box of several lines
 
 priv struct EditSnap { text: str, anchor: u64, caret: u64 }
 
@@ -240,11 +158,6 @@ pub fn TextEdit.set_selection(mut e: kit.TextEdit, from: u64, to: u64) {
     e.caret = ui.doc.boundary(e.text, to, .Before)
     e.preedit = ""
     e.typing = false
-}
-
-pub fn TextEdit.replace_text_recorded(mut e: kit.TextEdit, text: str) {
-    let n = e.text.len()
-    let _ = e.put(0, n, text, false)
 }
 
 priv const HISTORY: u64 = 200
@@ -409,16 +322,6 @@ pub struct EditorLook {
     /// No box round it: the words alone (Ask's composer, which draws its own card).
     pub plain: bool = false
     pub pad: f32 = 8.0
-}
-
-/// How tall `editor` draws `e`.
-pub fn editor_height<Msg>(mut v: ui.View<Msg>, e: kit.TextEdit, look: kit.EditorLook) -> f32 {
-    let wrap = kit.Wrap { width: std.num.max<f32>(look.width - look.pad * 2.0, 1.0), anywhere: true }
-    let shown = shown_text(e)
-    let none: Vec<kit.Span> = []
-    let l = kit.lay(mut v, shown, none, look.ty, wrap)
-    let rows = std.num.min<u32>(std.num.max<u32>(l.lines, look.min_rows), std.num.max<u32>(look.max_rows, look.min_rows))
-    rows.to_f32() * look.ty.line_height() + look.pad * 2.0
 }
 
 /// The words with what is being composed set in at the caret.

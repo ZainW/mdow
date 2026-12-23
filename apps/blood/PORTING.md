@@ -64,7 +64,7 @@ agents: read them, never write to them.
   in the Rust source; where Rust gets them from Rune Kit (a control's height), read them off the reference's tree.
 - Handlers change state and ask for the rest through `tx` (`tx.focus(key, ring)`, `tx.scroll_into_view(key)`, `tx.copy_text`).
   A text field's state is a `kit.TextEdit` in the app; `apply` its `EditAct` in `on`.
-- Draw one scene and look at it: `blood build mdow.main --dev -o bin/mdow`, then from `parity/docs`:
+- Draw one scene and look at it: `tools/build.sh --dev -o bin/mdow`, then from `parity/docs`:
   `LD_LIBRARY_PATH=$B/bin/lib $B/bin/mdow --snap out.png --tree out.json --theme dark --settle --scene settings README.md`
   (`B` is `apps/blood`). `tools/parity.py settings` scores it. Put the two pictures side by side, crop, and look:
   a score doesn't see a wrong icon. Both themes, and hover, focus and pressed where Rust has them.

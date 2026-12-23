@@ -1,0 +1,72 @@
+/// Words that fade in as a text grows: Rune's `.reveal(seconds)`. The app keeps a `kit.Reveal` for
+/// each such text and hands it to `Pen.fade` before drawing; the words after the ones on screen wait
+/// their turn, across texts, so that one edge moves down the page.
+namespace kit
+
+/// Seconds a word takes to show, and the most it takes where the desktop asks for less motion.
+pub const REVEAL: f32 = 0.18
+const REVEAL_CALM: f32 = 0.15
+
+/// A word still on its way: it starts at byte `byte`, and to show at `at` seconds.
+@derive(Copy, Eq)
+struct Coming { byte: u64, at: f64, secs: f32 }
+
+/// How much shows of what is from `byte` to the next one's.
+@derive(Copy, Eq)
+pub struct Shown { pub byte: u64, pub alpha: f32 }
+
+/// A text's words that are on their way, in order.
+pub struct Reveal { words: Vec<Coming> = [] }
+
+/// The text was `was` and is `text` at `now`: the words added fade in, behind the window's newest,
+/// which starts at `newest`. One that isn't the same text grown shows whole, and so does what is added
+/// when it isn't `arriving`.
+pub fn Reveal.grow(mut r: kit.Reveal, was: str, text: str, arriving: bool, now: f64, calm: bool, mut newest: f64) {
+    if !text.starts_with(was) { r.words.clear(); return }
+    r.words.retain({ w => now - w.at < w.secs.to_f64() })
+    if !arriving || text.len() == was.len() { return }
+    let starts = word_starts(text, was.len())
+    if starts.is_empty() { return }
+    let secs = if calm { REVEAL_CALM } else { REVEAL }
+    // A run longer than a fade isn't waited for.
+    let behind = if newest - now > secs.to_f64() { now } else { std.num.max<f64>(newest, now) }
+    let own = if r.words.is_empty() { now } else { std.num.max<f64>(r.words[r.words.len() - 1].at, now) }
+    // The more words wait, the closer they follow each other.
+    let waiting = starts.len() + ((behind - now) / 0.0055).to_u64()
+    for w in r.words { if w.at > now { waiting += 1 } }
+    let apart: f64 = if calm { 0.0 } else { 0.020 + (0.0055 - 0.020) * std.num.min<f64>(waiting.to_f64() / 24.0, 1.0) }
+    let at = if behind > own { behind + apart } else { own }
+    for byte in starts {
+        r.words.push(Coming { byte, at, secs })
+        newest = std.num.max<f64>(newest, at)
+        at += apart
+    }
+}
+
+/// Whether a word is still on its way at `now`.
+pub fn Reveal.busy(r: kit.Reveal, now: f64) -> bool { r.words.any({ w => now - w.at < w.secs.to_f64() }) }
+
+/// How much of each word shows at `now`. What is before the first shows whole.
+pub fn Reveal.shown(r: kit.Reveal, now: f64) -> Vec<kit.Shown> {
+    let out: Vec<kit.Shown> = []
+    for w in r.words {
+        let left = 1.0 - ui.clamp01(((now - w.at) / w.secs.to_f64()).to_f32())
+        out.push(kit.Shown { byte: w.byte, alpha: 1.0 - left * left * left })
+    }
+    out
+}
+
+/// Where the words after byte `from` start. The end of one that had begun isn't one.
+priv fn word_starts(text: str, from: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let blank = true
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        let space = std.text.is_whitespace(c.c)
+        if !space && blank && at >= from { out.push(at) }
+        blank = space
+        at += c.len
+    }
+    out
+}

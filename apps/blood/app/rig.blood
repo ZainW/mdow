@@ -159,13 +159,6 @@ pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods, repeat: bool = false) n
     r.mods = ui.Mods {}
 }
 
-pub fn Rig.write(mut r: Rig, text: str) needs { std.sys.Fs } {
-    // As the host sends typing: text for each character, and a key for the space bar.
-    for c in text.chars() {
-        if c == ' ' { r.input(.Key { key: .Space }) } else { r.input(.Commit { text: std.text.from_scalar(c) }) }
-    }
-}
-
 pub fn Rig.pointer_move(mut r: Rig, x: f32, y: f32) needs { std.sys.Fs } {
     r.x = x
     r.y = y
@@ -190,22 +183,6 @@ pub fn Rig.pinch(mut r: Rig, x: f32, y: f32, scale: f32) needs { std.sys.Fs } {
 /// Where the element with this key was drawn.
 pub fn Rig.presented(r: Rig, key: str) -> Option<ui.Rect> {
     if element(r.scene, key) is .Some(id) { r.scene.rect_of(id) } else { .None }
-}
-
-/// Presses the middle of the element with this key. Whether there is one.
-pub fn Rig.click(mut r: Rig, key: str) -> bool needs { std.sys.Fs, ui.WindowHost, Work } {
-    if r.scene.needs_routes_step() || !r.later.is_empty() { r.frame(0.0) }
-    let .Some(at) = r.presented(key) else { return false }
-    let x = at.x + at.w * 0.5
-    let y = at.y + at.h * 0.5
-    r.pointer_down(x, y)
-    r.pointer_up(x, y)
-    true
-}
-
-/// Whether the element with this key has the keyboard.
-pub fn Rig.has_focus(r: Rig, key: str) -> bool {
-    if element(r.scene, key) is .Some(id) { r.scene.focused() == id } else { false }
 }
 
 /// The element drawn last with this key: keys are only told apart from their siblings', so a path

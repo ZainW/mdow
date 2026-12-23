@@ -1,4 +1,4 @@
-/// Menus Mrow draws itself: `popup.rs`'s `PopupMenu` on rune-kit's `Menu` surface. Rows with
+/// Menus Mdow draws itself: `popup.rs`'s `PopupMenu` on rune-kit's `Menu` surface. Rows with
 /// ticks, shortcuts and submenus; the arrows, Return, Escape and a typed letter work it.
 namespace kit
 
@@ -20,15 +20,6 @@ pub struct MenuItem {
     /// A line between groups: nothing else of it is used.
     pub rule: bool = false
 }
-
-/// A row that says `id` when picked.
-pub fn MenuItem.new(id: u32, title: str) -> kit.MenuItem { kit.MenuItem { id, title: title.clone() } }
-/// A row that is one of several choices, ticked or not.
-pub fn MenuItem.choice(id: u32, title: str, ticked: bool) -> kit.MenuItem { kit.MenuItem { id, title: title.clone(), tickable: true, ticked } }
-/// A line between groups.
-pub fn MenuItem.line() -> kit.MenuItem { kit.MenuItem { rule: true } }
-/// A row that opens `sub`.
-pub fn MenuItem.more(title: str, move sub: Vec<kit.MenuItem>) -> kit.MenuItem { kit.MenuItem { title: title.clone(), sub: move sub } }
 
 fn MenuItem.takes(i: kit.MenuItem) -> bool { !i.rule && i.enabled }
 

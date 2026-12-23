@@ -1,32 +1,5 @@
 namespace kit
 
-pub struct Dropdown {
-    pub name: str
-    pub shown: str
-    pub height: f32 = 28.0
-    pub width: ui.Sizing = .Hug
-}
-
-/// The anchor of a settings picker. Pass the supplied rect to `PopupMenu.under` in the handler.
-pub fn dropdown<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, look: Dropdown, open: ui.Rect -> Msg) {
-    let st = v.style(ui.Style { bg: .Some(p.well), hover_bg: .Some(kit.over(p.hover, p.well)), border: .Some(p.line), border_w: 1.0, radius: 6.0 })
-    v.row(key, ui.Box { w: look.width, h: .Fixed(look.height), pad: ui.Insets.xy(10.0, 0.0), gap: 6.0, align: .Center, style: st }) { mut v =>
-        v.name("${look.name}: ${look.shown}")
-        if look.width is .Hug {
-            kit.label(mut v, "value", look.shown, kit.sans(12.5, kit.MEDIUM), p.text)
-        } else {
-            kit.line(mut v, "value", look.shown, kit.sans(12.5, kit.MEDIUM), p.text, .Fill)
-        }
-        kit.icon(mut v, "chevron", kit.icons.CHEVRON_DOWN, 12.0, p.tertiary)
-    }
-    kit.opens(mut v, open)
-}
-
-/// Like `dropdown`, for a choice whose rows are normally made by `PopupMenu.picker`.
-pub fn select<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, look: Dropdown, open: ui.Rect -> Msg) {
-    dropdown(mut v, p, key, look, open)
-}
-
 @derive(Copy)
 pub enum StepAct { Press { up: bool, now: u64 }, Release, Single(bool) }
 
@@ -55,33 +28,4 @@ pub fn Stepper.poll(mut s: Stepper, now: u64, less: bool, more: bool) -> Option<
     if now < s.next { return .None }
     s.next = now.saturating_add(60_000_000)
     .Some(up)
-}
-
-pub struct StepperLook {
-    pub value: str
-    pub less_label: str
-    pub more_label: str
-    pub less: bool = true
-    pub more: bool = true
-}
-
-pub fn stepper<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, look: StepperLook, wrap: StepAct -> Msg) {
-    v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 4.0, align: .Center }) { mut v =>
-        step_button(mut v, p, "less", look.less_label, false, look.less, wrap)
-        kit.line_aligned(mut v, "value", look.value, kit.sans(12.5, kit.MEDIUM).tabular(), p.text, .Fixed(48.0), .Center)
-        step_button(mut v, p, "more", look.more_label, true, look.more, wrap)
-    }
-}
-
-priv fn step_button<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, label: str, up: bool, enabled: bool, wrap: StepAct -> Msg) {
-    let glyph = if up { kit.icons.PLUS } else { kit.icons.MINUS }
-    kit.chrome_button(mut v, p, key, kit.ChromeButton { title: label.clone(), icon: .Some(glyph), enabled }, wrap(.Single(up)))
-    if !enabled { return }
-    v.on_input { move e =>
-        match e.kind {
-            .Down { button: .Left, .. } => .Send(wrap(.Press { up, now: e.time_ns }))
-            .Up { button: .Left } | .Cancel => .Send(wrap(.Release))
-            _ => .Pass
-        }
-    }
 }
