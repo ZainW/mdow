@@ -145,6 +145,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.rect("page", ui.Box { h: .Fill, style: bg })
             if s.page == 3u8 { sheet_page(mut v, p) }
             else if s.page == 5u8 {
+                kit.image_backdrop(mut v, p, true)
                 kit.image_preview(mut v, p, "picture", "Preview", s.picture, ui.Size { w: 640.0, h: 360.0 }, kit.ImageZoom.new(), true) { _ => Msg.Nop }
             } else { quick_open_sample(mut v, p) }
             return

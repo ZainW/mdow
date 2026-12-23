@@ -202,7 +202,7 @@ test "a long table draws the lines near the view, and is as tall as all of them"
     assert r.find("row 200").is_some()
 }
 
-test "a picture that flies keeps its corners, and a linked one says where it goes" {
+test "a picture in a link is a link, not a button" {
     let r = reading("![Mast](mast.png)\n\n[![Badge](badge.png)](https://example.com)\n")
     for src in ["mast.png", "badge.png"] {
         r.s.media.assets.insert(media.image_key(doc.ImageSrc.File("/$src")), .Ready(ui.ImageId.none(), [100.0, 50.0]))

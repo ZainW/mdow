@@ -101,8 +101,6 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
     for id in d.open_asked() { d.raise.push((id, "")) }
     let closing = std.mem.take(mut d.closing)
     for id in closing { d.close(id) }
-    // A command sent to another window waits in its queue for the next pass.
-    if d.shared.windows.waiting() { r.wake_now() }
 }
 
 /// Does what a handler asked of its window. What needs an element that isn't drawn yet waits.
@@ -223,10 +221,9 @@ fn worker(jobs: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, host
 }
 
 /// Waits for other launches until the app ends, and passes on what they open.
-fn stand(door: mdow.launch.Door, jobs: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, host: u64)
-    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, Wake } {
-    while !jobs.is_closed() {
-        let .Some(l) = door.next() else { continue }
+fn stand(gate: mdow.launch.Gate, replies: std.sync.Channel<Reply>, host: u64)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Wake } {
+    while gate.next() is .Some(l) {
         let _ = replies.send(.Outside(move l))
         let _ = Wake.post(host, NEWS, 0, 0, 0)
     }
@@ -259,11 +256,7 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
             .Landed(l) => d.land(move l)
             .Picked(id, paths) => if d.find(id) is .Some(i) { d.windows[i].open_paths(mut d.shared, paths) }
             .Say(id, text) => if d.find(id) is .Some(i) { d.windows[i].show_toast(text) }
-            .Outside(l) => {
-                let mdow.launch.Launch { token, paths } = l
-                let target = d.open_from_outside(move paths)
-                d.raise.push((target, move token))
-            }
+            .Outside(l) => d.callers.push(l)
         }
     }
     any
@@ -273,7 +266,7 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
 priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
               orders: std.sync.Channel<companion.service.Order>
               replies: std.sync.Channel<Reply>, fonts: Fonts, move steps: Vec<mdow.actions.Step>, signals: std.sys.SignalWatcher) -> u8
-    needs { std.sys.Signals, ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    needs { std.sys.Signals, ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net } {
     let dressed = Set.new<u64>()
     let next_step: u64 = 0
     let step_at: u64 = 1_000_000_000
@@ -308,6 +301,9 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
             d.quitting = true
         }
         tend(mut d, mut r, now)
+        d.greet()
+        // A command for another window waits in its queue for the next pass.
+        if d.shared.windows.waiting() { r.wake_now() }
         let asked = d.jobs()
         for j in move asked {
             match move j {
@@ -327,7 +323,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
 }
 
 /// Opens the windows and runs the app until it's closed. `door` is where other launches come.
-fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, door: Option<mdow.launch.Door>) -> u8
+fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, move door: Option<mdow.launch.Door>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Unix
             std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     // Before anything starts a thread: they all have to leave these signals to the loop.
@@ -364,6 +360,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, do
     let orders = std.sync.Channel.unbounded<companion.service.Order>()
     let done = std.sync.Channel.unbounded<bool>()
     let pages = d.shared.notion.root().to_owned()
+    let gate: Option<mdow.launch.Gate> = if door is .Some(d) { .Some(d.gate) } else { .None }
     let steps = mdow.actions.steps(std.sys.Env.var("MDOW_ACTIONS") ?? "")
     let code = scope(max_concurrency = 6) {
         let a = fork { worker(jobs, replies, host); let _ = done.send(true) }
@@ -371,24 +368,26 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, do
         let c = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let e = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let service = fork { attend(orders, replies, pages, host) }
-        let at_door = fork { if door is .Some(d) { stand(d, jobs, replies, host) } }
+        let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }
         let status = drive(mut d, mut r, jobs, orders, replies, fonts, move steps, signals)
         d.stop()
         jobs.close()
         orders.close()
-        if door is .Some(d) { mdow.launch.knock(d.path()) }
+        // Everything is saved, so the next launch may take the name: no need to wait for the agents.
+        if door is .Some(o) { o.ring() }
+        at_door.join_ok()
+        let _ = hear(mut d, replies)
+        d.quitting = true
+        d.greet()
+        if move door is .Some(o) { o.close() }
         // The agents end first. A worker still waiting on the network is left behind, as Rune's
         // `fast_exit` leaves it: whatever it would bring, there's no loop to save it.
         service.join_ok()
-        if !finished(done, 4) {
-            if door is .Some(d) { let _ = try std.sys.Fs.remove(d.path()) }
-            std.os.exit(status)
-        }
+        if !finished(done, 4) { std.os.exit(status) }
         a.join_ok()
         b.join_ok()
         c.join_ok()
         e.join_ok()
-        at_door.join_ok()
         status
     }
     jobs.release()

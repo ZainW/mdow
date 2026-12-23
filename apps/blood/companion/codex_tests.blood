@@ -179,6 +179,62 @@ test "a stopped turns end doesnt end the next" {
     assert new.landed[0] is .Reply { key: 4, ticket: 42, result: .Ok(r) } && companion.json.word(r, "stopReason") == "end_turn"
 }
 
+priv fn asked(ticket: u64) -> companion.acp.Request {
+    .{ to: .{ key: 4, ticket }, method: "session/prompt", params: companion.json.object([("sessionId", .Str("mdow-test-thread"))]) }
+}
+
+test "a turn stopped before Codex names it is stopped once it does" {
+    let c = client()
+    let out = companion.acp.Output {}
+    c.request(asked(1), mut out)
+    c.cancel(4, false, mut out)
+    let named = c.line(r#"{"id":1,"result":{"turn":{"id":"one"}}}"#)
+    assert named.lines.len() == 1 && named.lines[0].contains("turn/interrupt") && named.lines[0].contains("\"one\"")
+    // It says so twice, and is told once.
+    assert c.line(r#"{"method":"turn/started","params":{"threadId":"mdow-test-thread","turn":{"id":"one"}}}"#).lines.is_empty()
+}
+
+test "a turn stopped before Codex names it stays out of the next, edits and end and all" {
+    provide { std.sys.Host } {
+        let c = client()
+        let out = companion.acp.Output {}
+        c.request(asked(1), mut out)
+        c.cancel(4, false, mut out)
+        c.request(asked(2), mut out)
+        let named = c.line(r#"{"id":1,"result":{"turn":{"id":"one"}}}"#)
+        assert named.lines.len() == 1 && named.lines[0].contains("turn/interrupt")
+        assert c.line(r#"{"method":"turn/started","params":{"threadId":"mdow-test-thread","turn":{"id":"one"}}}"#).landed.is_empty()
+        assert c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-thread","turnId":"one","delta":"late"}}"#).landed.is_empty()
+        let edit = c.line(r#"{"id":12,"method":"item/fileChange/requestApproval","params":{"threadId":"mdow-test-thread","turnId":"one","itemId":"p"}}"#)
+        let said = companion.acp.Output {}
+        c.inspect(edit.checks[0], mut said)
+        assert said.landed.is_empty() && said.lines == [r#"{"id":12,"result":{"decision":"decline"}}"#]
+        assert c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-thread","turn":{"id":"one","status":"completed"}}}"#).landed.is_empty()
+        let _ = c.line(r#"{"id":2,"result":{"turn":{"id":"two"}}}"#)
+        let end = c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-thread","turn":{"id":"two","status":"completed"}}}"#)
+        assert end.landed[0] is .Reply { ticket: 2, result: .Ok(_), .. }
+    }
+}
+
+test "a review is answered once, and closing the chat declines what's left" {
+    provide { std.sys.Host } {
+        let c = client()
+        let out = companion.acp.Output {}
+        let start = c.line(r#"{"method":"item/started","params":{"threadId":"mdow-test-thread","item":{"id":"p","type":"fileChange","changes":[{"path":"a.md","kind":{"type":"add"},"diff":"hello"}]}}}"#)
+        c.inspect(start.checks[0], mut out)
+        for id in 12..14 {
+            let edit = c.line("{\"id\":$id,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"threadId\":\"mdow-test-thread\",\"itemId\":\"p\"}}")
+            c.inspect(edit.checks[0], mut out)
+        }
+        assert c.asks.len() == 2
+        let first = c.asks[0].id.clone()
+        c.settle(first, true, mut out)
+        c.settle(first, false, mut out)
+        c.cancel(4, true, mut out)
+        assert out.lines.count({ l => l.contains("accept") }) == 1 && out.lines.count({ l => l.contains("decline") }) == 1
+    }
+}
+
 test "paragraphs and summaries stream once" {
     let c = client()
     let a = c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-thread","itemId":"a","delta":"First"}}"#)

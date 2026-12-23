@@ -446,3 +446,55 @@ test "the server is let go once nothing uses it" {
     rest(mut r, 7)
     assert r.idle_at.is_none()
 }
+
+/// Notes what a server is asked, and answers nothing.
+priv layer Asked(heard: std.sync.Channel<str>): companion.client.Transport {
+    fn send(url: str, _authorization: str, request: companion.client.Request) -> (u16, Vec<u8>) fails { companion.types.Failed } {
+        let _ = heard.send("$url ${if request.body is .Some(b) { b.encode() } else { "" }}")
+        (204, [])
+    }
+}
+
+/// An actor with a session on a server that runs.
+priv fn with_session(w: World) -> Actor {
+    w.runtime.with { mut r =>
+        r.server = .Some(.{ id: 1, url: "http://127.0.0.1:1", password: "p" })
+        r.status = .Some(.{ availability: .Available })
+    }
+    Actor { id: 1, window: 1, active: .Some(ActiveSession { id: "ses_1", directory: "/docs", translator: companion.events.Translator.new("ses_1", "/docs"), generation: 1 }) }
+}
+
+test "an edit OpenCode asks for just after it was stopped is declined" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let heard = std.sync.Channel.unbounded<str>()
+        let w = World.new("/notion")
+        let ears = Ears { inbox: std.sync.Channel.unbounded<Cmd>(), listen: std.sync.Channel.unbounded<Listen>() }
+        let a = with_session(w)
+        let .Some(late) = companion.events.OpencodeEvent.parse(r#"{"type":"permission.asked","data":{"sessionID":"ses_1","id":"per_9","action":"edit","source":{"id":"e"}}}"#) else { assert false; return }
+        provide { Asked(heard) } { Actor.handle(mut a, w, ears, .Stream { generation: 1, item: .Event(late) }) }
+        let said: Vec<str> = []
+        let _ = heard.drain(mut said)
+        assert said.len() == 1 && said[0].contains("/permission/per_9/reply") && said[0].contains("reject")
+        heard.release()
+        let Ears { inbox, listen } = move ears
+        inbox.release()
+        listen.release()
+        World.release(move w)
+    }
+}
+
+test "a session nobody listens to any more isn't asked again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let heard = std.sync.Channel.unbounded<str>()
+        let w = World.new("/notion")
+        let ears = Ears { inbox: std.sync.Channel.unbounded<Cmd>(), listen: std.sync.Channel.unbounded<Listen>() }
+        let a = with_session(w)
+        provide { Asked(heard) } { Actor.handle(mut a, w, ears, .StreamFailed { generation: 1, error: "refused" }) }
+        assert a.active.is_none()
+        heard.release()
+        let Ears { inbox, listen } = move ears
+        inbox.release()
+        listen.release()
+        World.release(move w)
+    }
+}

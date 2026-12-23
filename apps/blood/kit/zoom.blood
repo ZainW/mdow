@@ -133,6 +133,16 @@ pub fn ImageZoom.apply(mut z: ImageZoom, act: ZoomAct) -> ZoomDone {
 priv const FLIGHT: ui.motion.Spring = ui.motion.Spring { duration: 0.3, bounce: 0.0 }
 priv const FADE: ui.motion.Spring = ui.motion.Spring { duration: 0.3, bounce: 0.0 }
 
+/// What the page fades behind while `image_preview` is `open`. Install it first in the root stack
+/// and leave it there: a picture flying back to its place in the page is drawn over it, where the
+/// preview's own box would fade out over the picture.
+pub fn image_backdrop<Msg>(mut v: ui.View<Msg>, p: kit.Pal, open: bool) {
+    let opacity: f32 = if open { 1.0 } else { 0.0 }
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(kit.on(p.paper, 0.96, p.text)), opacity, transition: .Curve(FADE) })
+    v.rect("image-backdrop", ui.Box { w: .Fill, h: .Fill, style: scrim })
+    v.decorative()
+}
+
 /// Draws the full-window overlay. Install it last in the root stack and focus its stable key
 /// when opening; the app handles `Close`, `Previous`, and `Next`.
 pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key: str, label: str, image: ui.ImageId,
@@ -141,9 +151,6 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
     let b = ZoomBounds.measure(vp, natural)
     let shown = zoom_clamp(z.shown, b)
     let style = v.style(ui.Style { overlay: true, clip_children: true })
-    // The page fades behind the picture, which stays whole as it flies. It's back at once on closing:
-    // what leaves is drawn over everything, so a fading page would pale the picture on its way back.
-    let scrim = v.style(ui.Style { bg: .Some(kit.on(p.paper, 0.96, p.text)), fade_enter: true, transition: .Curve(FADE) })
     let act = ZoomAct { kind: .Close, bounds: b, now: v.now_ns, reduced }
     v.stack(IMAGE_ZOOM_KEY, ui.Box { h: .Fill, style }) { mut v =>
         v.describe_dialog()
@@ -155,7 +162,7 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
         v.key(.Char { ch: '0' }, ui.Mods { cmd: true }, wrap(ZoomAct { kind: .Fit, ..act }))
         v.key(.Char { ch: '=' }, ui.Mods { cmd: true }, wrap(ZoomAct { kind: .In, ..act }))
         v.key(.Char { ch: '-' }, ui.Mods { cmd: true }, wrap(ZoomAct { kind: .Out, ..act }))
-        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: scrim })
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
         v.on_click(wrap(act))
         v.decorative()
         let w = b.fit.w * shown.scale
@@ -176,10 +183,10 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
                 .Some(wrap(ZoomAct { kind, ..act }))
             }
             v.image_styled("photo", ui.Size { w, h }, image, fly)
-            v.shared(photo_key)
+            v.shared_above(photo_key)
             let edge = v.style(ui.Style { radius: 6.0 * shown.scale, border_w: 1.0, border: .Some(kit.alpha(p.text, 0.1)), transition: .Curve(FLIGHT) })
             v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
-            v.shared("$photo_key-edge")
+            v.shared_above("$photo_key-edge")
             v.decorative()
         }
         v.on_input { move e =>
