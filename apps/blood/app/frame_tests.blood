@@ -990,60 +990,6 @@ fn Rig.offered(r: Rig) -> Vec<str> {
     out
 }
 
-test "the_caret_of_a_field_blinks_until_something_is_typed" {
-    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
-        let dir = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        sidebar_fixture(dir.path())?
-        let r = shell_rig([dir.join("README.md")?])?
-        defer r.close()
-        r.press(.Char { ch: 'f' }, ui.Mods { cmd: true })
-        r.settle_down(3)
-        assert !r.state().caret.out
-        r.frame(0.55)
-        assert r.state().caret.out
-        r.input(.Commit { text: "t" })
-        r.frame(TURN)
-        r.frame(TURN)
-        assert !r.state().caret.out
-        r.frame(0.55)
-        r.frame(TURN)
-        assert r.state().caret.out
-        r.frame(0.5)
-        assert !r.state().caret.out
-    }
-}
-
-test "a_tab_whose_title_is_cut_has_it_whole_in_a_tip" {
-    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
-        let dir = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        sidebar_fixture(dir.path())?
-        let long = dir.join("A long name for a document about the tides.md")?
-        std.sys.write_text(long, "Long.\n")?
-        let r = shell_rig([dir.join("README.md")?, long])?
-        defer r.close()
-        let id = r.state().tabs[1].id
-        let short = r.settings_rect("t-${r.state().tabs[0].id}")
-        let cut = r.settings_rect("t-$id")
-        r.pointer_move(short.x + 40.0, short.y + 10.0)
-        r.frame(1.0)
-        assert r.state().tips.target == 0
-        r.pointer_move(cut.x + 40.0, cut.y + 10.0)
-        r.frame(1.0)
-        assert r.state().tips.target != 0 && r.state().tips.text == "A long name for a document about the tides.md"
-        // Its close button is a part of it.
-        let (target, x) = (r.state().tips.target, r.state().tips.anchor.x)
-        r.pointer_move(cut.x + cut.w - 12.0, cut.y + 14.0)
-        r.frame(TURN)
-        r.frame(TURN)
-        assert r.state().tips.target == target && r.state().tips.anchor.x == x && !r.state().tips.quiet
-        r.pointer_move(600.0, 400.0)
-        r.frame(TURN)
-        assert r.state().tips.target == 0
-    }
-}
-
 /// What a screen reader has of the element with this name: its name and what's said after it.
 fn Rig.described(r: Rig, name: str) -> str {
     for e in r.side_shown() { if e.1.starts_with(name) { return e.1.clone() } }
@@ -1080,5 +1026,82 @@ test "the_count_and_a_message_are_said_as_they_change" {
         r.update { mut _, mut s, mut _ => s.show_toast("Path copied") }
         r.settle_down(3)
         assert r.announced() == ["Path copied"].to_vec()
+    }
+}
+
+test "the_frame_says_what_its_controls_are" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("README.md")?
+        let r = shell_rig([path])?
+        defer r.close()
+        assert r.described("More Actions") == "More Actionsmenu button"
+        assert r.described("Sidebar width") == "Sidebar widthseparator, 240"
+        r.update { mut _, mut _, mut tx => tx.focus("sidebar-resize", true) }
+        r.frame(TURN)
+        r.press(.Right)
+        assert r.described("Sidebar width") == "Sidebar widthseparator, 248"
+        r.go(.ToggleSplit)
+        r.settle_down(2)
+        assert r.described("Resize panes") == "Resize panesseparator, 50%"
+        r.go(.Find)
+        r.settle_down(2)
+        assert r.described("Find in document") == "Find in documentsearch"
+    }
+}
+
+test "a_tab_whose_title_is_cut_has_it_whole_in_a_tip" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let long = dir.join("A long name for a document about the tides.md")?
+        std.sys.write_text(long, "Long.\n")?
+        let r = shell_rig([dir.join("README.md")?, long])?
+        defer r.close()
+        let id = r.state().tabs[1].id
+        let short = r.settings_rect("t-${r.state().tabs[0].id}")
+        let cut = r.settings_rect("t-$id")
+        r.pointer_move(short.x + 40.0, short.y + 10.0)
+        r.frame(1.0)
+        assert r.state().tips.target == 0
+        r.pointer_move(cut.x + 40.0, cut.y + 10.0)
+        r.frame(1.0)
+        assert r.state().tips.target != 0 && r.state().tips.text == "A long name for a document about the tides.md"
+        // Its close button is a part of it.
+        let (target, x) = (r.state().tips.target, r.state().tips.anchor.x)
+        r.pointer_move(cut.x + cut.w - 12.0, cut.y + 14.0)
+        r.frame(TURN)
+        r.frame(TURN)
+        assert r.state().tips.target == target && r.state().tips.anchor.x == x && !r.state().tips.quiet
+        r.pointer_move(600.0, 400.0)
+        r.frame(TURN)
+        assert r.state().tips.target == 0
+    }
+}
+
+test "the_caret_of_a_field_blinks_until_something_is_typed" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        r.press(.Char { ch: 'f' }, ui.Mods { cmd: true })
+        r.settle_down(3)
+        assert !r.state().caret.out
+        r.frame(0.55)
+        assert r.state().caret.out
+        r.input(.Commit { text: "t" })
+        r.frame(TURN)
+        r.frame(TURN)
+        assert !r.state().caret.out
+        r.frame(0.55)
+        r.frame(TURN)
+        assert r.state().caret.out
+        r.frame(0.5)
+        assert !r.state().caret.out
     }
 }
