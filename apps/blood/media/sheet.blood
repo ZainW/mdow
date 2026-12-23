@@ -79,9 +79,11 @@ pub fn main() -> u8 needs { Tools } {
     } else if what == "chars" && args.len() == 3 {
         chars(args[1], args[2])
     } else if what == "gold" && args.len() == 3 {
-        media.goldsheet.sheet(args[1], args[2])
+        media.goldsheet.sheet(args[1], args[2], "")
+    } else if what == "gold" && args.len() == 4 {
+        media.goldsheet.sheet(args[1], args[2], args[3])
     } else {
-        std.sys.Stdio.eprintln("sheet glyphs|chars ASSETS OUT, or sheet gold CORPUS OUT")
+        std.sys.Stdio.eprintln("sheet glyphs|chars ASSETS OUT, or sheet gold CORPUS OUT [FLAGS]")
         false
     }
     if done { 0 } else { 1 }
