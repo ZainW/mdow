@@ -2,13 +2,13 @@
 # tools/live.sh tools/live-dark.sh: a private session without a settings portal.
 set -eu
 export XDG_CURRENT_DESKTOP=KDE
-export system_data=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+export HOME="$XDG_DATA_HOME"
+sed '/standard_session_servicedirs/d' /usr/share/dbus-1/session.conf > "$out/bus.conf"
 export GSETTINGS_BACKEND=memory
 for shade in Dark Light; do
     printf '[General]\nColorScheme=Breeze%s\n' "$shade" > "$XDG_CONFIG_HOME/kdeglobals"
     export shade
-    XDG_DATA_DIRS="$XDG_DATA_HOME" dbus-run-session -- sh -eu -c '
-        export XDG_DATA_DIRS="$system_data"
+    dbus-run-session --config-file="$out/bus.conf" -- sh -eu -c '
         "$app" bidi.md >"$out/$shade.log" 2>&1 &
         pid=$!
         trap "kill $pid 2>/dev/null || true" EXIT
