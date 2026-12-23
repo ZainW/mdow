@@ -20,6 +20,8 @@ priv enum Block {
     Words(Text)
     Heading(u8, Text)
     Code { text: str, spans: Vec<look.Token>, lang: str }
+    /// A fence of `diff` or `patch`, by its lines.
+    Diff(Vec<str>)
     Quote(Vec<Block>)
     List { ordered: bool, start: u64, items: Vec<Item> }
     Table { aligns: Vec<doc.Align>, rows: Vec<Vec<Text>>, columns: u64, headed: bool }
@@ -142,6 +144,7 @@ priv fn said(text: str) -> Text { Text { f: reader.inline.Flat { text: text.clon
 priv fn code(lang: str, text: str) -> Block {
     let text = text.clone()
     while text.ends_with("\n") { text = text[..text.len() - 1].clone() }
+    if lang.lower() == "diff" || lang.lower() == "patch" { return .Diff(text.split("\n")) }
     Block.Code { spans: look.kinds(lang, text), text, lang: lang.clone() }
 }
 
@@ -389,6 +392,7 @@ priv fn pieces_in(list: [Block], lists: u64, indent: u64, lead: str, before: u64
         match list[i] {
             .Words(t) | .Heading(_, t) => out.push(if mark.is_empty() { kit.Piece { text: t.f.text.clone(), before: 2, after: 2 } } else { kit.Piece { text: t.f.text.clone(), before, prefix: mark.clone() } })
             .Code { text, .. } => out.push(kit.Piece { text: text.clone(), before: 2, after: 2 })
+            .Diff(lines) => for n in 0..lines.len() { out.push(kit.Piece { text: lines[n].clone(), before: if n == 0 { 2 } else { 1 }, after: if n + 1 == lines.len() { 2 } else { 1 } }) }
             .Quote(inner) => pieces_in(inner, lists, indent, mark, before, mut out)
             .List { ordered, start, items } => for n in 0..items.len() {
                 let own = marker_of(ordered, start + n, items[n].task)
@@ -411,7 +415,7 @@ priv fn space(b: Block, i: u64, item: bool) -> (f32, f32) {
     match b {
         .Words(_) => if !item { (0.0, 9.0) } else if i == 0 { (0.0, 0.0) } else { (8.0, 12.0) }
         .Heading(_, _) => (13.0, 9.0)
-        .Code { .. } => (9.0, 9.0)
+        .Code { .. } | .Diff(_) => (9.0, 9.0)
         .List { .. } => if item { (4.0, 4.0) } else { (8.0, 12.0) }
         .Quote(_) => (16.0, 16.0)
         .Rule => (32.0, 32.0)
@@ -478,6 +482,7 @@ priv fn block(b: Block, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut 
             text(t, p, ty, if level <= 3 { p.text } else { p.secondary }, width, .Left, mut pen, l, mut v)
         }
         .Code { text, spans, .. } => code_block(text, spans, p, width, mut pen, l, mut v)
+        .Diff(lines) => diff_block(lines, p, width, mut pen, l, mut v)
         .Quote(inner) => {
             let bar = v.style(ui.Style { bg: .Some(own(p).layer(3u8)) })
             v.row("quote", ui.Box { w: .Fixed(width) }) { mut v =>
@@ -630,6 +635,7 @@ priv fn said_as(list: [Block]) -> str {
             .Words(t) | .Heading(_, t) => t.f.text.clone()
             .Picture(alt) => alt.clone()
             .Code { text, .. } => if out.is_empty() { text.clone() } else { "" }
+            .Diff(lines) => if out.is_empty() { if lines.is_empty() { "" } else { lines[0].clone() } } else { "" }
             _ => ""
         }
         if data.space.trim(part).is_empty() { continue }
@@ -670,7 +676,7 @@ priv fn card(p: look.Palette, mut v: ui.View<mdow.Msg>) -> ui.StyleId {
 
 /// Code as it is written, a line wider than the card fading at its ends as it scrolls sideways.
 priv fn code_block(src: str, spans: [look.Token], p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
-    let ty = kit.mono(11.5, 400.0).lh_pt(16.0)
+    let ty = code_type()
     let widest: f32 = 0.0
     for line in src.split("\n") { widest = std.num.max<f32>(widest, kit.width_of(mut v, line, ty)) }
     let inner = std.num.max<f32>(std.f32.ceil(widest) + 22.0, width)
@@ -678,6 +684,30 @@ priv fn code_block(src: str, spans: [look.Token], p: look.Palette, width: f32, m
         let part = pen.part(v, l, "scroll", width, inner)
         part.show(mut v) { mut v => code_lines(src, spans, p, ty, inner, mut pen, l, mut v) }
         part.fade(mut v, p.paper, 12.0)
+    }
+}
+
+priv fn code_type() -> kit.Type { kit.mono(11.5, 400.0).lh_pt(16.0) }
+
+/// A diff's lines, each wrapping by itself, those added and removed tinted from edge to edge.
+priv fn diff_block(lines: [str], p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let inner = width - 1.0
+    let none: Vec<kit.Span> = []
+    let to: Vec<str> = []
+    let hits: Vec<kit.Hit> = []
+    v.col("diff", ui.Box { w: .Fixed(width), pad: ui.Insets.xy(0.5, 9.5), style: card(p, mut v) }) { mut v =>
+        v.describe(0u8, "code")
+        for i in 0..lines.len() {
+            let line: view str = lines[i]
+            let words = if line.is_empty() { " " } else { lines[i].clone() }
+            let head = ["@@", "diff ", "index ", "--- ", "+++ "].any({ s => line.starts_with(s) })
+            let tint = if head { ui.Color.clear() } else if line.starts_with("+") { kit.mix(p.paper, p.added, 0.12) } else if line.starts_with("-") { kit.mix(p.paper, p.removed, 0.12) } else { ui.Color.clear() }
+            let under = pen.on(if tint.a > 0.0 { tint } else { p.paper })
+            v.col_ix(i, ui.Box { w: .Fixed(inner), pad: ui.Insets.xy(11.0, 0.0), style: v.style(ui.Style { bg: .Some(tint) }) }) { mut v =>
+                let _ = pen.text(mut v, l, "t", words, none, to, code_type(), if head { p.secondary } else { p.text }, kit.Wrap { width: inner - 22.0, anywhere: true, greedy: true }, hits)
+            }
+            let _ = pen.on(under)
+        }
     }
 }
 

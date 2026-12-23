@@ -222,6 +222,23 @@ test "a_copied_reply_keeps_its_empty_lines_and_its_lists_markers" {
     }
 }
 
+test "a_reply_diffs_lines_are_tinted_and_wrap" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for dark in [false, true] {
+            let r = replied("```diff\n@@ -1 +1 @@\n-was a line that is much too long for the panel, and so it has to wrap\n+is\n\n as it was\n```", dark)?
+            defer r.close()
+            let p = r.settings_palette()
+            assert r.ink_of("@@ -1 +1 @@") == .Some((look.to_hex(p.secondary), 1.0)) && r.ink_of("+is") == .Some((look.to_hex(p.text), 1.0))
+            let (head, was, is, same) = (r.painted("@@ -1 +1 @@") ?? (0.0, 0.0), r.painted("-was a line that is much too long for the panel, ") ?? (0.0, 0.0), r.painted("+is") ?? (0.0, 0.0), r.painted(" as it was") ?? (0.0, 0.0))
+            assert head.0 > 0.0 && (was.1 - head.1 - 16.0).abs() < 0.6
+            // Two lines of the long one, and an empty line before the last.
+            assert (is.1 - was.1 - 32.0).abs() < 0.6 && (same.1 - is.1 - 32.0).abs() < 0.6
+            r.drag((is.0 + 0.5, is.1), (same.0 + 200.0, same.1))
+            assert r.state().selection.text() == "+is\n\n as it was"
+        }
+    }
+}
+
 test "code_still_being_typed_is_not_yet_a_shortcut" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         for (md, code) in [("Press `⌘K", true), ("- a\n- `⌘K", true), ("Press `⌘K`", false)] {
