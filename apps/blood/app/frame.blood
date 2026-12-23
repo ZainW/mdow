@@ -117,6 +117,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
             if s.sheet is .Some(sheet) { mdow.sheets.view(g, s, sheet, p, size.h, mut v) }
             mdow.zoom.view(g, s, p, mut v)
         }
+        mdow.companion_view.overlay(s, p, mut v)
         if s.popup is .Some(popup) {
             kit.popup_menu(mut v, pal, "popup", "Menu", popup.menu, 0.0) { act => mdow.Msg.Popup(act) }
         }

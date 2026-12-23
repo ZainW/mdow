@@ -213,6 +213,8 @@ pub struct App {
     pub zoom_next: Option<reader.Zoomed> = .None
     pub picture_zoom: kit.ImageZoom = kit.ImageZoom.new()
     pub companion: companion.Companion = companion.Companion {}
+    /// What its panel keeps between frames.
+    pub companion_panel: mdow.companion_view.Panel = mdow.companion_view.Panel {}
     pub selection: kit.Selection = kit.Selection {}
     pub tips: kit.Tips = kit.Tips {}
     /// When the tip the pointer waits for shows, until it does.
@@ -411,6 +413,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         }
     }
     if s.companion.poll(now) { changed = true }
+    if mdow.companion_view.sync(mut s, now, mut tx) { changed = true }
     if s.companion.due(now) is .Some(at) { tx.wake_at(at) }
     if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(now)) { changed = true }
     changed

@@ -106,6 +106,6 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
             "split" => s.run(mut g, .ToggleSplit, mut tx)
             _ => {}
         }
-        .Other(_) => {}
+        .Other(menu) => { let _ = mdow.companion_view.picked(mut g, mut s, menu, id, mut tx) }
     }
 }
