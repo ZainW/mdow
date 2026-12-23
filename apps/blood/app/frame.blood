@@ -382,9 +382,8 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
         let bar = v.style(kit.floating(pal, 6.0))
         v.row("bar", ui.Box { w: .Fixed(wide + kit.RING * 2.0), h: .Fixed(36.0 + kit.RING * 2.0), gap: 4.0, align: .Center, style: bar, pad: ui.Insets.xy(4.0 + kit.RING, 0.0) }) { mut v =>
             v.name("Find in document")
-            let n = f.matches.len()
-            let missing = n == 0
-            let status = if f.query.text.is_empty() { "" } else if missing { "No matches" } else { "${(f.current ?? 0) + 1} of $n" }
+            let missing = f.matches.is_empty()
+            let status = f.status()
             let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()
             let said = if status.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, status, ty)) + 8.0 }
             // What the divider, the three buttons and the gaps between them leave.

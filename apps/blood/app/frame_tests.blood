@@ -1043,3 +1043,42 @@ test "a_tab_whose_title_is_cut_has_it_whole_in_a_tip" {
         assert r.state().tips.target == 0
     }
 }
+
+/// What a screen reader has of the element with this name: its name and what's said after it.
+fn Rig.described(r: Rig, name: str) -> str {
+    for e in r.side_shown() { if e.1.starts_with(name) { return e.1.clone() } }
+    ""
+}
+
+fn Rig.announced(mut r: Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in std.mem.take(mut r.asked) { if e is .Announce(text) { out.push(text.clone()) } }
+    out
+}
+
+test "the_count_and_a_message_are_said_as_they_change" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("count.md")?
+        std.sys.write_text(path, "cat\n\ncat\n\ncow\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.go(.Find)
+        r.settle_down(2)
+        assert r.announced().is_empty()
+        r.search_for("cat")
+        r.settle_down(3)
+        assert r.announced() == ["1 of 2"].to_vec()
+        r.go(.FindNext)
+        r.settle_down(3)
+        assert r.announced() == ["2 of 2"].to_vec()
+        r.search_for("dog")
+        r.settle_down(3)
+        assert r.announced() == ["No matches"].to_vec()
+        r.update { mut _, mut s, mut _ => s.show_toast("Path copied") }
+        r.settle_down(3)
+        assert r.announced() == ["Path copied"].to_vec()
+    }
+}

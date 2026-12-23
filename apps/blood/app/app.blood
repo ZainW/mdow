@@ -229,6 +229,9 @@ pub struct App {
     pub split_drag: kit.SplitDrag = kit.SplitDrag.new()
     pub caret: mdow.frame.Caret = mdow.frame.Caret {}
     pub toasts: kit.Toasts = kit.Toasts.new()
+    /// The find bar's count and the toast, as a screen reader heard them last.
+    count_heard: str = ""
+    toast_heard: str = ""
     /// Someone looks at it: it has the focus, or it's drawn for a test or a capture.
     pub watched: bool = false
     pub popup: Option<mdow.popups.Popup> = .None
@@ -463,6 +466,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
             let _ = g.prefs.update { mut p => p.session = [session.clone()] }
         }
     }
+    s.speak(mut tx)
     if s.companion.poll(now) { changed = true }
     if mdow.companion_view.sync(mut s, now, mut tx) { changed = true }
     if s.companion.due(now) is .Some(at) { tx.wake_at(at) }
@@ -766,6 +770,16 @@ pub fn App.rows_visible(mut s: App, g: Shared, pane: u64, rows: doc.Range) -> bo
     }
     if open { s.request_assets(g) }
     changed
+}
+
+/// Has a screen reader say the find bar's count and the toast as they come or change.
+priv fn App.speak(mut s: App, mut tx: Tx) {
+    let count = if s.find is .Some(f) { f.status() } else { "" }
+    let toast = s.toasts.text.clone()
+    if count != s.count_heard && !count.is_empty() { tx.push(.Announce(count.clone())) }
+    if toast != s.toast_heard && !toast.is_empty() { tx.push(.Announce(toast.clone())) }
+    s.count_heard = move count
+    s.toast_heard = move toast
 }
 
 pub fn App.show_toast(mut s: App, text: str) { s.toast_for(text, TOAST) }
