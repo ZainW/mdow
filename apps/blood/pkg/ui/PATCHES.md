@@ -336,6 +336,15 @@ One child-launch request can be outstanding per source window. `ui.raise_at`,
 All calls run on the UI thread. The regular Wayland poll delivers replies; no round-trip is used.
 The shared Wayland wait includes the other windows' drop pipes and activation deadlines.
 
+## A picture that flies (`gpu/encode.blood`, `slab/motion.blood`)
+
+Mdow's picture grows out of the page into the preview while the page fades behind it.
+
+- An image is cut to its own `Style.radius`, as a quad is. Only an ancestor's rounded clip rounded it
+  before, and a clip doesn't scale the picture it holds as the picture flies.
+- A node whose parent is new takes its own entrance (`fade_enter`, `enter_dy`) when its transition is
+  a `Curve`. Otherwise the parent brings it in, as before.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't
