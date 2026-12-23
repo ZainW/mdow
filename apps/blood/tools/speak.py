@@ -523,12 +523,24 @@ def asks(r):
     ask("the page's caret", lambda: page.set_caret_offset(5))
     ask("the page's selection", lambda: page.set_selection(0, 0, 5))
     r.say(f"  {page.get_n_selections()} selected")
-    heading = [n for n in r.every() if n.get_role_name() == "heading"][-1]
-    name = heading.get_name()
-    before = heading.get_extents(Atspi.CoordType.WINDOW).y
-    ask("a heading to be seen", lambda: heading.scroll_to(Atspi.ScrollType.ANYWHERE))
-    after = r.find("heading", name).get_extents(Atspi.CoordType.WINDOW).y
-    r.say(f"  {before >= 1600 or before < 0} before, {0 <= after < 1600} after")
+    r.key("-k", "Escape")
+    r.pump(1)
+
+    def shown(node):
+        return node.get_state_set().contains(Atspi.StateType.SHOWING)
+
+    # Only what is near the window is in the tree, so the page is moved until a heading is just off it.
+    for _ in range(12):
+        away = [n for n in r.every() if n.get_role_name() == "heading" and not shown(n)]
+        if away:
+            break
+        r.key("-k", "Down")
+        r.pump(0.5)
+    r.say(f"  {len(away) > 0}: a heading is off the page")
+    if away:
+        name = away[-1].get_name()
+        ask("that heading to be seen", lambda: away[-1].scroll_to(Atspi.ScrollType.ANYWHERE))
+        r.say(f"  {name}: {'seen' if shown(r.find('heading', name)) else 'not seen'}")
     ask("the keyboard on a button", lambda: r.find("button", "Settings").grab_focus())
 
 
