@@ -26,6 +26,8 @@ pub struct Desk {
     callers: Vec<mdow.launch.Launch> = []
     perf: mdow.perf.Perf = mdow.perf.Perf {}
     icons: str = ""
+    /// The desktop was asked whether it's dark, and the first window waits for the answer.
+    asked: bool = false
     /// A window couldn't be given Mdow's fonts.
     fontless: bool = false
 }

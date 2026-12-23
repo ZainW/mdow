@@ -50,15 +50,30 @@ fn start(args: Vec<str>) -> u8
             .First(d) => door = move d
         }
     }
-    if !headless { warm_up() }
-    let g = Shared.open(headless, opt.dark ?? false)
-    if headless { return capture(move g, opt, fonts, std.sys.Env.var("MDOW_THEME") ?? "")? }
-    if opt.scene.starts_with("notion") {
-        g.notion = notion.Notion.new(true)
-    } else {
-        g.notion.start(g.prefs.get().experimental_notion)
+    if headless { return capture(Shared.open(true, opt.dark ?? false), opt, fonts, std.sys.Env.var("MDOW_THEME") ?? "")? }
+    // Before anything starts a thread: they all have to leave these signals to the loop.
+    let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
+    defer { let _ = try signals.close() }
+    let asks = std.sync.Channel.unbounded<bool>()
+    let looks = std.sync.Channel.unbounded<Option<desktop.Look>>()
+    defer { asks.release(); looks.release() }
+    let code = scope(max_concurrency = 1) {
+        // The desktop is asked while the window opens. This thread has to be there before the card's
+        // drivers are loaded: until they are, none starts.
+        let ask = fork { if asks.recv() ?? false { let _ = looks.send(try desktop.appearance(DARK_NS)) } }
+        warm_up()
+        let g = Shared.open(false, opt.dark ?? false)
+        if opt.scene.starts_with("notion") {
+            g.notion = notion.Notion.new(true)
+        } else {
+            g.notion.start(g.prefs.get().experimental_notion)
+        }
+        let code = try run(move g, move perf, opt, fonts, move door, signals, asks, looks)
+        let _ = asks.send(false)
+        ask.join_ok()
+        code
     }
-    run(move g, move perf, opt, fonts, move door)?
+    code?
 }
 
 pub fn main() -> u8 {

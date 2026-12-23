@@ -260,17 +260,19 @@ fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, 
 }
 
 /// How long the first frame waits for the desktop to say whether it's dark.
-priv const DARK_NS: u64 = 50_000_000
+const DARK_NS: u64 = 50_000_000
 
-/// Asks whether the desktop is dark before the first window shows, where that decides its colours.
-fn ask_dark(mut g: Shared) needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+/// Whether the first window's colours depend on the desktop being dark.
+priv fn asks_dark(g: Shared) -> bool {
     let prefs = g.prefs.get()
-    if prefs.appearance != .System || g.worn(prefs) == look.current(prefs, true, g.omarchy_palette) { return }
-    let said: Option<desktop.Look> = try desktop.appearance(DARK_NS)
-    if said is .Some(l) {
-        g.system_dark = l.dark() ?? false
-        g.reduced_motion = l.reduced() ?? false
-    }
+    prefs.appearance == .System && g.worn(prefs) != look.current(prefs, true, g.omarchy_palette)
+}
+
+/// Takes in what the desktop said, unless it didn't.
+fn Shared.suit(mut g: Shared, said: Option<desktop.Look>) {
+    let .Some(l) = said else { return }
+    g.system_dark = l.dark() ?? false
+    g.reduced_motion = l.reduced() ?? false
 }
 
 /// Does one errand.
@@ -321,7 +323,7 @@ priv fn no_window() -> u8 needs { std.sys.Stdio } {
 /// One turn after another until the main window closes.
 priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
               orders: std.sync.Channel<companion.service.Order>
-              replies: std.sync.Channel<Reply>, move steps: Vec<mdow.actions.Step>, signals: std.sys.SignalWatcher) -> u8
+              replies: std.sync.Channel<Reply>, looks: std.sync.Channel<Option<desktop.Look>>, move steps: Vec<mdow.actions.Step>, signals: std.sys.SignalWatcher) -> u8
     needs { std.sys.Signals, ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, Wake } {
     let next_step: u64 = 0
     let step_at: u64 = 1_000_000_000
@@ -361,7 +363,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         perform(mut d, mut r, jobs)
         if next_step < steps.len() { d.wake = .Some(std.num.min(d.wake ?? step_at, step_at)) }
         if d.quitting { return d.code }
-        if !turn(mut r, mut d) {
+        if !turn(mut r, mut d, looks) {
             if d.fontless { return no_fonts() }
             return if Wake.cardless() != 0 { no_window() } else { 0 }
         }
@@ -378,18 +380,20 @@ fn last_session(prefs: data.prefs.Prefs) -> Vec<str> needs { std.sys.Fs } {
 }
 
 /// Opens the windows and runs the app until it's closed. `door` is where other launches come.
-fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, move door: Option<mdow.launch.Door>) -> u8
+/// `asks` takes whether the desktop should be asked if it's dark, and `looks` brings what it said.
+fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, move door: Option<mdow.launch.Door>
+       signals: std.sys.SignalWatcher, asks: std.sync.Channel<bool>, looks: std.sync.Channel<Option<desktop.Look>>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Unix
             std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks, std.os.Libc, dbus.Dial } fails { std.sys.IoError } {
-    // Before anything starts a thread: they all have to leave these signals to the loop.
-    let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
-    defer { let _ = try signals.close() }
     let d = Desk { shared: move g, perf }
     d.shared.fonts = fonts.dir.clone()
     d.icons = fonts.icons.clone()
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { d.signals = .Some(fd.raw_fd()) }
     let paths = paths_in(opt.rest, working_folder())
-    if opt.dark.is_none() { ask_dark(mut d.shared) }
+    d.asked = opt.dark.is_none() && asks_dark(d.shared)
+    // A scene may show the theme.
+    if d.asked && !opt.scene.is_empty() { d.shared.suit(try desktop.appearance(DARK_NS)); d.asked = false }
+    let _ = asks.send(d.asked)
     if paths.is_empty() && data.platform.keeps_windows() { paths = last_session(d.shared.prefs.get()) }
     d.open(mdow.windows.MAIN, paths)
     if !opt.scene.is_empty() {
@@ -409,7 +413,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     Wake.take_quit_key(1)
     // The main window first: workers wake the loop through it.
     r.wake_now()
-    let opened = turn(mut r, mut d)
+    let opened = turn(mut r, mut d, looks)
     if d.fontless { return no_fonts() }
     if !opened || !r.is_open(mdow.windows.MAIN) { return no_window() }
     let host = r.window_handle(mdow.windows.MAIN)
@@ -431,7 +435,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let service = fork { attend(orders, replies, pages, host) }
         let outside = fork { follow(over, bells, !themed, replies, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }
-        let status = drive(mut d, mut r, jobs, orders, replies, move steps, signals)
+        let status = drive(mut d, mut r, jobs, orders, replies, looks, move steps, signals)
         d.stop()
         jobs.close()
         orders.close()
