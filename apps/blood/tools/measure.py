@@ -207,12 +207,30 @@ class Edited:
         self.path.write_text(self.before)
 
 
+def test_home(folder):
+    return {f"XDG_{name}": str(folder / name.lower()) for name in ("CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME")}
+
+
+def build_env(folder):
+    # The host object cache is shared between stores unless explicitly redirected.
+    return test_home(folder) | {"BLOOD_DB": str(folder / "store"), "BLOOD_OBJ_CACHE": str(folder / "objects")}
+
+
+def blood_steps():
+    blood = shutil.which("blood")
+    return {
+        "check": [blood, "check", "mdow"],
+        "dev": [blood, "build", "mdow.main", "--dev", "-o", "bin/measure"],
+        "release": [blood, "build", "mdow.main", "--release", "-o", "bin/measure"],
+        "test": [HERE / "tools/test.sh", "mdow"],
+    }
+
+
 def build():
     got = {"rust": {}, "blood": {}}
     target = CACHE / "scratch/measure-target"
-    env = {"CARGO_TARGET_DIR": str(target)}
+    env = test_home(target) | {"CARGO_TARGET_DIR": str(target)}
     store = CACHE / "scratch/measure-store"
-    blood = lambda verb, *args: ["blood", "--db", store, verb, *args]
     leaf = Edited(RUST / "src/sidebar.rs", "see its outline", "see its headings")
     leaf_blood = Edited(HERE / "app/sidebar.blood", "see its outline", "see its headings")
 
@@ -223,11 +241,7 @@ def build():
             ("release", ["cargo", "build", "--release"], RUST, env),
             ("test", ["cargo", "test"], RUST, env),
         ],
-        "blood": [
-            ("check", blood("check", "mdow"), HERE, None),
-            ("dev", blood("build", "mdow.main", "--dev", "-o", "bin/measure"), HERE, None),
-            ("release", blood("build", "mdow.main", "-o", "bin/measure"), HERE, None),
-        ],
+        "blood": [(name, command, HERE, build_env(store)) for name, command in blood_steps().items()],
     }
     for app, edit in (("rust", leaf), ("blood", leaf_blood)):
         for name, command, cwd, extra in steps[app]:
