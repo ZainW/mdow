@@ -425,8 +425,8 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
             v.col("src", ui.Box { pad: ui.Insets {
                 top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 }
             } }) { mut v =>
-                let part = pen.part(v, c.list, "wide", width, inner)
-                part.show(mut v) { mut v => padded(c, mut pen, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, mut v) }
+                let wide = pen.part(v, c.list, "wide", width, inner)
+                wide.show(mut v) { mut v => padded(c, mut pen, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, mut v) }
             }
         }
         if top && id is .Some(block) {
