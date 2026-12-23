@@ -204,7 +204,11 @@ pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move R
     let command = std.sys.command(binary)
     command.args = ["serve", "--hostname=127.0.0.1", "--port=0"]
     command.cwd = companion.logic.home()
-    command.env = .Some(environment([("PATH", environment_path(dirs)), ("OPENCODE_SERVER_PASSWORD", password.clone())]))
+    // OpenCode takes OPENCODE_PASSWORD over the older name, so one set where Mdow was started (in a
+    // terminal inside OpenCode, say) would lock Mdow out of its own server.
+    command.env = .Some(environment([
+        ("PATH", environment_path(dirs)), ("OPENCODE_SERVER_PASSWORD", password.clone()), ("OPENCODE_PASSWORD", password.clone())
+    ]))
     let options = std.sys.SpawnOptions.piped()
     options.stdin = .Null
     options.stderr = .MergeStdout
