@@ -115,7 +115,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
                 s.show_toast("Path copied")
             }
         }
-        .Find => s.start_find()
+        .Find => s.start_find(mut tx)
         .FindInFolder => {
             s.prefs = g.prefs.update { mut p =>
                 p.sidebar_open = true
@@ -127,17 +127,17 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             s.focus_folder_search()
         }
         .FindNext => {
-            if s.find.is_none() { s.start_find() }
+            if s.find.is_none() { s.start_find(mut tx) }
             s.find_step(true)
         }
         .FindPrevious => {
-            if s.find.is_none() { s.start_find() }
+            if s.find.is_none() { s.start_find(mut tx) }
             s.find_step(false)
         }
         .UseSelectionForFind => {
             let selected = data.space.trim(s.selection.text())
             if !selected.is_empty() {
-                s.start_find()
+                s.start_find(mut tx)
                 if s.find is .Some(f) { f.query.replace_text(selected) }
                 s.find_changed()
             }
@@ -232,7 +232,7 @@ priv fn App.show_sheet(mut s: App, mut g: Shared, kind: Sheet) {
 }
 
 /// ⌘F: opens find on the pane in front, or moves it there, with its words selected.
-priv fn App.start_find(mut s: App) {
+priv fn App.start_find(mut s: App, mut tx: Tx) {
     let id = s.here().id
     s.find_origin = s.here().visible.start
     let there = if s.find is .Some(f) { Option.Some(f.pane) } else { Option<u64>.None }
@@ -251,6 +251,7 @@ priv fn App.start_find(mut s: App) {
         f.query.focused = true
         let n = f.query.text.len()
         f.query.set_selection(0, n)
+        tx.focus(mdow.frame.FIND_FIELD, false)
     }
 }
 
