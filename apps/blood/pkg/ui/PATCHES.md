@@ -330,7 +330,9 @@ reached from the keyboard. Tab now stops at such a control too, and scrolls its 
 first. A view behind a modal's backdrop is still left alone. Coming into a view from outside, Tab
 starts at the first stop that isn't above what shows of it (Shift+Tab: the last not below), as Rune's
 does. A `View.list` scrolls itself, so its owner asks `Scene.tabbed_into` after each frame where the
-stop Tab went to stands, and scrolls to it. When the row that had the keyboard is scrolled so far that
+stop Tab went to stands, and scrolls to it. A link in a text (`View.keys_only`) counts as the text,
+as in Rune: Tab passes it by, and has it shown, when that is so of the whole text, and going on to
+another link of the same text scrolls nothing. When the row that had the keyboard is scrolled so far that
 it's no longer built, the next Tab goes on from the end of the list that row was past.
 
 ## Hairlines one pixel thick (`linux/shaders.wgsl.inc`)

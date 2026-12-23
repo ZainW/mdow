@@ -3532,12 +3532,15 @@ pub fn Scene.edit_field<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app:
     drv.edited()
 }
 
-/// Cycle confirmed, still-admitted controls, wrapping in either direction.
+/// Cycle confirmed, still-admitted controls, wrapping in either direction. From a link that is out of
+/// sight in a text that shows, on to the next in sight.
 @budget(max_heap_allocs: 0)
 fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id {
     let table = w.latch.routes()
     let n = w.routing.displayed.tabs.len()
     let first = ui.Id.none()
+    let past = ui.Id.none()
+    let from: Option<u32> = if w.slab.v.decl.find(w.eph.focus) is .Some(a) && ui.engine.is_keys_only(w.slab.v.decl, a.to_u64()) { .Some(a) } else { .None }
     let seen = w.eph.focus.is_none()
     for k in 0..n {
         let i = if reverse { n - k - 1 } else { k }
@@ -3548,8 +3551,9 @@ fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id {
         if first.is_none() { first = id }
         if seen { return id }
         if id == w.eph.focus { seen = true }
+        if past.is_none() && from is .Some(a) && w.slab.v.decl.find(id) is .Some(b) && (if reverse { b < a } else { b > a }) { past = id }
     }
-    first
+    if seen || past.is_none() { first } else { past }
 }
 
 /// How much of a scroll view is left between its edge and a control Tab brought into it.
@@ -3569,10 +3573,27 @@ priv fn tab_reveal<Msg>(mut w: Scene<Msg>, i: u64, at: u64) -> bool {
     true
 }
 
-/// Whether node `i` is wholly before its view at node `at`, the way Tab goes.
+/// What is brought into view for the stop at node `i`: the text a link is in (`View.keys_only`),
+/// and anything else itself.
+@budget(max_heap_allocs: 0)
+priv fn stop_shown(d: ui.engine.Decl, i: u64) -> u64 {
+    if ui.engine.is_keys_only(d, i) && d.parent[i] != ui.NO_NODE { d.parent[i].to_u64() } else { i }
+}
+
+/// Whether Tab went on from one link of a text to another, which leaves the text where it is.
+@budget(max_heap_allocs: 0)
+priv fn same_text<Msg>(w: Scene<Msg>, from: ui.Id, to: ui.Id, reverse: bool) -> bool {
+    let d: view ui.engine.Decl = w.slab.v.decl
+    let .Some(a) = d.find(from) else { return false }
+    let .Some(b) = d.find(to) else { return false }
+    let (i, k) = (a.to_u64(), b.to_u64())
+    (if reverse { k < i } else { k > i }) && ui.engine.is_keys_only(d, i) && ui.engine.is_keys_only(d, k) && d.parent[i] == d.parent[k]
+}
+
+/// Whether what is shown for node `i` is wholly before its view at node `at`, the way Tab goes.
 @budget(max_heap_allocs: 0)
 priv fn passed_by<Msg>(w: Scene<Msg>, i: u64, at: u64, reverse: bool) -> bool {
-    let (rect, port) = (w.slab.shown.presented[i], w.slab.shown.presented[at])
+    let (rect, port) = (w.slab.shown.presented[stop_shown(w.slab.v.decl, i)], w.slab.shown.presented[at])
     if reverse { rect.y >= port.y + port.h - 1.0 } else { rect.y + rect.h <= port.y + 1.0 }
 }
 
@@ -3589,8 +3610,9 @@ priv fn starts_in_view<Msg>(w: Scene<Msg>, at: u64, reverse: bool) -> bool {
     false
 }
 
-/// Where what Tab went to stands, when it's in `list`: once for each Tab. A list scrolls itself, so
-/// it's the list's owner that brings it into view.
+/// Where what Tab went to stands, when it's in `list`: once for each Tab, and not at all for another
+/// link of the text it was in. For a link it's the whole text. A list scrolls itself, so it's the
+/// list's owner that brings it into view.
 pub fn Scene.tabbed_into<Msg>(mut w: ui.Scene<Msg>, list: ui.Id) -> Option<ui.Rect> {
     if w.tabbed.is_none() || w.tabbed != w.eph.focus { return .None }
     let d: view ui.engine.Decl = w.slab.v.decl
@@ -3598,7 +3620,7 @@ pub fn Scene.tabbed_into<Msg>(mut w: ui.Scene<Msg>, list: ui.Id) -> Option<ui.Re
     let k = d.parent[node]
     while k != ui.NO_NODE && d.id[k.to_u64()] != list { k = d.parent[k.to_u64()] }
     if k == ui.NO_NODE { return .None }
-    let at = w.slab.shown.presented[node]
+    let at = w.slab.shown.presented[stop_shown(d, node)]
     w.tabbed = ui.Id.none()
     .Some(at)
 }
@@ -3653,13 +3675,16 @@ priv fn tab_from_row<Msg>(w: Scene<Msg>, reverse: bool) -> Option<ui.Id> {
 priv fn tab_scrolled<Msg>(mut w: Scene<Msg>, next: ui.Id, reverse: bool) -> ui.Id {
     let n = w.slab.v.decl.len()
     if n != w.slab.shown.exiting_from.to_u64() { return next }
-    if w.slab.v.decl.find(w.eph.focus) is .Some(from) {
-        for k in 1..n {
-            let i = (from.to_u64() + if reverse { n - k } else { k }) % n
+    let held = w.slab.v.decl.find(w.eph.focus)
+    if held.is_some() || w.eph.focus.is_none() {
+        // With nothing focused, Tab comes in before the first node (Shift+Tab: after the last).
+        let from: u64 = if held is .Some(node) { node.to_u64() } else if reverse { 0 } else { n - 1 }
+        for k in 1..n + (if held.is_none() { 1 } else { 0 }) {
+            let i = (from + if reverse { n - k } else { k }) % n
             let id = w.slab.v.decl.id[i]
             if id == next { break }
             let .Some(at) = ui.engine.scrolled_away(w.slab.v.decl, w.slab.shown, i) else { continue }
-            let within = from.to_u64() > at && from < w.slab.v.decl.end[at]
+            let within = held.is_some() && from > at && from < w.slab.v.decl.end[at].to_u64()
             if !within && passed_by(w, i, at, reverse) && starts_in_view(w, at, reverse) { continue }
             if w.slab.v.decl.kind[at] is .List { at: _ } || tab_reveal(mut w, i, at) { return id }
         }
@@ -3819,7 +3844,7 @@ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mo
                 let seen = tab_focus(w, mods.shift)
                 tab_scrolled(mut w, seen, mods.shift)
             }
-            w.tabbed = target
+            w.tabbed = if same_text(w, w.eph.focus, target, mods.shift) { ui.Id.none() } else { target }
             note_tab_row(mut w, target)
             let moved = focus_button(mut w.eph, target)
             let field_moved = ui.engine.place_field_focus(mut w, target)
