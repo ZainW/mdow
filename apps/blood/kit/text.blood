@@ -853,6 +853,9 @@ pub struct Over {
     pub current_ink: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
     /// How round chips and matches are.
     pub radius: f32 = 4.0
+    /// Where the paragraph is from somewhere on a whole pixel: the selection's edges are on them.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
 }
 
 /// Paints a laid-out paragraph on the open group, its top left at `(x, y)` of the group: chips and
@@ -934,6 +937,49 @@ fn part_shown(coming: [kit.Shown], byte: u64) -> f32 {
     out
 }
 
+/// How round the ends of a selection are.
+pub const SEL_RADIUS: f32 = 2.0
+
+/// `r` with its edges on whole pixels, `sc` to a point, when it's drawn `(x, y)` from one.
+fn on_pixels(r: ui.Rect, x: f32, y: f32, sc: f32) -> ui.Rect {
+    let (left, top) = (std.f32.round((x + r.x) * sc) / sc - x, std.f32.round((y + r.y) * sc) / sc - y)
+    ui.Rect.new(left, top, std.f32.round((x + r.x + r.w) * sc) / sc - x - left, std.f32.round((y + r.y + r.h) * sc) / sc - y - top)
+}
+
+/// `rects_of` with some room after each line whose end is selected too, a quarter as wide as its
+/// letters are tall: an empty line would show nothing.
+fn selected_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, l: kit.Laid, sel: kit.Range) -> Vec<(u32, f32, f32)> {
+    let out: Vec<(u32, f32, f32)> = []
+    let letters = rects_of(mut v, text, spans, base, l, sel.from, sel.to)
+    let f = v.font_box(base.font())
+    let i: u64 = 0
+    for k in 0..l.rows.len() {
+        while i < letters.len() && letters[i].0.to_u64() == k { out.push(letters[i]); i += 1 }
+        if k + 1 >= l.rows.len() { break }
+        let next = l.rows[k + 1].from
+        if next <= sel.from || next > sel.to || text.byte(next - 1) != 10u8 { continue }
+        let room = (f.ascent + f.descent) / 4.0
+        let n = out.len()
+        if n > 0 && out[n - 1].0.to_u64() == k { out[n - 1].2 += room } else { out.push((k.to_u32(), l.rows[k].x, l.rows[k].x + room)) }
+    }
+    out
+}
+
+/// From where to where a selection of each line reaches down the paragraph: the line's height, or
+/// its letters' where they're taller, as far as the next line.
+fn selected_lines<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], base: kit.Type, l: kit.Laid) -> Vec<(f32, f32)> {
+    let out = [(r.top, r.top + r.h) for r in l.rows]
+    for s in l.segs {
+        let k = s.line.to_u64()
+        let f = v.font_box(type_of(spans, s.span, base).font())
+        let (top, bottom) = out[k]
+        let up = l.rows[k].base - std.f32.round(f.ascent * f.scale) / f.scale
+        let down = l.rows[k].base + std.f32.round(f.descent * f.scale) / f.scale
+        out[k] = (if k > 0 { top } else { std.num.min<f32>(top, up) }, if k + 1 < out.len() { bottom } else { std.num.max<f32>(bottom, down) })
+    }
+    out
+}
+
 /// `paint_over` of a text with words fading in, and what is under them and through them.
 fn paint_coming<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, color: ui.Color, l: kit.Laid,
     x: f32, y: f32, over: kit.Over, hits: [kit.Hit], coming: [kit.Shown]) {
@@ -985,10 +1031,11 @@ fn paint_coming<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
         }
     }
     if !over.sel.is_empty() {
-        for (line, a, b) in rects_of(mut v, text, spans, base, l, over.sel.from, over.sel.to) {
-            let row = l.rows[line.to_u64()]
-            let at = ui.Rect.new(x + a, y + row.top, b - a, row.h)
-            let _ = v.paint_rect(ui.PaintRect { at, fill: if exact { for_blend(over.sel_written, over.ground) } else { over.sel_color } })
+        let lines = selected_lines(mut v, spans, base, l)
+        for (line, a, b) in selected_of(mut v, text, spans, base, l, over.sel) {
+            let (top, bottom) = lines[line.to_u64()]
+            let at = on_pixels(ui.Rect.new(x + a, y + top, b - a, bottom - top), over.x, over.y, sc)
+            let _ = v.paint_rect(ui.PaintRect { at, fill: if exact { for_blend(over.sel_written, over.ground) } else { over.sel_color }, radius: SEL_RADIUS })
             for (r, shown) in under {
                 let left = std.num.max<f32>(r.x, at.x)
                 let right = std.num.min<f32>(r.x + r.w, at.x + at.w)
