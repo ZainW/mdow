@@ -73,6 +73,12 @@ typedef struct {
     uint32_t first, count;
 } Draw;
 
+// The uniform buffer, as in shaders.wgsl.inc.
+typedef struct {
+    FrameUniforms frame;
+    float         inv_scale, pad[3];
+} Uniforms;
+
 // What a frame is made of once its layers and bands are sorted and its text is shaped. The arrays
 // are the renderer's own, except strokes that came sorted, which are the caller's for the call.
 typedef struct {
@@ -486,7 +492,7 @@ static bool make_pipelines(UiGpu *g) {
 }
 
 static bool make_resources(UiGpu *g) {
-    g->uni_buf = make_buffer(g, WGPUBufferUsage_Uniform, sizeof(FrameUniforms));
+    g->uni_buf = make_buffer(g, WGPUBufferUsage_Uniform, sizeof(Uniforms));
     g->quad_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)MAX_QUADS * sizeof(QuadInst));
     g->glyph_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)MAX_GLYPHS * sizeof(GlyphInst));
     g->clip_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)MAX_CLIPS * sizeof(ClipRect));
@@ -679,8 +685,13 @@ static void drop_card(UiGpu *g) {
     g->px_w = g->px_h = 0u;
 }
 
-// What comes before the device: whether there's a card for this window at all.
-static bool find_card(UiGpu *g) {
+// What comes before the device: whether there's a card for this window at all. 'sure' when there's a
+// driver: without any, asking wgpu for a surface ends the program.
+static bool find_card(UiGpu *g, bool sure) {
+    if (!sure && wgpuInstanceEnumerateAdapters(g->instance, NULL, NULL) == 0u) {
+        fprintf(stderr, "ui wgpu: no Vulkan driver\n");
+        return false;
+    }
     if (!g->headless && !make_surface(g)) return false;
     if (!find_adapter(g)) return false;
     if (!g->headless) choose_surface_format(g);
@@ -785,7 +796,7 @@ static void *warm_main(void *arg) {
     while (!w->windowed && !w->ended) pthread_cond_wait(&w->cv, &w->mu);
     ok = ok && !w->ended;
     pthread_mutex_unlock(&w->mu);
-    ok = ok && find_card(g);
+    ok = ok && find_card(g, driver != NULL);
     pthread_mutex_lock(&w->mu);
     w->looked = true;
     w->found = ok;
@@ -909,7 +920,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
     }
     bool ok = make_lists(g);
     if (ok && !w) {
-        ok = make_instance(g) && find_card(g) && build_card(g) && configure_targets(g);
+        ok = make_instance(g) && find_card(g, false) && build_card(g) && configure_targets(g);
     } else if (ok && !surf->page) {
         ok = take_over(g);
     } else if (ok && access("/sys/module/nvidia", F_OK) == 0) {
@@ -1460,7 +1471,10 @@ static uint64_t draw_frame(UiGpu *g, const Frame *frame) {
         WGPUExtent3D ext = { UI_COLOR_ATLAS_DIM, UI_COLOR_ATLAS_DIM, 1 };
         wgpuQueueWriteTexture(g->queue, &dst, color, (size_t)UI_COLOR_ATLAS_DIM * UI_COLOR_ATLAS_DIM * 4u, &lay, &ext);
     }
-    FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
+    Uniforms u = {
+        .frame = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ },
+        .inv_scale = 1.0f / fmaxf(g->scale, 1e-4f),
+    };
     wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
     if (frame->quads) wgpuQueueWriteBuffer(g->queue, g->quad_buf, 0, g->quads, (size_t)frame->quads * sizeof(QuadInst));
     if (frame->tris) wgpuQueueWriteBuffer(g->queue, g->tri_buf, 0, g->tris, (size_t)frame->tris * sizeof(TriInst));
@@ -1622,7 +1636,7 @@ bool ui_gpu_waits(UiGpu *g) { return g && g->warm; }
 
 // Once the card is ready it takes the window over, with the frame that's on it: the same pixels.
 bool ui_gpu_settle(UiGpu *g) {
-    if (!g || !g->warm) return true;
+    if (!g || !g->warm) return g && g->device;
     pthread_mutex_lock(&g->warm->mu);
     bool done = g->warm->done;
     pthread_mutex_unlock(&g->warm->mu);

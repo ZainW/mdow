@@ -67,12 +67,19 @@ struct FrameUniforms {
     frame_ix: u32,
 }
 
+struct Uniforms {
+    frame: FrameUniforms,
+    // Points per pixel, worked out once: each card divides its own way, and a pixel on an edge would
+    // be in on one and out on another.
+    inv_scale: f32,
+}
+
 struct ClipRect {
     rect: vec4<f32>,
     radii: vec4<f32>,
 }
 
-@group(0) @binding(0) var<uniform> u: FrameUniforms;
+@group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var<storage, read> quads: array<QuadInst>;
 @group(0) @binding(2) var<storage, read> glyphs: array<GlyphInst>;
 @group(0) @binding(3) var<storage, read> clips: array<ClipRect>;
@@ -89,7 +96,7 @@ fn f16x4(v: vec2<u32>) -> vec4<f32> {
 }
 
 fn to_ndc(pt: vec2<f32>) -> vec4<f32> {
-    let vp = max(u.viewport_pt, vec2<f32>(1.0));
+    let vp = max(u.frame.viewport_pt, vec2<f32>(1.0));
     return vec4<f32>((pt.x / vp.x) * 2.0 - 1.0, 1.0 - (pt.y / vp.y) * 2.0, 0.0, 1.0);
 }
 
@@ -97,7 +104,7 @@ fn to_ndc(pt: vec2<f32>) -> vec4<f32> {
 // its own grid, and rounded its own way: too little to see, but enough to dither a pixel or not, and
 // paint_linux.c, which draws the same, could follow no card in it.
 fn point_at(pos: vec4<f32>) -> vec2<f32> {
-    return pos.xy * (1.0 / max(u.scale, 1e-4));
+    return pos.xy * u.inv_scale;
 }
 
 // Per-instance scissor clip in points: all-zero is none, and one with no area hides the instance.
@@ -260,7 +267,7 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
     let q = quads[in.iid];
     let pt = point_at(in.pos);
     let fill = f16x4(q.fill);
-    let aa = 0.5 / max(u.scale, 1.0);
+    let aa = 0.5 * min(u.inv_scale, 1.0);
     var clip_cov = 1.0;
     if ((q.flags & 32u) != 0u) {
         let cslot = q.flags >> 16u;
@@ -411,7 +418,7 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
 fn vibrancy_fs(in: QuadVOut) -> @location(0) vec4<f32> {
     let q = quads[in.iid];
     let pt = point_at(in.pos);
-    let aa = 0.5 / max(u.scale, 1.0);
+    let aa = 0.5 * min(u.inv_scale, 1.0);
     var clip_cov = 1.0;
     if ((q.flags & 32u) != 0u) {
         let cslot = q.flags >> 16u;
@@ -463,7 +470,7 @@ fn glyph_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) 
     let uvs = unpack2x16float(g.uv_size);
     var out: GlyphVOut;
     out.cell = o * sz + o * grow;
-    out.pos = to_ndc((px0 + out.cell) / max(u.scale, 1e-4));
+    out.pos = to_ndc((px0 + out.cell) * u.inv_scale);
     out.uv = unpack2x16float(g.uv_pos) + o * uvs + o * grow * (uvs / max(sz, vec2<f32>(1.0)));
     out.color = f16x4(g.color);
     out.clip_ix = g.clip_ix;
@@ -510,7 +517,7 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
     let slot = in.clip_ix & 0xFFFFu;
     if (slot < arrayLength(&clips)) {
         let cr = clips[slot];
-        let cc = clip_coverage(cr, pt, 0.5 / max(u.scale, 1.0));
+        let cc = clip_coverage(cr, pt, 0.5 * min(u.inv_scale, 1.0));
         if (cc <= 0.0005) { discard; }
         coverage_scale = cc;
         let box = cr.rect;
@@ -649,11 +656,11 @@ fn stroke_fs(in: StrokeVOut) -> @location(0) vec4<f32> {
     let s = strokes[in.iid];
     let hw = s.end_w.z;
     let len = s.end_w.w;
-    let aa = 0.75 / max(u.scale, 1.0);
+    let aa = 0.75 * min(u.inv_scale, 1.0);
     var clip_cov = 1.0;
     let cix = s.info.x;
     if (cix != 0xFFFFFFFFu && cix < arrayLength(&clips)) {
-        clip_cov = clip_coverage(clips[cix], in.pt, 0.5 / max(u.scale, 1.0));
+        clip_cov = clip_coverage(clips[cix], in.pt, 0.5 * min(u.inv_scale, 1.0));
         if (clip_cov <= 0.0005) { discard; }
     }
     let p = in.pt;
@@ -759,7 +766,7 @@ fn stroke_fs(in: StrokeVOut) -> @location(0) vec4<f32> {
     if (cov <= 0.002) { discard; }
     var fade = 1.0;
     if (feather > 0.01) {
-        let span = max(len * u.scale, 1e-3);
+        let span = max(len * u.frame.scale, 1e-3);
         fade = clamp((t - s0) * span / feather, 0.0, 1.0);
         fade = fade * fade;
     }
@@ -806,7 +813,7 @@ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
     if ((m.flags & 32u) != 0u) {
         let cslot = m.flags >> 16u;
         if (cslot >= arrayLength(&clips)) { discard; }
-        clip_cov = clip_coverage(clips[cslot], in.pt, 0.5 / max(u.scale, 1.0));
+        clip_cov = clip_coverage(clips[cslot], in.pt, 0.5 * min(u.inv_scale, 1.0));
         if (clip_cov <= 0.0005) { discard; }
     } else if (clipped(m.clip, in.pt)) {
         discard;
@@ -839,7 +846,7 @@ fn tri_fs(in: TriVOut) -> @location(0) vec4f {
     let slot = in.clip_ix & 0xffffu;
     var clip_cov = 1.0;
     if (in.clip_ix != 0xffffffffu && slot < arrayLength(&clips)) {
-        clip_cov = clip_coverage(clips[slot], in.pt, 0.5 / max(u.scale, 1.0));
+        clip_cov = clip_coverage(clips[slot], in.pt, 0.5 * min(u.inv_scale, 1.0));
         if (clip_cov <= 0.0005) { discard; }
     }
     return in.color * clip_cov;

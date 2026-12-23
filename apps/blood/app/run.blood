@@ -341,6 +341,9 @@ priv fn no_window() -> u8 needs { std.sys.Stdio } {
     2
 }
 
+/// How the app ends. A window that no graphics card can draw closes as if it had been told to.
+priv fn left(d: Desk) -> u8 needs { Wake, std.sys.Stdio } { if Wake.cardless() != 0 { no_window() } else { d.code } }
+
 /// One turn after another until the main window closes.
 priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
               orders: std.sync.Channel<companion.service.Order>
@@ -385,10 +388,10 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         }
         perform(mut d, mut r, jobs)
         if next_step < steps.len() { d.wake = .Some(std.num.min(d.wake ?? step_at, step_at)) }
-        if d.quitting { return d.code }
+        if d.quitting { return left(d) }
         if !turn(mut r, mut d, looks) {
             if d.fontless { return no_fonts() }
-            return if Wake.cardless() != 0 { no_window() } else { 0 }
+            return left(d)
         }
         if r.open_error_count() != 0 { return no_window() }
     }

@@ -371,8 +371,11 @@ Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the fi
   again, and no page is attached after that.
 - With no card for the window it closes, and `blood_ui_cardless` tells why. A painted page isn't
   shown until it's known that there is a card (`sure_driver`, `card_found`).
-- `shaders.wgsl.inc`: a pixel's point comes from its own position, not from a varying, which each
-  card rounds its own way; and a letter's full coverage is exactly full.
+  Without any Vulkan driver `wgpuInstanceCreateSurface` ends the program, so that's looked at first.
+- `shaders.wgsl.inc`: a pixel's point comes from its own position, not from a varying, and by the
+  scale's inverse as the processor works it out (`Uniforms.inv_scale`): each card rounds both its own
+  way, and a pixel on an edge would be in on one and out on another. A letter's full coverage is
+  exactly full.
 - X11 windows wait for the card as before.
 - The glyph atlas is neither emptied nor uploaded before it holds a glyph: `ui_text_create` and the
   first `ui_text_set_scale` each wrote 4 MB of zeros.

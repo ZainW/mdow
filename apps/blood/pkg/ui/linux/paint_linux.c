@@ -324,7 +324,12 @@ PAINT_IN float paint_at(int32_t i, float inv) { return ((float)i + 0.5f) * inv; 
 
 // The pixels whose centres are in [lo, hi] points, kept inside [*x0, *x1).
 PAINT_IN void paint_between(float lo, float hi, float scale, int32_t *x0, int32_t *x1) {
-    float a = ceilf(lo * scale - 0.5f), b = floorf(hi * scale - 0.5f) + 1.0f;
+    float a = ceilf(lo * scale - 0.5f), b = floorf(hi * scale - 0.5f) + 1.0f, inv = 1.0f / scale;
+    // A centre that's on the edge, or as good as, is where the shaders find it.
+    if ((a - 0.5f) * inv >= lo) a -= 1.0f;
+    else if ((a + 0.5f) * inv < lo) a += 1.0f;
+    if ((b + 0.5f) * inv <= hi) b += 1.0f;
+    else if ((b - 0.5f) * inv > hi) b -= 1.0f;
     if (a > (float)*x0) *x0 = a < (float)*x1 ? (int32_t)a : *x1;
     if (b < (float)*x1) *x1 = b > (float)*x0 ? (int32_t)b : *x0;
 }

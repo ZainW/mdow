@@ -498,13 +498,17 @@ uint64_t blood_ui_cardless(void) { return atomic_load_explicit(&g_cardless, memo
 // The renderer's own thread is done: the loop wakes, and settles it.
 UI_LINUX_INTERNAL void ui_linux_card_ready(void *ctx) { signal_wake((LinuxShell *)ctx); }
 
+static void no_card(LinuxShell *s) {
+    fprintf(stderr, "ui linux: no graphics card can draw this window\n");
+    atomic_store_explicit(&g_cardless, true, memory_order_release);
+    shell_die(s);
+}
+
 // Hands the window over to its card as soon as that's ready, with the frame that's on the screen.
 static void settle_gpu(LinuxShell *s) {
     if (!s->gpu || !ui_gpu_waits(s->gpu) || atomic_load_explicit(&s->dead, memory_order_acquire)) return;
     if (!ui_gpu_settle(s->gpu)) {
-        fprintf(stderr, "ui linux: no graphics card can draw this window\n");
-        atomic_store_explicit(&g_cardless, true, memory_order_release);
-        shell_die(s);
+        no_card(s);
         return;
     }
     if (ui_gpu_waits(s->gpu)) return;
@@ -1590,6 +1594,7 @@ static uint64_t present_scene(
     // No frame, no commit: the compositor will never answer this request.
     if (us == 0 && s->kind == UI_SURFACE_WAYLAND) wayland_drop_frame(s);
     if (us != 0) s->mapped = true;
+    else if (!ui_gpu_waits(s->gpu) && !ui_gpu_settle(s->gpu)) no_card(s);
     if (s->pages && !ui_gpu_waits(s->gpu)) wayland_drop_pages(s, false);
     if (s->kind == UI_SURFACE_WAYLAND && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
         shell_die(s);
