@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "rational", source: .Blood }
         Dep { name: "image", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Net, .Clock, .Fs, .Process, .Random, .Scheduler] }
         Dep { name: "data", caps: [.Env, .Fs, .Process] }
         Dep { name: "doc" }
         Dep { name: "look", caps: [.Env, .Fs, .Process], allow_ffi: true }
