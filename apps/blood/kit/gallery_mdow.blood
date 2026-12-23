@@ -30,7 +30,7 @@ priv fn mdow_controls(mut v: ui.View<Msg>, p: kit.Pal) {
     let nav = v.style(ui.Style { bg: .Some(p.chrome) })
     v.row("nav", ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), gap: 2.0, style: nav }) { mut v =>
         kit.chrome_button(mut v, p, "sidebar", kit.ChromeButton { title: "Hide Sidebar", icon: .Some(kit.icons.SIDEBAR), on: true }, Msg.Nop)
-        kit.tab_strip(mut v, p, "tabs", tabs, "reef", kit.TabDrag.new(), 540.0, true) { _ => Msg.Nop }
+        kit.tab_strip(mut v, kit.TabLook.on_chrome(p), "tabs", tabs, "reef", kit.TabDrag.new(), 540.0, true) { _ => Msg.Nop }
     }
     v.col("documents", ui.Box { h: .Fixed(104.0) }) { mut v =>
         kit.split_pane(mut v, p, "split", 0.5, kit.split_limits(INNER, 200.0, 200.0), { _ => Msg.Nop },

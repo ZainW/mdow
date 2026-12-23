@@ -426,7 +426,7 @@ pub fn Palette.token(p: Palette, tok: Tok) -> Option<ui.Color> {
 /// The palette the kit's controls draw with.
 pub fn Palette.kit(p: Palette) -> kit.Pal {
     kit.Pal {
-        dark: p.dark
+        dark: p.dark, round: p.r(1.0)
         chrome: p.chrome, paper: p.paper, elevated: p.elevated, well: p.well
         text: p.text, secondary: p.secondary, tertiary: p.tertiary
         line: p.line, strong_line: p.strong_line, hover: p.hover, selected: p.selected
