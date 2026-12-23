@@ -1,0 +1,24 @@
+namespace mdow
+
+test "the agent menu sets the default for new chats" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 560.0, 680.0, .Scale1x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut tx =>
+            s.panel = .Some(.Settings)
+            tx.scroll_into_view("companion-settings")
+        }
+        r.frame(0.0)
+        r.frame(1.0)
+        assert r.presented("model").is_some()
+        assert r.click("companion-settings-agent")
+        r.frame(0.1)
+        assert r.state().popup.is_some()
+        r.settings_key(.Down)
+        r.settings_key(.Down)
+        r.settings_key(.Enter)
+        assert r.state().companion.agent == .Claude
+        assert r.desk.shared.prefs.get().companion_agent == "claude"
+        assert r.presented("model").is_none()
+    }
+}
