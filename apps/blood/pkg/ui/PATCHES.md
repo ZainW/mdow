@@ -12,6 +12,8 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
 
 - `pump.blood`: let Mdow's offscreen window route secondary clicks through the same input driver as the host.
 - `step.blood`: apply a focus request between frames, after the target has been drawn and the input pump has finished.
+- `step.blood`: `Scene.wants_frame_at_same_time` tells a capture with a frozen clock about
+  pending work, scroll changes and deferred pointer leave. `wants_frame_now` still includes motion.
 - `app/runner.blood`: `Runner.next` lends the draw callback mutable state so Mrow can
   swap a review window’s selection and panels into the shared app around a read-only draw.
   `app/runner_tests.blood` uses that signature for its named callback.

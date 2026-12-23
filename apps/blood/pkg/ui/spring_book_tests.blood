@@ -61,8 +61,10 @@ test "one number moves everything drawn from it, lands exactly, then rests" {
     let (w, s) = (opened(), Panel {})
     let _ = frame(mut w, mut s, 1)
     say(mut w, mut s, .Toggle)
+    assert w.wants_frame_at_same_time()
     let _ = frame(mut w, mut s, 1)
     assert side(w) == WIDE && w.wants_frame_now()
+    assert !w.wants_frame_at_same_time()
     let last = side(w)
     for t in 1..12u64 {
         assert frame(mut w, mut s, 1 + t * 16) == ui.engine.FrameKind.Rebuild { cause: .Motion }
