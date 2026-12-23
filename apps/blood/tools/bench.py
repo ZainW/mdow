@@ -2,12 +2,16 @@
 """Compares builds of Mdow on speed, for climbing: Rust's, the one to beat, and any others.
 
     python3 -I tools/bench.py launch [--cold]    from starting the program to its window on the screen
-    python3 -I tools/bench.py act                 zoom, the sidebar, a theme, a search, a long document, a glide
+    python3 -I tools/bench.py act                 zoom, the sidebar, a theme, a folder search, a long document, find
+    python3 -I tools/bench.py scroll              two fingers down a long document and down one of everything, and a hover
     python3 -I tools/bench.py snap                a page drawn with no window
     python3 -I tools/bench.py build               clean, unchanged and one-line builds and checks of this folder
 
-    --apps rust base=/path/to/mdow new=bin/mdow-release   builds to compare; `rust` and `blood` have paths of their own
+    --apps rust base new=bin/mdow-release   builds to compare: `rust`, `blood` (bin/mdow-release), one tools/keep.sh
+                                            kept, or NAME=PATH. A build needs its lib/ and assets/ beside it.
     --rounds 15
+
+Only one of these runs at a time on this computer: the others wait for it.
 
 The builds take turns, so whatever else the machine does falls on all of them. Milliseconds are the
 median and the least of the rounds; `Minstr` is millions of instructions the program itself ran, all
@@ -16,6 +20,7 @@ threads, which the load hardly moves: trust it over a few milliseconds.
 
 import argparse
 import ctypes
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -154,33 +159,69 @@ def launch(apps, rounds, cold):
 
 def act(apps, rounds):
     long = measure.big()
-    steps = f"wait;zoom=in;zoom=out;sidebar;sidebar;appearance=dark;appearance=light;open={long};zoom=in;zoom=out;find=gauge;wait;glide=12000,3;wait;wait;wait;wait"
-    count = len(steps.split(";"))
+    steps = f"wait;zoom=in;zoom=out;sidebar;sidebar;appearance=dark;appearance=light;search=line;wait;open={long};wait;zoom=in;zoom=out;find=gauge;wait"
     rows = {}
     with measure.Sway() as sway:
         said = sway.home / "said"
         for _ in range(rounds):
             for app, path in apps.items():
                 run = Run([path, "README.md"], sway.env | {"MDOW_PERF": "1", "MDOW_ACTIONS": steps}, measure.DOCS, said)
-                time.sleep(count - 4.5)
-                a, b = run.minstr(), measure.cpu(run.pid)
-                time.sleep(2)
-                a, b = run.minstr() - a, measure.cpu(run.pid) - b
-                time.sleep(2.5)
+                time.sleep(1.9)
+                before, spent = run.minstr(), measure.cpu(run.pid)
+                time.sleep(len(steps.split(";")) - 0.4)
+                ran, spent = run.minstr() - before, measure.cpu(run.pid) - spent
                 held = measure.memory(run.pid)
-                text = run.stop()
                 seen = {}
-                for m in re.finditer(r"MDOWPERF (.+?) on screen ([\d.]+)ms", text):
+                for m in re.finditer(r"MDOWPERF (.+?) on screen ([\d.]+)ms", run.stop()):
                     seen[m.group(1)] = seen.get(m.group(1), 0) + 1
                     n = seen[m.group(1)]
                     add(rows, f"{m.group(1)}{'' if n == 1 else f' #{n}'} ms", app, float(m.group(2)))
-                add(rows, "glide cpu ms/s", app, b / 2)
-                add(rows, "glide Minstr/s", app, a / 2)
-                if m := re.search(r"MDOWBENCH .*p50=([\d.]+) p95=([\d.]+) p99=([\d.]+) max=([\d.]+)", text):
-                    for k, v in zip(("p50", "p95", "p99", "max"), m.groups()):
-                        add(rows, f"glide frame {k} ms", app, float(v))
-                add(rows, "memory MB, long document", app, held["pss_mb"])
+                add(rows, "all of it, Minstr", app, ran)
+                add(rows, "all of it, cpu ms", app, spent)
+                add(rows, "memory MB after it", app, held["pss_mb"])
     table(rows, list(apps), "actions")
+
+
+def pointer():
+    """tools/pointer.c, built when it's not there or older than its source."""
+    here, folder = Path(__file__).resolve().parent, measure.CACHE / "pointer"
+    program = folder / "pointer"
+    if not program.exists() or program.stat().st_mtime < (here / "pointer.c").stat().st_mtime:
+        folder.mkdir(parents=True, exist_ok=True)
+        xml = here / "wlr-virtual-pointer-unstable-v1.xml"
+        subprocess.run(["wayland-scanner", "client-header", xml, folder / "pointer-protocol.h"], check=True)
+        subprocess.run(["wayland-scanner", "private-code", xml, folder / "pointer-protocol.c"], check=True)
+        subprocess.run(["cc", "-O2", f"-I{folder}", here / "pointer.c", folder / "pointer-protocol.c", "-lwayland-client", "-lm", "-o", program], check=True)
+    return program
+
+
+def scroll(apps, rounds):
+    rows, hand = {}, pointer()
+    # Two fingers, 120 events a second for 3 seconds; and the pointer down the sidebar and back.
+    sweep = [w for y in [*range(80, 720, 6), *range(720, 80, -6)] for w in ("move", "120", str(y), "sleep", "0.012")]
+    with measure.Sway() as sway:
+        subprocess.run([hand, "1180", "800", "move", "800", "400"], env=sway.env, check=True)
+        for name, doc, does in (("long", measure.big(), ["fingers", "12", "120", "3"]), ("reader", "reader.md", ["fingers", "6", "120", "3"]), ("hover", "README.md", sweep)):
+            for _ in range(rounds):
+                for app, path in apps.items():
+                    env = sway.env | {"MDOW_PERF": "1", "MDOW_ACTIONS": "wait;glide=0,2.6;wait;wait;wait;wait;zoom=in;wait"}
+                    run = Run([path, doc], env, measure.DOCS, sway.home / "said")
+                    time.sleep(1.9)
+                    subprocess.run([hand, "1180", "800", "move", "801", "401"], env=sway.env, check=True)
+                    a, b, began = run.minstr(), measure.cpu(run.pid), time.perf_counter()
+                    subprocess.run([hand, "1180", "800", *does], env=sway.env, check=True)
+                    took = time.perf_counter() - began
+                    a, b = run.minstr() - a, measure.cpu(run.pid) - b
+                    held = measure.memory(run.pid)
+                    time.sleep(max(0.0, 7.6 - 1.9 - took))
+                    text = run.stop()
+                    add(rows, f"{name}: cpu ms/s", app, b / took)
+                    add(rows, f"{name}: Minstr/s", app, a / took)
+                    add(rows, f"{name}: memory MB", app, held["pss_mb"])
+                    if m := re.search(r"MDOWBENCH frames=(\d+).*p50=([\d.]+) p95=([\d.]+) p99=([\d.]+) max=([\d.]+) hitches=(\d+)", text):
+                        for k, v in zip(("frames in 2.8 s", "frame p50 ms", "frame p95 ms", "frame p99 ms", "frame max ms", "hitches"), m.groups()):
+                            add(rows, f"{name}: {k}", app, float(v))
+    table(rows, list(apps), "scrolling")
 
 
 def snap(apps, rounds):
@@ -227,7 +268,7 @@ def build(rounds):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("what", choices=["launch", "act", "snap", "build"])
+    p.add_argument("what", choices=["launch", "act", "scroll", "snap", "build"])
     p.add_argument("--apps", nargs="+", default=["rust", "blood"])
     p.add_argument("--rounds", type=int)
     p.add_argument("--cold", action="store_true")
@@ -235,13 +276,17 @@ if __name__ == "__main__":
     apps = {}
     for a in o.apps:
         name, _, path = a.partition("=")
-        apps[name] = Path(path).resolve() if path else measure.APPS[name]
+        apps[name] = Path(path).resolve() if path else measure.APPS.get(name, measure.CACHE / "perf" / name / "mdow")
         if not apps[name].exists():
             sys.exit(f"{apps[name]} isn't built")
+    alone = open(measure.CACHE / "bench.lock", "w")
+    fcntl.flock(alone, fcntl.LOCK_EX)
     if o.what == "launch":
         launch(apps, o.rounds or 15, o.cold)
     elif o.what == "act":
         act(apps, o.rounds or 3)
+    elif o.what == "scroll":
+        scroll(apps, o.rounds or 3)
     elif o.what == "snap":
         snap(apps, o.rounds or 5)
     else:
