@@ -111,6 +111,8 @@ pub struct Pen {
     says: str = ""
     /// How wide the bullet the next text comes after is.
     bullet: f32 = 0.0
+    /// Which of the row's texts have words fading in, and how much of each shows.
+    fades: Vec<(u32, Vec<kit.Shown>)> = []
     /// What was made for the list to know.
     texts: Vec<kit.RowText> = []
     across: Vec<kit.Across> = []
@@ -131,6 +133,8 @@ pub fn Pen.on(mut pen: kit.Pen, ground: ui.Color) -> ui.Color { std.mem.replace(
 pub fn Pen.say(mut pen: kit.Pen, what: str) { pen.says = what.clone() }
 /// The next text comes after a bullet `w` wide, a press on which starts at its first letter; 0 for none.
 pub fn Pen.after_bullet(mut pen: kit.Pen, w: f32) { pen.bullet = w }
+/// The text `after` the next one has words that are fading in: `Reveal.shown`.
+pub fn Pen.fade(mut pen: kit.Pen, after: u64, move words: Vec<kit.Shown>) { pen.fades.push((pen.next + after.to_u32(), move words)) }
 /// Counts `n` texts that aren't drawn as text: a closed part's, a formula drawn as a picture.
 pub fn Pen.skip(mut pen: kit.Pen, n: u64) { pen.next += n.to_u32() }
 
@@ -181,7 +185,7 @@ fn type_stamp(h: u64, t: kit.Type) -> u64 {
 fn stamp_of<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], ty: kit.Type, wrap: kit.Wrap) -> u64 {
     let h = type_stamp(0xCBF29CE484222325, ty)
     h = mix_f(mix_f(h, wrap.width), wrap.hang)
-    h = mix_in(h, wrap.max_lines.to_u64() * 8 + (if wrap.anywhere { 1 } else { 0 }) + (if wrap.single { 2 } else { 0 }))
+    h = mix_in(h, wrap.max_lines.to_u64() * 8 + (if wrap.anywhere { 1 } else { 0 }) + (if wrap.single { 2 } else { 0 }) + (if wrap.greedy { 4 } else { 0 }))
     h = mix_in(h, match wrap.align { .Left => 0, .Center => 1, _ => 2 })
     let b = v.font_box(ty.font())
     h = mix_f(mix_f(h, b.ascent), v.measure_text("mno", ty.font()))
@@ -294,13 +298,19 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
         if pen.under is .Link(name, i, link) && name == pen.name && i == index {
             let lit: Vec<kit.Span> = []
             for s in spans { lit.push(if s.link == link + 1u32 { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
-            paint_over(mut v, text, lit, ty, color, laid, 0.0, 0.0, over, hits)
-        } else { paint_over(mut v, text, spans, ty, color, laid, 0.0, 0.0, over, hits) }
+            paint_coming(mut v, text, lit, ty, color, laid, 0.0, 0.0, over, hits, pen.coming(index))
+        } else { paint_coming(mut v, text, spans, ty, color, laid, 0.0, 0.0, over, hits, pen.coming(index)) }
         objects_of(mut v, spans, laid)
         for i in 0..links.len() { link_of(mut v, text, spans, laid, i, follow(links[i])) }
     }
     pen.says = ""
     id
+}
+
+/// How much shows of the words of text `index` that are fading in.
+priv fn Pen.coming(pen: kit.Pen, index: u32) -> Vec<kit.Shown> {
+    for (i, words) in pen.fades { if i == index { return words.clone() } }
+    []
 }
 
 /// Where link `i` stands, for Tab and a screen reader. The page takes the pointer.
@@ -372,9 +382,46 @@ pub fn Part.show<Msg>(p: kit.Part, mut v: ui.View<Msg>, body: |mut ui.View<Msg>|
     }
 }
 
-/// A part drawn where it's made: `body` declares children of a column `inner` wide.
-@inline
-pub fn Pen.sideways<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: str, w: f32, inner: f32, body: |mut kit.Pen, mut ui.View<Msg>| -> ()) {
-    let part = pen.part(v, l, key, w, inner)
-    part.show(mut v) { mut v => body(mut pen, mut v) }
+/// Fades the ends of a part into `ground` over `reach` points, each as far as there is more
+/// beyond it: Rune's `scroll_edge_fade`. It goes over the part, in one stack with it.
+pub fn Part.fade<Msg>(p: kit.Part, mut v: ui.View<Msg>, ground: ui.Color, reach: f32) {
+    let (left, right) = p.fades()
+    fade_end(mut v, "fade-left", ground, left, 0.0, reach)
+    fade_end(mut v, "fade-right", ground, right, p.w, -reach)
+}
+
+/// How much of its fade each end of a part has: all of it once 15 points are beyond.
+pub fn Part.fades(p: kit.Part) -> (f32, f32) {
+    (ui.clamp01(p.x / 15.0), ui.clamp01((p.inner - p.w - p.x) / 15.0))
+}
+
+/// How many straight steps draw the fade's curve.
+priv const FADE_STEPS: u64 = 6
+
+/// `reach` points from `x` on, to the left when it's below zero.
+priv fn fade_end<Msg>(mut v: ui.View<Msg>, key: str, ground: ui.Color, much: f32, x: f32, reach: f32) {
+    if much <= 0.0 { return }
+    let step = reach / FADE_STEPS.to_f32()
+    // Mixed as Rune mixes, over the words that go: dark ones on a light ground, light ones on a dark.
+    let under = shade(1.0)
+    if luminance(ground) < 0.5 { under = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+    v.stack(key, ui.Box { w: .Fixed(std.f32.abs(reach)), h: .Fill, style: v.style(ui.Style { offset_x: std.num.min<f32>(x, x + reach), blocks_input: false }) }) { mut v =>
+        for i in 0..FADE_STEPS {
+            let (near, far) = (veil(i), veil(i + 1))
+            let (from, to) = if reach > 0.0 { (near, far) } else { (far, near) }
+            let at = if reach > 0.0 { i.to_f32() * step } else { (i + 1).to_f32() * step - reach }
+            let st = v.style(ui.Style {
+                offset_x: at, blocks_input: false, bg: .Some(ground)
+                gradient: .Some(ui.Gradient { from: on(ground, from * much, under), to: on(ground, to * much, under), vertical: false })
+            })
+            v.rect("s$i", ui.Box { w: .Fixed(std.f32.abs(step)), h: .Fill, style: st })
+        }
+    }
+    v.decorative()
+}
+
+/// How much of the ground shows `i` steps in from the edge.
+priv fn veil(i: u64) -> f32 {
+    let t = i.to_f32() / FADE_STEPS.to_f32()
+    1.0 - t * t * (3.0 - 2.0 * t)
 }

@@ -36,3 +36,13 @@ test "each new window gets a name of its own" {
     assert first.len() == 2 && first[0].0 == a && first[0].1 == ["/a.md"]
     assert t.take_pending().is_empty()
 }
+
+/// A window's name, as Rust has it.
+fn key(id: u64) -> str {
+    match id {
+        MAIN => "main"
+        SETTINGS => "settings"
+        SHORTCUTS => "shortcuts"
+        n => "window-${n - FIRST_OTHER + 1}"
+    }
+}

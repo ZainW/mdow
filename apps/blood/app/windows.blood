@@ -112,13 +112,3 @@ pub fn Table.document_target(t: Table) -> u64 {
     }
     best ?? MAIN
 }
-
-/// A window's name, as `--window` takes it.
-pub fn key(id: u64) -> str {
-    match id {
-        MAIN => "main"
-        SETTINGS => "settings"
-        SHORTCUTS => "shortcuts"
-        n => "window-${n - FIRST_OTHER + 1}"
-    }
-}

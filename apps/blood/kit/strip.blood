@@ -1,0 +1,95 @@
+/// A row wider than its place, which the wheel moves sideways: Rune's `.scroll_x()` outside a list of
+/// rows. The app keeps a `kit.Strip`, gives it what `kit.strip` sends, and calls `Strip.after_draw`.
+namespace kit
+
+pub struct Strip {
+    /// How far it's scrolled, in points.
+    x: f32 = 0.0
+    glide: Option<Glide> = .None
+}
+
+/// A turn of the wheel on its way: from where it goes how far, and Chromium's curve for it, which starts
+/// at `slope` times its mean speed. `began` is in nanoseconds,
+/// and `seen` once a frame has moved by it.
+@derive(Copy)
+struct Glide { from: f64, far: f64, secs: f64, slope: f64, began: u64, seen: bool = false }
+
+/// How far it is `secs` after it began.
+fn Glide.at(g: Glide, secs: f64) -> f64 {
+    let x = std.num.clamp(secs / g.secs, 0.0, 1.0)
+    g.from + g.far * (if x >= 1.0 { 1.0 } else { bezier(x, 0.42, 0.42 * g.slope, 0.58, 1.0) })
+}
+
+fn Glide.since(g: Glide, now: u64) -> f64 { now.saturating_sub(g.began).to_f64() / 1.0e9 }
+
+/// The wheel over it: `dx` points to the right, at once or gliding there, and `most` is as far as it goes.
+@derive(Copy)
+pub struct Slide { dx: f32, glides: bool, most: f32, now: u64 }
+
+
+/// `calm`: with less motion, so that nothing glides.
+pub fn Strip.apply(mut s: kit.Strip, a: kit.Slide, calm: bool) {
+    let most = a.most.to_f64()
+    let had = std.mem.replace(mut s.glide, .None)
+    let from = std.num.min<f64>(s.x.to_f64(), most)
+    if !a.glides || calm { s.x = std.num.clamp(from + a.dx.to_f64(), 0.0, most).to_f32(); return }
+    // Another turn before it's there adds to it, and goes on at the speed it had.
+    let bound = if had is .Some(g) { g.from + g.far } else { from }
+    let far = std.num.clamp(bound + a.dx.to_f64(), 0.0, most) - from
+    if std.f64.abs(far) < 0.01 { return }
+    // Twelve sixtieths of a second for a notch, fewer the further it goes.
+    let secs = std.num.clamp(12.0 - (std.f64.abs(far) - 120.0) / 60.0, 6.0, 12.0) / 60.0
+    let speed: f64 = if had is .Some(g) { (g.at(g.since(a.now) + 0.001) - g.at(g.since(a.now))) / 0.001 } else { 0.0 }
+    s.glide = .Some(Glide { from, far, secs, slope: std.num.clamp(speed * secs / far, 0.0, 4.0), began: a.now })
+}
+
+/// Call once after each frame with the strip's id, or none when it isn't drawn. It glides on, and what
+/// Tab went to comes into view. True when another frame is wanted.
+pub fn Strip.after_draw<M>(mut s: kit.Strip, mut w: ui.Scene<M>, id: Option<ui.Id>) -> bool {
+    let .Some(id) = id else { s = kit.Strip {}; return false }
+    let (.Some(box), .Some(inner)) = (w.rect_of(id), w.rect_of(id.child("list").child("in"))) else { s = kit.Strip {}; return false }
+    let was = s.x
+    if s.glide is .Some(g) {
+        // A clock that isn't this scene's, or a first frame that came late, starts it here.
+        let late = g.began > w.now_ns || (!g.seen && g.since(w.now_ns) > 0.05)
+        let g = Glide { began: if late { w.now_ns } else { g.began }, seen: true, ..g }
+        s.x = g.at(g.since(w.now_ns)).to_f32()
+        s.glide = if g.since(w.now_ns) >= g.secs { .None } else { .Some(g) }
+    }
+    if w.tabbed_into(id) is .Some(at) {
+        let before = at.x - box.x
+        let beyond = at.x + at.w - box.x - box.w
+        let by = if before < 0.0 { before } else if beyond > 0.0 { std.num.min<f32>(beyond, before) } else { 0.0 }
+        if by != 0.0 { s.x = was + by; s.glide = .None }
+    }
+    s.x = std.num.clamp(s.x, 0.0, std.num.max<f32>(inner.w - box.w, 0.0))
+    s.glide.is_some() || s.x != was
+}
+
+/// What the wheel does to a strip that goes `most` points: mostly up or down it isn't for it. Shift
+/// turns a mouse's wheel sideways.
+priv fn slide_of(e: ui.InputEvent, most: f32) -> Option<kit.Slide> {
+    let .Wheel { dx, dy, precise } = e.kind else { return .None }
+    let turned = e.mods.shift && dx == 0.0
+    let (x, y) = if turned { (dy, 0.0f32) } else { (dx, dy) }
+    if std.f32.abs(x) <= std.f32.abs(y) || most <= 0.0 { return .None }
+    .Some(kit.Slide { dx: if precise { x } else { x * NOTCH }, glides: !precise, most, now: e.time_ns })
+}
+
+/// A strip `w` wide and `h` high showing a row `inner` wide, which `body` declares. The row is cut at the
+/// strip's ends.
+@inline
+pub fn strip<Msg>(mut v: ui.View<Msg>, s: kit.Strip, key: str, w: f32, h: f32, inner: f32, send: |kit.Slide| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let most = std.num.max<f32>(inner - w, 0.0)
+    // Only when there's more than shows: it would cut the keyboard's ring too.
+    let clip = v.style(ui.Style { clip_children: most > 0.0 })
+    let moved = v.style(ui.Style { offset_x: -std.num.min<f32>(s.x, most) })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        // A list of one row: Tab goes to what a list hides, and passes by what a plain box cuts off.
+        v.list("list", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }, ui.ListAt { first: 0, end: 1, anchor: 0, top: 0.0, sticky: .None, count: 1 }) { mut v =>
+            v.row("in", ui.Box { w: .Fixed(std.num.max<f32>(inner, w)), h: .Fixed(h), style: moved }) { mut v => body(mut v) }
+        }
+    }
+    v.on_input { move e => if slide_of(e, most) is .Some(a) { ui.Reply.Send(send(a)) } else { ui.Reply.Pass } }
+    v.input_pointer_only()
+}

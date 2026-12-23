@@ -5,7 +5,7 @@
     python3 -I tools/bench.py act                 zoom, the sidebar, a theme, a folder search, a long document, find
     python3 -I tools/bench.py scroll              two fingers down a long document and down one of everything, and a hover
     python3 -I tools/bench.py snap                a page drawn with no window
-    python3 -I tools/bench.py build               clean, unchanged and one-line builds and checks of this folder
+    python3 -I tools/bench.py build               clean, unchanged and one-line checks, builds and tests
 
     --apps rust base new=bin/mdow-release   builds to compare: `rust`, `blood` (bin/mdow-release), one tools/keep.sh
                                             kept, or NAME=PATH. A build needs its lib/ and assets/ beside it.
@@ -31,6 +31,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -118,7 +119,8 @@ def table(rows, apps, first):
             v = [x for x in by.get(a, []) if x == x]
             if v:
                 mids[a] = statistics.median(v)
-                cells += f"{mids[a]:>12.1f} ({min(v):>7.1f})"
+                places = 3 if first == "build" else 1
+                cells += f"{mids[a]:>12.{places}f} ({min(v):>7.{places}f})"
             else:
                 cells += f"{'-':>22}"
         against = "".join(f"{mids[a] / mids[apps[0]]:>14.2f}" if a in mids and mids.get(apps[0]) else f"{'-':>14}" for a in apps[1:])
@@ -253,17 +255,17 @@ def snap(apps, rounds):
 
 
 def build(rounds):
-    store = measure.CACHE / f"scratch/bench-store-{os.getpid()}"
     edit = measure.Edited(measure.HERE / "app/sidebar.blood", "see its outline", "see its headings")
-    rows, blood = {}, shutil.which("blood")
-    try:
-        for name, verb in (("check", ["check", "mdow"]), ("dev", ["build", "mdow.main", "--dev", "-o", "bin/measure"]), ("release", ["build", "mdow.main", "--release", "-o", "bin/measure"])):
-            command = [blood, "--db", store, *verb]
-            for _ in range(rounds):
-                shutil.rmtree(store, ignore_errors=True)
+    rows = {}
+    scratch = measure.CACHE / "scratch"
+    scratch.mkdir(exist_ok=True)
+    for name, command in measure.blood_steps().items():
+        for _ in range(rounds):
+            with tempfile.TemporaryDirectory(dir=scratch, prefix="bench-build-") as folder:
+                env = measure.build_env(Path(folder))
                 for kind in ("clean", "unchanged", "one line"):
                     def go():
-                        run = Run(command, os.environ, measure.HERE, measure.CACHE / "scratch/bench-said")
+                        run = Run(command, os.environ | env, measure.HERE, Path(folder) / "output")
                         if run.wait() != 0:
                             raise SystemExit(Path(run.said).read_text()[-800:])
                         add(rows, f"{name}, {kind} s", "blood", run.took / 1000)
@@ -274,8 +276,6 @@ def build(rounds):
                             go()
                     else:
                         go()
-    finally:
-        shutil.rmtree(store, ignore_errors=True)
     table(rows, ["blood"], "build")
 
 
@@ -287,12 +287,13 @@ if __name__ == "__main__":
     p.add_argument("--cold", action="store_true")
     o = p.parse_args()
     apps = {}
-    for a in o.apps:
+    for a in ([] if o.what == "build" else o.apps):
         name, _, path = a.partition("=")
         apps[name] = Path(path).resolve() if path else measure.APPS.get(name, measure.CACHE / "perf" / name / "mdow")
         if not apps[name].exists():
             sys.exit(f"{apps[name]} isn't built")
-    alone = open(measure.CACHE / "bench.lock", "w")
+    measure.CACHE.mkdir(parents=True, exist_ok=True)
+    alone = open(measure.CACHE / "bench.lock", "a")
     fcntl.flock(alone, fcntl.LOCK_EX)
     if o.what == "launch":
         launch(apps, o.rounds or 15, o.cold)

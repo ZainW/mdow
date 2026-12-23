@@ -286,17 +286,9 @@ priv fn TreeModel.add(mut m: TreeModel, nodes: [data.files.TreeNode], parent: Op
     }
 }
 
-fn TreeModel.contains(m: TreeModel, id: str) -> bool { m.index.contains(id) }
 pub fn TreeModel.visible_len(m: TreeModel) -> u64 { m.visible.len() }
-fn TreeModel.visible_row(m: TreeModel, id: str) -> Option<u64> {
-    let i = m.index.lookup(id)?
-    m.visible.find_index { n => n == i }
-}
-fn TreeModel.is_selected(m: TreeModel, id: str) -> bool { m.selected is .Some(i) && m.nodes[i].entry.path == id }
-fn TreeModel.is_filtering(m: TreeModel) -> bool { m.filtering }
-fn TreeModel.is_expanded(m: TreeModel, id: str) -> bool { m.index.lookup(id) is .Some(i) && m.expanded(i) }
 
-priv fn TreeModel.expanded(m: TreeModel, i: u64) -> bool {
+fn TreeModel.expanded(m: TreeModel, i: u64) -> bool {
     m.nodes[i].entry.dir && (if m.filtering { !m.nodes[i].closed } else { m.nodes[i].open })
 }
 

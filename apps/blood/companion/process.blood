@@ -192,6 +192,27 @@ priv const START_TIMEOUT: u64 = 20_000_000_000
 priv const WAIT: u64 = 1_000_000_000
 priv const GRACE: u64 = 1_000_000_000
 
+/// Why a program couldn't be started, in the words and with the number Rust gives it.
+pub fn why(kind: std.sys.IoKind) -> str {
+    let code = match kind {
+        .NotFound => std.os.ENOENT,
+        .Denied => std.os.EACCES,
+        .Exists => std.os.EEXIST,
+        .NotDir => std.os.ENOTDIR,
+        .IsDir => std.os.EISDIR,
+        .NotEmpty => std.os.ENOTEMPTY,
+        .Invalid => std.os.EINVAL,
+        .TimedOut => std.os.ETIMEDOUT,
+        .BrokenPipe => std.os.EPIPE,
+        .WouldBlock => std.os.EAGAIN,
+        .UnexpectedEof => return kind.message(),
+        .Other { code } => code,
+    }
+    // Two that Blood's table hasn't got: a program for another machine, and one still being written.
+    let text = match code { 8 => "Exec format error", 26 => "Text file busy", _ => kind.message() }
+    "$text (os error $code)"
+}
+
 /// Runs the server until it ends, waiting up to 20 seconds for it to say where it listens. When
 /// the task it runs in is cancelled the server is asked to end, and left to itself if it doesn't.
 pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move Report|) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks, std.sys.Clock } {
@@ -217,7 +238,7 @@ pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move R
     let child = match move spawned {
         .Ok(c) => c
         .Err(e) => {
-            on(.Failed("Couldn’t start OpenCode: ${e.kind.message()}"))
+            on(.Failed("Couldn’t start OpenCode: ${why(e.kind)}"))
             return
         }
     }
