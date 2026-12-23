@@ -299,7 +299,7 @@ pub fn App.open_split_of(mut s: App, path: str) needs { std.sys.Fs } {
 pub fn App.toggle_details(mut s: App, pane: u64, id: u64) {
     let version = s.id()
     let _ = s.pane_mut(pane) { mut p =>
-        if p.doc is .Some(d) {
+        let _ = p.doc_mut { mut d =>
             if !d.toggled.remove(id) { let _ = d.toggled.insert(id) }
             d.version = version
         }

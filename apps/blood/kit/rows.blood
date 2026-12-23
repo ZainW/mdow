@@ -39,9 +39,14 @@ priv struct Ease {
     seen: bool = false
 }
 
-/// The thumb, under the pointer or held.
+/// The thumb, under the pointer or held. It shows while either is so and `BAR_HOLD` after, as after
+/// any scrolling by hand.
 @derive(Copy)
 priv struct Bar {
+    shown: bool = false
+    /// Something since the last frame showed it, and when it next goes, on the scene's clock.
+    stirred: bool = false
+    until: u64 = 0
     over: bool = false
     held: bool = false
     /// Where on the thumb it is held.
@@ -126,6 +131,7 @@ priv const NOTCH: f32 = 120.0 / 36.0
 priv const STRIP: f32 = 14.0
 priv const THUMB_LEAST: f32 = 24.0
 priv const BAR_EDGE: f32 = 2.0
+priv const BAR_HOLD: u64 = 750_000_000
 /// How far past each edge of the view rows are built.
 priv const OVER: f32 = 300.0
 /// The most frames an ask waits.
@@ -393,6 +399,7 @@ fn Rows.highlight_in(l: kit.Rows, name: u32) -> Option<(f32, f32)> {
 
 /// Carries out what the pointer, a key or a frame sent.
 pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
+    if act is .Wheel { .. } || act is .Key { .. } || act is .Top || act is .End || act is .Pull { .. } || act is .Bar { .. } || act is .BarOver { .. } || act is .BarRelease { l.bar.stirred = true }
     match move act {
         .Wheel { dy, precise, now } => if precise {
             l.ask = .None
@@ -428,7 +435,7 @@ pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
         }
         .Bar { y, press, now } => l.drag_bar(y, press, now)
         .BarOver { over } => l.bar.over = over
-        .BarRelease => l.bar = kit.Bar { over: l.bar.over }
+        .BarRelease => l.bar = kit.Bar { over: l.bar.over, shown: l.bar.shown, stirred: true, until: l.bar.until }
         .Across { name, index, dx } => if l.across.find_index({ o => o.name == name && o.index == index }) is .Some(i) {
             l.across[i].x = std.num.min<f32>(std.num.max<f32>(l.across[i].x + dx, 0.0), l.across[i].most)
         }
@@ -475,7 +482,30 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
         l.within = within
     }
     if l.move_on(w.now_ns) { again = true }
+    if l.show_bar(w.now_ns) { again = true }
     again
+}
+
+/// Shows the bar or puts it away. Whether that changed.
+fn Rows.show_bar(mut l: kit.Rows, now: u64) -> bool {
+    let was = l.bar.shown
+    if std.mem.replace(mut l.bar.stirred, false) || l.bar.over || l.bar.held || l.bar.paging != 0.0 || l.pull != 0.0 {
+        l.bar.until = now + BAR_HOLD
+        l.bar.shown = true
+    } else if now >= l.bar.until { l.bar.shown = false }
+    l.bar.shown != was
+}
+
+/// Puts away a bar whose time is up. Whether that changed it. For a window that only draws when
+/// something does, with `bar_due` for when to call it.
+pub fn Rows.rest_bar(mut l: kit.Rows, now: u64) -> bool {
+    if l.bar_due() is .Some(at) && now >= at { l.bar.shown = false; return true }
+    false
+}
+
+/// When a bar nothing holds up goes, on the scene's clock.
+pub fn Rows.bar_due(l: kit.Rows) -> Option<u64> {
+    if l.bar.shown && !l.bar.stirred && !l.bar.over && !l.bar.held { .Some(l.bar.until) } else { .None }
 }
 
 /// Notes where the texts on screen stand, and forgets those of rows no longer built.

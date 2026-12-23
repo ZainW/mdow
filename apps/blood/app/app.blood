@@ -219,6 +219,8 @@ pub struct App {
     pub zoom_next: Option<reader.Zoomed> = .None
     pub picture_zoom: kit.ImageZoom = kit.ImageZoom.new()
     pub companion: companion.Companion = companion.Companion {}
+    /// What its panel keeps between frames.
+    pub companion_panel: mdow.companion_view.Panel = mdow.companion_view.Panel {}
     pub selection: kit.Selection = kit.Selection {}
     pub tips: kit.Tips = kit.Tips {}
     /// When the tip the pointer waits for shows, until it does.
@@ -291,6 +293,24 @@ pub fn App.place_of(s: App, id: u64) -> Option<(u64, u64)> {
 pub fn App.pane_mut(mut s: App, id: u64, change: |mut Pane| -> ()) -> bool {
     let .Some((ti, pi)) = s.place_of(id) else { return false }
     change(mut s.tabs[ti].panes[pi])
+    true
+}
+
+/// Changes find, while it's open. Whether it is.
+///
+/// Through this and nothing else: `if s.find is .Some(f)` binds a copy, and what's done to it is lost.
+pub fn App.find_mut(mut s: App, change: |mut FindState| -> ()) -> bool {
+    let .Some(f) = std.mem.take(mut s.find) else { return false }
+    change(mut f)
+    s.find = .Some(move f)
+    true
+}
+
+/// Changes the document of a pane that has one, for the reason `App.find_mut` gives.
+pub fn Pane.doc_mut(mut p: Pane, change: |mut reader.LoadedDoc| -> ()) -> bool {
+    let .Some(d) = std.mem.take(mut p.doc) else { return false }
+    change(mut d)
+    p.doc = .Some(move d)
     true
 }
 
@@ -421,8 +441,19 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         }
     }
     if s.companion.poll(now) { changed = true }
+    if mdow.companion_view.sync(mut s, now, mut tx) { changed = true }
     if s.companion.due(now) is .Some(at) { tx.wake_at(at) }
+    // The scroll bars of what is on screen go a while after the last scroll.
+    let front = s.front()
+    for p in mut s.tabs[front].panes { if rest_bar(mut p.list, now, mut tx) { changed = true } }
+    if s.companion.open && rest_bar(mut s.companion_panel.list, now, mut tx) { changed = true }
     if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(now)) { changed = true }
+    changed
+}
+
+priv fn rest_bar(mut list: kit.Rows, now: f64, mut tx: Tx) -> bool {
+    let changed = list.rest_bar(nanoseconds(now))
+    if list.bar_due() is .Some(at) { tx.wake_at(at.to_f64() / 1.0e9) }
     changed
 }
 

@@ -1,13 +1,689 @@
-/// The companion: a chat beside the document, its edits for review, and what it may do.
+/// The companion: a chat beside the document, its edits for review, and what it may do. This is
+/// the panel, its setup and empty states and the review bar; the conversation is in
+/// `companion_messages`, the message box in `companion_composer`, the models in `companion_picker`.
 namespace mdow.companion_view
 
-pub enum Msg { None }
+pub enum Msg {
+    /// The agent's name was pressed: its menu hangs from there.
+    Agent(ui.Rect)
+    NewChat
+    Edge(kit.SplitAct)
+    Connect
+    Docs
+    /// Opens or closes a disclosure, by its id.
+    Toggle(str)
+    /// Shows a diff whole or cut, by its card and file.
+    Unfold(str, bool)
+    /// Copies a reply, by its message's id, or a setup command by its key.
+    CopyReply(str, str)
+    Suggest(str)
+    /// Asks the failed question again.
+    Retry(str)
+    /// A document the conversation names.
+    Open(str)
+    Review(str, companion.types.Decision)
+    /// The conversation's list, and the links and words in it.
+    Rows(kit.PageAct)
+    Compose(mdow.companion_composer.Msg)
+    Picker(mdow.companion_picker.Msg)
+}
+
+/// The conversation's pane, to the window's one selection. No document's pane is numbered so high.
+pub const PANE: u64 = 0xC0000001
+/// Space between the panel's content and the document card (whose own gutter adds 8 points).
+const LEADING: f32 = mdow.companion_messages.LEADING
+const TRAILING: f32 = mdow.companion_messages.TRAILING
+/// How long "Copied" stays.
+const COPIED: f64 = 2.0
+/// The menus that `mdow.popups` hands back here.
+const AGENT_MENU: u32 = 1u32
+const MODEL_MENU: u32 = 2u32
+/// More models than this are grouped by maker.
+const FLAT_MODELS: u64 = 12
+
+/// A file's edit, read from its diff.
+pub struct Diffed { len: u64, pub hunks: Vec<Vec<mdow.companion_messages.DiffLine>> }
+
+/// What the panel keeps beside the conversation itself, which is `companion.Companion`'s.
+pub struct Panel {
+    /// The message being written.
+    pub input: kit.TextEdit = kit.TextEdit.new("")
+    /// What follows the `@` being typed, its row lit, and where the `@` is whose list was closed.
+    pub mention: Option<str> = .None
+    pub mention_index: u64 = 0
+    pub mention_closed: Option<u64> = .None
+    pub picking: mdow.companion_picker.Picking = mdow.companion_picker.Picking {}
+    /// The reply or command copied a moment ago, and until when it says so.
+    pub copied: Option<(str, f64)> = .None
+    pub list: kit.Rows = kit.Rows {}
+    /// The conversation stays at its newest words until it is scrolled away from them.
+    pub follow: bool = true
+    pub drag: kit.SplitDrag = kit.SplitDrag.new()
+    /// Replies and edits as they were last read, by message and part, and by card and file.
+    pub replies: Map<str, mdow.companion_reply.Reply> = Map.new<str, mdow.companion_reply.Reply>()
+    pub diffs: Map<str, Diffed> = Map.new<str, Diffed>()
+    names: Vec<u32> = []
+    version: u64 = 0
+}
+
+/// What the window shows, for the agent. A Notion page is asked about by itself: the open folder
+/// has nothing to do with it.
+fn context(g: mdow.Shared, s: mdow.App) -> companion.Context {
+    let path: Option<str> = if s.here().path() is .Some(p) { .Some(p.to_owned()) } else { .None }
+    let page = s.notion_page(g).is_some()
+    let name: Option<str> = .None
+    if path is .Some(p) {
+        name = .Some(data.files.display_name(p))
+        if page { name = .Some(s.window_title()) }
+    }
+    companion.Context { path: move path, name: move name, folder: if page { .None } else { s.tab().folder.clone() }, page }
+}
+
+fn directory(g: mdow.Shared, s: mdow.App) -> str { if s.companion.directory.is_empty() { g.home.clone() } else { s.companion.directory.clone() } }
+
+/// Gives the keyboard to the message box.
+fn focus_input(mut tx: mdow.Tx) { tx.focus_when_shown(mdow.companion_composer.INPUT, false) }
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
-    match m { .None => {} }
+    match move m {
+        .Agent(at) => agent_menu(mut s, at)
+        .NewChat => {
+            s.companion.new_chat(s.prefs)
+            s.companion_panel.follow = true
+        }
+        .Edge(act) => {
+            let limits = edge_limits(s)
+            match s.companion_panel.drag.apply(act, mdow.frame.companion_width(s), limits) {
+                .Nothing => {}
+                .Live(w) => s.companion.width = std.f32.round(w)
+                .Restore(_) => s.companion.width = companion.saved_width(g.prefs.get().companion_width)
+                .Save(w) => save_width(mut g, mut s, std.f32.round(w))
+                .Default => save_width(mut g, mut s, companion.DEFAULT_WIDTH)
+            }
+        }
+        .Connect => s.companion.connect()
+        .Docs => tx.open_url(s.companion.agent.docs_url())
+        .Toggle(id) => s.companion.toggle_expanded(id)
+        .Unfold(key, all) => { let _ = s.companion.diff_open.insert(move key, all) }
+        .CopyReply(id, text) => {
+            tx.copy_text(move text)
+            s.companion_panel.copied = .Some((move id, tx.now + COPIED))
+            tx.wake_at(tx.now + COPIED)
+        }
+        .Suggest(prompt) | .Retry(prompt) => ask(g, mut s, prompt, tx.now)
+        .Open(path) => s.open_paths(mut g, [path])
+        .Review(id, decision) => {
+            s.companion.review(id, decision)
+            focus_input(mut tx)
+        }
+        .Rows(act) => match move act {
+            .Rows(a) => {
+                // The wheel, a key or the bar takes the page from the newest words; coming back
+                // to its end gives it back.
+                if a is .Wheel { .. } | .Key { .. } | .Top | .Bar { .. } { s.companion_panel.follow = false }
+                if a is .End { s.companion_panel.follow = true }
+                s.companion_panel.list.apply(move a)
+            }
+            .Selection(a) => s.selection.apply(PANE, move a)
+            .Link(href) => open_link(mut g, mut s, href, mut tx)
+            .Menu { at, .. } => mdow.popups.reader(mut s, .None, at)
+        }
+        .Compose(m) => mdow.companion_composer.on(mut g, mut s, move m, mut tx)
+        .Picker(m) => mdow.companion_picker.on(mut g, mut s, move m, mut tx)
+    }
+}
+
+priv fn save_width(mut g: mdow.Shared, mut s: mdow.App, width: f32) needs { std.sys.Fs } {
+    let width = companion.saved_width(width)
+    s.companion.width = width
+    s.prefs = g.prefs.update { mut p => p.companion_width = width }
+}
+
+priv fn edge_limits(s: mdow.App) -> kit.SplitLimits {
+    kit.SplitLimits { min: companion.MIN_WIDTH, max: mdow.frame.companion_max_width(s), direction: .Reverse }
+}
+
+/// Sends `text` about what the window shows, and goes to the end to follow the answer.
+fn ask(g: mdow.Shared, mut s: mdow.App, text: str, now: f64) {
+    let about = context(g, s)
+    s.companion.send(s.prefs, text, about, now)
+    s.companion_panel.follow = true
+}
+
+/// Where a link in a reply goes: web pages to the browser, documents (relative to the chat's
+/// folder) to Mdow. Anything else stays put, since the reply is the agent's to write.
+fn reply_link(href: str, directory: str) -> Option<data.files.LinkTarget> {
+    match data.files.resolve_link(href, data.paths.join(directory, "reply")) {
+        .External(url) => if url.starts_with("https://") || url.starts_with("http://") { .Some(.External(url)) } else { .None }
+        .Document(path, anchor) => .Some(.Document(path, anchor))
+        _ => .None
+    }
+}
+
+priv fn open_link(mut g: mdow.Shared, mut s: mdow.App, href: str, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match reply_link(href, directory(g, s)) {
+        .Some(.External(url)) => tx.open_url(url)
+        .Some(.Document(path, anchor)) => {
+            if !data.files.exists(path) { s.show_missing(path); return }
+            let there = data.files.normalize(path)
+            s.open_paths(mut g, [path])
+            // Wherever it shows, opened just now or already, it scrolls to the heading.
+            if anchor is .Some(anchor) && s.tab().panes.find_index({ p => p.path() is .Some(q) && q == there }) is .Some(i) {
+                let pane = s.tab().panes[i].id
+                s.scroll_to_anchor(pane, anchor)
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Keys the panel answers to anywhere in the window, while it's open. Whether it used this one.
-pub fn window_key(mut g: mdow.Shared, mut s: mdow.App, key: ui.KeyIn, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } { false }
+/// ⌘↩ accepts the pending edit and ⌘⌫ declines it (unless the composer has the keys); ⌘. stops
+/// the response.
+pub fn window_key(mut g: mdow.Shared, mut s: mdow.App, key: ui.KeyIn, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
+    if !mdow.menu.chord_mods(tx.mods).cmd { return false }
+    let id: Option<str> = .None
+    if s.companion.conversation.pending_change() is .Some(ch) { id = ch.permission_id.clone() }
+    if key is .Char { ch: '.' } && s.companion.conversation.streaming {
+        s.companion.stop()
+        return true
+    }
+    let .Some(id) = id else { return false }
+    if key is .Enter {
+        if !tx.key_repeat { s.companion.review(id, .Approve) }
+        return true
+    }
+    if key is .Backspace && !s.companion_panel.input.focused {
+        if !tx.key_repeat { s.companion.review(id, .Reject) }
+        return true
+    }
+    false
+}
 
-pub fn panel(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {}
+// MARK: Menus
+
+priv fn agent_menu(mut s: mdow.App, at: ui.Rect) {
+    let menu = kit.PopupMenu.under(at)
+    for a in companion.agents.ALL { menu.push(kit.PopupItem { ticked: a == s.companion.agent, ..kit.PopupItem.new(a.raw(), a.menu_label()) }) }
+    s.popup = .Some(mdow.popups.Popup { menu: move menu, about: .Other(AGENT_MENU) })
+}
+
+/// An ACP agent's models, grouped by maker when there are many, then the effort levels.
+fn model_menu(mut s: mdow.App, at: ui.Rect) {
+    let state: view companion.types.ModelState = s.companion.models
+    let menu = kit.PopupMenu.under(at)
+    let providers = state.providers()
+    if state.options.len() <= FLAT_MODELS || providers.len() <= 1 {
+        for o in state.options { menu.push(model_item(o, state.current)) }
+    } else {
+        for provider in providers {
+            let sub: Vec<kit.PopupItem> = []
+            for o in state.options { if o.provider_name == provider { sub.push(model_item(o, state.current)) } }
+            menu.push(kit.PopupItem { sub: move sub, ..kit.PopupItem.new(provider, provider) })
+        }
+    }
+    menu.push(kit.PopupItem.line())
+    if state.efforts.is_empty() {
+        let name = if state.current_option() is .Some(o) { o.name.clone() } else { "This model" }
+        menu.push(kit.PopupItem { enabled: false, ..kit.PopupItem.new("effort", "$name sets its own effort.") })
+    } else {
+        menu.push(kit.PopupItem { enabled: false, ..kit.PopupItem.new("effort", "Effort") })
+        for o in state.efforts { menu.push(kit.PopupItem { ticked: state.effort == .Some(o.value.clone()), ..kit.PopupItem.new("e:${o.value}", o.name) }) }
+    }
+    s.popup = .Some(mdow.popups.Popup { menu: move menu, about: .Other(MODEL_MENU) })
+}
+
+priv fn model_item(o: companion.types.ModelOption, current: Option<str>) -> kit.PopupItem {
+    kit.PopupItem { ticked: current == .Some(o.value.clone()), ..kit.PopupItem.new("m:${o.value}", o.name) }
+}
+
+/// Does what was picked in one of the panel's menus. Whether `menu` is one of them.
+pub fn picked(mut g: mdow.Shared, mut s: mdow.App, menu: u32, id: str, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
+    if menu == AGENT_MENU {
+        if companion.agents.Agent.from_raw(id) is .Some(agent) {
+            s.prefs = g.prefs.update { mut p => s.companion.choose_agent(mut p, agent) }
+            s.companion_panel.follow = true
+            focus_input(mut tx)
+        }
+        return true
+    }
+    if menu != MODEL_MENU { return false }
+    if id.starts_with("m:") { s.prefs = g.prefs.update { mut p => s.companion.select_model(mut p, id[2..].clone()) } }
+    else if id.starts_with("e:") { s.prefs = g.prefs.update { mut p => s.companion.select_effort(mut p, id[2..].clone()) } }
+    true
+}
+
+// MARK: Between frames
+
+/// Brings the panel level with the conversation: reads the replies and edits that changed, names
+/// its rows, and gives the composer the keyboard when it's asked for. Whether anything changed.
+pub fn sync(mut s: mdow.App, now: f64, mut tx: mdow.Tx) -> bool {
+    let changed = false
+    if s.companion_panel.copied is .Some((_, until)) {
+        if now >= until { s.companion_panel.copied = .None; changed = true } else { tx.wake_at(until) }
+    }
+    if !s.companion.open { return changed }
+    if s.companion.focus_composer && s.companion.is_available() {
+        s.companion.focus_composer = false
+        focus_input(mut tx)
+    }
+    if read(mut s.companion_panel, s.companion) { changed = true }
+    let names = mdow.companion_messages.names(s.companion.conversation)
+    if names != s.companion_panel.names {
+        if names.is_empty() || s.companion_panel.names.is_empty() || names[0] != s.companion_panel.names[0] {
+            s.companion_panel.follow = true
+        }
+        s.companion_panel.names = move names
+        s.companion_panel.version += 1
+        changed = true
+    }
+    changed
+}
+
+priv fn read(mut panel: Panel, c: companion.Companion) -> bool {
+    let changed = false
+    let held: u64 = 0
+    let diffs: u64 = 0
+    for m in c.conversation.messages {
+        for i in 0..m.parts.len() {
+            match m.parts[i] {
+                .Text(t) => {
+                    held += 1
+                    let live = m.status == .Some(.Streaming) && i + 1 == m.parts.len()
+                    let key = mdow.companion_messages.reply_key(m.id, i)
+                    if panel.replies.get_view(key) is .Some(r) && r.is_of(t, live) { continue }
+                    let _ = panel.replies.insert(move key, mdow.companion_reply.read(t, live))
+                    changed = true
+                }
+                .Change(ch) => for f in ch.files {
+                    diffs += 1
+                    let key = mdow.companion_messages.diff_key(ch, f)
+                    if panel.diffs.get_view(key) is .Some(d) && d.len == f.patch.len() { continue }
+                    let _ = panel.diffs.insert(move key, Diffed { len: f.patch.len(), hunks: mdow.companion_messages.hunks(f.patch) })
+                    changed = true
+                }
+                _ => {}
+            }
+        }
+    }
+    // A chat left behind goes with what was read of it.
+    if held == 0 && panel.replies.len() > 0 { panel.replies.clear() }
+    if diffs == 0 && panel.diffs.len() > 0 { panel.diffs.clear() }
+    changed
+}
+
+/// Reads back what the last frame drew of the panel. Whether another frame is wanted.
+pub fn drawn(mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool {
+    let again = mdow.companion_picker.drawn(mut s, w)
+    if !s.companion.open || s.companion_panel.names.is_empty() { return again }
+    if s.companion_panel.list.after_draw(mut w) { again = true }
+    let at_end = s.companion_panel.list.total() - s.companion_panel.list.view_height() - s.companion_panel.list.offset() < 1.0
+    if at_end && !s.companion_panel.list.moving() { s.companion_panel.follow = true }
+    else if s.companion_panel.follow && !at_end { s.companion_panel.list.scroll_end(); again = true }
+    again
+}
+
+// MARK: The panel
+
+priv fn send(move m: Msg) -> mdow.Msg { mdow.Msg.Companion(move m) }
+
+pub fn panel(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let c: view companion.Companion = s.companion
+    let width = mdow.frame.companion_width(s)
+    let ground = v.style(ui.Style { bg: .Some(p.chrome) })
+    v.stack("companion", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+        v.col("in", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+            kit.say(mut v, "Companion", 0u8, "complementary")
+            header(s, p, width, mut v)
+            let asked = !c.conversation.messages.is_empty()
+            if !c.is_available() { setup(s, p, width, mut v) }
+            else if !asked && !c.models.stale && c.models.options.is_empty() && !c.agent.is_acp() {
+                let nothing: Option<str> = .None
+                setup_message(s, "Connect a model provider", "OpenCode has no models yet. Sign in to a provider, then check again:", nothing, ["opencode auth login"], p, width, mut v)
+            }
+            else if !asked { empty(g, s, p, width, mut v) }
+            else {
+                v.col("companion-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v => conversation(s, p, width, mut v) }
+                if notice(c) is .Some(error) {
+                    v.col("notice", ui.Box { w: .Fill, pad: ui.Insets { left: LEADING, right: TRAILING, top: 6.0 } }) { mut v =>
+                        mdow.companion_messages.note("companion-notice", kit.companion.icons.WARNING, error, p, width - LEADING - TRAILING, mut v)
+                    }
+                }
+                if c.conversation.pending_change() is .Some(ch) { review_bar(g, s, ch, p, width, mut v) }
+                mdow.companion_composer.view(g, s, p, width, false, mut v)
+            }
+        }
+        // Half of the edge is over the card's gutter.
+        let out = v.style(ui.Style { offset_x: -5.0 })
+        v.col("edge", ui.Box { w: .Fixed(10.0), h: .Fill, style: out }) { mut v =>
+            let bare = kit.Pal { accent_soft: ui.Color.clear(), ..p.kit() }
+            kit.panel_edge(mut v, bare, "companion-resize", width, kit.EdgeLook { label: "Companion width", handle: 10.0 }) { a => send(.Edge(a)) }
+        }
+    }
+}
+
+/// What the list is drawn from. Lent as one, since Blood takes `s` itself for moved when closures
+/// `kit.rows` keeps are made from it here.
+struct Talk {
+    s: view mdow.App
+    list: view kit.Rows
+    selection: view kit.Selection
+    names: view Vec<u32>
+    version: u64
+    look: mdow.companion_messages.Look
+}
+
+priv fn conversation(s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    let look = mdow.companion_messages.Look { p, width: width - LEADING - TRAILING, now: s.clock }
+    talk(Talk { s, list: s.companion_panel.list, selection: s.selection, names: s.companion_panel.names, version: s.companion_panel.version, look }, mut v)
+}
+
+priv fn talk(t: Talk, mut v: ui.View<mdow.Msg>) {
+    let p = t.look.p
+    let ink = kit.PageInk {
+        selection: p.selection, hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
+        link: p.accent_text, thumb: p.wash(p.text, 0.2)
+    }
+    let look = kit.RowsLook { pane: PANE, version: t.version, sizing: t.look.width.to_bits().to_u64(), label: "Conversation", ink }
+    kit.rows(mut v, "companion-list", t.list, t.selection, t.names[..], look,
+        |i| 120.0, |i| mdow.companion_messages.pieces(t.s, i), said_by_list,
+        |mut v, mut pen, list, i| mdow.companion_messages.row(t.s, t.look, mut pen, list, i, mut v))
+}
+
+priv fn said_by_list(move act: kit.PageAct) -> mdow.Msg { send(.Rows(move act)) }
+
+/// The error to show over the composer: the last one, unless the turn that failed says it.
+priv fn notice(c: companion.Companion) -> Option<str> {
+    if mdow.companion_messages.failed(c.conversation) { .None } else { c.conversation.error.clone() }
+}
+
+/// What floats over the whole window: the model picker, the panel's or Settings'.
+pub fn overlay(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) { mdow.companion_picker.overlay(s, p, mut v) }
+
+priv fn header(s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    let c: view companion.Companion = s.companion
+    let started = !c.conversation.messages.is_empty()
+    let name = c.agent.name()
+    let version: Option<str> = .None
+    if c.is_available() && c.status is .Some(st) { version = st.version.clone() }
+    let help = if version is .Some(at) { "Change Agent ($name $at)" } else if started { "Change Agent (starts a new chat)" } else { "Change Agent" }
+    v.row("companion-header", ui.Box { w: .Fixed(width), h: .Fixed(40.0), align: .Center, pad: ui.Insets { left: LEADING, right: TRAILING } }) { mut v =>
+        let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.text }
+        let st = v.style(ui.Style { offset_x: -6.0, ..skin.style(p.r(7.0), true) })
+        v.row("companion-agent", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+            kit.press(mut v, send(.Agent(ui.Rect.new(s.window_width - width, 46.0, 94.0, 28.0))), "Agent: $name", 0u8, "menu button, $help")
+            kit.face(mut v, "t", name, kit.sans(13.0, 600.0), p.text, p.text)
+            kit.icon(mut v, "chevron", kit.icons.CHEVRON_DOWN, 9.0, p.tertiary)
+        }
+        kit.opens(mut v) { at => send(.Agent(at)) }
+        mdow.companion_messages.tip(s, help, mut v)
+        v.spacer("room", .Fill, .Fixed(1.0))
+        icon_button("companion-new-chat", kit.companion.icons.NEW_CHAT, "New Chat", "New Chat", started, p.chrome, s, p, send(.NewChat), mut v)
+    }
+}
+
+/// A 28 point button of one glyph, faint while it can't be pressed, on `ground`. `help` is its tip.
+pub fn icon_button(key: str, glyph: kit.Icon, label: str, help: str, enabled: bool, ground: ui.Color, s: mdow.App, p: look.Palette, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>) {
+    let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
+    let st = v.style(skin.style(p.r(6.0), enabled))
+    let rest = if enabled { p.secondary } else { mdow.companion_messages.over(p.secondary, 0.5, ground) }
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.press(mut v, move msg, label, if enabled { 0u8 } else { ui.DISABLED }, if help == label { "" } else { help })
+        kit.icon_lit(mut v, "icon", glyph, 15.0, rest, if enabled { p.text } else { rest })
+    }
+    mdow.companion_messages.tip(s, help, mut v)
+}
+
+@derive(Copy, Eq)
+pub enum Pill {
+    /// Filled with the accent.
+    Primary
+    /// A hairline outline.
+    Secondary
+    /// Text that gains a soft fill on hover.
+    Quiet
+}
+
+/// A small pill button.
+pub fn pill(key: str, label: str, kind: Pill, p: look.Palette, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>) {
+    let c = p.controls()
+    let skin = match kind {
+        .Primary => kit.Skin { fill: c.submit, hover: c.submit_hover, press: c.submit_hover, ink: c.on_submit }
+        .Secondary => kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.text, border: p.strong_line }
+        .Quiet => kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
+    }
+    let st = v.style(skin.style(12.0, true))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+        kit.press(mut v, move msg, label, 0u8, "")
+        kit.face(mut v, "t", label, kit.sans(12.0, 500.0), skin.ink, skin.ink)
+    }
+}
+
+// MARK: Setup
+
+priv fn setup(s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    let agent = s.companion.agent
+    let name = agent.name()
+    let .Some(status) = s.companion.status else {
+        v.row("companion-starting", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+            mdow.companion_messages.dots(p, mut v)
+            kit.label(mut v, "t", "Starting $name…", kit.sans(12.5, 500.0), p.secondary)
+        }
+        return
+    }
+    let nothing: Option<str> = .None
+    let none: Vec<str> = []
+    match status.availability {
+        .Missing => {
+            let message = match agent {
+                .OpenCode => "Install OpenCode 2, then sign in to a provider:"
+                .Claude => "Claude uses your Claude plan through Claude Code. Install it, then sign in with /login:"
+                .Codex => "Codex uses your ChatGPT plan. Install it, then sign in:"
+                .Cursor => "Cursor uses your Cursor plan and can’t edit documents here. Install it, then sign in:"
+            }
+            setup_message(s, "Connect $name", message, if agent.is_acp() { status.detail.clone() } else { nothing }, agent.setup_commands(), p, width, mut v)
+        }
+        .Outdated => {
+            let had = status.version.clone() ?? ""
+            setup_message(s, "Update OpenCode", "OpenCode $had is installed, but the companion needs OpenCode 2 or newer.", nothing, ["opencode upgrade"], p, width, mut v)
+        }
+        .Failed | .Available => {
+            let why = status.detail.clone() ?? "It stopped before it was ready. Check again, or use another agent."
+            setup_message(s, "$name didn’t start", why, nothing, none, p, width, mut v)
+        }
+    }
+}
+
+priv fn setup_message(s: mdow.App, title: str, message: str, detail: Option<str>, commands: [str], p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    let room = width - LEADING - TRAILING
+    let agent = s.companion.agent
+    v.scroll("companion-setup", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets { left: LEADING, right: TRAILING, top: 16.0, bottom: 16.0 } }) { mut v =>
+        v.col("title", ui.Box { pad: ui.Insets { bottom: 2.0 } }) { mut v => let _ = kit.para(mut v, "t", title, kit.serif(19.0, 400.0), p.text, room) }
+        let _ = kit.para(mut v, "message", message, kit.sans(12.5, 400.0).lh_pt(18.0), p.secondary, room)
+        for i in 0..commands.len() { command_line(s, i, commands[i], p, room, mut v) }
+        if detail is .Some(d) { let _ = kit.para(mut v, "detail", d, kit.sans(11.5, 400.0).lh_pt(16.0), p.tertiary, room) }
+        let labels = ["Check Again", "${agent.name()} Docs", "Use Another Agent"]
+        let keys = ["companion-check-again", "companion-docs", "companion-other-agent"]
+        let lines = wrapped(labels, kit.sans(12.0, 500.0), 20.0, room, mut v)
+        v.col("buttons", ui.Box { w: .Fixed(room), gap: 6.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            for n in 0..lines.len() {
+                v.row_ix(n, ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                    for i in lines[n] {
+                        pill(keys[i], labels[i], if i == 0 { .Secondary } else { .Quiet }, p, send(if i == 0 { .Connect } else if i == 1 { .Docs } else { .Agent(ui.Rect.new(0.0, 0.0, 0.0, 0.0)) }), mut v)
+                        if i == 2 { kit.opens(mut v) { at => send(.Agent(at)) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Which of `labels` stand on each line, `pad` wider than their words and 6 points apart.
+priv fn wrapped(labels: [str], ty: kit.Type, pad: f32, room: f32, mut v: ui.View<mdow.Msg>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let line: Vec<u64> = []
+    let used: f32 = 0.0
+    for i in 0..labels.len() {
+        let w = kit.width_of(mut v, labels[i], ty) + pad
+        if !line.is_empty() && used + 6.0 + w > room { out.push(std.mem.take(mut line)); used = 0.0 }
+        used += w + (if line.is_empty() { 0.0 } else { 6.0 })
+        line.push(i)
+    }
+    if !line.is_empty() { out.push(move line) }
+    out
+}
+
+priv fn command_line(s: mdow.App, i: u64, command: str, p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
+    let ty = kit.mono(11.5, 400.0)
+    let key = "companion-copy-command-$i"
+    let copied = s.companion_panel.copied is .Some(x) && x.0 == key
+    let card = v.style(ui.Style { bg: .Some(p.paper), border: .Some(p.line), border_w: 1.0, radius: p.r(8.0) })
+    v.row("companion-command-$i", ui.Box { w: .Fixed(room), gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, right: 4.0, top: 4.0, bottom: 4.0 }, style: card }) { mut v =>
+        kit.label(mut v, "prompt", "$", ty, p.tertiary)
+        let left = room - 14.0 - kit.width_of(mut v, "$", ty) - 12.0 - 24.0
+        let none: Vec<kit.Span> = []
+        let _ = kit.para_with(mut v, "t", command, none, ty, p.text, kit.Wrap { width: left, anywhere: true })
+        let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
+        let st = v.style(skin.style(p.r(6.0), true))
+        v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            kit.press(mut v, send(.CopyReply(key.clone(), command.clone())), if copied { "Copied" } else { "Copy" }, 0u8, command)
+            kit.icon(mut v, "icon", if copied { kit.icons.CHECK } else { kit.icons.COPY }, 14.0, p.secondary)
+        }
+        mdow.companion_messages.tip(s, "Copy", mut v)
+    }
+}
+
+// MARK: Before the first question
+
+struct Suggestion { label: str, prompt: str }
+
+/// What to ask about a Notion page, which is read here and not edited.
+fn page_suggestions(title: str) -> Vec<Suggestion> {
+    [
+        Suggestion { label: "Summarize", prompt: "Summarize “$title” in a few bullet points." }
+        Suggestion { label: "Explain key ideas", prompt: "Explain the key ideas in “$title” as if I’m new to the topic." }
+        Suggestion { label: "What’s still open?", prompt: "What does “$title” decide, and what does it leave open?" }
+        Suggestion { label: "Questions to ask", prompt: "What should I ask the author of “$title”? Look for gaps, risks and claims without support." }
+    ]
+}
+
+fn suggestions(document: Option<str>) -> Vec<Suggestion> {
+    let .Some(name) = document else {
+        return [
+            Suggestion { label: "Tour this folder", prompt: "Give me a quick tour of the documents in this folder." }
+            Suggestion { label: "Find open questions", prompt: "Find open questions and TODOs across these documents." }
+        ]
+    }
+    [
+        Suggestion { label: "Summarize", prompt: "Summarize $name in a few bullet points." }
+        Suggestion { label: "Explain key ideas", prompt: "Explain the key ideas in $name as if I’m new to the topic." }
+        Suggestion { label: "Fix spelling and grammar", prompt: "Fix spelling and grammar mistakes in $name. Don’t change the meaning or style." }
+        Suggestion { label: "Tighten the writing", prompt: "Tighten the writing in $name: cut repetition and filler, keep every point." }
+    ]
+}
+
+/// A greeting and the composer in the middle, suggestions under it.
+priv fn empty(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    let about = context(g, s)
+    let agent = s.companion.agent
+    let scope = about.name.clone()
+    if scope.is_none() && about.folder is .Some(f) { scope = .Some(data.files.display_name(f)) }
+    v.col("companion-empty", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("above", ui.Box { w: .Fill, h: .Fill, min_h: 12.0 }) { mut _ => }
+        v.col("companion-greeting", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 20.0, right: 20.0, bottom: 16.0 } }) { mut v =>
+            let ty = kit.serif(22.0, 400.0)
+            let title = if scope is .Some(x) { "Ask about $x" } else { "Ask about your documents" }
+            kit.label(mut v, "title", kit.fit_middle(mut v, title, ty, width - 40.0), ty, p.text)
+            v.name(title)
+            let says = if about.page { "${agent.name()} reads the copy saved on this computer. Asking sends it to the model you’ve chosen." } else { "${agent.name()} ${agent.reach()}" }
+            let none: Vec<kit.Span> = []
+            let _ = kit.para_with(mut v, "says", says, none, kit.sans(12.5, 400.0).lh_pt(18.0), p.secondary, kit.Wrap { width: width - 40.0, align: .Center })
+        }
+        mdow.companion_composer.view(g, s, p, width, true, mut v)
+        if notice(s.companion) is .Some(error) {
+            v.col("notice", ui.Box { w: .Fill, pad: ui.Insets { left: LEADING, right: TRAILING, top: 8.0 } }) { mut v =>
+                mdow.companion_messages.note("companion-notice", kit.companion.icons.WARNING, error, p, width - LEADING - TRAILING, mut v)
+            }
+        }
+        let offered = if about.page { page_suggestions(about.name.clone() ?? "") } else { suggestions(about.name) }
+        chips(s, offered, p, width, mut v)
+        v.col("below", ui.Box { w: .Fill, h: .Fill, min_h: 12.0 }) { mut _ => }
+    }
+}
+
+priv fn chips(s: mdow.App, offered: [Suggestion], p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    let ty = kit.sans(12.0, 400.0)
+    let labels = [x.label.clone() for x in offered]
+    let lines = wrapped(labels, ty, 24.0, width - 24.0, mut v)
+    let skin = kit.Skin { fill: p.paper, hover: p.hover, press: p.selected, ink: p.secondary, border: p.strong_line }
+    let st = v.style(skin.style(p.r(15.0), true))
+    v.col("companion-chips", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, right: 12.0, top: 12.0 } }) { mut v =>
+        for n in 0..lines.len() {
+            v.row_ix(n, ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                for i in lines[n] {
+                    v.row("companion-suggestion-$i", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+                        kit.press(mut v, send(.Suggest(offered[i].prompt.clone())), offered[i].label, 0u8, offered[i].prompt)
+                        kit.face(mut v, "t", offered[i].label, ty, p.secondary, p.secondary)
+                    }
+                    mdow.companion_messages.tip(s, offered[i].prompt, mut v)
+                }
+            }
+        }
+    }
+}
+
+// MARK: Pending review
+
+/// Stays above the composer while the agent waits for a decision on an edit, wherever the change
+/// card has scrolled to. ⌘↩ accepts and ⌘⌫ declines.
+priv fn review_bar(g: mdow.Shared, s: mdow.App, ch: companion.types.ChangePart, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    let n = ch.files.len()
+    let label = if n == 0 { "Suggested edit" } else if n == 1 { ch.files[0].display_path.clone() } else { "${ch.files[0].display_path} and ${n - 1} more" }
+    let here = context(g, s).path
+    let elsewhere = n > 0 && here != .Some(ch.files[0].path.clone()) && ch.files[0].status != .Deleted
+    let ty = kit.sans(12.0, 500.0)
+    let buttons: f32 = 0.0
+    if elsewhere { buttons += kit.width_of(mut v, "Open", ty) + 26.0 }
+    if ch.permission_id.is_some() { buttons += kit.width_of(mut v, "Decline", ty) + kit.width_of(mut v, "Accept", ty) + 46.0 }
+    let inner = width - LEADING - TRAILING - 20.0
+    let stacked = width < 340.0
+    let room = if stacked { inner } else { inner - 8.0 - buttons }
+    let card = v.style(ui.Style { bg: .Some(p.paper), border: .Some(p.strong_line), border_w: 1.0, radius: p.r(12.0) })
+    v.col("review", ui.Box { w: .Fill, pad: ui.Insets { left: LEADING, right: TRAILING, top: 6.0 } }) { mut v =>
+        let box_ = ui.Box { w: .Fill, pad: ui.Insets { left: 12.0, right: 8.0, top: 8.0, bottom: 8.0 }, gap: 8.0, style: card }
+        if stacked {
+            v.col("companion-review", box_) { mut v =>
+                review_title(s, label, p, room, mut v)
+                v.row("low", ui.Box { w: .Fill, justify: .End }) { mut v => review_buttons(s, ch, elsewhere, p, mut v) }
+            }
+        } else {
+            v.row("companion-review", ui.Box { align: .Center, ..box_ }) { mut v =>
+                review_title(s, label, p, room, mut v)
+                review_buttons(s, ch, elsewhere, p, mut v)
+            }
+        }
+    }
+}
+
+priv fn review_title(s: mdow.App, label: str, p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
+    v.col("title", ui.Box { w: .Fixed(room), gap: 1.0 }) { mut v =>
+        kit.line(mut v, "what", "Suggested edit", kit.sans(12.5, 500.0), p.text, .Fixed(room))
+        kit.line_middle(mut v, "path", label, kit.mono(11.0, 400.0), p.tertiary, room)
+    }
+    mdow.companion_messages.tip(s, label, mut v)
+}
+
+priv fn review_buttons(s: mdow.App, ch: companion.types.ChangePart, elsewhere: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    v.row("buttons", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        if elsewhere {
+            pill("companion-review-open", "Open", .Quiet, p, send(.Open(ch.files[0].path.clone())), mut v)
+            mdow.companion_messages.tip(s, "Open ${ch.files[0].display_path}", mut v)
+        }
+        if ch.permission_id is .Some(id) {
+            pill("companion-review-decline", "Decline", .Secondary, p, send(.Review(id.clone(), .Reject)), mut v)
+            kit.tip(mut v, s.tips, "Decline", data.platform.keycaps("mod+backspace")) { move a => mdow.Msg.Tip(move a) }
+            pill("companion-review-accept", "Accept", .Primary, p, send(.Review(id.clone(), .Approve)), mut v)
+            kit.tip(mut v, s.tips, "Accept", data.platform.keycaps("mod+enter")) { move a => mdow.Msg.Tip(move a) }
+        }
+    }
+}

@@ -29,7 +29,7 @@ pub fn run(step: Step, mut g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> 
         "find" => {
             s.timed = "find $arg"
             s.run(mut g, .Find, mut tx)
-            if s.find is .Some(f) { f.query.replace_text(arg) }
+            let _ = s.find_mut { mut f => f.query.replace_text(arg) }
             s.find_changed()
         }
         "palette" => {

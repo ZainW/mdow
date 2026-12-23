@@ -101,14 +101,32 @@ test "the settings pick the palette, and Automatic follows Omarchy where it's th
     assert themes.named(true, "alpine-milk") == Palette.get(true) && themes.named(false, "") == Palette.get(false)
 }
 
-test "a painted wash comes to what Rune shows" {
+/// How far apart two colours are at most in a channel, in bytes of sRGB.
+fn bytes_apart(a: ui.Color, b: ui.Color) -> f32 {
+    let most: f32 = 0.0
+    for (x, y) in [(a.r, b.r), (a.g, b.g), (a.b, b.b)] { most = std.num.max<f32>(most, std.f32.abs(srgb_encode(x) - srgb_encode(y)) * 255.0) }
+    most
+}
+
+test "a painted wash comes to what Rune shows, to the byte, in every theme" {
     for dark in [false, true] {
-        let (rust, blood) = (build(dark), Palette.get(dark))
-        for (theirs, ours) in [(rust.line, blood.line), (rust.hover, blood.hover), (rust.accent_soft, blood.accent_soft), (rust.mark, blood.mark), (rust.find_match, blood.find_match)] {
-            let meant = over(theirs, rust.paper)
-            let drawn = kit.over(ours, blood.paper)
-            // One opacity can't match three channels, so it's the lightness that's kept.
-            assert std.f32.abs(kit.luminance(meant) - kit.luminance(drawn)) < 0.01
+        for o in options(dark) {
+            let (rust, blood) = (written(dark, o.id), named(dark, o.id))
+            let paper = rust.paper
+            for (theirs, ours) in [
+                (rust.line, blood.line), (rust.strong_line, blood.strong_line), (rust.hover, blood.hover), (rust.selected, blood.selected)
+                (rust.accent_soft, blood.accent_soft), (rust.selection, blood.selection), (rust.inline_code_bg, blood.inline_code_bg)
+                (rust.quote_bar, blood.quote_bar), (rust.mark, blood.mark), (rust.find_match, blood.find_match), (rust.find_current, blood.find_current)
+                (kit.alpha(rust.text, 0.6), blood.wash(blood.text, 0.6)), (kit.alpha(rust.accent_text, 0.4), blood.wash(blood.accent_text, 0.4))
+            ] { assert bytes_apart(over(theirs, paper), kit.over(ours, paper)) < 0.1 }
+            for tint in rust.alerts {
+                let a: f32 = if dark { 0.09 } else { 0.06 }
+                assert bytes_apart(over(kit.alpha(tint, a), paper), kit.over(blood.wash(tint, a), paper)) < 0.1
+            }
+            // A selection over a code block's ground, an inline code's or a mark's isn't solved for them.
+            for under in [rust.well, over(rust.inline_code_bg, paper), over(rust.mark, paper)] {
+                assert bytes_apart(over(rust.selection, under), kit.over(blood.selection, under)) < 4.0
+            }
         }
     }
 }
