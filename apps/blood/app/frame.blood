@@ -369,6 +369,7 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
     }
     if tab.panes.len() > 1 {
         v.on_input { move e => if e.kind is .Down { button: .Left, .. } { ui.Reply.Send(mdow.Msg.Frame(.Pane(id))) } else { ui.Reply.Pass } }
+        v.input_pointer_only()
     }
 }
 
