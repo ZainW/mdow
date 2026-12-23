@@ -75,8 +75,21 @@ test "pictures_that_expire_are_kept_under_one_name" {
     assert again.images[0].1 == name
 }
 
+/// What a toggle's title becomes in its `<summary>`.
+priv fn title(s: str) -> str {
+    let got = text("<toggle>\n$s\n\nbody\n</toggle>")
+    let start = (got.find("<summary>") ?? 0) + 9
+    got[start..got.find("</summary>") ?? start].clone()
+}
+
 test "a toggle with strikethrough leaves bare addresses alone" {
     assert text("<toggle>\n~~hey~~ https://url.test\n\nbody\n</toggle>") == "<details>\n<summary><del>hey</del> https://url.test</summary>\n\nbody\n\n</details>\n"
+    assert title("~hey~ https://url.test") == "<del>hey</del> https://url.test"
+    assert title("~5 of www.url.test and me@url.test") == "~5 of www.url.test and me@url.test"
+    // What's a link without them still is, and code keeps what's in it.
+    assert title("~a~ [b](https://url.test/~me) `c@d.e`") == "<del>a</del> <a href=\"https://url.test/~me\">b</a> <code>c@d.e</code>"
+    assert title("~a~ <https://url.test>") == "<del>a</del> <a href=\"https://url.test\">https://url.test</a>"
+    assert title("b ~~~a~~~") == "b ~~~a~~~"
 }
 
 test "what_only_notion_shows_links_there" {

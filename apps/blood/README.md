@@ -44,7 +44,6 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 **Different**
 
 - When a link or a folder can't be opened, it says so. Rust says nothing.
-- Documents attached with @ wrap onto more lines. In Rust they scroll sideways.
 - Text can sit up to half a point from where Rust has it.
 - With Notion's `ntn`, an answer larger than Mdow takes is an error. Rust cuts it short.
 

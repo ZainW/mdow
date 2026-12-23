@@ -41,6 +41,26 @@ test "a short last word brings another down with it" {
     }
 }
 
+test "a greedy paragraph leaves a short last line that others break again to fill" {
+    provide { ui.WindowHost } {
+        let text = "one two three four five six seven eight nine ten eleven twelve thirteen on"
+        let short: u64 = 0
+        for width in [120.0f32, 150.0f32, 180.0f32, 210.0f32, 240.0f32, 270.0f32, 300.0f32, 330.0f32] {
+            let .Some(even) = laid(text, [], body(), kit.Wrap { width }) else { return }
+            let .Some(greedy) = laid(text, [], body(), kit.Wrap { width, greedy: true }) else { return }
+            assert greedy.rows.len() == even.rows.len()
+            // No line of it has room for the word after.
+            for i in 1..greedy.rows.len() {
+                let next = word(text, greedy.rows[i].from)
+                let .Some(more) = laid(" $next", [], body(), kit.Wrap { width: 1000.0 }) else { return }
+                assert greedy.rows[i - 1].w + more.width > width - 0.5
+            }
+            if greedy.rows[greedy.rows.len() - 1].from != even.rows[even.rows.len() - 1].from { short += 1 }
+        }
+        assert short > 0
+    }
+}
+
 test "the thin space before a code chip hangs on the line above, and counts at the end" {
     provide { ui.WindowHost } {
         let text = "aaaa aaaa aaaa \u{2009}code\u{2009} b"
@@ -116,6 +136,18 @@ test "the machine's own fonts have all the document's looks" {
     }
 }
 
+test "the glyph for a broken picture goes to the window once, and only when it's wanted" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let sh = ui.Window.open(40.0, 30.0, "glyph", .Light, .Headless {})
+        defer sh.close()
+        let b = kit.BrokenPicture {}
+        assert !b.sync(mut sh)
+        b.want()
+        assert b.sync(mut sh) && !b.sync(mut sh)
+    }
+}
+
 fn word(text: str, at: u64) -> str {
     let r = kit.word_at(text, at)
     let w: view str = text[r.from..r.to]
@@ -128,4 +160,14 @@ test "a double click's word keeps its apostrophe and leaves quotes and dashes" {
     assert word("at example.com.", 5) == "example.com" && word("3.14, or 3,000", 1) == "3.14" && word("3.14, or 3,000", 10) == "3,000"
     assert word("a  b", 1) == "  " && word("(a)", 0) == "(" && word("naïve café", 8) == "café"
     assert word("end.", 3) == "." && word("", 0) == ""
+}
+
+test "a part fades at an end by how much is beyond it" {
+    let part = kit.Part { key: "p", w: 100.0, inner: 130.0, x: 0.0 }
+    assert part.fades() == (0.0, 1.0)
+    part.x = 7.5
+    assert part.fades() == (0.5, 1.0)
+    part.x = 30.0
+    assert part.fades() == (1.0, 0.0)
+    assert kit.Part { key: "p", w: 100.0, inner: 100.0, x: 0.0 }.fades() == (0.0, 0.0)
 }

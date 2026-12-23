@@ -113,6 +113,12 @@ test "a float finds its place below, above and inside the window" {
     assert kit.Spot { anchor: ui.Rect.new(500.0, 30.0, 0.0, 0.0), gap: 0.0 }.place(vp, 200.0, 120.0).x == 300.0
     let ended = kit.Spot { anchor: ui.Rect.new(300.0, 30.0, 80.0, 28.0), align: kit.Align.End }.place(vp, 200.0, 120.0)
     assert ended.x == 180.0
+    // One that turns hangs from the anchor's other end first, where there's room for it.
+    let turned = kit.Spot { anchor: ui.Rect.new(480.0, 30.0, 80.0, 28.0) }
+    assert turned.place(vp, 200.0, 120.0).x == 360.0 && turned.place(vp, 100.0, 120.0).x == 480.0
+    assert turned.place(vp, 580.0, 120.0).x == 12.0
+    let back = kit.Spot { anchor: ui.Rect.new(40.0, 30.0, 80.0, 28.0), align: kit.Align.End }
+    assert back.place(vp, 200.0, 120.0).x == 40.0 && back.place(vp, 100.0, 120.0).x == 20.0
     let side = kit.Spot { anchor: ui.Rect.new(500.0, 100.0, 80.0, 28.0), side: kit.Side.Right, gap: 2.0 }.place(vp, 160.0, 60.0)
     assert side.side == kit.Side.Left && side.x == 338.0 && side.y == 100.0
 }
