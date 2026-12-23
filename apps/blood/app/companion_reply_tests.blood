@@ -56,6 +56,18 @@ fn Rig.fades(r: Rig) -> (u64, u64) {
     (left, right)
 }
 
+/// Where the reply's painted words `words` start, and the middle of their line.
+fn Rig.painted(r: Rig, words: str) -> Option<(f32, f32)> {
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    for t in d.paint_texts {
+        let at = t.byte_off.to_u64()
+        if std.text.from_utf8_lossy(d.bytes[at..at + t.byte_len.to_u64()]) != words { continue }
+        let node = r.scene.slab.shown.presented[t.node.to_u64()]
+        return .Some((node.x + t.x, node.y + t.y + t.h / 2.0))
+    }
+    .None
+}
+
 fn Rig.top_of(r: Rig, words: str) -> f32 {
     let .Some(at) = r.text_at(words) else { assert false; return 0.0 }
     at.y
@@ -116,14 +128,12 @@ test "code_in_a_link_is_the_links_words" {
     let d = doc.parse_markdown("Go to [the `main` part](a.md), `not` it", "/r.md")
     let .Paragraph(inlines) = d.blocks[0] else { assert false; return }
     let f = mdow.companion_reply.words(inlines, 400.0)
-    assert f.text == "Go to the main part, \u{2009}not\u{2009} it"
+    assert f.text == "Go to the main part, not it"
     assert f.links.len() == 1 && f.text[f.links[0].range.start..f.links[0].range.end] == "the main part"
     let boxed = [f.text[s.start..s.end].clone() for s in f.spans if s.boxed]
     assert boxed == ["not"]
     let mono = [f.text[s.start..s.end].clone() for s in f.spans if s.mono]
     assert mono == ["main", "not"]
-    // What is copied has no room about the code either.
-    assert mdow.companion_reply.spoken(f) == "Go to the main part, not it"
 }
 
 test "code_is_as_heavy_in_bold_words_as_anywhere" {
@@ -135,6 +145,18 @@ test "code_is_as_heavy_in_bold_words_as_anywhere" {
     let seen: Vec<f32> = [s.ty.weight for s in mdow.companion_reply.looks(f, p, ty, p.secondary)]
     assert seen.contains(400.0) && seen.contains(700.0) && !seen.contains(600.0)
     for s in mdow.companion_reply.looks(f, p, ty, p.secondary) { if s.ty.family == .Mono { assert s.color == p.text } }
+}
+
+test "code_that_starts_a_line_stands_inside_the_margin" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        // The room about code goes to the next line with it.
+        let r = replied("Some words\n\nThese fill nearly all of the first line `and_code_too_long_for_it` ends")?
+        defer r.close()
+        let .Some((left, top)) = r.painted("Some words") else { assert false; return }
+        let .Some((code, line)) = r.painted("and_code_too_long_for_it") else { assert false; return }
+        assert line > top + 40.0
+        assert (code - left - 3.5).abs() < 0.1
+    }
 }
 
 test "digits_in_a_reply_table_are_as_wide_as_each_other" {

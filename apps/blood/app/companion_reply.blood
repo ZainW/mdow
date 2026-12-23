@@ -64,14 +64,16 @@ pub fn Reply.grow(mut r: Reply, was: Reply, now: f64, calm: bool, mut newest: f6
 fn words(inlines: [doc.Inline], weight: f32) -> reader.inline.Flat {
     let st = reader.inline.InlineStyle { size: SIZE, base_weight: weight }
     let f = if pictured(inlines) { reader.inline.flatten(unpictured(inlines), st) } else { reader.inline.flatten(inlines, st) }
-    // Code in a link is drawn as the link's words are, with no box and no room about it.
     for i in 0..f.spans.len() {
         let s = f.spans[i]
-        if !s.boxed || !f.links.any({ x => within(x.range, s.start) }) { continue }
-        f.spans[i].boxed = false
+        if !s.boxed { continue }
+        // Code in a link is drawn as the link's words are, with no box.
+        if f.links.any({ x => within(x.range, s.start) }) { f.spans[i].boxed = false }
+        // The room about it is its box's own here, so that it goes with it to the next line.
         cut(mut f, s.end, s.end + THIN)
         cut(mut f, s.start - THIN, s.start)
     }
+    f.uncopied = []
     f
 }
 
@@ -87,8 +89,6 @@ priv fn cut(mut f: reader.inline.Flat, from: u64, to: u64) {
     for x in mut f.raised { x.range = left_by(x.range, from, to) }
     for x in mut f.images { x.range = left_by(x.range, from, to) }
     for r in mut f.strikes { r = left_by(r, from, to) }
-    for r in mut f.uncopied { r = left_by(r, from, to) }
-    f.uncopied.retain({ r => r.end > r.start })
 }
 
 priv fn left_by(r: doc.Range, from: u64, to: u64) -> doc.Range { doc.Range { start: after_cut(r.start, from, to), end: after_cut(r.end, from, to) } }
@@ -341,18 +341,14 @@ priv fn open_link(text: view str) -> str {
 /// The reply's texts for copying, in the order they are drawn.
 pub fn pieces(r: Reply, mut out: Vec<kit.Piece>) { pieces_in(r.blocks, mut out) }
 
-priv fn piece(f: reader.inline.Flat, beside: bool) -> kit.Piece {
-    kit.Piece { text: f.text.clone(), uncopied: [kit.Range { from: r.start, to: r.end } for r in f.uncopied], beside }
-}
-
 priv fn pieces_in(list: [Block], mut out: Vec<kit.Piece>) {
     for b in list {
         match b {
-            .Words(f) | .Heading(_, f) => out.push(piece(f, false))
+            .Words(f) | .Heading(_, f) => out.push(kit.Piece { text: f.text.clone() })
             .Code { text, .. } => out.push(kit.Piece { text: text.clone() })
             .Quote(inner) => pieces_in(inner, mut out)
             .List { items, .. } => { for i in items { pieces_in(i.blocks, mut out) } }
-            .Table { rows, .. } => { for r in rows { for i in 0..r.len() { out.push(piece(r[i], i > 0)) } } }
+            .Table { rows, .. } => { for r in rows { for i in 0..r.len() { out.push(kit.Piece { text: r[i].text.clone(), beside: i > 0 }) } } }
             .Picture(_) | .Rule => {}
         }
     }
@@ -502,7 +498,7 @@ priv fn dress(s: reader.inline.Span, p: look.Palette, ty: kit.Type, mut out: kit
     }
     if s.boxed {
         out.bg = mdow.companion_messages.over(p.text, 0.08, p.chrome)
-        out.halo = 3.5
+        out.pad = 3.5
     }
     if s.marked { out.bg = p.mark }
 }
@@ -539,7 +535,7 @@ priv fn said_as(list: [Block]) -> str {
     let out = ""
     for b in list {
         let part = match b {
-            .Words(f) | .Heading(_, f) => spoken(f)
+            .Words(f) | .Heading(_, f) => f.text.clone()
             .Picture(alt) => alt.clone()
             .Code { text, .. } => if out.is_empty() { text.clone() } else { "" }
             _ => ""
@@ -549,18 +545,6 @@ priv fn said_as(list: [Block]) -> str {
         out.push(part)
     }
     if out.is_empty() { "Task" } else { out }
-}
-
-/// `f`'s text without the room about its code.
-fn spoken(f: reader.inline.Flat) -> str {
-    let out = ""
-    let from: u64 = 0
-    for r in f.uncopied {
-        out.push(f.text[from..r.start])
-        from = r.end
-    }
-    out.push(f.text[from..])
-    out
 }
 
 /// The kit's own colours are made from the ground of its menus and fields, not from the paper.
