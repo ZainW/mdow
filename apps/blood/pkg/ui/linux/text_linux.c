@@ -53,8 +53,6 @@ typedef struct {
     FT_Face    ft;
     hb_font_t *hb;
     float      ascent_px;
-    // How far under the middle of a line's box its baseline is, by the file's own numbers.
-    float      middle_px;
     float      descent_px;
     float      line_px;
     float      cap_px;
@@ -379,9 +377,6 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
     f->hb = hb;
     f->ascent_px = (float)face->size->metrics.ascender / 64.0f;
     f->descent_px = -(float)face->size->metrics.descender / 64.0f;
-    f->middle_px = FT_IS_SCALABLE(face)
-        ? (float)(face->ascender + face->descender) * ((float)face->size->metrics.y_scale / 65536.0f / 64.0f) * 0.5f
-        : (f->ascent_px - f->descent_px) * 0.5f;
     f->line_px = fmaxf((float)face->size->metrics.height / 64.0f, f->ascent_px + f->descent_px);
     float cap_px = 0.0f;
     const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
@@ -849,8 +844,7 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, uint3
     else if (al == 2 && tw < box_w) ox += box_w - tw;
     float base = ((tr->align & UI_RUN_TRIM_CAP) != 0u && f->cap_px > 0.0f)
         ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
-        // A whole number of pixels into the box, as Rune has it: only the box's place is rounded.
-        : (tr->rect[1] * sc + floorf(tr->rect[3] * sc * 0.5f + f->middle_px));
+        : (tr->rect[1] * sc + (tr->rect[3] * sc + f->ascent_px - f->descent_px) * 0.5f);
     emit_range(t, em, f, tr, 0, keep, ox, base);
     if (keep < n && ell) {
         float pen = ox;

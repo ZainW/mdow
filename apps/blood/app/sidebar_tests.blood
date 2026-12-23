@@ -618,3 +618,29 @@ test "a_long_list_draws_the_rows_it_is_scrolled_to" {
         assert r.presented(first) is .None
     }
 }
+
+test "a_tip_goes_as_a_press_starts" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_mode(.Files)
+        r.frame(1.0 / 60.0)
+        let tab = r.side_rect("sidebar-recents")
+        let x = tab.x + tab.w * 0.5
+        let y = tab.y + tab.h * 0.5
+        r.pointer_move(x, y)
+        r.frame(1.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target != 0 && !r.state().tips.quiet
+        r.pointer_down(x, y)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target == 0 || r.state().tips.quiet
+        // The press still does what it's for.
+        r.pointer_up(x, y)
+        assert r.state().prefs.sidebar_mode == .Recents
+    }
+}
