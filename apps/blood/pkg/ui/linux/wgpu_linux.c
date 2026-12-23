@@ -30,6 +30,7 @@ static void ui_measure_open(void);
 #if UI_LINUX_HAS_WGPU
 UI_LINUX_DEP_LIB("wgpu_native");
 #include <dirent.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -98,7 +99,7 @@ typedef struct {
     // Under 'mu'. The presenting thread's: the renderer's window is there, or there will be none.
     bool            windowed, ended;
     // The thread's: whether a card can draw in the window, which may be known before it's looked
-    // for (card_is_sure), and in the end whether this one will.
+    // for (sure_driver), and in the end whether this one will.
     bool            looked, found, done, ok;
     void          (*ready)(void *ctx);
     void           *ctx;
@@ -722,13 +723,33 @@ static bool has_driver(const char *name) {
     return found;
 }
 
-// Whether there's certain to be a card for a window, known without loading a driver: one that the
-// kernel runs with a driver all of whose cards Mesa's Vulkan draws with. It says no when unsure.
-static bool card_is_sure(void) {
-    static const char *const known[][2] = { { "amdgpu", "radeon_icd" }, { "xe", "intel_icd" } };
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define UI_SANITIZED 1
+#endif
+#endif
+
+// Loads Mesa's driver before the Vulkan loader does, which then finds it loaded. LLVM comes with it
+// and looks up 20,000 symbols, each in all of an app's own libraries first; told to look in its own
+// first, it's loaded in two thirds of the work. A malloc that's swapped for another one needs the
+// usual order, or one would free what the other gave.
+static void load_driver(const char *file) {
+#if defined(RTLD_DEEPBIND) && !defined(UI_SANITIZED)
+    if (!getenv("LD_PRELOAD") && access("/etc/ld.so.preload", F_OK) != 0) (void)dlopen(file, RTLD_LAZY | RTLD_LOCAL | RTLD_DEEPBIND);
+#else
+    (void)file;
+#endif
+}
+
+// The driver of a card that's certain to draw in a window, known without loading it: the kernel runs
+// the card with a driver all of whose cards Mesa's Vulkan draws with. NULL when unsure.
+static const char *sure_driver(void) {
+    static const char *const known[][3] = {
+        { "amdgpu", "radeon_icd", "libvulkan_radeon.so" }, { "xe", "intel_icd", "libvulkan_intel.so" },
+    };
     static const char *const chosen[] = { "VK_LOADER_DRIVERS_DISABLE", "VK_LOADER_DRIVERS_SELECT", "VK_DRIVER_FILES", "VK_ICD_FILENAMES" };
     // Our own word leaves NVIDIA's out and nothing else.
-    for (size_t i = g_skips_nvidia ? 1u : 0u; i < 4u; i++) if (getenv(chosen[i])) return false;
+    for (size_t i = g_skips_nvidia ? 1u : 0u; i < 4u; i++) if (getenv(chosen[i])) return NULL;
     for (int n = 128; n < 132; n++) {
         char path[64], to[256];
         snprintf(path, sizeof(path), "/dev/dri/renderD%d", n);
@@ -738,19 +759,21 @@ static bool card_is_sure(void) {
         if (len <= 0) continue;
         to[len] = 0;
         const char *base = strrchr(to, '/');
-        for (size_t k = 0; base && k < 2u; k++) if (strcmp(base + 1, known[k][0]) == 0 && has_driver(known[k][1])) return true;
+        for (size_t k = 0; base && k < 2u; k++) if (strcmp(base + 1, known[k][0]) == 0 && has_driver(known[k][1])) return known[k][2];
     }
-    return false;
+    return NULL;
 }
 
 static void *warm_main(void *arg) {
     UiGpu *g = arg;
     Warm *w = g->warm;
-    if (card_is_sure()) {
+    const char *driver = sure_driver();
+    if (driver) {
         pthread_mutex_lock(&w->mu);
         w->looked = w->found = true;
         pthread_cond_broadcast(&w->cv);
         pthread_mutex_unlock(&w->mu);
+        load_driver(driver);
     }
     bool ok = make_instance(g);
     pthread_mutex_lock(&w->mu);
