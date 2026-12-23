@@ -9,6 +9,7 @@ Each adds to ~/.cache/mdow-blood-parity/measure.json. The machine should be quie
 written beside every number.
 """
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -316,5 +317,8 @@ def size():
 
 
 if __name__ == "__main__":
-    for step in sys.argv[1:] or ["run"]:
-        {"run": run, "build": build, "size": size}[step]()
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with (CACHE / "bench.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for step in sys.argv[1:] or ["run"]:
+            {"run": run, "build": build, "size": size}[step]()

@@ -281,7 +281,8 @@ if __name__ == "__main__":
         apps[name] = Path(path).resolve() if path else measure.APPS.get(name, measure.CACHE / "perf" / name / "mdow")
         if not apps[name].exists():
             sys.exit(f"{apps[name]} isn't built")
-    alone = open(measure.CACHE / "bench.lock", "w")
+    measure.CACHE.mkdir(parents=True, exist_ok=True)
+    alone = open(measure.CACHE / "bench.lock", "a")
     fcntl.flock(alone, fcntl.LOCK_EX)
     if o.what == "launch":
         launch(apps, o.rounds or 15, o.cold)
