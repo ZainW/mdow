@@ -294,7 +294,7 @@ pub fn switch(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, key: str, l
 
 pub fn dropdown(mut v: ui.View<mdow.Msg>, p: look.Palette, key: str, name: str, shown: str, menu: Menu, expanded: bool) {
     let skin = kit.Skin { fill: p.well, hover: p.hover, press: p.selected, ink: p.text, border: p.line }
-    let st = v.style(skin.style(p.r(6.0), true))
+    let st = v.style(ui.Style { focus_for: v.scope_id().child(key), ..skin.style(p.r(6.0), true) })
     v.row(key, ui.Box { w: .Hug, max_w: 280.0, h: .Fixed(28.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
         kit.say(mut v, "$name: $shown", if expanded { ui.EXPANDED } else { 0 }, "combobox")
         let ty = kit.sans(12.5, kit.MEDIUM)
