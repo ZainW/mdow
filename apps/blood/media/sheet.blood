@@ -89,7 +89,7 @@ priv fn save(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } { (try std.sys
 /// What `media-ref formulas` writes: `gold.tsv` (the parse and the box of each line), `index.tsv`
 /// (pixel size, size in points and depth of each drawing), and an SVG and a PNG of each, set on
 /// its own (`d`) and in a line of text (`i`).
-priv fn formulas(assets: str, corpus: str, out: str, size: f32, color: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn formulas(assets: str, corpus: str, out: str, size: f32, color: str) -> bool needs { Tools } {
     let .Ok(font) = (try media.tex.MathFont.stix_two_math(assets)) else { return false }
     // How long the font takes to load, which the app does for each formula: the least of ten.
     let loaded: u64 = u64.MAX
@@ -107,7 +107,7 @@ priv fn formulas(assets: str, corpus: str, out: str, size: f32, color: str) -> b
     let drawing: u64 = 0
     let n: u64 = 0
     for line in media.goldsheet.lines(text) {
-        match (try media.tex.parse("${media.tex.trim(line)}")) {
+        match (try media.tex.parse("${doc.trim(line)}")) {
             .Ok(ast) => {
                 golds.push_str("$n\tok\t${ast.gold()}\n")
                 for display in [true, false] {
@@ -152,7 +152,7 @@ priv fn formulas(assets: str, corpus: str, out: str, size: f32, color: str) -> b
 }
 
 /// Draws each SVG as the app would and says how large it came out, in pixels and in points.
-priv fn draw(out: str, files: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+priv fn draw(out: str, files: [str]) -> bool needs { Tools } {
     if (try std.sys.Fs.make_dir_all(out)) is .Err(_) { return false }
     for path in files {
         let read: Option<Vec<u8>> = try std.sys.Fs.read(path)

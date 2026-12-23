@@ -115,6 +115,12 @@ pub fn lch(color: ui.Color) -> (f32, f32, f32) {
     (lab[0], std.f32.hypot(lab[1], lab[2]), std.f32.rem_euclid(turn, 360.0))
 }
 
+/// OKLCH to the colour sRGB clips it to, as Rune's `oklch`.
+pub fn oklch(l: f32, c: f32, h: f32) -> ui.Color {
+    let (sin, cos) = std.f32.sin_cos(h * (std.f32.PI / 180.0))
+    clipped(from_oklab(l, c * cos, c * sin))
+}
+
 priv const JND: f32 = 0.02
 priv const EPSILON: f32 = 0.0001
 

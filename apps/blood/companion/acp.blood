@@ -511,7 +511,7 @@ priv fn changes(a: [str], b: [str]) -> Vec<Range> {
 }
 
 priv fn patch_name(prefix: str, path: str) -> str {
-    let quote = data.space.trim_view(path) != path
+    let quote = doc.trim(path) != path
     let s = prefix.clone()
     for c in path.chars() {
         if c < 32 || c == 127 || c is '\\' | '"' { quote = true }

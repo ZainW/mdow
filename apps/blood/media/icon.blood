@@ -1,6 +1,6 @@
 /// Windows icons and cursors (`.ico`, `.cur`), read as Rune's `rune-image` reads them: the entry
 /// with the most colours, and of those the largest, whether it's a PNG or a bitmap with a mask.
-/// Bitmaps are the kind icons are made of: uncompressed, with Windows' own header.
+/// Windows bitmaps can be uncompressed or made of runs of palette indices.
 namespace media
 
 /// Whether `bytes` starts as an icon or a cursor does.
@@ -76,16 +76,41 @@ priv fn bitmap(dib: [u8], wide: u64, tall: u64) -> Result<Still, str> {
     let h = (if top_down { 0x1_0000_0000 - raw_h } else { raw_h }) / 2
     if h == 0 { return .Err("BMP: zero BMP height") }
     if !(bpp == 1 || bpp == 4 || bpp == 8 || bpp == 24 || bpp == 32) { return .Err("BMP: unsupported BMP bit depth") }
-    if compression != 0 { return .Err("BMP: unsupported BMP compression") }
+    let rle = compression == 1 && bpp == 8 || compression == 2 && bpp == 4
+    if compression != 0 && (!rle || top_down) { return .Err("BMP: unsupported BMP compression") }
     if w > LONGEST_SIDE || h > LONGEST_SIDE { return .Err("image exceeds pixel budget") }
+    if std.num.min(w, 256) != wide || std.num.min(h, 256) != tall { return .Err("ICO: ICO BMP entry dimensions mismatch") }
     let used = if bpp <= 8 { if colours == 0 { 1u64 << bpp } else { std.num.min(colours, 256) } } else { std.num.min(colours, 65_536) }
     let palette_at = header
     let pixels_at = palette_at + used * 4
     if pixels_at > dib.len() { return .Err("ICO: ICO DIB truncated before pixel data") }
     let stride = (w * bpp + 31) / 32 * 4
-    if dib.len() - pixels_at < stride * h { return .Err("BMP: truncated BMP pixel data") }
+    if !rle && dib.len() - pixels_at < stride * h { return .Err("BMP: truncated BMP pixel data") }
 
     let out: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    let consumed = pixels_at + stride * h
+    if rle {
+        let .Some(end) = decode_rle(dib, palette_at, pixels_at, w, h, bpp == 4, mut out) else { return .Err("BMP: invalid RLE data") }
+        consumed = end
+    } else {
+        unpack_rows(dib, palette_at, used, pixels_at, w, h, stride, top_down, bpp, mut out)
+    }
+    // The mask: a bit for each pixel, bottom row first, set where the picture is clear.
+    let mask_stride = (w + 31) / 32 * 4
+    if consumed + mask_stride * h <= dib.len() {
+        for y in 0..h {
+            let row = consumed + (h - 1 - y) * mask_stride
+            for x in 0..w {
+                if (dib[row + x / 8] >> (7 - (x % 8)).to_u8()) & 1 != 0 { out[(y * w + x) * 4 + 3] = 0 }
+            }
+        }
+    } else if consumed != dib.len() {
+        return .Err("ICO: ICO BMP data size mismatch")
+    }
+    .Ok(Still { w: w.to_u32(), h: h.to_u32(), pixels: move out, motion: .None })
+}
+
+priv fn unpack_rows(dib: [u8], palette_at: u64, used: u64, pixels_at: u64, w: u64, h: u64, stride: u64, top_down: bool, bpp: u64, mut out: Vec<u8>) {
     // Only a 32-bit bitmap has an alpha of its own; one that leaves it all at nothing is opaque.
     let any_alpha = false
     for y in 0..h {
@@ -119,20 +144,47 @@ priv fn bitmap(dib: [u8], wide: u64, tall: u64) -> Result<Still, str> {
         }
     }
     if bpp == 32 && !any_alpha { for i in 0..w * h { out[i * 4 + 3] = 255 } }
-    if std.num.min(w, 256) != wide || std.num.min(h, 256) != tall { return .Err("ICO: ICO BMP entry dimensions mismatch") }
+}
 
-    // The mask: a bit for each pixel, bottom row first, set where the picture is clear.
-    let consumed = pixels_at + stride * h
-    let mask_stride = (w + 31) / 32 * 4
-    if consumed + mask_stride * h <= dib.len() {
-        for y in 0..h {
-            let row = consumed + (h - 1 - y) * mask_stride
-            for x in 0..w {
-                if (dib[row + x / 8] >> (7 - (x % 8)).to_u8()) & 1 != 0 { out[(y * w + x) * 4 + 3] = 0 }
+/// Returns the first byte of the AND mask. Skipped pixels stay transparent.
+priv fn decode_rle(dib: [u8], palette: u64, start: u64, w: u64, h: u64, four: bool, mut out: Vec<u8>) -> Option<u64> {
+    let at = start
+    let x: u64 = 0
+    let y: u64 = 0
+    while at + 2 <= dib.len() {
+        let count = dib[at].to_u64()
+        let value = dib[at + 1]
+        at += 2
+        if count == 0 {
+            if value == 1 { return .Some(at) }
+            if y >= h { return .None }
+            if value == 0 { x = 0; y += 1; continue }
+            if value == 2 {
+                if at + 2 > dib.len() { return .None }
+                x += dib[at].to_u64()
+                y += dib[at + 1].to_u64()
+                if x > w || y >= h { return .None }
+                at += 2
+                continue
             }
         }
-    } else if consumed != dib.len() {
-        return .Err("ICO: ICO BMP data size mismatch")
+        let n = if count == 0 { value.to_u64() } else { count }
+        let raw = if count != 0 { 0 } else if four { (n + 1) / 2 } else { n }
+        let next = at + raw + raw % 2
+        if y >= h || x + n > w || next > dib.len() { return .None }
+        for i in 0..n {
+            let b = if count != 0 { value } else { dib[at + (if four { i / 2 } else { i })] }
+            let index = if !four { b } else if i % 2 == 0 { b >> 4u8 } else { b & 15u8 }
+            let c = palette + index.to_u64() * 4
+            if c + 4 > start { return .None }
+            let to = ((h - 1 - y) * w + x + i) * 4
+            out[to] = dib[c + 2]
+            out[to + 1] = dib[c + 1]
+            out[to + 2] = dib[c]
+            out[to + 3] = 255
+        }
+        x += n
+        at = next
     }
-    .Ok(Still { w: w.to_u32(), h: h.to_u32(), pixels: move out, motion: .None })
+    .None
 }

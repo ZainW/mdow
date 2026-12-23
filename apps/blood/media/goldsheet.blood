@@ -66,7 +66,7 @@ pub fn sheet(corpus: str, out: str, flags: str) -> bool needs { std.sys.Fs } {
     let golds = std.bytes.Bytes.new()
     let n: u64 = 0
     for tex in lines(text) {
-        let parsed = (try tree(media.tex.trim(tex), flags, opts))
+        let parsed = (try tree(doc.trim(tex), flags, opts))
         match parsed {
             .Ok(ast) => golds.push_str("$n\tok\t${ast.gold()}\n")
             .Err(e) => golds.push_str("$n\terr\t${e.to_str()}\n")

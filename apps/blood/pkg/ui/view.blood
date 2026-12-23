@@ -433,6 +433,14 @@ pub fn View.measure_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font) -> 
     v.measure_bytes(text, font)
 }
 
+/// Resolved levels per UTF-8 byte; the high bit is the paragraph direction.
+pub fn View.bidi_levels<Msg>(mut v: ui.View<Msg>, text: str) -> Vec<u8> {
+    v.reads_measure = true
+    let levels = v.measure.levels(text)
+    if levels.is_empty() { v.measure_miss = true }
+    levels
+}
+
 /// A face at a size, in points: how far its letters may rise over the baseline and fall under it
 /// (as its file has them, not rounded), a capital's height, where a strike lies over the baseline
 /// and how thick it is, how far under the middle of a text's box the host sets the baseline, and

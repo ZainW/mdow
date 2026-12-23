@@ -96,7 +96,7 @@ Sans Math. In code each takes whole cells. Nothing has to be asked for.
 | `.pill(range, PillStyle)` | `kit.Span { bg: fill, pad: 3.0, .. }`: the chip takes that room either side |
 | `Span::bg(c, pad)`, markdown's inline code and marks | `kit.Span { bg: fill, halo: 3.0, .. }`: the chip reaches that far and takes none |
 | `.baseline_offset(pt)` (small raised or lowered text) | `kit.Span { raise: pt, .. }`, below zero to lower it |
-| `InlineBox`, an inline formula or picture | `kit.Span { object: .Some(kit.Object { w, up, down, image }), .. }` over the words it is read and copied as; `up` and `down` are from the baseline |
+| `InlineBox`, an inline formula or picture | `kit.Span { object: .Some(kit.Object { w, up, down, image }), .. }` over the words it is read and copied as; `up` and `down` are from the baseline. Without an `image`, `pen.held` says where to draw it once the text is set |
 | `.align(..)` of a paragraph | `kit.Wrap { align: .Center, .. }` |
 | `.strike(range)` | `kit.Span { strike: true, .. }` |
 | a link in a paragraph | `kit.Span { link: n, underline: true, under: line_color, .. }`; in a list `pen.text` follows it, elsewhere `kit.link_at(spans, laid, x, y)` in the group's `on_input` |
@@ -112,6 +112,8 @@ point into a byte and a byte into a word.
 
 Paragraphs wrap as Rune's do, without a last line of one short word (its "pretty" wrap); code and
 `single` text don't. `Laid.width` is the widest line; `Laid.right` is how far right the words reach.
+`Laid.segs` run left to right across the screen, keeping their original byte ranges for copying.
+On Linux the text host needs FriBidi's headers and library to resolve paragraph directions.
 
 ## A long page (`rows.blood`, `page.blood`, `pen.blood`, `selection.blood`)
 
@@ -152,6 +154,9 @@ The rules:
 - **The pen numbers a row's texts** in the order they are drawn, from 0. `pieces(i)` gives the
   same texts in the same order for copying, drawn or not. A text that isn't drawn (a closed
   part, a formula shown as a picture) is `pen.skip(1)` and `kit.Piece { hidden: true, .. }`.
+- **A selection stays in its group:** Rune's `selection_group`. Set `pen.group` before the texts,
+  and `Piece.group` the same: 0, the start, is the list's own and runs from row to row, any other
+  number is the row's own, and `kit.ALONE` is a text by itself (`.selectable(true)` in no group).
 - **`pen.text` needs `l`**, the list `row` was handed, and returns the text's height. A span's
   `link` is one more than the target's place in `links`.
 - **Closures are calls.** Blood refuses a block inside a closure it keeps ("unsupported
@@ -172,7 +177,8 @@ The rules:
 | `visible_range`, offset, content height | `list.visible() -> (first, last)`, `list.top_row()`, `list.offset()`, `list.total()`, `list.height(row)`, `list.view_height()` |
 | a page for another document | `list.reset()` |
 | `SelectionState`, `selected_text()` | `sel.text()`, `sel.start()` (the pane and the row's name), `sel.is_empty()`, `sel.dragging()` |
-| `select_all`, `clear` | `sel.select_all(pane)`, `sel.clear()` |
+| `select_all`, `clear` | `sel.select_all(pane)`, `sel.clear()`; `sel.select_group()` is what ⌘A does where the selection is |
+| `.copy_breaks(before, after)`, `.copy_prefix(s)` | `kit.Piece { before: 2, after: 2, .. }` (an empty line about it), `kit.Piece { prefix: "- ", .. }` |
 | `.not_copied(range)`, cells of a table's row | `kit.Piece { uncopied: [range], .. }`, `kit.Piece { beside: true, .. }` (a tab before it) |
 | `.scroll_x()` on wide code or a table | `let part = pen.part(v, l, key, width, inner)`, then `part.show(mut v) { mut v => .. }` with `pen.text` inside |
 | `.scroll_x()` on a row of controls | keep a `kit.Strip`: `kit.strip(mut v, strip, key, width, height, inner, send) { mut v => .. }`, `strip.apply(slide, calm)` when it's told, and `strip.after_draw(mut scene, id)` once a frame; draw again while that's true |

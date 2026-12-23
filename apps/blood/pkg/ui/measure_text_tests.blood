@@ -82,6 +82,7 @@ priv fn eval_mock_width(cfg: MockHostCfg, text: [u8], size_pt: f32, face: u8) ->
 }
 
 priv layer MockMeasureHost(cfg_box: u64): ui.engine.MeasureTextHost {
+    fn levels(handle: u64, text: str) -> Vec<u8> { [] }
     fn measure(handle: u64, text: [u8], size_pt: f32, face: u8) -> f32 {
         let cfg = std.hot.box_take<MockHostCfg>(cfg_box)
         cfg.calls = cfg.calls + 1u64

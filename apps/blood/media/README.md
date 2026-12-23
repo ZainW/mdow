@@ -35,7 +35,7 @@ window (`export.Line` is one line of a label).
 Each turn: `request_*` what open documents show, then `retain` their keys; hand
 `std.mem.take(mut media.jobs)` to the workers, which call `media.run`; `land` what comes back;
 call `upload` with the window and wake again at `due`. A capture runs the jobs at once on its own
-thread and loops until `!loading()`. `Works` is files plus `Web` (`Net`, `Clock`, `Poll`,
+thread and loops until `!loading()`. `Works` is files, environment and `Web` (`Net`, `Clock`, `Poll`,
 `Random`, `TlsRoots`, `Dns`), which the root that provides the app's workers must hold.
 
 ## Where it differs from the Rust file
@@ -71,7 +71,8 @@ Known differences from the Rust app:
 - Formula pixels: sizes, depths and SVG bytes are the same; the rasteriser's edges are not
   resvg's (no pixel further than 69/255 on the corpus, by eye the same).
 - An SVG with neither a size nor a `viewBox` is 100×100 here; resvg sizes it to its content.
-- An SVG's words are drawn from the app's own fonts and `/usr/share/fonts`, found by file name,
-  without kerning, and a `<tspan>` isn't placed on its own. Fonts in the home folder aren't seen.
+- SVG text uses the bundled fonts, system fonts by file name, and personal fonts from
+  `$XDG_DATA_HOME/fonts`, `~/.local/share/fonts` and `~/.fonts` by file or family name.
+  It lacks kerning and independent `<tspan>` placement.
 - A diagram in the exported page is measured by Blood's text, so its numbers differ from Rust's;
   the rest of the page is the same bytes.

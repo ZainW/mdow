@@ -10,6 +10,9 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
 
 ## The app shell
 
+- `linux/shell_linux.c`: `blood_ui_interface_setting` reads the two GNOME theme
+  keys through optional libgio, checking the schema before opening settings.
+
 - `linux/wayland_linux.c`: the pointer's place is told as it enters, so a window that opens under a
   resting pointer scrolls and lights without a motion first; and a touchpad's deltas get the gain of
   12 that Chromium and Rune give them on Wayland.
@@ -41,6 +44,14 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
   `examples/smoke.blood` and `tools/ui-preview/build.sh` in the Windows, macOS and rounded clip tests.
 
 ## Fonts
+
+### Bidirectional text (`linux/text_linux.c`, `shell_linux.c`, `text/measure_cache.blood`, `view.blood`, `gpu/paint_text.blood`)
+
+Linux links FriBidi. `View.bidi_levels` queues a paragraph alongside the width requests.
+The unused face `UINT64_MAX` of `field_offsets` returns its embedding levels with the
+paragraph direction in bit 7. `kit` reorders the lines once wrapped. `PaintText.rtl`
+(alignment code 3) asks HarfBuzz to shape an already resolved odd run, even if it
+contains only brackets. The host also resolves and truncates single-line labels.
 
 ### A variable font's weight (`linux/face_style_linux.h`, `text_linux.c`, `wgpu_linux.c`, `shell_linux.c`)
 
@@ -330,7 +341,9 @@ reached from the keyboard. Tab now stops at such a control too, and scrolls its 
 first. A view behind a modal's backdrop is still left alone. Coming into a view from outside, Tab
 starts at the first stop that isn't above what shows of it (Shift+Tab: the last not below), as Rune's
 does. A `View.list` scrolls itself, so its owner asks `Scene.tabbed_into` after each frame where the
-stop Tab went to stands, and scrolls to it. When the row that had the keyboard is scrolled so far that
+stop Tab went to stands, and scrolls to it. A link in a text (`View.keys_only`) counts as the text,
+as in Rune: Tab passes it by, and has it shown, when that is so of the whole text, and going on to
+another link of the same text scrolls nothing. When the row that had the keyboard is scrolled so far that
 it's no longer built, the next Tab goes on from the end of the list that row was past.
 
 ## Hairlines one pixel thick (`linux/shaders.wgsl.inc`)

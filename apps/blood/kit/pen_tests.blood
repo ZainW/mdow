@@ -1,0 +1,24 @@
+namespace kit
+
+test "the link and caret follow the drawn run; copying uses its original bytes" {
+    let text = "אב abc"
+    let row = Line { from: 0, to: 8, x: 0.0, w: 60.0, top: 0.0, base: 15.0, h: 20.0, rtl: true }
+    let latin = Seg { from: 5, to: 8, line: 0u32, span: 0u32, x: 0.0, w: 30.0, level: 2u8 }
+    let hebrew = Seg { from: 0, to: 5, line: 0u32, span: NO_SPAN, x: 30.0, w: 30.0, level: 1u8 }
+    let t = RowText {
+        name: 0, index: 0, group: 0u32, id: ui.Id.none(), stamp: 0, text: text.clone(), w: 60.0, bullet: 0.0
+        laid: Laid { rows: [row], segs: [latin, hebrew], tall: 20.0 }
+        links: [Target { from: 5, to_byte: 8, to: "#sample" }], stops: []
+    }
+    assert t.link_at(15.0, 10.0) == .Some(0u32)
+    assert t.link_at(45.0, 10.0).is_none()
+    let edit = TextEdit.new(text)
+    edit.set_selection(0, 0)
+    for at in [2u64, 4, 5, 7, 6, 5] {
+        let .Some(kind) = visual_move(edit, t.laid, false, false, false) else { assert false; return }
+        let _ = edit.apply(EditAct { kind: move kind })
+        assert edit.caret == at
+    }
+    edit.set_selection(7, 2)
+    assert edit.selected() == "ב ab"
+}

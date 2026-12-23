@@ -5,7 +5,7 @@ pub const TOKENS_URL: str = "https://www.notion.so/developers/tokens"
 @derive(Eq)
 pub struct Link { pub id: str }
 
-pub fn trim(s: str) -> view str { data.space.trim_view(s) }
+pub fn trim(s: str) -> view str { doc.trim(s) }
 
 priv fn page_link(s: str) -> Option<Link> {
     let plain = notion.library.plain_id(s)
