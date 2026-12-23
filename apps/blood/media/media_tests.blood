@@ -29,7 +29,7 @@ priv fn pending(m: Media) -> bool {
     false
 }
 
-test "a full cache keeps what is still wanted" {
+test "a_full_cache_keeps_what_is_still_wanted" {
     provide { std.sys.Host } {
         let m = Media {}
         let n = CACHE_LIMIT + 10
@@ -55,7 +55,7 @@ test "a formula's key is the one the Rust app gives it" {
     assert inline_math_key("αβγ ∑", 7, 12.0) == "imath:7:12:5301ef15a9eb387f"
 }
 
-test "a server that never answers times out" {
+test "a_server_that_never_answers_times_out" {
     provide { std.sys.Host } {
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move server)

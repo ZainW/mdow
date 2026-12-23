@@ -1,0 +1,48 @@
+namespace media.export
+
+/// A label's lines as a measurer that knows no fonts gives them: one for each line of its text,
+/// each a line's height below the last.
+priv fn rows(run: diagrams.Run) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let at: u64 = 0
+    let n: u64 = 0
+    for line in run.text.split("\n") {
+        out.push(Line { start: at, end: at + line.len(), baseline: run.font.size + n.to_f32() * run.font.line_height })
+        at += line.len() + 1
+        n += 1
+    }
+    out
+}
+
+priv fn page(text: str, path: str, title: str) -> str needs { std.sys.Fs } {
+    let d = doc.parse_markdown(text, path)
+    html(d, title, "Charter", diagrams.Style.light(), { run => diagrams.fixed(run) }, { run => rows(run) })
+}
+
+test "documents_become_pages" {
+    provide { std.sys.Host } {
+        let made = page("# Title\n\nSome **bold** and `code` and $$x^2$$.\n\n```rust\nfn main() {}\n```\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n", "/tmp/a.md", "Title")
+        assert made.contains("<h1 id=\"title\">Title</h1>")
+        assert made.contains("<strong>bold</strong>")
+        assert made.contains("<pre><code>")
+        assert made.contains("<span class=\"imath\"")
+        assert made.contains("text-align:right")
+    }
+}
+
+test "diagrams_print_as_svg_and_unknown_ones_as_source" {
+    provide { std.sys.Host } {
+        let made = page("```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\n```mermaid\nkanban\n  todo\n```\n", "/tmp/a.md", "d")
+        assert made.contains("<div class=\"diagram\"><svg")
+        assert made.contains(">Alpha</text>")
+        assert made.contains(">kanban</span>")
+    }
+}
+
+// Only the Mac prints. On Windows a file URL needs a drive.
+test "relative_images_resolve_against_the_document" {
+    provide { std.sys.Host } {
+        let made = page("See ![d](img/a%20b.png) here.\n", "/docs/x.md", "x")
+        assert made.contains("src=\"file:///docs/img/a%20b.png\"")
+    }
+}
