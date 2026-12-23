@@ -19,7 +19,7 @@ tools/install.sh    # builds the release and installs it for you; --uninstall ta
 | Command | Does |
 | --- | --- |
 | `blood check` | checks every package |
-| `blood build mdow.main --dev -o bin/mdow` | builds it; run it with `bin/mdow FILE` |
+| `tools/build.sh --dev -o bin/mdow` | builds it with lld when available; run it with `bin/mdow FILE` |
 | `tools/test.sh PACKAGE` | runs a package's tests (`mdow`, `reader`, `companion`, …); takes `blood test`'s flags |
 | `bin/mdow --snap out.png --scene NAME FILE` | draws a scene with no window; `--list-scenes` and `--help` list the rest |
 | `tools/refs.sh`, then `python3 -I tools/parity.py --all` | compares every scene with Rust's, in pixels and in what a screen reader is told |
