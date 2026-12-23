@@ -303,7 +303,7 @@ priv fn plain(name: str) -> str {
 /// A downloaded font's file name need not be its family. Touch just the
 /// directory and name and weight tables until a drawing needs the outlines.
 priv fn named_font(path: str, family: str, bold: bool) -> bool needs { std.sys.Fs } {
-    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { _ => return false }
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
     defer { let _ = try map.close() }
     let bytes = map.view_of()
     if sfnt_table(bytes, b"OS/2") is .Some((off, size)) && size >= 6 {
