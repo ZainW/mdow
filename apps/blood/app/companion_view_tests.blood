@@ -291,3 +291,56 @@ test "the_sidebar_gives_way_to_the_companion_in_a_narrow_window" {
         assert r.state().prefs.sidebar_width == 420.0
     }
 }
+
+test "the_pointer_is_a_hand_over_a_link_in_a_reply_and_a_bar_over_its_words" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.companion_panel.follow = true }
+        r.frame(0.1)
+        // Down the replies, a point at a time: words, and the links in them.
+        let shapes = Set.new<ui.PointerCursor>()
+        let list = r.presented("companion-scroll") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let y = list.y + 2.0
+        while y < list.y + list.h {
+            let x = list.x + 20.0
+            while x < list.x + list.w {
+                r.pointer_move(x, y)
+                let _ = shapes.insert(mdow.frame.cursor(r.scene, r.state()))
+                x += 24.0
+            }
+            y += 10.0
+        }
+        assert shapes.contains(.Pointer) && shapes.contains(.Text) && shapes.contains(.Default)
+    }
+}
+
+/// How long a frame takes while a reply streams into a long chat. On its own it only checks that the
+/// words arrive; for the times: `MDOW_BENCH=1 tools/test.sh mdow.bench_companion_frame --release`.
+test "bench_companion_frame" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let timed = std.sys.Env.var("MDOW_BENCH").is_some()
+        let turns: Vec<u64> = if timed { [1u64, 20u64, 100u64] } else { [2u64] }
+        for n in turns {
+            let r = settings_rig(false, 1100.0, 800.0, .Retina2x, ["parity/docs/README.md"])?
+            defer r.close()
+            r.update { mut _, mut s, mut _ => s.companion.bench_transcript(n) }
+            for _ in 0..10 { r.frame(1.0 / 60.0) }
+            let took: Vec<u64> = []
+            for _ in 0..60 {
+                r.update { mut _, mut s, mut _ => s.companion.bench_word() }
+                let began = std.sys.Clock.now()
+                r.frame(1.0 / 60.0)
+                took.push(std.sys.Clock.now() - began)
+            }
+            took.sort()
+            if timed { std.sys.Stdio.eprintln("$n turns: median ${took[30] / 1000} us, worst ${took[59] / 1000} us a frame") }
+            let c: view companion.conversation.Conversation = r.state().companion.conversation
+            let .Text(t) = c.messages[c.messages.len() - 1].parts[0] else { assert false; return }
+            assert t.ends_with("word word ")
+            // It followed them down.
+            let list: view kit.Rows = r.state().companion_panel.list
+            assert list.total() - list.view_height() - list.offset() < 1.0
+        }
+    }
+}
