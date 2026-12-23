@@ -788,6 +788,12 @@ pub fn Runner.find_slot<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: Wi
     find_live(r, id)
 }
 
+/// Adds a window. `take_slot` may not allocate, so the room it needs in `aside` is made here.
+priv fn push_slot<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, move lw: ui.app.WindowSlot<WinId, Msg>) {
+    r.live.push(move lw)
+    r.aside.reserve(r.live.len() - 1u64)
+}
+
 /// Internal to `@inline` `Runner` helpers: moves `ix` out without allocating so a caller can
 /// pass `mut lw.sh` or `mut lw.session.scene.draft` without indexing; pair with `restore_slot`.
 @budget(max_heap_allocs: 0)
@@ -945,9 +951,7 @@ pub fn Runner.reconcile_windows<WinId: std.Copy + std.Eq, Msg>(mut r: ui.app.Run
                     apply_initial_props(mut lw, r.fonts)
                     let open_now = sample_host_clock(mut r)
                     if open_now > 0u64 { lw.session.sync_clock(open_now) }
-                    r.live.push(move lw)
-                    // `take_slot` may not allocate.
-                    r.aside.reserve(r.live.len() - 1u64)
+                    push_slot(mut r, move lw)
                     r.had_any_window = true
                     r.quit_fired = false
                 }

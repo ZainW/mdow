@@ -116,7 +116,7 @@ priv fn add_headless(
         lw.title_bytes.push(title.byte(i))
         i += 1u64
     }
-    r.live.push(move lw)
+    push_slot(mut r, move lw)
     r.had_any_window = true
     seq
 }
