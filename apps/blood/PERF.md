@@ -82,8 +82,8 @@ What we found slow or missing in the compiler, the standard library and the tool
   caller drain invalidations, scroll changes and deferred pointer leave separately. One more
   draw lets the scrollbar use the heights measured on the previous pass. This saved 431 million
   instructions per long capture.
-- The same Wayland finger gesture covers different distances. `ptr_axis` in `pkg/ui/linux/wayland_linux.c`
-  takes one point per axis unit. Rune `ad90f01` takes 12 in `rune-window/src/unix/wayland/seat/axis.rs`.
-  In a trace of the long scroll, Blood reached row 50 and Rust reached row 535. Compare the two
-  builds of Blood for work on the same pages. Keep the pointer connected between gestures:
-  a new pointer can deliver axis events without a motion event at the intended location.
+- Builds of Blood before `e4b6985` scroll a twelfth as far under two fingers as Rust and later ones:
+  `ptr_axis` in `pkg/ui/linux/wayland_linux.c` took one point per axis unit, Rune takes 12. In a trace
+  of the long scroll, Blood reached row 50 and Rust row 535. Compare scrolling only between builds
+  on the same side of it. Keep the pointer connected between gestures: a new pointer can deliver
+  axis events without a motion event at the intended location.
