@@ -159,9 +159,10 @@ pub fn Rig.pointer_down(mut r: Rig, x: f32, y: f32) needs { std.sys.Fs } {
     r.input(.Down { x, y })
 }
 pub fn Rig.pointer_up(mut r: Rig, x: f32, y: f32) needs { std.sys.Fs } { r.input(.Up { x, y }) }
+/// Scrolls by points, as a touchpad does and Rune's rig.
 pub fn Rig.wheel(mut r: Rig, x: f32, y: f32, dx: f32, dy: f32) needs { std.sys.Fs } {
     r.pointer_move(x, y)
-    r.input(.Wheel { x, y, dx, dy })
+    r.input(.Wheel { x, y, dx, dy, precise: true })
 }
 
 /// Where the element with this key was drawn.
