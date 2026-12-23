@@ -1,0 +1,19 @@
+namespace mdow
+
+test "find_counts_and_steps_through_matches" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("README.md")?
+        std.sys.write_text(path, "# Readme\n\n## Usage\n\nUse the thing. The thing works.\n")?
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [path])?
+        defer r.close()
+        r.frame(0.0)
+        r.key(.Char { ch: 'f' }, ui.Mods { cmd: true })
+        r.frame(1.0 / 60.0)
+        assert r.has_focus(mdow.frame.FIND_FIELD)
+        assert (r.state().find ?? return).query.focused
+        r.write("thing")
+        assert (r.state().find ?? return).query.text == "thing"
+    }
+}

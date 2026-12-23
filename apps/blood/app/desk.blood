@@ -22,6 +22,7 @@ pub struct Desk {
     /// Windows to bring forward, with what the compositor gave for it.
     raise: Vec<(u64, str)> = []
     links: Vec<Link> = []
+    perf: mdow.perf.Perf = mdow.perf.Perf {}
 }
 
 /// A document window's size, where the screen has room.

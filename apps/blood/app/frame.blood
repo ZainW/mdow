@@ -89,7 +89,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
         .More(at) => mdow.popups.more(g, mut s, at)
         .FindEdit(act) => {
             let done = kit.Edited {}
-            if s.find is .Some(f) { done = f.query.apply(move act) }
+            let _ = s.find_mut { mut f => done = f.query.apply(act.clone()) }
             if done.changed { s.find_changed() }
             if !done.copy.is_empty() { tx.copy_text(move done.copy) }
         }
@@ -117,6 +117,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
             if s.sheet is .Some(sheet) { mdow.sheets.view(g, s, sheet, p, size.h, mut v) }
             mdow.zoom.view(g, s, p, mut v)
         }
+        mdow.companion_view.overlay(s, p, mut v)
         if s.popup is .Some(popup) {
             kit.popup_menu(mut v, pal, "popup", "Menu", popup.menu, 0.0) { act => mdow.Msg.Popup(act) }
         }
@@ -287,13 +288,10 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
 
 /// Find, over the top right corner of a pane `width` wide.
 priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette, pal: kit.Pal, mut v: ui.View<mdow.Msg>) {
-    v.row("find-bar", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 10.0, right: 14.0 } }) { mut v =>
+    v.row("find-bar", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 10.0 - kit.RING, right: 14.0 - kit.RING } }) { mut v =>
         let wide = std.num.clamp(width - 28.0, 160.0, 380.0)
-        let bar = v.style(ui.Style {
-            bg: .Some(p.elevated), radius: p.r(6.0), border_w: 1.0, border: .Some(p.float_line())
-            shadow_dy: 4.0, shadow_blur: 8.0, shadow_alpha: if p.flat() { 0.0 } else if p.dark { 0.42 } else { 0.16 }
-        })
-        v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(36.0), gap: 4.0, align: .Center, style: bar, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        let bar = v.style(kit.floating(pal, 6.0))
+        v.row("bar", ui.Box { w: .Fixed(wide + kit.RING * 2.0), h: .Fixed(36.0 + kit.RING * 2.0), gap: 4.0, align: .Center, style: bar, pad: ui.Insets.xy(4.0 + kit.RING, 0.0) }) { mut v =>
             v.name("Find in document")
             let n = f.matches.len()
             let missing = n == 0

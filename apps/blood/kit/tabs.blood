@@ -129,12 +129,13 @@ pub struct TabLook {
     pub radius: f32
 }
 
-/// How far the strip scrolls so tab `i` of `count` is all in view.
-pub fn TabDrag.show(mut d: TabDrag, i: u64, count: u64, available: f32, trailing: bool) {
-    let l = tab_layout(available, count, trailing, d.width_lock)
-    let left = i.to_f32() * (l.width + TAB_GAP)
-    if left < d.scroll { d.scroll = left } else if left + l.width > d.scroll + l.viewport { d.scroll = left + l.width - l.viewport }
-    d.scroll = clamp(d.scroll, 0.0, l.max_scroll)
+/// A strip on the chrome in `p`'s colours.
+pub fn TabLook.on_chrome(p: kit.Pal) -> TabLook {
+    let selected = over(on(p.text, 0.085, p.chrome), p.chrome)
+    TabLook {
+        ground: p.chrome, hover: over(on(p.text, 0.05, p.chrome), p.chrome), selected, lit: over(on(p.text, 0.05, selected), selected)
+        ink: p.text, title: p.tertiary, icon: p.secondary, separator: p.layer(3), attention: p.amber, focus: p.accent, radius: 6.0 * p.round
+    }
 }
 
 /// Mdow's horizontal `TabStrip`: tabs shrink to 112 points, then the strip scrolls. `available` is

@@ -161,13 +161,16 @@ pub fn register_fonts(mut sh: ui.Window, fonts: str, icons: str) -> bool needs {
     for w in 0u8..4u8 {
         for lean in 0u8..2u8 {
             let file = inter(fonts, w, lean == 1u8)
-            ok = face_with(mut sh, FACE_SANS + w + 4u8 * lean, file, w, "") && ok
+            // Inter stands in for what the others lack (`⇧` in Charter), as in Rune.
+            ok = face_with(mut sh, FACE_SANS + w + 4u8 * lean, "$file#fallback", w, "") && ok
             ok = face_with(mut sh, FACE_SANS + 8u8 + w + 4u8 * lean, file, w, "tnum") && ok
             ok = face_with(mut sh, FACE_MONO + w + 4u8 * lean, geist(fonts, w, lean == 1u8), w, CODE_FEATURES) && ok
         }
         let file = charter(fonts, w % 2u8 == 1u8, w >= 2u8)
-        ok = face_with(mut sh, FACE_SERIF + w, file, 0u8, "") && ok
-        ok = face_with(mut sh, FACE_SERIF + 4u8 + w, file, 0u8, "tnum") && ok
+        // The files have one weight each: this only picks what stands in for their missing characters.
+        let weight = 3u8 * (w % 2u8)
+        ok = face_with(mut sh, FACE_SERIF + w, file, weight, "") && ok
+        ok = face_with(mut sh, FACE_SERIF + 4u8 + w, file, weight, "tnum") && ok
     }
     ok = sh.font(FACE_ICONS, icons, 0u8) && ok
     set_reading_fonts(mut sh, fonts, "Charter", "Geist Mono") && ok
@@ -199,7 +202,7 @@ fn body_family(mut sh: ui.Window, fonts: str, family: str) -> bool needs { ui.Wi
             let italic = lean == 1u8
             let spec = if family == "Charter" { charter(fonts, w >= 2u8, italic) }
                 else if family == "Inter" || family == "Inter Variable" { inter(fonts, w, italic) }
-                else if italic { "${family}#italic" } else { family.clone() }
+                else { "${family}${if italic { "#italic" } else { "" }}" }
             let at = FACE_READING + w + 4u8 * lean
             if !face_with(mut sh, at, spec, w, "") || !face_with(mut sh, at + 8u8, spec, w, "tnum") { return false }
         }
@@ -222,8 +225,7 @@ fn code_family(mut sh: ui.Window, fonts: str, family: str) -> bool needs { ui.Wi
             let italic = lean == 1u8
             let spec = if family == "Geist Mono" { geist(fonts, w, italic) }
                 else {
-                    let named = if family == "SystemMono" { "monospace" } else { family.clone() }
-                    if italic { "${named}#italic" } else { named }
+                    "${if family == "SystemMono" { "monospace" } else { family }}${if italic { "#italic" } else { "" }}"
                 }
             if !face_with(mut sh, FACE_CODE + w + 4u8 * lean, spec, w, CODE_FEATURES) { return false }
         }

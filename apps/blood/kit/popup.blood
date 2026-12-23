@@ -7,6 +7,8 @@ pub struct PopupItem {
     pub separator: bool = false
     pub enabled: bool = true
     pub ticked: bool = false
+    /// The rows of the menu it opens; empty for a row that is picked.
+    pub sub: Vec<PopupItem> = []
 }
 
 pub fn PopupItem.new(id: str, title: str) -> PopupItem {
@@ -49,20 +51,44 @@ pub fn PopupMenu.apply(mut menu_: PopupMenu, act: PopupAct) -> PopupDone {
         .Menu(event) => match menu_.state.apply(event, rows) {
             .Nothing => .Nothing
             .Closed => .Closed
-            .Picked(i) => .Picked(menu_.items[i.to_u64()].id.clone())
+            .Picked(i) => if popup_id(menu_.items, i.to_u64()) is .Some(id) { .Picked(id) } else { .Closed }
         }
     }
 }
 
-priv fn popup_rows(menu_: PopupMenu) -> Vec<MenuItem> {
+/// Rows are numbered as they are read, each one's own menu straight after it.
+priv fn popup_size(items: [PopupItem]) -> u64 {
+    let n: u64 = 0
+    for item in items { n += 1 + popup_size(item.sub) }
+    n
+}
+
+priv fn popup_id(items: [PopupItem], n: u64) -> Option<str> {
+    let left = n
+    for item in items {
+        if left == 0 { return .Some(item.id.clone()) }
+        left -= 1
+        let inside = popup_size(item.sub)
+        if left < inside { return popup_id(item.sub, left) }
+        left -= inside
+    }
+    .None
+}
+
+priv fn popup_rows(menu_: PopupMenu) -> Vec<MenuItem> { popup_level(menu_.items, 0) }
+
+priv fn popup_level(items: [PopupItem], from: u64) -> Vec<MenuItem> {
     let rows: Vec<MenuItem> = []
-    let ticks = menu_.items.any { item => item.ticked }
-    for i in 0..menu_.items.len() {
-        let item = menu_.items[i]
+    let ticks = items.any { item => item.ticked }
+    let n = from
+    for i in 0..items.len() {
+        let item: view PopupItem = items[i]
         rows.push(MenuItem {
-            id: i.to_u32(), title: item.title.clone(), icon: popup_symbol(item.symbol),
+            id: n.to_u32(), title: item.title.clone(), icon: popup_symbol(item.symbol)
             rule: item.separator, enabled: item.enabled, tickable: ticks && item.symbol.is_empty(), ticked: item.ticked
+            sub: popup_level(item.sub, n + 1)
         })
+        n += 1 + popup_size(item.sub)
     }
     move rows
 }

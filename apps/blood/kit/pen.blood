@@ -58,13 +58,18 @@ fn RowText.link_at(t: kit.RowText, px: f32, py: f32) -> Option<u32> {
 }
 
 /// Whether there are words at `(px, py)`, rather than the room beside or under them.
-fn RowText.covers(t: kit.RowText, px: f32, py: f32) -> bool { py >= 0.0 && py < t.laid.tall && px >= 0.0 && px <= t.laid.width + 1.0 }
+fn RowText.covers(t: kit.RowText, px: f32, py: f32) -> bool { py >= 0.0 && py < t.laid.tall && px >= 0.0 && px <= t.laid.right + 1.0 }
 
 /// The colours of what lies over a page's texts.
 @derive(Copy)
 pub struct PageInk {
     /// Behind selected words.
     pub selection: ui.Color
+    /// The selection as it is written and the ground texts are on: `Over.sel_written`, `.ground`.
+    pub selecting: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    pub ground: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    /// How round chips and matches are: `Over.radius`.
+    pub radius: f32 = 4.0
     /// Behind a find match, and the words on it.
     pub hit: ui.Color
     pub hit_ink: ui.Color
@@ -95,6 +100,8 @@ pub struct Pen {
 
 /// How many texts the row has so far: the number the next one gets.
 pub fn Pen.count(pen: kit.Pen) -> u64 { pen.next.to_u64() }
+/// Texts are drawn on `ground` from here on, which is opaque. Returns what they were on.
+pub fn Pen.on(mut pen: kit.Pen, ground: ui.Color) -> ui.Color { std.mem.replace(mut pen.ink.ground, ground) }
 /// Counts `n` texts that aren't drawn as text: a closed part's, a formula drawn as a picture.
 pub fn Pen.skip(mut pen: kit.Pen, n: u64) { pen.next += n.to_u32() }
 
@@ -201,17 +208,18 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
         pen.current = .Some((pen.name, index, laid.rows[line].top, laid.rows[line].h))
     }
     let over = kit.Over {
-        sel, sel_color: pen.ink.selection, hit_color: pen.ink.hit, current_color: pen.ink.current
+        sel, sel_color: pen.ink.selection, sel_written: pen.ink.selecting, ground: pen.ink.ground, radius: pen.ink.radius, hit_color: pen.ink.hit, current_color: pen.ink.current
         hit_ink: pen.ink.hit_ink, current_ink: pen.ink.current_ink
     }
     let id = ui.Id.none()
-    v.col(key, ui.Box { w: .Fixed(if wrap.single { std.num.max<f32>(laid.width, wrap.width) } else { wrap.width }), h: .Fixed(laid.tall) }) { mut v =>
+    v.stack(key, ui.Box { w: .Fixed(if wrap.single { std.num.max<f32>(laid.width, wrap.width) } else { wrap.width }), h: .Fixed(laid.tall) }) { mut v =>
         id = v.scope_id()
         if pen.under is .Link(name, i, link) && name == pen.name && i == index {
             let lit: Vec<kit.Span> = []
             for s in spans { lit.push(if s.link == link + 1u32 { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
             paint_over(mut v, text, lit, ty, color, laid, 0.0, 0.0, over, hits)
         } else { paint_over(mut v, text, spans, ty, color, laid, 0.0, 0.0, over, hits) }
+        objects_of(mut v, spans, laid)
     }
     v.describe(0u8, text)
     id

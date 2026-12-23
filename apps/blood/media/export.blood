@@ -1,0 +1,386 @@
+/// A document as a standalone HTML page in Mdow's light look, for printing and PDF export
+/// through WebKit. Diagrams and formulas go in as SVG, so they stay vector in the PDF.
+namespace media.export
+
+priv fn esc(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn hex(c: ui.Color) -> str {
+    let all = look.to_hex(c)
+    "${all[..7]}"
+}
+
+priv struct Out {
+    priv p: look.Palette
+    priv html: str = ""
+    /// The math font, found once for the page. Without one each formula prints as its source.
+    priv font: Option<media.tex.MathFont>
+    /// Each diagram's source and its SVG, for the ones `diagrams` draws. They're drawn before the
+    /// page is written: Blood doesn't hand a callback down a function that calls itself, and the
+    /// blocks are written by one.
+    priv drawn: Map<str, str>
+}
+
+/// The bytes a `file://` URL keeps as they are in a segment of its path: all but controls, space,
+/// `"#<>?^`{}/%\|` and what isn't ASCII, as rune-url has it.
+priv fn kept(b: u8) -> bool {
+    if b < 0x21 || b >= 0x7f { return false }
+    !(b == '"' || b == '#' || b == '<' || b == '>' || b == '?' || b == '^' || b == '`' || b == '{' || b == '}' || b == '/'
+        || b == '%' || b == '\\' || b == '|')
+}
+
+priv const HEX: [u8; 16] = b"0123456789ABCDEF"
+
+/// An absolute path as a `file://` URL: rune-url's `Url::from_file_path` on Unix. None for a
+/// path that isn't absolute.
+priv fn file_url(path: str) -> Option<str> {
+    if path.len() == 0 || path.byte(0) != '/' { return .None }
+    let segments: Vec<str> = []
+    let from: u64 = 1
+    loop {
+        let to = from
+        while to < path.len() && path.byte(to) != '/' {
+            if path.byte(to) == 0 { return .None }
+            to += 1
+        }
+        let last = to == path.len()
+        let segment = path[from..to]
+        if segment == "." {
+            if last { segments.push("") }
+        } else if segment == ".." {
+            let _ = (try segments.pop())
+            if last { segments.push("") }
+        } else {
+            let out = ""
+            for i in from..to {
+                let b = path.byte(i)
+                if kept(b) {
+                    out.push_scalar(b.to_u32())
+                } else {
+                    out.push("%")
+                    out.push_scalar(HEX[(b >> 4).to_u64()].to_u32())
+                    out.push_scalar(HEX[(b & 15).to_u64()].to_u32())
+                }
+            }
+            segments.push(out)
+        }
+        if last { break }
+        from = to + 1
+    }
+    if segments.is_empty() { segments.push("") }
+    let url = "file://"
+    for s in segments {
+        url.push("/")
+        url.push(s)
+    }
+    .Some(url)
+}
+
+priv fn image_url(src: doc.ImageSrc) -> Option<str> {
+    match src {
+        .File(p) => file_url(p)
+        .Remote(u) => .Some(u.clone())
+        .Missing => .None
+    }
+}
+
+priv fn inlines(mut o: Out, list: [doc.Inline]) {
+    for i in list {
+        match i {
+            .Text(t) => o.html.push(esc(t))
+            .Code(c) => o.html.push("<code>${esc(c)}</code>")
+            .Strong(c) => wrap(mut o, "strong", c)
+            .Emph(c) => wrap(mut o, "em", c)
+            .Strike(c) => wrap(mut o, "del", c)
+            .Underline(c) => wrap(mut o, "u", c)
+            .Mark(c) => wrap(mut o, "mark", c)
+            .Sup(c) => wrap(mut o, "sup", c)
+            .Sub(c) => wrap(mut o, "sub", c)
+            .Link { url, children } => {
+                o.html.push("<a href=\"${esc(url)}\">")
+                inlines(mut o, children)
+                o.html.push("</a>")
+            }
+            .Image { src, alt } => {
+                if image_url(src) is .Some(url) {
+                    o.html.push("<img src=\"${esc(url)}\" alt=\"${esc(alt)}\">")
+                }
+            }
+            .Break => o.html.push("<br>")
+            .Math(tex) => math(mut o, tex, false)
+            .FootnoteRef(label) => {
+                let l = esc(label)
+                o.html.push("<sup class=\"fn\"><a href=\"#fn-${l}\">${l}</a></sup>")
+            }
+        }
+    }
+}
+
+priv fn wrap(mut o: Out, tag: str, children: [doc.Inline]) {
+    o.html.push("<${tag}>")
+    inlines(mut o, children)
+    o.html.push("</${tag}>")
+}
+
+priv fn math(mut o: Out, tex: str, display: bool) {
+    let size: f32 = if display { 15.0 } else { 12.0 }
+    let color = hex(o.p.text)
+    let made: Result<(str, f32), str> = if o.font is .Some(font) { media.math_svg(font, tex, color, size, display) } else { .Err("No math font") }
+    match made {
+        .Ok(pair) => {
+            if display {
+                o.html.push("<div class=\"math\">${pair.0}</div>")
+            } else {
+                let depth = std.text.fmt_f32_fixed_ties_even(pair.1, 2)
+                o.html.push("<span class=\"imath\" style=\"vertical-align:-${depth}pt\">${pair.0}</span>")
+            }
+        }
+        .Err(_) => o.html.push("<code>${esc(tex)}</code>")
+    }
+}
+
+/// `text` from `from` to `to`, escaped.
+priv fn piece(text: str, from: u64, to: u64) -> str {
+    let cut: str = "${text[from..to]}"
+    esc(cut)
+}
+
+priv fn code(mut o: Out, lang: str, text: str) {
+    let spans = look.highlight(lang, text)
+    let at: u64 = 0
+    o.html.push("<pre><code>")
+    for s in spans {
+        let start = s.start.to_u64()
+        let end = s.end.to_u64()
+        if start > at { o.html.push(piece(text, at, start)) }
+        match o.p.token(s.tok) {
+            .Some(c) => o.html.push("<span style=\"color:${hex(c)}\">${piece(text, start, end)}</span>")
+            .None => o.html.push(piece(text, start, end))
+        }
+        at = end
+    }
+    let rest = std.num.min(at, text.len())
+    o.html.push(piece(text, rest, text.len()))
+    o.html.push("</code></pre>")
+}
+
+priv fn list(mut o: Out, l: doc.List) {
+    let tag = if l.ordered { "ol" } else { "ul" }
+    if l.ordered && l.start != 1 {
+        o.html.push("<ol start=\"${l.start}\">")
+    } else {
+        o.html.push("<${tag}>")
+    }
+    for item in l.items {
+        match item.task {
+            .Some(done) => {
+                let mark = if done { "☑" } else { "☐" }
+                o.html.push("<li class=\"task\"><span class=\"box\">${mark}</span>")
+            }
+            .None => o.html.push("<li>")
+        }
+        blocks(mut o, item.blocks)
+        o.html.push("</li>")
+    }
+    o.html.push("</${tag}>")
+}
+
+/// Column `i`'s alignment as a cell's style.
+priv fn align(t: doc.Table, i: u64) -> str {
+    if i >= t.aligns.len() { return "" }
+    match t.aligns[i] {
+        .Center => " style=\"text-align:center\""
+        .Right => " style=\"text-align:right\""
+        _ => ""
+    }
+}
+
+priv fn table(mut o: Out, t: doc.Table) {
+    o.html.push("<table>")
+    if !t.head.is_empty() {
+        o.html.push("<thead><tr>")
+        for i in 0..t.head.len() {
+            o.html.push("<th${align(t, i)}>")
+            inlines(mut o, t.head[i])
+            o.html.push("</th>")
+        }
+        o.html.push("</tr></thead>")
+    }
+    o.html.push("<tbody>")
+    for row in t.rows {
+        o.html.push("<tr>")
+        for i in 0..row.len() {
+            o.html.push("<td${align(t, i)}>")
+            inlines(mut o, row[i])
+            o.html.push("</td>")
+        }
+        o.html.push("</tr>")
+    }
+    o.html.push("</tbody></table>")
+}
+
+priv fn blocks(mut o: Out, all: [doc.Block]) {
+    let i: u64 = 0
+    while i < all.len() {
+        match all[i] {
+            .Heading { level, inlines: words, slug } => {
+                o.html.push("<h${level} id=\"${esc(slug)}\">")
+                inlines(mut o, words)
+                o.html.push("</h${level}>")
+            }
+            .Paragraph(words) => {
+                o.html.push("<p>")
+                inlines(mut o, words)
+                o.html.push("</p>")
+            }
+            .Code(chunk) => {
+                // Long blocks are split into rows; print each block once, whole.
+                if chunk.part is .Whole | .First { code(mut o, chunk.source.lang, chunk.source.text) }
+            }
+            .Mermaid(source) => {
+                let svg: Option<str> = if (try o.drawn.get(source)) is .Ok(made) { .Some("${made}") } else { .None }
+                match svg {
+                    .Some(svg) => o.html.push("<div class=\"diagram\">${svg}</div>")
+                    .None => code(mut o, "mermaid", source)
+                }
+            }
+            .Math(tex) => math(mut o, tex, true)
+            .Quote(c) => {
+                o.html.push("<blockquote>")
+                blocks(mut o, c)
+                o.html.push("</blockquote>")
+            }
+            .Alert(kind, title, c) => {
+                let (color, label) = o.p.alert(kind)
+                let shown = hex(color)
+                let named: str = match title {
+                    .Some(t) => if t == "•" { "" } else if !t.is_empty() { esc(t) } else { label.clone() }
+                    .None => label.clone()
+                }
+                o.html.push("<div class=\"alert\" style=\"border-color:${shown}\"><div class=\"alert-title\" style=\"color:${shown}\">${named}</div>")
+                blocks(mut o, c)
+                o.html.push("</div>")
+            }
+            .List(l) => list(mut o, l)
+            .Definitions(defs) => {
+                o.html.push("<dl>")
+                for def in defs {
+                    o.html.push("<dt>")
+                    inlines(mut o, def.term)
+                    o.html.push("</dt>")
+                    for details in def.details {
+                        o.html.push("<dd>")
+                        blocks(mut o, details)
+                        o.html.push("</dd>")
+                    }
+                }
+                o.html.push("</dl>")
+            }
+            .Table(t) => table(mut o, t)
+            .Details { summary, blocks: inside, .. } => {
+                o.html.push("<details open><summary>")
+                inlines(mut o, summary)
+                o.html.push("</summary>")
+                blocks(mut o, inside)
+                o.html.push("</details>")
+            }
+            .Images(images) => {
+                o.html.push("<p class=\"images\">")
+                for image in images {
+                    let .Some(src) = image_url(image.src) else { continue }
+                    o.html.push("<img src=\"${esc(src)}\" alt=\"${esc(image.alt)}\">")
+                }
+                o.html.push("</p>")
+            }
+            .Rule => o.html.push("<hr>")
+            .Footnotes(notes) => {
+                o.html.push("<section class=\"footnotes\"><hr><ol>")
+                for n in notes {
+                    o.html.push("<li id=\"fn-${esc(n.label)}\">")
+                    blocks(mut o, n.blocks)
+                    o.html.push("</li>")
+                }
+                o.html.push("</ol></section>")
+            }
+        }
+        i += 1
+    }
+}
+
+/// Every diagram's source in `blocks`, and in the blocks inside them.
+priv fn sources(all: [doc.Block], mut found: Vec<str>) {
+    for b in all {
+        match b {
+            .Mermaid(source) => found.push(source.clone())
+            .Quote(c) => sources(c, mut found)
+            .Alert(_, _, c) => sources(c, mut found)
+            .List(l) => { for item in l.items { sources(item.blocks, mut found) } }
+            .Definitions(defs) => { for def in defs { for details in def.details { sources(details, mut found) } } }
+            .Details { blocks: inside, .. } => sources(inside, mut found)
+            .Footnotes(notes) => { for n in notes { sources(n.blocks, mut found) } }
+            _ => {}
+        }
+    }
+}
+
+/// The page for `document`, set in `body_family`. Its diagrams are drawn in `style` (the reader's
+/// `diagram.style(p, 16.0, 680.0)` for the light palette), their words measured by `measure` and
+/// broken into lines by `lines`, which only a window can do.
+pub fn html(document: doc.Doc, title: str, body_family: str, style: diagrams.Style, measure: diagrams.Run -> diagrams.Size,
+    lines: diagrams.Run -> Vec<Line>) -> str needs { std.sys.Fs } {
+    let p = look.Palette.get(false)
+    let text = hex(p.text)
+    let secondary = hex(p.secondary)
+    let accent = hex(p.accent)
+    // A page's diagrams light nothing up.
+    let still = style.clone()
+    still.hover = .Off
+    let found: Vec<str> = []
+    sources(document.blocks, mut found)
+    let drawn = Map.new<str, str>()
+    for source in found {
+        if drawn.contains(source) { continue }
+        if (try diagrams.diagram(source, still, measure)) is .Ok(scene) { drawn.insert(source.clone(), render(scene, false, lines)) }
+    }
+    let out = Out { p: move p, font: media.math_font(), drawn: move drawn }
+    blocks(mut out, document.blocks)
+    let page = "<!doctype html><html><head><meta charset=\"utf-8\"><title>${esc(title)}</title><style>\n"
+    page.push("body { font: 11.5pt/1.55 ${body_family}, Charter, Georgia, serif; color: ${text}; background: #fff; margin: 0; }\n")
+    page.push("h1, h2, h3, h4, h5, h6 { line-height: 1.2; margin: 1.4em 0 .5em; break-after: avoid; }\n")
+    page.push("h1 { font-size: 2em } h2 { font-size: 1.45em } h3 { font-size: 1.2em } h4 { font-size: 1.06em } h5, h6 { font-size: 1em }\n")
+    page.push("h6 { color: ${secondary} }\n")
+    page.push("p, ul, ol, blockquote, table, pre, .alert, .diagram, .math { margin: 0 0 .85em }\n")
+    page.push("a { color: ${accent}; text-decoration: none }\n")
+    page.push("code { font: .86em ui-monospace, Menlo, monospace; background: #f1eee8; border-radius: 4px; padding: 0 .2em }\n")
+    page.push("pre { background: #f5f3ed; border: 1px solid #e4e0d8; border-radius: 8px; padding: 10px 12px; white-space: pre-wrap; break-inside: avoid }\n")
+    page.push("pre code { background: none; padding: 0; font-size: .82em }\n")
+    page.push("blockquote { border-left: 3px solid #d9d3c9; padding-left: 14px; margin-left: 0; color: ${secondary} }\n")
+    page.push(".alert { border-left: 3px solid; padding: 8px 14px; background: #f6f5f2; border-radius: 6px; break-inside: avoid }\n")
+    page.push(".alert-title { font: 600 .75em ui-monospace, Menlo, monospace; letter-spacing: .05em; text-transform: uppercase; margin-bottom: 4px }\n")
+    page.push("table { border-collapse: collapse; width: 100%; font-size: .95em }\n")
+    page.push("th, td { padding: 6px 10px; border-bottom: .5px solid #e4e0d8; text-align: left }\n")
+    page.push("th { border-bottom: 1px solid #cfc8bc }\n")
+    page.push("li.task { list-style: none; margin-left: -1.2em } .box { margin-right: .4em } li.task > p:first-of-type { display: inline }\n")
+    page.push("img { max-width: 100% } .images img { margin-right: 6px; vertical-align: bottom }\n")
+    page.push(".diagram, .math { text-align: center; break-inside: avoid } .diagram svg { max-width: 100%; height: auto }\n")
+    page.push(".imath svg { display: inline }\n")
+    page.push("hr { border: 0; border-top: 1px solid #d9d3c9; margin: 1.6em 0 }\n")
+    page.push(".footnotes { font-size: .86em; color: ${secondary} } sup.fn a { font-size: .8em }\n")
+    page.push("mark { background: #ffe79a }\n")
+    page.push("dt { font-weight: 600 } dd { margin: .2em 0 .6em 1.5em }\n")
+    page.push("</style></head><body>${out.html}</body></html>")
+    page
+}
+
+/// Writes the page for `document` to a temporary file and returns its path.
+pub fn write_temp(document: doc.Doc, source: str, body_family: str, style: diagrams.Style, measure: diagrams.Run -> diagrams.Size,
+    lines: diagrams.Run -> Vec<Line>) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let title = document.title ?? data.files.display_name(source)
+    let page = html(document, title, body_family, style, measure, lines)
+    let dir = std.path.join(std.sys.temp_dir(), "mdow-print")
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { return .None }
+    let path = std.path.join(dir, "${std.sys.Process.pid()}.html")
+    if (try std.sys.Fs.write_atomic(path, page)) is .Err(_) { return .None }
+    .Some(path)
+}

@@ -144,7 +144,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             let selected = data.space.trim(s.selection.text())
             if !selected.is_empty() {
                 s.start_find(mut tx)
-                if s.find is .Some(f) { f.query.replace_text(selected) }
+                let _ = s.find_mut { mut f => f.query.replace_text(selected) }
                 s.find_changed()
             }
         }
@@ -245,20 +245,20 @@ priv fn App.start_find(mut s: App, mut tx: Tx) {
     match there {
         .None => s.open_find()
         .Some(pane) if pane != id => {
-            if s.find is .Some(f) { f.pane = id }
+            let _ = s.find_mut { mut f => f.pane = id }
             s.refresh_find()
             s.find_unvisited = true
             let first = s.first_match_from_origin()
-            if s.find is .Some(f) { f.current = first }
+            let _ = s.find_mut { mut f => f.current = first }
         }
         _ => {}
     }
-    if s.find is .Some(f) {
+    let _ = s.find_mut { mut f =>
         f.query.focused = true
         let n = f.query.text.len()
         f.query.set_selection(0, n)
-        tx.focus(mdow.frame.FIND_FIELD, false)
     }
+    tx.focus(mdow.frame.FIND_FIELD, false)
 }
 
 priv fn App.reload_pane(mut s: App, mut g: Shared, id: u64) needs { std.sys.Fs } {

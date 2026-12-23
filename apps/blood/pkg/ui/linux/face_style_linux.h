@@ -14,6 +14,7 @@
 #include FT_MULTIPLE_MASTERS_H
 #include <hb.h>
 #include <hb-ft.h>
+#include "../ui_ime.h"
 
 #define UI_FACE_FEATS 8u
 #define UI_FACE_FEATS_CAP 96u
@@ -24,6 +25,10 @@ typedef struct {
     // The `wght` design coordinate, or 0 to leave the file's default.
     uint16_t     wght;
     bool         oblique;
+    // The face is an italic, or was asked to be.
+    bool         italic;
+    // Registered with `#fallback`: draws what a run's own face lacks, before any system face.
+    bool         fallback;
     uint32_t     nfeat;
     hb_feature_t feats[UI_FACE_FEATS];
     // The features as given, kept so a slot rebound to another file keeps them.
@@ -50,16 +55,20 @@ static inline uint64_t ui_face_style_key(const UiFaceStyle *st) {
     return hv;
 }
 
-// A spec's `#oblique` ending asks for the synthetic slant; answers the spec's length without it.
-static inline uint64_t ui_face_spec_split(const uint8_t *spec, uint64_t len, bool *oblique) {
-    static const char tail[] = "#oblique";
-    uint64_t n = sizeof(tail) - 1u;
-    *oblique = false;
-    if (len > n && memcmp(spec + len - n, tail, (size_t)n) == 0) {
-        *oblique = true;
-        return len - n;
-    }
-    return len;
+// `len` without `tail` when the spec ends in it, setting `*has`.
+static inline uint64_t ui_face_spec_cut(const uint8_t *spec, uint64_t len, const char *tail, bool *has) {
+    uint64_t n = strlen(tail);
+    *has = len > n && memcmp(spec + len - n, tail, (size_t)n) == 0;
+    return *has ? len - n : len;
+}
+
+// What a spec's endings ask for: `#oblique` the synthetic slant, `#italic` an installed family's
+// italic (or that slant when it has none), and `#fallback` after either for the face to stand in
+// for others. Answers the spec's length without them.
+static inline uint64_t ui_face_spec_split(const uint8_t *spec, uint64_t len, bool *oblique, bool *italic, bool *fallback) {
+    len = ui_face_spec_cut(spec, len, "#fallback", fallback);
+    len = ui_face_spec_cut(spec, len, "#italic", italic);
+    return ui_face_spec_cut(spec, len, "#oblique", oblique);
 }
 
 // Comma-separated features as HarfBuzz reads them ("tnum", "-liga", "ss01=1"). False when one
@@ -118,5 +127,62 @@ static inline void ui_face_apply_axes(FT_Library lib, FT_Face face, const UiFace
     if (moved) FT_Set_Var_Design_Coordinates(face, n, coords);
     FT_Done_MM_Var(lib, mm);
 }
+
+// Sets a face to px_q4 quarter pixels and answers what its glyphs are scaled by after: 1, or for
+// a font of bitmaps (colour emoji) the size asked over the nearest one it has. 0 when it can't.
+static inline float ui_face_set_size(FT_Face face, uint32_t px_q4) {
+    if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) == 0) return 1.0f;
+    float want = (float)px_q4 * 0.25f;
+    int best = -1;
+    for (int i = 0; i < face->num_fixed_sizes; i++) {
+        float ppem = (float)face->available_sizes[i].y_ppem / 64.0f;
+        if (!(ppem > 0.0f)) continue;
+        float held = best < 0 ? 0.0f : (float)face->available_sizes[best].y_ppem / 64.0f;
+        if (best < 0 || (held < want ? ppem > held : (ppem >= want && ppem < held))) best = i;
+    }
+    if (best < 0 || FT_Select_Size(face, best) != 0) return 0.0f;
+    return want / ((float)face->available_sizes[best].y_ppem / 64.0f);
+}
+
+static inline bool ui_is_rtl(uint32_t c) { return (c >= 0x0590u && c <= 0x08FFu) || (c >= 0xFB1Du && c <= 0xFDFFu) || (c >= 0xFE70u && c <= 0xFEFCu); }
+
+// A monospaced face's cell in pixels, for a character at 'at' that another face draws: 0 when the
+// face isn't monospaced, or the letter joins its neighbours.
+static inline float ui_face_cell(FT_Face own, const uint8_t *s, uint32_t len, uint32_t at) {
+    if (!FT_IS_FIXED_WIDTH(own) || ui_is_rtl(ui_utf8_scalar_at(s, len, at))) return 0.0f;
+    FT_UInt space = FT_Get_Char_Index(own, ' ');
+    if (!space || FT_Load_Glyph(own, space, FT_LOAD_NO_HINTING) != 0) return 0.0f;
+    return (float)own->glyph->advance.x / 64.0f;
+}
+
+// An advance brought to whole cells: two for an ideograph, a syllable or an emoji, which all but
+// fill them, and one for any other sign however wide it is.
+static inline float ui_face_celled(float adv, float cell, uint32_t cp) {
+    if (!(cell > 0.0f) || !(adv > 0.0f)) return adv;
+    bool wide = (cp >= 0x1100u && cp <= 0x115Fu) || (cp >= 0x2E80u && cp <= 0xA4CFu) || (cp >= 0xAC00u && cp <= 0xD7A3u) ||
+                (cp >= 0xF900u && cp <= 0xFAFFu) || (cp >= 0xFE30u && cp <= 0xFE6Fu) || (cp >= 0xFF00u && cp <= 0xFF60u) || cp >= 0x20000u;
+    return wide || adv >= cell * 1.9f ? cell * 2.0f : cell;
+}
+
+// Which font a stretch of a run is shaped with.
+#define UI_NO_FALLBACK 0xFFFFFFFFu
+typedef struct {
+    uint32_t end;
+    // The run's own face, or a slot ui_text_fallback answered.
+    uint32_t slot;
+} UiStretch;
+
+// The bytes from 'at' on that one face draws, for a run in slot 'face' set in 'own'
+// (text_linux.c): the face's own, or the slot of one that has what it lacks.
+typedef struct UiText UiText;
+UiStretch ui_text_stretch(UiText *t, uint32_t face, hb_font_t *own, const uint8_t *s, uint32_t len, uint32_t at);
+// Emoji and the letters of formulas are drawn from a face of their own whatever the run's has, and
+// make room for it in their line. ui_text_route answers which of the two a slot is, or 0.
+#define UI_ROUTE_EMOJI 1u
+#define UI_ROUTE_MATHS 2u
+uint32_t ui_text_route(const UiText *t, uint32_t slot);
+uint32_t ui_text_route_slot(UiText *t, uint32_t route);
+// The font file and style of a slot ui_text_stretch answered.
+const char *ui_text_slot_file(const UiText *t, uint32_t slot, int *index, const UiFaceStyle **st);
 
 #endif
