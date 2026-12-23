@@ -605,7 +605,7 @@ static bool paint_can(const Paint *p) {
 #define PAINT_THREADS 3u
 #endif
 
-// A frame being painted, which its helpers may outlive: on a busy computer one can start after the
+// A frame being painted, which its helpers may outlive: on a busy computer one can wake after the
 // last band is taken, and the frame doesn't wait for it.
 typedef struct {
     Paint           p;
@@ -643,14 +643,74 @@ static void paint_bands(PaintJob *job) {
     }
 }
 
+// The threads that help with frames, from before the first until the card draws them. They have to be
+// there before the card's driver is loaded: glibc starts no thread while it loads a library, and the
+// first frame would wait for all of the driver.
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;
+    pthread_t       threads[PAINT_THREADS - 1u];
+    uint32_t        n;
+    // The frame being painted, and how many there were.
+    PaintJob       *job;
+    uint32_t        frames;
+    bool            ended;
+} PaintCrew;
+
 static void *paint_help(void *arg) {
-    paint_bands(arg);
-    paint_let_go(arg);
+    PaintCrew *c = arg;
+    uint32_t seen = 0u;
+    pthread_mutex_lock(&c->mu);
+    for (;;) {
+        while (!c->ended && (c->frames == seen || !c->job)) pthread_cond_wait(&c->cv, &c->mu);
+        if (c->ended) break;
+        seen = c->frames;
+        PaintJob *job = c->job;
+        atomic_fetch_add_explicit(&job->refs, 1u, memory_order_relaxed);
+        pthread_mutex_unlock(&c->mu);
+        paint_bands(job);
+        paint_let_go(job);
+        pthread_mutex_lock(&c->mu);
+    }
+    pthread_mutex_unlock(&c->mu);
     return NULL;
 }
 
-// Paints the frame into p->px. False when there's no memory for it.
-static bool paint_frame(const Paint *p) {
+static void paint_crew_open(PaintCrew *c) {
+    pthread_mutex_init(&c->mu, NULL);
+    pthread_cond_init(&c->cv, NULL);
+}
+
+// Starts the threads, with the signals of the thread that calls.
+static void paint_crew_start(PaintCrew *c) {
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) return;
+    (void)pthread_attr_setstacksize(&attr, PAINT_STACK);
+    while (c->n < PAINT_THREADS - 1u && pthread_create(&c->threads[c->n], &attr, paint_help, c) == 0) c->n++;
+    pthread_attr_destroy(&attr);
+}
+
+// Once nothing starts them any more, and no frame is being painted.
+static void paint_crew_close(PaintCrew *c) {
+    pthread_mutex_lock(&c->mu);
+    c->ended = true;
+    pthread_cond_broadcast(&c->cv);
+    pthread_mutex_unlock(&c->mu);
+    for (uint32_t i = 0; i < c->n; i++) pthread_join(c->threads[i], NULL);
+    pthread_cond_destroy(&c->cv);
+    pthread_mutex_destroy(&c->mu);
+}
+
+static void paint_give(PaintCrew *c, PaintJob *job) {
+    pthread_mutex_lock(&c->mu);
+    c->job = job;
+    if (job) { c->frames++; pthread_cond_broadcast(&c->cv); }
+    pthread_mutex_unlock(&c->mu);
+}
+
+// Paints the frame into p->px, with the crew's help if there is one. False when there's no memory for
+// it.
+static bool paint_frame(const Paint *p, PaintCrew *crew) {
     pthread_once(&g_paint_once, paint_init);
     PaintJob *job = calloc(1, sizeof(PaintJob));
     if (!job) return false;
@@ -659,28 +719,12 @@ static bool paint_frame(const Paint *p) {
     atomic_init(&job->refs, 1u);
     pthread_mutex_init(&job->mu, NULL);
     pthread_cond_init(&job->all, NULL);
-    pthread_attr_t attr;
-    bool set = pthread_attr_init(&attr) == 0;
-    if (set) {
-        (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        (void)pthread_attr_setstacksize(&attr, PAINT_STACK);
-        sigset_t none, was;
-        sigfillset(&none);
-        pthread_sigmask(SIG_SETMASK, &none, &was);
-        for (uint32_t i = 1u; i < PAINT_THREADS && i < job->bands; i++) {
-            pthread_t help;
-            atomic_fetch_add_explicit(&job->refs, 1u, memory_order_relaxed);
-            if (pthread_create(&help, &attr, paint_help, job) == 0) continue;
-            atomic_fetch_sub_explicit(&job->refs, 1u, memory_order_relaxed);
-            break;
-        }
-        pthread_sigmask(SIG_SETMASK, &was, NULL);
-        pthread_attr_destroy(&attr);
-    }
+    if (crew) paint_give(crew, job);
     paint_bands(job);
     pthread_mutex_lock(&job->mu);
     while (atomic_load_explicit(&job->done, memory_order_acquire) < job->bands) pthread_cond_wait(&job->all, &job->mu);
     pthread_mutex_unlock(&job->mu);
+    if (crew) paint_give(crew, NULL);
     paint_let_go(job);
     return true;
 }

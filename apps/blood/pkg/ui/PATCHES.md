@@ -351,6 +351,9 @@ Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the fi
 - `paint_can` says which frames it paints: plain rectangles with their corners, borders and shadows,
   and letters. Strokes, pictures, triangles, colour glyphs, letters on the move, scales under 1 and
   very large shadows make a frame wait for the card, as every frame did.
+- glibc starts no thread while another loads a library, so whoever starts one while the drivers load
+  waits for all of them. The painter's helpers (`PaintCrew`) are there before, and end at the
+  hand-over. An app that needs a thread for its first frame starts it before `blood_ui_warm_up`.
 - The hand-over is in the window's poll (`settle_gpu`): the card draws the frame that's on the screen
   again, and no page is attached after that.
 - With no card for the window it closes, and `blood_ui_cardless` tells why. A painted page isn't

@@ -89,21 +89,7 @@ typedef struct {
     bool     shown;
 } Kept;
 
-// A card being made ready on a thread of its own, from before its window is there until it can draw
-// in it. The thread writes the renderer's card fields (instance to alpha_mode, but the images) and
-// nothing else of it; the presenting thread leaves those alone until it has joined the thread.
-typedef struct {
-    pthread_t       thread;
-    pthread_mutex_t mu;
-    pthread_cond_t  cv;
-    // Under 'mu'. The presenting thread's: the renderer's window is there, or there will be none.
-    bool            windowed, ended;
-    // The thread's: whether a card can draw in the window, which may be known before it's looked
-    // for (sure_driver), and in the end whether this one will.
-    bool            looked, found, done, ok;
-    void          (*ready)(void *ctx);
-    void           *ctx;
-} Warm;
+typedef struct Warm Warm;
 
 struct UiGpu {
     // NULL once the card is this thread's to use.
@@ -710,6 +696,24 @@ static bool build_card(UiGpu *g) {
 
 // ---- A card made ready while its window opens ---------------------------------------------------
 
+// A card being made ready on a thread of its own, from before its window is there until it can draw
+// in it. The thread writes the renderer's card fields (instance to alpha_mode, but the images) and
+// nothing else of it; the presenting thread leaves those alone until it has joined the thread.
+struct Warm {
+    pthread_t       thread;
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;
+    // Under 'mu'. The presenting thread's: the renderer's window is there, or there will be none.
+    bool            windowed, ended;
+    // The thread's: whether a card can draw in the window, which may be known before it's looked
+    // for (sure_driver), and in the end whether this one will.
+    bool            looked, found, done, ok;
+    void          (*ready)(void *ctx);
+    void           *ctx;
+    // Helps to paint frames until then.
+    PaintCrew       crew;
+};
+
 // Whether Mesa's Vulkan driver 'name' is where every distribution puts it.
 static bool has_driver(const char *name) {
     static const char *const dirs[] = { "/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d" };
@@ -767,6 +771,7 @@ static const char *sure_driver(void) {
 static void *warm_main(void *arg) {
     UiGpu *g = arg;
     Warm *w = g->warm;
+    paint_crew_start(&w->crew);
     const char *driver = sure_driver();
     if (driver) {
         pthread_mutex_lock(&w->mu);
@@ -807,6 +812,7 @@ static UiGpu *new_gpu(void) {
 }
 
 static void free_warm(UiGpu *g) {
+    paint_crew_close(&g->warm->crew);
     pthread_cond_destroy(&g->warm->cv);
     pthread_mutex_destroy(&g->warm->mu);
     free(g->warm);
@@ -829,7 +835,8 @@ void ui_gpu_warm(void) {
 #endif
     pthread_mutex_init(&g->warm->mu, NULL);
     pthread_cond_init(&g->warm->cv, NULL);
-    // Signals stay the program's: this thread, and the driver's own that it starts, take none.
+    paint_crew_open(&g->warm->crew);
+    // Signals stay the program's: this thread, and those it and the driver start, take none.
     sigset_t all, was;
     sigfillset(&all);
     pthread_sigmask(SIG_SETMASK, &all, &was);
@@ -1573,7 +1580,7 @@ static uint64_t paint_window(UiGpu *g, const Frame *frame) {
     if (g->post_next || !paint_can(&p)) return 0;
     p.px = g->window.page(g->window.ctx, p.w, p.h);
     if (!p.px) return 0;
-    if (!paint_frame(&p)) return 0;
+    if (!paint_frame(&p, &g->warm->crew)) return 0;
     // Where no card can ever draw this window, it mustn't be on the screen at all.
     if (!card_found(g) || !g->window.show(g->window.ctx)) return 0;
     g->painted = *frame;
