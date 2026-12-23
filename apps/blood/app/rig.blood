@@ -86,8 +86,12 @@ fn Rig.step(mut r: Rig) needs { ui.WindowHost, std.sys.Fs } {
 
 /// Draws the frame `secs` after the last.
 pub fn Rig.frame(mut r: Rig, secs: f64) needs { ui.WindowHost, std.sys.Fs, Work } {
-    // Rounded: cut short, a capture a nanosecond before its end would step by nothing for ever.
-    r.now += std.f64.round(secs * 1.0e9).to_u64()
+    r.frame_at(r.now + (secs * 1.0e9 + 0.5).to_u64())
+}
+
+/// Draws the frame at `now`, in nanoseconds.
+pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.now = now
     let tx = r.tx()
     r.wake = .None
     if r.desk.find(r.id) is .Some(i) && r.desk.windows[i].poll(mut r.desk.shared, tx.now, mut tx) { r.scene.invalidate() }
