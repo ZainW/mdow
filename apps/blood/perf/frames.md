@@ -172,6 +172,26 @@ In the long capture profile, 48% of main-thread samples included wgpu-native,
 14% included Markdown parsing and 6% included `write_png`. Renderer startup was outside
 the scope of this work.
 
+## Isolating the changes on the same sources
+
+These separate offscreen replays compare `856689d` with the optimizations on that revision,
+`ff8931f`. Each cell gives median Minstr and the range over five interleaved pairs. All
+seven output pairs matched. The first five scripts produced scene trees and the last two
+produced PNGs. Counts include the whole process.
+
+| Replay | Unoptimized | Optimized | Saved |
+| --- | ---: | ---: | ---: |
+| Long, 40 wheel events | 11596.89 (11596.00–11917.82) | 1983.44 (1983.12–1983.67) | 82.90% |
+| Features, 40 wheel events | 1369.31 (1369.20–1369.54) | 1276.24 (1276.03–1276.48) | 6.80% |
+| README, 64 pointer moves | 784.38 (784.27–784.53) | 768.92 (768.78–769.07) | 1.97% |
+| Long, two zoom cycles | 3311.43 (3310.64–3311.86) | 815.96 (815.57–816.72) | 75.36% |
+| Long, type `gauge` | 4438.17 (4437.64–4439.54) | 1039.25 (1039.13–1039.71) | 76.58% |
+| Long capture | 6317.40 (6315.57–6319.73) | 695.93 (695.82–696.08) | 88.98% |
+| README capture | 653.45 (653.26–653.98) | 537.62 (537.42–537.80) | 17.73% |
+
+The pointer replay has no live window or zero-distance glide. Its small saving leaves
+the higher live hover cost against `base` unexplained.
+
 ## Correctness and stopping point
 
 All 68 PNGs and JSON trees matched byte for byte against each build's unoptimized parent
