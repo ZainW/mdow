@@ -1,4 +1,4 @@
-/// Mrow's controls: the buttons of `components.rs`, and the rune-kit pieces Mrow draws with
+/// Mdow's controls: the buttons of `components.rs`, and the rune-kit pieces Mdow draws with
 /// (keycaps, pills, chips, a switch, a checkbox, the segmented control, a disclosure head, the
 /// spinner, skeletons, the progress bar, rules). Every control here is a Tab stop pressed by
 /// Return and Space, shows the focus ring only when the keyboard put focus on it, and tells a
@@ -113,7 +113,7 @@ pub fn keycaps<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, caps: [str], edge
     }
 }
 
-/// A count in a pill `size` tall: rune-kit's `Badge` as Mrow shapes it.
+/// A count in a pill `size` tall: rune-kit's `Badge` as Mdow shapes it.
 pub fn pill<Msg>(mut v: ui.View<Msg>, key: str, count: str, size: f32, fill: ui.Color, ink: ui.Color) {
     let ty = kit.sans(11.0, kit.SEMIBOLD).tabular()
     let w = std.num.max<f32>(std.f32.ceil(width_of(mut v, count, ty)) + 8.0, size)

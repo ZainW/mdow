@@ -1,4 +1,4 @@
-/// Menus Mrow draws itself: `popup.rs`'s `PopupMenu` on rune-kit's `Menu` surface. Rows with
+/// Menus Mdow draws itself: `popup.rs`'s `PopupMenu` on rune-kit's `Menu` surface. Rows with
 /// ticks, shortcuts and submenus; the arrows, Return, Escape and a typed letter work it.
 namespace kit
 
