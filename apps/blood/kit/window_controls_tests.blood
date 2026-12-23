@@ -127,7 +127,7 @@ test "unhandled native window keys preserve modifiers and auto-repeat" {
 test "the tab strip selects on click and reorders through a real captured drag" {
     let (w, s) = (ui.Scene.new<WindowControlMsg>(380.0, 200.0), WindowControls {})
     controls_step(mut w, s)
-    let id = ui.key("root").child("tabs").child("viewport").child("tablist").child("one")
+    let id = ui.key("root").child("tabs").child("list").child("one")
     let .Some(box) = w.rect_of(id) else { assert false; return }
     let x = box.x + 10.0
     let y = box.y + 10.0
