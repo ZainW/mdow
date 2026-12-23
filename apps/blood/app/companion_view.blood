@@ -74,7 +74,7 @@ fn context(g: mdow.Shared, s: mdow.App) -> companion.Context {
     let name: Option<str> = .None
     if path is .Some(p) {
         name = .Some(data.files.display_name(p))
-        if page && s.here().doc is .Some(d) { name = .Some(d.title()) }
+        if page { name = .Some(s.window_title()) }
     }
     companion.Context { path: move path, name: move name, folder: if page { .None } else { s.tab().folder.clone() }, page }
 }
