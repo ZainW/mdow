@@ -722,6 +722,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
         destroy_shell(s, false);
         return 0uLL;
     }
+    s->handle = handle;
     uint32_t slot = linux_host_slot(handle);
     if (slot < UI_MAX_WINDOWS) {
         pthread_mutex_lock(&g_linux_slot_mu);
@@ -771,6 +772,7 @@ static bool add_peer(void *ptr, void *ctx) {
     if (o == p->self || o->kind != UI_SURFACE_WAYLAND || !o->wl_dpy || atomic_load_explicit(&o->dead, memory_order_acquire)) return false;
     p->fds[p->n++] = (struct pollfd){ .fd = wl_display_get_fd(o->wl_dpy), .events = POLLIN };
     p->fds[p->n++] = (struct pollfd){ .fd = o->wake_fds[0], .events = POLLIN };
+    p->fds[p->n++] = wayland_transfers(o, p->now, &p->timeout);
     if (o->rep_active) {
         int t = ms_until(o->rep_next_ns, p->now);
         if (t < p->timeout) p->timeout = t;
@@ -779,7 +781,7 @@ static bool add_peer(void *ptr, void *ctx) {
 }
 
 // Every window has a connection of its own and the loop sleeps on one of them: what the others wait
-// for (two descriptors each, into `fds`) ends that sleep too, and is read when their turn comes.
+// for ends that sleep too, and is read when their turn comes.
 UI_LINUX_INTERNAL nfds_t linux_peers(LinuxShell *s, struct pollfd *fds, int *timeout) {
     if (*timeout <= 0) return 0u;
     LinuxPeers p = { .self = s, .fds = fds, .now = mono_ns(), .timeout = *timeout };
@@ -862,6 +864,10 @@ static uint64_t drain_inbox(LinuxShell *s, HostEvent *ev_buf, uint64_t ev_cap) {
             ev_buf, written, ev_cap, mono_ns()
         );
     }
+    if (s->activation_event_pending && written < ev_cap) {
+        ev_buf[written++] = (HostEvent){ .kind = UI_EV_ACTIVATION_TOKEN, .t_ns = mono_ns() };
+        s->activation_event_pending = false;
+    }
     pthread_mutex_unlock(&s->mu);
     return written;
 }
@@ -912,7 +918,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
     pthread_mutex_lock(&s->mu);
     bool is_dead = atomic_load_explicit(&s->dead, memory_order_acquire);
     bool repaint_ready = s->repaint_pending && !is_dead && ui_shell_core_is_visible(&s->core) && s->w_pt > 0u && s->h_pt > 0u;
-    bool empty = s->head == s->tail && !s->quit_pending && !repaint_ready;
+    bool empty = s->head == s->tail && !s->quit_pending && !repaint_ready && !s->activation_event_pending;
     bool drive_ticks = linux_live_drive_ticks(s->animating, s->live_frame_limit, s->live_quit_sent, !ui_shell_core_is_visible(&s->core), is_dead);
     pthread_mutex_unlock(&s->mu);
     if (drive_ticks && s->next_tick_ns == 0uLL) s->next_tick_ns = now;
@@ -2354,6 +2360,24 @@ uint64_t blood_ui_take_drop(uint64_t host, uint8_t *out, uint64_t cap) {
     return s && s->kind == UI_SURFACE_WAYLAND ? wayland_take_drop(s, out, cap) : 0u;
 }
 
+void blood_ui_raise(uint64_t host, const uint8_t *token, uint64_t len) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->activation) return;
+    if (len) { wayland_raise(s, token, len); return; }
+    BORROW_SHELL(origin, wayland_activation_origin());
+    if (origin && !origin->dead) (void)wayland_request_activation(origin, host);
+}
+
+uint64_t blood_ui_request_activation_token(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s && !s->dead && s->kind == UI_SURFACE_WAYLAND && wayland_request_activation(s, 0u);
+}
+
+uint64_t blood_ui_take_activation_token(uint64_t host, uint8_t *out, uint64_t cap) {
+    BORROW_SHELL(s, host);
+    return s && s->kind == UI_SURFACE_WAYLAND ? wayland_take_activation_token(s, out, cap) : 0u;
+}
+
 uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
     BORROW_SHELL(s, host);
     if (!s || s->dead || (len > 0uLL && !text) || len > (4uLL * 1024uLL * 1024uLL)) return 0uLL;
@@ -2647,6 +2671,13 @@ uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *fea
     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
 }
 void blood_ui_wait(uint64_t wait_ms) { (void)wait_ms; }
+void blood_ui_raise(uint64_t host, const uint8_t *token, uint64_t len) {
+    (void)host; (void)token; (void)len;
+}
+uint64_t blood_ui_request_activation_token(uint64_t host) { (void)host; return 0u; }
+uint64_t blood_ui_take_activation_token(uint64_t host, uint8_t *out, uint64_t cap) {
+    (void)host; (void)out; (void)cap; return 0u;
+}
 uint64_t blood_ui_take_drop(uint64_t host, uint8_t *out, uint64_t cap) {
     (void)host; (void)out; (void)cap;
     return 0u;

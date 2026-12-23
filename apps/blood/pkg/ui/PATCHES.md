@@ -258,6 +258,16 @@ bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the h
 `View.edit_cursor` marks a custom `on_input` editor as a text field and gives the window the
 caret's local rectangle for input methods. Only the currently focused mark enables composition.
 
+On Wayland, `Window.raise(token)` sends a forwarded XDG activation token to the compositor.
+Pass `""` to request a new token from the last real pointer press or key press, even if it
+occurred in another window. The request uses that window's seat and surface. `Window.activation_token()`
+requests a token for a child launch from the current window's input. If it returns `true`,
+`Shell.on_activation_token(msg)` (or `EV_ACTIVATION_TOKEN` in a raw event loop) signals completion;
+`Window.take_activation_token()` returns the token once, or `None` on denial or a 400 ms timeout.
+One child-launch request can be outstanding per source window. `ui.raise_at`,
+`ui.request_activation_token_at`, and `ui.take_activation_token_at` take `Runner.window_handle(id)`.
+All calls run on the UI thread. The regular Wayland poll delivers replies; no round-trip is used.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't
