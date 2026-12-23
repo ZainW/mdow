@@ -442,7 +442,9 @@ priv fn Talk.catch_up(mut t: Talk) needs { std.sys.Clock } {
     if !t.embedded && (try s.embed()) is .Ok(m) {
         // The registry asks us things before it answers, and by now there's something to tell it.
         t.embedded = true
-        t.embed = t.client.call(m, std.sys.Clock.now(), ANSWER_NS) catch { _ => 0u32 }
+        t.embed = 0
+        // One that can't be sent has no answer to wait for: the connection's end says the rest.
+        if (try t.client.call(m, std.sys.Clock.now(), ANSWER_NS)) is .Ok(id) { t.embed = id }
     }
     t.send(mut s)
     t.server = .Some(move s)
