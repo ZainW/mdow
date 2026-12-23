@@ -5,6 +5,8 @@ pub const IMAGE_ZOOM_KEY: str = "image-preview"
 @derive(Copy, Eq)
 pub struct ZoomView { pub scale: f32 = 1.0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
 
+/// `viewport` is what a picture shows in once it's larger: the window but for its margins, in its
+/// middle.
 @derive(Copy)
 pub struct ZoomBounds {
     pub viewport: ui.Size
@@ -12,11 +14,16 @@ pub struct ZoomBounds {
     pub ratio: f32
 }
 
-pub fn ZoomBounds.measure(viewport: ui.Size, natural: ui.Size) -> ZoomBounds {
-    let w = std.num.max<f32>(viewport.w * 0.94, 1.0)
-    let h = std.num.max<f32>(viewport.h - 88.0, 1.0)
-    let ratio = std.num.min<f32>(1.0, std.num.min<f32>(w / std.num.max<f32>(1.0, natural.w), h / std.num.max<f32>(1.0, natural.h)))
-    ZoomBounds { viewport, fit: ui.Size { w: natural.w * ratio, h: natural.h * ratio }, ratio }
+/// Room over and under the picture, for the controls.
+priv const BAND: f32 = 44.0
+/// The picture's own margin in the viewport when it fits, which it fades out over when it doesn't.
+priv const PAD: f32 = 12.0
+
+pub fn ZoomBounds.measure(window: ui.Size, natural: ui.Size) -> ZoomBounds {
+    let w = std.num.max<f32>(window.w - 2.0 * clamp(window.w * 0.03, 8.0, 36.0), 1.0)
+    let h = std.num.max<f32>(window.h - 2.0 * BAND, 1.0)
+    let ratio = std.num.min<f32>(1.0, std.num.min<f32>(std.num.max<f32>(w - 2.0 * PAD, 1.0) / std.num.max<f32>(1.0, natural.w), std.num.max<f32>(h - 2.0 * PAD, 1.0) / std.num.max<f32>(1.0, natural.h)))
+    ZoomBounds { viewport: ui.Size { w, h }, fit: ui.Size { w: natural.w * ratio, h: natural.h * ratio }, ratio }
 }
 
 @derive(Copy)
@@ -146,7 +153,7 @@ pub fn image_backdrop<Msg>(mut v: ui.View<Msg>, p: kit.Pal, open: bool) {
 /// Draws the full-window overlay. Install it last in the root stack and focus its stable key
 /// when opening; the app handles `Close`, `Previous`, and `Next`.
 pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key: str, label: str, image: ui.ImageId,
-    natural: ui.Size, z: ImageZoom, reduced: bool, wrap: ZoomAct -> Msg) {
+    natural: ui.Size, z: ImageZoom, reduced: bool, tips: kit.Tips, tell: |move kit.TipAct| -> Msg, wrap: ZoomAct -> Msg) {
     let vp = ui.Size { w: v.width(), h: v.height() }
     let b = ZoomBounds.measure(vp, natural)
     let shown = zoom_clamp(z.shown, b)
@@ -167,59 +174,95 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
         v.decorative()
         let w = b.fit.w * shown.scale
         let h = b.fit.h * shown.scale
-        let photo = v.style(ui.Style {
-            offset_x: (vp.w - w) / 2.0 + shown.x, offset_y: (vp.h - h) / 2.0 + shown.y,
-        })
+        let (x, y) = ((b.viewport.w - w) / 2.0 + shown.x, (b.viewport.h - h) / 2.0 + shown.y)
+        let photo = v.style(ui.Style { offset_x: x, offset_y: y })
         // What flies out of the page is the picture itself and the line round it (tagged
         // `photo_key` and `"$photo_key-edge"` there): each takes the other's size on the way.
-        let fly = v.style(ui.Style { radius: 6.0 * shown.scale, transition: .Curve(FLIGHT) })
-        v.stack(photo_key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: photo }) { mut v =>
-            v.on_drag { d =>
-                let kind: ZoomKind = match d.kind {
-                    .Start => .Grab
-                    .Move => .Drag { dx: d.dx, dy: d.dy }
-                    .End | .Cancel => .Release
+        let round = 6.0 * p.round * shown.scale
+        let fly = v.style(ui.Style { radius: round, transition: .Curve(FLIGHT) })
+        let zoomed = shown.scale > 1.0
+        let body = v.style(ui.Style { offset_x: (vp.w - b.viewport.w) / 2.0, offset_y: BAND, clip_children: zoomed })
+        v.stack("image-preview-body", ui.Box { w: .Fixed(b.viewport.w), h: .Fixed(b.viewport.h), style: body }) { mut v =>
+            v.stack(photo_key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: photo }) { mut v =>
+                v.on_drag { d =>
+                    let kind: ZoomKind = match d.kind {
+                        .Start => .Grab
+                        .Move => .Drag { dx: d.dx, dy: d.dy }
+                        .End | .Cancel => .Release
+                    }
+                    .Some(wrap(ZoomAct { kind, ..act }))
                 }
-                .Some(wrap(ZoomAct { kind, ..act }))
+                v.image_styled("photo", ui.Size { w, h }, image, fly)
+                v.shared_above(photo_key)
+                let edge = v.style(ui.Style { radius: round, border_w: 1.0, border: .Some(kit.picture_edge(p.dark, p.paper)), transition: .Curve(FLIGHT) })
+                v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
+                v.shared_above("$photo_key-edge")
+                v.decorative()
             }
-            v.image_styled("photo", ui.Size { w, h }, image, fly)
-            v.shared_above(photo_key)
-            let edge = v.style(ui.Style { radius: 6.0 * shown.scale, border_w: 1.0, border: .Some(kit.alpha(p.text, 0.1)), transition: .Curve(FLIGHT) })
-            v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
-            v.shared_above("$photo_key-edge")
-            v.decorative()
-        }
-        v.on_input { move e =>
-            let x = e.rect.x + e.x - vp.w / 2.0
-            let y = e.rect.y + e.y - vp.h / 2.0
-            let kind: ZoomKind = match e.kind {
-                .Down { button: .Left, clicks: 2 } => .Detail { x, y }
-                .Wheel { dx, dy, .. } => if e.mods.cmd || e.mods.ctrl { .WheelZoom { dx: dy, x, y } } else { .Pan { dx: -dx, dy: -dy } }
-                _ => return .Pass
+            v.on_input { move e =>
+                let x = e.rect.x + e.x - vp.w / 2.0
+                let y = e.rect.y + e.y - vp.h / 2.0
+                let kind: ZoomKind = match e.kind {
+                    .Down { button: .Left, clicks: 2 } => .Detail { x, y }
+                    .Wheel { dx, dy, .. } => if e.mods.cmd || e.mods.ctrl { .WheelZoom { dx: dy, x, y } } else { .Pan { dx: -dx, dy: -dy } }
+                    _ => return .Pass
+                }
+                .Send(wrap(ZoomAct { kind, now: e.time_ns, ..act }))
             }
-            .Send(wrap(ZoomAct { kind, now: e.time_ns, ..act }))
+            if zoomed { cut_softly(mut v, p.paper, ui.Rect.new(x, y, w, h), b.viewport) }
         }
-        v.col("controls-slot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
-            let bar = v.style(ui.Style {
-                bg: .Some(p.well), border: .Some(p.line), border_w: 0.5, radius: 8.0,
-                shadow_dy: 6.0, shadow_blur: 24.0, shadow_alpha: if p.dark { 0.4 } else { 0.12 }
-                fade_enter: true, fade_exit: true, transition: .Curve(FADE)
-            })
-            v.row("image-preview-controls", ui.Box { w: .Hug, h: .Fixed(32.0), pad: ui.Insets.all(2.0), gap: 2.0, align: .Center, style: bar }) { mut v =>
-                kit.chrome_button(mut v, p, "image-preview-zoom-out", kit.ChromeButton { title: "Zoom out", icon: .Some(kit.icons.MINUS), enabled: shown.scale > 1.0 }, wrap(ZoomAct { kind: .Out, ..act }))
+        v.col("controls-slot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { bottom: PAD - RING } }) { mut v =>
+            // The ring lies round the bar, so the bar is that much larger.
+            let bar = v.style(ui.Style { bg: .Some(p.well), overlay: false, fade_enter: true, fade_exit: true, transition: .Curve(FADE), ..kit.floating(p, 8.0) })
+            v.row("image-preview-controls", ui.Box { w: .Hug, h: .Fixed(32.0 + 2.0 * RING), pad: ui.Insets.all(2.0 + RING), gap: 2.0, align: .Center, style: bar }) { mut v =>
+                bar_button(mut v, p, "image-preview-zoom-out", "Zoom out", kit.glyphs.DASH, wrap(ZoomAct { kind: .Out, ..act }))
                 let pc = std.f32.round(shown.scale * b.ratio * 100.0).to_u32()
-                let level = v.style(ui.Style { radius: 4.0, hover_bg: .Some(p.hover) })
+                let level = v.style(kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }.style(4.0 * p.round, true))
                 v.row("image-preview-zoom-level", ui.Box { w: .Fixed(68.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: level }) { mut v =>
                     kit.press(mut v, wrap(ZoomAct { kind: .Fit, ..act }), "Zoom to fit", 0u8, "")
                     kit.label(mut v, "level", "$pc%", kit.sans(13.0, kit.REGULAR).tabular(), p.secondary)
                 }
-                kit.chrome_button(mut v, p, "image-preview-zoom-in", kit.ChromeButton { title: "Zoom in", icon: .Some(kit.icons.PLUS), enabled: shown.scale * b.ratio < 8.0 }, wrap(ZoomAct { kind: .In, ..act }))
+                let none: Vec<str> = []
+                kit.tip(mut v, tips, "Zoom to fit", none, tell)
+                bar_button(mut v, p, "image-preview-zoom-in", "Zoom in", kit.glyphs.PLUS, wrap(ZoomAct { kind: .In, ..act }))
                 v.row("divider-slot", ui.Box { w: .Fixed(5.0), h: .Fixed(16.0), justify: .Center }) { mut v =>
                     kit.vrule(mut v, p, "image-preview-divider", 16.0)
                 }
-                kit.chrome_button(mut v, p, "image-preview-close", kit.ChromeButton { title: "Close", icon: .Some(kit.icons.CLOSE) }, wrap(act))
+                bar_button(mut v, p, "image-preview-close", "Close", kit.glyphs.CLOSE, wrap(act))
             }
             v.on_input { move ev => if ev.kind is .Down { .. } { .Take } else { .Pass } }
         }
+    }
+}
+
+/// A picture at `at` goes on past the sides of `view`: it fades into `paper` there.
+priv fn cut_softly<Msg>(mut v: ui.View<Msg>, paper: ui.Color, at: ui.Rect, view: ui.Size) {
+    let x = std.num.max<f32>(at.x, 0.0)
+    let y = std.num.max<f32>(at.y, 0.0)
+    let w = std.num.min<f32>(at.x + at.w, view.w) - x
+    let h = std.num.min<f32>(at.y + at.h, view.h) - y
+    if at.x < PAD { soft_side(mut v, "left", paper, ui.Rect.new(0.0, y, PAD, h), false, false) }
+    if at.x + at.w > view.w - PAD { soft_side(mut v, "right", paper, ui.Rect.new(view.w - PAD, y, PAD, h), false, true) }
+    if at.y < PAD { soft_side(mut v, "top", paper, ui.Rect.new(x, 0.0, w, PAD), true, false) }
+    if at.y + at.h > view.h - PAD { soft_side(mut v, "foot", paper, ui.Rect.new(x, view.h - PAD, w, PAD), true, true) }
+}
+
+/// `paper` coming up over `r`, towards its left or top, or its right or foot when it's the `last`.
+priv fn soft_side<Msg>(mut v: ui.View<Msg>, key: str, paper: ui.Color, r: ui.Rect, vertical: bool, last: bool) {
+    let clear = kit.alpha(paper, 0.0)
+    let st = v.style(ui.Style {
+        offset_x: r.x, offset_y: r.y, bg: .Some(paper), blocks_input: false
+        gradient: .Some(ui.Gradient { from: if last { clear } else { paper }, to: if last { paper } else { clear }, vertical })
+    })
+    v.rect(key, ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: st })
+    v.decorative()
+}
+
+/// A button of the bar: rune-kit's ghost `IconButton`.
+priv fn bar_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, glyph: kit.Icon, move msg: Msg) {
+    let st = v.style(kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.text }.style(6.0 * p.round, true))
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.press(mut v, move msg, label, 0u8, "")
+        kit.icon(mut v, "icon", glyph, 15.0, p.text)
     }
 }

@@ -140,6 +140,9 @@ pub fn for_blend(c: ui.Color, bg: ui.Color) -> ui.Color {
 @inline
 pub fn on(c: ui.Color, a: f32, bg: ui.Color) -> ui.Color { for_blend(alpha(c, a), bg) }
 
+/// The colour of the faint line round a picture on `paper`.
+pub fn picture_edge(dark: bool, paper: ui.Color) -> ui.Color { on(hex(if dark { 0xFFFFFF } else { 0x000000 }), 0.1, paper) }
+
 /// Black at opacity `a`, for shadows and scrims.
 pub fn shade(a: f32) -> ui.Color { ui.Color { r: 0.0, g: 0.0, b: 0.0, a } }
 

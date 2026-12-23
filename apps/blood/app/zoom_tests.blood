@@ -184,3 +184,28 @@ test "a_closed_picture_gets_the_focus_back" {
         assert r.state().zoomed == .Some(z)
     }
 }
+
+test "an opened picture fits its margins, fades out past them, and closes from beside it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = with_pictures(dir, "![A](a.svg)\n")?
+        defer r.close()
+        let a = r.picture(0)
+        r.enlarge(a)
+        r.settle_down()
+        let body = r.presented("image-preview-body") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert (body.x, body.y, body.w, body.h) == (33.0, 44.0, 1034.0, 712.0)
+        for side in ["left", "right", "top", "foot"] { assert r.presented("image-preview-body/$side").is_none() }
+        for _ in 0..4 { r.key(.Char { ch: '=' }, ui.Mods { cmd: true }) }
+        r.settle_down()
+        // 1600 by 800 now, larger than the body both ways.
+        for side in ["left", "right", "top", "foot"] { assert r.presented("image-preview-body/$side").is_some() }
+        r.key(.Char { ch: '0' }, ui.Mods { cmd: true })
+        r.settle_down()
+        r.pointer_down(200.0, 120.0)
+        r.pointer_up(200.0, 120.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().zoomed == .None
+    }
+}

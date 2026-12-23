@@ -25,7 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 SOURCE = os.path.join(KIT, "..", "..", "rune", "src")
 SOURCES = [("icons.rs", "kit.icons"), ("companion/icons.rs", "kit.companion.icons")]
-# Rune Kit draws its find bar with glyphs of its own (its `tokens/glyphs.rs`), not Mdow's.
+# Rune Kit draws its find bar and its picture preview with glyphs of its own (its `tokens/glyphs.rs`), not Mdow's.
 KIT_GLYPHS = [
     ("SEARCH", "kit-search", '<path d="M14 14L10.3454 10.3454M6.88889 11.7778C9.58889 11.7778 11.7778 9.58889 11.7778 '
      '6.88889C11.7778 4.18889 9.58889 2 6.88889 2C4.18889 2 2 4.18889 2 6.88889C2 9.58889 4.18889 11.7778 6.88889 '
@@ -36,6 +36,9 @@ KIT_GLYPHS = [
      'stroke-linecap="round" stroke-linejoin="round"/>'),
     ("CLOSE", "kit-close", '<path d="M4.25 11.75L11.75 4.25" stroke="currentColor"/>'
      '<path d="M11.75 11.75L4.25 4.25" stroke="currentColor"/>'),
+    # The dash is drawn on a grid of 20 there.
+    ("DASH", "kit-dash", '<rect x="4" y="7.6" width="8" height="0.8" fill="currentColor"/>'),
+    ("PLUS", "kit-plus", '<path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-linecap="round"/>'),
 ]
 NAMESPACES = [namespace for _, namespace in SOURCES] + ["kit.glyphs"]
 UPM = 2048
