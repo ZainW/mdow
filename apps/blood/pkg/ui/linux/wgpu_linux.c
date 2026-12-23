@@ -1159,11 +1159,14 @@ uint64_t ui_gpu_render_scene(
 // PNG writing without a PNG library: rows filtered Sub (1), wrapped in single-block fixed-Huffman
 // deflate (falling back to stored blocks when incompressible), so the bytes need no external zlib.
 static uint32_t crc32_of(uint32_t crc, const uint8_t *p, size_t n) {
-    crc = ~crc;
-    for (size_t i = 0; i < n; i++) {
-        crc ^= p[i];
-        for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    uint32_t table[256];
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t c = i;
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+        table[i] = c;
     }
+    crc = ~crc;
+    for (size_t i = 0; i < n; i++) crc = (crc >> 8) ^ table[(crc ^ p[i]) & 255u];
     return ~crc;
 }
 
@@ -1221,7 +1224,19 @@ static uint32_t adler32_of(const uint8_t *p, size_t n) {
     while (i < n) {
         size_t chunk = n - i;
         if (chunk > 5552u) chunk = 5552u;
-        for (size_t k = 0u; k < chunk; k++) { a += p[i + k]; b += a; }
+        size_t k = 0u;
+        for (; k + 32u <= chunk; k += 32u) {
+            // In 32 steps the first byte contributes to b 32 times, the last once.
+            uint32_t sum = 0u, weighted = 0u;
+            for (uint32_t j = 0u; j < 32u; j++) {
+                uint32_t v = p[i + k + j];
+                sum += v;
+                weighted += (32u - j) * v;
+            }
+            b += 32u * a + weighted;
+            a += sum;
+        }
+        for (; k < chunk; k++) { a += p[i + k]; b += a; }
         a %= 65521u;
         b %= 65521u;
         i += chunk;
@@ -1271,7 +1286,8 @@ static size_t zlib_deflate_fixed(const uint8_t *src, size_t n, uint8_t *out, siz
                     src[p] == src[i] && src[p + 1u] == src[i + 1u] && src[p + 2u] == src[i + 2u]) {
                     size_t lim = n - i;
                     if (lim > 258u) lim = 258u;
-                    size_t ml = 3u;
+                    // Flat areas after the Sub filter usually fill the entire match.
+                    size_t ml = lim == 258u && memcmp(src + p, src + i, 258u) == 0 ? 258u : 3u;
                     while (ml < lim && src[p + ml] == src[i + ml]) ml++;
                     best_len = ml;
                     best_dist = dist;

@@ -51,6 +51,14 @@ pub fn rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, sel: kit.Selection,
 
 fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fresh: bool, sel: kit.Selection, look: kit.RowsLook,
     pieces: |u64| -> Vec<kit.Piece>, send: |move kit.PageAct| -> Msg, row: |mut ui.View<Msg>, mut kit.Pen, kit.Rows, u64| -> ()) {
+    // A probe for the list itself hits the texts placed by the last frame. Only a probe
+    // for a child (a link or the scroll bar, for instance) needs to build that child.
+    if v.input_request is .Some(r) && r.key == v.scope_id().child(key).bits {
+        v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut _ => }
+        input(mut v, l, sel, look, send)
+        v.input_pointer_only()
+        return
+    }
     let view = if l.view > 0.0 { l.view } else { v.vp().h }
     let (top, within) = l.spot(view)
     let (first, end) = l.built(top, within, view)

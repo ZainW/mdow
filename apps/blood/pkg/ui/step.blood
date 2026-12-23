@@ -343,7 +343,14 @@ pub fn Scene.step_motion<Msg>(mut w: ui.Scene<Msg>, dt_ns: u64) -> u64 { w.clock
 /// false when only a future `Cmds.after` timer is queued, so hosts can wait until `next_deadline_ns`.
 @budget(max_heap_allocs: 0)
 pub fn Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool {
-    !(w.pending is ui.engine.FrameKind.Idle) || moving(w)
+    w.wants_frame_at_same_time() || moving(w)
+}
+
+/// After a step, whether another frame can change the scene with the clock held still.
+/// Captures can drain work without waiting for an animation that needs time to pass.
+@budget(max_heap_allocs: 0)
+pub fn Scene.wants_frame_at_same_time<Msg>(w: ui.Scene<Msg>) -> bool {
+    !(w.pending is ui.engine.FrameKind.Idle) || w.eph.scroll_clock != w.last_commit_scroll_clock
         || (!w.quit && w.eph.input_grip is .None && w.eph.drag is .None && w.input_pending_leave is .Some(_))
 }
 

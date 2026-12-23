@@ -12,6 +12,8 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
 
 - `pump.blood`: let Mdow's offscreen window route secondary clicks through the same input driver as the host.
 - `step.blood`: apply a focus request between frames, after the target has been drawn and the input pump has finished.
+- `step.blood`: `Scene.wants_frame_at_same_time` tells a capture with a frozen clock about
+  pending work, scroll changes and deferred pointer leave. `wants_frame_now` still includes motion.
 - `app/runner.blood`: `Runner.next` lends the draw callback mutable state so Mrow can
   swap a review window’s selection and panels into the shared app around a read-only draw.
   `app/runner_tests.blood` uses that signature for its named callback.
@@ -26,6 +28,11 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
   activation and X11 placement. Implementations live in `app/linux/`.
 - `linux_shell_tests.blood`: the two tests that compile `key_down_sym_repeat` on its own declare
   the optional quit hook above.
+- `linux/wgpu_linux.c`: after PNG's Sub filter, flat areas often fill a whole 258-byte
+  deflate match. Check that length with `memcmp` before extending shorter matches byte by byte.
+  Adler-32 uses 32-byte weighted sums so the compiler can vectorize the loop.
+  Each PNG chunk uses a local lookup table to update CRC-32 one byte at a time.
+- `linux/smoke_linux.c`: check the last rectangle in the decoded PNG before freeing its pixels.
 - Tests of files that aren't vendored are gone: `android_vk_tests.blood`, and the lines about
   `examples/smoke.blood` and `tools/ui-preview/build.sh` in the Windows, macOS and rounded clip tests.
 
