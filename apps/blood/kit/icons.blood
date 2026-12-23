@@ -2,11 +2,11 @@
 /// from `apps/rune/src/icons.rs` and `apps/rune/src/companion/icons.rs`: don't edit by hand.
 namespace kit.icons
 
-pub const COUNT: u64 = 45
+pub const COUNT: u64 = 49
 
 
-/// Both sets in source order, for the gallery.
-pub const ALL: [kit.Icon; 45] = [
+/// Every set in source order, for the gallery.
+pub const ALL: [kit.Icon; 49] = [
     kit.icons.SIDEBAR,
     kit.icons.BACK,
     kit.icons.FORWARD,
@@ -52,6 +52,10 @@ pub const ALL: [kit.Icon; 45] = [
     kit.companion.icons.TERMINAL,
     kit.companion.icons.GLOBE,
     kit.companion.icons.ARROW_UP,
+    kit.glyphs.SEARCH,
+    kit.glyphs.CHEVRON_UP,
+    kit.glyphs.CHEVRON_DOWN,
+    kit.glyphs.CLOSE,
 ]
 
 /// An icon's Rune name.
@@ -102,6 +106,10 @@ pub fn name(i: u64) -> str {
         42 => "mdow-co-terminal"
         43 => "mdow-co-globe"
         44 => "mdow-co-arrow-up"
+        45 => "kit-search"
+        46 => "kit-chevron-up"
+        47 => "kit-chevron-down"
+        48 => "kit-close"
         _ => ""
     }
 }
@@ -131,7 +139,7 @@ pub const COPY: kit.Icon = kit.Icon { cp: 0xE013u32, view: 20.0 }
 pub const CHECK: kit.Icon = kit.Icon { cp: 0xE014u32, view: 20.0 }
 pub const COMMAND: kit.Icon = kit.Icon { cp: 0xE015u32, view: 20.0 }
 pub const HASH: kit.Icon = kit.Icon { cp: 0xE016u32, view: 20.0 }
-pub const LOGO_MARK: kit.Icon = kit.Icon { cp: 0xE017u32, view: 20.0, back: 0xE02Du32, back_alpha: 0.14 }
+pub const LOGO_MARK: kit.Icon = kit.Icon { cp: 0xE017u32, view: 20.0, back: 0xE031u32, back_alpha: 0.14 }
 pub const NOTION: kit.Icon = kit.Icon { cp: 0xE018u32, view: 20.0 }
 pub const STOP: kit.Icon = kit.Icon { cp: 0xE019u32, view: 20.0 }
 pub const ALERT_NOTE: kit.Icon = kit.Icon { cp: 0xE01Au32, view: 20.0 }
@@ -156,3 +164,10 @@ pub const XMARK: kit.Icon = kit.Icon { cp: 0xE029u32, view: 20.0 }
 pub const TERMINAL: kit.Icon = kit.Icon { cp: 0xE02Au32, view: 20.0 }
 pub const GLOBE: kit.Icon = kit.Icon { cp: 0xE02Bu32, view: 20.0 }
 pub const ARROW_UP: kit.Icon = kit.Icon { cp: 0xE02Cu32, view: 20.0 }
+
+namespace kit.glyphs
+
+pub const SEARCH: kit.Icon = kit.Icon { cp: 0xE02Du32, view: 16.0 }
+pub const CHEVRON_UP: kit.Icon = kit.Icon { cp: 0xE02Eu32, view: 16.0 }
+pub const CHEVRON_DOWN: kit.Icon = kit.Icon { cp: 0xE02Fu32, view: 16.0 }
+pub const CLOSE: kit.Icon = kit.Icon { cp: 0xE030u32, view: 16.0 }

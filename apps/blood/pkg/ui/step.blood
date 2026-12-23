@@ -1467,6 +1467,11 @@ fn Scene.note_measure_stale<Msg>(mut w: ui.Scene<Msg>) {
     w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
 }
 
+/// Focus requested by the host between dispatches, when there is no input pump to drain Cmds.
+pub fn Scene.focus_now<Msg>(mut w: ui.Scene<Msg>, id: ui.Id) {
+    run_effect(mut w, .Focus { key: id })
+}
+
 priv fn run_effect<Msg>(mut w: ui.Scene<Msg>, move effect: ui.Effect<Msg>) {
     w.hover_only_paint = false
     match effect {

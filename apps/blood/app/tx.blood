@@ -8,6 +8,7 @@ pub enum Effect {
     /// Start a program: an editor, or a file's own app.
     Launch(data.platform.Launch)
     Copy(str)
+    Announce(str)
     /// Give the element with this key the keyboard, with its focus ring or without.
     Focus(str, bool)
     /// The same, once the element shows: something closing over it is still in the way.

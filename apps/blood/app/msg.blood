@@ -54,7 +54,10 @@ fn handle(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs
         .Companion(m) => mdow.companion_view.on(mut g, mut s, move m, mut tx)
         .Popup(act) => {
             let done = kit.PopupDone.Nothing
-            if s.popup is .Some(popup) { done = popup.menu.apply(act) }
+            if s.popup.take() is .Some(popup) {
+                done = popup.menu.apply(act)
+                s.popup = .Some(move popup)
+            }
             match move done {
                 .Nothing => {}
                 .Closed => mdow.popups.picked(mut g, mut s, .None, mut tx)
