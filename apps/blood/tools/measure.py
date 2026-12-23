@@ -213,7 +213,12 @@ def test_home(folder):
 
 def build_env(folder):
     # The host object cache is shared between stores unless explicitly redirected.
-    return test_home(folder) | {"BLOOD_DB": str(folder / "store"), "BLOOD_OBJ_CACHE": str(folder / "objects")}
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return test_home(folder) | {
+        "BLOOD_DB": str(folder / "store"),
+        "BLOOD_OBJ_CACHE": str(folder / "objects"),
+        "BLOOD_PKG_CACHE": os.environ.get("BLOOD_PKG_CACHE") or str(cache / "blood/pkgs"),
+    }
 
 
 def blood_steps():
