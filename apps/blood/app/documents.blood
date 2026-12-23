@@ -152,7 +152,10 @@ pub fn App.open_link(mut s: App, mut g: Shared, pane: u64, href: str, mut tx: Tx
         return
     }
     if href.starts_with("#fn-") {
-        if footnote_row(d.doc, href[4..]) is .Some((row, _)) { s.scroll_to_row(pane, row) }
+        let label = href[4..].clone()
+        let .Some((row, _)) = footnote_row(d.doc, label) else { return }
+        let name = d.rows[row]
+        let _ = s.pane_mut(pane) { mut p => p.list.scroll_part_into_view(name, reader.note_id(p.list, pane, name, label)) }
         return
     }
     match data.files.resolve_link(href, path) {
@@ -280,9 +283,8 @@ pub fn App.scroll_document(mut s: App, by: f32) -> bool {
     let .Some(d) = s.here().doc else { return false }
     if d.error.is_some() { return false }
     let id = s.here().id
-    let now = s.clock
     let moved = false
-    let _ = s.pane_mut(id) { mut p => moved = p.list.scroll_by(by, now) }
+    let _ = s.pane_mut(id) { mut p => moved = p.list.step_by(by) }
     moved
 }
 

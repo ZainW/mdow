@@ -131,3 +131,19 @@ test "a number field keeps to its range" {
     assert !kit.Number.typed("", 1, 30).has
     assert kit.Number.typed("-4x", -9, 9).value == -4
 }
+
+fn square_draw(round: f32, mut v: ui.View<PadMsg>) {
+    let p = kit.Pal { round, ..kit.Pal.new(true) }
+    v.col("root", ui.Box { pad: ui.Insets.all(10.0) }) { mut v =>
+        kit.secret_input(mut v, p, "token", kit.Field { label: "Token" }, kit.SecretInput.empty()) { move a => PadMsg.Edit(move a) }
+    }
+}
+
+test "a field is as square as its theme" {
+    for (round, radius) in [(1.0f32, 6.0f32), (0.0, 0.0)] {
+        let w = ui.Scene.open<PadMsg>(64, 400.0, 300.0)
+        let _ = w.step_with(round, mut ui.FakeShell {}, ui.OutlineText {}, square_draw)
+        let at = w.slab.v.decl.id.find_index({ id => id == ui.key("root").child("token") })
+        assert at is .Some(i) && w.slab.v.decl.style_of(i).radius == radius
+    }
+}

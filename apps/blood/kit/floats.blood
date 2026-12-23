@@ -42,18 +42,25 @@ pub struct Placed {
 
 fn clamp(x: f32, lo: f32, hi: f32) -> f32 { if hi < lo { lo } else { std.num.min<f32>(std.num.max<f32>(x, lo), hi) } }
 
+/// Where a float `len` long starts along an anchor `span` long at `from`, between `lo` and `hi`.
+fn along(align: kit.Align, from: f32, span: f32, len: f32, lo: f32, hi: f32) -> f32 {
+    let end = from + span - len
+    match align {
+        .Start => if from + len > hi && end >= lo { end } else { from }
+        .Center => from + (span - len) / 2.0
+        .End => if end < lo && from + len <= hi { from } else { end }
+    }
+}
+
 /// Places a float `w` wide and `h` tall (for one that takes the height of what is in it, the
 /// least it needs) in a window of `vp`. It goes to the other side when the side asked for can't
-/// hold it and the other has more room, and slides along the anchor to stay in the window.
+/// hold it and the other has more room. Along the anchor it hangs from the other end when that one
+/// has room, else it slides to stay in the window.
 pub fn Spot.place(s: kit.Spot, vp: ui.Size, w: f32, h: f32) -> kit.Placed {
     let a = s.anchor
     let m = s.margin
     if s.side == kit.Side.Below || s.side == kit.Side.Above {
-        let want = match s.align {
-            .Start => a.x
-            .Center => a.x + (a.w - w) / 2.0
-            .End => a.x + a.w - w
-        }
+        let want = along(s.align, a.x, a.w, w, m, vp.w - m)
         let x = clamp(want, m, vp.w - m - w)
         let below = vp.h - m - (a.y + a.h + s.gap)
         let over = a.y - s.gap - m
@@ -65,11 +72,7 @@ pub fn Spot.place(s: kit.Spot, vp: ui.Size, w: f32, h: f32) -> kit.Placed {
         let left = a.x - s.gap - m
         let to_left = if s.side == kit.Side.Left { !(left < w && right > left) } else { right < w && left > right }
         let x = if to_left { a.x - s.gap - w } else { a.x + a.w + s.gap }
-        let want = match s.align {
-            .Start => a.y
-            .Center => a.y + (a.h - h) / 2.0
-            .End => a.y + a.h - h
-        }
+        let want = along(s.align, a.y, a.h, h, m, vp.h - m)
         let y = clamp(want, m, vp.h - m - h)
         kit.Placed { x: clamp(x, m, vp.w - m - w), y, room: std.num.max<f32>(vp.h - m - y, 0.0), side: if to_left { kit.Side.Left } else { kit.Side.Right } }
     }
@@ -350,7 +353,7 @@ pub fn opens_with_tip<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, wrap: |m
     }
 }
 
-priv fn tip_act(t: kit.Tips, id: u64, text: str, keys: [str], e: ui.InputEvent) -> Option<kit.TipAct> {
+fn tip_act(t: kit.Tips, id: u64, text: str, keys: [str], e: ui.InputEvent) -> Option<kit.TipAct> {
     let mine = t.target == id
     match e.kind {
         // The pointer brings focus with a press, and its tip is already up (or put away).
@@ -415,7 +418,8 @@ pub fn help_tip<Msg>(mut v: ui.View<Msg>, look: kit.HelpLook, t: kit.Tips) {
         words.push(t.keys[i])
     }
     let ty = kit.sans(12.0, kit.REGULAR).lh_pt(16.0)
-    let most = std.num.max<f32>(std.num.min<f32>(300.0, v.vp().w - 8.0) - 14.0, 1.0)
+    // The words take 300 points, and the padding comes on top.
+    let most = std.num.max<f32>(std.num.min<f32>(300.0, v.vp().w - 8.0 - 14.0), 1.0)
     let none: Vec<kit.Span> = []
     let l = kit.lay(mut v, words, none, ty, kit.Wrap { width: most })
     let w = std.f32.ceil(l.width) + 14.0

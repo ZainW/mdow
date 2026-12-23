@@ -64,6 +64,7 @@ fn Rig.settle(mut r: Rig, move tx: Tx) {
             .Blur => r.later.push(.Blur)
             .ScrollIntoView(key) => r.later.push(.ScrollIntoView(move key))
             .ScrollIntoViewIn(view_key, key) => r.later.push(.ScrollIntoViewIn(move view_key, move key))
+            .ScrollTo(key, y) => r.later.push(.ScrollTo(move key, y))
             other => r.asked.push(move other)
         }
     }
@@ -180,6 +181,11 @@ pub fn Rig.wheel(mut r: Rig, x: f32, y: f32, dx: f32, dy: f32) needs { std.sys.F
     r.pointer_move(x, y)
     r.input(.Wheel { x, y, dx, dy, precise: true })
 }
+/// Two fingers spread or closed on a touchpad, over (x, y).
+pub fn Rig.pinch(mut r: Rig, x: f32, y: f32, scale: f32) needs { std.sys.Fs } {
+    r.pointer_move(x, y)
+    r.input(.Pinch { x, y, scale })
+}
 
 /// Where the element with this key was drawn.
 pub fn Rig.presented(r: Rig, key: str) -> Option<ui.Rect> {
@@ -244,6 +250,9 @@ fn reach<M: std.Clone>(mut w: ui.Scene<M>, e: Effect) {
         .Blur => w.focus_now(ui.Id.none())
         .ScrollIntoView(key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
         .ScrollIntoViewIn(_, key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
+        .ScrollTo(key, y) => if element(w, key) is .Some(id) && w.scroll_range_for(id.bits) is .Some(range) {
+            if w.eph.scroll_by(id, y - w.scroll_of(id), range.most, w.now_ns) { w.scroll_moved = true }
+        }
         _ => {}
     }
 }

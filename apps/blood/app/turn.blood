@@ -22,7 +22,9 @@ priv fn measure(mut r: ui.app.Runner<u64, Event>, mut g: Desk) needs { std.sys.F
 /// when a file couldn't be read.
 priv fn dress(mut r: ui.app.Runner<u64, Event>, mut g: Desk) -> bool needs { ui.WindowHost } {
     for s in mut g.windows {
-        if s.dressed || !r.is_open(s.key) { continue }
+        // One that opens again is a new window to the toolkit.
+        if !r.is_open(s.key) { s.dressed = false; continue }
+        if s.dressed { continue }
         let ok = false
         let _ = r.with_window(s.key) { sh => ok = kit.register_fonts(mut sh, g.shared.fonts, g.icons) }
         if !ok { g.fontless = true; return false }

@@ -669,3 +669,88 @@ test "a_tip_goes_as_a_press_starts" {
         assert r.state().prefs.sidebar_mode == .Recents
     }
 }
+
+/// What a screen reader says of the element with this key.
+fn Rig.side_says(r: Rig, key: str) -> str { r.scene.a11y.speak(element(r.scene, key) ?? ui.Id.none()) }
+
+/// Whether a tip shows, or is about to, once the pointer has rested at `x`, `y`.
+fn Rig.side_tip(mut r: Rig, x: f32, y: f32) -> bool needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.pointer_move(x, y)
+    r.frame(1.0)
+    r.frame(1.0 / 60.0)
+    r.state().tips.target != 0 && !r.state().tips.quiet
+}
+
+test "an_empty_sidebars_button_is_as_wide_as_the_sidebar" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let r = sidebar_rig([])?
+        defer r.close()
+        for (mode, key) in [(data.prefs.SidebarMode.Files, "files-open-folder"), (.Search, "search-open-folder")] {
+            r.side_mode(mode)
+            let at = r.side_rect(key)
+            assert at.x == 18.0 && at.w == r.state().sidebar_width() - 36.0 && at.h == 24.0
+        }
+    }
+}
+
+test "a_fields_icon_and_edges_are_part_of_it" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.side_mode(.Files)
+        r.desk.windows[0].files_filter.replace_text("intro")
+        r.frame(1.0 / 60.0)
+        let shell = r.side_rect("field/shell")
+        // On the edge, on the icon, and past the end of the words.
+        for (x, caret) in [(2.0f32, 0u64), (16.0, 0), (150.0, 5)] {
+            r.desk.windows[0].files_filter.set_selection(2, 2)
+            r.frame(1.0 / 60.0)
+            r.pointer_down(shell.x + x, shell.y + 14.0)
+            r.frame(1.0 / 60.0)
+            assert r.has_focus("files-filter/f") && r.state().files_filter.focused
+            assert r.state().files_filter.caret == caret
+            r.pointer_up(shell.x + x, shell.y + 14.0)
+            r.frame(1.0 / 60.0)
+            assert r.has_focus("files-filter/f")
+        }
+    }
+}
+
+test "the_filter_hears_its_keys_whatever_is_held_with_them" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        for mods in [ui.Mods { shift: true }, ui.Mods { opt: true }] {
+            r.desk.windows[0].files_filter.focused = true
+            r.frame(1.0 / 60.0)
+            r.key(.Down, mods)
+            r.frame(1.0 / 60.0)
+            assert r.has_focus("files")
+        }
+        r.desk.windows[0].files_filter.replace_text("intro")
+        r.desk.windows[0].files_filter.focused = true
+        r.frame(1.0 / 60.0)
+        r.key(.Enter, ui.Mods { cmd: true, shift: true })
+        assert r.state().window_title() == "intro.md" && r.state().tabs.len() == 2
+    }
+}
+
+test "a_recent_says_its_path" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("a.md")?
+        std.sys.write_text(path, "# A\n")?
+        let r = sidebar_rig([path.clone()])?
+        defer r.close()
+        r.side_mode(.Recents)
+        r.frame(1.0 / 60.0)
+        assert r.side_says("recent-0").contains(path)
+    }
+}

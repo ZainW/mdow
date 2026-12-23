@@ -354,8 +354,10 @@ priv fn list_of(ordered: bool, start: u64, items: [Item], p: look.Palette, ink: 
                 else {
                     kit.line_aligned(mut v, "n", "•", ty, p.secondary, .Fixed(marker), .Center)
                     v.decorative()
+                    pen.after_bullet(marker)
                 }
                 v.col("in", ui.Box { w: .Fixed(width - marker) }) { mut v => draw_in(items[i].blocks, p, ink, width - marker, true, mut pen, l, mut v) }
+                pen.after_bullet(0.0)
             }
         }
     }

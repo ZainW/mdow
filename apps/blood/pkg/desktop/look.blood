@@ -15,17 +15,69 @@ pub struct Look {
 pub fn Look.dark(l: Look) -> Option<bool> { l.dark }
 
 /// A snapshot of the desktop's preferences for a worker without a `Station`.
-/// Apps that serve a station already receive `Dark` and `Reduced` events.
-pub fn appearance() -> Look needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
+/// Apps that serve a station already receive `Dark` and `Reduced` events. It waits `within`
+/// nanoseconds at most.
+pub fn appearance(within: u64 = CALL_NS) -> Look needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
     fails { Error, std.sys.IoError, dbus.Bad } {
     let call = portal(PORTAL_SETTINGS).call("ReadAll").with([dbus.strings([APPEARANCE, GNOME])])?
-    let message = remote_call(call)?
+    let message = remote_call(call, within)?
     let values = message.values()?
     if values.len() != 1 || message.signature != "a{sa{sv}}" { fail Error.Protocol }
     let look = Look {}
     let changes: Vec<Event> = []
     look.set_all(values[0], mut changes)
     look
+}
+
+/// Tells `tell` the desktop's theme and motion once it has them, then each change, on the thread it's
+/// called on, which sleeps in between. It returns when the bus goes, or by [[leave]].
+pub fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, tell: |move Event| -> ())
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, dbus.Bad } {
+    let link = dbus.Link.open()?
+    defer link.close()
+    let bell = link.waker()?
+    defer bell.release()
+    match bells.send(bell.share()) {
+        .Ok(_) => {}
+        .Err(.Full { item }) | .Err(.Closed { item }) => { item.release(); return }
+    }
+    let .Some(fd) = dbus.Dial.dial(dbus.session()) else { return }
+    link.attach(move fd)?
+    let client = dbus.Client.new(std.os.current_euid() ?? 0, std.sys.Clock.now(), LOGIN, LONGEST)
+    // The rule goes first, so nothing that changes while the answer comes is missed.
+    let rule = dbus.Rule { sender: PORTAL, path: PORTAL_PATH, interface: PORTAL_SETTINGS, member: "SettingChanged" }
+    let _ = client.call(dbus.bus().call("AddMatch").with([dbus.text(rule.text())])?, std.sys.Clock.now(), CALL_NS)?
+    let asked = client.call(portal(PORTAL_SETTINGS).call("ReadAll").with([dbus.strings([APPEARANCE, GNOME])])?, std.sys.Clock.now(), CALL_NS)?
+    let look = Look {}
+    while !over.is_closed() {
+        link.turn(mut client, .None)?
+        let news: Vec<Event> = []
+        for e in move client.events() {
+            match move e {
+                .Answered { id, answer: .Reply(m) } if id == asked && m.signature == "a{sa{sv}}" => {
+                    let v = m.values()?
+                    if v.len() == 1 { look.set_all(v[0], mut news) }
+                }
+                .Signal(m) if m.interface == PORTAL_SETTINGS && m.member == "SettingChanged" && m.signature == "ssv" => {
+                    let v = m.values()?
+                    if look.set(v[0].as_str() ?? "", v[1].as_str() ?? "", v[2].bare()) is .Some(e) { news.push(e) }
+                }
+                .Closed(_) => return
+                _ => {}
+            }
+        }
+        for e in move news { tell(move e) }
+    }
+}
+
+/// Has [[follow]] return, from another thread.
+pub fn leave(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>) {
+    // One that hasn't sent its bell yet looks at `over` after it does.
+    over.close()
+    if bells.try_recv() is .Ok(bell) {
+        bell.wake()
+        bell.release()
+    }
 }
 
 /// Less motion when either key asks for it, once one has answered.

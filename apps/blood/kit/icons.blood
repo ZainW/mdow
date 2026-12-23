@@ -2,11 +2,11 @@
 /// from `apps/rune/src/icons.rs` and `apps/rune/src/companion/icons.rs`: don't edit by hand.
 namespace kit.icons
 
-pub const COUNT: u64 = 49
+pub const COUNT: u64 = 51
 
 
 /// Every set in source order, for the gallery.
-pub const ALL: [kit.Icon; 49] = [
+pub const ALL: [kit.Icon; 51] = [
     kit.icons.SIDEBAR,
     kit.icons.BACK,
     kit.icons.FORWARD,
@@ -56,6 +56,8 @@ pub const ALL: [kit.Icon; 49] = [
     kit.glyphs.CHEVRON_UP,
     kit.glyphs.CHEVRON_DOWN,
     kit.glyphs.CLOSE,
+    kit.glyphs.DASH,
+    kit.glyphs.PLUS,
 ]
 
 /// An icon's Rune name.
@@ -110,6 +112,8 @@ pub fn name(i: u64) -> str {
         46 => "kit-chevron-up"
         47 => "kit-chevron-down"
         48 => "kit-close"
+        49 => "kit-dash"
+        50 => "kit-plus"
         _ => ""
     }
 }
@@ -139,7 +143,7 @@ pub const COPY: kit.Icon = kit.Icon { cp: 0xE013u32, view: 20.0 }
 pub const CHECK: kit.Icon = kit.Icon { cp: 0xE014u32, view: 20.0 }
 pub const COMMAND: kit.Icon = kit.Icon { cp: 0xE015u32, view: 20.0 }
 pub const HASH: kit.Icon = kit.Icon { cp: 0xE016u32, view: 20.0 }
-pub const LOGO_MARK: kit.Icon = kit.Icon { cp: 0xE017u32, view: 20.0, back: 0xE031u32, back_alpha: 0.14 }
+pub const LOGO_MARK: kit.Icon = kit.Icon { cp: 0xE017u32, view: 20.0, back: 0xE033u32, back_alpha: 0.14 }
 pub const NOTION: kit.Icon = kit.Icon { cp: 0xE018u32, view: 20.0 }
 pub const STOP: kit.Icon = kit.Icon { cp: 0xE019u32, view: 20.0 }
 pub const ALERT_NOTE: kit.Icon = kit.Icon { cp: 0xE01Au32, view: 20.0 }
@@ -171,3 +175,5 @@ pub const SEARCH: kit.Icon = kit.Icon { cp: 0xE02Du32, view: 16.0 }
 pub const CHEVRON_UP: kit.Icon = kit.Icon { cp: 0xE02Eu32, view: 16.0 }
 pub const CHEVRON_DOWN: kit.Icon = kit.Icon { cp: 0xE02Fu32, view: 16.0 }
 pub const CLOSE: kit.Icon = kit.Icon { cp: 0xE030u32, view: 16.0 }
+pub const DASH: kit.Icon = kit.Icon { cp: 0xE031u32, view: 16.0 }
+pub const PLUS: kit.Icon = kit.Icon { cp: 0xE032u32, view: 16.0 }

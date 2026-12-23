@@ -914,3 +914,194 @@ test "the_sidebar_gives_way_to_the_companion_in_a_narrow_window" {
         assert r.state().prefs.sidebar_width == 420.0
     }
 }
+
+test "a_right_click_in_a_document_copies_what_is_selected_or_under_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("menu.md")?
+        std.sys.write_text(path, "Alpha.\n\n```\nlet tide = 1\n```\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.settle_down(2)
+        let .Some(words) = r.text_at("Alpha") else { assert false; return }
+        r.right_click(words.x + 8.0, words.y + words.h / 2.0)
+        assert r.offered() == ["all"].to_vec()
+        r.press(.Escape)
+        assert r.state().popup.is_none()
+        assert r.all_text().contains("Alpha.")
+        r.right_click(words.x + 8.0, words.y + words.h / 2.0)
+        assert r.state().selection.text().contains("Alpha.")
+        assert r.offered() == ["copy", "google", "all"].to_vec()
+        r.press(.Escape)
+        let .Some(code) = r.text_at("let tide") else { assert false; return }
+        r.right_click(code.x + 8.0, code.y + 6.0)
+        assert r.offered()[0] == "code"
+    }
+}
+
+test "a_selection_in_a_document_starts_on_its_words_only" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("words.md")?
+        std.sys.write_text(path, "Alpha beta.\n\nGamma.\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.settle_down(2)
+        let .Some(first) = r.text_at("Alpha") else { assert false; return }
+        let .Some(second) = r.text_at("Gamma") else { assert false; return }
+        // Right of the words is still the paragraph's.
+        r.drag((second.x + second.w - 4.0, second.y + 4.0), (first.x, first.y + 4.0))
+        assert r.state().selection.text() == "Alpha beta.\nGamma."
+        for (x, y) in [(second.x - 20.0, second.y + 4.0), (second.x + 4.0, second.y - 4.0), (second.x + 4.0, second.y + 200.0)] {
+            r.drag((x, y), (first.x, first.y + 4.0))
+            assert r.state().selection.text() == ""
+        }
+        // What's under the pages offers no menu.
+        r.right_click(second.x + 4.0, second.y + 400.0)
+        assert r.state().popup.is_none()
+    }
+}
+
+fn Rig.drag(mut r: Rig, from: (f32, f32), to: (f32, f32)) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.pointer_down(from.0, from.1)
+    r.frame(TURN)
+    r.pointer_move((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0)
+    r.frame(TURN)
+    r.pointer_move(to.0, to.1)
+    r.pointer_up(to.0, to.1)
+    r.settle_down(2)
+}
+
+fn Rig.right_click(mut r: Rig, x: f32, y: f32) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.pointer_move(x, y)
+    r.input(.Down { x, y }, .Right)
+    r.input(.Up { x, y }, .Right)
+    r.frame(TURN)
+}
+
+/// What the menu that's open offers.
+fn Rig.offered(r: Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    if r.state().popup is .Some(p) { for i in p.menu.items { if !i.id.is_empty() { out.push(i.id.clone()) } } }
+    out
+}
+
+/// What a screen reader has of the element with this name: its name and what's said after it.
+fn Rig.described(r: Rig, name: str) -> str {
+    for e in r.side_shown() { if e.1.starts_with(name) { return e.1.clone() } }
+    ""
+}
+
+fn Rig.announced(mut r: Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in std.mem.take(mut r.asked) { if e is .Announce(text) { out.push(text.clone()) } }
+    out
+}
+
+test "the_count_and_a_message_are_said_as_they_change" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("count.md")?
+        std.sys.write_text(path, "cat\n\ncat\n\ncow\n")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.go(.Find)
+        r.settle_down(2)
+        assert r.announced().is_empty()
+        r.search_for("cat")
+        r.settle_down(3)
+        assert r.announced() == ["1 of 2"].to_vec()
+        r.go(.FindNext)
+        r.settle_down(3)
+        assert r.announced() == ["2 of 2"].to_vec()
+        r.search_for("dog")
+        r.settle_down(3)
+        assert r.announced() == ["No matches"].to_vec()
+        r.update { mut _, mut s, mut _ => s.show_toast("Path copied") }
+        r.settle_down(3)
+        assert r.announced() == ["Path copied"].to_vec()
+    }
+}
+
+test "the_frame_says_what_its_controls_are" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let path = dir.join("README.md")?
+        let r = shell_rig([path])?
+        defer r.close()
+        assert r.described("More Actions") == "More Actionsmenu button"
+        assert r.described("Sidebar width") == "Sidebar widthseparator, 240"
+        r.update { mut _, mut _, mut tx => tx.focus("sidebar-resize", true) }
+        r.frame(TURN)
+        r.press(.Right)
+        assert r.described("Sidebar width") == "Sidebar widthseparator, 248"
+        r.go(.ToggleSplit)
+        r.settle_down(2)
+        assert r.described("Resize panes") == "Resize panesseparator, 50%"
+        r.go(.Find)
+        r.settle_down(2)
+        assert r.described("Find in document") == "Find in documentsearch"
+    }
+}
+
+test "a_tab_whose_title_is_cut_has_it_whole_in_a_tip" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let long = dir.join("A long name for a document about the tides.md")?
+        std.sys.write_text(long, "Long.\n")?
+        let r = shell_rig([dir.join("README.md")?, long])?
+        defer r.close()
+        let id = r.state().tabs[1].id
+        let short = r.settings_rect("t-${r.state().tabs[0].id}")
+        let cut = r.settings_rect("t-$id")
+        r.pointer_move(short.x + 40.0, short.y + 10.0)
+        r.frame(1.0)
+        assert r.state().tips.target == 0
+        r.pointer_move(cut.x + 40.0, cut.y + 10.0)
+        r.frame(1.0)
+        assert r.state().tips.target != 0 && r.state().tips.text == "A long name for a document about the tides.md"
+        // Its close button is a part of it.
+        let (target, x) = (r.state().tips.target, r.state().tips.anchor.x)
+        r.pointer_move(cut.x + cut.w - 12.0, cut.y + 14.0)
+        r.frame(TURN)
+        r.frame(TURN)
+        assert r.state().tips.target == target && r.state().tips.anchor.x == x && !r.state().tips.quiet
+        r.pointer_move(600.0, 400.0)
+        r.frame(TURN)
+        assert r.state().tips.target == 0
+    }
+}
+
+test "the_caret_of_a_field_blinks_until_something_is_typed" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        r.press(.Char { ch: 'f' }, ui.Mods { cmd: true })
+        r.settle_down(3)
+        assert !r.state().caret.out
+        r.frame(0.55)
+        assert r.state().caret.out
+        r.input(.Commit { text: "t" })
+        r.frame(TURN)
+        r.frame(TURN)
+        assert !r.state().caret.out
+        r.frame(0.55)
+        r.frame(TURN)
+        assert r.state().caret.out
+        r.frame(0.5)
+        assert !r.state().caret.out
+    }
+}

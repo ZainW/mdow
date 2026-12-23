@@ -123,7 +123,7 @@ pub fn blink<M>(mut s: mdow.App, w: ui.Scene<M>, still: bool, now: f64, mut tx: 
     }
     if at != s.caret.at { s.caret = Caret { at, since: now } }
     let gone = now - s.caret.since
-    if at.is_none() || still || !s.focused || gone >= BLINK_REST { s.caret.out = false } else {
+    if at.is_none() || still || !s.watched || gone >= BLINK_REST { s.caret.out = false } else {
         let turns = std.f64.floor(gone / BLINK + 0.001)
         s.caret.out = turns.to_u64() % 2 == 1
         tx.wake_at(s.caret.since + (turns + 1.0) * BLINK)
@@ -201,6 +201,8 @@ pub struct Button {
     pub keys: str = ""
     pub on: bool = false
     pub enabled: bool = true
+    /// It opens a menu.
+    pub menu: bool = false
     /// On something that floats, not on the window's own chrome.
     pub floats: bool = false
 }
@@ -218,7 +220,7 @@ pub fn chrome_button(tips: kit.Tips, p: look.Palette, key: str, b: Button, move 
         pressed_bg: if !enabled { .None } else { .Some(if on { ground.lit } else { ground.selected }) }
     })
     v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
-        kit.press(mut v, move msg, b.label, (if on { ui.SELECTED } else { 0u8 }) | (if enabled { 0u8 } else { ui.DISABLED }), said(caps))
+        kit.press(mut v, move msg, b.label, (if on { ui.SELECTED } else { 0u8 }) | (if enabled { 0u8 } else { ui.DISABLED }), if b.menu { "menu button" } else { said(caps) })
         let rest = if !enabled { kit.on(p.secondary, 0.5, if b.floats { p.elevated } else { p.chrome }) } else if on { p.text } else { p.secondary }
         kit.icon_lit(mut v, "icon", b.glyph, 17.0, rest, if enabled { p.text } else { rest })
     }
@@ -260,13 +262,13 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
                 ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0)
                 separator: kit.Pal { paper: p.elevated, ..pal }.layer(if p.dark { 2 } else { 3 })
             }
-            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(s, width), true) { act => mdow.Msg.Frame(.Tab(act)) }
+            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(s, width), true, s.tips, { move act => mdow.Msg.Tip(move act) }) { act => mdow.Msg.Frame(.Tab(act)) }
             chrome_button(s.tips, p, "new-tab", Button { glyph: kit.icons.PLUS, label: "New Tab", keys: "mod+t" }, .Run(.NewTab), mut v)
         }
         v.row("trailing", ui.Box { w: .Fixed(TRAILING + s.controls.end), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
             chrome_button(s.tips, p, "quick-open", Button { glyph: kit.icons.SEARCH, label: "Quick Open", keys: "mod+k", on: s.quick_open.is_some() }, .Run(.QuickOpen), mut v)
             chrome_button(s.tips, p, "companion", Button { glyph: kit.icons.CHAT, label: if s.companion.open { "Hide Companion" } else { "Show Companion" }, keys: "mod+alt+0", on: s.companion.open }, .Run(.ToggleCompanion), mut v)
-            chrome_button(s.tips, p, "more", Button { glyph: kit.icons.MORE, label: "More Actions", enabled: s.here().doc.is_some() }, .Frame(.More(ui.Rect.new(width - s.controls.end - GUTTER - 28.0, 6.0, 28.0, 28.0))), mut v)
+            chrome_button(s.tips, p, "more", Button { glyph: kit.icons.MORE, label: "More Actions", menu: true, enabled: s.here().doc.is_some() }, .Frame(.More(ui.Rect.new(width - s.controls.end - GUTTER - 28.0, 6.0, 28.0, 28.0))), mut v)
         }
     }
 }
@@ -356,7 +358,7 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
                 zoomed: if s.zoomed is .Some(z) && z.pane == id { .Some((z.row, z.index)) } else { .None }
             }
             v.scope("doc", |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
-                if d.error is .Some(kind) { mdow.pages.unreadable(g, d, kind, page, p, mut v) }
+                if d.error is .Some(kind) { mdow.pages.unreadable(g, d, here.notion_title, kind, page, p, mut v) }
                 else { reader.document(d, page, p, mut v) }
             }
         } else { mdow.welcome.view(g, s, p, size.h, mut v) }
@@ -381,17 +383,16 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
         let wide = std.num.clamp(width - 28.0, 160.0, 380.0)
         let bar = v.style(kit.floating(pal, 6.0))
         v.row("bar", ui.Box { w: .Fixed(wide + kit.RING * 2.0), h: .Fixed(36.0 + kit.RING * 2.0), gap: 4.0, align: .Center, style: bar, pad: ui.Insets.xy(4.0 + kit.RING, 0.0) }) { mut v =>
-            v.name("Find in document")
-            let n = f.matches.len()
-            let missing = n == 0
-            let status = if f.query.text.is_empty() { "" } else if missing { "No matches" } else { "${(f.current ?? 0) + 1} of $n" }
+            kit.say(mut v, "Find in document", 0u8, "search")
+            let missing = f.matches.is_empty()
+            let status = f.status()
             let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()
             let said = if status.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, status, ty)) + 8.0 }
             // What the divider, the three buttons and the gaps between them leave.
             let room = wide - 8.0 - 3.0 * 28.0 - 5.0 - 4.0 * 4.0 - (if status.is_empty() { 0.0 } else { said + 4.0 })
-            v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0), pad: ui.Insets { left: 8.0 } }) { mut v =>
-                let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true }
-                kit.text_edit_with(mut v, kit.Pal { tertiary: p.secondary, ..pal }, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
+            v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0) }) { mut v =>
+                let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true, pad: ui.Insets { left: 8.0 } }
+                kit.text_edit_with(mut v, pal, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
                     v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
                     v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))
                 }

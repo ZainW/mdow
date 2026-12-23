@@ -182,6 +182,8 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
         }
         .Leave(c) => {
             if t.hovered is .Some(h) && h == c { t.hovered = .None; t.wear_at = .None }
+            // The row's name may have a tip, and hears of the pointer leaving through this alone.
+            s.tip(.Hide { id: s.tips.target, at_ns: (tx.now * 1.0e9).to_u64() }, mut tx)
             return
         }
         .Pick(c) => t.highlighted = move c
@@ -224,10 +226,15 @@ priv fn chip(mut v: ui.View<mdow.Msg>, t: look.Palette, p: look.Palette) {
     }
 }
 
-priv fn option(mut v: ui.View<mdow.Msg>, g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, c: Choice, current: bool) {
+priv fn option(mut v: ui.View<mdow.Msg>, g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, c: Choice, current: bool, width: f32) {
     let chosen = t.highlighted == c
     let hovered = t.hovered is .Some(h) && h == c
     let name = c.name()
+    let ty = kit.sans(13.0, kit.MEDIUM)
+    let room = width - 78.0 - (if current { 23.0 } else { 0.0 })
+    let help = if kit.width_of(mut v, name, ty) > room { name.clone() } else { "" }
+    let at = ui.Rect.new(58.0, (40.0 - ty.line_height()) / 2.0, room, ty.line_height())
+    let id = v.scope_id().child(c.key())
     let st = v.style(ui.Style {
         bg: if chosen { .Some(p.on_elevated.soft) } else if hovered { .Some(p.on_elevated.hover) } else { .None }
         pressed_bg: .Some(p.on_elevated.selected), radius: p.r(6.0)
@@ -236,13 +243,13 @@ priv fn option(mut v: ui.View<mdow.Msg>, g: mdow.Shared, s: mdow.App, t: ThemePi
         kit.press(mut v, .Themes(.Pick(c.clone())), name, if chosen { ui.CHECKED } else { 0 }, "option")
         v.pointer_only()
         chip(mut v, c.palette(g, s.prefs), p)
-        kit.line(mut v, "name", name, kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
+        kit.line(mut v, "name", name, ty, p.text, .Fill)
         if current { kit.icon(mut v, "check", kit.icons.CHECK, 13.0, p.accent_text) }
     }
     v.on_input { move e => match e.kind {
         .Move if t.next() != c => .Send(.Themes(.Hover(c.clone())))
         .Leave if hovered => .Send(.Themes(.Leave(c.clone())))
-        _ => .Pass
+        _ => mdow.sidebar.cut_tip(s, id, at, help, e)
     } }
 }
 
@@ -259,14 +266,13 @@ pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height
         v.col("themes", ui.Box { h: .Fixed(std.num.max(height - look.HEADER_HEIGHT - look.GUTTER, 0.0)), style: st }) { mut v =>
             v.describe_dialog()
             v.name("Change Theme")
-            v.row("search", ui.Box { pad: ui.Insets.xy(16.0, 4.0) }) { mut v =>
-                let field = kit.Field { label: "Search themes", icon: .Some(kit.icons.SEARCH), width: width - 32.0, height: 28.875, plain: true, ty: kit.sans(13.5, kit.REGULAR) }
+            v.row("search", ui.Box { pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                let field = kit.Field { label: "Search themes", icon: .Some(kit.icons.SEARCH), width: width - 16.0, height: 28.875, plain: true, pad: ui.Insets.xy(8.0, 0.0), ty: kit.sans(13.5, kit.REGULAR) }
                 kit.text_edit_with(mut v, p.kit(), "themes-field", field, t.query, |move act| .Themes(.Edit(move act))) { mut v =>
-                    v.on_key(.Down, ui.Mods {}, .Themes(.Step(1)))
-                    v.on_key(.Up, ui.Mods {}, .Themes(.Step(-1)))
-                    v.on_key(.PageDown, ui.Mods {}, .Themes(.Step(PAGE)))
-                    v.on_key(.PageUp, ui.Mods {}, .Themes(.Step(-PAGE)))
-                    v.on_key(.Enter, ui.Mods {}, .Themes(.Keep))
+                    for (key, by) in [(ui.KeyIn.Down, 1i64), (ui.KeyIn.Up, -1i64), (ui.KeyIn.PageDown, PAGE), (ui.KeyIn.PageUp, -PAGE)] {
+                        kit.on_key_held(mut v, key) { _ => mdow.Msg.Themes(.Step(by)) }
+                    }
+                    kit.on_key_held(mut v, .Enter) { _ => mdow.Msg.Themes(.Keep) }
                     v.on_key(.Escape, ui.Mods {}, .Themes(.Close))
                 }
             }
@@ -284,7 +290,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height
                                 kit.label(mut v, "title", if dark { "Dark" } else { "Light" }, kit.sans(11.5, kit.MEDIUM), p.tertiary)
                             }
                         }
-                        option(mut v, g, s, t, p, c, c == current)
+                        option(mut v, g, s, t, p, c, c == current, width)
                     }
                     if choices.is_empty() {
                         v.row("empty", ui.Box { pad: ui.Insets.xy(8.0, 10.0) }) { mut v =>
@@ -299,8 +305,8 @@ pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height
                     kit.line(mut v, "text", if lit { consequence(g, s, t.highlighted) } else { "" }, kit.sans(11.5, kit.REGULAR).lh_pt(16.0), p.tertiary, .Fill)
                 }
                 v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
-                    mdow.sheets.button(mut v, p, "themes-cancel", if changes { "Go Back" } else { "Close" }, .Ghost, true, .Themes(.Close))
-                    mdow.sheets.button(mut v, p, "themes-keep", "Keep", .Submit, changes, .Themes(.Keep))
+                    look.button(mut v, p, "themes-cancel", if changes { "Go Back" } else { "Close" }, .Ghost, true, .Themes(.Close))
+                    look.button(mut v, p, "themes-keep", "Keep", .Submit, changes, .Themes(.Keep))
                 }
             }
         }
@@ -322,13 +328,13 @@ pub fn gallery(s: mdow.App, dark: bool, p: look.Palette, width: f32, mut v: ui.V
                 kit.icon(mut v, "arrow", if shown { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 12.0, p.tertiary)
             }
         }
-        if shown { swatches(mut v, p, dark, item.id, width - 28.0) }
+        if shown { swatches(mut v, s, p, dark, item.id, width - 28.0) }
     }
 }
 
 pub fn swatch_key(dark: bool, id: str) -> str { "theme-$id-${side(dark)}" }
 
-priv fn swatches(mut v: ui.View<mdow.Msg>, p: look.Palette, dark: bool, picked: str, width: f32) {
+priv fn swatches(mut v: ui.View<mdow.Msg>, s: mdow.App, p: look.Palette, dark: bool, picked: str, width: f32) {
     let items = look.options(dark)
     let n = items.len()
     let cols = std.num.max(1, ((width + 4.0) / 122.0).to_u64())
@@ -340,33 +346,36 @@ priv fn swatches(mut v: ui.View<mdow.Msg>, p: look.Palette, dark: bool, picked: 
                 for i in (row * cols)..std.num.min(n, (row + 1) * cols) {
                     let item = items[i]
                     let chosen = item.id == picked
+                    let ty = kit.sans(12.0, kit.REGULAR)
+                    let long = kit.width_of(mut v, item.name, ty)
+                    let id = v.scope_id().child(swatch_key(dark, item.id))
                     let st = v.style(ui.Style {
                         radius: p.r(12.0), hover_bg: if chosen { .None } else { .Some(p.hover) }
                     })
                     v.col(swatch_key(dark, item.id), ui.Box { w: .Fixed(118.0), gap: 5.0, pad: ui.Insets.all(4.0), style: st }) { mut v =>
                         kit.press(mut v, .Themes(.Select(dark, i)), item.name, if chosen { ui.CHECKED } else { 0 }, "radio")
                         v.position(i + 1, n)
-                        if chosen { mdow.sheets.ringed(mut v, ui.Rect.new(0.0, 0.0, 118.0, 91.0), p.r(12.0), ui.Color.clear(), 2.0, p.accent) }
+                        if chosen { look.ringed(mut v, ui.Rect.new(0.0, 0.0, 118.0, 91.0), p.r(12.0), ui.Color.clear(), 2.0, p.accent) }
                         // One Tab stop: the arrows walk the rest.
                         if !chosen { v.pointer_only() }
                         swatch(mut v, p, look.named(dark, item.id))
                         v.row("label", ui.Box { h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
-                            let ty = kit.sans(12.0, kit.REGULAR)
-                            let w = std.num.min(kit.width_of(mut v, item.name, ty), 106.0)
-                            kit.line(mut v, "text", item.name, ty, if chosen { p.text } else { p.secondary }, .Fixed(w))
+                            kit.line(mut v, "text", item.name, ty, if chosen { p.text } else { p.secondary }, .Fixed(std.num.min(long, 106.0)))
                         }
                     }
-                    if chosen {
+                    let at = ui.Rect.new(6.0, 71.0 + (16.0 - ty.line_height()) / 2.0, 106.0, ty.line_height())
+                    if chosen || long > 106.0 {
                         v.on_input { move e => match e.kind {
-                            .Key { key, .. } if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => match key {
+                            .Key { key, .. } if chosen && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => match key {
                                 .Left | .Up => .Send(.Themes(.Select(dark, (i + n - 1) % n)))
                                 .Right | .Down => .Send(.Themes(.Select(dark, (i + 1) % n)))
                                 .Home => .Send(.Themes(.Select(dark, 0)))
                                 .End => .Send(.Themes(.Select(dark, n - 1)))
                                 _ => .Pass
                             }
-                            _ => .Pass
+                            _ => mdow.sidebar.cut_tip(s, id, at, if long > 106.0 { item.name } else { "" }, e)
                         } }
+                        if !chosen { v.input_pointer_only() }
                     }
                 }
             }

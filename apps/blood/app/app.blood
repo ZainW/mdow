@@ -232,6 +232,11 @@ pub struct App {
     pub split_drag: kit.SplitDrag = kit.SplitDrag.new()
     pub caret: mdow.frame.Caret = mdow.frame.Caret {}
     pub toasts: kit.Toasts = kit.Toasts.new()
+    /// The find bar's count and the toast, as a screen reader heard them last.
+    count_heard: str = ""
+    toast_heard: str = ""
+    /// Someone looks at it: it has the focus, or it's drawn for a test or a capture.
+    pub watched: bool = false
     pub popup: Option<mdow.popups.Popup> = .None
     /// The picture open large, and how far it's zoomed and panned.
     pub zoomed: Option<reader.Zoomed> = .None
@@ -256,6 +261,10 @@ pub struct App {
     /// The page whose saved copy the reader was told is out of date.
     notion_told: Option<str> = .None
     pub watcher: data.watch.Watcher = data.watch.Watcher.new()
+    /// A Settings or Keyboard Shortcuts window that was closed. It comes back as it was.
+    pub hidden: bool = false
+    /// How far that one was scrolled.
+    pub stood: f32 = 0.0
     /// The code block copied last, and until when its button says so.
     pub copied_code: Option<(u64, f64)> = .None
     pub clock: f64 = 0.0
@@ -450,7 +459,8 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         if now >= at { s.tip_due = .None; changed = true } else { tx.wake_at(at) }
     }
     // A message waits for the window to be looked at.
-    s.toasts.apply(.Page { visible: s.focused || g.headless, now: nanoseconds(now) })
+    s.watched = s.focused || g.headless
+    s.toasts.apply(.Page { visible: s.watched, now: nanoseconds(now) })
     if s.toasts.poll(nanoseconds(now)) { changed = true }
     if s.toasts.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
     if std.mem.replace(mut s.reveal_find, false) { s.reveal_match() }
@@ -463,6 +473,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
             let _ = g.prefs.update { mut p => p.session = [session.clone()] }
         }
     }
+    s.speak(mut tx)
     if s.companion.poll(now) { changed = true }
     if mdow.companion_view.sync(mut s, now, mut tx) { changed = true }
     if s.companion.due(now) is .Some(at) { tx.wake_at(at) }
@@ -766,6 +777,16 @@ pub fn App.rows_visible(mut s: App, g: Shared, pane: u64, rows: doc.Range) -> bo
     }
     if open { s.request_assets(g) }
     changed
+}
+
+/// Has a screen reader say the find bar's count and the toast as they come or change.
+priv fn App.speak(mut s: App, mut tx: Tx) {
+    let count = if s.find is .Some(f) { f.status() } else { "" }
+    let toast = s.toasts.text.clone()
+    if count != s.count_heard && !count.is_empty() { tx.push(.Announce(count.clone())) }
+    if toast != s.toast_heard && !toast.is_empty() { tx.push(.Announce(toast.clone())) }
+    s.count_heard = move count
+    s.toast_heard = move toast
 }
 
 pub fn App.show_toast(mut s: App, text: str) { s.toast_for(text, TOAST) }

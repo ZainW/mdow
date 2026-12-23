@@ -17,6 +17,9 @@ pub struct Field {
     pub icon_size: f32 = 16.0
     /// No box at all: the words alone, for a field that is a panel's own head (the palette's).
     pub plain: bool = false
+    /// The room left and right inside a plain field's width. It's the field's own: a press there
+    /// reaches the words.
+    pub pad: ui.Insets = ui.Insets.zero()
     pub invalid: bool = false
     /// An × at its end while it holds words, which empties it.
     pub clear: bool = false

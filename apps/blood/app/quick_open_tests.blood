@@ -135,3 +135,62 @@ test "bench_folder" {
         }
     }
 }
+
+test "the_field_is_the_only_tab_stop_of_quick_open" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_msg(.Run(.QuickOpen))
+        r.frame(1.0 / 60.0)
+        for shift in [false, false, true, true, true] {
+            r.key(.Tab, ui.Mods { shift })
+            r.frame(1.0 / 60.0)
+            assert r.has_focus("quick-open-field/f")
+        }
+        // An option is still there for the pointer and for a screen reader.
+        assert r.side_says("qo-2").contains("option")
+        assert r.click("qo-2")
+        assert r.state().quick_open.is_none()
+    }
+}
+
+test "quick_open_hears_its_keys_whatever_is_held_with_them" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_msg(.Run(.QuickOpen))
+        r.frame(1.0 / 60.0)
+        for (mods, at) in [(ui.Mods { shift: true }, 1u64), (ui.Mods { opt: true }, 2), (ui.Mods { cmd: true, shift: true }, 3)] {
+            r.key(.Down, mods)
+            r.frame(1.0 / 60.0)
+            assert r.state().quick_open is .Some(q) && q.selected == at
+        }
+        r.key(.Up, ui.Mods { shift: true })
+        r.frame(1.0 / 60.0)
+        assert r.state().quick_open is .Some(q) && q.selected == 2
+        r.key(.Enter, ui.Mods { shift: true })
+        assert r.state().quick_open.is_none()
+    }
+}
+
+test "a_cut_title_shows_its_tip_over_its_words_alone" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("a.md")?
+        let long = "A heading that goes on for much longer than the panel of Quick Open is wide, and then on again for good measure"
+        std.sys.write_text(path, "# $long\n\n## Short\n")?
+        let r = sidebar_rig([path])?
+        defer r.close()
+        r.side_msg(.Run(.QuickOpen))
+        // The field takes the keyboard on the next frame, which would put a tip away.
+        for _ in 0..2 { r.frame(1.0 / 60.0) }
+        let (cut, whole) = (r.side_rect("qo-0"), r.side_rect("qo-1"))
+        assert r.side_tip(cut.x + 100.0, cut.y + 18.0) && r.state().tips.text == long
+        // It hangs from the words, not from the row.
+        assert r.state().tips.anchor.x == cut.x + 35.0 && r.state().tips.anchor.h < cut.h
+        assert !r.side_tip(cut.x + 15.0, cut.y + 18.0)
+        assert !r.side_tip(cut.x + 100.0, cut.y + 2.0)
+        assert !r.side_tip(whole.x + 60.0, whole.y + 18.0)
+    }
+}

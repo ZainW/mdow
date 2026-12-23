@@ -82,7 +82,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Ms
     let .Some(z) = s.zoomed else { return }
     let .Some(shown) = image(s, z) else { return }
     let .Some((id, size)) = ready(s, shown) else { return }
-    kit.image_preview(mut v, p.kit(), z.id(), reader.label(shown.alt), id, size, s.picture_zoom, g.reduced_motion) { act => mdow.Msg.Zoom(.Preview(act)) }
+    kit.image_preview(mut v, p.kit(), z.id(), reader.label(shown.alt), id, size, s.picture_zoom, g.reduced_motion, s.tips, { move a => mdow.Msg.Tip(move a) }) { act => mdow.Msg.Zoom(.Preview(act)) }
 }
 
 namespace mdow

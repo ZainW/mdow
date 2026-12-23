@@ -172,9 +172,9 @@ priv fn body(s: mdow.App, target: companion.PickerFor, list: [Choice], tall: f32
     v.col("top", ui.Box { w: .Fill, h: .Fixed(SEARCH), pad: ui.Insets.all(8.0) }) { mut v =>
         let field = kit.Field { label: "Search models", placeholder: "Search models", width: WIDTH - 20.0, icon: .Some(kit.icons.SEARCH) }
         kit.text_edit_with(mut v, p.kit(), "companion-pick-search", field, s.companion_panel.picking.query, { move a => send(.Edit(move a)) }) { mut v =>
-            v.on_key(.Down, ui.Mods {}, send(.Down))
-            v.on_key(.Up, ui.Mods {}, send(.Up))
-            v.on_key(.Enter, ui.Mods {}, send(.Enter))
+            kit.on_key_held(mut v, .Down) { _ => send(.Down) }
+            kit.on_key_held(mut v, .Up) { _ => send(.Up) }
+            kit.on_key_held(mut v, .Enter) { _ => send(.Enter) }
         }
     }
     mdow.companion_messages.hairline("rule", p, mut v)

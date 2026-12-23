@@ -13,6 +13,7 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
 - `linux/wayland_linux.c`: the pointer's place is told as it enters, so a window that opens under a
   resting pointer scrolls and lights without a motion first; and a touchpad's deltas get the gain of
   12 that Chromium and Rune give them on Wayland.
+- `step.blood`: `Scene.preference` reads what `Scene.prefer` set, so a list that eases by itself can stop.
 - `pump.blood`: let Mdow's offscreen window route secondary clicks through the same input driver as the host.
 - `step.blood`: apply a focus request between frames, after the target has been drawn and the input pump has finished.
 - `step.blood`: `Scene.wants_frame_at_same_time` tells a capture with a frozen clock about
@@ -428,6 +429,16 @@ Mdow's picture grows out of the page into the preview while the page fades behin
 A page takes the presses and drags on its texts itself, to select them, so a link in one can't be a
 control of its own: it would take the drag. `View.keys_only()` leaves the pointer to what is under
 the node declared last. Tab still stops at it, Enter presses it and a screen reader finds it.
+
+## A pinch on a touchpad (`linux/wayland_linux.c`, `window/core.blood`, `step.blood`, `view.blood`)
+
+An enlarged picture zooms under a pinch, and the host didn't pass one on.
+
+- On Wayland the host listens to `zwp_pointer_gestures_v1` where the compositor has it, and sends
+  `EV_PINCH`: the scale since the last one, in 1/65536ths. X11, Windows and the Mac send none.
+- It is `Input.Pinch`, offered to the `on_input` nodes under the pointer from the top down, as the
+  wheel is, as `InputKind.Pinch { scale }`. When none takes it nothing happens: it never scrolls.
+- The protocol's swipes, holds and a pinch's turn are left out. Nothing asks for them.
 
 ## Looked at, not patched
 

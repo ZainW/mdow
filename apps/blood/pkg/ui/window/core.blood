@@ -26,6 +26,8 @@ pub const EV_COMMIT: u32 = 16u32
 pub const EV_A11Y_ACTION: u32 = 17u32
 /// Key released: `mods` = modifier bits, `a` = named `HOST_KEY_*` or lowercase unshifted scalar (0 if none), `b` = raw hardware key code.
 pub const EV_KEY_UP: u32 = 18u32
+/// A pinch on a touchpad: `a` = the scale since the last one, in 1/65536ths (`UI_EV_PINCH` in `ui_host_abi.h`).
+pub const EV_PINCH: u32 = 22u32
 /// `EV_COMMIT` `mods` bit set when active marked/preedit text preceded the commit.
 pub const COMMIT_COMPOSED: u32 = 1u32
 /// Auto-repeat flag on `EV_KEY`, `EV_TEXT`, and uncomposed `EV_COMMIT` (`UI_MOD_REPEAT` in `ui_host_abi.h`).
@@ -498,6 +500,8 @@ pub fn HostEvent.input(ev: ui.engine.HostEvent, pointer_x: f32, pointer_y: f32) 
                 precise: ui.engine.wheel_precise(ev.mods)
             }
         }
+    } else if ev.kind == ui.engine.EV_PINCH && ev.a > 0 {
+        Option<ui.Input>.Some { value: ui.Input.Pinch { x: pointer_x, y: pointer_y, scale: ev.a.to_f32() / 65536.0 } }
     } else if ev.kind == ui.engine.EV_KEY && ev.a > 0 {
         Option<ui.Input>.Some { value: ui.Input.Key { key: ui.engine.mac_key(ev.a), mods: ui.engine.mac_mods(ev.mods) } }
     } else if ev.kind == ui.engine.EV_TEXT && ev.b > 0 {

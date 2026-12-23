@@ -46,23 +46,36 @@ pub fn Desk.on(mut d: Desk, move e: Event, mut tx: Tx) needs { std.sys.Fs } {
     if d.find(e.window) is .Some(i) { handle(mut d.shared, mut d.windows[i], move e.msg, mut tx) }
 }
 
-/// Opens the windows handlers asked for. The ids of those that were open already and are wanted in
-/// front.
+/// Opens the windows handlers asked for, those closed before as they were. The ids of those that
+/// were open already and are wanted in front.
 pub fn Desk.open_asked(mut d: Desk) -> Vec<u64> needs { std.sys.Fs } {
     let raise = d.shared.windows.take_front()
     for (id, paths) in d.shared.windows.take_pending() { d.open(id, paths) }
     for kind in d.shared.windows.take_panels() {
         let id = mdow.windows.panel_id(kind)
-        if d.find(id).is_some() { raise.push(id); continue }
+        if d.find(id) is .Some(i) {
+            if !d.windows[i].hidden { raise.push(id); continue }
+            d.windows[i].hidden = false
+            d.shared.windows.register(id)
+            if d.windows[i].stood > 0.0 { d.effects.push((id, .ScrollTo(mdow.sheets.BODY, d.windows[i].stood))) }
+            continue
+        }
         d.open(id, [])
         d.windows[d.windows.len() - 1].panel = .Some(kind)
     }
     raise
 }
 
-/// Closes window `id` for good: commands stop going to it. Closing the main one ends the app.
+/// Closes window `id`: commands stop going to it. The Settings and Keyboard Shortcuts windows are
+/// only put away, any other for good. Closing the main one ends the app.
 pub fn Desk.close(mut d: Desk, id: u64) needs { std.sys.Fs } {
     let .Some(i) = d.find(id) else { return }
+    if d.windows[i].panel.is_some() {
+        d.windows[i].hidden = true
+        d.windows[i].focused = false
+        d.shared.windows.unregister(id)
+        return
+    }
     if id == mdow.windows.MAIN { d.quitting = true; d.windows[i].save_session(mut d.shared) }
     d.windows[i].companion.shutdown()
     let last = std.mem.take(mut d.windows[i].companion.jobs)

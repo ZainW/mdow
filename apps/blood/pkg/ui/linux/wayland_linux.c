@@ -31,6 +31,10 @@ UI_LINUX_DEP_LIB("wayland-client");
 #undef WL_PRIVATE
 #include "third_party/cursor-shape-v1-protocol.c"
 #endif
+#if UI_LINUX_HAS_GESTURES
+#undef WL_PRIVATE
+#include "third_party/pointer-gestures-unstable-v1-protocol.c"
+#endif
 
 #define WL_ACTIVATION_TOKEN_CAP 4096u
 #define WL_ACTIVATION_TIMEOUT_NS 400000000uLL
@@ -798,6 +802,40 @@ static const struct wl_pointer_listener ptr_l = {
     .frame = ptr_frame, .axis_source = ptr_source, .axis_stop = ptr_stop, .axis_discrete = ptr_discrete,
 };
 
+#if UI_LINUX_HAS_GESTURES
+static void pinch_begin(void *d, struct zwp_pointer_gesture_pinch_v1 *g, uint32_t ser, uint32_t t, struct wl_surface *sf, uint32_t fingers) {
+    (void)g; (void)ser; (void)t; (void)fingers;
+    LinuxShell *s = d;
+    s->pinch_scale = sf && sf == s->wl_surf ? 1.0 : 0.0;
+}
+// The compositor's scale is since the fingers came down; an event's is since the one before it.
+static void pinch_update(void *d, struct zwp_pointer_gesture_pinch_v1 *g, uint32_t t, wl_fixed_t dx, wl_fixed_t dy, wl_fixed_t scale, wl_fixed_t turn) {
+    (void)g; (void)t; (void)dx; (void)dy; (void)turn;
+    LinuxShell *s = d;
+    double now = wl_fixed_to_double(scale);
+    if (s->pinch_scale <= 0.0 || now <= 0.0 || now == s->pinch_scale) return;
+    double by = now / s->pinch_scale * 65536.0;
+    s->pinch_scale = now;
+    ui_linux_push(s, (HostEvent){ .kind = UI_EV_PINCH, .a = by < 2147483647.0 ? (int32_t)lround(by) : INT32_MAX, .t_ns = mono_ns() });
+}
+static void pinch_end(void *d, struct zwp_pointer_gesture_pinch_v1 *g, uint32_t ser, uint32_t t, int32_t cancelled) {
+    (void)g; (void)ser; (void)t; (void)cancelled;
+    ((LinuxShell *)d)->pinch_scale = 0.0;
+}
+static const struct zwp_pointer_gesture_pinch_v1_listener pinch_l = { .begin = pinch_begin, .update = pinch_update, .end = pinch_end };
+#endif
+
+// The registry may name the gestures before the seat or after it.
+static void wl_pinch_ensure(LinuxShell *s) {
+#if UI_LINUX_HAS_GESTURES
+    if (!s->gest_mgr || !s->wl_ptr || s->pinch) return;
+    s->pinch = zwp_pointer_gestures_v1_get_pinch_gesture(s->gest_mgr, s->wl_ptr);
+    if (s->pinch) zwp_pointer_gesture_pinch_v1_add_listener(s->pinch, &pinch_l, s);
+#else
+    (void)s;
+#endif
+}
+
 static void release_wl_keyboard(LinuxShell *s) {
     if (!s->wl_kbd) return;
     if (s->wl_seat_ver >= 3u) wl_keyboard_release(s->wl_kbd);
@@ -809,6 +847,10 @@ static void release_wl_keyboard(LinuxShell *s) {
 static void release_wl_pointer(LinuxShell *s) {
 #if UI_LINUX_HAS_CURSOR_SHAPE
     if (s->cshape_dev) { wp_cursor_shape_device_v1_destroy(s->cshape_dev); s->cshape_dev = NULL; }
+#endif
+#if UI_LINUX_HAS_GESTURES
+    if (s->pinch) { zwp_pointer_gesture_pinch_v1_destroy(s->pinch); s->pinch = NULL; }
+    s->pinch_scale = 0.0;
 #endif
     s->ptr_inside = false;
     if (!s->wl_ptr) return;
@@ -831,6 +873,7 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
         if (!s->wl_ptr) {
             s->wl_ptr = wl_seat_get_pointer(seat);
             if (s->wl_ptr) wl_pointer_add_listener(s->wl_ptr, &ptr_l, s);
+            wl_pinch_ensure(s);
         }
     } else if (s->wl_ptr) {
         release_wl_pointer(s);
@@ -1103,6 +1146,11 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0 && !s->cshape_mgr) {
         s->cshape_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1);
 #endif
+#if UI_LINUX_HAS_GESTURES
+    } else if (strcmp(iface, zwp_pointer_gestures_v1_interface.name) == 0 && !s->gest_mgr) {
+        s->gest_mgr = wl_registry_bind(reg, name, &zwp_pointer_gestures_v1_interface, 1);
+        wl_pinch_ensure(s);
+#endif
     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
         WlClipState *cs = wl_clip_find(s);
         if (cs && !cs->mgr) {
@@ -1260,6 +1308,9 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     release_wl_pointer(s);
 #if UI_LINUX_HAS_CURSOR_SHAPE
     if (s->cshape_mgr) { wp_cursor_shape_manager_v1_destroy(s->cshape_mgr); s->cshape_mgr = NULL; }
+#endif
+#if UI_LINUX_HAS_GESTURES
+    if (s->gest_mgr) { zwp_pointer_gestures_v1_destroy(s->gest_mgr); s->gest_mgr = NULL; }
 #endif
     if (s->wl_seat) {
         if (s->wl_seat_ver >= 5u) wl_seat_release(s->wl_seat);

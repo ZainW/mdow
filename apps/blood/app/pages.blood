@@ -2,7 +2,7 @@
 namespace mdow.pages
 
 /// How long the copy button says a block was copied.
-priv const COPIED: f64 = 1.5
+priv const COPIED: f64 = 2.0
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
     match move m {
@@ -49,14 +49,16 @@ priv fn link_id(pane: u64, what: kit.Under) -> Option<u64> {
 }
 
 /// What stands in a pane whose document couldn't be read: why, or how a Notion page is coming.
-pub fn unreadable(g: mdow.Shared, d: reader.LoadedDoc, kind: data.files.ErrorKind, page: reader.Page, p: look.Palette, mut v: ui.View<reader.Msg>) {
+/// `title` is the page's as it was when it was opened, which is the saved copy's own where the
+/// library has none.
+pub fn unreadable(g: mdow.Shared, d: reader.LoadedDoc, title: Option<str>, kind: data.files.ErrorKind, page: reader.Page, p: look.Palette, mut v: ui.View<reader.Msg>) {
     let .Some(id) = g.notion.page_id(d.path) else { reader.error(kind, d.path, g.home, page, p, mut v); return }
     let why: reader.Unread = match g.notion.reading(id) {
         .Loading | .Done => .Loading
         .Disconnected => .Disconnected
         .Failed(why) => .Failed(why.clone())
     }
-    let title = if g.notion.library().get(id) is .Some(e) && !e.title.is_empty() { e.title.clone() } else { "Notion page" }
+    let title = if g.notion.library().get(id) is .Some(e) && !e.title.is_empty() { e.title.clone() } else if title is .Some(t) { t.clone() } else { "Notion page" }
     reader.unread(title, why, page, p, mut v)
 }
 

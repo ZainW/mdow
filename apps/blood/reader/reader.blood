@@ -11,6 +11,12 @@ pub const BOTTOM: f32 = 120.0
 pub fn scroll_key(pane: u64) -> str { "scroll-$pane" }
 pub fn rows_key(pane: u64) -> str { "rows-$pane" }
 pub fn row_key(pane: u64, row: u32) -> str { "p${pane}r$row" }
+pub fn note_key(pane: u64, label: str) -> str { "fn-$pane-$label" }
+
+/// The id the footnote called `label` has in row `row` of `list`, as `row` and `blocks` nest it.
+pub fn note_id(list: kit.Rows, pane: u64, row: u32, label: str) -> ui.Id {
+    list.row_id(row).child(row_key(pane, row)).child("block").child("notes").child(note_key(pane, label))
+}
 
 /// A find match: the row, which text in it, and the byte range.
 @derive(Copy, Eq)

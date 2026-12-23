@@ -17,6 +17,8 @@ pub enum Effect {
     /// Scroll the nearest scroll view (or the one with the first key) to show an element.
     ScrollIntoView(str)
     ScrollIntoViewIn(str, str)
+    /// Scroll the scroll view with this key as far as this.
+    ScrollTo(str, f32)
     OpenFile
     OpenFolder
     CloseWindow

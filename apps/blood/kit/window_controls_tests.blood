@@ -8,12 +8,13 @@ priv struct WindowControls {
     find_steps: Vec<bool> = []
     find_closed: bool = true
     tab: kit.TabDrag = kit.TabDrag.new()
+    tips: kit.Tips = kit.Tips {}
     selected: u64 = 0
     reorder: Option<(u64, u64)> = .None
     keys: Vec<ui.KeyPress> = []
 }
 
-priv enum WindowControlMsg { Line(kit.EditAct), Secret(kit.EditAct), Find(kit.FindAct), Tab(kit.TabAct), Key(ui.KeyPress) }
+priv enum WindowControlMsg { Line(kit.EditAct), Secret(kit.EditAct), Find(kit.FindAct), Tab(kit.TabAct), Tip(kit.TipAct), Key(ui.KeyPress) }
 
 priv fn window_draw(s: WindowControls, mut v: ui.View<WindowControlMsg>) {
     let p = kit.Pal.new(false)
@@ -26,7 +27,7 @@ priv fn window_draw(s: WindowControls, mut v: ui.View<WindowControlMsg>) {
             kit.TabItem { id: "two", title: "Two" },
             kit.TabItem { id: "three", title: "Three" },
         ]
-        kit.tab_strip(mut v, kit.TabLook.on_chrome(p), "tabs", items, items[s.selected].id, s.tab, 360.0, false) { act => WindowControlMsg.Tab(act) }
+        kit.tab_strip(mut v, kit.TabLook.on_chrome(p), "tabs", items, items[s.selected].id, s.tab, 360.0, false, s.tips, { move act => WindowControlMsg.Tip(move act) }) { act => WindowControlMsg.Tab(act) }
         if !s.find_closed {
             kit.find_bar(mut v, p, "find", s.find, kit.FindLook { width: 340.0, current: .Some(1), count: 4 }) { move act =>
                 WindowControlMsg.Find(move act)
@@ -49,6 +50,7 @@ priv fn window_on(mut s: WindowControls, move msg: WindowControlMsg, move cmds: 
             .Reorder { from, to } => s.reorder = .Some((from, to))
             _ => {}
         }
+        .Tip(act) => s.tips.apply(move act)
         .Key(key) => s.keys.push(key)
     }
     move cmds
@@ -185,4 +187,25 @@ test "settings stepper repeats at the same intervals as Mdow" {
     assert s.poll(400_000_005, true, true) == .Some(true)
     assert s.due() == .Some(460_000_005)
     assert s.poll(460_000_005, true, false).is_none() && s.due().is_none()
+}
+
+priv fn preview_draw(p: kit.Pal, mut v: ui.View<bool>) {
+    kit.image_preview(mut v, p, "photo-key", "Tide", ui.ImageId { raw: 1 }, ui.Size { w: 400.0, h: 200.0 }, kit.ImageZoom.new(), true, kit.Tips {}, { move _ => true }) { _ => true }
+}
+
+test "an opened picture's corners are as round as the theme's, and its edge is the page's" {
+    for (round, dark) in [(1.0f32, false), (0.5, true), (0.0, false)] {
+        let p = kit.Pal { round, ..kit.Pal.new(dark) }
+        let w = ui.Scene.new<bool>(800.0, 600.0)
+        let _ = w.step_with(p, mut ui.FakeShell {}, ui.OutlineText {}, preview_draw)
+        let d: view ui.engine.Decl = w.slab.v.decl
+        let edges: u64 = 0
+        for i in 1..d.id.len() {
+            if d.id[d.parent[i].to_u64()].child("edge") != d.id[i] { continue }
+            edges += 1
+            let st = d.styles[d.style[i].to_u64()]
+            assert st.radius == 6.0 * round && st.border == .Some(kit.picture_edge(dark, p.paper))
+        }
+        assert edges == 1
+    }
 }

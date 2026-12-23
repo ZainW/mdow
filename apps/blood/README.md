@@ -40,12 +40,9 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 - Fonts in your home folder, inside diagrams and SVGs. Icons (`.ico`) with a compressed bitmap, QOI and
   PPM pictures.
 - A line that mixes right-to-left and left-to-right text is ordered run by run, not as a whole.
-- Pinching to zoom, scrolling sideways by itself while you select, and scroll bars on wide blocks.
 
 **Different**
 
-- Each row of the file tree, and each option of Quick Open, is a Tab stop of its own. In Rust the list
-  is one.
 - When a link or a folder can't be opened, it says so. Rust says nothing.
 - Documents attached with @ wrap onto more lines. In Rust they scroll sideways.
 - Text can sit up to half a point from where Rust has it.

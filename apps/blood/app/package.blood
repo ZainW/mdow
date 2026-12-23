@@ -9,6 +9,7 @@ Package {
         Dep { name: "companion", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "data", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }
         Dep { name: "dbus", allow_ffi: true, caps: [.Clock, .Env, .Net] }
+        Dep { name: "desktop", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }
         Dep { name: "doc" }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "kit", allow_ffi: true }

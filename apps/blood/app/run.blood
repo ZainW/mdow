@@ -23,6 +23,7 @@ pub struct Link { window: u64, url: str, until: u64 }
 /// The windows there should be, and when to wake next.
 fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
     for s in d.windows {
+        if s.hidden { continue }
         let key = s.key
         let ((w, h), (min_w, min_h)) = size_of(s)
         sh.window_with(key, s.window_title(), ui.app.WindowSpec {
@@ -100,7 +101,14 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
     }
     for id in d.open_asked() { d.raise.push((id, "")) }
     let closing = std.mem.take(mut d.closing)
-    for id in closing { d.close(id) }
+    for id in closing {
+        if d.find(id) is .Some(i) && d.windows[i].panel.is_some() && r.find_slot(id) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
+            let w = slot.session.scene
+            d.windows[i].stood = if element(w, mdow.sheets.BODY) is .Some(body) { w.scroll_of(body) } else { 0.0 }
+            r.restore_slot(ix, move slot)
+        }
+        d.close(id)
+    }
 }
 
 /// Does what a handler asked of its window. What needs an element that isn't drawn yet waits.
@@ -152,7 +160,7 @@ fn Effect.is_blur(e: Effect) -> bool { e is .Blur }
 
 fn shown<M>(w: ui.Scene<M>, e: Effect) -> bool {
     match e {
-        .Focus(key, _) | .FocusWhenShown(key, _) | .ScrollIntoView(key) | .ScrollIntoViewIn(_, key) => element(w, key).is_some()
+        .Focus(key, _) | .FocusWhenShown(key, _) | .ScrollIntoView(key) | .ScrollIntoViewIn(_, key) | .ScrollTo(key, _) => element(w, key).is_some()
         _ => true
     }
 }
@@ -181,6 +189,10 @@ pub enum Reply {
     Say(u64, str)
     /// Another launch's files, and its leave to come forward.
     Outside(mdow.launch.Launch)
+    /// The desktop went dark or light.
+    Dark(bool)
+    /// The desktop asks for less motion, or no longer.
+    Still(bool)
 }
 
 /// The parts of the host the toolkit has no call for. Each may be used off the window's thread.
@@ -233,6 +245,34 @@ fn stand(gate: mdow.launch.Gate, replies: std.sync.Channel<Reply>, host: u64)
     }
 }
 
+/// Passes on the desktop's light or dark, and whether it asks for less motion, as they change.
+fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, theme: bool, replies: std.sync.Channel<Reply>, host: u64)
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock, Wake } {
+    // Without a desktop that says, things stay as they are.
+    let _: Option<()> = try desktop.follow(over, bells) { move e =>
+        match move e {
+            .Dark(on) => if theme { let _ = replies.send(.Dark(on)) }
+            .Reduced(on) => { let _ = replies.send(.Still(on)) }
+            _ => {}
+        }
+        let _ = Wake.post(host, NEWS, 0, 0, 0)
+    }
+}
+
+/// How long the first frame waits for the desktop to say whether it's dark.
+priv const DARK_NS: u64 = 50_000_000
+
+/// Asks whether the desktop is dark before the first window shows, where that decides its colours.
+fn ask_dark(mut g: Shared) needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let prefs = g.prefs.get()
+    if prefs.appearance != .System || g.worn(prefs) == look.current(prefs, true, g.omarchy_palette) { return }
+    let said: Option<desktop.Look> = try desktop.appearance(DARK_NS)
+    if said is .Some(l) {
+        g.system_dark = l.dark() ?? false
+        g.reduced_motion = l.reduced() ?? false
+    }
+}
+
 /// Does one errand.
 fn answer(move e: Errand) -> Vec<Reply> needs { Work, data.platform.Desktop } {
     let out: Vec<Reply> = []
@@ -261,6 +301,8 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
             .Picked(id, paths) => if d.find(id) is .Some(i) { d.windows[i].open_paths(mut d.shared, paths) }
             .Say(id, text) => if d.find(id) is .Some(i) { d.windows[i].show_toast(text) }
             .Outside(l) => d.callers.push(l)
+            .Dark(on) => d.shared.system_dark = on
+            .Still(on) => d.shared.reduced_motion = on
         }
     }
     any
@@ -327,10 +369,18 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
     }
 }
 
+/// The tabs the last session ended with, as far as they're still there.
+fn last_session(prefs: data.prefs.Prefs) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if prefs.session.is_empty() { return out }
+    for path in prefs.session[0] { if std.sys.Fs.exists(path) ?? false { out.push(path.clone()) } }
+    out
+}
+
 /// Opens the windows and runs the app until it's closed. `door` is where other launches come.
 fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, move door: Option<mdow.launch.Door>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Unix
-            std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+            std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks, std.os.Libc, dbus.Dial } fails { std.sys.IoError } {
     // Before anything starts a thread: they all have to leave these signals to the loop.
     let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
     defer { let _ = try signals.close() }
@@ -338,7 +388,10 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     d.shared.fonts = fonts.dir.clone()
     d.icons = fonts.icons.clone()
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { d.signals = .Some(fd.raw_fd()) }
-    d.open(mdow.windows.MAIN, paths_in(opt.rest, working_folder()))
+    let paths = paths_in(opt.rest, working_folder())
+    if opt.dark.is_none() { ask_dark(mut d.shared) }
+    if paths.is_empty() && data.platform.keeps_windows() { paths = last_session(d.shared.prefs.get()) }
+    d.open(mdow.windows.MAIN, paths)
     if !opt.scene.is_empty() {
         let tx = Tx {}
         d.windows[0].companion.sample = companion.Sample.from_env()
@@ -367,12 +420,16 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     let pages = d.shared.notion.root().to_owned()
     let gate: Option<mdow.launch.Gate> = if door is .Some(d) { .Some(d.gate) } else { .None }
     let steps = mdow.actions.steps(std.sys.Env.var("MDOW_ACTIONS") ?? "")
-    let code = scope(max_concurrency = 6) {
+    let over = std.sync.Channel.unbounded<bool>()
+    let bells = std.sync.Channel.unbounded<std.sys.Waker>()
+    let themed = opt.dark.is_some()
+    let code = scope(max_concurrency = 7) {
         let a = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let b = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let c = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let e = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let service = fork { attend(orders, replies, pages, host) }
+        let outside = fork { follow(over, bells, !themed, replies, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }
         let status = drive(mut d, mut r, jobs, orders, replies, move steps, signals)
         d.stop()
@@ -380,6 +437,8 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         orders.close()
         // Everything is saved, so the next launch may take the name: no need to wait for the agents.
         if door is .Some(o) { o.ring() }
+        desktop.leave(over, bells)
+        outside.join_ok()
         at_door.join_ok()
         let _ = hear(mut d, replies)
         d.quitting = true
@@ -395,6 +454,8 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         e.join_ok()
         status
     }
+    over.release()
+    bells.close_drain { move b => b.release() }
     jobs.release()
     orders.release()
     replies.release()
