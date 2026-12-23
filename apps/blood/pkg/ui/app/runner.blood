@@ -949,6 +949,7 @@ priv fn advance_step<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.Tur
             r.phase = .StepDraw
             return .Draw { slot: ix }
         }
+        r.live[ix].session.scene.measures_with = .Some(ht)
         let kind = ui.engine.step_finish_host(mut r.live[ix].session.scene, mut r.live[ix].sh, ht, ctx)
         r.live[ix].session.scene.slab.laid.end_host()
         r.live[ix].session.dirty = false
@@ -983,6 +984,7 @@ pub fn Runner.after_step_draw<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> u
     r.measure_passes = 0u8
     ui.swap_draw_target(mut r.live[ix].session.scene)
     ui.step_end_draw(mut r.live[ix].session.scene, r.step_ctx.kind)
+    r.live[ix].session.scene.measures_with = .Some(r.step_text)
     let kind = ui.engine.step_finish_host(mut r.live[ix].session.scene, mut r.live[ix].sh, r.step_text, r.step_ctx)
     r.live[ix].session.scene.slab.laid.end_host()
     r.live[ix].session.dirty = false

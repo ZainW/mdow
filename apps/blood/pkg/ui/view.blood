@@ -416,9 +416,13 @@ fn View.rects_stale<Msg>(v: ui.View<Msg>, laid: ui.engine.Laid) -> bool {
 
 /// Internal to `pkg/ui`: captures `hover`'s strict ancestor trail from `v.decl`, calls `v.begin()`,
 /// and retains the seeded hover state without reallocating the trail buffer on warm frames.
-fn View.begin_with_hover<Msg>(mut v: ui.View<Msg>, hover: ui.Id) {
+/// The declaration `v` had goes to `spare`, and `v` draws into the one there.
+fn View.begin_with_hover<Msg>(mut v: ui.View<Msg>, hover: ui.Id, mut spare: ui.engine.Decl) {
     let trail = std.mem.replace(mut v.hover_trail, [])
     fill_hover_trail(v.decl, hover, mut trail)
+    let shown = move v.decl
+    v.decl = move spare
+    spare = move shown
     v.begin()
     v.hovered = hover
     v.hover_trail = move trail
@@ -3024,7 +3028,7 @@ namespace ui.engine
 
 /// What `View.describe` said about node `node`: its flags, and a value of `value_len` bytes
 /// of `Decl.bytes` from `value_at`.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Mark {
     node: u32
     is_switch: bool = false

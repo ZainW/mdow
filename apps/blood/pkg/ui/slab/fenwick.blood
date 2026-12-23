@@ -229,14 +229,14 @@ pub struct Anchor { row: u64, within: i64 }
 
 /// The group header pinned over a list: its row, and its top against the viewport's top, below
 /// zero while the next header pushes it out.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Sticky { row: u64, y: f32 }
 
 /// What `draw` needs to declare a list: the rows `first..end` to realize, the anchor row and
 /// its top against the list's top (layout places the other rows from it, so a wrong estimate
 /// above the anchor never moves it), the header to pin, and how many rows the list has in all,
 /// which a screen reader says as each row's set size.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct ListAt { first: u64, end: u64, anchor: u64, top: f32, sticky: Option<ui.Sticky>, count: u64 }
 
 pub fn ListAt.none() -> ui.ListAt {

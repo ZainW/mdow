@@ -2,12 +2,12 @@
 /// it has no layout, message, accessibility node or animation identity.
 namespace ui
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum Pin { Start, Center, End }
 
 /// `at` is in local points. For Center and End, its position is an offset
 /// from the centered or trailing position within the presented group.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct PaintRect {
     at: Rect
     fill: Color
@@ -87,7 +87,7 @@ fn emit_paint_rect(p: ui.PaintRect, i: u64, s: ui.engine.Shown, own_clip: bool, 
 }
 
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct PaintAt { node: u32, mark: ui.PaintRect, caret_ink: bool = false }
 
 namespace ui

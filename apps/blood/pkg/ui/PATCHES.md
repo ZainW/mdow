@@ -423,3 +423,6 @@ included from `wayland_linux.c`.
   the node stood in when last shown.
 - `View.font_box` keeps each font's finished box in the measure cache until the host's faces change, instead of
   looking up its seven measures every time.
+- A rebuild that declares exactly what is on screen (`slab/same_decl.blood`) is finished as a paint: no layout, no
+  accessibility tree. Only the runner allows it (`Scene.measures_with`), and only for the same window size and faces
+  with nothing moving, leaving or being edited. The step still reports a rebuild.

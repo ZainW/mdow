@@ -1,0 +1,79 @@
+/// A rebuild that declares what is on screen is only painted.
+namespace ui.same_decl_tests
+
+@derive(Copy)
+struct Page { wide: f32 = 40.0, word: bool = false, bright: bool = false }
+
+priv fn draw(p: Page, mut v: ui.View<bool>) {
+    let ink = v.style(ui.Style { opacity: if p.bright { 1.0 } else { 0.5 } })
+    v.row("line", ui.Box { h: .Hug }, |mut v| {
+        v.button_box("a", if p.word { "Go" } else { "No" }, .Fixed(p.wide), .Fixed(24.0), ink, p.bright)
+        v.rect("b", ui.Box { w: .Fill, h: .Fixed(24.0) })
+    })
+}
+
+priv fn on(mut p: Page, move msg: bool, move cmds: ui.Cmds<bool>) -> ui.Cmds<bool> {
+    p.bright = msg
+    cmds
+}
+
+/// Asks for another draw and says whether it was laid out.
+priv fn again(mut w: ui.Scene<bool>, mut sh: ui.Window, p: Page, faces: ui.engine.HostText = ui.engine.HostText.headless()) -> bool {
+    w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
+    w.measures_with = .Some(faces)
+    assert w.step_with(p, mut sh, ui.OutlineText {}, draw) is .Rebuild { cause: _ }
+    assert w.slab.shown.presented[1].w == p.wide && w.slab.shown.presented[2].x == p.wide
+    w.slab.ran.any { x => x is .Layout }
+}
+
+test "a draw is laid out unless it declares what the last frame showed" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    assert again(mut w, mut sh, p)
+    assert !again(mut w, mut sh, p) && !again(mut w, mut sh, p)
+    for q in [Page { wide: 60.0 }, Page { word: true }, Page { bright: true }] {
+        // There and back: the frame before last is not the one on screen.
+        assert again(mut w, mut sh, q) && again(mut w, mut sh, p) && again(mut w, mut sh, q)
+        assert !again(mut w, mut sh, q)
+        assert again(mut w, mut sh, p)
+    }
+}
+
+test "what a probe drew is not taken for what is on screen" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let _ = again(mut w, mut sh, p)
+    // The draft has the next page's draw, which no frame has shown.
+    let next = Page { wide: 80.0 }
+    ui.begin_input_request(mut w, 1u64, ui.InputEvent { kind: .Move, x: 0.0, y: 0.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 1u64 })
+    draw(next, mut w.draft)
+    let _ = ui.finish_input_draft(mut w)
+    assert again(mut w, mut sh, next)
+    assert !again(mut w, mut sh, next)
+}
+
+test "another window size is laid out though the same is declared" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let _ = again(mut w, mut sh, p)
+    w.input_with(mut p, .Resize { width: 200.0, height: 160.0 }, draw, on)
+    assert again(mut w, mut sh, p)
+    assert w.slab.shown.presented[2].w == 200.0 - p.wide
+    assert !again(mut w, mut sh, p)
+}
+
+test "other faces are measured though the same is declared" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let _ = again(mut w, mut sh, p)
+    let other = ui.engine.HostText { fontset_rev: 7u64, ..ui.engine.HostText.headless() }
+    assert again(mut w, mut sh, p, other) && !again(mut w, mut sh, p, other)
+    // A step that doesn't say what it measures with is always laid out.
+    w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.ran.any { x => x is .Layout }
+}

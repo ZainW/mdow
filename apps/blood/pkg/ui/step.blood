@@ -242,6 +242,12 @@ pub struct Scene<Msg> {
     priv probe_view: Option<View<Msg>> = .None
     priv has_staged_backup: bool = false
     priv staged_measure_dropped: bool = false
+    /// The draw just made declared what the last one shown did.
+    redrew_same: bool = false
+    /// The host text the step about to run measures with. Only a caller that says may have a
+    /// rebuild that declares the same painted without a layout.
+    measures_with: Option<ui.engine.HostText> = .None
+    priv laid_for: ui.engine.LaidFor = ui.engine.LaidFor {}
 }
 
 /// A window of `vw` by `vh` with room for `cap` live nodes (and `cap` simultaneous ghosts);
@@ -652,6 +658,7 @@ priv fn prepare_build_view<Msg>(mut w: Scene<Msg>) -> bool {
         if need > w.slab.shown.ghost_cap { w.ensure_capacity(need) }
         ui.engine.ensure_sidecars(mut w.slab.v.decl, mut w.draft.decl, mut w.slab.shown, mut w.slab.prev, mut w.sidecars)
         w.members.apply_blocks(mut w.slab.v.decl)
+        w.redrew_same = ui.engine.same_decl(w.slab.v.decl, w.draft.decl)
         w.bind_messages()
         false
     } else {
@@ -664,7 +671,7 @@ priv fn prepare_build_view<Msg>(mut w: Scene<Msg>) -> bool {
         w.slab.v.clear_simple_field_rollback()
         w.slab.v.purge_retired_simple_fields(w.authority, w.routing.window)
         w.slab.v.seed_own_rects(w.slab.laid)
-        w.slab.v.begin_with_hover(w.eph.hover)
+        w.slab.v.begin_with_hover(w.eph.hover, mut w.draft.decl)
         w.slab.v.window = w.routing.window
         w.slab.v.now_ns = w.now_ns
         true
@@ -698,6 +705,8 @@ fn step_end_draw<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind) {
     let _ = ui.engine.reconcile_field_selection(mut w)
     w.live_routes_hash = members_fingerprint(w.members, w.slab.v.fields.view_of())
     w.members.apply_blocks(mut w.slab.v.decl)
+    // `prepare_build_view` put the one shown there, wherever this one was drawn.
+    w.redrew_same = ui.engine.same_decl(w.slab.v.decl, w.draft.decl)
     w.bind_messages()
     // What the draw told (`View.tell`) is due at once, by the way timers are.
     if !w.slab.v.told.is_empty() {
@@ -1009,6 +1018,7 @@ fn step_finish<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem>(
 /// an inline `draw` unwinds mid-step.
 @budget(max_heap_allocs: 0)
 fn step_abort_draw<Msg>(mut w: ui.Scene<Msg>, kind: ui.engine.FrameKind) {
+    w.laid_for = ui.engine.LaidFor {}
     swap_draw_target(mut w)
     w.slab.v.abort_open_memo()
     w.slab.v.rollback_simple_fields()
@@ -1240,6 +1250,19 @@ priv fn sync_scene_hover_sidecars<Msg>(mut w: ui.Scene<Msg>) {
     }
 }
 
+/// Whether a rebuild that declared what is on screen has only to be painted: nothing moves, nothing
+/// is leaving, and the layout was made for this window and these faces.
+@budget(max_heap_allocs: 0)
+priv fn only_paints<Msg>(w: ui.Scene<Msg>, text: Option<ui.engine.HostText>) -> bool {
+    let n = w.slab.v.decl.len()
+    text is .Some(_)
+        && w.laid_for == ui.engine.LaidFor { w: w.slab.v.vw, h: w.slab.v.vh, text }
+        && w.slab.laid.target.len() == n && w.slab.shown.id.len() == n && w.slab.shown.exiting_from.to_u64() == n
+        && w.motion.items.len() == 0u64 && w.motion.handoffs.len() == 0u64 && !w.motion.morph.pending
+        && !w.motion.sizing && !w.motion.stretching && !w.motion.styling
+        && w.slab.v.fields.len() == 0u64
+}
+
 priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem>(
     mut w: ui.Scene<Msg>,
     mut shell: S,
@@ -1250,6 +1273,12 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
     let hover_only = (ctx.flags & STEP_FLAG_HOVER_ONLY) != 0u8
     let did_fullscreen = (ctx.flags & STEP_FLAG_FULLSCREEN) != 0u8
     let build = kind is ui.engine.FrameKind.Rebuild { cause: _ }
+    let asked = kind
+    let measured = std.mem.replace(mut w.measures_with, .None)
+    if std.mem.replace(mut w.redrew_same, false) && build && !(kind is ui.engine.FrameKind.Rebuild { cause: .Open }) && only_paints(w, measured) {
+        kind = .Paint
+        build = false
+    }
     // Flush deferred selection after build_view (covers staged rebuilds where preedit cleared
     // after dispatch, as well as non-rebuild steps when IME was canceled without a commit).
     let flushed_deferred_selection = ui.engine.flush_deferred_selection(mut w)
@@ -1264,6 +1293,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
                 w.motion, w.now_ns, mut w.slab.sizes, mut w.slab.laid)
         }
         w.slab.ran.push(ui.engine.Phase.Layout)
+        w.laid_for = ui.engine.LaidFor { w: w.slab.v.vw, h: w.slab.v.vh, text: measured }
         // A draw that asked where a node is (`View.rect_of`) and was told wrong draws once more.
         // A draw whose answers keep changing what it lays out stops being asked after four.
         if !w.slab.v.asked.is_empty() && w.slab.v.rects_stale(w.slab.laid) {
@@ -1440,7 +1470,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
     }
     w.frames = w.frames + 1
     w.last_step_frames = w.frames
-    kind
+    asked.join(kind)
 }
 
 @budget(max_heap_allocs: 0)
