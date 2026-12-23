@@ -89,6 +89,11 @@ up front (34,715 checks) against 186 billion scoped, then 0.137 and 2.407 billio
 184 and 185 billion. For repeated checks use the workspace command. A reusable cache for a
 package selection would avoid the extra cold work without claiming the whole workspace passed.
 
+The 152-test run (`tools/test.sh mdow`, in-process LLVM) compiled 166 objects. The unchanged
+run recompiled none but still took 182 billion instructions. Editing the sidebar changed
+one check and compiled one object, with 814 pages and 56,712 blobs read and 329 billion
+instructions in total. `BLOOD_QUERY_PROFILE=1 BLOOD_TEST_PROFILE=1` shows both counts.
+
 With `BLOOD_QUERY_PROFILE=1 BLOOD_TEST_PROFILE=1`, an unchanged release reported
 `artifact miss=none`, then `hits=278 misses=0 compiled=0` and `native_stage jobs=0`.
 It still spent 0.54 s closing the graph, 0.92 s in emit and 1.12 s linking (2.97 s total).
@@ -97,6 +102,12 @@ and compiled one object. It read 810 pages and 2,875 blobs, retried 187 queries 
 a 7,783,750-byte link plan. Of 17.07 s, 4.20 went to checks, 7.71 to emit (2.88 publishing),
 1.14 to Clang and 2.28 to linking. Reporting why `prove_native_inputs` declines a receipt
 would help distinguish a change in native inputs from a toolchain it can't track.
+
+With all 278 objects cached, letting Blood find Rustup's `ld.lld` reduced the median from
+19.585 to 18.449 billion instructions over five alternating builds. It also dropped 668,663
+bytes of unreferenced names in `.blood_blame`. Decoding the offsets in `.rodata` as in
+`compiler/llvm/runtime/trap_sites.blood` gave the same 13,975 owner/location pairs and
+45 owner/expression pairs with both linkers. The overall executable shrank by 830,504 bytes.
 
 `compiler/emit/libllvm/locate.blood` checks Debian's multiarch and versioned LLVM directories.
 Arch puts the library in `/usr/lib/libLLVM.so.23.1`, also named `/usr/lib/libLLVM.so`. Check

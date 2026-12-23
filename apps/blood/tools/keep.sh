@@ -4,7 +4,7 @@
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd); cd "$here"
 to="$HOME/.cache/mdow-blood-parity/perf/$1"
-blood build mdow.main --release -o bin/mdow-release
+tools/build.sh --release -o bin/mdow-release
 rm -rf "$to"; mkdir -p "$to"
 cp bin/mdow-release "$to/mdow"; cp -r bin/lib "$to/lib"; cp -r kit/assets "$to/assets"
 cp media/assets/STIXTwoMath-Regular.otf media/assets/STIXTwoMath-OFL.txt "$to/assets/"

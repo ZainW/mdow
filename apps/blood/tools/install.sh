@@ -34,7 +34,7 @@ fi
 command -v blood >/dev/null || { echo "Install Blood first: https://github.com/anomalyco/blood" >&2; exit 1; }
 [[ -f pkg/ui/linux/third_party/wgpu/lib/libwgpu_native.so ]] || tools/setup.sh
 echo "Building Mdow (release)…"
-blood build mdow.main --release -o bin/mdow-release
+tools/build.sh --release -o bin/mdow-release
 
 install -Dm755 bin/mdow-release "$HOME_DIR/mdow"
 install -Dm755 pkg/ui/linux/third_party/wgpu/lib/libwgpu_native.so "$HOME_DIR/lib/libwgpu_native.so"

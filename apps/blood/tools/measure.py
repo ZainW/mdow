@@ -226,8 +226,8 @@ def blood_steps():
     blood = shutil.which("blood")
     return {
         "check": [blood, "check", "mdow"],
-        "dev": [blood, "build", "mdow.main", "--dev", "-o", "bin/measure"],
-        "release": [blood, "build", "mdow.main", "--release", "-o", "bin/measure"],
+        "dev": [HERE / "tools/build.sh", "--dev", "-o", "bin/measure"],
+        "release": [HERE / "tools/build.sh", "--release", "-o", "bin/measure"],
         "test": [HERE / "tools/test.sh", "mdow"],
     }
 
