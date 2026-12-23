@@ -81,12 +81,12 @@ test "thousands_of_requests_share_a_few_threads_and_all_land" {
                 n += 1
             }
             let landed: Vec<Vec<Landed>> = []
-            scope {
+            provide { std.sys.Env.Snapshot } { scope {
                 let working: Vec<std.tasks.Task<Vec<Landed>, std.tasks.NoError>> = []
                 for k in 0..shares.len() { working.push(fork { worker(shares[k]) }) }
                 assert threads() < before + 50
                 for task in move working { landed.push(std.tasks.Task.join_ok<Vec<Landed>>(move task)) }
-            }
+            } }
             for made in move landed { for l in move made { m.land(move l) } }
         }
         assert m.assets.len() == 2000
@@ -277,6 +277,28 @@ priv fn lightest(l: Landed) -> u8 {
     most
 }
 
+test "a drawing finds a family in either personal fonts directory on demand" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let font = std.sys.Fs.read("kit/assets/fonts/Charter-Regular.ttf")?
+        let svg = "<svg width=\"100\" height=\"24\"><text x=\"1\" y=\"16\" font-family=\"Harbour\">tides</text></svg>"
+        for dir in [".fonts", ".local/share/fonts"] {
+            let home = temp.join(if dir == ".fonts" { "one" } else { "two" })?
+            let path = std.path.join(home, dir)
+            let env = std.sys.EnvMap.from([("HOME", home.clone())])?
+            provide { std.sys.Env.Fixed(env) } {
+                assert !std.text.from_utf8_lossy(lettered(svg)).contains("<path")
+                std.sys.Fs.make_dir_all(path)?
+                std.sys.Fs.write(std.path.join(path, "Harbour-Regular.ttf"), font)?
+                assert std.text.from_utf8_lossy(lettered(svg)).contains("<path")
+            }
+        }
+        assert named_font("kit/assets/fonts/Charter-Regular.ttf", "charter", false)
+        assert !named_font("kit/assets/fonts/Charter-Regular.ttf", "charter", true)
+    }
+}
+
 test "a drawing's words are drawn as the outlines of their letters" {
     provide { std.sys.Host } {
         let made = std.text.from_utf8_lossy(lettered(badge("tides &amp; times")))
@@ -294,14 +316,14 @@ test "a drawing's words are drawn as the outlines of their letters" {
 }
 
 /// The middle pixel of a drawing, kept in `dir`, that is `inside` and nothing else.
-priv fn middle(inside: str, dir: Option<str>) -> [u8; 4] needs { std.sys.Fs } {
+priv fn middle(inside: str, dir: Option<str>) -> [u8; 4] needs { std.sys.Fs, std.sys.Env } {
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"20\" height=\"10\">$inside</svg>"
     let .Ok((w, h, rgba, _)) = draw_in(svg, dir) else { return [1, 2, 3, 4] }
     let at = ((h / 2 * w + w / 2) * 4).to_u64()
     [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
 }
 
-priv fn linked(dir: str, href: str, name: str) -> [u8; 4] needs { std.sys.Fs } {
+priv fn linked(dir: str, href: str, name: str) -> [u8; 4] needs { std.sys.Fs, std.sys.Env } {
     middle("<image $href=\"$name\" width=\"20\" height=\"10\" preserveAspectRatio=\"none\"/>", .Some(dir.clone()))
 }
 
