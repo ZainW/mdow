@@ -43,6 +43,20 @@ priv fn role_of(role: ui.engine.Role) -> str {
     }
 }
 
+/// The kinds of control the engine has no role for: `kit.say` gives them as the description.
+priv const SAID: [str; 8] = ["tab", "tablist", "tabpanel", "tree", "treeitem", "list", "listbox", "option"]
+
+/// The role a description names, as in "treeitem, level 2".
+priv fn said_role(description: str) -> Option<str> {
+    let kind: view str = description.split(", ")[0]
+    if SAID.find_index({ r => r == kind }) is .Some(i) { .Some(SAID[i].clone()) } else { .None }
+}
+
+/// Whether `text` is one letter of the icon font, which has them in the private use area.
+priv fn is_icon(text: str) -> bool {
+    text.len() == 3 && text >= "\u{E000}" && text <= "\u{F8FF}"
+}
+
 priv fn span(bytes: Vec<u8>, at: u32, len: u32) -> str {
     std.text.from_utf8_lossy(bytes[at.to_u64()..at.to_u64() + len.to_u64()])
 }
@@ -56,15 +70,24 @@ fn tree(r: Rig, scale: f64) -> Tree {
     }
     let d = w.slab.v.decl
     let sem = w.a11y.curr
+    // What a screen reader is kept from, as everything behind a dialog, is drawn all the same: its
+    // name and description are what the view said of it.
+    let names: Vec<(u32, u32)> = Vec.filled(d.id.len(), (0u32, 0u32))
+    let says: Vec<(u32, u32, u8)> = Vec.filled(d.id.len(), (0u32, 0u32, 0u8))
+    for m in d.marks {
+        let i = m.node.to_u64()
+        if m.name is .Some(at) { names[i] = at }
+        if m.value_len > 0 || m.flags != 0u8 { says[i] = (m.value_at, m.value_len, m.flags) }
+    }
     for i in 0..d.id.len() {
         let id = d.id[i]
         let rect = w.slab.shown.presented[i]
         let p = d.parent[i].to_u64()
         let path = if p < i { "${out.elements[p].path}/#${id.bits}" } else { "root" }
-        let role = if d.kind[i] is .Icon { "icon" } else { "group" }
-        let flags: u8 = 0
-        let label = ""
-        let description = ""
+        let role = match d.kind[i] { .Icon => "icon", .Text => "text", .Button => "button", _ => "group" }
+        let (said, said_len, flags) = says[i]
+        let label = span(d.bytes, names[i].0, names[i].1)
+        let description = span(d.bytes, said, said_len)
         let text = span(d.bytes, d.text_at[i], d.text_len[i])
         if sem.find(id) is .Some(ix) {
             let node = sem.nodes[ix]
@@ -72,8 +95,19 @@ fn tree(r: Rig, scale: f64) -> Tree {
             flags = node.flags
             if !(node.role is .Label) { label = span(sem.bytes, node.label_at, node.label_len) }
             description = span(sem.bytes, node.value_at, node.value_len)
+        } else if d.msg[i] is .Some(_) { role = "button" }
+        // The whole of a line drawn cut, and a paragraph, whose words are painted and are no nodes.
+        if said_role(description) is .Some(said) { role = move said }
+        else if role == "text" && !description.is_empty() { text = description.clone() }
+        else if role == "group" && label.is_empty() && text.is_empty() && !description.is_empty() {
+            role = "text"
+            text = description.clone()
         }
-        let focusable = (flags & ui.DISABLED) == 0 && (d.kind[i] is .Button ||
+        if is_icon(text) {
+            role = "icon"
+            text = ""
+        }
+        let focusable = (flags & ui.DISABLED) == 0 && (d.kind[i] is .Button || d.msg[i] is .Some(_) ||
             (!(d.kind[i] is .Scroll) && d.has_routes && ui.engine.is_input_handler_node(d, i)))
         out.elements.push(Element {
             path, role, label, text, description, focusable, focused: id == w.focused()
