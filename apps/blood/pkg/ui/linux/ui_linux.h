@@ -206,6 +206,8 @@ const uint8_t *ui_text_atlas(const UiText *t);
 uint32_t       ui_text_atlas_age(const UiText *t);
 // The colour atlas when a glyph was added to it since the last call, NULL otherwise.
 const uint8_t *ui_text_take_color(UiText *t);
+// The same whether it was asked for before or not; NULL before the first such glyph.
+const uint8_t *ui_text_color(const UiText *t);
 float          ui_text_measure(UiText *t, float scale, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight, const uint8_t *family, uint64_t family_len);
 // out[0..4] = ascent, descent (positive), leading, cap height in points.
 bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);

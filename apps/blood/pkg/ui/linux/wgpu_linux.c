@@ -1574,7 +1574,7 @@ static uint64_t paint_window(UiGpu *g, const Frame *frame) {
     uint64_t t0 = now_ns();
     Paint p = {
         .draws = g->draws, .draw_n = g->draw_n, .quads = g->quads, .glyphs = g->glyphs,
-        .clips = g->clips, .clip_n = frame->clips, .atlas = ui_text_atlas(g->text), .scale = g->scale,
+        .clips = g->clips, .clip_n = frame->clips, .atlas = ui_text_atlas(g->text), .color = ui_text_color(g->text), .scale = g->scale,
         .backing = { 22, 22, 24 }, .w = px_of(g->width_pt, g->scale), .h = px_of(g->height_pt, g->scale),
     };
     if (g->post_next || !paint_can(&p)) return 0;

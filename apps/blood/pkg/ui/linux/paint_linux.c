@@ -43,8 +43,9 @@ static const uint16_t PAINT_STEPS[255] = {
 static struct {
     // Half floats from 0 to 1, by their bits: the byte each is stored as.
     uint8_t enc[0x3C01];
-    // Each byte's light, as the card reads it back: rounded to a half float.
-    float   dec[256];
+    // Each byte's light, as the card reads it back from what it drew, rounded to a half float, and
+    // as it reads it from a texture, rounded to eight digits (measured on the same card).
+    float   dec[256], light[256];
 } g_paint;
 static pthread_once_t g_paint_once = PTHREAD_ONCE_INIT;
 
@@ -60,6 +61,7 @@ static void paint_init(void) {
         double v = s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4);
         int e = 0;
         double m = frexp(v, &e);
+        g_paint.light[b] = (float)ldexp(nearbyint(m * 256.0) / 256.0, e);
         g_paint.dec[b] = (float)ldexp(nearbyint(m * 2048.0) / 2048.0, e);
     }
 }
@@ -475,18 +477,30 @@ PAINT_IN PaintTone *paint_tone(PaintTone *tones, uint32_t *next, const GlyphInst
     return t;
 }
 
-PAINT_IN PaintInk paint_tone_ink(PaintTone *t, uint32_t cov, float scale) {
+PAINT_IN PaintInk paint_tone_ink(PaintTone *t, float cov, float scale) {
     PaintInk none = { 0 };
-    float c = (float)cov / 255.0f;
-    if (c <= 0.002f) return none;
-    float boosted = paint_text_coverage(c, t->luminance, t->pol) * scale;
+    if (cov <= 0.002f) return none;
+    float boosted = paint_text_coverage(cov, t->luminance, t->pol) * scale;
     return boosted <= 0.002f ? none : paint_out(t->lin * boosted);
+}
+
+// The coverage of a glyph that moves, 'fx' and 'fy' of a pixel right of and below the grid: 'at' is
+// the texel of its pixel (i, j), of 'w' by 'h'.
+PAINT_IN float paint_moved(const uint8_t *at, int32_t i, int32_t j, int32_t w, int32_t h, float fx, float fy) {
+    bool x0 = i < w, x1 = i >= 1, y0 = j < h, y1 = j >= 1;
+    float c00 = x0 && y0 ? (float)at[0] / 255.0f : 0.0f, c10 = x1 && y0 ? (float)at[-1] / 255.0f : 0.0f;
+    float c01 = x0 && y1 ? (float)at[-(int32_t)UI_ATLAS_DIM] / 255.0f : 0.0f;
+    float c11 = x1 && y1 ? (float)at[-(int32_t)UI_ATLAS_DIM - 1] / 255.0f : 0.0f;
+    return paint_mix(paint_mix(c00, c10, fx), paint_mix(c01, c11, fx), fy);
 }
 
 PAINT_IN void paint_glyph(const PaintBand *b, const GlyphInst *g, PaintTone *tones, uint32_t *next) {
     const Paint *p = b->p;
-    int32_t gx = (int32_t)g->pos[0], gy = (int32_t)g->pos[1];
-    int32_t w = (int32_t)(float)g->size[0], h = (int32_t)(float)g->size[1];
+    int32_t gx = (int32_t)floorf(g->pos[0]), gy = (int32_t)floorf(g->pos[1]);
+    float fx = g->pos[0] - floorf(g->pos[0]), fy = g->pos[1] - floorf(g->pos[1]);
+    bool own = g->clip_ix >> 30u == 3u, moves = fx > 0.0f || fy > 0.0f;
+    int32_t iw = (int32_t)(float)g->size[0], ih = (int32_t)(float)g->size[1];
+    int32_t w = iw + (fx > 0.0f), h = ih + (fy > 0.0f);
     int32_t x0 = gx > 0 ? gx : 0, x1 = gx + w < (int32_t)p->w ? gx + w : (int32_t)p->w;
     int32_t y0 = gy > (int32_t)b->y0 ? gy : (int32_t)b->y0, y1 = gy + h < (int32_t)b->y1 ? gy + h : (int32_t)b->y1;
     if (x0 >= x1 || y0 >= y1) return;
@@ -503,25 +517,43 @@ PAINT_IN void paint_glyph(const PaintBand *b, const GlyphInst *g, PaintTone *ton
         }
         soft = feather != 0u || !paint_clip_plain(clip);
     }
-    PaintTone *t = paint_tone(tones, next, g);
-    int32_t tx = (int32_t)((float)g->uv_pos[0] * (float)UI_ATLAS_DIM + 0.5f), ty = (int32_t)((float)g->uv_pos[1] * (float)UI_ATLAS_DIM + 0.5f);
+    PaintTone *t = own ? NULL : paint_tone(tones, next, g);
+    float dim = (float)(own ? UI_COLOR_ATLAS_DIM : UI_ATLAS_DIM);
+    int32_t tx = (int32_t)((float)g->uv_pos[0] * dim + 0.5f), ty = (int32_t)((float)g->uv_pos[1] * dim + 0.5f);
     for (int32_t y = y0; y < y1; y++) {
         uint32_t *row = p->px + (size_t)y * p->w;
-        const uint8_t *cov = p->atlas + (size_t)(ty + y - gy) * UI_ATLAS_DIM + tx - gx;
-        if (soft) {
+        if (soft || moves || own) {
             float cy = paint_at(y, inv);
             for (int32_t x = x0; x < x1; x++) {
-                if (cov[x] == 0u) continue;
-                float cc = paint_clip_coverage(clip, paint_at(x, inv), cy, aa);
-                if (cc <= 0.0005f) continue;
-                if (feather != 0u) {
-                    float edge = fminf(cy - clip->rect[1], clip->rect[1] + clip->rect[3] - cy);
-                    cc = cc * paint_clamp(edge * (64.0f / (float)feather), 0.0f, 1.0f);
+                int32_t i = x - gx, j = y - gy;
+                float c = 0.0f;
+                PaintInk ink = { 0 };
+                if (own) {
+                    // It takes only the run's alpha, and the nearest texel when it moves.
+                    float u = (float)i + 0.5f - fx, v = (float)j + 0.5f - fy;
+                    if (u < 0.0f || v < 0.0f || u > (float)iw || v > (float)ih) continue;
+                    const uint8_t *at = p->color + ((size_t)(ty + (int32_t)v) * UI_COLOR_ATLAS_DIM + (size_t)(tx + (int32_t)u)) * 4u;
+                    if (at[3] == 0u) continue;
+                    ink = (PaintInk){ g_paint.light[at[0]], g_paint.light[at[1]], g_paint.light[at[2]], (float)at[3] / 255.0f };
+                } else {
+                    const uint8_t *at = p->atlas + (size_t)(ty + j) * UI_ATLAS_DIM + tx + i;
+                    c = moves ? paint_moved(at, i, j, iw, ih, fx, fy) : (float)at[0] / 255.0f;
+                    if (c <= 0.002f) continue;
                 }
-                row[x] = paint_over(paint_tone_ink(t, cov[x], cc), row[x]);
+                float cc = 1.0f;
+                if (soft) {
+                    cc = paint_clip_coverage(clip, paint_at(x, inv), cy, aa);
+                    if (cc <= 0.0005f) continue;
+                    if (feather != 0u) {
+                        float edge = fminf(cy - clip->rect[1], clip->rect[1] + clip->rect[3] - cy);
+                        cc = cc * paint_clamp(edge * (64.0f / (float)feather), 0.0f, 1.0f);
+                    }
+                }
+                row[x] = paint_over(own ? paint_out(ink * ((float)g->color[3] * cc)) : paint_tone_ink(t, c, cc), row[x]);
             }
             continue;
         }
+        const uint8_t *cov = p->atlas + (size_t)(ty + y - gy) * UI_ATLAS_DIM + tx - gx;
         for (int32_t x = x0; x < x1; x++) {
             uint32_t c = cov[x], d = row[x];
             if (c == 0u) continue;
@@ -532,7 +564,7 @@ PAINT_IN void paint_glyph(const PaintBand *b, const GlyphInst *g, PaintTone *ton
             if (!t->met[c]) {
                 if (!t->known[c]) {
                     t->known[c] = 1u;
-                    t->ink[c] = paint_tone_ink(t, c, 1.0f);
+                    t->ink[c] = paint_tone_ink(t, (float)c / 255.0f, 1.0f);
                 }
                 t->met[c] = 1u;
                 t->over[c] = paint_over(t->ink[c], d);
@@ -588,8 +620,7 @@ static bool paint_can(const Paint *p) {
                 shade += wide * high - ((float)q->fill[3] >= 1.0f ? fminf(w, wide) * fminf(h, high) : 0.0f);
                 if (shade > PAINT_SHADE) return false;
             } else if (d->kind == DRAW_GLYPHS) {
-                const GlyphInst *g = &p->glyphs[j];
-                if (g->clip_ix >> 30u == 3u || g->pos[0] != floorf(g->pos[0]) || g->pos[1] != floorf(g->pos[1])) return false;
+                if (p->glyphs[j].clip_ix >> 30u == 3u && !p->color) return false;
             } else {
                 return false;
             }
