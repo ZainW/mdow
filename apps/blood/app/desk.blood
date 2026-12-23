@@ -19,6 +19,8 @@ pub struct Desk {
     wake: Option<u64> = .None
     patience: u64 = 4
     changed: bool = false
+    /// Windows to bring forward, with what the compositor gave for it.
+    raise: Vec<(u64, str)> = []
 }
 
 /// A document window's size, where the screen has room.
@@ -82,6 +84,7 @@ pub fn Desk.open_from_outside(mut d: Desk, move paths: Vec<str>) -> u64 {
 /// Draws window `id`.
 fn draw(id: u64, d: Desk, mut v: ui.View<Event>) {
     let .Some(i) = d.find(id) else { return }
+    v.on_window_key { k => .Some(Event { window: id, msg: .Key(k.key, k.mods, k.repeat) }) }
     v.scope("w", |move msg: Msg| -> Event { Event { window: id, msg: move msg } }) { mut v => mdow.frame.view(d.shared, d.windows[i], mut v) }
 }
 

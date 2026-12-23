@@ -63,6 +63,7 @@ priv struct AcpRuntime {
 }
 
 /// A window, as the runtime counts it.
+@derive(Copy)
 priv struct Seat {
     priv id: u64
     priv window: u64
@@ -840,7 +841,7 @@ priv fn Actor.ensure_session(mut a: Actor, w: World, ears: Ears, client: compani
     let rules = companion.logic.session_permissions(directory, w.pages)
     let id = client.create_session(directory, model, rules) catch { companion.client.HttpError { message, .. } => fail companion.types.Failed { message } }
     // Older 2.x servers may lack session instructions; the permission rules still apply.
-    let _ = try client.set_instructions(id, "mdow", companion.logic.instructions(.OpenCode, directory, w.pages))
+    let _ = (try client.set_instructions(id, "mdow", companion.logic.instructions(.OpenCode, directory, w.pages))).is_ok()
     a.generation += 1
     let generation = a.generation
     let _ = ears.listen.send(.To { client: client.clone(), directory: directory.clone(), generation })
@@ -902,7 +903,7 @@ priv fn Actor.handle_event(mut a: Actor, w: World, event: companion.events.Openc
         }
     }
     if result.auto_reject is .Some((permission_id, reason)) && w.current_client() is .Some(client) {
-        let _ = try client.reply_permission(session_id, permission_id, .Reject, .Some(reason.clone()))
+        let _ = (try client.reply_permission(session_id, permission_id, .Reject, .Some(reason.clone()))).is_ok()
     }
     if live && result.finish is .Some(finish) { a.finish_turn(w, finish) }
 }
@@ -954,9 +955,9 @@ priv fn Actor.cancel(mut a: Actor, w: World) needs { std.sys.Clock, companion.cl
     let turn = a.end_turn(w)
     if a.acp.is_some() { a.acp_interrupt(w) }
     else if a.active is .Some(session) && w.current_client() is .Some(client) {
-        let _ = try client.interrupt(session.id)
+        let _ = (try client.interrupt(session.id)).is_ok()
         for id in a.pending.items() {
-            let _ = try client.reply_permission(session.id, id, .Reject, .Some("The user stopped the response."))
+            let _ = (try client.reply_permission(session.id, id, .Reject, .Some("The user stopped the response."))).is_ok()
         }
     }
     a.pending.clear()

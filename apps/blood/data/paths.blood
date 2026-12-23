@@ -6,15 +6,18 @@ namespace data.paths
 priv fn is_sep(c: u8) -> bool { c == '/' || (c == '\\' && std.os.target() is .Windows) }
 
 /// The names of `path`: no empty ones, and no `.` but at the start of a relative path.
-pub fn components(path: str) -> Vec<str> {
-    let out: Vec<str> = []
+pub fn components(path: str) -> Vec<str> { [path[a..b].clone() for (a, b) in places(path)] }
+
+/// Where each of the names is in `path`.
+priv fn places(path: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
     let from: u64 = 0
     let n = path.len()
     while from < n {
         let to = from
         while to < n && !is_sep(path.byte(to)) { to += 1 }
         let dot = to == from + 1 && path.byte(from) == '.'
-        if to > from && !(dot && from > 0) { out.push(path[from..to].clone()) }
+        if to > from && !(dot && from > 0) { out.push((from, to)) }
         from = to + 1
     }
     out
@@ -29,7 +32,7 @@ priv fn trimmed(path: str) -> u64 {
     let end = path.len()
     loop {
         while end > 1 && is_sep(path.byte(end - 1)) { end -= 1 }
-        if end > 2 && path.byte(end - 1) == '.' && is_sep(path.byte(end - 2)) { end -= 1 } else { return end }
+        if end > 1 && path.byte(end - 1) == '.' && is_sep(path.byte(end - 2)) { end -= 1 } else { return end }
     }
 }
 
@@ -69,15 +72,17 @@ pub fn join(base: str, child: str) -> str {
 /// `path` from inside `dir`: nothing for `dir` itself, None if it isn't in it.
 pub fn strip_prefix(path: str, dir: str) -> Option<str> {
     if rooted(path) != rooted(dir) { return .None }
-    let names = components(path)
+    let names = places(path)
     let above = components(dir)
     if above.len() > names.len() { return .None }
     for i in 0..above.len() {
-        if names[i] != above[i] { return .None }
+        let (a, b) = names[i]
+        if path[a..b] != above[i] { return .None }
     }
-    let rest = ""
-    for i in above.len()..names.len() { rest = join(rest, names[i]) }
-    .Some(rest)
+    if above.len() == names.len() { return .Some("") }
+    let (from, _) = names[above.len()]
+    let (_, to) = names[names.len() - 1]
+    .Some(path[from..to].clone())
 }
 
 pub fn starts_with(path: str, dir: str) -> bool { strip_prefix(path, dir).is_some() }
