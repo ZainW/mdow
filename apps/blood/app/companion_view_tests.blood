@@ -315,3 +315,61 @@ test "bench_companion_frame" {
         }
     }
 }
+
+test "tab_reaches_a_link_in_a_reply_and_return_opens_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("next.md")?
+        std.sys.write_text(path, "# Next\n")?
+        let r = companion_window()?
+        defer r.close()
+        let dir = temp.path().clone()
+        r.update { mut _, mut s, mut _ =>
+            s.companion.directory = dir.clone()
+            s.companion.conversation = companion.conversation.Conversation.new()
+            s.companion.conversation.append_user_message("Where next?")
+            s.companion.conversation.begin_request(0)
+            s.companion.conversation.apply(.Delta("Read [the next page](next.md)."), 0)
+            s.companion.conversation.apply(.Done("x"), 0)
+        }
+        for _ in 0..10 { r.frame(1.0 / 60.0) }
+        r.update { mut _, mut _, mut tx => mdow.companion_view.focus_input(mut tx) }
+        for _ in 0..5 { r.frame(1.0 / 60.0) }
+        let found = false
+        for _ in 0..20 {
+            if found { break }
+            r.key(.Tab, ui.Mods { shift: true })
+            r.frame(1.0 / 60.0)
+            let d: view ui.engine.Decl = r.scene.slab.v.decl
+            if d.find(r.scene.focused()) is .Some(node) { found = ui.engine.is_keys_only(d, node.to_u64()) }
+        }
+        assert found
+        r.key(.Enter, ui.Mods {})
+        for _ in 0..10 { r.frame(1.0 / 60.0) }
+        assert r.state().here().path() == .Some(path)
+    }
+}
+
+test "tab_goes_round_the_companion_as_it_does_in_rust" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        for _ in 0..5 { r.frame(1.0 / 60.0) }
+        r.update { mut _, mut _, mut tx => mdow.companion_view.focus_input(mut tx) }
+        for _ in 0..5 { r.frame(1.0 / 60.0) }
+        // Back from the message box: the review bar's three buttons, what was read, the document,
+        // the two links in the reply, then the header.
+        for key in ["companion-review-accept", "companion-review-decline", "companion-review-open"] {
+            r.key(.Tab, ui.Mods { shift: true })
+            r.frame(1.0 / 60.0)
+            assert r.has_focus(key)
+        }
+        for _ in 0..5 {
+            assert !r.has_focus("companion-new-chat")
+            r.key(.Tab, ui.Mods { shift: true })
+            r.frame(1.0 / 60.0)
+        }
+        assert r.has_focus("companion-new-chat")
+    }
+}
