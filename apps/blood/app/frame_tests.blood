@@ -1013,3 +1013,33 @@ test "the_caret_of_a_field_blinks_until_something_is_typed" {
         assert !r.state().caret.out
     }
 }
+
+test "a_tab_whose_title_is_cut_has_it_whole_in_a_tip" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let long = dir.join("A long name for a document about the tides.md")?
+        std.sys.write_text(long, "Long.\n")?
+        let r = shell_rig([dir.join("README.md")?, long])?
+        defer r.close()
+        let id = r.state().tabs[1].id
+        let short = r.settings_rect("t-${r.state().tabs[0].id}")
+        let cut = r.settings_rect("t-$id")
+        r.pointer_move(short.x + 40.0, short.y + 10.0)
+        r.frame(1.0)
+        assert r.state().tips.target == 0
+        r.pointer_move(cut.x + 40.0, cut.y + 10.0)
+        r.frame(1.0)
+        assert r.state().tips.target != 0 && r.state().tips.text == "A long name for a document about the tides.md"
+        // Its close button is a part of it.
+        let (target, x) = (r.state().tips.target, r.state().tips.anchor.x)
+        r.pointer_move(cut.x + cut.w - 12.0, cut.y + 14.0)
+        r.frame(TURN)
+        r.frame(TURN)
+        assert r.state().tips.target == target && r.state().tips.anchor.x == x && !r.state().tips.quiet
+        r.pointer_move(600.0, 400.0)
+        r.frame(TURN)
+        assert r.state().tips.target == 0
+    }
+}

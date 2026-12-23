@@ -260,7 +260,7 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
                 ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0)
                 separator: kit.Pal { paper: p.elevated, ..pal }.layer(if p.dark { 2 } else { 3 })
             }
-            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(s, width), true) { act => mdow.Msg.Frame(.Tab(act)) }
+            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(s, width), true, s.tips, { move act => mdow.Msg.Tip(move act) }) { act => mdow.Msg.Frame(.Tab(act)) }
             chrome_button(s.tips, p, "new-tab", Button { glyph: kit.icons.PLUS, label: "New Tab", keys: "mod+t" }, .Run(.NewTab), mut v)
         }
         v.row("trailing", ui.Box { w: .Fixed(TRAILING + s.controls.end), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>

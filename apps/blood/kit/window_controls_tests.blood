@@ -8,12 +8,13 @@ priv struct WindowControls {
     find_steps: Vec<bool> = []
     find_closed: bool = true
     tab: kit.TabDrag = kit.TabDrag.new()
+    tips: kit.Tips = kit.Tips {}
     selected: u64 = 0
     reorder: Option<(u64, u64)> = .None
     keys: Vec<ui.KeyPress> = []
 }
 
-priv enum WindowControlMsg { Line(kit.EditAct), Secret(kit.EditAct), Find(kit.FindAct), Tab(kit.TabAct), Key(ui.KeyPress) }
+priv enum WindowControlMsg { Line(kit.EditAct), Secret(kit.EditAct), Find(kit.FindAct), Tab(kit.TabAct), Tip(kit.TipAct), Key(ui.KeyPress) }
 
 priv fn window_draw(s: WindowControls, mut v: ui.View<WindowControlMsg>) {
     let p = kit.Pal.new(false)
@@ -26,7 +27,7 @@ priv fn window_draw(s: WindowControls, mut v: ui.View<WindowControlMsg>) {
             kit.TabItem { id: "two", title: "Two" },
             kit.TabItem { id: "three", title: "Three" },
         ]
-        kit.tab_strip(mut v, kit.TabLook.on_chrome(p), "tabs", items, items[s.selected].id, s.tab, 360.0, false) { act => WindowControlMsg.Tab(act) }
+        kit.tab_strip(mut v, kit.TabLook.on_chrome(p), "tabs", items, items[s.selected].id, s.tab, 360.0, false, s.tips, { move act => WindowControlMsg.Tip(move act) }) { act => WindowControlMsg.Tab(act) }
         if !s.find_closed {
             kit.find_bar(mut v, p, "find", s.find, kit.FindLook { width: 340.0, current: .Some(1), count: 4 }) { move act =>
                 WindowControlMsg.Find(move act)
@@ -49,6 +50,7 @@ priv fn window_on(mut s: WindowControls, move msg: WindowControlMsg, move cmds: 
             .Reorder { from, to } => s.reorder = .Some((from, to))
             _ => {}
         }
+        .Tip(act) => s.tips.apply(move act)
         .Key(key) => s.keys.push(key)
     }
     move cmds

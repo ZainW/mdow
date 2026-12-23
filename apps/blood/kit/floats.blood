@@ -353,7 +353,7 @@ pub fn opens_with_tip<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, wrap: |m
     }
 }
 
-priv fn tip_act(t: kit.Tips, id: u64, text: str, keys: [str], e: ui.InputEvent) -> Option<kit.TipAct> {
+fn tip_act(t: kit.Tips, id: u64, text: str, keys: [str], e: ui.InputEvent) -> Option<kit.TipAct> {
     let mine = t.target == id
     match e.kind {
         // The pointer brings focus with a press, and its tip is already up (or put away).
@@ -418,7 +418,8 @@ pub fn help_tip<Msg>(mut v: ui.View<Msg>, look: kit.HelpLook, t: kit.Tips) {
         words.push(t.keys[i])
     }
     let ty = kit.sans(12.0, kit.REGULAR).lh_pt(16.0)
-    let most = std.num.max<f32>(std.num.min<f32>(300.0, v.vp().w - 8.0) - 14.0, 1.0)
+    // The words take 300 points, and the padding comes on top.
+    let most = std.num.max<f32>(std.num.min<f32>(300.0, v.vp().w - 8.0 - 14.0), 1.0)
     let none: Vec<kit.Span> = []
     let l = kit.lay(mut v, words, none, ty, kit.Wrap { width: most })
     let w = std.f32.ceil(l.width) + 14.0

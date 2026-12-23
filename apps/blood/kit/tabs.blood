@@ -142,9 +142,10 @@ pub fn TabLook.on_chrome(p: kit.Pal) -> TabLook {
 }
 
 /// Mdow's horizontal `TabStrip`: tabs shrink to 112 points, then the strip scrolls. `available` is
-/// the room there is, and `trailing` keeps some of it for the button after them.
+/// the room there is, and `trailing` keeps some of it for the button after them. A title that's cut
+/// is told whole in a tip.
 pub fn tab_strip<Msg>(mut v: ui.View<Msg>, look: TabLook, key: str, items: [TabItem], active: str, drag: TabDrag,
-    available: f32, trailing: bool, wrap: TabAct -> Msg) {
+    available: f32, trailing: bool, tips: kit.Tips, tell: |move kit.TipAct| -> Msg, wrap: TabAct -> Msg) {
     let n = items.len()
     let layout = tab_layout(available, n, trailing, drag.width_lock)
     let scroll = clamp(drag.scroll, 0.0, layout.max_scroll)
@@ -157,9 +158,9 @@ pub fn tab_strip<Msg>(mut v: ui.View<Msg>, look: TabLook, key: str, items: [TabI
             // The one being dragged goes over the others.
             let lifted: Option<u64> = if drag.grab is .Some(g) { .Some(g.from) } else { .None }
             for i in 0..n {
-                if lifted != .Some(i) { tab_slot(mut v, look, items, i, active, layout, drag, wrap) }
+                if lifted != .Some(i) { tab_slot(mut v, look, items, i, active, layout, drag, tips, tell, wrap) }
             }
-            if lifted is .Some(i) && i < n { tab_slot(mut v, look, items, i, active, layout, drag, wrap) }
+            if lifted is .Some(i) && i < n { tab_slot(mut v, look, items, i, active, layout, drag, tips, tell, wrap) }
         }
         if scroll > 0.0 { tab_fade(mut v, "fade-left", look.ground, 0.0, TAB_FADE, TAB_H, false) }
         if scroll < layout.max_scroll { tab_fade(mut v, "fade-right", look.ground, layout.viewport - TAB_FADE, TAB_FADE, TAB_H, true) }
@@ -202,7 +203,7 @@ priv fn tab_fade<Msg>(mut v: ui.View<Msg>, key: str, fill: ui.Color, x: f32, w: 
 }
 
 priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u64, active: str, layout: TabLayout, drag: TabDrag,
-    wrap: TabAct -> Msg) {
+    tips: kit.Tips, tell: |move kit.TipAct| -> Msg, wrap: TabAct -> Msg) {
     let item = items[i]
     let n = items.len()
     let pitch = layout.width + TAB_GAP
@@ -218,6 +219,12 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
         transition: if held { .Snap } else { .Curve(ui.motion.REFLOW.enter) }
     })
     let key = item.id.clone()
+    let start: f32 = 28.0
+    let ty = kit.sans(13.0, kit.MEDIUM).lh_pt(16.0)
+    let wide = std.f32.ceil(kit.width_of(mut v, item.title, ty)) + 1.0
+    // Its title is cut with the close button there, as it is under the pointer.
+    let cut = drag.grab.is_none() && wide - 1.0 > layout.width - start - (if item.closable || item.attention { CLOSE_SIDE + 6.0 } else { 10.0 })
+    let slot = v.scope_id().child(key).bits
     v.stack(key, ui.Box { w: .Fixed(layout.width), h: .Fixed(TAB_H), style: place }) { mut v =>
         kit.press(mut v, wrap(.Select(i)), item.title, if on { ui.SELECTED } else { 0u8 }, if item.attention { "tab, Needs attention" } else { "tab" })
         v.position(i + 1, n)
@@ -228,10 +235,7 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
         // A mark or the close button at the end has the title fade out before it.
         let closing = hover || drag.ringed == here
         let covered = closing || item.attention
-        let start: f32 = 28.0
         let room = std.num.max<f32>(layout.width - start - (if covered { CLOSE_SIDE + 6.0 } else { 10.0 }), 0.0)
-        let ty = kit.sans(13.0, kit.MEDIUM).lh_pt(16.0)
-        let wide = std.f32.ceil(kit.width_of(mut v, item.title, ty)) + 1.0
         v.row("pill", ui.Box { w: .Fixed(layout.width), h: .Fixed(TAB_H), align: .Center, pad: ui.Insets { left: 6.0 } }) { mut v =>
             v.row("avatar", ui.Box { w: .Fixed(start - 6.0), h: .Fixed(16.0) }) { mut v =>
                 if item.icon is .Some(glyph) { kit.icon(mut v, "icon", glyph, 16.0, if on { look.ink } else { look.icon }) }
@@ -253,6 +257,13 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
                     v.pointer_only()
                     kit.icon_lit(mut v, "icon", kit.icons.CLOSE, 13.0, look.icon, look.ink)
                 }
+                // The pointer is still over the tab here, so the tab's tip stays, where it was.
+                if cut {
+                    v.on_input { move e =>
+                        let tab = ui.Rect.new(e.rect.x + CLOSE_SIDE - layout.width, e.rect.y - 4.0, layout.width, TAB_H)
+                        if kit.tip_act(tips, slot, item.title, [], ui.InputEvent { rect: tab, ..e }) is .Some(act) { .Send(tell(move act)) } else { .Pass }
+                    }
+                }
             }
         }
         // Over the tab's fill, which would hide it.
@@ -268,6 +279,7 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
         }
     }
     v.on_input { move e =>
+        if cut && kit.tip_act(tips, slot, item.title, [], e) is .Some(act) { return .Send(tell(move act)) }
         match e.kind {
             .Down { button: .Middle, .. } if item.closable => .Send(wrap(.Close { index: i, width: .Some(layout.width) }))
             .Key { key, repeat: _ } if !e.mods.cmd && !e.mods.opt && !e.mods.shift && !e.mods.ctrl => {
