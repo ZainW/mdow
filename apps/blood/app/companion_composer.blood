@@ -343,7 +343,7 @@ priv fn chip(s: mdow.App, t: companion.types.ContextTag, w: f32, p: look.Palette
         let st = v.style(skin.style(p.r(12.0), true))
         v.row("$key-remove", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
             kit.press(mut v, send(.Untag(t.source_id.clone())), "Remove $title", 0u8, "")
-            kit.icon_lit(mut v, "icon", kit.companion.icons.XMARK, 8.0, p.secondary, p.text)
+            kit.icon(mut v, "icon", kit.companion.icons.XMARK, 8.0, p.text)
         }
     }
     mdow.companion_messages.hint(s, t.path, mut v)
