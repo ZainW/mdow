@@ -2501,6 +2501,7 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
     let has_any = w.has_input_handlers() || w.eph.input_grip is .Some(_) || w.eph.input_hover is .Some(_)
         || w.eph.input_focused is .Some(_) || !(w.routing.displayed.inputs.is_empty())
         || w.routing.displayed.focused_input is .Some(_)
+        || (ev is .Key { .. } && w.slab.v.decl.window_key)
     if !has_any {
         if ev is ui.Input.Down { .. } | ui.Input.Cancel {
             w.eph.input_clicks.reset()
@@ -3508,6 +3509,34 @@ fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id {
     first
 }
 
+/// How much of a scroll view is left between its edge and a control Tab brought into it.
+priv const TAB_MARGIN: f32 = 8.0
+
+/// The control Tab would skip on its way to `next` because it's scrolled out of its view: brings it
+/// into sight and returns its id.
+@budget(max_heap_allocs: 0)
+priv fn tab_scrolled<Msg>(mut w: Scene<Msg>, next: ui.Id, reverse: bool) -> Option<ui.Id> {
+    let n = w.slab.v.decl.len()
+    if n != w.slab.shown.presented.len() { return .None }
+    let .Some(from) = w.slab.v.decl.find(w.eph.focus) else { return .None }
+    for k in 1..n {
+        let i = (from.to_u64() + if reverse { n - k } else { k }) % n
+        let id = w.slab.v.decl.id[i]
+        if id == next { return .None }
+        let .Some(at) = ui.engine.scrolled_away(w.slab.v.decl, w.slab.shown, i) else { continue }
+        let view_id = w.slab.v.decl.id[at]
+        let .Some(range) = w.scroll_range_for(view_id.bits) else { continue }
+        let (rect, port) = (w.slab.shown.presented[i], w.slab.shown.presented[at])
+        let above = rect.y - TAB_MARGIN - port.y
+        let below = rect.y + rect.h + TAB_MARGIN - port.y - port.h
+        let by = if above < 0.0 { above } else { std.num.min(below, above) }
+        if !w.eph.scroll_by(view_id, by, range.most, w.now_ns) { continue }
+        w.scroll_moved = true
+        return .Some(id)
+    }
+    .None
+}
+
 /// Initial pose for an `Effect.Animate` track that has no prior motion track yet: reads the
 /// node's current displayed value from `shown` so size/style springs leave from what is on screen.
 @budget(max_heap_allocs: 0)
@@ -3651,6 +3680,7 @@ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mo
         ui.KeyIn.Tab => {
             clear_pending_focus(mut w)
             let target = tab_focus(w, mods.shift)
+            if tab_scrolled(mut w, target, mods.shift) is .Some(id) { target = id }
             let moved = focus_button(mut w.eph, target)
             let field_moved = ui.engine.place_field_focus(mut w, target)
             (paint_if(moved || field_moved), .Done)

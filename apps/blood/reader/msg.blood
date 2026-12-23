@@ -14,6 +14,8 @@ pub enum Msg {
     Picture(u64, u64)
     /// A secondary press, with the code block under it, and where.
     Menu(Option<str>, ui.Rect)
+    /// The pointer or the keyboard came to a linked picture, or left it.
+    Tip(kit.TipAct)
     TryAgain
     ConnectNotion
     OpenInNotion
@@ -36,6 +38,7 @@ pub struct Page {
     pub list: view kit.Rows
     pub selection: view kit.Selection
     pub media: view media.Media
+    pub tips: view kit.Tips
     /// Find's matches in this pane, none while it's closed or on another, and the current one.
     pub matches: view Vec<Match>
     pub current: Option<u64> = .None

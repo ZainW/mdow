@@ -122,7 +122,8 @@ pub enum RowsAct {
     BarOver { over: bool }
     BarRelease
     Across { name: u32, index: u32, dx: f32 }
-    Under { what: kit.Under, row: Option<u32> }
+    /// The pointer came to `what` in `row`, or left it for the page. `at` is a link's line in the window.
+    Under { what: kit.Under, row: Option<u32> = .None, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 }
 
 /// Where rows that only touch the view's top edge stop counting as read.
@@ -456,7 +457,7 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
         .Across { name, index, dx } => if l.across.find_index({ o => o.name == name && o.index == index }) is .Some(i) {
             l.across[i].x = std.num.min<f32>(std.num.max<f32>(l.across[i].x + dx, 0.0), l.across[i].most)
         }
-        .Under { what, row } => { l.under = what; l.over = row }
+        .Under { what, row, .. } => { l.under = what; l.over = row }
     }
 }
 

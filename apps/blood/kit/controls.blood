@@ -70,14 +70,14 @@ pub fn say<Msg>(mut v: ui.View<Msg>, name: str, flags: u8, more: str) {
 /// A label on a control's face: drawn, and left out of the tree a screen reader walks, since the
 /// control says it. Its ink is `rest`, and `lit` while the control is under the pointer.
 pub fn face<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: ui.Color, lit: ui.Color) {
-    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font() })
+    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font(), offset_y: drop_of(mut v, ty) })
     v.text_box(key, text, .Hug, .Fixed(ty.line_height()), st)
     v.decorative()
 }
 
 /// As `face`, in a box `w` wide that cuts its words with "…".
 pub fn face_in<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: ui.Color, lit: ui.Color, w: ui.Sizing) {
-    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font() })
+    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font(), offset_y: drop_of(mut v, ty) })
     v.text_box(key, text, w, .Fixed(ty.line_height()), st)
     v.decorative()
 }

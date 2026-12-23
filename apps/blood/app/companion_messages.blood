@@ -288,7 +288,7 @@ pub fn tip(s: mdow.App, text: str, mut v: ui.View<mdow.Msg>) {
 /// The tip of something that is only read, so not a stop for the keyboard.
 pub fn hint(s: mdow.App, text: str, mut v: ui.View<mdow.Msg>) {
     tip(s, text, mut v)
-    v.pointer_only()
+    v.input_pointer_only()
 }
 
 priv fn glyph_of(x: companion.types.Part) -> kit.Icon {

@@ -30,6 +30,7 @@ pub fn Rig.open(move desk: Desk, id: u64, w: f32, h: f32, dark: bool, scale: ui.
         sh.close()
         fail Invalid { message: "Couldn’t load Mdow’s fonts." }
     }
+    desk.shared.fonts = fonts.dir.clone()
     let r = Rig { desk: move desk, id, scene: ui.Scene.open<Event>(1024, w, h), sh }
     if r.desk.find(id) is .Some(i) {
         r.desk.windows[i].window_width = w
@@ -80,6 +81,7 @@ pub fn Rig.update<R>(mut r: Rig, change: |mut Shared, mut App, mut Tx| -> R) -> 
 
 fn Rig.step(mut r: Rig) needs { ui.WindowHost, std.sys.Fs } {
     let id = r.id
+    if r.desk.find(id) is .Some(i) { r.desk.windows[i].set_faces(mut r.sh, r.desk.shared.fonts) }
     let pal = r.state().palette(r.desk.shared).kit()
     kit.focus_ring(mut r.scene, pal)
     let kind = r.scene.step_host_with(r.desk, mut r.sh) { d, v => draw(id, d, mut v) }

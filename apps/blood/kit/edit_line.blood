@@ -66,25 +66,33 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
     } else { 0 }
     let frame = if f.plain { ui.Style { focus_for: id } } else {
         ui.Style {
-            focus_for: id, border: .Some(if f.invalid { p.red } else if focused { p.accent } else { p.strong_line }),
+            // At rest a hairline round the outside and a soft shadow; the border in the accent says
+            // the keyboard is here, so it needs no ring as well.
+            border: if f.invalid { .Some(p.red) } else if focused { .Some(p.accent) } else { .None }
+            pressed_border: if f.invalid { .Some(p.red) } else if focused { .Some(p.accent) } else { .None }
+            border_w: if f.invalid || focused { 1.0 } else { 0.0 }
+            shadow_dy: 1.0, shadow_blur: 1.5, shadow_alpha: if focused || f.invalid { 0.0 } else if p.dark { 0.3 } else { 0.12 }
             ..field_shell(p, f.invalid, 6.0)
         }
     }
     let st = v.style(frame)
     v.row(key, ui.Box { w: if f.width > 0.0 { .Fixed(full) } else { .Fill }, h: .Fixed(f.height), style: st, pad: ui.Insets.xy(inset, 0.0), gap: 6.0, align: .Center }) { mut v =>
+        if !f.plain && !focused && !f.invalid {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-0.5, -0.5, full + 1.0, f.height + 1.0), fill: ui.Color.clear(), radius: 6.5, border_w: 0.5, border_color: p.line })
+        }
         if f.icon is .Some(glyph) { kit.icon(mut v, "i", glyph, f.icon_size, p.tertiary) }
         let clip = v.style(ui.Style { clip_children: true })
         v.row("f", ui.Box { w: .Fill, h: .Fixed(f.height), style: clip }) { mut v =>
             let lh = f.ty.line_height()
             let y = (f.height - lh) / 2.0
-            v.edit_cursor(ui.Rect.new(caret_x - scroll, y + 1.0, 1.0, lh - 2.0))
+            v.edit_cursor(ui.Rect.new(caret_x - scroll, y, 1.5, lh))
             if composing {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(edge_a, y + lh - 2.0, std.num.max<f32>(0.0, edge_b - edge_a), 1.0), fill: p.text })
             } else if !sel.is_empty() {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(edge_a, y, std.num.max<f32>(0.0, edge_b - edge_a), lh), fill: p.selection() })
             }
             if focused && !p.caret_out && (sel.is_empty() || composing) {
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(caret_x - scroll, y + 1.0, 1.0, lh - 2.0), fill: p.text })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(caret_x - scroll, y, 1.5, lh), fill: p.text })
             }
             let empty = shown.is_empty()
             let placeholder = if f.placeholder.is_empty() { f.label.clone() } else { f.placeholder.clone() }

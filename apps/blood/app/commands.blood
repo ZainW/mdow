@@ -47,6 +47,12 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             .CloseTab | .CloseWindow => tx.close_window()
             .Settings => g.windows.open_panel(.Settings)
             .Shortcuts => g.windows.open_panel(.Shortcuts)
+            // The picker is in the document window, so that comes in front.
+            .Themes => {
+                let target = g.windows.document_target()
+                g.windows.bring_forward(target)
+                g.windows.send(target, .Themes)
+            }
             // Everything else is for the document window behind it.
             other => {
                 let target = g.windows.document_target()

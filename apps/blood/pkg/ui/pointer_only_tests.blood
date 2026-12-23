@@ -10,7 +10,7 @@ fn draw(a: App, mut v: ui.View<Msg>) {
         v.on_click(.Go(1))
         v.row("words", ui.Box { w: .Fixed(50.0), h: .Fixed(20.0) }) { mut v => v.spacer("in", .Fixed(5.0), .Fixed(5.0)) }
         v.on_input { move e => if e.kind is .Move { ui.Reply.Send(.Over) } else { ui.Reply.Pass } }
-        v.pointer_only()
+        v.input_pointer_only()
         v.rect("two", ui.Box { w: .Fixed(50.0), h: .Fixed(20.0) })
         v.on_click(.Go(2))
     }

@@ -1,0 +1,14 @@
+# Rust tests with no counterpart in Blood, and why. `tools/tests_ported.py` reads this.
+# Windows only. This port runs on Linux.
+searches_the_install_folders_on_windows only Windows
+programs_are_found_by_the_names_windows_runs only Windows
+ending_an_agent_ends_what_it_started only Windows (Job objects); Linux's version is tested in process_tests.blood
+a_process_that_ends_by_itself_takes_what_it_left_and_its_job only Windows (Job objects)
+links_name_drives_and_servers_as_windows_does only Windows
+# Ignored in Rust too: they talk to a real agent that's signed in.
+live_turn needs a real OpenCode; the same turn runs against a fake one
+live_acp_turn needs a real agent; the same turn runs against a fake one
+# The Mac's menu bar, which Linux has none of.
+recents_with_one_name_show_their_folders only macOS (the menu bar)
+every_shortcut_belongs_to_one_item only macOS (the menu bar)
+an_html_page_fills_its_pane_below_the_find_bar_and_hides_behind_a_layer needs a web view, which Rust Mdow has on macOS and Windows only

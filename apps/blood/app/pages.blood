@@ -20,12 +20,32 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mu
         .OpenInNotion => if s.document(pane) is .Some(d) && g.notion.page_id(d.path) is .Some(id) {
             tx.open_url(notion.page_url(id))
         }
-        .Rows(act) => if s.place_of(pane) is .Some((ti, pi)) { s.tabs[ti].panes[pi].list.apply(act) }
+        .Tip(act) => s.tip(move act, mut tx)
+        .Rows(act) => if s.place_of(pane) is .Some((ti, pi)) {
+            let tip: Option<kit.TipAct> = if act is .Under { what, at } { link_tip(s.tabs[ti].panes[pi].list, pane, what, at, tx.now) } else { .None }
+            s.tabs[ti].panes[pi].list.apply(act)
+            if move tip is .Some(tip) { s.tip(move tip, mut tx) }
+        }
         .Selection(act) => {
             if act is .Press { .. } { s.focus_pane(pane) }
             s.selection.apply(pane, move act)
         }
     }
+}
+
+/// What the tip does as the pointer comes to a link, which shows where it goes, or leaves one.
+priv fn link_tip(list: kit.Rows, pane: u64, what: kit.Under, at: ui.Rect, now: f64) -> Option<kit.TipAct> {
+    let at_ns = (now * 1.0e9).to_u64()
+    if link_id(pane, what) is .Some(id) {
+        return .Some(.Show { id, anchor: at, text: list.link_to(what), keys: [], at_ns, focus: false })
+    }
+    .Some(.Hide { id: link_id(pane, list.over())?, at_ns })
+}
+
+/// What a tip knows link `what` by.
+priv fn link_id(pane: u64, what: kit.Under) -> Option<u64> {
+    let .Link(name, text, link) = what else { return .None }
+    .Some(ui.key("link-$pane-$name-$text-$link").bits)
 }
 
 /// What stands in a pane whose document couldn't be read: why, or how a Notion page is coming.
