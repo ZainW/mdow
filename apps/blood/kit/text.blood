@@ -7,22 +7,30 @@
 /// front: nothing in `draw` can ask how wide its container came out.
 namespace kit
 
+/// How far down a line's box goes for its baseline to be where Rune has it: the host sets it from
+/// the middle of the box, Rune from the top in whole pixels.
+fn drop_of<Msg>(mut v: ui.View<Msg>, ty: kit.Type) -> f32 {
+    let f = v.font_box(ty.font())
+    let lh = ty.line_height()
+    box_around(f, lh).0 - lh / 2.0 - f.middle
+}
+
 /// One line that hugs its words: Rune's `text(s).font(f).color(c)`. The node is the type's line
 /// height tall and the words sit in its middle, as CSS's half-leading puts them.
 pub fn label<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color) {
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font() })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_of(mut v, ty) })
     v.text_box(key, text, .Hug, .Fixed(ty.line_height()), st)
 }
 
 /// One line in a box `w` wide, cut with "…" at its end when it doesn't fit: `.truncate()`.
 pub fn line<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, w: ui.Sizing) {
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font() })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_of(mut v, ty) })
     v.text_box(key, text, w, .Fixed(ty.line_height()), st)
 }
 
 /// One line set to the middle or the end of a box: `.align(Align::Center)`.
 pub fn line_aligned<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, w: ui.Sizing, align: ui.TextAlign) {
-    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(ty.size, ty.face(), align) })
+    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(ty.size, ty.face(), align), offset_y: drop_of(mut v, ty) })
     v.text_box(key, text, w, .Fixed(ty.line_height()), st)
 }
 
@@ -1136,9 +1144,9 @@ pub fn para_with<Msg>(mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span
     let l = lay(mut v, text, spans, ty, wrap)
     let h = l.height()
     v.stack(key, ui.Box { w: .Fixed(wrap.width), h: .Fixed(h) }) { mut v =>
+        v.describe(0u8, text)
         paint_laid(mut v, text, spans, ty, color, l, 0.0, 0.0, kit.Range {}, ui.Color.clear())
         objects_of(mut v, spans, l)
     }
-    v.describe(0u8, text)
     h
 }

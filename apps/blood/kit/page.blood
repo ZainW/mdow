@@ -25,6 +25,8 @@ pub struct RowsLook {
     pub sizing: u64 = 0
     /// What a screen reader calls it.
     pub label: str = ""
+    /// Rows show the pointer is over them (`Rows.over`): crossing into another draws again.
+    pub rows_light: bool = false
     pub ink: kit.PageInk
 }
 
@@ -170,6 +172,15 @@ fn Rows.across_at(l: kit.Rows, x: f32, y: f32) -> Option<u64> {
     .None
 }
 
+/// The row at `y` of the view.
+fn Rows.row_at(l: kit.Rows, y: f32) -> Option<u32> {
+    let at = l.at() + units(y)
+    if y < 0.0 || at >= l.heights.total() { return .None }
+    let (first, end) = l.built(l.row, l.within, l.view)
+    for i in first..end { if at < l.heights.top(i + 1) { return .Some(l.names[i]) } }
+    .None
+}
+
 fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.RowsLook, send: |move kit.PageAct| -> Msg) {
     v.on_input { move e =>
         match e.kind {
@@ -191,11 +202,17 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                     return ui.Reply.Send(send(.Selection(.Drag { from, to, x: e.x, y: e.y })))
                 }
                 let what = l.what_is_at(e.x, e.y)
-                if what == l.under { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what }))) }
+                let row: Option<u32> = if look.rows_light { l.row_at(e.y) } else { .None }
+                if what == l.under && row == l.over { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what, row, at: l.link_box(what, e) }))) }
             }
             .Up { button: _ } => ui.Reply.Send(send(.Selection(.Release)))
             .Cancel => ui.Reply.Send(send(.Selection(.Release)))
-            .Leave => if l.under == kit.Under.Page { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what: kit.Under.Page }))) }
+            .Leave => {
+                // Onto a button in a row is still over the row.
+                let within = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
+                let row: Option<u32> = if look.rows_light && within { l.row_at(e.y) } else { .None }
+                if l.under == kit.Under.Page && row == l.over { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what: kit.Under.Page, row }))) }
+            }
             .Wheel { dx, dy, precise } => {
                 let side = if e.mods.shift && dx == 0.0 { dy } else { dx }
                 if std.f32.abs(side) > std.f32.abs(dy) || e.mods.shift {
@@ -210,7 +227,29 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
     }
 }
 
-fn Rows.link_to(l: kit.Rows, what: kit.Under) -> str {
+/// Where the line of a link that the pointer is on stands in the window.
+fn Rows.link_box(l: kit.Rows, what: kit.Under, e: ui.InputEvent) -> ui.Rect {
+    let .Link(_, _, link) = what else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let .Some((i, px, py)) = l.text_near(e.x, e.y) else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let t: view kit.RowText = l.texts[i]
+    let to = t.links[link.to_u64()]
+    let line = line_at(t.laid, py)
+    let x0: f32 = 1.0e9
+    let x1: f32 = 0.0
+    for s in t.laid.segs {
+        if s.line != line || s.from < to.from.to_u64() || s.from >= to.to_byte.to_u64() { continue }
+        x0 = std.num.min<f32>(x0, s.x)
+        x1 = std.num.max<f32>(x1, s.x + s.w)
+    }
+    let row = t.laid.rows[line.to_u64()]
+    ui.Rect.new(e.rect.x + e.x - px + x0, e.rect.y + e.y - py + row.top, x1 - x0, row.h)
+}
+
+/// What the pointer was over last.
+pub fn Rows.over(l: kit.Rows) -> kit.Under { l.under }
+
+/// The target of the link `what` is, or nothing.
+pub fn Rows.link_to(l: kit.Rows, what: kit.Under) -> str {
     let .Link(name, index, link) = what else { return "" }
     let i = rows_text(l, name, index)
     if i < l.texts.len() && link.to_u64() < l.texts[i].links.len() { l.texts[i].links[link.to_u64()].to.clone() } else { "" }

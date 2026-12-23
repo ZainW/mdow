@@ -28,12 +28,14 @@ pub struct Ground {
     pub selected: ui.Color = ui.Color.clear()
     /// `hover` over `selected`.
     pub lit: ui.Color = ui.Color.clear()
+    /// `accent_soft` on it.
+    pub soft: ui.Color = ui.Color.clear()
 }
 
 /// `Palette.hover` and `selected` on the opaque `bg`, before `painted` has fitted them to the paper.
 priv fn ground(p: Palette, bg: ui.Color) -> Ground {
     let selected = over(p.selected, bg)
-    Ground { hover: over(p.hover, bg), selected, lit: over(p.hover, selected) }
+    Ground { hover: over(p.hover, bg), selected, lit: over(p.hover, selected), soft: over(p.accent_soft, bg) }
 }
 
 /// Every colour a view draws with, as it must be painted: `painted` has been over the washes.
@@ -391,6 +393,17 @@ priv fn painted(p: Palette) -> Palette {
     q.find_match = kit.for_blend(p.find_match, p.paper)
     q.find_current = kit.for_blend(p.find_current, p.paper)
     q
+}
+
+/// Black at opacity `a` over the whole window. One opacity can't darken both the paper and the
+/// words on it as Rune does in sRGB, so this is the grey and the opacity that get both right.
+pub fn Palette.scrim(p: Palette, a: f32) -> ui.Color {
+    let veil = kit.shade(a)
+    let (low, high) = (kit.luminance(p.chrome), kit.luminance(p.text))
+    let (under, above) = (kit.luminance(over(veil, p.chrome)), kit.luminance(over(veil, p.text)))
+    let kept = (above - under) / (high - low)
+    let grey = ui.clamp01((under - kept * low) / std.f32.max(1.0 - kept, 0.001))
+    ui.Color { r: grey, g: grey, b: grey, a: ui.clamp01(1.0 - kept) }
 }
 
 /// `c` at opacity `a`, as Rust's `c.alpha(a)` shows on the paper.
