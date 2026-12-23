@@ -1,0 +1,132 @@
+namespace mdow
+
+test "a_name_beats_a_folder_and_a_run_beats_scattered_letters" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.join("r e a d m e/docs")?
+        std.sys.Fs.make_dir_all("$dir/readme")?
+        for name in ["readme/notes.md", "r-e-a-d-m-e.md", "README.md", "other.md"] {
+            std.sys.write_text("$dir/$name", "")?
+        }
+        let r = sidebar_rig([dir])?
+        defer r.close()
+        let list = mdow.quick_open.items(r.desk.shared, r.state(), "Readme")
+        assert list[0].title == "README.md"
+        assert list.any({ item => item.title == "notes.md" })
+        assert !list.any({ item => item.title == "other.md" })
+    }
+}
+
+test "the_pointer_and_the_keys_move_one_highlight" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_msg(.Run(.QuickOpen))
+        r.frame(1.0 / 60.0)
+        assert r.state().quick_open is .Some(q) && q.selected == 0
+        let row = r.side_rect("qo-3")
+        let x = row.x + row.w * 0.5
+        let y = row.y + row.h * 0.5
+        assert r.scene.pick(.Control, x, y) is .Some(pick) && pick.target.owner.key == (element(r.scene, "qo-3") ?? ui.Id.none()).bits
+        r.pointer_move(x, y)
+        assert r.state().quick_open is .Some(q) && q.selected == 3
+        r.frame(1.0 / 60.0)
+        assert r.state().quick_open is .Some(q) && q.selected == 3
+        for _ in 0..12 { r.side_press(.Down) }
+        assert r.state().quick_open is .Some(q) && q.selected == 15
+        let sem = r.scene.a11y.curr
+        let field = element(r.scene, "quick-open-field/f") ?? ui.Id.none()
+        assert sem.find(field).is_some()
+        let node = sem.nodes[sem.find(field) ?? 0]
+        let at = node.value_at.to_u64()
+        assert std.text.from_utf8_lossy(sem.bytes[at..at + node.value_len.to_u64()]) == "qo-15"
+        r.pointer_move(x, y + 1.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().quick_open is .Some(q) && q.selected != 15
+    }
+}
+
+test "the_panel_is_whole_on_its_first_frame_and_gone_on_its_last" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.frame(1.0)
+        let before = r.side_shown().len()
+        r.side_msg(.Run(.QuickOpen))
+        r.frame(0.0)
+        let first = r.side_shown()
+        r.frame(1.0)
+        assert first == r.side_shown()
+        r.desk.windows[0].quick_open = .None
+        r.frame(0.0)
+        r.frame(0.0)
+        assert r.side_shown().len() == before
+    }
+}
+
+test "headings_show_their_level_where_commands_show_their_keys" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("a.md")?
+        std.sys.write_text(path, "# One\n\n### Three\n")?
+        let r = sidebar_rig([path])?
+        defer r.close()
+        let list = mdow.quick_open.items(r.desk.shared, r.state(), "")
+        assert list[0].title == "One" && list[0].detail == "" && list[0].hint == "H1"
+        assert list[1].title == "Three" && list[1].detail == "" && list[1].hint == "H3"
+    }
+}
+
+test "quick_open_ranks_headings_files_and_commands" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([temp.join("README.md")?])?
+        defer r.close()
+        r.side_folder(temp.path())
+        let list = mdow.quick_open.items(r.desk.shared, r.state(), "")
+        assert list[0].title == "Readme" && list[1].title == "Usage"
+        assert list[2].title == "intro.md" && list[3].title == "README.md"
+        let intro = mdow.quick_open.items(r.desk.shared, r.state(), "intro")
+        assert intro[0].title == "intro.md"
+        assert mdow.quick_open.items(r.desk.shared, r.state(), "zoom in")[0].title == "Zoom In"
+        assert intro[0].action is .File(path) && path.ends_with("guide/intro.md")
+    }
+}
+
+test "bench_folder" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let dir = std.sys.Env.var("MDOW_BENCH_DIR") ?? temp.path().clone()
+        let times: Vec<u64> = []
+        let g = Shared.open(true, false)
+        let s = App.new(mut g, 7, [])
+        for _ in 0..5 {
+            let began = std.time.Timer.start()
+            let scan = data.files.scan_folder(dir)
+            times.push(began.elapsed_ns())
+            s.tabs[0].scan = .Some(move scan)
+        }
+        times.sort_by { a, b => a.cmp(b) }
+        if s.tab().scan is .Some(scan) {
+            let n = data.files.count_files(scan.tree)
+            std.sys.Stdio.eprintln("scan: $n documents, ${scan.dirs.len()} folders, best ${times[0]} ns, median ${times[2]} ns")
+        }
+        for query in ["", "r", "readme", "srcmd", "zzzq"] {
+            times.clear()
+            let n: u64 = 0
+            for _ in 0..5 {
+                let began = std.time.Timer.start()
+                n = mdow.quick_open.items(g, s, query).len()
+                times.push(began.elapsed_ns())
+            }
+            times.sort_by { a, b => a.cmp(b) }
+            std.sys.Stdio.eprintln("quick open $query: $n items, best ${times[0]} ns, median ${times[2]} ns")
+        }
+    }
+}

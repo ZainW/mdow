@@ -16,9 +16,8 @@ pub fn open_hit(mut g: mdow.Shared, mut s: mdow.App, path: str, ordinal: u64, ne
     let .Some(query) = s.folder_search.live_query(s.tab().folder, data.space.trim(s.search_query.text)) else { return }
     s.open_in_front(mut g, path, new_tab)
     s.find_unvisited = false
-    s.find = .Some(mdow.FindState { query: kit.TextEdit.new(query), pane: s.here().id })
+    s.find = .Some(mdow.FindState { query: kit.TextEdit.new(query), pane: s.here().id, current: .Some(ordinal) })
     s.refresh_find()
-    let _ = s.find_mut { mut f => if !f.matches.is_empty() { f.current = .Some(std.num.min(ordinal, f.matches.len() - 1)) } }
     s.reveal_find = true
 }
 

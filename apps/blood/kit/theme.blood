@@ -115,7 +115,6 @@ pub fn for_blend(c: ui.Color, bg: ui.Color) -> ui.Color {
     if c.a >= 0.999 || c.a <= 0.0 { return c }
     let cs: [f32; 3] = [c.r, c.g, c.b]
     let bs: [f32; 3] = [bg.r, bg.g, bg.b]
-    let ts: [f32; 3] = [0.0, 0.0, 0.0]
     let w: [f32; 3] = [0.2126, 0.7152, 0.0722]
     let num: f32 = 0.0
     let den: f32 = 0.0
