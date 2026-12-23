@@ -215,6 +215,10 @@ pub struct App {
     pub companion: companion.Companion = companion.Companion {}
     pub selection: kit.Selection = kit.Selection {}
     pub tips: kit.Tips = kit.Tips {}
+    /// When the tip the pointer waits for shows, until it does.
+    pub tip_due: Option<f64> = .None
+    /// When a tip last went: another shows at once for a moment after.
+    tip_gone: Option<f64> = .None
     /// The Notion token, as it's typed in Settings.
     pub notion_token: kit.SecretInput = kit.SecretInput.empty()
     notion_revision: u64 = 0
@@ -301,6 +305,26 @@ pub fn App.palette(s: App, g: Shared) -> look.Palette {
     if s.themes is .Some(picker) { picker.palette(g, s.prefs) } else { g.worn(s.prefs) }
 }
 
+/// How long the pointer rests before a tip shows, and how long after one goes the next shows at
+/// once.
+priv const TIP_WAIT: f64 = 0.5
+priv const TIP_WARM: f64 = 0.3
+
+/// The pointer came to a control with a tip, or left one. The keyboard shows none.
+pub fn App.tip(mut s: App, move act: kit.TipAct, mut tx: Tx) {
+    if act is .Show { focus: true, .. } { return }
+    let shown = s.tips.target != 0 && s.tip_due.is_none() && !s.tips.quiet
+    if act is .Show { .. } {
+        let warm = shown || (s.tip_gone is .Some(at) && tx.now - at < TIP_WARM)
+        s.tip_due = if warm { .None } else { .Some(tx.now + TIP_WAIT) }
+        if s.tip_due is .Some(at) { tx.wake_at(at) }
+    } else if act is .Hide { id, .. } && id == s.tips.target {
+        if shown { s.tip_gone = .Some(tx.now) }
+        s.tip_due = .None
+    }
+    s.tips.apply(move act)
+}
+
 /// Whether the window is drawn dark.
 pub fn App.dark(s: App, g: Shared) -> bool { s.palette(g).dark }
 
@@ -368,6 +392,9 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     if std.mem.replace(mut s.watch_dirty, false) { s.update_watches() }
     if s.copied_code is .Some((_, until)) {
         if now >= until { s.copied_code = .None; changed = true } else { tx.wake_at(until) }
+    }
+    if s.tip_due is .Some(at) {
+        if now >= at { s.tip_due = .None; changed = true } else { tx.wake_at(at) }
     }
     // A message waits for the window to be looked at.
     s.toasts.apply(.Page { visible: s.focused || g.headless, now: nanoseconds(now) })
@@ -463,7 +490,8 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
     let id = s.tabs[front].id
     if s.shown_tab != .Some(id) {
         s.shown_tab = .Some(id)
-        tx.scroll_into_view_in("tabs-scroll", "t-$id")
+        s.tab_drag.show(front, s.tabs.len(), mdow.frame.strip_width(s.window_width), true)
+        changed = true
     }
     if s.find is .Some(f) && !s.tabs[front].panes.any({ p => p.id == f.pane }) {
         s.close_find()

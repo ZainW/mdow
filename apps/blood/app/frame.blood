@@ -23,6 +23,8 @@ const EDGE: f32 = 8.0
 const LEADING: f32 = 96.0
 const TRAILING: f32 = 96.0
 const PANE_MIN: f32 = 200.0
+/// Where find's words are typed.
+const FIND_FIELD: str = "find-bar/bar/query/edit/f"
 
 /// How wide the tab strip is in a window `w` wide.
 fn strip_width(w: f32) -> f32 { std.num.max(w - LEADING - TRAILING - 16.0, 0.0) }
@@ -57,8 +59,11 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
         .Tab(act) => match s.tab_drag.apply(act) {
             .Nothing => {}
             .Select(i) => s.select_tab(i)
+            .Step(i) => {
+                s.select_tab(i)
+                tx.focus("t-${s.tab().id}", true)
+            }
             .Close(i) => s.close_tab(i, mut tx)
-            .New => s.run(mut g, .NewTab, mut tx)
             .Reorder { from, to } => s.move_tab(from, to)
         }
         .Edge(act) => {
@@ -115,16 +120,42 @@ pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
         if s.popup is .Some(popup) {
             kit.popup_menu(mut v, pal, "popup", "Menu", popup.menu, 0.0) { act => mdow.Msg.Popup(act) }
         }
-        kit.tips(mut v, pal, s.tips)
+        if s.tip_due.is_none() {
+            kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.float_line(), radius: p.r(5.0), shadow: p.shadow.a }, s.tips)
+        }
     }
     v.on_window_key { k => Option.Some(mdow.Msg.Key(k.key, k.mods, k.repeat)) }
 }
 
-/// One of the header's buttons: `keys` as `data.platform.keys` takes them.
-priv fn button(s: mdow.App, pal: kit.Pal, key: str, glyph: kit.Icon, label: str, keys: str, on: bool, enabled: bool, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>) {
-    let caps: Vec<str> = if keys.is_empty() { [] } else { data.platform.keycaps(keys) }
-    kit.chrome_button(mut v, pal, key, kit.ChromeButton { icon: .Some(glyph), icon_size: 17.0, title: label.clone(), on, enabled, keys_said: said(caps) }, move msg)
-    kit.tip(mut v, s.tips, label, caps) { move act => mdow.Msg.Tip(move act) }
+pub struct Button {
+    pub glyph: kit.Icon
+    pub label: str
+    /// Its shortcut as `data.platform.keycaps` takes it, or empty.
+    pub keys: str = ""
+    pub on: bool = false
+    pub enabled: bool = true
+    /// On something that floats, not on the window's own chrome.
+    pub floats: bool = false
+}
+
+/// A button of the window's own: a 17 point icon, quiet until the pointer comes or it's `on`.
+pub fn chrome_button(tips: kit.Tips, p: look.Palette, key: str, b: Button, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>) {
+    let caps: Vec<str> = if b.keys.is_empty() { [] } else { data.platform.keycaps(b.keys) }
+    let on = b.on
+    let enabled = b.enabled
+    let ground = if b.floats { p.on_elevated } else { p.on_chrome }
+    let st = v.style(ui.Style {
+        radius: p.r(6.0)
+        bg: if on { .Some(ground.selected) } else { .None }
+        hover_bg: if !enabled { .None } else { .Some(if on { ground.lit } else { ground.hover }) }
+        pressed_bg: if !enabled { .None } else { .Some(if on { ground.lit } else { ground.selected }) }
+    })
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.press(mut v, move msg, b.label, (if on { ui.SELECTED } else { 0u8 }) | (if enabled { 0u8 } else { ui.DISABLED }), said(caps))
+        let rest = if !enabled { kit.on(p.secondary, 0.5, if b.floats { p.elevated } else { p.chrome }) } else if on { p.text } else { p.secondary }
+        kit.icon_lit(mut v, "icon", b.glyph, 17.0, rest, if enabled { p.text } else { rest })
+    }
+    kit.tip(mut v, tips, b.label, caps) { move act => mdow.Msg.Tip(move act) }
 }
 
 /// A shortcut as a screen reader hears it: "Ctrl+K".
@@ -141,9 +172,9 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
     v.row("header", ui.Box { w: .Fill, h: .Fixed(HEADER), gap: 8.0, align: .Center }) { mut v =>
         v.row("leading", ui.Box { w: .Fixed(LEADING), h: .Fixed(28.0), gap: 2.0, align: .Center, pad: ui.Insets { left: GUTTER } }) { mut v =>
             let shown = s.sidebar_shown()
-            button(s, pal, "sidebar-toggle", kit.icons.SIDEBAR, if shown { "Hide Sidebar" } else { "Show Sidebar" }, "mod+ctrl+s", shown, true, .Run(.ToggleSidebar), mut v)
-            button(s, pal, "back", kit.icons.BACK, "Back", "mod+[", false, s.can_go(false), .Run(.Back), mut v)
-            button(s, pal, "forward", kit.icons.FORWARD, "Forward", "mod+]", false, s.can_go(true), .Run(.Forward), mut v)
+            chrome_button(s.tips, p, "sidebar-toggle", Button { glyph: kit.icons.SIDEBAR, label: if shown { "Hide Sidebar" } else { "Show Sidebar" }, keys: "mod+ctrl+s", on: shown }, .Run(.ToggleSidebar), mut v)
+            chrome_button(s.tips, p, "back", Button { glyph: kit.icons.BACK, label: "Back", keys: "mod+[", enabled: s.can_go(false) }, .Run(.Back), mut v)
+            chrome_button(s.tips, p, "forward", Button { glyph: kit.icons.FORWARD, label: "Forward", keys: "mod+]", enabled: s.can_go(true) }, .Run(.Forward), mut v)
         }
         let items: Vec<kit.TabItem> = []
         let pending = s.companion.pending_review_paths()
@@ -156,13 +187,19 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
             }
             items.push(kit.TabItem { id: "t-${t.id}", title: t.title(), icon: .Some(if page { kit.icons.NOTION } else { kit.icons.DOC }), attention: waiting })
         }
-        v.col("tabs", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
-            kit.tab_strip(mut v, pal, "tabs", items, "t-${s.tab().id}", s.tab_drag, strip_width(width), true) { act => mdow.Msg.Frame(.Tab(act)) }
+        v.row("tabs", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            let look = kit.TabLook {
+                ground: p.chrome, hover: p.on_chrome.hover, selected: p.on_chrome.selected, lit: p.on_chrome.lit
+                ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0)
+                separator: kit.Pal { paper: p.elevated, ..pal }.layer(if p.dark { 2 } else { 3 })
+            }
+            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(width), true) { act => mdow.Msg.Frame(.Tab(act)) }
+            chrome_button(s.tips, p, "new-tab", Button { glyph: kit.icons.PLUS, label: "New Tab", keys: "mod+t" }, .Run(.NewTab), mut v)
         }
         v.row("trailing", ui.Box { w: .Fixed(TRAILING), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
-            button(s, pal, "quick-open", kit.icons.SEARCH, "Quick Open", "mod+k", s.quick_open.is_some(), true, .Run(.QuickOpen), mut v)
-            button(s, pal, "companion", kit.icons.CHAT, if s.companion.open { "Hide Companion" } else { "Show Companion" }, "mod+alt+0", s.companion.open, true, .Run(.ToggleCompanion), mut v)
-            button(s, pal, "more", kit.icons.MORE, "More Actions", "", false, s.here().doc.is_some(), .Frame(.More(ui.Rect.new(width - 36.0, 6.0, 28.0, 28.0))), mut v)
+            chrome_button(s.tips, p, "quick-open", Button { glyph: kit.icons.SEARCH, label: "Quick Open", keys: "mod+k", on: s.quick_open.is_some() }, .Run(.QuickOpen), mut v)
+            chrome_button(s.tips, p, "companion", Button { glyph: kit.icons.CHAT, label: if s.companion.open { "Hide Companion" } else { "Show Companion" }, keys: "mod+alt+0", on: s.companion.open }, .Run(.ToggleCompanion), mut v)
+            chrome_button(s.tips, p, "more", Button { glyph: kit.icons.MORE, label: "More Actions", enabled: s.here().doc.is_some() }, .Frame(.More(ui.Rect.new(width - 36.0, 6.0, 28.0, 28.0))), mut v)
         }
     }
 }
@@ -241,7 +278,7 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
                 v.decorative()
             }
         }
-        if s.find is .Some(f) && f.pane == id { find_bar(f, size.w, p, pal, mut v) }
+        if s.find is .Some(f) && f.pane == id { find_bar(f, size.w, s.tips, p, pal, mut v) }
     }
     if tab.panes.len() > 1 {
         v.on_input { move e => if e.kind is .Down { button: .Left, .. } { ui.Reply.Send(mdow.Msg.Frame(.Pane(id))) } else { ui.Reply.Pass } }
@@ -249,22 +286,44 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
 }
 
 /// Find, over the top right corner of a pane `width` wide.
-priv fn find_bar(f: mdow.FindState, width: f32, p: look.Palette, pal: kit.Pal, mut v: ui.View<mdow.Msg>) {
+priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette, pal: kit.Pal, mut v: ui.View<mdow.Msg>) {
     v.row("find-bar", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 10.0, right: 14.0 } }) { mut v =>
         let wide = std.num.clamp(width - 28.0, 160.0, 380.0)
-        let bar = v.style(ui.Style { bg: .Some(p.elevated), radius: p.r(8.0), border_w: 1.0, border: .Some(p.float_line()), shadow_dy: 4.0, shadow_blur: 14.0, shadow_alpha: p.shadow.a })
-        v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(40.0), gap: 4.0, align: .Center, style: bar, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            let look = kit.Field { label: "Find in document", placeholder: "Find", plain: true }
-            kit.text_edit_with(mut v, pal, "find-input", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
-                v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
-                v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))
-            }
+        let bar = v.style(ui.Style {
+            bg: .Some(p.elevated), radius: p.r(6.0), border_w: 1.0, border: .Some(p.float_line())
+            shadow_dy: 4.0, shadow_blur: 8.0, shadow_alpha: if p.flat() { 0.0 } else if p.dark { 0.42 } else { 0.16 }
+        })
+        v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(36.0), gap: 4.0, align: .Center, style: bar, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            v.name("Find in document")
             let n = f.matches.len()
-            let status = if f.query.text.is_empty() { "" } else if n == 0 { "No matches" } else { "${(f.current ?? 0) + 1} of $n" }
-            kit.label(mut v, "status", status, kit.sans(12.0, kit.REGULAR).tabular(), p.tertiary)
-            kit.chrome_button(mut v, pal, "previous", kit.ChromeButton { icon: .Some(kit.icons.CHEVRON_UP), title: "Previous match", enabled: n > 0 }, .Frame(.FindStep(false)))
-            kit.chrome_button(mut v, pal, "next", kit.ChromeButton { icon: .Some(kit.icons.CHEVRON_DOWN), title: "Next match", enabled: n > 0 }, .Frame(.FindStep(true)))
-            kit.chrome_button(mut v, pal, "close", kit.ChromeButton { icon: .Some(kit.icons.CLOSE), title: "Close find" }, .Frame(.FindClose))
+            let missing = n == 0
+            let status = if f.query.text.is_empty() { "" } else if missing { "No matches" } else { "${(f.current ?? 0) + 1} of $n" }
+            let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()
+            let said = if status.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, status, ty)) + 8.0 }
+            // What the divider, the three buttons and the gaps between them leave.
+            let room = wide - 8.0 - 3.0 * 28.0 - 5.0 - 4.0 * 4.0 - (if status.is_empty() { 0.0 } else { said + 4.0 })
+            v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0), pad: ui.Insets { left: 8.0 } }) { mut v =>
+                let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.icons.SEARCH), icon_size: 14.0, plain: true }
+                kit.text_edit_with(mut v, kit.Pal { tertiary: p.secondary, ..pal }, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
+                    v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
+                    v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))
+                }
+            }
+            if !status.is_empty() {
+                v.row("status", ui.Box { w: .Fixed(said), h: .Fixed(12.0), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                    v.name(status)
+                    kit.label(mut v, "label", status, ty, if missing { p.removed } else { p.secondary })
+                    v.decorative()
+                }
+            }
+            v.row("divider", ui.Box { w: .Fixed(5.0), h: .Fixed(20.0), justify: .Center }) { mut v =>
+                let line = v.style(ui.Style { bg: .Some(p.float_line()) })
+                v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: line })
+                v.decorative()
+            }
+            chrome_button(tips, p, "prev", Button { glyph: kit.icons.CHEVRON_UP, label: "Previous match", keys: "mod+shift+g", enabled: !missing, floats: true }, .Frame(.FindStep(false)), mut v)
+            chrome_button(tips, p, "next", Button { glyph: kit.icons.CHEVRON_DOWN, label: "Next match", keys: "mod+g", enabled: !missing, floats: true }, .Frame(.FindStep(true)), mut v)
+            chrome_button(tips, p, "close", Button { glyph: kit.icons.CLOSE, label: "Close", keys: "escape", floats: true }, .Frame(.FindClose), mut v)
         }
     }
 }
