@@ -47,6 +47,13 @@ priv fn span(bytes: Vec<u8>, at: u32, len: u32) -> str {
     std.text.from_utf8_lossy(bytes[at.to_u64()..at.to_u64() + len.to_u64()])
 }
 
+/// What the kit calls a control where the toolkit has no role for it: the first word of its
+/// description.
+priv const CALLED: [str; 14] = ["tab", "tablist", "tabpanel", "tree", "treeitem", "note", "option", "menu", "menuitem", "separator", "radio", "checkbox", "slider", "combobox"]
+
+/// Whether `text` is a letter of the icon font, which nobody reads.
+priv fn is_glyph(text: str) -> bool { text.len() == 3 && text.byte(0) == 0xEEu8 }
+
 /// Every element drawn, in points, as `tools/parity.py` reads them.
 fn tree(r: Rig, scale: f64) -> Tree {
     let w: view ui.Scene<Event> = r.scene
@@ -73,6 +80,16 @@ fn tree(r: Rig, scale: f64) -> Tree {
             if !(node.role is .Label) { label = span(sem.bytes, node.label_at, node.label_len) }
             description = span(sem.bytes, node.value_at, node.value_len)
         }
+        if is_glyph(text) {
+            role = "icon"
+            text = ""
+        }
+        let named: str = description[0..description.find(", ") ?? description.len()].clone()
+        if CALLED.any({ c => c == named }) { role = move named } else if role == "group" && label.is_empty() && !description.is_empty() {
+            // A paragraph is painted, not a node of text: its words are its description.
+            role = "text"
+            text = description.clone()
+        } else if role == "group" && !text.is_empty() { role = "text" }
         let focusable = (flags & ui.DISABLED) == 0 && (d.kind[i] is .Button ||
             (!(d.kind[i] is .Scroll) && d.has_routes && ui.engine.is_input_handler_node(d, i)))
         out.elements.push(Element {
