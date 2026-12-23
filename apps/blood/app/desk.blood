@@ -30,6 +30,8 @@ pub struct Desk {
     asked: bool = false
     /// It said whether it is.
     told: bool = false
+    /// Its own settings were asked instead.
+    guessed: bool = false
     /// A window couldn't be given Mdow's fonts.
     fontless: bool = false
 }

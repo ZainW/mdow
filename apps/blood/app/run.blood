@@ -179,6 +179,8 @@ pub enum Errand {
     Launch(u64, data.platform.Launch)
     AskFile(u64)
     AskFolder(u64)
+    /// Whether the desktop is dark by its own settings, where the portal doesn't say.
+    AskDark
 }
 
 pub enum Reply {
@@ -191,6 +193,8 @@ pub enum Reply {
     Outside(mdow.launch.Launch)
     /// The desktop went dark or light.
     Dark(bool)
+    /// What its own settings say, which counts until the portal does.
+    LooksDark(bool)
     /// The desktop asks for less motion, or no longer.
     Still(bool)
 }
@@ -228,10 +232,12 @@ priv layer Telling(replies: std.sync.Channel<Reply>, host: u64): companion.servi
 
 /// Does errands until there are no more, waking the window after each reply.
 fn worker(jobs: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, host: u64)
-    needs { Work, data.platform.Desktop, Wake } {
+    needs { Work, data.platform.Desktop, Wake, std.sys.Env, std.sys.Fs } {
     loop {
         let errand = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let dark: Option<bool> = if errand is .AskDark { provide { Interface } { desktop.read_color_scheme_fallback() } } else { .None }
         let said = answer(move errand)
+        if dark is .Some(on) { said.push(.LooksDark(on)) }
         for reply in move said { if replies.send(move reply).is_err() { return } }
         let _ = Wake.post(host, NEWS, 0, 0, 0)
     }
@@ -259,15 +265,8 @@ priv layer Interface: desktop.GSettings needs { Wake } {
 }
 
 /// Passes on the desktop's light or dark, and whether it asks for less motion, as they change.
-fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, theme: bool, fallback: bool, replies: std.sync.Channel<Reply>, host: u64)
-    needs { dbus.Dial, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock, Wake } {
-    if fallback {
-        let dark = provide { Interface } { desktop.read_color_scheme_fallback() }
-        if dark is .Some(on) {
-            let _ = replies.send(.Dark(on))
-            let _ = Wake.post(host, NEWS, 0, 0, 0)
-        }
-    }
+fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, theme: bool, replies: std.sync.Channel<Reply>, host: u64)
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock, Wake } {
     let _: Option<()> = try desktop.follow(over, bells) { move e =>
         match move e {
             .Dark(on) => if theme { let _ = replies.send(.Dark(on)) }
@@ -281,7 +280,7 @@ fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, 
 /// How long the first frame waits for the desktop to say whether it's dark.
 const DARK_NS: u64 = 50_000_000
 
-/// Whether the first window's colours depend on the desktop being dark.
+/// Whether the colours depend on the desktop being dark.
 priv fn asks_dark(g: Shared) -> bool {
     let prefs = g.prefs.get()
     prefs.appearance == .System && g.worn(prefs) != look.current(prefs, true, g.omarchy_palette)
@@ -309,6 +308,7 @@ fn answer(move e: Errand) -> Vec<Reply> needs { Work, data.platform.Desktop } {
         .Launch(id, l) => if data.platform.Desktop.launch(l) is .Err(why) { out.push(.Say(id, move why)) }
         .AskFile(id) => out.push(.Picked(id, data.platform.Desktop.pick_files()))
         .AskFolder(id) => out.push(.Picked(id, data.platform.Desktop.pick_folder()))
+        .AskDark => {}
     }
     out
 }
@@ -323,7 +323,8 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
             .Picked(id, paths) => if d.find(id) is .Some(i) { d.windows[i].open_paths(mut d.shared, paths) }
             .Say(id, text) => if d.find(id) is .Some(i) { d.windows[i].show_toast(text) }
             .Outside(l) => d.callers.push(l)
-            .Dark(on) => d.shared.system_dark = on
+            .Dark(on) => { d.shared.system_dark = on; d.told = true }
+            .LooksDark(on) => if !d.told { d.shared.system_dark = on }
             .Still(on) => d.shared.reduced_motion = on
         }
     }
@@ -373,6 +374,8 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         d.greet()
         // A command for another window waits in its queue for the next pass.
         if d.shared.windows.waiting() { r.wake_now() }
+        // The portal hasn't said, and now it matters.
+        if !d.told && !d.guessed && asks_dark(d.shared) { d.guessed = true; send(jobs, .AskDark) }
         let asked = d.jobs()
         for j in move asked {
             match move j {
@@ -448,14 +451,15 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     let over = std.sync.Channel.unbounded<bool>()
     let bells = std.sync.Channel.unbounded<std.sys.Waker>()
     let themed = opt.dark.is_some()
-    let fallback = automatic && !d.told
+    // A theme named on the command line stays, whatever the desktop says.
+    if themed { d.told = true }
     let code = scope(max_concurrency = 7) {
         let a = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let b = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let c = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let e = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let service = fork { attend(orders, replies, pages, host) }
-        let outside = fork { follow(over, bells, !themed, fallback, replies, host) }
+        let outside = fork { follow(over, bells, !themed, replies, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }
         let status = drive(mut d, mut r, jobs, orders, replies, looks, move steps, signals)
         d.stop()
