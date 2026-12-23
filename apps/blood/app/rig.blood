@@ -217,9 +217,13 @@ fn reach<M: std.Clone>(mut w: ui.Scene<M>, e: Effect) {
 }
 
 fn focus<M: std.Clone>(mut w: ui.Scene<M>, id: ui.Id) {
-    let cmds = w.begin_handling()
-    cmds.focus(id)
-    w.end_handling(move cmds)
+    // `reach` runs outside the input pump, so there is no handler turn to drain Cmds.
+    let right = w.authority.right(id.bits)
+    if !id.is_none() && !(right is .Some(r) && r.enabled) { return }
+    w.eph.caret = .None
+    w.eph.selection = .None
+    let _ = w.eph.focus_to(id)
+    if right is .Some(r) { w.eph.focus_owner = .Some(r.target.owner) }
 }
 
 /// Scrolls the nearest scroll view round `id` just far enough to show it.
