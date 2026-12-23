@@ -417,7 +417,7 @@ test "a_setup_command_copies_and_its_button_stays_as_it_is" {
     }
 }
 
-test "the_composers_picker_stands_over_the_start_of_its_button" {
+test "the_composers_picker_stands_over_its_button_and_in_the_window" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let r = companion_window()?
         defer r.close()
@@ -425,8 +425,8 @@ test "the_composers_picker_stands_over_the_start_of_its_button" {
         for _ in 0..4 { r.frame(0.2) }
         let button = r.presented("companion-model") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
         let panel = r.presented("companion-picker/at/panel") ?? r.presented("panel") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
-        // As far as the window's edge lets it.
-        assert (panel.x - std.num.min<f32>(button.x, 1100.0 - 8.0 - 300.0)).abs() < 1.0
+        // There's no room for it from the button's start, so it ends where the button does.
+        assert button.x + 300.0 > 1092.0 && (panel.x + panel.w - button.x - button.w).abs() < 1.0
         assert (panel.y + panel.h - (button.y - 6.0)).abs() < 1.0
     }
 }

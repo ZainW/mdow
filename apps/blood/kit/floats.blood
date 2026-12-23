@@ -24,6 +24,9 @@ pub struct Spot {
     pub gap: f32 = 4.0
     /// The least space left between the float and the window's edge.
     pub margin: f32 = 8.0
+    /// Hangs from the anchor's other end when this one leaves no room for it and the other does, before
+    /// it slides: `anchored_flip_align`.
+    pub turns: bool = false
 }
 
 /// Where `Spot.place` put a float.
@@ -54,6 +57,8 @@ pub fn Spot.place(s: kit.Spot, vp: ui.Size, w: f32, h: f32) -> kit.Placed {
             .Center => a.x + (a.w - w) / 2.0
             .End => a.x + a.w - w
         }
+        if s.turns && s.align == kit.Align.Start && want + w > vp.w - m && a.x + a.w - w >= m { want = a.x + a.w - w }
+        else if s.turns && s.align == kit.Align.End && want < m && a.x + w <= vp.w - m { want = a.x }
         let x = clamp(want, m, vp.w - m - w)
         let below = vp.h - m - (a.y + a.h + s.gap)
         let over = a.y - s.gap - m
@@ -205,7 +210,7 @@ pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, s: kit.P
     if !s.open { return }
     let vp = v.vp()
     let w = std.num.min<f32>(look.width, std.num.max<f32>(vp.w - 16.0, 1.0))
-    let at = kit.Spot { anchor: s.anchor, side: look.side, align: look.align, gap: look.gap }.place(vp, w, look.min_h)
+    let at = kit.Spot { anchor: s.anchor, side: look.side, align: look.align, gap: look.gap, turns: true }.place(vp, w, look.min_h)
     let most = if look.max_h > 0.0 { std.num.min<f32>(look.max_h, at.room) } else { at.room }
     kit.modal(mut v, key, ui.Color.clear(), close) { mut v =>
         kit.stand(mut v, "at", at, false) { mut v =>
