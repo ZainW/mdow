@@ -129,6 +129,16 @@ pub struct TabLook {
     pub radius: f32
 }
 
+/// The strip on `p`'s chrome.
+pub fn TabLook.of(p: kit.Pal) -> TabLook {
+    let selected = kit.over(p.selected, p.chrome)
+    TabLook {
+        ground: p.chrome, hover: kit.over(p.hover, p.chrome), selected, lit: kit.over(p.hover, selected)
+        ink: p.text, title: p.tertiary, icon: p.secondary, separator: kit.over(p.line, p.chrome)
+        attention: p.amber, focus: p.accent, radius: 6.0
+    }
+}
+
 /// How far the strip scrolls so tab `i` of `count` is all in view.
 pub fn TabDrag.show(mut d: TabDrag, i: u64, count: u64, available: f32, trailing: bool) {
     let l = tab_layout(available, count, trailing, d.width_lock)
