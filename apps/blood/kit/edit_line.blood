@@ -167,7 +167,7 @@ priv fn paint_line<Msg>(mut v: ui.View<Msg>, p: Pal, l: EditLine, x: f32) {
     if l.composing {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + l.from, l.y + lh - 2.0, l.to - l.from, 1.0), fill: p.text })
     } else if l.selected {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + l.from, l.y, l.to - l.from, lh), fill: p.selection() })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + l.from, l.y, l.to - l.from, lh), fill: p.selection(), radius: SEL_RADIUS })
     }
     if l.caret is .Some(at) {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + at, l.y, 1.5, std.f32.round(lh)), fill: p.text })

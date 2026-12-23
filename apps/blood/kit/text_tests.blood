@@ -171,3 +171,36 @@ test "a part fades at an end by how much is beyond it" {
     assert part.fades() == (1.0, 0.0)
     assert kit.Part { key: "p", w: 100.0, inner: 100.0, x: 0.0 }.fades() == (0.0, 0.0)
 }
+
+test "a selected line end shows, on an empty line too" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let sh = ui.Window.open(400.0, 300.0, "text", .Light, .Headless {})
+        defer sh.close()
+        assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+        let text = "ab\n\ncd"
+        let got: Vec<Vec<(u32, f32, f32)>> = []
+        let scene = ui.Scene.open<Msg>(256, 400.0, 300.0)
+        for _ in 0u8..2u8 {
+            scene.invalidate()
+            let _ = scene.step_host_with(0u8, mut sh, { _, mut v =>
+                let l = kit.lay(mut v, text, [], body(), kit.Wrap { width: 200.0 })
+                got = [for_sel(mut v, text, l, 0, 2), for_sel(mut v, text, l, 0, 3), for_sel(mut v, text, l, 1, 6)]
+            })
+        }
+        // The words alone, then with the line's end, then from the second letter to the last line's end.
+        assert got[0].len() == 1 && got[1].len() == 1 && got[1][0].2 > got[0][0].2 + 3.0
+        assert got[2].len() == 3 && got[2][1].0 == 1u32 && got[2][1].1 == 0.0 && got[2][1].2 > 3.0
+        assert got[2][0].1 > 5.0 && got[2][2].1 == 0.0
+    }
+}
+
+fn for_sel(mut v: ui.View<Msg>, text: str, l: kit.Laid, from: u64, to: u64) -> Vec<(u32, f32, f32)> {
+    kit.selected_of(mut v, text, [], body(), l, kit.Range { from, to })
+}
+
+test "a selection's edges are on whole pixels wherever the words stand" {
+    let at = kit.on_pixels(ui.Rect.new(10.3, 0.0, 20.0, 14.375), 0.2, 8.5625, 2.0)
+    assert (at.x + 0.2 - 10.5).abs() < 0.001 && (at.x + at.w + 0.2 - 30.5).abs() < 0.001
+    assert (at.y + 8.5625 - 8.5).abs() < 0.001 && (at.y + at.h + 8.5625 - 23.0).abs() < 0.001
+}
