@@ -268,12 +268,12 @@ priv fn App.reload_pane(mut s: App, mut g: Shared, id: u64) needs { std.sys.Fs }
         s.notion_told = .None
         g.notion.read(page, true)
     }
-    s.hold_place(id)
     let fresh = reader.LoadedDoc.load(path, s.id())
     if s.place_of(id) is .Some((ti, pi)) {
         let old = std.mem.take(mut s.tabs[ti].panes[pi].doc)
         s.tabs[ti].panes[pi].doc = .Some(fresh.keeping(move old))
     }
+    s.hold_place(id)
     s.assets_dirty = true
     s.refresh_find()
 }
