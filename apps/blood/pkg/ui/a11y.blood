@@ -797,12 +797,14 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         // `visibility_signature` ignores `mk.decorative`, so decorative subtrees still fold
         // into `vis` above and skip only `disabled_until` propagation and `Sem` emission.
         if i < deco_until { continue }
+        // A control out of reach has no message to say it's one, only its name and its state.
+        let shut = name.is_some() && (flags & ui.DISABLED) != 0
         if i < disabled_until { flags |= ui.DISABLED }
         else if (flags & ui.DISABLED) != 0 { disabled_until = decl.end[i].to_u64() }
         let seat: Seat = if a.seat.len() == 0 { .Plain } else { a.seat[i] }
         let clickable = !(k is ui.engine.Kind.Scroll) && decl.has_routes && (decl.msg[i] is .Some(_) || ui.engine.is_draggable_node(decl, i))
         if origins.sp > 0u64 { origins.pop_to(i) }
-        let role: Option<ui.engine.Role> = match role_of(k, seat, clickable) {
+        let role: Option<ui.engine.Role> = match role_of(k, seat, clickable || shut) {
             .Some(v) => .Some(v),
             .None => if !(k is ui.engine.Kind.Scroll) && decl.has_routes && ui.engine.is_input_handler_node(decl, i) && (k is ui.engine.Kind.Spacer | ui.engine.Kind.Icon) { .Some(ui.engine.Role.Group) } else { .None }
         }

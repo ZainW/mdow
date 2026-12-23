@@ -212,6 +212,8 @@ nodes (an icon, a label, a count) had none, and only a list's rows knew their pl
   this way wins over the label it shows as its placeholder.
 - `View.position(pos, of)` says where the node stands in its set: a tab, a menu item, a tree row.
 - `View.describe_switch` takes a control made by `on_click` as well as a `button_box`.
+- A row, column or stack that has a name and is itself `DISABLED` is read as a button. It has no
+  press message, which is what made it one, so it was read as a group.
 
 All of them are marks like `describe`'s; the node record handed to the host is unchanged (the name
 goes where the label went, the place where a list row's went). Roles are still the engine's twelve.

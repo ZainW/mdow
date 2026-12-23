@@ -77,6 +77,22 @@ test "an object stands on the baseline and makes room for itself" {
     }
 }
 
+/// A paragraph with a picture in it, alone in a scene.
+fn pictured(mut v: ui.View<Msg>, image: ui.ImageId) {
+    let thing = [kit.Span { from: 2, to: 4, ty: body(), color: kit.hex(0u32), object: .Some(kit.Object { w: 40.0, up: 30.0, down: 10.0, image }) }]
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let _ = kit.rich(mut v, "p", "a xx b", thing, body(), kit.hex(0u32), 300.0)
+    }
+}
+
+test "a paragraph with a picture in it still says its words" {
+    let .Some(slot) = ui.ExternalSlot.new(1u32) else { assert false }
+    let image = ui.ImageId.external(slot)
+    let w = ui.Scene.new<Msg>(400.0, 300.0)
+    let _ = w.step_with(image, mut ui.FakeShell {}, ui.OutlineText {}) { image, mut v => pictured(mut v, image) }
+    assert w.a11y.speak(ui.key("root").child("p")).contains("a xx b")
+}
+
 test "aligned lines, and text written from the right, end where they should" {
     provide { ui.WindowHost } {
         if laid("ab", [], body(), kit.Wrap { width: 200.0, align: .Center }) is .Some(l) {
