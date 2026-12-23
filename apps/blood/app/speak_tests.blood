@@ -107,3 +107,24 @@ test "a letter's place in a field is found by its number, and past the end is th
     assert byte_of("héllo", 0) == 0 && byte_of("héllo", 2) == 3 && byte_of("héllo", 5) == 6
     assert byte_of("héllo", 18446744073709551615) == 6 && byte_of("", 3) == 0
 }
+
+test "what a reader wants to see is scrolled to, in a document too" {
+    provide { std.sys.Host, ui.WindowHost, mdow.SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("long.md")?
+        let text = "# Top\n\n"
+        for i in 0..24 { text.push("Line $i of a page that is taller than the window.\n\n") }
+        std.sys.write_text(path, "$text## Foot\n")?
+        let r = mdow.shell_rig([path])?
+        defer r.close()
+        r.settle_down(3)
+        let .Some(foot) = find(tree_of(page_of(r)), atspi.HEADING, "Foot") else { assert false; return }
+        assert foot.states & atspi.SHOWING == 0
+        let up = mdow.path_of(r.scene, ui.Id { bits: foot.id })
+        assert r.update { mut _, mut s, mut _ => s.reveal_in_rows(up) }
+        r.settle_down(5)
+        assert find(tree_of(page_of(r)), atspi.HEADING, "Foot") is .Some(seen) && seen.states & atspi.SHOWING != 0 && seen.y < foot.y
+        assert !r.update { mut _, mut s, mut _ => s.reveal_in_rows([ui.Id { bits: 5 }]) }
+    }
+}

@@ -281,6 +281,12 @@ pub fn Rows.scroll_center_highlight(mut l: kit.Rows, name: u32) {
 pub fn Rows.scroll_into_view(mut l: kit.Rows, name: u32) { l.want(.Show(name)) }
 /// The id of row `name`, which those of the elements in it are made from.
 pub fn Rows.row_id(l: kit.Rows, name: u32) -> ui.Id { l.node.index(name.to_u64()) }
+/// The row that `path` goes through, the ids from an element up to the window. None in another list.
+pub fn Rows.row_on(l: kit.Rows, path: [ui.Id]) -> Option<u32> {
+    if l.node.is_none() || !path.any({ x => x == l.node }) { return .None }
+    for name in l.names { let id = l.row_id(name); if path.any({ x => x == id }) { return .Some(name) } }
+    .None
+}
 /// Scrolls the least that brings `part`, an element in row `name`, into the view: not at all when
 /// it's there already. A row that isn't built is brought up to the view's edge first.
 pub fn Rows.scroll_part_into_view(mut l: kit.Rows, name: u32, part: ui.Id) {

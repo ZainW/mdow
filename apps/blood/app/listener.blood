@@ -92,7 +92,9 @@ fn grant(mut d: Desk, mut r: ui.app.Runner<u64, Event>) needs { ui.WindowHost, s
             }
             .Focus { window, node } => if place_of(mut r, window, node) is .Some(at) && at.keyed != 0 { post(r.window_handle(window), FOCUS, at.keyed) }
             .Reveal { window, node } => if r.find_slot(window) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
-                reveal(mut slot.session.scene, ui.Id { bits: node })
+                // A document's rows and a conversation's are scrolled by the app, the rest by the toolkit.
+                let path = path_of(slot.session.scene, ui.Id { bits: node })
+                if !(d.find(window) is .Some(i) && d.windows[i].reveal_in_rows(path)) { reveal(mut slot.session.scene, ui.Id { bits: node }) }
                 slot.session.invalidate()
                 r.restore_slot(ix, move slot)
             }
@@ -114,6 +116,30 @@ fn grant(mut d: Desk, mut r: ui.app.Runner<u64, Event>) needs { ui.WindowHost, s
             }
         }
     }
+}
+
+/// An element's id and those round it, from the inside out.
+fn path_of<M>(w: ui.Scene<M>, id: ui.Id) -> Vec<ui.Id> {
+    let d: view ui.engine.Decl = w.slab.v.decl
+    let out: Vec<ui.Id> = []
+    let .Some(i) = d.id.find_index({ x => x == id }) else { return out }
+    out.push(id)
+    while d.parent[i].to_u64() < i {
+        i = d.parent[i].to_u64()
+        out.push(d.id[i])
+    }
+    out
+}
+
+/// Scrolls the document or the conversation to the element at the start of `path`, if it's in one.
+fn App.reveal_in_rows(mut s: App, path: [ui.Id]) -> bool {
+    if path.is_empty() { return false }
+    let ti = s.front()
+    for p in mut s.tabs[ti].panes {
+        if p.list.row_on(path) is .Some(name) { p.list.scroll_part_into_view(name, path[0]); return true }
+    }
+    if s.companion_panel.list.row_on(path) is .Some(name) { s.companion_panel.list.scroll_part_into_view(name, path[0]); return true }
+    false
 }
 
 /// Whether an element takes a press, and the one that has the keyboard for it: itself, or the

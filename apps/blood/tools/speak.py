@@ -35,7 +35,8 @@ BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration
 
 # ---------------------------------------------------------------- outside: the desktop
 
-def outside(args):
+def outside(args, app, scenarios):
+    """These scenarios on one app, in a session of their own."""
     work = Path(tempfile.mkdtemp(prefix="mdow-speak."))
     try:
         for d in ["run", "config", "data", "cache", "state", "services"]:
@@ -56,7 +57,7 @@ def outside(args):
                    ATSPI_DBUS_IMPLEMENTATION="dbus-daemon", WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1",
                    LD_LIBRARY_PATH=str(HERE / "bin/lib"), NO_AT_BRIDGE="1", MDOW_SPEAK_WORK=str(work))
         return subprocess.run(["dbus-run-session", f"--config-file={work}/bus.conf", "--", sys.executable, "-I",
-                               __file__, "--inside", *sys.argv[1:]], env=env, timeout=args.timeout).returncode
+                               __file__, "--inside", *sys.argv[1:], "--app", app, "--only", *scenarios], env=env, timeout=args.timeout).returncode
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -298,7 +299,10 @@ class Reader:
             self.say("the app didn't end")
             self.process.kill()
             self.process.wait()
-        self.listener.deregister("object")
+        try:
+            self.listener.deregister("object")
+        except self.GLib.Error:
+            pass  # `bus` leaves none to ask.
         self.log.close()
 
 
@@ -487,7 +491,102 @@ def hostile(r):
     r.say(f"\nstill there: {r.windows()[0].get_role_name()}")
 
 
-SCENARIOS = {f.__name__: f for f in [reader, features, settings, quick, find, companion, demo, toast, menu, hostile]}
+def asks(r):
+    """What a reader has the app do, beyond pressing things."""
+    Atspi = r.Atspi
+
+    def ask(title, what):
+        r.events.clear()
+        try:
+            answer = what()
+        except r.GLib.Error as why:
+            answer = why.message.split(":")[-1].strip()
+        r.pump(1)
+        r.told(f"{title}: {answer}", skip=("object:bounds-changed", "object:children-changed", "object:state-changed:showing", "object:state-changed:defunct"))
+
+    r.key("-M", "ctrl", "-k", "f", "-m", "ctrl")
+    r.pump(0.5)
+    field = r.find("entry", "Find")
+    ask("the field's words", lambda: field.set_text_contents("harbour"))
+    r.say(f"  {r.words(field)}")
+    ask("its caret", lambda: field.set_caret_offset(2))
+    r.say(f"  {field.get_caret_offset()}")
+    ask("its selection", lambda: field.set_selection(0, 1, 4))
+    span = Atspi.Text.get_selection(field, 0)
+    r.say(f"  {span.start_offset}..{span.end_offset}, caret {field.get_caret_offset()}")
+    edge = r.find("separator", "Sidebar width")
+    for width in [300, 1e9, -5]:
+        ask(f"the sidebar {width:g} wide", lambda: edge.set_current_value(width))
+        r.say(f"  {edge.get_current_value():g}")
+    page = r.find("document frame", ".")
+    ask("the page's caret", lambda: page.set_caret_offset(5))
+    ask("the page's selection", lambda: page.set_selection(0, 0, 5))
+    r.say(f"  {page.get_n_selections()} selected")
+    heading = [n for n in r.every() if n.get_role_name() == "heading"][-1]
+    name = heading.get_name()
+    before = heading.get_extents(Atspi.CoordType.WINDOW).y
+    ask("a heading to be seen", lambda: heading.scroll_to(Atspi.ScrollType.ANYWHERE))
+    after = r.find("heading", name).get_extents(Atspi.CoordType.WINDOW).y
+    r.say(f"  {before >= 1600 or before < 0} before, {0 <= after < 1600} after")
+    ask("the keyboard on a button", lambda: r.find("button", "Settings").grab_focus())
+
+
+def bus(r):
+    """A bus that stalls, a reader that leaves and one that comes, a bus that dies. The window goes on."""
+    import json
+
+    def windows():
+        tree = json.loads(subprocess.run(["swaymsg", "-s", next((Path(os.environ["XDG_RUNTIME_DIR"])).glob("sway-ipc.*")),
+                                          "-t", "get_tree"], capture_output=True, text=True, check=True).stdout)
+        found, more = 0, [tree]
+        while more:
+            node = more.pop()
+            found += node.get("pid") == r.process.pid
+            more += node["nodes"] + node["floating_nodes"]
+        return found
+
+    def turns(title):
+        """Opens Settings and shuts it: how long until the window came."""
+        start = time.monotonic()
+        subprocess.run(["wtype", "-M", "ctrl", "-k", "comma", "-m", "ctrl"], check=True)
+        while windows() == base and time.monotonic() - start < 20:
+            time.sleep(0.02)
+        took = time.monotonic() - start
+        subprocess.run(["wtype", "-M", "ctrl", "-k", "w", "-m", "ctrl"], check=True)
+        while windows() > base and time.monotonic() - start < 40:
+            time.sleep(0.02)
+        print(f"    {title}: Settings came in {took:.2f} s", flush=True)
+        r.say(f"{title}: {'at once' if took < 3 else 'NOT AT ONCE'}{'' if windows() == base else ', and stayed'}")
+
+    base = windows()
+    daemon = [p for p in map(int, subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "accessibility.conf"],
+                                                 capture_output=True, text=True).stdout.split())
+              if os.environ["MDOW_SPEAK_WORK"].encode() in Path(f"/proc/{p}/environ").read_bytes()]
+    turns("a bus that answers")
+    os.kill(daemon[0], signal.SIGSTOP)
+    for i in range(3):
+        turns("a bus that hangs")
+    os.kill(daemon[0], signal.SIGCONT)
+    r.pump(3)
+    r.app = r.wait_for(r.find_app)
+    r.say(f"it goes on: {r.windows()[0].get_role_name()} with {sum(1 for _ in r.every()) > 50}")
+    session = r.Gio.bus_get_sync(r.Gio.BusType.SESSION, None)
+    for on in [False, True]:
+        session.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
+                          r.GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", r.GLib.Variant("b", on))), None, 0, 20000, None)
+        turns(f"a reader that {'comes back' if on else 'leaves'}")
+    r.app = r.wait_for(r.find_app)
+    r.say(f"heard again: {sum(1 for _ in r.every()) > 50}")
+    r.app = None
+    os.kill(daemon[0], signal.SIGKILL)
+    turns("a bus that died")
+    start = time.monotonic()
+    r.process.terminate()
+    r.process.wait(20)
+    r.say(f"it ends: {time.monotonic() - start < 2}")
+
+
+SCENARIOS = {f.__name__: f for f in [reader, features, settings, quick, find, companion, demo, toast, menu, asks, hostile, bus]}
 FILES = {"features": ["features.md"], "demo": ["README.md"]}
 FLAGS = {"demo": ["--scene", "companion-demo"]}
 
@@ -511,35 +610,33 @@ def inside(args):
         if not args.silent:
             session.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
                               GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", GLib.Variant("b", True))), None, 0, 20000, None)
-        for app in ["rust", "blood"] if args.compare else [args.app]:
-            folder = args.out / app
-            folder.mkdir(parents=True, exist_ok=True)
-            for name in args.scenarios or SCENARIOS:
-                with open(folder / f"{name}.txt", "w") as out:
-                    print(f"{app} {name}", flush=True)
-                    r = None
-                    # What the last run kept (recents, the sidebar) isn't this one's.
-                    for kept in ["config", "data", "cache", "state"]:
-                        shutil.rmtree(work / kept, ignore_errors=True)
-                        (work / kept).mkdir(mode=0o700)
-                    try:
-                        r = Reader(app, args.binary if args.binary and app == "blood" else APPS[app],
-                                   FILES.get(name, ["README.md"]), out, FLAGS.get(name, ()))
-                        SCENARIOS[name](r)
-                    except Exception as why:
-                        failed += 1
-                        out.write(f"\nFAILED: {type(why).__name__}: {why}\n")
-                        print(f"  {type(why).__name__}: {why}", flush=True)
-                    finally:
-                        if r:
-                            r.close()
+        app = args.app
+        folder = args.out / app
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in args.only:
+            with open(folder / f"{name}.txt", "w") as out:
+                print(f"{app} {name}", flush=True)
+                r = None
+                # What the last run kept (recents, the sidebar) isn't this one's.
+                for kept in ["config", "data", "cache", "state"]:
+                    shutil.rmtree(work / kept, ignore_errors=True)
+                    (work / kept).mkdir(mode=0o700)
+                try:
+                    r = Reader(app, args.binary if args.binary and app == "blood" else APPS[app],
+                               FILES.get(name, ["README.md"]), out, FLAGS.get(name, ()))
+                    SCENARIOS[name](r)
+                except Exception as why:
+                    failed += 1
+                    out.write(f"\nFAILED: {type(why).__name__}: {why}\n")
+                    print(f"  {type(why).__name__}: {why}", flush=True)
+                finally:
+                    if r:
+                        r.close()
     finally:
         if keyboard:
             keyboard.terminate()
         sway.terminate()
         sway.wait()
-    if args.compare:
-        compare(args)
     return int(failed > 0)
 
 
@@ -602,13 +699,25 @@ def main():
     parser.add_argument("--out", type=Path, default=CACHE / "scratch/speak")
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--only", nargs="+", help=argparse.SUPPRESS)
     args = parser.parse_args()
     unknown = [s for s in args.scenarios if s not in SCENARIOS]
     if unknown:
         parser.error(f"no scenario {unknown[0]!r}; there are {', '.join(SCENARIOS)}")
     if args.diff:
         return compare(args)
-    return inside(args) if args.inside else outside(args)
+    if args.inside:
+        return inside(args)
+    failed = 0
+    names = args.scenarios or list(SCENARIOS)
+    for app in ["rust", "blood"] if args.compare else [args.app]:
+        # `bus` kills its bus, so nothing can come after it there.
+        for some in [[n for n in names if n != "bus"], [n for n in names if n == "bus"]]:
+            if some:
+                failed |= outside(args, app, some)
+    if args.compare:
+        compare(args)
+    return failed
 
 
 if __name__ == "__main__":
