@@ -1,0 +1,62 @@
+/// Find in a document, and the places in its lines, over random documents. Sampled, not proved.
+namespace reader
+
+priv fn any_text(mut t: std.Tape) -> str {
+    let marks = ["a", "A", "ab", "b", "é", "e", "E", "ß", "日", "😺", " ", " ", "\n", "\n\n", "`", "**", "*", "_", "~~", "^", "~", "[", "](x)", "![", "$", "# ", "- ", "> ", "|", "\n|-|\n", "```\n", "[^1]", "<br>", "\u{2009}", "\\alpha", "http://a.b "]
+    let out = ""
+    for _ in 0..t.pick(50) {
+        let m = marks[t.pick(marks.len())]
+        out.push(m)
+        // Marks that close what they opened.
+        if t.pick(4) == 0 { out.push("${marks[t.pick(6)]}${["<br>", "", "é"][t.pick(3)]}$m") }
+    }
+    out
+}
+
+/// Every text searched whole, with no short cuts.
+priv fn slowly(d: LoadedDoc, query: str) -> Vec<(u64, u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64, u64)> = []
+    for row in 0..d.doc.blocks.len() {
+        let all: Vec<str> = []
+        texts(d.doc.blocks[row], mut all)
+        for i in 0..all.len() { for r in (data.fold.Fold {}).find(all[i], query) { out.push((row, i, r.start, r.end)) } }
+    }
+    out
+}
+
+test "find in a document finds what a search of every text does" (seed: u64) {
+    verify.property(.{ name: "find", seed, trials: 200 }) { mut t =>
+        let d = of_text(any_text(mut t))
+        let query = ""
+        for _ in 0..1 + t.pick(3) { query.push(["a", "A", "b", "é", "e", " ", "s", "ß", "\n", "😺", "."][t.pick(11)]) }
+        t.show("query", query)
+        t.show("text", plain_text(d.doc))
+        let want = slowly(d, query)
+        [(m.row, m.text, m.range.start, m.range.end) for m in find(mut d, query)] == want
+    }
+}
+
+priv fn inside(text: str, r: doc.Range) -> bool {
+    r.start <= r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end)
+}
+
+priv fn sound(f: reader.inline.Flat) -> bool {
+    f.spans.all({ x => inside(f.text, doc.Range { start: x.start, end: x.end }) }) && f.links.all({ x => inside(f.text, x.range) }) && f.strikes.all({ x => inside(f.text, x) })
+        && f.uncopied.all({ x => inside(f.text, x) }) && f.maths.all({ x => inside(f.text, x.range) }) && f.images.all({ x => inside(f.text, x.range) })
+        && f.raised.all({ x => inside(f.text, x.range) })
+}
+
+priv fn all_sound(b: doc.Block, mut good: bool) {
+    b.inlines { xs => if !sound(reader.inline.flatten(xs, reader.inline.InlineStyle { size: 16.0 })) { good = false } }
+    b.children { list => for inner in list { all_sound(inner, mut good) } }
+}
+
+test "the looks, links and pictures of a line are inside it" (seed: u64) {
+    verify.property(.{ name: "lines", seed, trials: 200 }) { mut t =>
+        let text = any_text(mut t)
+        t.show("text", text)
+        let good = true
+        for b in doc.parse_markdown(text, "/d/a.md").blocks { all_sound(b, mut good) }
+        good
+    }
+}

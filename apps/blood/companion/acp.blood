@@ -725,6 +725,13 @@ pub fn extended(v: std.json.Value, move extra: Vec<(str, std.json.Value)>) -> st
     o.finish()
 }
 
+/// An agent's question that was passed on for the reader to answer.
+pub struct Ask {
+    pub key: u64
+    pub id: std.json.Value
+    pub options: Vec<std.json.Value>
+}
+
 // A process owns its reply table and routes, so the exit of an old reader can never
 // complete a newer process's requests.
 pub struct Client {
@@ -736,6 +743,7 @@ pub struct Client {
     pub sessions: Map<u64, str> = Map.new<u64, str>()
     pub queued: Vec<Request> = []
     pub waiting: Map<str, Pending> = Map.new<str, Pending>()
+    pub asks: Vec<Ask> = []
     pub claude: companion.claude.State = companion.claude.State {}
     pub codex: companion.codex.State = companion.codex.State {}
 }
@@ -841,6 +849,14 @@ pub fn Client.respond(mut c: Client, id: std.json.Value, choices: [std.json.Valu
     out.lines.push("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":{\"outcome\":$outcome}}")
 }
 
+/// Answers a question that was passed on, unless it has been answered.
+pub fn Client.settle(mut c: Client, id: std.json.Value, allow: bool, mut out: Output) {
+    let wire = id.encode()
+    let .Some(i) = c.asks.find_index({ a => a.id.encode() == wire }) else { return }
+    let .Ok(ask) = move try c.asks.remove(i) else { return }
+    c.respond(ask.id, ask.options, allow, mut out)
+}
+
 // Only the kind counts. A delete, move or outside edit may carry a diff too.
 pub fn Client.decide(mut c: Client, session: str, move id: std.json.Value, move call: std.json.Value,
     move choices: Vec<std.json.Value>, mut out: Output) {
@@ -852,6 +868,7 @@ pub fn Client.decide(mut c: Client, session: str, move id: std.json.Value, move 
     let route = c.route(session)
     if route is .Some(key) {
         if c.agent.edits() && kind == "edit" {
+            c.asks.push(.{ key, id: id.clone(), options: choices.clone() })
             out.landed.push(.Event { key, event: .Permission { id, call, options: choices } })
             return
         }
@@ -919,6 +936,11 @@ pub fn Client.inspect(mut c: Client, check: Check, mut out: Output) needs { std.
 }
 
 pub fn Client.cancel(mut c: Client, key: u64, close: bool, mut out: Output) {
+    if close {
+        // Nobody else will answer: the window may not even have heard of the question yet.
+        let open = [a.id.clone() for a in c.asks if a.key == key]
+        for id in open { c.settle(id, false, mut out) }
+    }
     if c.agent == .Claude {
         if close { c.stopping = true } else { companion.claude.interrupt(mut c, mut out) }
     } else if c.sessions.get_cloned(key) is .Some(session) {
@@ -952,6 +974,7 @@ pub fn Client.exit(mut c: Client, errors: str) -> Output {
     c.sessions.clear()
     c.waiting.clear()
     c.queued = []
+    c.asks = []
     c.claude.turn = .None
     c.codex.threads.clear()
     out
@@ -1163,10 +1186,10 @@ priv fn handle(move job: Job, mut live: Vec<Running>, ids: Map<companion.agents.
             }
             emit(output, .Reply { key, ticket, result: .Err("The agent stopped.") })
         }
-        .Respond { key, id, options, allow } => {
+        .Respond { key, id, allow, .. } => {
             for r in mut live {
                 if !r.keys.contains(key) { continue }
-                r.client.respond(id, options, allow, mut out)
+                r.client.settle(id, allow, mut out)
                 r.accept(move out, log, output)
                 return
             }

@@ -34,3 +34,8 @@ test "links and code keep their ranges" {
     assert flat.text.contains("run")
     assert flat.uncopied.len() == 2
 }
+
+test "a strike ends with the text when a line break at its end is dropped" {
+    let flat = flatten([.Strike([.Text("a"), .Break])], InlineStyle { size: 16.0 })
+    assert flat.text == "a" && flat.strikes == [doc.Range { start: 0, end: 1 }]
+}

@@ -19,4 +19,5 @@ Package {
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
     ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

@@ -4,6 +4,11 @@ priv fn runtime(dir: str, token: str) -> std.sys.EnvMap fails { std.Malformed } 
     std.sys.EnvMap.from([("XDG_RUNTIME_DIR", dir.clone()), ("XDG_ACTIVATION_TOKEN", token.clone())])?
 }
 
+/// What the system does to a process that's killed: its socket's file stays.
+priv fn kill(move d: Door) needs { std.sys.Net } {
+    for fd in [d.gate.listener, d.gate.bell, d.rope, d.lock] { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+}
+
 test "a second launch hands over its files, its folder and its leave to come forward" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let temp = std.r#test.TempDir.new()?
@@ -13,8 +18,13 @@ test "a second launch hands over its files, its folder and its leave to come for
         std.sys.write_text("$dir/a b.md", "")?
         std.sys.write_text("$dir/x.md", "")?
         let second = runtime(temp.path(), "leave")?
+        let gate = door.gate
         let (got, handed) = scope {
-            let waiting = fork { door.next() }
+            let waiting = fork {
+                let come = gate.next()
+                if come is .Some(l) { let _ = l.accept() }
+                come
+            }
             let said = provide { std.sys.Env.Fixed(second.clone()) } { claim(["a b.md", "$dir/x.md", "gone.md"], dir) }
             (waiting.join_ok(), said is .Handed)
         }
@@ -22,11 +32,11 @@ test "a second launch hands over its files, its folder and its leave to come for
         let .Some(l) = got else { assert false; return }
         assert l.token == "leave"
         assert l.paths == ["$dir/a b.md", "$dir/x.md"].to_vec()
-        // A knock, as the app gives itself on its way out, opens nothing.
-        let path = door.path()
+        // The app rings on its way out. That needs no file: the runtime folder goes when the user logs out.
+        std.sys.Fs.remove("$dir/mdow-blood.sock")?
         let none = scope {
-            let waiting = fork { door.next() }
-            knock(path)
+            let waiting = fork { gate.next() }
+            door.ring()
             waiting.join_ok()
         }
         assert none.is_none()
@@ -40,12 +50,154 @@ test "the name is free again after its owner has gone, even one that crashed" {
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { std.sys.Env.Fixed(runtime(temp.path(), "")?) } {
             let .First(.Some(a)) = claim([], "/") else { assert false; return }
-            // Its socket's file stays when a process is killed.
-            std.sys.Net.close_quiet(std.os.from_raw(a.listener))
+            kill(move a)
             let .First(.Some(b)) = claim([], "/") else { assert false; return }
             b.close()
             assert claim([], "/") is .First(.Some(_))
         }
         provide { std.sys.Env.Fixed(runtime("", "")?) } { assert claim([], "/") is .First(.None) }
+    }
+}
+
+test "a launch that comes as Mdow quits isn't lost: it opens its files itself" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let env = runtime(temp.path(), "")?
+        let .First(.Some(door)) = provide { std.sys.Env.Fixed(env.clone()) } { claim([], "/") } else { assert false; return }
+        let gate = door.gate
+        let first = scope {
+            let coming = fork { provide { std.sys.Unix.Live, std.sys.Env.Fixed(env.clone()) } { claim(["a.md"], "/") } }
+            // The thread at the door has read what it wants, and the loop is over.
+            if gate.next() is .Some(l) { l.refuse() }
+            door.close()
+            coming.join_ok()
+        }
+        let .First(.Some(own)) = first else { assert false; return }
+        own.close()
+    }
+}
+
+test "a launch's files are taken by a loop that opens them, and left to it by one that's quitting" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for quitting in [false, true] {
+            let temp = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move temp)
+            let file = temp.join("a.md")?
+            std.sys.write_text(file, "")?
+            let env = runtime(temp.path(), "leave")?
+            let .First(.Some(door)) = provide { std.sys.Env.Fixed(env.clone()) } { claim([], "/") } else { assert false; return }
+            let d = mdow.Desk { shared: mdow.Shared.open(true, false), quitting }
+            d.open(mdow.windows.MAIN, [])
+            let gate = door.gate
+            let came = scope {
+                let coming = fork { provide { std.sys.Unix.Live, std.sys.Env.Fixed(env.clone()) } { claim([file.clone()], "/") } }
+                if gate.next() is .Some(l) { d.callers.push(l) }
+                d.greet()
+                if quitting { door.close() }
+                coming.join_ok()
+            }
+            assert came is .Handed == !quitting
+            let sent = d.shared.windows.take(mdow.windows.MAIN)
+            assert sent.any({ c => c is .Open(paths) && paths == [file.clone()].to_vec() }) == !quitting
+        }
+    }
+}
+
+/// Lets a whole other launch in between two of this one's calls to the system.
+priv shareable service Others { fn turn(); }
+
+priv layer Comes(calls: std.sync.Channel<u64>, at: u64, env: std.sys.EnvMap, doors: std.sync.Channel<Door>): Others
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs } {
+    fn turn() {
+        let n = calls.try_recv().ok() ?? 0
+        let _ = calls.send(n + 1)
+        if n != at { return }
+        // It gives up at once where it would wait for the first, which stands still meanwhile.
+        provide { std.sys.Clock.Test } {
+            provide { Hasty, std.sys.Unix.Live, std.sys.Env.Fixed(env.clone()) } {
+                if claim(["b.md"], "/") is .First(.Some(d)) { let _ = doors.send(d) }
+            }
+        }
+    }
+}
+
+priv layer Hasty: std.sys.Clock needs { std.sys.Clock.TestControl } {
+    fn now() -> u64 {
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        std.sys.Clock.Test.reading()
+    }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+priv layer Between: std.sys.Unix needs { std.sys.Unix, Others } {
+    fn listen(path: str, backlog: i32) -> std.os.Fd fails { std.sys.IoError } { Others.turn(); std.sys.Unix.listen(path, backlog)? }
+    fn connect(path: str) -> std.os.Fd fails { std.sys.IoError } { Others.turn(); std.sys.Unix.connect(path)? }
+    fn pair() -> (std.os.Fd, std.os.Fd) fails { std.sys.IoError } { Others.turn(); std.sys.Unix.pair()? }
+    ..
+}
+
+priv layer BetweenFiles: std.sys.Fs needs { std.sys.Fs, Others } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { Others.turn(); std.sys.Fs.open(path, how)? }
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } { Others.turn(); std.sys.Fs.lock(fd, how)? }
+    fn remove(path: str) fails { std.sys.IoError } { Others.turn(); std.sys.Fs.remove(path)? }
+    ..
+}
+
+/// One launch with another let in at its `at`th call. How many calls it made, how many doors opened,
+/// and whether a third launch found one of them.
+priv fn meet(stale: bool, at: u64) -> (u64, u64, bool)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let temp = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let env = runtime(temp.path(), "")?
+    if stale { std.sys.Net.close_quiet(std.sys.Unix.listen("${temp.path()}/mdow-blood.sock", 8)?) }
+    let calls = std.sync.Channel.unbounded<u64>()
+    let doors = std.sync.Channel.unbounded<Door>()
+    provide { Comes(calls, at, env.clone(), doors) } {
+        provide { Between, BetweenFiles, std.sys.Env.Fixed(env.clone()) } {
+            if claim(["a.md"], "/") is .First(.Some(d)) { let _ = doors.send(d) }
+        }
+    }
+    let n = calls.try_recv().ok() ?? 0
+    let open: Vec<Door> = []
+    while doors.try_recv() is .Ok(d) { open.push(d) }
+    let found = false
+    if open.len() == 1 {
+        let gate = open[0].gate
+        found = scope {
+            // The one that had to wait for this door has given up on it by now, and isn't told a word.
+            let answering = fork {
+                let took: u64 = 0
+                while gate.next() is .Some(l) { if l.accept() { took += 1 } }
+                took
+            }
+            let third = provide { std.sys.Env.Fixed(env.clone()) } { claim([], "/") }
+            open[0].ring()
+            answering.join_ok() == 1 && third is .Handed
+        }
+    }
+    let count = open.len()
+    for d in move open { d.close() }
+    calls.release()
+    doors.release()
+    (n, count, found)
+}
+
+test "whenever another launch comes between two of this one's steps, one of them is found and the other not" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for stale in [false, true] {
+            let at: u64 = 0
+            loop {
+                let (calls, doors, found) = meet(stale, at)?
+                assert doors == 1
+                assert found
+                at += 1
+                if at >= calls { break }
+            }
+            assert at > 3
+        }
     }
 }

@@ -208,8 +208,8 @@ standing 2 points off the control. Mrow's is 2 points of its accent, 1 point off
 `Style` could say so. `Scene.set_focus_ring(color, width, outset)` sets the ring for a scene
 (`kit.focus_ring` calls it); a scene that never calls it draws the ring it always did. The ring
 reaches at most the 4 points every focused quad reserves (it was 3.5).
-A scene with its own ring draws it round every focused control that has a press, without the control's
-style naming itself in `focus_for`, and no longer fills the control as if it were pressed.
+A scene with its own ring draws it round every focused control that has a press or a `View.name`
+(a field shows its caret instead), without the control's style naming itself in `focus_for`, and no longer fills the control as if it were pressed.
 `Style.ring_at` is one control's own distance: 4 points out, or within it. The look is kept when the two
 poses swap (`Shown.keep_ring`): it was set on one of them, so every other frame drew the engine's own.
 A row or column with a press, which Tab reached, was not a control the ring or a focus request would
@@ -318,13 +318,6 @@ The Tab order held only what was in sight, so nothing below the fold of a scroll
 reached from the keyboard. Tab now stops at such a control too, and scrolls its view to show it
 first. A view behind a modal's backdrop is still left alone.
 
-## The app's ring round a control drawn from several nodes (`routing/projection.blood`, `gpu/encode.blood`)
-
-Only a node whose style says `focus_for` got a ring; a row made a control with `on_click` or
-`on_input` had none, and was filled as if held. Where the app has set its own ring, a focused control
-with a `View.name` wears it and keeps the fill it has at rest. A field shows its caret instead. The
-ring may stand 4 points off now (`FOCUS_ROOM`), as Rune's does; it was 3.5.
-
 ## Hairlines one pixel thick (`linux/shaders.wgsl.inc`)
 
 A square quad covered both pixels whose centres its edges fell on, so a half-point rule that starts
@@ -362,8 +355,12 @@ The shared Wayland wait includes the other windows' drop pipes and activation de
 
 Mdow's picture grows out of the page into the preview while the page fades behind it.
 
-- An image is cut to its own `Style.radius`, as a quad is. Only an ancestor's rounded clip rounded it
-  before, and a clip doesn't scale the picture it holds as the picture flies.
+- An image is cut to its own `Style.radius`, as a quad is, inside a rounded clip too. Only an
+  ancestor's rounded clip rounded it before, and a clip doesn't scale the picture it holds as the
+  picture flies.
+- `View.shared_above(tag)` is `shared` for one that flies over the window. Until it lands it's drawn
+  on the overlay layer, and its clip goes from what clipped the last holder to what clips it at rest.
+  Without it, a picture flying back into a page is under the text after it and cut at the card's edge.
 - A node whose parent is new takes its own entrance (`fade_enter`, `enter_dy`) when its transition is
   a `Curve`. Otherwise the parent brings it in, as before.
 

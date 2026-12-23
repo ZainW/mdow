@@ -22,6 +22,8 @@ pub struct Desk {
     /// Windows to bring forward, with what the compositor gave for it.
     raise: Vec<(u64, str)> = []
     links: Vec<Link> = []
+    /// Other launches whose files wait to be opened here.
+    callers: Vec<mdow.launch.Launch> = []
     perf: mdow.perf.Perf = mdow.perf.Perf {}
 }
 
@@ -82,6 +84,18 @@ pub fn Desk.open_from_outside(mut d: Desk, move paths: Vec<str>) -> u64 {
     let target = d.shared.windows.document_target()
     if !paths.is_empty() { d.shared.windows.send(target, .Open(move paths)) }
     target
+}
+
+/// Opens what other launches ask for. Call it once the windows on their way out are gone, so that
+/// none of it goes to one of them; an app that's quitting leaves the files to the launch.
+fn Desk.greet(mut d: Desk) needs { std.sys.Net, std.sys.Fs } {
+    let callers = std.mem.take(mut d.callers)
+    for l in move callers {
+        if d.quitting { l.refuse(); continue }
+        if !l.accept() { continue }
+        let target = d.open_from_outside(l.paths.clone())
+        d.raise.push((target, l.token.clone()))
+    }
 }
 
 /// Draws window `id`.

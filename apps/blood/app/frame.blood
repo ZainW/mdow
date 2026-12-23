@@ -171,6 +171,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
         if s.panel is .Some(kind) {
             v.col("window", ui.Box { w: .Fill, h: .Fill }) { mut v => mdow.sheets.window_view(g, s, kind, p, mut v) }
         } else {
+            kit.image_backdrop(mut v, pal, s.zoomed.is_some())
             v.col("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 header(g, s, p, pal, size.w, mut v)
                 v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v => body(g, s, p, pal, size, mut v) }

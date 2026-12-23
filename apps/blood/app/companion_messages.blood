@@ -448,7 +448,6 @@ priv fn working(s: mdow.App, label: str, k: Look, mut v: ui.View<mdow.Msg>) {
 /// `lit`: its copy button shows, as it is the latest or the pointer is over it.
 priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
-    let c: view companion.Companion = s.companion
     let streaming = m.status == .Some(.Streaming)
     v.col("companion-m-${m.id}", ui.Box { w: .Fixed(k.width), gap: 12.0 }) { mut v =>
         let i: u64 = 0
@@ -507,12 +506,12 @@ priv fn turn_error(s: mdow.App, c: companion.conversation.Conversation, k: Look,
     let look = p.controls()
     let retry = ""
     for m in c.messages { if m.role == .User { retry = m.content.clone() } }
-    let card = v.style(ui.Style { bg: .Some(look.danger_bg), border: .Some(look.danger_border), border_w: 1.0, radius: p.r(8.0) })
-    v.row("companion-error", ui.Box { w: .Fixed(k.width), gap: 10.0, pad: ui.Insets.all(12.0), style: card }) { mut v =>
+    let card = v.style(ui.Style { bg: .Some(over(p.removed, 0.07, p.chrome)), border: .Some(over(p.removed, 0.22, over(p.removed, 0.07, p.chrome))), border_w: 1.0, radius: p.r(8.0) })
+    v.row("companion-error", ui.Box { w: .Fixed(k.width), gap: 10.0, pad: ui.Insets.xy(13.0, 11.0), style: card }) { mut v =>
         kit.say(mut v, why(c), 0u8, "alert")
-        v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(18.0), align: .Center }) { mut v => kit.icon(mut v, "icon", kit.companion.icons.WARNING, 16.0, look.danger_icon) }
-        v.col("in", ui.Box { w: .Fixed(k.width - 50.0), gap: 8.0 }) { mut v =>
-            words("t", why(c), kit.sans(12.5, 400.0).lh_pt(18.0), p.text, kit.Wrap { width: k.width - 50.0 }, mut pen, l, mut v)
+        v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), align: .Center }) { mut v => kit.icon(mut v, "icon", kit.companion.icons.WARNING, 16.0, look.danger_icon) }
+        v.col("in", ui.Box { w: .Fixed(k.width - 52.0), gap: 8.0 }) { mut v =>
+            words("t", why(c), kit.sans(12.5, 400.0).lh_pt(18.0), p.text, kit.Wrap { width: k.width - 52.0 }, mut pen, l, mut v)
             mdow.companion_view.pill("companion-retry", "Try Again", .Secondary, p, send(.Retry(retry)), mut v)
         }
     }

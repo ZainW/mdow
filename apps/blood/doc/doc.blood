@@ -426,6 +426,8 @@ priv fn finish(move blocks: Vec<Block>, move title: Option<str>, details: u64) -
                 let base = slugify(text)
                 let n = seen.get(base) ?? 0
                 let slug = if n == 0 { base.clone() } else { "$base-$n" }
+                // Another heading's own words may be this one's numbered.
+                while d.anchors.contains(slug) { n += 1; slug = "$base-$n" }
                 seen.insert(move base, n + 1)
                 d.anchors.insert(slug.clone(), row)
                 d.headings.push(Heading { level, text, slug: slug.clone(), row })
