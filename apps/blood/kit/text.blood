@@ -279,7 +279,7 @@ priv fn type_of(spans: [kit.Span], span: u32, base: kit.Type) -> kit.Type {
 /// `text` without its tabs: Rune sets one as a space.
 priv fn untabbed(text: view str) -> str {
     let own: str = "${text}"
-    if own.contains("\t") { return own.replace("\t", " ") }
+    if own.find_byte_in(0, own.len(), 9u8) < own.len() { return own.replace("\t", " ") }
     own
 }
 
@@ -298,7 +298,10 @@ fn advance<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type) -> f32 {
             if b == 9u8 { tabs = true }
             if b < 128u8 || b >= 192u8 { chars += 1 }
         }
-    } else { for i in 0u64..n { if text.byte(i) == 9u8 { tabs = true; break } } }
+    } else {
+        if text.find_byte_in(0, n, 9u8) == n { return v.measure_text(text, ty.font()) }
+        tabs = true
+    }
     if fixed && ascii { return chars.to_f32() * (v.measure_text("0", ty.font()) + ty.track) }
     let w: f32 = 0.0
     if tabs {
@@ -403,7 +406,8 @@ priv fn words_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: k
         if sp0 != NO_SPAN && spans[sp0.to_u64()].object is .Some(_) { if to < end0 { to = end0 } }
         let hard = false
         let end = to
-        for k in i..to { if text.byte(k) == 10u8 { hard = true; to = k; end = k + 1; break } }
+        let newline = text.find_byte_in(i, to, 10u8)
+        if newline < to { hard = true; to = newline; end = newline + 1 }
         let ink_to = ink_end(text, i, to, hard || end == n)
         let lo = bits.len()
         let w: f32 = 0.0
