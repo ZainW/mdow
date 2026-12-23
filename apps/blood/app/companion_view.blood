@@ -52,6 +52,8 @@ pub struct Panel {
     pub mention: Option<str> = .None
     pub mention_index: u64 = 0
     pub mention_closed: Option<u64> = .None
+    /// The line of attached documents.
+    pub tags: kit.Strip = kit.Strip {}
     pub picking: mdow.companion_picker.Picking = mdow.companion_picker.Picking {}
     /// The reply or command copied a moment ago, and until when it says so.
     pub copied: Option<(str, f64)> = .None
@@ -326,6 +328,7 @@ priv fn read(mut panel: Panel, c: companion.Companion, now: f64, calm: bool) -> 
 /// Reads back what the last frame drew of the panel. Whether another frame is wanted.
 pub fn drawn(mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool {
     let again = mdow.companion_picker.drawn(mut s, w)
+    if mdow.companion_composer.drawn(mut s, mut w) { again = true }
     if !s.companion.open || s.companion_panel.names.is_empty() { return again }
     if s.companion_panel.list.after_draw(mut w) { again = true }
     if s.companion_panel.list.tabbed { s.companion_panel.follow = false }

@@ -16,10 +16,14 @@ pub enum Msg {
     Dismiss
     Pick(str)
     Untag(str)
+    /// The wheel over the attached documents.
+    Slide(kit.Slide)
     Model(ui.Rect)
 }
 
 pub const INPUT: str = "companion-input"
+/// The line of attached documents.
+priv const TAGS: str = "companion-tags"
 /// The most documents the list offers.
 priv const OFFERED: u64 = 8
 
@@ -143,6 +147,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
         }
         .Pick(path) => pick(mut s, path, mut tx)
         .Untag(id) => s.companion.conversation.remove_tag(id)
+        .Slide(a) => s.companion_panel.tags.apply(a, g.reduced_motion)
         .Model(at) => {
             if s.companion.agent.is_acp() { mdow.companion_view.model_menu(mut s, at) }
             else if s.companion.picker == .Some(.Composer) { mdow.companion_picker.on(mut g, mut s, .Close, mut tx) }
@@ -306,45 +311,48 @@ priv fn model_button(s: mdow.App, m: Model, width: f32, p: look.Palette, mut v: 
     else if !m.help.is_empty() { mdow.companion_messages.tip(s, m.help, mut v) }
 }
 
-/// The documents attached with @, as small mono pills, on as many lines as they need.
+/// The documents attached with @, as small mono pills in a line that scrolls sideways.
 priv fn attached(s: mdow.App, tags: [companion.types.ContextTag], p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
-    let ty = kit.mono(11.0, 400.0)
-    let lines: Vec<Vec<(u64, f32)>> = []
-    let line: Vec<(u64, f32)> = []
-    let used: f32 = 0.0
-    for i in 0..tags.len() {
-        let w = std.num.min<f32>(kit.width_of(mut v, companion.events.basename(tags[i].path), ty) + 51.0, 180.0)
-        if !line.is_empty() && used + 4.0 + w > room - 24.0 { lines.push(std.mem.take(mut line)); used = 0.0 }
-        used += w + 4.0
-        line.push((i, w))
+    let widths: Vec<f32> = []
+    let all: f32 = 24.0 + 4.0 * (tags.len() - 1).to_f32()
+    for t in tags {
+        let w = std.num.min<f32>(kit.width_of(mut v, companion.events.basename(t.path), chip_type()) + 51.0, 180.0)
+        widths.push(w)
+        all += w
     }
-    lines.push(move line)
-    let pill = v.style(ui.Style { bg: .Some(mdow.companion_messages.over(p.text, 0.06, p.paper)), border: .Some(p.line), border_w: 1.0, radius: p.r(12.0) })
-    v.col("tags", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0 } }) { mut v =>
-        for n in 0..lines.len() {
-            v.row_ix(n, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
-                for (i, w) in lines[n] {
-                    let t: view companion.types.ContextTag = tags[i]
-                    let title = companion.events.basename(t.path)
-                    let key = "companion-chip-${t.source_id}"
-                    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(24.0), align: .Center, pad: ui.Insets { left: 8.0 }, style: pill }) { mut v =>
-                        kit.say(mut v, title, 0u8, "")
-                        kit.icon(mut v, "icon", kit.companion.icons.AT, 11.0, p.tertiary)
-                        v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
-                        kit.line_middle(mut v, "t", title, ty, p.text, w - 51.0 + 0.5)
-                        v.spacer("room", .Fill, .Fixed(1.0))
-                        let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
-                        let st = v.style(skin.style(p.r(12.0), true))
-                        v.row("$key-remove", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
-                            kit.press(mut v, send(.Untag(t.source_id.clone())), "Remove $title", 0u8, "")
-                            kit.icon_lit(mut v, "icon", kit.companion.icons.XMARK, 8.0, p.secondary, p.text)
-                        }
-                    }
-                    mdow.companion_messages.hint(s, t.path, mut v)
-                }
-            }
+    kit.strip(mut v, s.companion_panel.tags, TAGS, room, 34.0, all, { a => send(.Slide(a)) }) { mut v =>
+        v.row("tags", ui.Box { w: .Hug, gap: 4.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0 } }) { mut v =>
+            for i in 0..tags.len() { chip(s, tags[i], widths[i], p, mut v) }
         }
     }
+}
+
+priv fn chip_type() -> kit.Type { kit.mono(11.0, 400.0) }
+
+priv fn chip(s: mdow.App, t: companion.types.ContextTag, w: f32, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let pill = v.style(ui.Style { bg: .Some(mdow.companion_messages.over(p.text, 0.06, p.paper)), border: .Some(p.line), border_w: 1.0, radius: p.r(12.0) })
+    let title = companion.events.basename(t.path)
+    let key = "companion-chip-${t.source_id}"
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(24.0), align: .Center, pad: ui.Insets { left: 8.0 }, style: pill }) { mut v =>
+        kit.say(mut v, title, 0u8, "")
+        kit.icon(mut v, "icon", kit.companion.icons.AT, 11.0, p.tertiary)
+        v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
+        kit.line_middle(mut v, "t", title, chip_type(), p.text, w - 51.0 + 0.5)
+        v.spacer("room", .Fill, .Fixed(1.0))
+        let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
+        let st = v.style(skin.style(p.r(12.0), true))
+        v.row("$key-remove", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            kit.press(mut v, send(.Untag(t.source_id.clone())), "Remove $title", 0u8, "")
+            kit.icon_lit(mut v, "icon", kit.companion.icons.XMARK, 8.0, p.secondary, p.text)
+        }
+    }
+    mdow.companion_messages.hint(s, t.path, mut v)
+}
+
+/// Reads back what the last frame drew of the attached documents. Whether another frame is wanted.
+fn drawn(mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool {
+    let id = mdow.element(w, TAGS)
+    s.companion_panel.tags.after_draw(mut w, id)
 }
 
 /// The tip of a row whose name and folder are both cut: the one the pointer is on, the folder being

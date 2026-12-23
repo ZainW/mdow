@@ -485,3 +485,57 @@ test "a_mention_with_cut_words_says_the_one_under_the_pointer" {
         }
     }
 }
+
+test "attached_documents_stand_in_one_line_that_scrolls_sideways" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        let keys = ["companion-chip-tag:/docs/a rather long name $i.md" for i in 0..5]
+        r.update { mut _, mut s, mut _ =>
+            s.companion.conversation.tags.clear()
+            for i in 0..5 { s.companion.conversation.add_tag(companion.types.ContextTag.new("/docs/a rather long name $i.md")) }
+        }
+        for _ in 0..3 { r.frame(0.1) }
+        let line = r.presented("companion-tags") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let first = r.presented(keys[0]) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let last = r.presented(keys[4]) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert line.h == 34.0 && first.x == line.x + 12.0 && first.y == last.y && last.x > line.x + line.w
+        // Down it stays; sideways it goes to its end, 12 points after the last.
+        let (x, y) = (first.x + 30.0, first.y + 10.0)
+        r.wheel(x, y, 0.0, 80.0)
+        r.frame(0.1)
+        assert (r.presented(keys[0]) ?? first).x == first.x
+        r.wheel(x, y, 50.0, 0.0)
+        r.frame(0.1)
+        assert ((r.presented(keys[0]) ?? first).x - (first.x - 50.0)).abs() < 0.6
+        r.wheel(x, y, 5000.0, 0.0)
+        r.frame(0.1)
+        let end = r.presented(keys[4]) ?? first
+        assert (end.x + end.w + 12.0 - line.x - line.w).abs() < 0.6
+        // Without them it's back at its start for the next.
+        r.update { mut _, mut s, mut _ => s.companion.conversation.tags.clear() }
+        r.frame(0.1)
+        r.frame(0.1)
+        assert r.state().companion_panel.tags.offset() == 0.0
+    }
+}
+
+test "tab_brings_an_attached_document_into_view" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ =>
+            s.companion.conversation.tags.clear()
+            for i in 0..5 { s.companion.conversation.add_tag(companion.types.ContextTag.new("/docs/a rather long name $i.md")) }
+        }
+        r.in_field(true)
+        let line = r.presented("companion-tags") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        // Back from the message, the last document's button is next.
+        r.companion_key(.Tab, ui.Mods { shift: true })
+        r.frame(0.1)
+        let key = "companion-chip-tag:/docs/a rather long name 4.md-remove"
+        assert r.has_focus(key)
+        let at = r.presented(key) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert at.x >= line.x && at.x + at.w <= line.x + line.w + 0.5
+    }
+}
