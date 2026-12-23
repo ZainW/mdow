@@ -577,11 +577,11 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
         if s.image is .Some(image) {
             picture(mut v, "picture", image, s.size, p)
             v.decorative()
-            if i.link.is_none() { v.shared(id) }
+            if i.link.is_none() { v.shared_above(id) }
             if i.link.is_none() {
                 let line = v.style(ui.Style { radius: p.r(2.0), border: .Some(reader.edge(p)), border_w: 1.0 })
                 reader.blocks.slab(mut v, "edge", .Fill, .Fill, line)
-                v.shared("$id-edge")
+                v.shared_above("$id-edge")
             }
         } else if !s.missing.is_empty() {
             let gone = v.style(ui.Style { bg: .Some(p.well), radius: p.r(6.0), border: .Some(p.line), border_w: 1.0 })

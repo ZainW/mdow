@@ -444,3 +444,8 @@ test "what a view tells inside a scope reaches the app wrapped" {
     for l in w.later { if l.msg is .Inner(n) { heard.push(n) } }
     assert heard == [7u64]
 }
+
+test "a line half a pixel down goes down, whichever side of the page's top it's on" {
+    assert kit.to_pixel(271.75, 2.0) == 272.0
+    assert kit.to_pixel(-928.25, 2.0) == -928.0
+}
