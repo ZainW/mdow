@@ -427,9 +427,10 @@ struct Talk {
     look: mdow.companion_messages.Look
 }
 
+/// The panel is `p.chrome`: words on anything else say so with `pen.on`.
 priv fn page_ink(p: look.Palette) -> kit.PageInk {
     kit.PageInk {
-        selection: p.selection, selecting: p.selecting, ground: p.paper, radius: p.r(4.0), hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
+        selection: p.selection, selecting: p.selecting, ground: p.chrome, radius: p.r(4.0), hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
         link: p.accent_text, thumb: p.wash(p.text, 0.2), thumb_rest: p.line
     }
 }
@@ -574,7 +575,6 @@ priv fn setup_row(t: Setup, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.M
     let (p, steps, room) = (t.p, t.steps, t.width - LEADING - TRAILING)
     let agent = t.s.companion.agent
     pen.group = kit.ALONE
-    let _ = pen.on(p.chrome)
     v.col("steps", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets { left: LEADING, right: TRAILING, top: 16.0, bottom: 16.0 } }) { mut v =>
         v.col("title", ui.Box { pad: ui.Insets { bottom: 2.0 } }) { mut v => let _ = kit.para(mut v, "t", steps.title, kit.serif(19.0, 400.0), p.text, room) }
         mdow.companion_messages.words("message", steps.message, kit.sans(12.5, 400.0).lh_pt(18.0), p.secondary, kit.Wrap { width: room }, mut pen, l, mut v)

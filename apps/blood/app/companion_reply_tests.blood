@@ -280,6 +280,35 @@ test "a_line_of_code_has_its_colours_once_it_is_whole" {
     }
 }
 
+/// Whether one thing is painted under the words `words`, and comes out on the opaque `ground` as
+/// Rune's `c` at `a` does, to a level.
+fn Rig.has_under(r: Rig, words: str, c: ui.Color, a: f32, ground: ui.Color) -> bool {
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    let want = mdow.companion_messages.over(kit.alpha(c, 1.0), a, ground)
+    for t in d.paint_texts {
+        let at = t.byte_off.to_u64()
+        if std.text.from_utf8_lossy(d.bytes[at..at + t.byte_len.to_u64()]) != words { continue }
+        let got = [kit.over(x.mark.fill, ground) for x in d.paints if x.node == t.node]
+        return got.len() == 1 && (got[0].r - want.r).abs() < 0.006 && (got[0].g - want.g).abs() < 0.006 && (got[0].b - want.b).abs() < 0.006
+    }
+    false
+}
+
+test "chips_and_selections_are_mixed_with_what_they_are_on" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for dark in [false, true] {
+            let r = replied("Words\n\n| `head` |\n|---|\n| `cell` |\n\n```\nplain\n```", dark)?
+            defer r.close()
+            let p = r.settings_palette()
+            assert r.has_under("head", p.text, 0.08, p.well) && r.has_under("cell", p.text, 0.08, p.chrome)
+            let (from, to) = (r.painted("Words") ?? (0.0, 0.0), r.painted("plain") ?? (0.0, 0.0))
+            // The panel's edge, which resizes it, has the first half point.
+            r.drag((from.0 + 1.0, from.1), (to.0 + 60.0, to.1))
+            assert r.has_under("Words", p.selecting, p.selecting.a, p.chrome) && r.has_under("plain", p.selecting, p.selecting.a, p.paper)
+        }
+    }
+}
+
 test "code_still_being_typed_is_not_yet_a_shortcut" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         for (md, code) in [("Press `⌘K", true), ("- a\n- `⌘K", true), ("Press `⌘K`", false)] {

@@ -792,11 +792,13 @@ priv fn code_lines(src: str, spans: [look.Token], named: bool, p: look.Palette, 
     for s in spans { inks.push(kit.Span { from: s.start.to_u64(), to: s.end.to_u64(), ty, color: known.of(p, s.kind) }) }
     let none: Vec<str> = []
     let hits: Vec<kit.Hit> = []
+    let under = pen.on(p.paper)
     v.col("lines", ui.Box { w: .Fixed(inner), pad: ui.Insets.xy(11.0, 9.0) }) { mut v =>
         // A name goes on a group: `code` can have none.
         if named { v.describe(0u8, "code") }
         let _ = pen.text(mut v, l, "t", if src.is_empty() { " " } else { src }, inks, none, ty, p.text, kit.Wrap { width: inner - 22.0, single: true }, hits)
     }
+    let _ = pen.on(under)
 }
 
 /// A table as wide as its words are: no cell wraps, and one wider than the reply scrolls sideways, its ends
@@ -831,6 +833,9 @@ priv fn table_rows(aligns: [doc.Align], rows: [Vec<Text>], widths: [f32], total:
         for r in 0..rows.len() {
             if r > 0 { v.rect("s$r", ui.Box { w: .Fill, h: .Fixed(0.5), style: line }); v.decorative() }
             let top = headed && r == 0
+            // Chips and lines are mixed over what they're on.
+            let on = if top { look.Palette { chrome: p.well, ..p } } else { p }
+            let under = pen.on(on.chrome)
             v.row("r$r", ui.Box { w: .Hug, style: if top { head } else { ui.StyleId.none() } }) { mut v =>
                 v.describe(0u8, "row")
                 v.position(r + 1, rows.len())
@@ -838,10 +843,11 @@ priv fn table_rows(aligns: [doc.Align], rows: [Vec<Text>], widths: [f32], total:
                     v.col_ix(i, ui.Box { w: .Fixed(widths[i]), pad: ui.Insets.xy(CELL.0, CELL.1) }) { mut v =>
                         v.describe(0u8, if top { "columnheader" } else { "cell" })
                         let align: ui.TextAlign = if i >= aligns.len() { .Left } else { match aligns[i] { .Center => .Center, .Right => .Right, _ => .Left } }
-                        text(rows[r][i], p, cell_type(top), p.text, widths[i] - CELL.0 * 2.0, align, mut pen, l, mut v)
+                        text(rows[r][i], on, cell_type(top), p.text, widths[i] - CELL.0 * 2.0, align, mut pen, l, mut v)
                     }
                 }
             }
+            let _ = pen.on(under)
         }
     }
 }
