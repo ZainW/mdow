@@ -8,12 +8,11 @@ pub enum Tag {
     Del
 }
 
-/// Output mode shared by plain-text and inline-token helpers across HTML and ANSI renderers.
+/// Output mode shared by plain-text and inline-token helpers.
 @derive(Copy)
 priv enum RenderMode {
     Html
     Xhtml
-    Ansi
 }
 
 /// No link/entry inside compact dense `u64` arrays and intrusive tag lists.

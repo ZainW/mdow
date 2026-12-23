@@ -104,16 +104,12 @@ priv fn render_streamed(src: str, move r: Renderer, chunk: u64) -> str {
     out.finish()
 }
 
-test "titled inline links stream without deferring and match indexed HTML and ANSI" {
-    // Complete titled links stream immediately in both HTML and ANSI.
+test "titled inline links stream without deferring and match indexed HTML" {
+    // Complete titled links stream immediately.
     let hr = Renderer.html(Options.gfm())
     let hout = Out.new(256)
     hr.feed("[a](u \"t\") [a](u 't') [a](u (t))\n\n", mut hout)
     assert hr.deferred_bytes() == 0 && hout.finish() == "<p><a href=\"u\" title=\"t\">a</a> <a href=\"u\" title=\"t\">a</a> <a href=\"u\" title=\"t\">a</a></p>\n"
-    let ar = Renderer.ansi(80, .Gfm)
-    let aout = Out.new(256)
-    ar.feed("[a](u \"t\")\n\n", mut aout)
-    assert ar.deferred_bytes() == 0 && aout.view_of().len > 0
 
     // Unclosed title and bracket-in-title after escaped opener still defer until EOF.
     let deferred: [str; 3] = [
@@ -138,10 +134,8 @@ test "titled inline links stream without deferring and match indexed HTML and AN
     ]
     for doc in cases {
         let want_html = render_indexed(doc, Renderer.html(Options.gfm()))
-        let want_ansi = render_indexed(doc, Renderer.ansi(80, .Gfm))
         assert to_html_with(doc, Options.gfm()) == want_html
         assert render_streamed(doc, Renderer.html(Options.gfm()), 7) == want_html
-        assert render_streamed(doc, Renderer.ansi(80, .Gfm), 7) == want_ansi
     }
 }
 

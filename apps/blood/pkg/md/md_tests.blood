@@ -168,46 +168,6 @@ test "adversarial inputs render without overflow" {
     assert to_html(pipes).len > 20000
 }
 
-test "ANSI output styles, indents and strips control bytes" {
-    let a: str = to_ansi("# T\n\n- *a*\n\n\x60x\x60", 40)
-    assert has(a, "\x1b[1m")
-    assert has(a, "• ")
-    assert has(a, "\x1b[3m")
-    assert has(a, "\x1b[36m")
-    let evil: str = to_ansi("before \x1b[31mred\x1b]0;t\x07 after", 80)
-    assert !has(evil, "\x1b[31m")
-    assert !has(evil, "\x1b]")
-}
-
-test "ANSI shows a quote, a rule and a fence dimmed" {
-    let q: str = to_ansi("> a", 40)
-    assert has(q, "│")
-    assert has(q, "a")
-    assert has(to_ansi("---", 40), "───")
-    assert has(to_ansi("\x60\x60\x60\nx\n\x60\x60\x60", 40), "\x1b[2m  x")
-}
-
-test "ANSI aligns a table and wraps long prose" {
-    let t: str = to_ansi("| a | b |\n|:--|--:|\n| xx | 1 |", 40)
-    assert has(t, "│")
-    assert has(t, "xx │ 1")
-    let long: str = std.text.repeat("word ", 20)
-    let w: str = to_ansi(long, 20)
-    assert count(w, "\n") > 3
-}
-
-
-test "ANSI fits a wide table cell without splitting a scalar" {
-    let t: str = to_ansi("| 日本語のとても長い見出し | b |\n|---|---|\n| 値 | 1 |", 12)
-    let lines = std.text.lines_views(t)
-    assert lines.len() == 3
-    assert has(lines[0], "日本語の\x1b[0m") && !has(lines[0], "と") && has(lines[0], " │ ") && has(lines[0], "b")
-    assert has(lines[1], "─┼─")
-    assert has(lines[2], "値") && has(lines[2], " │ ") && has(lines[2], "1")
-    for ln in lines {
-        assert ans_width(ln) == 12
-    }
-}
 
 test "a scheme with RFC 3986 characters cannot slip past the allowlist" {
     assert to_html("[x](ms-msdt:foo)") == "<p>x</p>\n"
@@ -222,15 +182,6 @@ test "an image inside a link label keeps the outer link" {
     assert to_html("[![alt](img.png)](https://e.test)") == "<p><a href=\"https://e.test\"><img src=\"img.png\" alt=\"alt\"></a></p>\n"
     assert to_html("[a [b] c](/u)") == "<p><a href=\"/u\">a [b] c</a></p>\n"
     assert to_html("[![a](i)](/u)") == "<p><a href=\"/u\"><img src=\"i\" alt=\"a\"></a></p>\n"
-}
-
-test "ANSI drops the C1 controls and keeps a fenced block's newlines" {
-    let c1: str = to_ansi("a \u{9b}31mred \u{9d}0;t\u{7} b", 80)
-    assert !has(c1, "\u{9b}")
-    assert !has(c1, "\u{9d}")
-    assert has(c1, "red")
-    let fenced: str = to_ansi("\x60\x60\x60\na\nb\n\x60\x60\x60", 40)
-    assert has(fenced, "  a\n  b")
 }
 
 test "a chain of link destinations that never close stays linear" {
@@ -277,25 +228,6 @@ test "nested malformed link destinations stay linear" {
     assert to_html("[bad](a b) [ok](  https://e.test  \"hi\"  ) [ang](  <a b>  't'  ) [empty]()") == "<p>[bad](a b) <a href=\"https://e.test\" title=\"hi\">ok</a> <a href=\"a b\" title=\"t\">ang</a> <a href=\"\">empty</a></p>\n"
 }
 
-test "ansi.sequence_end skips OSC sequences until BEL or ST" {
-    let bel: str = "\x1b]8;;https://example.com\x07link\x1b]8;;\x07"
-    assert ansi.sequence_end(bel, 0) == 25
-    assert ans_width(bel) == 4
-    assert ans_fit(bel, 2) == "\x1b]8;;https://example.com\x07li\x1b[0m"
-    let st7: str = "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\"
-    assert ansi.sequence_end(st7, 0) == 26
-    assert ans_width(st7) == 4
-    let st8: str = "\x1b]0;title\u{009c}ok"
-    assert ansi.sequence_end(st8, 0) == 11
-    assert ans_width(st8) == 2
-    let open: str = "\x1b]0;unterminated"
-    assert ansi.sequence_end(open, 0) == open.len
-    assert ans_width(open) == 0
-    // CSI sequences still end at their first final byte 0x40..=0x7E.
-    assert ansi.sequence_end("\x1b[38;5;196mhi", 0) == 11
-    assert ans_width("\x1b[38;5;196mhi") == 2
-}
-
 test "wide ragged GFM pipe tables stay linear in time and output size (no quadratic padding bomb)" {
     let hdr: str = std.text.concat(std.text.repeat("|a", 2000), "|\n")
     let sep: str = std.text.concat(std.text.repeat("|-", 2000), "|\n")
@@ -303,13 +235,10 @@ test "wide ragged GFM pipe tables stay linear in time and output size (no quadra
     let bomb: str = std.text.concat(std.text.concat(hdr, sep), rows)
     let t0: u64 = std.perf.now_ns()
     let h: str = to_html(bomb)
-    let a: str = to_ansi(bomb, 80)
     assert std.perf.now_ns() - t0 < 200_000_000u64
-    // Output must remain bounded by a small linear multiple of input bytes (previously 40 MB / 24 MB).
+    // Output must remain bounded by a small linear multiple of input bytes (previously 40 MB).
     assert h.len < bomb.len * 12u64
-    assert a.len < bomb.len * 12u64
     assert has(h, "<td>x</td>")
-    assert has(a, "x")
     // Normal ragged tables still pad every missing cell per GFM.
     let small: str = to_html("| a | b | c |\n|---|---|---|\n| 1 |")
     assert count(small, "<td>") == 3
@@ -507,13 +436,9 @@ test "large render_text with deferred references matches indexed output across c
         let want_gfm = render_indexed(doc, Renderer.html(Options.gfm()))
         assert to_html_with(doc, Options.gfm()) == want_gfm
     }
-
-    // ANSI strips control sequences before parsing, so `]\x1b[0m:` still forms a definition.
-    let ansi_doc = "[late]\n\n${pad}[late]\u{001b}[0m: /ansi\n"
-    assert to_ansi(ansi_doc, 80) == render_indexed(ansi_doc, Renderer.ansi(80, .Document))
 }
 
-test "staged HTML escape, plain table rollback, raw tagfilter, refs, fence bulk and ANSI fast paths" {
+test "staged HTML escape, plain table rollback, raw tagfilter, refs, and fence bulk" {
     // Plain table crossing 2048B staging flush, lane-31 lone 'w', then rolling back on inline markup,
     // escaped pipe, and GFM autolink (verified against indexed render).
     let plain_rows = std.text.repeat("| alpha_worker_01234567890123w | beta_value_0123456789 | gamma |\n", 36)
@@ -566,29 +491,6 @@ test "staged HTML escape, plain table rollback, raw tagfilter, refs, fence bulk 
     }
     fr.finish_into(mut fs)
     assert fs.finish() == fout
-
-    // ANSI plain-ASCII gate (ww straddling lane 31/32, trailing space before newline) & narrow table truncation.
-    let a30 = std.text.repeat("a", 30)
-    let ww32 = "${a30} www.example.com"
-    let a_out = Out.new(128)
-    let ar = Renderer.ansi(80, .Gfm)
-    ar.feed(ww32, mut a_out)
-    ar.finish_into(mut a_out)
-    assert a_out.finish() == render_indexed(ww32, Renderer.ansi(80, .Gfm))
-    let sp_nl = "hello \nworld"
-    let a2 = Out.new(64)
-    let ar2 = Renderer.ansi(80, .Gfm)
-    ar2.feed(sp_nl, mut a2)
-    ar2.finish_into(mut a2)
-    assert a2.finish() == render_indexed(sp_nl, Renderer.ansi(80, .Gfm))
-    let tw = to_ansi("| HeadOne | HeadTwo |\n| --- | ---: |\n| plain | **bold** |\n", 8)
-    let tw_lines = std.text.lines_views(tw)
-    assert tw_lines.len() == 3
-    assert has(tw_lines[0], "Hea\x1b[0m") && !has(tw_lines[0], "Head") && has(tw_lines[0], " │ ")
-    assert tw_lines[1] == "────┼────"
-    assert has(tw_lines[2], "pla\x1b[0m") && !has(tw_lines[2], "plain") && has(tw_lines[2], "\x1b[1mbol\x1b[0m") && !has(tw_lines[2], "bold")
-    // Two columns clamp to the 3-cell floor plus the 3-cell " │ " separator (width 9).
-    for ln in tw_lines { assert ans_width(ln) == 9 }
 }
 
 priv fn check_utf8_span(sp: Span, buf: [u8]) -> str {
@@ -843,7 +745,7 @@ test "EventStream matches parse_events identically across 1-byte and odd chunk s
 }
 
 test "EventStream preserves ANSI escapes, handles long literal delimiters, bookmarks, and empty chunks" {
-    // Unlike Renderer.ansi, EventStream does not strip ANSI escape sequences from source bytes.
+    // ANSI escape sequences in the source stay.
     let raw_ansi = "hi \u{001b}[31mred\u{001b}[0m\n"
     let trace = stream_events_trace(raw_ansi, .Document, 2u64)
     assert has(trace, "\u{001b}[31mred\u{001b}[0m")
@@ -1474,7 +1376,7 @@ test "EventStream.reset and Renderer.reset match fresh instances across interlea
     let a1: u64 = std.perf.heap_allocs()
     assert cnt > 0u64 && a1 == a0
 
-    // Renderer.reset isolates heading slugs in HTML mode and pending ANSI escapes in ANSI mode.
+    // Renderer.reset isolates heading slugs.
     let hr = Renderer.html(Options.plain())
     let o1 = Out.new(64u64)
     hr.feed("# Same\n\n# Same\n", mut o1)
@@ -1485,15 +1387,6 @@ test "EventStream.reset and Renderer.reset match fresh instances across interlea
     hr.feed("# Same\n\n# Same\n", mut o2)
     hr.finish_into(mut o2)
     assert o2.finish() == h1
-
-    let ar = Renderer.ansi(40u64, .Gfm)
-    let ao1 = Out.new(64u64)
-    ar.feed("\x1b[31", mut ao1)
-    ar.reset()
-    let ao2 = Out.new(64u64)
-    ar.feed("clean **text**\n", mut ao2)
-    ar.finish_into(mut ao2)
-    assert ao2.finish() == to_ansi("clean **text**\n", 40u64)
 }
 
 test "is_angle_autolink matches CommonMark 6.5 URI and email bodies" {

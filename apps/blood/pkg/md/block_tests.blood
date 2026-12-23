@@ -5,8 +5,6 @@ test "empty and whitespace-only documents render empty" {
     assert to_html("   ") == ""
     assert to_html("\t  \n\n  \t\n") == ""
     assert to_html("\r\n\r\n  \r") == ""
-    assert to_ansi("", 80) == ""
-    assert to_ansi("  \n\t\n\r\n", 80) == ""
 }
 
 test "ATX headings cover levels 1..6, indents, tabs and closing hash rules" {
@@ -199,7 +197,7 @@ test "GFM pipe tables handle ragged rows, escapes, alignments and block interrup
     assert count(empty_cells, "<td></td>") == 2
 }
 
-test "CRLF and lone CR line endings match LF identically in HTML and ANSI" {
+test "CRLF and lone CR line endings match LF identically" {
     let lf: str = "# Title\n\nline1  \nline2\\\nline3\n\n`code\nspan`\n\n```rs\na\nb\n```\n\nSetext\n======\n\n| k | v |\n|:--|--:|\n| x | 1 |\n\n> q1\n> q2\n\n- i1\n- i2\n"
     let crlf: str = "# Title\r\n\r\nline1  \r\nline2\\\r\nline3\r\n\r\n`code\r\nspan`\r\n\r\n```rs\r\na\r\nb\r\n```\r\n\r\nSetext\r\n======\r\n\r\n| k | v |\r\n|:--|--:|\r\n| x | 1 |\r\n\r\n> q1\r\n> q2\r\n\r\n- i1\r\n- i2\r\n"
     let cr: str = "# Title\r\rline1  \rline2\\\rline3\r\r`code\rspan`\r\r```rs\ra\rb\r```\r\rSetext\r======\r\r| k | v |\r|:--|--:|\r| x | 1 |\r\r> q1\r> q2\r\r- i1\r- i2\r"
@@ -209,10 +207,6 @@ test "CRLF and lone CR line endings match LF identically in HTML and ANSI" {
     assert !has(html_lf, "\r")
     assert has(html_lf, "line1<br>\nline2<br>\nline3")
     assert has(html_lf, "<code>code span</code>")
-    let ansi_lf: str = to_ansi(lf, 50)
-    assert to_ansi(crlf, 50) == ansi_lf
-    assert to_ansi(cr, 50) == ansi_lf
-    assert !has(ansi_lf, "\r")
 }
 
 test "GFM pipe tables preserve pipes inside backtick code spans and stay linear" {

@@ -1,11 +1,10 @@
-/// Plain/code-span emission, `TagWriter`, and HTML/ANSI/event delimiter tag emission.
+/// Plain/code-span emission, `TagWriter`, and HTML/event delimiter tag emission.
 namespace md
 
 @inline
 priv fn emit_plain_bytes(mut o: Out, bs: [u8], mode: RenderMode) {
     match mode {
         RenderMode.Html | RenderMode.Xhtml => rh_escape(mut o, bs, mode),
-        RenderMode.Ansi => ans_push_clean(mut o, bs),
     }
 }
 
@@ -144,34 +143,6 @@ priv fn htm_emit_delim_tags_slow(mut o: Out, delims: [Delim], slot: u64, tags: [
         while i != INL_NONE {
             let t = tags[i]
             htm_emit_open_tag(mut o, t.tag, mut w)
-            i = t.next
-        }
-    }
-}
-
-@overflow(wrap)
-priv fn emit_delim_tags(mut o: Out, delims: [Delim], slot: u64, tags: [TagNode], mut attrs: AnsStyle) {
-    let ch: u64 = delims[slot].closes_head
-    if ch >= TAG_INLINE_EM {
-        if ch != INL_NONE { ans_close(mut o, inline_to_tag(ch), mut attrs) }
-    } else {
-        let i: u64 = ch
-        while i != INL_NONE {
-            let t = tags[i]
-            ans_close(mut o, t.tag, mut attrs)
-            i = t.next
-        }
-    }
-    let lit: u64 = delims[slot].literal
-    if lit > 0u64 { out_repeat(mut o, delims[slot].ch, lit) }
-    let oh: u64 = delims[slot].opens_head
-    if oh >= TAG_INLINE_EM {
-        if oh != INL_NONE { ans_open(mut o, inline_to_tag(oh), mut attrs) }
-    } else {
-        let i: u64 = oh
-        while i != INL_NONE {
-            let t = tags[i]
-            ans_open(mut o, t.tag, mut attrs)
             i = t.next
         }
     }

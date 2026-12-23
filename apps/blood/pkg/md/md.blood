@@ -1,4 +1,4 @@
-/// Markdown block and inline events shared by HTML and terminal output.
+/// Markdown block and inline events shared by the HTML renderer and the event stream.
 namespace md
 
 /// The eleven Markdown inline specials (`\`, `` ` ``, `*`, `_`, `~`, `[`, `]`, `!`, `<`, `&`, `\n`) as two

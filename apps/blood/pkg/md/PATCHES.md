@@ -1,6 +1,7 @@
 Copied from Blood 0.0.19, `pkg/md` (see LICENSE). Mdow uses the event stream.
 
-- Resolve ansi from the Blood registry.
+- The terminal renderer is gone (`render_ansi.blood`, `Renderer.ansi`, `to_ansi`, `RenderMode.Ansi`),
+  and `ansi` with it. The output was chosen as it ran, so every parse kept both renderers in the program.
 - `Inlines.math_dollars(true)` makes `$` and `$$` delimit opaque `Inline.Math`
   events with comrak's whitespace, backslash and digit rules. Off by default.
 - Expose the parser's entity and punctuation unescaper for fence info strings.

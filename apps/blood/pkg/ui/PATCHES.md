@@ -21,9 +21,6 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
 - `app/runner.blood`: `Runner.next` lends the draw callback mutable state so Mdow can
   swap a review window’s selection and panels into the shared app around a read-only draw.
   `app/runner_tests.blood` uses that signature for its named callback.
-- `app/runner.blood`: a window slot leaves the list and comes back by `push` and `pop`, by way of
-  `Runner.aside`. `Vec.remove`, `swap` and `swap_remove` move each of a slot's thousands of fields by
-  itself, 50 KB of code apiece. This took 151 KB off the release.
 - `app/package.blood`: allow the runner tests to provide the existing `ui.WindowHost`
   service when `ui.app` is a workspace dependency. No additional foreign symbols.
 - `app/guide_tests.blood`: the example entry is no longer a root when imported;

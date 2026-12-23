@@ -1,44 +1,31 @@
 # md
 
-`md` renders Markdown to HTML or a terminal. Both renderers use the same block and inline
-parser. The package is pure Blood (`caps: []`); the [bmd command](../../apps/bmd) owns file
-and terminal I/O.
+`md` parses Markdown into events (`parse_reader`, `EventStream`) or HTML with one block and inline
+parser. The package is pure Blood (`caps: []`). Mdow's copy has no terminal renderer; see
+[PATCHES.md](PATCHES.md).
 
 ```blood
 let page = md.to_html("# Notes")                             // <h1 id="notes">Notes</h1>
 let html = md.to_html_with("# Notes", md.Options.commonmark()) // <h1>Notes</h1>
 let tasks = md.to_html_with("- [x] Ship it", md.Options.gfm())
-let terminal = md.to_ansi("**Ready**", 80)
 ```
 
-## Choose the dialect and output independently
+## Choose the dialect
 
-| Library options | CLI | Rendering |
-|---|---|---|
-| `Options.plain()` | `--html` | HTML5 fragment with unique heading IDs, compact void tags, tables, tasks and double-tilde strike |
-| `Options.commonmark()` | `--commonmark` | CommonMark 0.31.2, including reference links, indented code, raw HTML syntax and canonical HTML serialization |
-| `Options.gfm()` | `--gfm` | Pipe tables with alignment, task lists, matching one- or two-tilde strike, extended autolinks and tag filtering |
-
-`bmd` defaults to ANSI at 80 columns. A dialect flag selects HTML unless you specify `--ansi`.
-Within each pair of flags the last one wins. Omit `FILE` or use `-` for stdin; `-- -` reads a
-file named `-`. A broken output pipe exits quietly with status 0. Bad options, malformed UTF-8
-and other I/O errors exit with status 2.
-
-```sh
-bmd --ansi --width 100 README.md
-bmd --gfm --ansi notes.md
-bmd --commonmark --unsafe-html trusted.md > fragment.html
-```
+| Options | Rendering |
+|---|---|
+| `Options.plain()` | HTML5 fragment with unique heading IDs, compact void tags, tables, tasks and double-tilde strike |
+| `Options.commonmark()` | CommonMark 0.31.2, including reference links, indented code, raw HTML syntax and canonical HTML serialization |
+| `Options.gfm()` | Pipe tables with alignment, task lists, matching one- or two-tilde strike, extended autolinks and tag filtering |
 
 All HTML modes escape raw HTML by default. They decode entities and escapes before checking
 link and image targets. Relative URLs, fragments, `http:`, `https:` and `mailto:` are allowed;
 a refused target leaves its label or image description as text.
 
-For trusted input, `opts.unsafe_html = true` (`--unsafe-html`) passes raw HTML through.
+For trusted input, `opts.unsafe_html = true` passes raw HTML through.
 In CommonMark and GFM modes it also allows arbitrary URL schemes, as the reference examples
 require. GFM still escapes the opening `<` of its nine filtered tags. The document mode keeps
-the URL check. ANSI strips input escape sequences, C0 controls other than tab, DEL, C1,
-line and paragraph separators, and bidirectional formatting controls before adding its own styles.
+the URL check.
 
 ## A definition at EOF can change the first paragraph
 
@@ -49,12 +36,12 @@ let b = stream.render("[guide]: /start")      // ""
 let c = stream.finish()                       // "<p><a href=\"/start\">guide</a></p>\n"
 ```
 
-`HtmlStream` accepts strings. `Renderer.html(opts)` and `Renderer.ansi(width, flavor)` accept
+`HtmlStream` accepts strings. `Renderer.html(opts)` accepts
 validated UTF-8 byte streams, including chunks split inside a scalar or between CR and LF.
 Call `feed(chunk, mut out)` repeatedly and `finish_into(mut out)` at EOF. After each call you
 can write `out.view_of()` and `out.clear()` to reuse the same `md.Out`.
 
-For native renderers that want parsed structure instead of HTML or ANSI bytes, `EventStream.new(flavor)`
+For native renderers that want parsed structure instead of HTML bytes, `EventStream.new(flavor)`
 exposes the same streaming block pipeline via `feed(chunk) { batch, inlines => ... }` and
 `finish { batch, inlines => ... }` (or `parse_events(src, flavor, ...)` for a full string).
 Each `Batch` carries `events: [Block]`, normalized `text: [u8]`, `columns: [TableColumn]`, and
@@ -74,7 +61,7 @@ If a chunk passed to `EventStream.feed` ends with `\r`, a
 block closed by that line is deferred until the next non-empty `feed` or `finish` (for example,
 `feed(b"<!--x-->\r", ...)` waits for the next byte or `finish`) so `\r` vs `\r\n` spans stay
 identical across chunk splits. Contiguous unmodified bytes coalesce into a single run, so
-already-normalized LF spans resolve in one lookup, while `Renderer.html` and `Renderer.ansi` do
+already-normalized LF spans resolve in one lookup, while `Renderer.html` does
 not record offsets. (`Block.Code.info`
 is the raw, undecoded, untrimmed fence info string). Call `inlines.parse(bytes) { ev => ... }` inside
 the callback to read `Inline` events with the document's flavor and resolved reference links, or
