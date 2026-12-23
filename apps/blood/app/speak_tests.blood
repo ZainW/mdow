@@ -128,3 +128,16 @@ test "what a reader wants to see is scrolled to, in a document too" {
         assert !r.update { mut _, mut s, mut _ => s.reveal_in_rows([ui.Id { bits: 5 }]) }
     }
 }
+
+test "code in a reply is in a group named by its language" {
+    provide { std.sys.Host, ui.WindowHost, mdow.SettingsWork } {
+        let r = mdow.replied("```rust\nlet a = 1;\n```\n\nand\n\n```\nplain\n```")?
+        defer r.close()
+        let t = tree_of(page_of(r))
+        let .Some(group) = find(t, atspi.PANEL, "rust") else { assert false; return }
+        let blocks = [n for n in t.nodes if n.role == atspi.STATIC]
+        assert blocks.len() == 2
+        assert blocks.any({ b => b.parent != atspi.NONE && t.nodes[b.parent.to_u64()].id == group.id })
+        assert blocks.any({ b => b.parent != atspi.NONE && t.nodes[b.parent.to_u64()].id != group.id })
+    }
+}

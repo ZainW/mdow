@@ -238,14 +238,10 @@ test "a_reply_diffs_lines_are_tinted_and_wrap" {
     }
 }
 
-test "code_in_a_reply_is_named_by_its_language" {
+test "the_line_end_after_the_dollars_of_a_formula_is_not_a_line_of_it" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
-        let r = replied("```rust\nlet a = 1;\n```\n\nand\n\n```\nplain\n```\n\n$$$$\nx = 1\n$$$$")?
+        let r = replied("$$$$\nx = 1\n$$$$")?
         defer r.close()
-        let c = r.scene.a11y.snapshot()
-        let codes = [n for n in c.nodes if n.part == .Code]
-        assert codes.len() == 3
-        assert c.nodes.any({ n => n.part == .Plain && n.id == codes[0].parent && std.text.from_utf8_lossy(c.text(n.label_at, n.label_len)) == "rust" })
         // The line end after the `$$` isn't a line of it.
         assert r.painted("x = 1").is_some() && r.text_at("x = 1").is_some()
     }
