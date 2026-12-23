@@ -469,12 +469,7 @@ pub fn empty(label: str, open: str, s: mdow.App, p: look.Palette, mut v: ui.View
     v.col("empty", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 18.0, right: 18.0, top: 14.0 } }) { mut v =>
         let _ = kit.para(mut v, "reason", label, kit.sans(12.0, kit.REGULAR).lh_pt(17.0), p.tertiary, s.sidebar_width() - 36.0)
         if !open.is_empty() {
-            let st = v.style(ui.Style { bg: .Some(p.elevated), border: .Some(p.line), border_w: 1.0, radius: p.r(6.0),
-                hover_bg: .Some(kit.over(p.hover, p.elevated)), pressed_bg: .Some(kit.over(p.selected, p.elevated)) })
-            v.row(open, ui.Box { style: st, h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
-                kit.press(mut v, .Run(.OpenFolderDialog), "Open Folder…", 0, "")
-                kit.label(mut v, "label", "Open Folder…", kit.sans(13.0, kit.MEDIUM), p.text)
-            }
+            look.wide_button(mut v, p, s.sidebar_width() - 36.0, p.on_chrome.line, open, "Open Folder…", .Default, true, .Run(.OpenFolderDialog))
         }
     }
 }
@@ -548,6 +543,21 @@ pub fn tip(s: mdow.App, id: ui.Id, text: str, e: ui.InputEvent) -> ui.Reply<mdow
     }
 }
 
+/// The tip of words cut short in the control `id`, which are `at` in it: `help_when_truncated`. It
+/// shows over them alone and hangs from them, though the control takes the pointer whole.
+pub fn cut_tip(s: mdow.App, id: ui.Id, at: ui.Rect, text: str, e: ui.InputEvent) -> ui.Reply<mdow.Msg> {
+    let words = id.child("cut").bits
+    let mine = s.tips.target == words
+    let over = e.kind is .Move && e.x >= at.x && e.x < at.x + at.w && e.y >= at.y && e.y < at.y + at.h
+    if over && !mine && !text.is_empty() {
+        return .Send(.Tip(.Show {
+            id: words, anchor: ui.Rect.new(e.rect.x + at.x, e.rect.y + at.y, at.w, at.h), text: text.clone(), keys: [], at_ns: e.time_ns, focus: false
+        }))
+    }
+    if mine && !over && e.kind is .Move | .Leave { return .Send(.Tip(.Hide { id: words, at_ns: e.time_ns })) }
+    .Pass
+}
+
 priv fn row_input(s: mdow.App, i: u64, help: str, target: str, mut v: ui.View<mdow.Msg>) {
     let id = v.scope_id().child(if s.prefs.sidebar_mode == .Outline { "outline-$i" } else { "recent-$i" })
     v.on_input { move e =>
@@ -617,7 +627,8 @@ priv fn recents(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
                 let r: view Recent = s.sidebar.recents[i]
                 let (name, dir) = (kit.sans(12.5, kit.MEDIUM), kit.sans(11.0, kit.REGULAR))
                 let b = ui.Box { style: st, h: .Fixed(12.0 + name.line_height() + dir.line_height()), pad: ui.Insets.xy(10.0, 6.0) }
-                pressable(s, p, "recent-$i", .Run(.Open([r.path.clone()])), r.label, 0, r.detail, stop == i, b, [], mut v) { mut v =>
+                let help = if g.notion.page_id(r.path).is_some() { r.label.clone() } else { r.path.clone() }
+                pressable(s, p, "recent-$i", .Run(.Open([r.path.clone()])), r.label, 0, help, stop == i, b, [], mut v) { mut v =>
                     // Opened by hand: a closure passed on can't hold others.
                     let words = v.open_col("words", ui.Box {})
                     let first = v.open_row("name", ui.Box { gap: 6.0, align: .Center })
@@ -629,7 +640,6 @@ priv fn recents(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
                     v.end(move second)
                     v.end(move words)
                 }
-                let help = if g.notion.page_id(r.path).is_some() { r.label.clone() } else { r.path.clone() }
                 row_input(s, i, help, r.path, mut v)
                 if stop != i { v.input_pointer_only() }
             }
@@ -654,17 +664,14 @@ pub fn field(s: mdow.App, p: look.Palette, search: bool, mut v: ui.View<mdow.Msg
             // The hairline is outside the field, half a point wide.
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(7.5, -0.5, s.sidebar_width() - 15.0, 29.0), fill: p.on_chrome.line, radius: p.r(6.0) + 0.5 })
         }
-        v.row("shell", ui.Box { style: st, pad: ui.Insets { left: 8.0 }, align: .Center }) { mut v =>
-            let width = s.sidebar_width() - 46.0 - (if clear { 28.0 } else { 8.0 })
-            kit.icon(mut v, "icon", kit.icons.SEARCH, 16.0, p.secondary)
-            v.spacer("gap", .Fixed(6.0), .Fixed(28.0))
-            let f = kit.Field { label, width, plain: true }
+        v.row("shell", ui.Box { style: st, align: .Center }) { mut v =>
+            let width = s.sidebar_width() - 16.0 - (if clear { 28.0 } else { 0.0 })
+            let f = kit.Field { label, width, plain: true, pad: ui.Insets.xy(8.0, 0.0), icon: .Some(kit.icons.SEARCH) }
             if search { mdow.folder_search.field(s, p, f, mut v) }
             else {
                 kit.text_edit_with(mut v, p.kit(), key, f, s.files_filter, |move a| -> mdow.Msg { .Sidebar(.Edit(move a)) }) { mut v =>
-                    v.on_key(.Enter, ui.Mods {}, .Sidebar(.FilterEnter(false)))
-                    v.on_key(.Enter, ui.Mods { cmd: true }, .Sidebar(.FilterEnter(true)))
-                    if s.tab().files.model.visible_len() > 0 { v.on_key(.Down, ui.Mods {}, .Sidebar(.Tree)) }
+                    kit.on_key_held(mut v, .Enter) { cmd => mdow.Msg.Sidebar(.FilterEnter(cmd)) }
+                    if s.tab().files.model.visible_len() > 0 { kit.on_key_held(mut v, .Down) { _ => mdow.Msg.Sidebar(.Tree) } }
                     v.on_key(.Escape, ui.Mods {}, .Sidebar(if clear { Msg.Clear } else { Msg.Leave }))
                 }
             }

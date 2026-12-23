@@ -390,8 +390,8 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
             let said = if status.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, status, ty)) + 8.0 }
             // What the divider, the three buttons and the gaps between them leave.
             let room = wide - 8.0 - 3.0 * 28.0 - 5.0 - 4.0 * 4.0 - (if status.is_empty() { 0.0 } else { said + 4.0 })
-            v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0), pad: ui.Insets { left: 8.0 } }) { mut v =>
-                let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true }
+            v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0) }) { mut v =>
+                let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true, pad: ui.Insets { left: 8.0 } }
                 kit.text_edit_with(mut v, pal, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
                     v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
                     v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))

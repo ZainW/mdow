@@ -37,7 +37,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Ms
             v.row("state", ui.Box { w: .Fixed(room + 14.0), gap: 8.0, align: .Center }) { mut v =>
                 let dot = v.style(ui.Style { bg: .Some(if c.is_available() { p.accent } else { p.tertiary }), radius: 3.0 })
                 v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot })
-                mdow.sheets.paragraph(mut v, "detail", text, ty, p.secondary, room)
+                mdow.sheets.paragraph(mut v, "detail", text, ty, p.secondary, room, .Right)
             }
         }
         if !agent.is_acp() {
