@@ -471,7 +471,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
                 node_state = node_state | inherit_hover_bits(decl, i, n, hover_ix, press_ix)
             }
             if has_hop {
-                eff_op = pick_state_opacity(shown.style[i], paint_state(node_state, show_focus), op)
+                eff_op = pick_state_opacity(shown.style[i], paint_state(node_state, show_focus && !shown.ring_set), op)
             }
         }
         let alpha = p_alpha * shown.style[i].opacity_window.apply(eff_op)
@@ -505,10 +505,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             shown.bounds_settled = true
         }
     }
-    ring_itself(decl, eph.focus, mut shown)
-    if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
-        shown.focus_anchor = ui.NO_NODE
-    }
+    settle_ring(decl, eph, show_focus, mut shown)
 }
 
 @budget(max_heap_allocs: 0)
@@ -821,6 +818,18 @@ fn scroll_round(d: Decl, i: u64) -> Option<u64> {
     }
 }
 
+/// Ends the choice of the node the focus ring goes round. An app with a ring of its own
+/// (`Scene.set_focus_ring`) has it round whatever has a press and the keyboard's focus, unless a node
+/// asked for it by `focus_for`.
+@budget(max_heap_allocs: 0)
+priv fn settle_ring(decl: Decl, eph: Ephemera, show_focus: bool, mut shown: Shown) {
+    if shown.focus_anchor == ui.NO_NODE && show_focus && shown.ring_set && decl.find(eph.focus) is .Some(node)
+        && decl.msg[node.to_u64()] is .Some(_) { shown.focus_anchor = node }
+    if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
+        shown.focus_anchor = ui.NO_NODE
+    }
+}
+
 /// Whether node `i` is a Tab stop that only a scroll view hides, and that view's node. The view
 /// itself has to be in sight and clear of any modal backdrop.
 @budget(max_heap_allocs: 0)
@@ -846,24 +855,6 @@ fn ring_visible(d: Decl, s: Shown, focus: ui.Id) -> bool {
     let at = clip_to(s.clip[i], s.presented[i])
     if !(at.w > 0.0 && at.h > 0.0) { return false }
     !button_covered(d, s, i, at)
-}
-
-/// With an app's own ring set, a control that says its name (`View.name`) wears the ring itself
-/// when no style says it's `focus_for` it. A text field shows the keyboard by its caret.
-@budget(max_heap_allocs: 0)
-priv fn ring_itself(d: Decl, focus: ui.Id, mut s: Shown) {
-    s.ring_own = false
-    if !s.focus_visible || !s.ring_set || s.focus_anchor != ui.NO_NODE { return }
-    let .Some(node) = d.find(focus) else { return }
-    let named = false
-    for mk in d.marks {
-        if mk.node != node { continue }
-        if mk.decorative || mk.edit_rect.is_some() { return }
-        named = named || mk.name.is_some()
-    }
-    if !named || node.to_u64() >= s.alpha.len() || !(s.alpha[node.to_u64()] > 0.0) { return }
-    s.focus_anchor = node
-    s.ring_own = true
 }
 
 /// Returns `Some(node)` when `focus` is a live, enabled, unclipped, non-occluded button
@@ -920,10 +911,7 @@ fn sync_focus_shown(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: ui
             shown.focus_anchor = i.to_u32()
         }
     }
-    ring_itself(decl, eph.focus, mut shown)
-    if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
-        shown.focus_anchor = ui.NO_NODE
-    }
+    settle_ring(decl, eph, show_focus, mut shown)
     shown.cancel_ime = shown.cancel_ime || eph.cancel_ime
 }
 
@@ -954,7 +942,7 @@ fn sync_hover_effects(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: 
         let p_alpha: f32 = if p_node != ui.NO_NODE && p_node.to_u64() < i { shown.alpha[p_node.to_u64()] } else { 1.0 }
         let base_op = shown.style[i].opacity
         let eff_op = if shown.style[i].hover_opacity is .Some(_) || shown.style[i].pressed_opacity is .Some(_) {
-            pick_state_opacity(shown.style[i], paint_state(node_state, show_focus), base_op)
+            pick_state_opacity(shown.style[i], paint_state(node_state, show_focus && !shown.ring_set), base_op)
         } else {
             base_op
         }
@@ -964,10 +952,7 @@ fn sync_hover_effects(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: 
             shown.focus_anchor = i.to_u32()
         }
     }
-    ring_itself(decl, eph.focus, mut shown)
-    if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
-        shown.focus_anchor = ui.NO_NODE
-    }
+    settle_ring(decl, eph, show_focus, mut shown)
 }
 
 /// Internal to pkg/ui (bare Vis.Public only because priv is file-scoped in Blood; do not call outside pkg/ui).

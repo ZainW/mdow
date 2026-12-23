@@ -4,7 +4,7 @@ namespace mdow
 /// The names windows give the loop for what isn't a view's message.
 priv const POLL: str = "poll"
 /// How many frames focus or a scroll waits for what it names to be drawn.
-priv const PATIENCE: u64 = 4
+const PATIENCE: u64 = 4
 
 priv fn size_of(s: App) -> ((f32, f32), (f32, f32)) {
     match s.panel {
@@ -150,7 +150,7 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
     d.effects = move later
 }
 
-priv fn Effect.is_blur(e: Effect) -> bool { e is .Blur }
+fn Effect.is_blur(e: Effect) -> bool { e is .Blur }
 
 fn shown<M>(w: ui.Scene<M>, e: Effect) -> bool {
     match e {

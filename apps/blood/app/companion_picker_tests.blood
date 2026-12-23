@@ -1,0 +1,75 @@
+/// `companion/picker.rs`'s tests, by their names.
+namespace mdow
+
+fn picker_models() -> companion.types.ModelState {
+    let o = [("opencode", "OpenCode Zen", "sonnet", "Claude Sonnet 5.5"), ("opencode", "OpenCode Zen", "gpt", "GPT-6"), ("openrouter", "OpenRouter", "ling", "Ling")]
+    companion.types.ModelState {
+        stale: false
+        options: [companion.types.ModelOption {
+            value: "${x.0}/${x.2}", name: x.3.clone(), provider_id: x.0.clone(), provider_name: x.1.clone()
+        } for x in o]
+    }
+}
+
+test "lists_every_model_by_provider_and_the_default_in_settings" {
+    let all = mdow.companion_picker.choices(picker_models(), "", true)
+    assert [c.name.clone() for c in all] == ["OpenCode’s default", "Claude Sonnet 5.5", "GPT-6", "Ling"]
+    assert all[0].value == .None
+    assert mdow.companion_picker.choices(picker_models(), "", false).len() == 3
+}
+
+test "searches_names_and_providers" {
+    let by_name = mdow.companion_picker.choices(picker_models(), "sonnet", true)
+    assert by_name.len() == 1 && by_name[0].value == .Some("opencode/sonnet")
+    let by_provider = mdow.companion_picker.choices(picker_models(), "router", false)
+    assert by_provider.len() == 1 && by_provider[0].value == .Some("openrouter/ling")
+    assert mdow.companion_picker.choices(picker_models(), "zzz", false).is_empty()
+    // Letters scattered through a name don't match.
+    assert mdow.companion_picker.choices(picker_models(), "cnt", false).is_empty()
+    assert mdow.companion_picker.choices(picker_models(), "zen gpt", false).len() == 1
+}
+
+test "arrows_wrap_and_the_settings_window_shows_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 620.0, 700.0, .Retina2x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ =>
+            s.panel = .Some(.Settings)
+            s.companion.models = picker_models()
+            s.companion.picker = .Some(.Settings)
+        }
+        for _ in 0..4 { r.frame(0.1) }
+        assert r.presented("companion-pick-0").is_some()
+        let n = mdow.companion_picker.choices(picker_models(), "", true).len()
+        assert r.state().companion_panel.picking.index == 0
+        r.key(.Up, ui.Mods {})
+        r.frame(0.1)
+        assert r.state().companion_panel.picking.index == n - 1
+        r.key(.Down, ui.Mods {})
+        r.frame(0.1)
+        assert r.state().companion_panel.picking.index == 0
+    }
+}
+
+test "the_button_in_settings_opens_the_picker_and_a_choice_closes_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 620.0, 1400.0, .Retina2x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ =>
+            s.panel = .Some(.Settings)
+            s.companion.models = picker_models()
+        }
+        r.frame(0.1)
+        r.frame(0.1)
+        assert r.click("companion-default-model")
+        for _ in 0..4 { r.frame(0.1) }
+        assert r.has_focus("companion-pick-search/f")
+        r.write("gpt")
+        r.frame(0.1)
+        r.key(.Enter, ui.Mods {})
+        for _ in 0..3 { r.frame(0.1) }
+        assert r.state().companion.picker == .None
+        assert r.state().prefs.companion_model == .Some("opencode/gpt")
+        assert r.presented("companion-pick-0").is_none()
+    }
+}
