@@ -376,14 +376,39 @@ priv fn dim_from_f64(v: f64) -> u64 fails { Error } {
     if d < 1 { 1 } else { d }
 }
 
-priv fn default_viewport(req_w: u64, req_h: u64) -> Viewport fails { Error } {
+/// A drawing whose own size the caller has worked out, and how many pixels to draw each of its
+/// units with. A `scale` of zero is no such drawing: the size is read from the file.
+@derive(Copy)
+priv struct Own { w: f64, h: f64, scale: f64 }
+
+priv const READ: Own = Own { w: 0.0, h: 0.0, scale: 0.0 }
+
+/// A side of a canvas that holds all of `v` pixels.
+priv fn dim_ceil(v: f64) -> u64 fails { Error } {
+    if !v.is_finite() || v <= 0.0 { fail Error.InvalidDimension }
+    let up = std.f64.ceil(v)
+    if up >= (MAX_CANVAS_DIM + 1).to_f64() { fail Error.CanvasTooLarge { width: MAX_CANVAS_DIM + 1, height: 0 } }
+    if up < 1.0 { 1 } else { up.to_u64() }
+}
+
+/// The viewport of a drawing `own.w` by `own.h` drawn at `own.scale`: the canvas is that rounded
+/// up, and the drawing isn't stretched to fill what the rounding added.
+priv fn own_viewport(own: Own, fitted: Option<Transform>, ref_w: f64, ref_h: f64) -> Viewport fails { Error } {
+    let w = dim_ceil(own.w * own.scale)?
+    let h = dim_ceil(own.h * own.scale)?
+    let _ = validate_canvas_size(w, h)?
+    Viewport { width: w, height: h, root_tf: fitted ?? tf_scale(own.scale, own.scale), ref_w, ref_h }
+}
+
+priv fn default_viewport(req_w: u64, req_h: u64, own: Own) -> Viewport fails { Error } {
+    if own.scale > 0.0 { return own_viewport(own, .None, own.w, own.h)? }
     let w = if req_w > 0 { req_w } else { 300 }
     let h = if req_h > 0 { req_h } else { 150 }
     let _ = validate_canvas_size(w, h)?
     Viewport { width: w, height: h, root_tf: tf_identity(), ref_w: w.to_f64(), ref_h: h.to_f64() }
 }
 
-priv fn parse_viewport(data: [u8], attrs: [XmlAttr], req_w: u64, req_h: u64) -> Viewport fails { Error } {
+priv fn parse_viewport(data: [u8], attrs: [XmlAttr], req_w: u64, req_h: u64, own: Own) -> Viewport fails { Error } {
     let has_w = false
     let has_h = false
     let svg_w = 300.0
@@ -409,6 +434,11 @@ priv fn parse_viewport(data: [u8], attrs: [XmlAttr], req_w: u64, req_h: u64) -> 
             vx = vb.0; vy = vb.1; vw = vb.2; vh = vb.3
             has_vb = vw.is_finite() && vh.is_finite() && vw > 0.0 && vh > 0.0
         }
+    }
+    if own.scale > 0.0 {
+        if !has_vb { return own_viewport(own, .None, own.w, own.h)? }
+        let fitted = compute_viewbox_tf(data, find_attr(data, attrs, "preserveAspectRatio"), vx, vy, vw, vh, own.w * own.scale, own.h * own.scale)
+        return own_viewport(own, .Some(fitted), vw, vh)?
     }
     let nat_w = if has_w { svg_w } else if has_vb { if has_h { svg_h * (vw / vh) } else { vw } } else { 300.0 }
     let nat_h = if has_h { svg_h } else if has_vb { if has_w { svg_w * (vh / vw) } else { vh } } else { 150.0 }
@@ -1291,7 +1321,16 @@ priv fn render_subtree(
 }
 
 /// Inspects the root `<svg>` element and returns its resolved viewport and root transform.
-pub fn probe_svg_viewport(data: [u8], req_w: u64, req_h: u64) -> Viewport fails { Error } {
+pub fn probe_svg_viewport(data: [u8], req_w: u64, req_h: u64) -> Viewport fails { Error } { probe_root(data, req_w, req_h, READ)? }
+
+/// The viewport of a drawing the caller knows to be `w` by `h` CSS pixels, drawn at `scale` times
+/// that. Neither need be a whole number: the canvas is the size rounded up.
+pub fn probe_svg_sized(data: [u8], w: f64, h: f64, scale: f64) -> Viewport fails { Error } {
+    if !(scale.is_finite() && scale > 0.0 && w.is_finite() && w > 0.0 && h.is_finite() && h > 0.0) { fail Error.InvalidDimension }
+    probe_root(data, 0, 0, Own { w, h, scale })?
+}
+
+priv fn probe_root(data: [u8], req_w: u64, req_h: u64, own: Own) -> Viewport fails { Error } {
     let scanner = xml.Scanner.with_options(xml_scanner_options())
     let attrs: Vec<XmlAttr> = Vec.with_capacity<XmlAttr>(16)
     let n = data.len()
@@ -1304,11 +1343,11 @@ pub fn probe_svg_viewport(data: [u8], req_w: u64, req_h: u64) -> Viewport fails 
         if pos == n { scanner.finish() }
         loop {
             let step = try { scanner.next()? } catch {
-                xml.Error.Malformed { at: _, fault: _ } => return default_viewport(req_w, req_h)?
-                xml.Error.Truncated { at: _ } => return default_viewport(req_w, req_h)?
-                xml.Error.TooLarge { at: _, cap: _ } => return default_viewport(req_w, req_h)?
-                xml.Error.TooManyAttributes { at: _, cap: _ } => return default_viewport(req_w, req_h)?
-                xml.Error.WrongState { at: _ } => return default_viewport(req_w, req_h)?
+                xml.Error.Malformed { at: _, fault: _ } => return default_viewport(req_w, req_h, own)?
+                xml.Error.Truncated { at: _ } => return default_viewport(req_w, req_h, own)?
+                xml.Error.TooLarge { at: _, cap: _ } => return default_viewport(req_w, req_h, own)?
+                xml.Error.TooManyAttributes { at: _, cap: _ } => return default_viewport(req_w, req_h, own)?
+                xml.Error.WrongState { at: _ } => return default_viewport(req_w, req_h, own)?
             }
             match step {
                 .Token { token } => {
@@ -1317,16 +1356,16 @@ pub fn probe_svg_viewport(data: [u8], req_w: u64, req_h: u64) -> Viewport fails 
                         if token.named(buf, "svg") {
                             attrs.clear()
                             collect_token_attrs(token, buf, mut attrs)
-                            return parse_viewport(buf, attrs.view_of(), req_w, req_h)?
+                            return parse_viewport(buf, attrs.view_of(), req_w, req_h, own)?
                         }
                     }
                 }
                 .NeedMore => break
-                .Eof => return default_viewport(req_w, req_h)?
+                .Eof => return default_viewport(req_w, req_h, own)?
             }
         }
     }
-    default_viewport(req_w, req_h)?
+    default_viewport(req_w, req_h, own)?
 }
 
 priv fn has_ascii_needle(data: [u8], needle: str) -> bool {

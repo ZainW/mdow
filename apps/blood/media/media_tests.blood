@@ -54,3 +54,68 @@ test "a formula's key is the one the Rust app gives it" {
     assert math_key("\\frac{a}{b} + \\sqrt{2}", 1, 17.6) == "math:1:18:657f9fc94a5ca3e6"
     assert inline_math_key("αβγ ∑", 7, 12.0) == "imath:7:12:5301ef15a9eb387f"
 }
+
+test "a server that never answers times out" {
+    provide { std.sys.Host } {
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/x.png"
+        let started = std.sys.Clock.now()
+        assert fetch(url, 300) is .Err(_)
+        assert std.sys.Clock.now() - started < 5_000_000_000
+    }
+}
+
+/// A red dot beside a blue one, as a PNG file.
+priv fn two_dots() -> Vec<u8> {
+    let made = (try image.png_encode(image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] }))
+    if made is .Ok(png) { png } else { [] }
+}
+
+/// Answers `count` requests as a small web server would: the picture at `/dots.png`, a redirect to
+/// it at `/moved`, and nothing anywhere else.
+priv fn serve(listener: std.os.Fd, count: u64) needs { std.sys.Net } {
+    for _ in 0..count {
+        let .Ok(conn) = (try std.sys.Net.accept(listener)) else { return }
+        let asked = std.bytes.Bytes.new()
+        while !std.text.from_utf8_lossy(asked.view_of()).contains("\r\n\r\n") {
+            let .Ok(n) = (try std.sys.Net.recv(conn, mut asked)) else { break }
+            if n == 0 { break }
+        }
+        let head = std.text.from_utf8_lossy(asked.view_of())
+        let reply = std.bytes.Bytes.new()
+        if head.starts_with("GET /dots.png ") && head.contains("User-Agent: Mdow\r\n") {
+            let png = two_dots()
+            reply.push_str("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${png.len()}\r\nConnection: close\r\n\r\n")
+            reply.push_bytes(png)
+        } else if head.starts_with("GET /moved ") {
+            reply.push_str("HTTP/1.1 302 Found\r\nLocation: /dots.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        } else {
+            reply.push_str("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        }
+        let _ = (try std.sys.Net.send(conn, reply.view_of()))
+        std.sys.Net.close_quiet(move conn)
+    }
+}
+
+test "a picture on the web is fetched, a redirect to it followed, and a missing one fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(server)?}"
+        scope {
+            let serving: std.tasks.Task<(), std.tasks.NoError> = fork { serve(server, 4) }
+            defer { let _ = std.tasks.Task.join<(), std.tasks.NoError>(move serving) }
+            let m = Media {}
+            for path in ["/dots.png", "/moved", "/nothing"] { m.request_image(.Remote("$base$path")) }
+            assert m.jobs.len() == 3 && m.jobs[0].remote()
+            let landed: Vec<Landed> = []
+            let jobs = std.mem.take(mut m.jobs)
+            for job in move jobs { run(move job, mut landed) }
+            assert landed.len() == 3
+            assert landed[0] is .Raster { w: 2, h: 1, rgba, size, .. } && rgba == [255u8, 0, 0, 255, 0, 0, 255, 255] && size == [2.0f32, 1.0]
+            assert landed[1] is .Raster { w: 2, h: 1, .. }
+            assert landed[2] is .Failed(key, why) && key == "url:$base/nothing" && why == "http status: 404"
+        }
+    }
+}

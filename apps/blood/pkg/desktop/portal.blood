@@ -57,7 +57,9 @@ priv fn portal_request(interface: str, method: str, args: [dbus.Value], move ent
     let component: str = ""
     for i in 1..unique.len() {
         let b = unique.byte(i)
-        component.push_byte(if b == '.' { '_' } else { b })
+        if b == '.' { component.push_byte('_') }
+        else if b < 128u8 && (std.text.is_ascii_alnum(b) || b == '_') { component.push_byte(b) }
+        else { fail Error.Protocol }
     }
     let path = "${PORTAL_PATH}/request/$component/$token"
     // Subscribe before making the request: the portal may emit Response before its method reply.

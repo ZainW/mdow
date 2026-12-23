@@ -35,7 +35,7 @@ priv fn event(kind: str, data: str) -> str { "data: {\"type\":\"$kind\",\"data\"
 
 /// Speaks OpenCode's API until it's asked for /quit, and notes each request. A prompt gets the
 /// start of a reply, a shell command to decline and an edit to review; the review's answer ends it.
-priv fn open_code(listener: std.os.Fd, heard: std.sync.Channel<str>) needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn open_code(listener: std.os.Fd, heard: std.sync.Channel<str>) needs { std.sys.Net } {
     let streams = Vec.new_linear<std.os.Fd>()
     loop {
         let got = try companion.testing.accept(listener)
@@ -98,7 +98,7 @@ test "a turn with OpenCode, from opening the panel to an accepted edit" {
         let other = companion.Companion.new(prefs)
         let steps: Vec<(str, bool)> = []
         scope {
-            let server = fork { try open_code(listener, heard) }
+            let server = fork { open_code(listener, heard) }
             let service = fork { provide { std.sys.Env.Fixed(env.clone()), Note(r.landed) } { serve(r.orders, "/notion") } }
             c.toggle(prefs, .Some("/docs/a.md"), .None)
             steps.push(("connects", r.turn(1, mut c, { c => !c.models.stale })))
@@ -401,7 +401,7 @@ test "a server that dies says so, and is started again when asked" {
         let c = companion.Companion.new(prefs)
         let steps: Vec<(str, bool)> = []
         scope {
-            let server = fork { try open_code(listener, heard) }
+            let server = fork { open_code(listener, heard) }
             let service = fork { provide { std.sys.Env.Fixed(env.clone()), Note(r.landed) } { serve(r.orders, "/notion") } }
             c.toggle(prefs, .Some("/docs/a.md"), .None)
             steps.push(("connects", r.turn(1, mut c, { c => !c.models.stale })))

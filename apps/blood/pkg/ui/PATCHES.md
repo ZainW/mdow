@@ -252,10 +252,21 @@ bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the h
 - With two windows open `Runner` woke 60 times a second, as each window has its own connection and only
   one was waited on. The Wayland wait now covers every window's; an app says so with
   `Runner.set_shared_wait(true)` and then sleeps until something happens.
-- `WindowHost.set_app_id` (`blood_ui_set_app_id`): the app id was the window's title in lower case, which
+- `blood_ui_app_takes_quit_key`: Ctrl+Q closed the window in front, not the app, when there were several.
+- `blood_ui_set_app_id`, which `app` declares for itself so that the host's ABI stays as it is: the app id was the window's title in lower case, which
   no launcher entry or window rule can name.
 `View.edit_cursor` marks a custom `on_input` editor as a text field and gives the window the
 caret's local rectangle for input methods. Only the currently focused mark enables composition.
+
+On Wayland, `Window.raise(token)` sends a forwarded XDG activation token to the compositor.
+Pass `""` to request a new token from the last real pointer press or key press, even if it
+occurred in another window. The request uses that window's seat and surface. `Window.activation_token()`
+requests a token for a child launch from the current window's input. If it returns `true`,
+`Shell.on_activation_token(msg)` (or `EV_ACTIVATION_TOKEN` in a raw event loop) signals completion;
+`Window.take_activation_token()` returns the token once, or `None` on denial or a 400 ms timeout.
+One child-launch request can be outstanding per source window. `ui.raise_at`,
+`ui.request_activation_token_at`, and `ui.take_activation_token_at` take `Runner.window_handle(id)`.
+All calls run on the UI thread. The regular Wayland poll delivers replies; no round-trip is used.
 
 ## Looked at, not patched
 

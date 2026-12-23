@@ -73,23 +73,6 @@ pub fn more(g: mdow.Shared, mut s: mdow.App, at: ui.Rect) {
     s.popup = .Some(Popup { menu: move menu, about: .More })
 }
 
-/// `text` as Google's search page takes it.
-fn encode(text: str) -> str {
-    let out = ""
-    let words = data.space.trim(text)
-    for i in 0..words.len() {
-        let b = words.byte(i)
-        let plain = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8 || b == 46u8
-        if plain { out.push_byte(b) } else if b == 32u8 { out.push("+") } else {
-            let hex = "0123456789ABCDEF"
-            out.push("%")
-            out.push_byte(hex.byte((b >> 4u8).to_u64()))
-            out.push_byte(hex.byte((b & 15u8).to_u64()))
-        }
-    }
-    out
-}
-
 /// Does what was picked, or nothing when the menu was only closed.
 pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow.Tx) needs { std.sys.Fs } {
     let .Some(popup) = std.mem.take(mut s.popup) else { return }
@@ -99,7 +82,11 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
         .Reader { code, selected } => match id {
             "code" => if code is .Some(c) { tx.copy_text(c.clone()) }
             "copy" => if selected is .Some(t) { tx.copy_text(t.clone()) }
-            "google" => if selected is .Some(t) { tx.open_url("https://www.google.com/search?q=${encode(t)}") }
+            "google" => if selected is .Some(t) {
+                let url = "https://www.google.com/search?q="
+                std.enc.push_percent(mut url, data.space.trim(t), .Form)
+                tx.open_url(url)
+            }
             "all" => { let _ = s.select_all() }
             _ => {}
         }

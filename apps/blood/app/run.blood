@@ -155,9 +155,13 @@ pub enum Reply {
     Outside(mdow.launch.Launch)
 }
 
-/// Wakes the window's thread: the one part of the host that may be used off it.
+/// The parts of the host the toolkit has no call for. Each may be used off the window's thread.
 pub shareable extern service Wake {
     fn post(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+    /// The id every window opened from now on gives the desktop, which finds the app's name and icon by it.
+    fn name(id: [u8]) -> u64 = "blood_ui_set_app_id"
+    /// Has Ctrl+Q sent on as a key like any other: the host would only close the window in front.
+    fn take_quit_key(on: u64) = "blood_ui_app_takes_quit_key"
 }
 
 /// An event the toolkit has no meaning for, so it only wakes the loop.
@@ -311,7 +315,8 @@ fn run(move g: Shared, opt: Options, fonts: Fonts, door: Option<mdow.launch.Door
     defer r.close()
     r.set_idle_wait_ms(2_147_483_647)
     r.set_shared_wait(true)
-    let _ = ui.WindowHost.set_app_id(std.bytes.of_str(APP_ID).view_of())
+    let _ = Wake.name(std.bytes.of_str(APP_ID).view_of())
+    Wake.take_quit_key(1)
     // The main window first: workers wake the loop through it.
     r.wake_now()
     if !turn(mut r, mut d) || !r.is_open(mdow.windows.MAIN) {

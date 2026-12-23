@@ -29,37 +29,81 @@ priv fn photograph(move key: str, bytes: [u8]) -> Landed {
     }
 }
 
-/// An SVG's pixels at `SCALE`, or as near it as `MAX_PIXELS` allows. Nothing a drawing links to
-/// is read: `svg` takes pictures from `data:` URLs alone, so `dir` has nothing to resolve.
-priv fn raster(move key: str, data: [u8], dir: Option<str>) -> Landed {
-    let _ = dir
-    let found = match (try svg.probe_svg_viewport(data, 0, 0)) {
-        .Ok(v) => v
-        .Err(_) => return .Failed(move key, "SVG data parsing failed")
+/// What a fetch reaches the web through.
+pub bundle Web = { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+
+/// The bytes at `url`, redirects followed, or why there are none. `timeout` is in milliseconds.
+priv fn fetch(url: str, timeout: u64) -> Result<Vec<u8>, str> needs { Web } {
+    let limits = http.ClientTimeout { connect_ms: timeout, headers_ms: timeout, total_ms: timeout, idle_ms: timeout }
+    let named = (try http.ClientRequest.get(url).with_header("User-Agent", "Mdow"))
+    let .Ok(named) = named else { return .Err("bad url $url") }
+    let request = named.with_timeout(limits).with_max_response_bytes(MAX_IMAGE_BYTES)
+    let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    let hops = http.RedirectConfig { allow_https_downgrade: true }
+    let answered = provide { http.DnsLookup } {
+        provide { http.ClientFetch(config) } { (try http.execute_with_redirects(request, hops)) }
     }
-    let lw = found.width.to_f32()
-    let lh = found.height.to_f32()
-    let fit = std.num.min(std.num.min(MAX_PIXELS / (lw * SCALE), MAX_PIXELS / (lh * SCALE)), 1.0)
-    let scale = SCALE * fit
-    let width = std.num.max(std.f32.ceil(lw * scale), 1.0).to_u64()
-    let height = std.num.max(std.f32.ceil(lh * scale), 1.0).to_u64()
-    match (try svg.render(data, width, height)) {
-        .Ok(surface) => .Raster { key, w: surface.width.to_u32(), h: surface.height.to_u32(), rgba: surface.pixels, size: [lw, lh], motion: .None }
-        .Err(_) => .Failed(move key, "The image is empty.")
+    match move answered {
+        .Ok(response) => if response.status >= 400 { .Err("http status: ${response.status}") } else { .Ok(response.body) }
+        .Err(e) => .Err(e.describe())
     }
 }
 
-priv fn fetch(url: str, timeout: u64) -> Result<Vec<u8>, str> needs { std.sys.Net, std.sys.Clock } {
-    let _ = url
-    let _ = timeout
-    .Err("not fetched")
+/// Where STIX Two Math is kept: beside the program, or in the source it was built from.
+pub fn math_font() -> Option<media.tex.MathFont> needs { std.sys.Fs } {
+    let exe = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+    let bin = std.path.parent(exe) ?? "."
+    for assets in [std.path.join(bin, "assets"), std.path.join(bin, "../media/assets"), "media/assets", "apps/blood/media/assets"] {
+        if (try media.tex.MathFont.stix_two_math(assets)) is .Ok(font) { return .Some(font) }
+    }
+    .None
+}
+
+/// Two hex digits of `hex` from byte `i`, or 0 when they aren't there.
+priv fn hex_byte(hex: str, i: u64) -> u8 {
+    if i + 2 > hex.len() || !hex.is_char_boundary(i) || !hex.is_char_boundary(i + 2) { return 0 }
+    let pair = hex[i..i + 2]
+    let digits = if pair.starts_with("+") { pair[1..] } else { pair }
+    if digits.is_empty() { return 0 }
+    let v: u64 = 0
+    for at in 0..digits.len() {
+        let b = digits.byte(at)
+        let d: u64 = if b >= '0' && b <= '9' {
+            (b - '0').to_u64()
+        } else if b >= 'a' && b <= 'f' {
+            (b - 'a').to_u64() + 10
+        } else if b >= 'A' && b <= 'F' {
+            (b - 'A').to_u64() + 10
+        } else {
+            return 0
+        }
+        v = v * 16 + d
+    }
+    v.to_u8()
 }
 
 /// The formula as SVG, and how far it reaches below the baseline in points.
-pub fn math_svg(tex: str, color: str, size: f32, display: bool) -> Result<(str, f32), str> {
-    let _ = tex
-    let _ = color
-    let _ = size
-    let _ = display
-    .Err("No math font")
+pub fn math_svg(font: media.tex.MathFont, tex: str, color: str, size: f32, display: bool) -> Result<(str, f32), str> {
+    let from: u64 = 0
+    while from < color.len() && color.byte(from) == '#' { from += 1 }
+    let hex = color[from..]
+    let set = size.round()
+    let options = media.tex.SvgOptions {
+        font_size_pt: media.tex.Dim.from_i64(set.to_i64())
+        color: media.tex.Color.rgb(hex_byte(hex, 0), hex_byte(hex, 2), hex_byte(hex, 4))
+        display
+    }
+    let source: str = "${media.tex.trim(tex)}"
+    let parsed = (try media.tex.parse(source))
+    let .Ok(ast) = parsed else { return .Err(if parsed is .Err(e) { e.to_str() } else { "" }) }
+    let style: media.tex.MathStyle = if display { .Display } else { .Text }
+    let tree = match (try media.tex.layout(ast, font, style)) {
+        .Ok(t) => t
+        .Err(e) => return .Err(e.to_str())
+    }
+    let depth = tree.depth.to_f32() * set
+    match (try media.tex.render_svg(tree, font, options)) {
+        .Ok(svg) => .Ok((svg, depth))
+        .Err(e) => .Err(e.to_str())
+    }
 }

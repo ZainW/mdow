@@ -1,30 +1,5 @@
 namespace kit.gallery
 
-priv fn capture_fonts(mut sh: ui.Window, fonts: str, icons: str) -> bool needs { ui.WindowHost } {
-    let weights: Vec<str> = ["400", "500", "600", "700"]
-    let mono: Vec<str> = ["400", "500", "700", "700"]
-    let slant: Vec<str> = ["400", "400", "700", "700"]
-    let ok = true
-    for i in 0u8..4u8 {
-        let weight = weights[i.to_u64()]
-        let regular = "${fonts}/Inter-${weight}.ttf"
-        let italic = "${fonts}/Inter-Italic-${weight}.ttf"
-        ok = sh.font(kit.FACE_SANS + i, regular, 0u8) && ok
-        ok = sh.font(kit.FACE_SANS + 4u8 + i, italic, 0u8) && ok
-        ok = sh.font(kit.FACE_SANS + 8u8 + i, regular, 0u8) && ok
-        ok = sh.font_features(kit.FACE_SANS + 8u8 + i, "tnum") && ok
-        ok = sh.font(kit.FACE_SANS + 12u8 + i, italic, 0u8) && ok
-        ok = sh.font_features(kit.FACE_SANS + 12u8 + i, "tnum") && ok
-        ok = sh.font(kit.FACE_MONO + i, "${fonts}/GeistMono-${mono[i.to_u64()]}.ttf", 0u8) && ok
-        ok = sh.font(kit.FACE_MONO + 4u8 + i, "${fonts}/GeistMono-Italic-${slant[i.to_u64()]}.ttf", 0u8) && ok
-    }
-    ok = sh.font(kit.FACE_SERIF, "${fonts}/Charter-Regular.ttf", 0u8) && ok
-    ok = sh.font(kit.FACE_SERIF + 1u8, "${fonts}/Charter-Bold.ttf", 0u8) && ok
-    ok = sh.font(kit.FACE_SERIF + 2u8, "${fonts}/Charter-Italic.ttf", 0u8) && ok
-    ok = sh.font(kit.FACE_SERIF + 3u8, "${fonts}/Charter-BoldItalic.ttf", 0u8) && ok
-    sh.font(kit.FACE_ICONS, icons, 0u8) && ok
-}
-
 priv fn rgb(dark: bool, day: u32, night: u32) -> ui.Color { kit.hex(if dark { night } else { day }) }
 
 /// The reader's initial light and dark surfaces, so these captures can be compared with Rune.
@@ -101,7 +76,7 @@ priv fn quick_open_sample(mut v: ui.View<Msg>, p: kit.Pal) {
         query.focused = true
         v.col("query", ui.Box { pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
             kit.text_edit(mut v, p, "quick-query", kit.Field {
-                label: "Quick Open", icon: .Some(kit.icons.SEARCH), width: 580.0, plain: true, ty: kit.sans(15.0, kit.REGULAR)
+                label: "Quick Open", icon: .Some(kit.icons.SEARCH), width: 580.0, height: 30.75, plain: true, ty: kit.sans(15.0, kit.REGULAR)
             }, query) { move _ => Msg.Nop }
         }
         kit.rule(mut v, p, "line")

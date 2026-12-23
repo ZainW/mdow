@@ -114,7 +114,7 @@ pub fn output(command: std.sys.Command, input: Option<Vec<u8>>, limit: u64, want
     // A background process the command started can hold the pipe open long after it's gone.
     let stdout = rest(mut child, true)
     let stderr = rest(mut child, false)
-    if stdout.is_none() { child.abort() } else { let _ = try child.close_exit() }
+    if stdout.is_none() { child.abort() } else { let _ = (try child.close_exit()).is_ok() }
     let .Some(out) = stdout else { return .None }
     let code: Option<i32> = if exit is .Code { code } { .Some(code.to_i32()) } else { .None }
     .Some(.{ success: code == .Some(0), code, stdout: first(out, limit), stderr: first(stderr ?? [], limit) })
@@ -229,7 +229,7 @@ pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move R
         // Keep draining after start-up so the server never blocks on a full pipe. A timed read
         // looks fifty times a second, so a server that runs is only looked at now and then.
         if told {
-            let _ = try std.tasks.sleep(std.time.millis(250))
+            let _ = (try std.tasks.sleep(std.time.millis(250))).is_ok()
             while open && drain(mut child, mut said, mut open, 0) {}
         } else {
             let _ = drain(mut child, mut said, mut open, WAIT)
@@ -245,7 +245,7 @@ pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move R
             let ended = loop {
                 if running.ended(mut child) is .Some(exit) { break Option.Some(exit) }
                 if std.sys.Clock.now() >= until { break Option<std.sys.Exit>.None }
-                let _ = try child.wait_within(TICK)
+                let _ = (try child.wait_within(TICK)).is_ok()
             }
             if ended is .None {
                 running.set(0)
@@ -280,7 +280,7 @@ pub fn serve(id: u64, binary: str, dirs: Vec<str>, running: Running, on: |move R
 /// `open` is false once it can't say any more.
 priv fn drain(mut child: std.sys.IoChild, mut said: str, mut open: bool, within: u64) -> bool {
     if !open {
-        let _ = try child.wait_within(TICK)
+        let _ = (try child.wait_within(TICK)).is_ok()
         return false
     }
     let got = std.bytes.Bytes.new()
@@ -314,7 +314,7 @@ priv fn last_lines(said: str) -> str {
 
 // MARK: Processes on Linux
 
-pub fn terminate(pid: u32) needs { std.sys.Process } { let _ = try std.sys.Process.kill(pid.to_u64(), 15) }
+pub fn terminate(pid: u32) needs { std.sys.Process } { let _ = (try std.sys.Process.kill(pid.to_u64(), 15)).is_ok() }
 
 pub fn is_executable(path: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(st) && st.kind == .File && (st.mode & 0o111) != 0
@@ -360,12 +360,12 @@ priv fn number(word: str) -> Option<i64> { let n: Option<i64> = try std.num.pars
 
 priv fn record(pid: u32) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let file = pid_file()
-    if data.paths.parent(file) is .Some(dir) { let _ = try std.sys.Fs.make_dir_all(dir) }
-    let _ = try std.sys.write_text(file, "$pid ${std.sys.Process.pid()}")
+    if data.paths.parent(file) is .Some(dir) { let _ = (try std.sys.Fs.make_dir_all(dir)).is_ok() }
+    let _ = (try std.sys.write_text(file, "$pid ${std.sys.Process.pid()}")).is_ok()
 }
 
 priv fn clear(pid: u32) needs { std.sys.Fs, std.sys.Env } {
-    if recorded() is .Some((other, _)) && other == pid.to_i64() { let _ = try std.sys.Fs.remove(pid_file()) }
+    if recorded() is .Some((other, _)) && other == pid.to_i64() { let _ = (try std.sys.Fs.remove(pid_file())).is_ok() }
 }
 
 /// Whether `ps -o ppid=,args=` shows Mdow's server living on without the Mdow (`owner`) that
@@ -385,7 +385,7 @@ priv fn is_orphan(ps: str, owner: Option<i64>) -> bool {
 pub fn stop_orphan() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let .Some((pid, owner)) = recorded() else { return }
     if pid <= 1 { return }
-    let _ = try std.sys.Fs.remove(pid_file())
+    let _ = (try std.sys.Fs.remove(pid_file())).is_ok()
     let .Some(out) = run("/bin/ps", ["-o", "ppid=,args=", "-p", "$pid"], 2_000_000_000, .None) else { return }
     if is_orphan(out, owner) { terminate(pid.to_u32()) }
 }

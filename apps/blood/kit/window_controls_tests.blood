@@ -76,6 +76,24 @@ test "a controlled search field takes program focus, paste, word moves and undo;
     assert !w.a11y.speak(token).contains("sample-token")
 }
 
+test "unhandled native window keys preserve modifiers and auto-repeat" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(380.0, 200.0, "Window keyboard", .Light, ui.SurfaceMode.Headless)
+        assert sh.is_open()
+        defer sh.close()
+        let w = ui.Scene.open<WindowControlMsg>(128, 380.0, 200.0)
+        let s = WindowControls {}
+        let _ = w.step_host_with(s, mut sh, window_draw)
+        assert sh.post_event(ui.engine.EV_KEY, ui.engine.MOD_REPEAT | 2u32, ui.engine.HOST_KEY_ESCAPE, 0)
+        let buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(4, ui.engine.HostEvent {
+            kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64
+        })
+        let ev: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut buf, 0u64, 4u64)
+        assert sh.poll_inputs_with(0u64, mut ev, mut w, mut s, ui.OutlineText {}, window_draw, window_on)
+        assert s.keys == [ui.KeyPress { key: .Escape, mods: ui.Mods { shift: true }, repeat: true }].to_vec()
+    }
+}
+
 test "the tab strip selects on click and reorders through a real captured drag" {
     let (w, s) = (ui.Scene.new<WindowControlMsg>(380.0, 200.0), WindowControls {})
     controls_step(mut w, s)

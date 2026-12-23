@@ -1354,6 +1354,7 @@ _Static_assert(MOD_REPEAT == UI_MOD_REPEAT, "MOD_REPEAT must match UI_MOD_REPEAT
 
 typedef uint32_t xkb_keysym_t;
 extern int blood_linux_app_handles_quit(void) __attribute__((weak));
+static _Atomic bool g_app_takes_quit_key;
 #define XKB_KEY_q 0x71u
 #define XKB_KEY_Q 0x51u
 #define XKB_KEY_f 0x66u
@@ -2538,6 +2539,7 @@ int main(void) {
 #define EV_QUIT 10u
 typedef uint32_t xkb_keysym_t;
 extern int blood_linux_app_handles_quit(void) __attribute__((weak));
+static _Atomic bool g_app_takes_quit_key;
 #define XKB_KEY_q 0x71u
 #define XKB_KEY_Q 0x51u
 #define XKB_KEY_f 0x66u
