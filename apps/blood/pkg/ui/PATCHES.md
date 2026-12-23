@@ -76,6 +76,12 @@ the face with the one helper in `face_style_linux.h`, and the measurer's sized-f
 by the style as well as the file, since one variable file is now several faces. System faces
 (slots 0 to 15) have no style and measure and draw exactly as before.
 
+### A clickable box can show the ring (`routing/projection.blood`)
+
+Tab reaches any node with `on_click`, but `is_focusable_node` knew only `button`s and nodes with
+`on_input`, so a `row` or `stack` that is a control had the keyboard and drew no ring. It counts a
+node with a message too.
+
 ### 4,096 wrapped lines
 
 `MAX_LINES` in `text_linux.c` was 64: a wrapped run stopped drawing after its 64th line. A long
