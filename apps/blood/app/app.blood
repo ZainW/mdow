@@ -195,6 +195,8 @@ pub struct App {
     prefs_revision: u64
     /// The fonts for reading the window has been given, which start as the kit starts them.
     pub faces: Faces = Faces {}
+    /// Its window on the screen has Mdow's fonts.
+    dressed: bool = false
     pub media: media.Media = media.Media.new()
     pub files_filter: kit.TextEdit = kit.TextEdit.new("")
     pub sidebar: mdow.sidebar.State = mdow.sidebar.State.new()

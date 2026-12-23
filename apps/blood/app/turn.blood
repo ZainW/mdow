@@ -18,6 +18,20 @@ priv fn measure(mut r: ui.app.Runner<u64, Event>, mut g: Desk) needs { std.sys.F
     }
 }
 
+/// Gives windows that just opened Mdow's fonts, before anything is drawn or measured in them. False
+/// when a file couldn't be read.
+priv fn dress(mut r: ui.app.Runner<u64, Event>, mut g: Desk) -> bool needs { ui.WindowHost } {
+    for s in mut g.windows {
+        if s.dressed || !r.is_open(s.key) { continue }
+        let ok = false
+        let _ = r.with_window(s.key) { sh => ok = kit.register_fonts(mut sh, g.shared.fonts, g.icons) }
+        if !ok { g.fontless = true; return false }
+        s.dressed = true
+        s.faces = Faces {}
+    }
+    true
+}
+
 /// `ui.app.Runner.next`, except that a handler may touch the outside world. Rust's handlers read
 /// a document the moment it's opened, so the frame that answers a click already shows it; the
 /// toolkit's own loop only takes handlers that can't.
@@ -38,6 +52,7 @@ fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk) -> bool needs { ui.Window
             shell(g, mut r.sh)
             if mode == 1 {
                 r.reconcile_windows()
+                if !dress(mut r, mut g) { clean = true; return false }
                 pump = r.begin_pre_shell()
             } else if mode == 3 {
                 pump = r.finish_shell_change(probe_slot, probe_info)

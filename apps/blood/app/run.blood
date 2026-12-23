@@ -262,23 +262,19 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
     any
 }
 
+priv fn no_fonts() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Couldn’t load Mdow’s fonts.")
+    2
+}
+
 /// One turn after another until the main window closes.
 priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
               orders: std.sync.Channel<companion.service.Order>
-              replies: std.sync.Channel<Reply>, fonts: Fonts, move steps: Vec<mdow.actions.Step>, signals: std.sys.SignalWatcher) -> u8
+              replies: std.sync.Channel<Reply>, move steps: Vec<mdow.actions.Step>, signals: std.sys.SignalWatcher) -> u8
     needs { std.sys.Signals, ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll } {
-    let dressed = Set.new<u64>()
     let next_step: u64 = 0
     let step_at: u64 = 1_000_000_000
     loop {
-        for s in mut d.windows {
-            if !r.is_open(s.key) || !dressed.insert(s.key) { continue }
-            let ok = false
-            let _ = r.with_window(s.key) { sh => ok = kit.register_fonts(mut sh, fonts.dir, fonts.icons) }
-            if !ok { std.sys.Stdio.eprintln("Couldn’t load Mdow’s fonts."); return 2 }
-            s.faces = Faces {}
-            r.invalidate(s.key)
-        }
         r.sample_clock()
         let now = r.now_ns()
         if hear(mut d, replies) { r.invalidate_all() }
@@ -314,7 +310,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         perform(mut d, mut r, jobs)
         if next_step < steps.len() { d.wake = .Some(std.num.min(d.wake ?? step_at, step_at)) }
         if d.quitting { return d.code }
-        if !turn(mut r, mut d) { return 0 }
+        if !turn(mut r, mut d) { return if d.fontless { no_fonts() } else { 0 } }
         if r.open_error_count() != 0 {
             std.sys.Stdio.eprintln("Couldn’t open a window.")
             return 2
@@ -331,6 +327,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     defer { let _ = try signals.close() }
     let d = Desk { shared: move g, perf }
     d.shared.fonts = fonts.dir.clone()
+    d.icons = fonts.icons.clone()
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { d.signals = .Some(fd.raw_fd()) }
     d.open(mdow.windows.MAIN, paths_in(opt.rest, working_folder()))
     if !opt.scene.is_empty() {
@@ -350,7 +347,9 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     Wake.take_quit_key(1)
     // The main window first: workers wake the loop through it.
     r.wake_now()
-    if !turn(mut r, mut d) || !r.is_open(mdow.windows.MAIN) {
+    let opened = turn(mut r, mut d)
+    if d.fontless { return no_fonts() }
+    if !opened || !r.is_open(mdow.windows.MAIN) {
         std.sys.Stdio.eprintln("Couldn’t open a window.")
         return 2
     }
@@ -369,7 +368,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let e = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let service = fork { attend(orders, replies, pages, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }
-        let status = drive(mut d, mut r, jobs, orders, replies, fonts, move steps, signals)
+        let status = drive(mut d, mut r, jobs, orders, replies, move steps, signals)
         d.stop()
         jobs.close()
         orders.close()
