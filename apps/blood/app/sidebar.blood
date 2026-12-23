@@ -19,6 +19,10 @@ pub struct State {
     priv until: f64 = 0.0
     priv group: str = ""
     pub reveal: Option<u64> = .None
+    /// The scrolling list in front, how far down it is and how tall.
+    priv area: ui.Id = ui.Id.none()
+    priv top: f32 = 0.0
+    priv view: f32 = 0.0
 }
 
 pub fn State.new() -> State { State {} }
@@ -84,6 +88,7 @@ pub enum Msg {
     Link(str, ui.Rect)
     Heading(u64, u64)
     Move(u64, ui.KeyIn)
+    Area(ui.Id)
 }
 
 priv fn tab_key(mode: data.prefs.SidebarMode) -> str { "sidebar-${mode.name().lower()}" }
@@ -231,6 +236,10 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
                 tx.blur()
             }
         }
+        .Area(id) => {
+            s.sidebar.area = id
+            s.sidebar.view = 0.0
+        }
         .Menu(path, recent, at) => mdow.popups.file(g, mut s, path, recent, at)
         .Link(link, at) => {
             let menu = kit.PopupMenu.at(at.x, at.y)
@@ -377,10 +386,30 @@ pub fn FilesTree.sync(mut t: FilesTree, root: str, filter: str, doc: Option<str>
 }
 
 pub fn row_style(p: look.Palette, selected: bool) -> ui.Style {
-    let bg = if selected { p.selected } else { ui.Color.clear() }
+    let g = p.on_chrome
     ui.Style {
-        bg: .Some(bg), radius: p.r(6.0)
-        hover_bg: .Some(kit.over(p.hover, bg)), pressed_bg: .Some(kit.over(p.selected, bg))
+        bg: .Some(if selected { g.selected } else { ui.Color.clear() }), radius: p.r(6.0), inherit_hover: true
+        hover_bg: .Some(if selected { g.lit } else { g.hover }), pressed_bg: .Some(if selected { g.held } else { g.pressed })
+    }
+}
+
+/// What a key does while a `pressable` has the keyboard.
+pub struct RowKey { pub key: ui.KeyIn, pub cmd: bool = false, pub msg: mdow.Msg }
+
+/// A row, or a tab, that is one control. The keyboard's ring is drawn just inside its edge, where
+/// the row above and the list's own edge can't cut it: 3 points out from a box 3 points in. `b` is
+/// its face, whose style inherits the hover: the toolkit fills the focused node itself as pressed.
+pub fn pressable(p: look.Palette, key: str, move msg: mdow.Msg, name: str, flags: u8, more: str, b: ui.Box, move keys: Vec<RowKey>,
+    mut v: ui.View<mdow.Msg>, body: |mut ui.View<mdow.Msg>| -> ()) {
+    let ring = v.style(ui.Style { focus_for: v.scope_id().child(key), radius: std.f32.max(p.r(6.0) - 3.0, 0.0) })
+    v.stack(key, ui.Box { w: b.w, h: b.h }) { mut v =>
+        kit.press(mut v, move msg, name, flags, more)
+        for k in move keys { v.on_key(k.key, ui.Mods { cmd: k.cmd }, k.msg) }
+        v.row("in", ui.Box { w: .Fill, ..b }) { mut v => body(mut v) }
+        v.col("ring", ui.Box { h: .Fill, pad: ui.Insets.xy(3.0, 3.0) }) { mut v =>
+            v.rect("at", ui.Box { h: .Fill, style: ring })
+            v.decorative()
+        }
     }
 }
 
@@ -399,14 +428,13 @@ priv fn tabs(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
             }
             let on = mode == s.prefs.sidebar_mode
             let st = v.style(row_style(p, on))
-            v.row(tab_key(mode), ui.Box { h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
-                kit.press(mut v, .Sidebar(.Tab(i, false)), mode.name(), selected(on), "tab")
-                v.on_key(.Left, ui.Mods {}, .Sidebar(.Tab((i + 3) % 4, true)))
-                v.on_key(.Right, ui.Mods {}, .Sidebar(.Tab((i + 1) % 4, true)))
-                v.on_key(.Home, ui.Mods {}, .Sidebar(.Tab(0, true)))
-                v.on_key(.End, ui.Mods {}, .Sidebar(.Tab(3, true)))
-                v.on_key(.Enter, ui.Mods {}, .Sidebar(.Tab(i, true)))
-                v.on_key(.Space, ui.Mods {}, .Sidebar(.Tab(i, true)))
+            let keys: Vec<RowKey> = [
+                RowKey { key: .Left, msg: .Sidebar(.Tab((i + 3) % 4, true)) }, RowKey { key: .Right, msg: .Sidebar(.Tab((i + 1) % 4, true)) }
+                RowKey { key: .Home, msg: .Sidebar(.Tab(0, true)) }, RowKey { key: .End, msg: .Sidebar(.Tab(3, true)) }
+                RowKey { key: .Enter, msg: .Sidebar(.Tab(i, true)) }, RowKey { key: .Space, msg: .Sidebar(.Tab(i, true)) }
+            ]
+            pressable(p, tab_key(mode), .Sidebar(.Tab(i, false)), mode.name(), selected(on), "tab",
+                ui.Box { h: .Fixed(28.0), align: .Center, justify: .Center, style: st }, move keys, mut v) { mut v =>
                 kit.icon(mut v, "icon", glyph, 15.0, if on { p.text } else { p.secondary })
             }
             kit.tip(mut v, s.tips, mode.name(), []) { move act => mdow.Msg.Tip(move act) }
@@ -453,18 +481,34 @@ pub fn note(key: str, label: str, s: mdow.App, p: look.Palette, mut v: ui.View<m
 
 /// The list's origin moves with the wheel. Draw one screen either side too, and
 /// include a jump target before the frame that scrolls it into view.
-pub fn viewport(mut v: ui.View<mdow.Msg>, rows: str) -> (f32, f32) {
+/// The rows to build in the scrolling list just opened, in points from its top: those in view and
+/// three quarters of a view each side. A draw can't ask how far a list is scrolled, so the list
+/// says which node it is, and `drawn` notes that after each frame.
+pub fn viewport(s: mdow.App, mut v: ui.View<mdow.Msg>) -> (f32, f32) {
     let id = v.scope_id()
-    let area = v.rect_of(id)
-    let list = v.rect_of(id.child(rows))
-    let y = if area is .Some(a) && list is .Some(l) { std.f32.max(0.0, a.y - l.y) } else { 0.0 }
-    let h = if area is .Some(a) { a.h } else { v.height() }
-    (std.f32.max(0.0, y - h), y + 2.0 * h)
+    let known = s.sidebar.area == id && s.sidebar.view > 0.0
+    if s.sidebar.area != id { v.tell(.Sidebar(.Area(id))) }
+    let y = if known { s.sidebar.top } else { 0.0 }
+    let h = if known { s.sidebar.view } else { v.height() }
+    (std.f32.max(0.0, y - 0.75 * h), y + 1.75 * h)
+}
+
+/// Notes how far the list in front is scrolled. Whether it needs other rows: it went a quarter of
+/// a view, so there are always some built past its edge.
+pub fn drawn(mut s: mdow.App, w: ui.Scene<mdow.Event>) -> bool {
+    let id = s.sidebar.area
+    if id.is_none() { return false }
+    let .Some(at) = w.rect_of(id) else { return false }
+    let top = w.scroll_of(id)
+    if at.h == s.sidebar.view && std.f32.abs(top - s.sidebar.top) < at.h * 0.25 { return false }
+    s.sidebar.top = top
+    s.sidebar.view = at.h
+    true
 }
 
 @inline
 priv fn rows(s: mdow.App, key: str, n: u64, mut v: ui.View<mdow.Msg>, draw: |u64, mut ui.View<mdow.Msg>| -> ()) {
-    let (top, bottom) = viewport(mut v, key)
+    let (top, bottom) = viewport(s, mut v)
     let start = std.num.min(n, (top / 26.0).to_u64())
     let end = std.num.min(n, (bottom / 26.0).to_u64() + 1)
     let group = v.open_col(key, ui.Box { pad: ui.Insets.xy(if key == "rows" { 0.0 } else { 8.0 }, 0.0) })
@@ -537,8 +581,8 @@ priv fn outline(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
             let ty = kit.sans(12.5, kit.REGULAR)
             let left = 10.0 + depth.to_f32() * 12.0
             let cut = kit.width_of(mut v, h.text, ty) > s.sidebar_width() - left - 24.0
-            v.row("outline-$i", ui.Box { style: st, h: .Fixed(26.0), align: .Center, pad: ui.Insets { left, right: 8.0 } }) { mut v =>
-                kit.press(mut v, .Sidebar(.Heading(pane.id, h.row)), h.text, selected(on), "treeitem, level ${depth + 1}")
+            pressable(p, "outline-$i", .Sidebar(.Heading(pane.id, h.row)), h.text, selected(on), "treeitem, level ${depth + 1}",
+                ui.Box { style: st, h: .Fixed(26.0), align: .Center, pad: ui.Insets { left, right: 8.0 } }, [], mut v) { mut v =>
                 kit.line(mut v, "label", h.text, ty, if on { p.text } else { p.secondary }, .Fill)
             }
             row_input(s, i, if cut { h.text.clone() } else { "" }, "$name#${h.slug}", mut v)
@@ -554,15 +598,19 @@ priv fn recents(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
             let st = v.style(row_style(p, false))
             for i in 0..s.sidebar.recents.len() {
                 let r: view Recent = s.sidebar.recents[i]
-                v.col("recent-$i", ui.Box { style: st, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
-                    kit.press(mut v, .Run(.Open([r.path.clone()])), r.label, 0, r.detail)
-                    v.row("name", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                        kit.icon(mut v, "icon", r.glyph, 13.0, p.tertiary)
-                        kit.line(mut v, "label", r.label, kit.sans(12.5, kit.MEDIUM), p.text, .Fill)
-                    }
-                    v.row("dir", ui.Box { pad: ui.Insets { left: 19.0 } }) { mut v =>
-                        kit.line_middle(mut v, "detail", r.detail, kit.sans(11.0, kit.REGULAR), p.tertiary, s.sidebar_width() - 55.0)
-                    }
+                let (name, dir) = (kit.sans(12.5, kit.MEDIUM), kit.sans(11.0, kit.REGULAR))
+                let b = ui.Box { style: st, h: .Fixed(12.0 + name.line_height() + dir.line_height()), pad: ui.Insets.xy(10.0, 6.0) }
+                pressable(p, "recent-$i", .Run(.Open([r.path.clone()])), r.label, 0, r.detail, b, [], mut v) { mut v =>
+                    // Opened by hand: a closure passed on can't hold others.
+                    let words = v.open_col("words", ui.Box {})
+                    let first = v.open_row("name", ui.Box { gap: 6.0, align: .Center })
+                    kit.icon(mut v, "icon", r.glyph, 13.0, p.tertiary)
+                    kit.line(mut v, "label", r.label, name, p.text, .Fill)
+                    v.end(move first)
+                    let second = v.open_row("dir", ui.Box { pad: ui.Insets { left: 19.0 } })
+                    kit.line_middle(mut v, "detail", r.detail, dir, p.tertiary, s.sidebar_width() - 55.0)
+                    v.end(move second)
+                    v.end(move words)
                 }
                 let help = if g.notion.page_id(r.path).is_some() { r.label.clone() } else { r.path.clone() }
                 row_input(s, i, help, r.path, mut v)
@@ -577,14 +625,20 @@ pub fn field(s: mdow.App, p: look.Palette, search: bool, mut v: ui.View<mdow.Msg
     let key = if search { "search-field" } else { "files-filter" }
     let label = if search { "Search this folder" } else { "Filter documents" }
     let st = v.style(ui.Style {
-        bg: .Some(p.elevated), radius: p.r(6.0), border_w: if edit.focused { 1.0 } else { 0.5 }
-        shadow_dy: 1.0, shadow_blur: 2.0, shadow_alpha: if edit.focused { 0.0 } else { 0.12 }
-        border: .Some(if edit.focused { p.controls().focus } else { p.line })
+        bg: .Some(p.elevated), radius: p.r(6.0), border_w: if edit.focused { 1.0 } else { 0.0 }
+        shadow_dy: 1.0, shadow_blur: 2.0, shadow_alpha: if edit.focused { 0.0 } else { 0.24 }
+        border: .Some(p.controls().focus), hover_bg: if edit.focused { .None } else { .Some(p.on_elevated.hover) }
     })
     v.col("field", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v =>
-        v.row("shell", ui.Box { style: st, pad: ui.Insets { left: 8.0 } }) { mut v =>
-            let width = s.sidebar_width() - 24.0 - (if clear { 28.0 } else { 8.0 })
-            let f = kit.Field { label, width, icon: .Some(kit.icons.SEARCH), plain: true }
+        if !edit.focused {
+            // The hairline is outside the field, half a point wide.
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(7.5, -0.5, s.sidebar_width() - 15.0, 29.0), fill: p.on_chrome.line, radius: p.r(6.0) + 0.5 })
+        }
+        v.row("shell", ui.Box { style: st, pad: ui.Insets { left: 8.0 }, align: .Center }) { mut v =>
+            let width = s.sidebar_width() - 46.0 - (if clear { 28.0 } else { 8.0 })
+            kit.icon(mut v, "icon", kit.icons.SEARCH, 16.0, p.secondary)
+            v.spacer("gap", .Fixed(6.0), .Fixed(28.0))
+            let f = kit.Field { label, width, plain: true }
             if search { mdow.folder_search.field(s, p, f, mut v) }
             else {
                 kit.text_edit_with(mut v, p.kit(), key, f, s.files_filter, |move a| -> mdow.Msg { .Sidebar(.Edit(move a)) }) { mut v =>
@@ -595,12 +649,22 @@ pub fn field(s: mdow.App, p: look.Palette, search: bool, mut v: ui.View<mdow.Msg
                 }
             }
             if clear {
-                let st = v.style(row_style(p, false))
-                v.row("action", ui.Box { style: st, w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
-                    if search { kit.press(mut v, .Search(.Clear), "Clear Search", 0, "") }
-                    else { kit.press(mut v, .Sidebar(.Clear), "Clear Filter", 0, "") }
-                    kit.icon_lit(mut v, "icon", kit.icons.CLOSE, 16.0, p.tertiary, p.text)
+                let does = if search { "Clear Search" } else { "Clear Filter" }
+                let id = v.scope_id().child("action")
+                let g = p.on_elevated
+                // Its face is inside the field's border.
+                let st = v.style(ui.Style { hover_bg: .Some(g.hover), pressed_bg: .Some(g.selected), inherit_hover: true, radius: p.r(5.0), focus_for: id })
+                v.stack("action", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0) }) { mut v =>
+                    kit.press(mut v, if search { .Search(.Clear) } else { .Sidebar(.Clear) }, does, 0, "")
+                    v.col("room", ui.Box { h: .Fill, pad: ui.Insets { top: 1.0, right: 1.0, bottom: 1.0 } }) { mut v =>
+                        v.rect("face", ui.Box { h: .Fill, style: st })
+                        v.decorative()
+                    }
+                    v.row("in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        kit.icon(mut v, "icon", kit.icons.CLOSE, 16.0, p.secondary)
+                    }
                 }
+                kit.tip(mut v, s.tips, does, []) { move act => mdow.Msg.Tip(move act) }
             }
         }
     }
@@ -617,7 +681,8 @@ priv fn tree_input(mut v: ui.View<mdow.Msg>) {
 }
 
 priv fn tree(s: mdow.App, p: look.Palette, m: TreeModel, mut v: ui.View<mdow.Msg>) {
-    v.col("files", ui.Box { h: .Fill }) { mut v =>
+    let ring = v.style(ui.Style { focus_for: v.scope_id().child("files") })
+    v.col("files", ui.Box { h: .Fill, style: ring }) { mut v =>
         kit.say(mut v, "Files", 0, "tree")
         v.scroll("viewport", ui.Box { h: .Fill }) { mut v =>
             rows(s, "rows", m.visible_len(), mut v) { (row: u64, mut v: ui.View<mdow.Msg>) -> () =>
@@ -625,14 +690,16 @@ priv fn tree(s: mdow.App, p: look.Palette, m: TreeModel, mut v: ui.View<mdow.Msg
                 let node: view Node = m.nodes[i]
                 let on = m.selected == .Some(i)
                 let open = m.expanded(i)
-                let st = v.style(row_style(p, on))
+                // A row of the tree only shows the pointer over it.
+                let lit = if on { p.on_chrome.selected } else { p.on_chrome.hover }
+                let st = v.style(ui.Style { hover_bg: .Some(lit), pressed_bg: .Some(lit), ..row_style(p, on) })
                 let left = 8.0 + node.depth.to_f32() * 12.0
                 let ty = kit.sans(12.5, kit.REGULAR)
                 let id = v.scope_id().child(node.entry.path)
                 let cut = kit.width_of(mut v, node.entry.name, ty) > s.sidebar_width() - left - 46.0
-                v.row(node.entry.path, ui.Box { style: st, h: .Fixed(26.0), align: .Center, gap: 6.0, pad: ui.Insets { left, right: 8.0 } }) { mut v =>
-                    let flags = selected(on) | (if open { ui.EXPANDED } else { 0u8 })
-                    kit.press(mut v, .Sidebar(.File(i)), node.entry.name, flags, "treeitem, level ${node.depth + 1}")
+                let flags = selected(on) | (if open { ui.EXPANDED } else { 0u8 })
+                pressable(p, node.entry.path, .Sidebar(.File(i)), node.entry.name, flags, "treeitem, level ${node.depth + 1}",
+                    ui.Box { style: st, h: .Fixed(26.0), align: .Center, gap: 6.0, pad: ui.Insets { left, right: 8.0 } }, [], mut v) { mut v =>
                     let glyph = if !node.entry.dir { kit.icons.DOC } else if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }
                     kit.icon(mut v, "icon", glyph, 16.0, p.tertiary)
                     kit.line(mut v, "label", node.entry.name, ty, if on { p.text } else { p.secondary }, .Fill)
