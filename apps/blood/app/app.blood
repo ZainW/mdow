@@ -196,6 +196,10 @@ pub struct App {
     last_match: Option<(u64, u64, u64)> = .None
     /// Scroll to find's current match once the document's rows are laid out.
     pub reveal_find: bool = false
+    /// What `MDOW_PERF` times until the next frame. See `mdow.perf`.
+    pub timed: str = ""
+    /// How many frames of the window have been read back.
+    pub frames: u64 = 0
     /// The tab last scrolled into the tab strip's view.
     shown_tab: Option<u64> = .None
     pub quick_open: Option<QuickOpen> = .None

@@ -35,6 +35,8 @@ priv struct Ease {
     /// The speed it starts with, against its mean speed.
     slope: f64 = 0.0
     linear: bool = false
+    /// A frame has moved by it: only the first may put its beginning later.
+    seen: bool = false
 }
 
 /// The thumb, under the pointer or held. It shows while either is so and `BAR_HOLD` after, as after
@@ -97,6 +99,8 @@ pub struct Rows {
     /// How far past an edge a drag is, and when it last scrolled the page.
     pull: f32 = 0.0
     pulled: u64 = 0
+    /// Counts the documents shown. What a draw of an earlier one says comes too late.
+    epoch: u64 = 0
 }
 
 /// What the pointer is over: a link by its row, its text there and its place among its links.
@@ -112,7 +116,7 @@ pub enum RowsAct {
     Top
     End
     /// What a frame drew that the list doesn't have yet.
-    Drawn { rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, current: Option<(u32, u32, f32, f32)> }
+    Drawn { epoch: u64, rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, current: Option<(u32, u32, f32, f32)> }
     Pull { far: f32 }
     Bar { y: f32, press: bool, now: u64 }
     BarOver { over: bool }
@@ -220,8 +224,8 @@ pub fn Rows.scroll_end(mut l: kit.Rows) { l.want(.End) }
 
 /// Another document: forgets the rows, their heights and the place.
 pub fn Rows.reset(mut l: kit.Rows) {
-    let (view, node) = (l.view, l.node)
-    l = kit.Rows { view, node }
+    let (view, node, epoch) = (l.view, l.node, l.epoch + 1)
+    l = kit.Rows { view, node, epoch }
 }
 
 /// Eases the page `points` down (up below zero), as a key or a notch of the wheel does. Another
@@ -324,7 +328,7 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
         names: move own, heights: ui.engine.Fenwick.from(std.num.max<u64>(n, 1), 0, heights), known: move known
         version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, bar: l.bar
         node: l.node, texts: l.texts.clone(), across: l.across.clone(), current: l.current
-        under: l.under, over: l.over, pull: l.pull, pulled: l.pulled
+        under: l.under, over: l.over, pull: l.pull, pulled: l.pulled, epoch: l.epoch
     }
     let i = l.row
     while i < l.len() {
@@ -417,13 +421,17 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
         .Key { views, points, now } => { let _ = l.scroll_by(views * l.view + points, now.to_f64() / 1.0e9) }
         .Top => l.scroll_top()
         .End => l.scroll_end()
-        .Drawn { rows, node, texts, across, current } => {
+        .Drawn { epoch, rows, node, texts, across, current } => {
+            if epoch != l.epoch { return }
             if move rows is .Some(named) {
                 // What handlers and frames did since that draw stands.
                 named.bar = l.bar
                 named.pull = l.pull
                 named.under = l.under
                 named.over = l.over
+                named.ask = l.ask
+                named.tries = l.tries
+                named.ease = l.ease
                 l = move named
             }
             l.node = node
@@ -563,13 +571,13 @@ fn Rows.move_on(mut l: kit.Rows, now: u64) -> bool {
     }
     if l.ease is .Some(e) {
         // A clock that isn't this scene's, or a first frame that came late, starts it here.
-        let e = if e.began == 0 || e.began > now || (e.done == 0.0 && now - e.began > 50_000_000) { kit.Ease { began: std.num.max<u64>(now, 1), ..e } } else { e }
+        let e = if e.began == 0 || e.began > now || (!e.seen && now - e.began > 50_000_000) { kit.Ease { began: std.num.max<u64>(now, 1), ..e } } else { e }
         let (reach, over) = e.reach(now)
         let was = l.at()
         l.put(was + units((reach - e.done).to_f32()))
         // At an end of the page there is nowhere left to go.
         let stuck = reach != e.done && l.at() == was && (was == 0 || was >= l.heights.total() - units(l.view))
-        l.ease = if over || stuck { .None } else { .Some(kit.Ease { done: reach, ..e }) }
+        l.ease = if over || stuck { .None } else { .Some(kit.Ease { done: reach, seen: true, ..e }) }
         again = true
     }
     again

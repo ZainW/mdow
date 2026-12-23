@@ -10,13 +10,22 @@ priv fn notion_page_json(id: str, title: str) -> str {
 }
 
 priv layer Workspace(dir: str): notion.api.Transport, notion.ntn.Program needs { std.sys.Fs } {
-    fn find() -> Option<notion.ntn.Ntn> { .None }
-    fn run(_ntn: notion.ntn.Ntn, _args: Vec<str>, _body: Option<str>, _timeout: u64) -> notion.ntn.Output fails { notion.api.Error } {
-        fail .Offline
+    fn find() -> Option<notion.ntn.Ntn> { .Some(notion.ntn.Ntn.new(["fake"], .None)) }
+    fn run(_ntn: notion.ntn.Ntn, args: Vec<str>, _body: Option<str>, _timeout: u64) -> notion.ntn.Output fails { notion.api.Error } {
+        if data.paths.is_file("$dir/offline") { fail .Offline }
+        if args[0] == "login" {
+            assert args[1] == "--no-browser"
+            return notion.ntn.Output { code: .Some(0), stdout: "https://app.notion.com/login?verificationCode=PE7-XCD" }
+        }
+        if !data.paths.is_file("$dir/me") { return notion.ntn.Output { code: .Some(4) } }
+        let json = if args[1] == "/v1/users/me" { r#"{"id":"u","bot":{"workspace_id":"w","workspace_name":"Acme"}}"# }
+            else { r#"{"results":[]}"# }
+        notion.ntn.Output { code: .Some(0), stdout: json }
     }
     fn picture(_url: str) -> Option<Vec<u8>> { .None }
     fn pause(_seconds: u64) { assert false }
     fn send(token: str, path: str, body: Option<str>) -> notion.api.Reply fails { notion.api.Error } {
+        if token == "nonsense" { return notion.api.Reply { status: 401 } }
         assert token == "fixture"
         if data.paths.is_file("$dir/expired") { return notion.api.Reply { status: 401 } }
         let proposal = notion_page_json(PROPOSAL, "Move ingest to queues")
@@ -101,6 +110,59 @@ priv fn NotionWindow.enable(mut w: NotionWindow, on: bool) needs { std.sys.Fs } 
     w.poll()
 }
 
+test "settings_connect_with_it_and_say_which_way_failed" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()), Work.Real } {
+            let w = NotionWindow.open(temp.path(), false)?
+            w.enable(true)
+            w.g.notion.demo_ntn()
+            w.s.sheet = .Some(.Settings)
+            w.g.notion_wanted = true
+            let desk = Desk { shared: move w.g, windows: [move w.s] }
+            let r = Rig.open(move desk, mdow.windows.MAIN, 1100.0, 1600.0, false, .Scale1x, find_fonts()?)?
+            defer r.close()
+            r.frame(0.1)
+            r.frame(1.0)
+            assert r.click("notion-token")
+            r.desk.windows[0].notion_token.replace_text("nonsense")
+            r.frame(0.1)
+            assert r.click("notion-connect")
+            r.frame(0.1)
+            r.frame(0.1)
+            assert r.desk.shared.notion.account().problem == .Some(notion.api.Error.Token.to_string())
+            assert (r.presented("notion-problem") ?? (fail NotFound {})).y > (r.presented("notion-connect") ?? (fail NotFound {})).y
+            std.sys.write_text(temp.join("offline")?, "")?
+            assert r.click("notion-ntn")
+            r.frame(0.1)
+            r.frame(0.1)
+            assert r.desk.shared.notion.account().problem == .Some(notion.api.Error.Offline.to_string())
+            assert (r.presented("notion-problem") ?? (fail NotFound {})).y < (r.presented("notion-connect") ?? (fail NotFound {})).y
+            std.sys.Fs.remove(temp.join("offline")?)?
+            assert r.click("notion-ntn")
+            let replies: Vec<notion.Landed> = []
+            notion.run(r.desk.shared.notion.jobs.remove(0)?, mut replies)
+            r.desk.shared.notion.land(replies.remove(0)?)
+            let _approval = r.desk.shared.notion.jobs.remove(0)?
+            r.frame(0.1)
+            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes).contains("PE7-XCD")
+            assert r.presented("notion-token").is_none()
+            assert r.asked.any({ e => e is .OpenUrl(url) && url.contains("PE7-XCD") })
+            assert r.desk.shared.notion.login_to_open(false).is_none()
+            assert r.click("notion-cancel")
+            r.frame(0.1)
+            std.sys.write_text(temp.join("me")?, "")?
+            assert r.click("notion-ntn")
+            r.frame(0.1)
+            r.frame(0.1)
+            assert r.desk.shared.notion.account().listed
+            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes).contains("Connected to Acme")
+            r.desk.windows[0].watcher.close()
+        }
+    }
+}
+
 test "a_page_is_found_by_title_read_and_brought_up_to_date" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.new()?
@@ -109,7 +171,9 @@ test "a_page_is_found_by_title_read_and_brought_up_to_date" {
             let w = NotionWindow.open(temp.path(), true)?
             let title = "Move ingest to queues"
             assert w.g.notion.titles().get(PROPOSAL) is .Some(page) && page.title == title
-            w.show()
+            w.s.quick_open = .Some(QuickOpen.new(mut w.g.notion, "queues ingest", false))
+            assert mdow.quick_open.items(w.g, w.s, "queues ingest")[0].title == title
+            mdow.quick_open.on(mut w.g, mut w.s, .Choose(0, false), mut w.tx)
             assert w.s.tab().title() == title
             w.read()
             assert w.text().contains("Polling is")
@@ -167,6 +231,7 @@ test "a_page_that_cannot_be_read_says_why" {
         provide { Workspace(temp.path()), Work.Real } {
             let w = NotionWindow.open(temp.path(), true)?
             let url = notion.page_url(HIDDEN)
+            assert mdow.quick_open.items(w.g, w.s, url)[0].title == "Open this Notion page"
             let .Some(link) = notion.Link.parse(url) else { fail NotFound {} }
             let path = w.g.notion.page_path(link.id)
             w.s.show(mut w.g, path)
@@ -272,6 +337,8 @@ test "what_notion_finds_comes_last_and_moves_nothing" {
             let .Some(before) = w.s.quick_open else { fail NotFound {} }
             assert before.waiting() && before.titles.get(TEAM) is .Some(e) && e.title == "Engineering"
             let titles = before.titles.encode()
+            let rows = mdow.quick_open.items(w.g, w.s, "engineering")
+            assert rows[0].title == "Engineering"
             assert w.g.notion.jobs.is_empty()
             w.read()
             let .Some(after) = w.s.quick_open else { fail NotFound {} }
@@ -279,6 +346,9 @@ test "what_notion_finds_comes_last_and_moves_nothing" {
             assert after.titles.get(HIDDEN).is_none()
             let found = w.g.notion.found("engineering") ?? []
             assert found.len() == 1 && found[0].title == "Quarterly plan"
+            let all = mdow.quick_open.items(w.g, w.s, "engineering")
+            for i in 0..rows.len() { assert rows[i].title == all[i].title }
+            assert all.len() == rows.len() + 1 && all[rows.len()].title == "Quarterly plan"
             w.s.watcher.close()
         }
     }
@@ -292,6 +362,7 @@ test "quick_open_tells_notion_nothing_until_it_is_asked_to" {
             let w = NotionWindow.open(temp.path(), true)?
             w.s.run(mut w.g, .QuickOpen, mut w.tx)
             assert !w.g.notion.searchable("e") && w.g.notion.searchable("engin")
+            assert !mdow.quick_open.items(w.g, w.s, "e").any({ item => item.title.starts_with("Search Notion") })
             if w.s.quick_open.take() is .Some(q) {
                 q.query = kit.TextEdit.new("engin")
                 q.query_changed(mut w.g.notion)
@@ -301,7 +372,9 @@ test "quick_open_tells_notion_nothing_until_it_is_asked_to" {
             assert w.s.quick_open is .Some(q) && !q.waiting() && q.titles.get(TEAM).is_some()
             let path = temp.join("queries")?
             assert w.g.notion.jobs.is_empty() && !data.paths.exists(path)
-            w.s.run(mut w.g, .OpenFromNotion, mut w.tx)
+            let items = mdow.quick_open.items(w.g, w.s, "engin")
+            assert items[0].title == "Engineering" && items[items.len() - 1].title == "Search Notion for “engin”"
+            mdow.quick_open.on(mut w.g, mut w.s, .Choose(items.len() - 1, false), mut w.tx)
             assert w.s.quick_open is .Some(q) && q.notion_only && q.query.text == "engin"
             w.poll()
             w.read()
@@ -322,6 +395,9 @@ test "it_is_off_and_out_of_sight_until_turned_on" {
             w.tx.mods = ui.Mods { cmd: true, shift: true }
             assert !w.s.on_key(mut w.g, .Char { ch: 'k' }, mut w.tx)
             assert w.s.quick_open.is_none()
+            for query in ["", "notion", notion.page_url(PROPOSAL)] {
+                assert !mdow.quick_open.items(w.g, w.s, query).any({ i => i.title.contains("Notion") })
+            }
             w.enable(true)
             assert w.s.on_key(mut w.g, .Char { ch: 'k' }, mut w.tx)
             assert w.s.quick_open is .Some(q) && q.notion_only
@@ -389,9 +465,137 @@ test "without_a_connection_quick_open_leads_to_one" {
             w.s.run(mut w.g, .OpenFromNotion, mut w.tx)
             assert w.s.quick_open is .Some(q) && q.notion_only && !q.waiting()
             assert w.g.notion.status() == .Off
-            w.s.run(mut w.g, .ConnectNotion, mut w.tx)
+            assert mdow.quick_open.items(w.g, w.s, "")[0].title == "Connect Notion…"
+            assert mdow.quick_open.items(w.g, w.s, notion.page_url(PROPOSAL))[0].title == "Connect Notion to read this page…"
+            mdow.quick_open.on(mut w.g, mut w.s, .Choose(0, false), mut w.tx)
             assert w.s.quick_open.is_none() && w.g.notion_wanted && w.s.sheet == .Some(.Settings)
             w.s.watcher.close()
+        }
+    }
+}
+
+test "bench_notion_titles" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), true)?
+            let words = ["Ingest", "review", "Weekly", "notes", "plan", "Proposal", "queue", "Q3"]
+            let entries: Vec<notion.library.Entry> = []
+            for i in 0..10000 {
+                entries.push(notion.library.Entry {
+                    id: std.text.fmt_hex_u64(i, 32)
+                    parent: .Some(std.text.fmt_hex_u64(i / 50, 32))
+                    title: "${words[i % 8]} ${words[i / 8 % 8]} ${words[i / 64 % 8]} $i"
+                    edited: i.to_i64() + 1
+                })
+            }
+            let q = QuickOpen.new(mut w.g.notion, "", false)
+            q.titles = notion.library.Library.new()
+            q.titles.add(move entries)
+            assert q.titles.entries().len() == 10000
+            w.s.quick_open = .Some(move q)
+            for query in ["q", "plan", "ingest queue", "nothing here"] {
+                let start = std.sys.Clock.now()
+                let count: u64 = 0
+                for _ in 0..20 { count = std.num.max(count, mdow.quick_open.items(w.g, w.s, query).len()) }
+                let elapsed = std.sys.Clock.now() - start
+                std.sys.Stdio.eprintln("$query: ${elapsed / 20} ns for $count")
+                if query != "nothing here" { assert count > 1 }
+            }
+            w.s.watcher.close()
+        }
+    }
+}
+
+priv fn Rig.words(r: Rig) -> str { std.text.from_utf8_lossy(r.scene.a11y.curr.bytes) }
+
+priv fn Rig.settled(mut r: Rig) needs { ui.WindowHost, std.sys.Fs, Work } { for _ in 0..4 { r.frame(0.5) } }
+
+/// What the page in front says.
+priv fn Rig.reads(r: Rig, text: str) -> bool {
+    if r.state().here().doc is .Some(d) { reader.plain_text(d.doc).contains(text) } else { false }
+}
+
+test "a page is connected to, found, read, brought up to date and kept past an expired token" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()), Work.Real } {
+            let w = NotionWindow.open(temp.path(), false)?
+            w.enable(true)
+            w.s.sheet = .Some(.Settings)
+            w.g.notion_wanted = true
+            let path = w.g.notion.page_path(PROPOSAL)
+            let desk = Desk { shared: move w.g, windows: [move w.s] }
+            let r = Rig.open(move desk, mdow.windows.MAIN, 1100.0, 1600.0, false, .Scale1x, find_fonts()?)?
+            defer r.close()
+            r.settled()
+            assert r.click("notion-token")
+            r.write("fixture")
+            r.frame(0.1)
+            assert r.click("notion-connect")
+            r.settled()
+            assert r.words().contains("Connected to Acme")
+            r.key(.Escape, ui.Mods {})
+            r.settled()
+
+            r.key(.Char { ch: 'k' }, ui.Mods { cmd: true, shift: true })
+            r.settled()
+            assert r.words().contains("Engineering")
+            r.write("ingest")
+            r.settled()
+            assert r.state().quick_open is .Some(q) && q.query.text == "ingest" && !r.words().contains("Engineering")
+            r.key(.Enter, ui.Mods {})
+            r.settled()
+            assert r.reads("Polling is slow") && r.state().tab().title() == "Move ingest to queues"
+            assert r.words().contains("Move ingest to queues") && !r.words().contains("page.md")
+
+            // Changed in Notion and, against advice, in the saved copy too: Notion's stands.
+            std.sys.write_text(temp.join("text")?, "Decided on queues.\n")?
+            std.sys.write_text(path, "# Move ingest to queues\n\nMine.\n")?
+            let _ = r.update { mut g, mut s, mut tx => s.run(mut g, .Reload, mut tx) }
+            r.settled()
+            assert r.reads("Decided on queues") && !r.reads("Mine")
+            assert std.sys.Fs.read_text(path)? == "# Move ingest to queues\n\nDecided on queues.\n"
+
+            std.sys.write_text(temp.join("expired")?, "")?
+            std.sys.write_text(temp.join("text")?, "Shipped.\n")?
+            let _ = r.update { mut g, mut s, mut tx => s.run(mut g, .Reload, mut tx) }
+            r.settled()
+            assert r.desk.shared.notion.status() == .Expired && r.reads("Decided on queues")
+            assert r.state().toasts.text.contains("Connect again in Settings")
+            std.sys.Fs.remove(temp.join("expired")?)?
+            r.desk.shared.notion.connect("fixture")
+            r.settled()
+            let _ = r.update { mut g, mut s, mut tx => s.run(mut g, .Reload, mut tx) }
+            r.settled()
+            assert r.desk.shared.notion.status() == .On && r.reads("Shipped")
+            r.desk.windows[0].watcher.close()
+        }
+    }
+}
+
+test "quitting while a page is on its way leaves the saved one whole" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), true)?
+            w.show()
+            w.read()
+            let path = w.g.notion.page_path(PROPOSAL)
+            let before = std.sys.Fs.read_text(path)?
+            std.sys.write_text(temp.join("text")?, "Never seen.\n")?
+            w.g.notion.read(PROPOSAL, true)
+            let desk = Desk { shared: move w.g, windows: [move w.s] }
+            assert desk.jobs().any({ j => j is .Notion(_) })
+            // The answer comes to a loop that has ended, so nobody lands it.
+            desk.close(mdow.windows.MAIN)
+            desk.stop()
+            assert desk.quitting && desk.shared.notion.status() == .On
+            assert std.sys.Fs.read_text(path)? == before
+            assert std.sys.Fs.list(std.path.parent(path) ?? "")?.len() == 1
         }
     }
 }

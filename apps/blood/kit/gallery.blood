@@ -189,7 +189,11 @@ fn shot(path: str, fonts: str, icons: str, page: u8, picture_path: str, dark: bo
 
 pub fn main() -> u8 {
     let a = provide { std.sys.Host } { std.os.args() }
+    if a.len() == 2 && a[0] == "--time" {
+        return provide { ui.WindowHost, std.sys.Host } { kit.reading.timed(std.num.parse_u64(a[1]) ?? 0) }
+    }
     if a.len() < 3 { return 1 }
+    if a[0] == "--reading" { return provide { ui.WindowHost } { kit.reading.shot(a[1], a[2] == "dark") } }
     if a[0] == "--live" {
         let got = provide { ui.WindowHost, std.sys.SystemStdio } { kit.probe.live(a[1], a[2]) }
         return if got == "no window" { 2 } else { 0 }
