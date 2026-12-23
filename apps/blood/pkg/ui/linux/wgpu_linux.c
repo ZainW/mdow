@@ -1960,8 +1960,9 @@ static float ui_measure_metric_px(FT_Face face, uint8_t what) {
     switch (what) {
         case 'a': return (float)face->ascender * em;
         case 'd': return -(float)face->descender * em;
-        // How far under the middle of a run's box text_linux.c sets its baseline.
-        case 'm': return (float)(face->size->metrics.ascender + face->size->metrics.descender) / 128.0f;
+        // How far under the middle of a run's box text_linux.c sets its baseline, before it goes up
+        // to a whole pixel.
+        case 'm': return (float)(face->ascender + face->descender) * em * 0.5f;
         case 'c': return os2 && os2->version >= 2u ? (float)os2->sCapHeight * em : 0.0f;
         case 'k': return os2 ? (float)os2->yStrikeoutPosition * em : 0.0f;
         case 'K': return os2 ? (float)os2->yStrikeoutSize * em : 0.0f;
