@@ -449,6 +449,33 @@ test "its_login_reads_everything_and_mdow_keeps_no_token" {
     }
 }
 
+// Exercise the live process layer with a test-owned CLI. Never run an installed ntn.
+test "live_ntn" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        provide { std.sys.Env.Fixed(fake(dir)?), ntn.Program.Live, Server(dir.clone()), Script(dir.clone()) } {
+            let proposal = page_json(PROPOSAL, "Move ingest", TEAM)
+            let team = page_json(TEAM, "Engineering", "")
+            std.sys.write_text("$dir/search", "{\"results\":[$proposal,$team]}")?
+            let n = logged_in(dir)?
+            assert n.account().workspace == "Acme" && n.account().pages == 2
+            read_now(mut n)?
+            assert n.reading(PROPOSAL) == .Done
+            n.search("plan")
+            settle(mut n)?
+            assert n.found("plan").is_some()
+            let asked = std.sys.Fs.read_text("$dir/asked")?
+            assert asked.contains("w-1 /v1/search") && asked.contains(r#""query":"plan""#)
+            assert !data.paths.exists("$dir/queries")
+            n.read(HIDDEN, true)
+            settle(mut n)?
+            assert n.reading(HIDDEN) == .Failed(api.Error.Missing.to_string())
+        }
+    }
+}
+
 test "logging_in_waits_for_the_browser_and_can_be_given_up" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.new()?
