@@ -1946,7 +1946,9 @@ priv fn route_final_key<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>
     let native = ui.engine.focused_single_field(w).is_some()
     let field_key = native && (!(ui.edit_key(key, mods) is .Pass) || key is .Char { .. } | .Space | .Escape)
     let plan = ui.input_begin(mut w, ui.Input.Key { key, mods }, d.input_serial)
-    if w.slab.v.decl.window_key && !field_key && !(key is .Tab | .Hotkey { .. })
+    // Plain Tab moves the focus; with Control, Command or Option it's the window's to use.
+    let moves_focus = key is .Tab && !mods.cmd && !mods.ctrl && !mods.opt
+    if w.slab.v.decl.window_key && !field_key && !moves_focus && !(key is .Hotkey { .. })
         && plan is .Ready { need, action: .Done } {
         d.need = d.need.join(need)
         let meta = d.input_meta

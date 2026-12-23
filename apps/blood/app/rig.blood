@@ -122,8 +122,8 @@ pub fn Rig.due(r: Rig) -> Option<u64> {
 }
 
 /// Routes one input through the window.
-pub fn Rig.input(mut r: Rig, move ev: ui.Input, button: ui.Button = ui.Button.Left) needs { std.sys.Fs } {
-    let (router, next) = r.scene.begin_routing(ev, button)
+pub fn Rig.input(mut r: Rig, move ev: ui.Input, button: ui.Button = ui.Button.Left, repeat: bool = false) needs { std.sys.Fs } {
+    let (router, next) = r.scene.begin_routing(ev, button, repeat)
     loop {
         match move next {
             .Done => break
@@ -144,10 +144,10 @@ pub fn Rig.input(mut r: Rig, move ev: ui.Input, button: ui.Button = ui.Button.Le
     }
 }
 
-pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, ui.WindowHost, Work } {
+pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods, repeat: bool = false) needs { std.sys.Fs, ui.WindowHost, Work } {
     if !r.later.is_empty() { r.frame(0.0) }
     r.mods = mods
-    r.input(.Key { key, mods })
+    r.input(.Key { key, mods }, .Left, repeat)
     r.mods = ui.Mods {}
 }
 

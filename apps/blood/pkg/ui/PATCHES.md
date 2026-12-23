@@ -284,6 +284,8 @@ Two tests that pin the size of `Style` say 432 bytes for 424.
 
 `View.on_window_key` is a single fallback for unhandled presses after focused inputs, scoped
 bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the host repeat bit.
+Tab reaches it when Control, Command or Option is held; plain Tab only ever moves the focus.
+`Scene.begin_routing` takes `repeat`, so a test can hold a key.
 
 ## Descriptors, several windows and the app id on Linux (`linux/shell_linux.c`, `wayland_linux.c`, `app/runner.blood`)
 
