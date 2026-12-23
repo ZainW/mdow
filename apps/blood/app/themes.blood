@@ -299,8 +299,8 @@ pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height
                     kit.line(mut v, "text", if lit { consequence(g, s, t.highlighted) } else { "" }, kit.sans(11.5, kit.REGULAR).lh_pt(16.0), p.tertiary, .Fill)
                 }
                 v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
-                    mdow.sheets.button(mut v, p, "themes-cancel", if changes { "Go Back" } else { "Close" }, .Ghost, true, .Themes(.Close))
-                    mdow.sheets.button(mut v, p, "themes-keep", "Keep", .Submit, changes, .Themes(.Keep))
+                    look.button(mut v, p, "themes-cancel", if changes { "Go Back" } else { "Close" }, .Ghost, true, .Themes(.Close))
+                    look.button(mut v, p, "themes-keep", "Keep", .Submit, changes, .Themes(.Keep))
                 }
             }
         }
@@ -346,7 +346,7 @@ priv fn swatches(mut v: ui.View<mdow.Msg>, p: look.Palette, dark: bool, picked: 
                     v.col(swatch_key(dark, item.id), ui.Box { w: .Fixed(118.0), gap: 5.0, pad: ui.Insets.all(4.0), style: st }) { mut v =>
                         kit.press(mut v, .Themes(.Select(dark, i)), item.name, if chosen { ui.CHECKED } else { 0 }, "radio")
                         v.position(i + 1, n)
-                        if chosen { mdow.sheets.ringed(mut v, ui.Rect.new(0.0, 0.0, 118.0, 91.0), p.r(12.0), ui.Color.clear(), 2.0, p.accent) }
+                        if chosen { look.ringed(mut v, ui.Rect.new(0.0, 0.0, 118.0, 91.0), p.r(12.0), ui.Color.clear(), 2.0, p.accent) }
                         // One Tab stop: the arrows walk the rest.
                         if !chosen { v.pointer_only() }
                         swatch(mut v, p, look.named(dark, item.id))

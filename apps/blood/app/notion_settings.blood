@@ -83,9 +83,9 @@ priv fn connected(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, a: noti
     let name = if a.workspace.is_empty() { "Notion" } else { a.workspace.clone() }
     mdow.sheets.rule(mut v, "before-connected", p, width)
     v.row("connected", mdow.sheets.row_box()) { mut v =>
-        let room = width - 44.0 - mdow.sheets.button_width(mut v, "Disconnect")
+        let room = width - 44.0 - look.button_width(mut v, "Disconnect")
         mdow.sheets.setting(mut v, p, "Connected to $name", detail, room)
-        mdow.sheets.button(mut v, p, "notion-disconnect", "Disconnect", .Outline, true, .NotionSettings(.Disconnect))
+        look.button(mut v, p, "notion-disconnect", "Disconnect", .Outline, true, .NotionSettings(.Disconnect))
     }
 }
 
@@ -93,11 +93,11 @@ priv fn ntn_row(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, a: notion
     mdow.sheets.rule(mut v, "before-ntn", p, width)
     if a.code is .Some(code) {
         v.row("login", mdow.sheets.row_box()) { mut v =>
-            let room = width - 52.0 - mdow.sheets.button_width(mut v, "Open Again") - mdow.sheets.button_width(mut v, "Cancel")
+            let room = width - 52.0 - look.button_width(mut v, "Open Again") - look.button_width(mut v, "Cancel")
             mdow.sheets.setting(mut v, p, "Approve the login in your browser", "Check that it shows $code.", room)
             v.row("buttons", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
-                mdow.sheets.button(mut v, p, "notion-open-again", "Open Again", .Outline, true, .NotionSettings(.OpenAgain))
-                mdow.sheets.button(mut v, p, "notion-cancel", "Cancel", .Outline, true, .NotionSettings(.Cancel))
+                look.button(mut v, p, "notion-open-again", "Open Again", .Outline, true, .NotionSettings(.OpenAgain))
+                look.button(mut v, p, "notion-cancel", "Cancel", .Outline, true, .NotionSettings(.Cancel))
             }
         }
         return
@@ -108,9 +108,9 @@ priv fn ntn_row(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, a: notion
     let detail = "Notion’s CLI is on this computer. Mdow uses its login, or opens your browser to log in."
     v.col("ntn", ui.Box { gap: 10.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
         v.row("connect", ui.Box { gap: 16.0, align: .Center }) { mut v =>
-            let room = width - 44.0 - mdow.sheets.button_width(mut v, title)
+            let room = width - 44.0 - look.button_width(mut v, title)
             mdow.sheets.setting(mut v, p, label, detail, room)
-            mdow.sheets.button(mut v, p, "notion-ntn", title, .Default, !connecting, .NotionSettings(.Ntn))
+            look.button(mut v, p, "notion-ntn", title, .Default, !connecting, .NotionSettings(.Ntn))
         }
         if a.trying_ntn && a.problem is .Some(why) { problem(mut v, p, width, why) }
     }
@@ -124,9 +124,9 @@ priv fn saved_row(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, a: noti
     let label = if a.workspace.is_empty() { "Saved pages" } else { "Pages from ${a.workspace}" }
     mdow.sheets.rule(mut v, "before-saved", p, width)
     v.row("saved", mdow.sheets.row_box()) { mut v =>
-        let room = width - 44.0 - mdow.sheets.button_width(mut v, "Delete")
+        let room = width - 44.0 - look.button_width(mut v, "Delete")
         mdow.sheets.setting(mut v, p, label, "Titles, and the pages you opened, are still on this computer.", room)
-        mdow.sheets.button(mut v, p, "notion-delete", "Delete", .Outline, true, .NotionSettings(.Disconnect))
+        look.button(mut v, p, "notion-delete", "Delete", .Outline, true, .NotionSettings(.Disconnect))
     }
 }
 
@@ -143,18 +143,18 @@ priv fn token_row(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, a: noti
     mdow.sheets.rule(mut v, "before-token", p, width)
     v.col("token", ui.Box { gap: 10.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
         v.row("get", ui.Box { gap: 16.0, align: .Center }) { mut v =>
-            let room = width - 44.0 - mdow.sheets.button_width(mut v, "Get a Token…")
+            let room = width - 44.0 - look.button_width(mut v, "Get a Token…")
             mdow.sheets.setting(mut v, p, label, detail, room)
-            mdow.sheets.button(mut v, p, "notion-get-token", "Get a Token…", .Outline, true, .NotionSettings(.GetToken))
+            look.button(mut v, p, "notion-get-token", "Get a Token…", .Outline, true, .NotionSettings(.GetToken))
         }
         v.row("connect", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             let title = if connecting && !by_ntn { "Connecting…" } else { "Connect" }
-            let room = width - 36.0 - mdow.sheets.button_width(mut v, title)
+            let room = width - 36.0 - look.button_width(mut v, title)
             let field = kit.Field { label: "Notion token", placeholder: "Paste the token", width: room }
             let pal = kit.Pal { paper: p.elevated, strong_line: p.line, ..p.kit() }
             kit.secret_input(mut v, pal, FIELD, field, token) { move act => mdow.Msg.NotionSettings(.Edit(move act)) }
             if token.focused { v.key(.Enter, ui.Mods {}, .NotionSettings(.Connect)) }
-            mdow.sheets.button(mut v, p, "notion-connect", title, .Default, !connecting && !token.is_empty(), .NotionSettings(.Connect))
+            look.button(mut v, p, "notion-connect", title, .Default, !connecting && !token.is_empty(), .NotionSettings(.Connect))
         }
         if !by_ntn && a.problem is .Some(why) { problem(mut v, p, width, why) }
     }
