@@ -82,6 +82,10 @@ test "a controlled search field takes program focus, paste, word moves and undo;
     assert s.line.caret == 4 && s.keys.is_empty()
     controls_input(mut w, mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
     assert s.line.text == "one three"
+    // The host sends the space bar as a key.
+    controls_input(mut w, mut s, .Key { key: .Space })
+    assert s.line.text == "one  three" || s.line.text == " one three"
+    controls_input(mut w, mut s, .Key { key: .Backspace })
     controls_input(mut w, mut s, .Key { key: .Escape })
     assert s.keys.len() == 1 && s.keys[0].key is .Escape
     let token = kit.text_edit_id(ui.key("root"), "token")

@@ -53,7 +53,8 @@ test "an editor takes typing, the arrows, a selection and undo" {
     let (w, s) = pad_open()
     assert s.ed.focused
     pad_type(mut w, mut s, "hello")
-    pad_type(mut w, mut s, " world")
+    pad_key(mut w, mut s, .Space, ui.Mods {})
+    pad_type(mut w, mut s, "world")
     assert s.ed.text == "hello world" && s.ed.caret == 11
     pad_key(mut w, mut s, .Left, ui.Mods {})
     assert s.ed.caret == 10 && s.ed.anchor == 10

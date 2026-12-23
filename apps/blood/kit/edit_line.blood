@@ -190,6 +190,8 @@ priv fn line_key(e: TextEdit, k: ui.KeyIn, mods: ui.Mods) -> Option<EditKind> {
     let before = if edge { 0 } else if word && !e.secret { word_before(e.text, e.caret) } else { caret_step(e.text, e.caret, false) }
     let after = if edge { e.text.len() } else if word && !e.secret { word_after(e.text, e.caret) } else { caret_step(e.text, e.caret, true) }
     match k {
+        // The host sends the space bar as a key, and never as text.
+        .Space if !mods.cmd && !mods.ctrl && !mods.opt => put_line(sel, " ", sel.is_empty())
         .Left => go_to(mods.shift, e.anchor, if !mods.shift && !sel.is_empty() && !word && !edge { sel.from } else { before })
         .Right => go_to(mods.shift, e.anchor, if !mods.shift && !sel.is_empty() && !word && !edge { sel.to } else { after })
         .Home => go_to(mods.shift, e.anchor, 0)

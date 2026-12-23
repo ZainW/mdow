@@ -519,6 +519,8 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
                 let by_word = if mac { m.opt } else { m.cmd }
                 let to_edge = mac && m.cmd
                 match k {
+                    // The host sends the space bar as a key, and never as text.
+                    .Space => if m.cmd || m.ctrl || m.opt { .None } else { .Some(.Put { from: sel.from, to: sel.to, text: " ", typed: sel.is_empty() }) }
                     .Enter => if m.cmd || m.ctrl || m.opt { .None } else { .Some(.Put { from: sel.from, to: sel.to, text: "\n", typed: false }) }
                     .Backspace => if !sel.is_empty() { .Some(.Put { from: sel.from, to: sel.to, text: "", typed: false }) } else {
                         let from = if to_edge { line_from } else if by_word { word_before(e.text, caret) } else { caret - (caret - prev_boundary(e.text, caret)) }
