@@ -166,7 +166,8 @@ pub fn Rig.presented(r: Rig, key: str) -> Option<ui.Rect> {
 }
 
 /// Presses the middle of the element with this key. Whether there is one.
-pub fn Rig.click(mut r: Rig, key: str) -> bool needs { std.sys.Fs } {
+pub fn Rig.click(mut r: Rig, key: str) -> bool needs { std.sys.Fs, ui.WindowHost, Work } {
+    if r.scene.needs_routes_step() || !r.later.is_empty() { r.frame(0.0) }
     let .Some(at) = r.presented(key) else { return false }
     let x = at.x + at.w * 0.5
     let y = at.y + at.h * 0.5
