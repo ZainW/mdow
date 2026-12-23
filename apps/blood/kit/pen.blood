@@ -58,7 +58,7 @@ fn RowText.link_at(t: kit.RowText, px: f32, py: f32) -> Option<u32> {
 }
 
 /// Whether there are words at `(px, py)`, rather than the room beside or under them.
-fn RowText.covers(t: kit.RowText, px: f32, py: f32) -> bool { py >= 0.0 && py < t.laid.tall && px >= 0.0 && px <= t.laid.width + 1.0 }
+fn RowText.covers(t: kit.RowText, px: f32, py: f32) -> bool { py >= 0.0 && py < t.laid.tall && px >= 0.0 && px <= t.laid.right + 1.0 }
 
 /// The colours of what lies over a page's texts.
 @derive(Copy)
@@ -205,13 +205,14 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
         hit_ink: pen.ink.hit_ink, current_ink: pen.ink.current_ink
     }
     let id = ui.Id.none()
-    v.col(key, ui.Box { w: .Fixed(if wrap.single { std.num.max<f32>(laid.width, wrap.width) } else { wrap.width }), h: .Fixed(laid.tall) }) { mut v =>
+    v.stack(key, ui.Box { w: .Fixed(if wrap.single { std.num.max<f32>(laid.width, wrap.width) } else { wrap.width }), h: .Fixed(laid.tall) }) { mut v =>
         id = v.scope_id()
         if pen.under is .Link(name, i, link) && name == pen.name && i == index {
             let lit: Vec<kit.Span> = []
             for s in spans { lit.push(if s.link == link + 1u32 { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
             paint_over(mut v, text, lit, ty, color, laid, 0.0, 0.0, over, hits)
         } else { paint_over(mut v, text, spans, ty, color, laid, 0.0, 0.0, over, hits) }
+        objects_of(mut v, spans, laid)
     }
     v.describe(0u8, text)
     id

@@ -70,7 +70,7 @@ fn draw(a: App, mut v: ui.View<Msg>) {
 
 fn one(a: App, k: u64, mut v: ui.View<Msg>) {
     let s: view Side = a.sides[k]
-    kit.rows(mut v, "page", s.list, a.sel, s.names, kit.RowsLook { pane: k, version: s.version, ink: INK }, { i => 30.0 },
+    kit.rows(mut v, "page", s.list, a.sel, s.names, kit.RowsLook { pane: k, version: s.version, ink: INK }, { _ => 30.0 },
         { i => pieces(s.blocks[i]) }, { move act => Msg.Page(k, move act) }, { mut v, mut pen, l, i => draw_block(mut v, mut pen, l, s.blocks[i]) })
 }
 
@@ -307,6 +307,13 @@ test "select all copies rows that were never on screen" {
     let lines: u64 = 1
     for i in 0..text.len() { if text.byte(i) == 10u8 { lines += 1 } }
     assert lines == 11_000
+}
+
+test "select all reaches the first and last rows' text when they have none or it isn't copied" {
+    let r = rig([side_of(["", "One.", "", "Two.", ""])], 600.0)
+    r.a.sel.select_all(0)
+    let _ = r.settle()
+    assert r.a.sel.text() == "One.\n\nTwo."
 }
 
 test "a drag keeps the rows it scrolls past, and goes on past an edge" {
