@@ -20,7 +20,7 @@ pub enum Landed {
 
 /// Takes what the desk's windows have asked for since the last call.
 fn Desk.jobs(mut d: Desk) -> Vec<Job> {
-    let out: Vec<Job> = []
+    let out = std.mem.take(mut d.leaving)
     for s in mut d.windows {
         let key = s.key
         let media = std.mem.take(mut s.media.jobs)

@@ -93,7 +93,7 @@ priv fn rows(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, widths: [f32]
     let faint = v.style(ui.Style { bg: .Some(p.line) })
     for r in 0..t.rows.len() + 1 {
         if r == 0 && t.head.is_empty() { continue }
-        v.col_ix(r, ui.Box {}) { mut v =>
+        v.stack_ix(r, ui.Box {}) { mut v =>
             v.row("cells", ui.Box {}) { mut v =>
                 for i in 0..count {
                     v.col_ix(i, ui.Box { w: .Fixed(widths[i]), pad: ui.Insets { left: side(i > 0), right: side(i + 1 < count), top: 7.0, bottom: 7.0 } }) { mut v =>
@@ -112,8 +112,13 @@ priv fn rows(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, widths: [f32]
                     }
                 }
             }
-            if r == 0 { reader.blocks.slab(mut v, "edge", .Fill, .Fixed(1.0), strong) }
-            else if r < t.rows.len() { reader.blocks.slab(mut v, "edge", .Fill, .Fixed(0.5), faint) }
+            // The line under a row lies on it, taking no room.
+            if r < t.rows.len() || r == 0 {
+                v.col("foot", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                    if r == 0 { reader.blocks.slab(mut v, "edge", .Fill, .Fixed(1.0), strong) }
+                    else { reader.blocks.slab(mut v, "edge", .Fill, .Fixed(0.5), faint) }
+                }
+            }
         }
     }
 }

@@ -136,6 +136,9 @@ fn Selection.span(s: kit.Selection, pane: u64, l: kit.Rows) -> Option<(kit.Point
     if point_before(lo, hi) { .Some((lo, hi)) } else { .None }
 }
 
+/// What is selected of list `pane`, first place and last, each as the row, the text in it and the byte.
+pub fn Selection.ends(s: kit.Selection, pane: u64, l: kit.Rows) -> Option<((u64, u32, u32), (u64, u32, u32))> { if s.span(pane, l) is .Some((a, b)) { .Some(((a.row, a.text, a.at), (b.row, b.text, b.at))) } else { .None } }
+
 /// The bytes of text `index` of row `row`, `len` long, that `span` covers.
 fn covered(span: Option<(kit.Point, kit.Point)>, row: u64, index: u32, len: u64) -> kit.Range {
     let .Some((lo, hi)) = span else { return kit.Range {} }

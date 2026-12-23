@@ -42,10 +42,30 @@ pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) 
     for x in [st.size, st.line, st.column] { sizing = (sizing ^ x.to_bits().to_u64()).wrapping_mul(0x100000001B3) }
     let each = if d.doc.blocks.len() > ESTIMATED_ROWS { average_height(d, st) } else { 0.0 }
     let look = kit.RowsLook { pane: page.pane, version: d.version, sizing, label: d.title(), ink }
+    // All of a document is copied as its text, with what's folded away and drawn as pictures.
+    let whole = whole_from(d.doc, page)
     kit.rows(mut v, scroll_key(page.pane), page.list, page.selection, d.rows, look,
         |i| if each > 0.0 { each } else { row_estimate(d, i, st) },
-        |i| pieces(d, page.media, st, p.id, i), said_by_list,
+        |i| if whole.is_none() { pieces(d, page.media, st, p.id, i) } else if whole == .Some(i) { [kit.Piece { text: plain_text(d.doc) }] } else { [] }, said_by_list,
         |mut v, mut pen, list, i| row(d, page, i, side, st, p, list, mut pen, mut v))
+}
+
+/// The row a selection of the whole document starts in, if all of it is selected.
+priv fn whole_from(d: doc.Doc, page: Page) -> Option<u64> {
+    let .Some((from, to)) = page.selection.ends(page.pane, page.list) else { return .None }
+    let end = (to.0, to.2.to_u64())
+    let start = from.0
+    if to.0 >= d.blocks.len() {
+        // Select All: from the first row to past the last.
+        let i = d.blocks.len()
+        while i > 0 && end.0 >= d.blocks.len() {
+            i -= 1
+            let texts = row_texts(d.blocks[i])
+            if !texts.is_empty() { end = (i, texts[texts.len() - 1].len()) }
+        }
+        while start < end.0 && row_texts(d.blocks[start]).is_empty() { start += 1 }
+    }
+    if whole_document(d, (start, from.2.to_u64()), end) { .Some(start) } else { .None }
 }
 
 /// What the list has to say, as a message.

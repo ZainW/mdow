@@ -244,6 +244,19 @@ past the top or leading edge. Layout, pointer hit testing and accessibility all 
 `View.on_window_key` is a single fallback for unhandled presses after focused inputs, scoped
 bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the host repeat bit.
 
+## Descriptors, several windows and the app id on Linux (`linux/shell_linux.c`, `wayland_linux.c`, `app/runner.blood`)
+
+- `blood_ui_watch_fd` returned 0, so `Shell.fd` fell back to waking the app every 4 ms, and each wake
+  drew a frame: an app that watches one folder used 5% of a core at rest. A thread now sleeps in epoll
+  on the descriptors and wakes the window that asked. Same contract as the Mac's.
+- With two windows open `Runner` woke 60 times a second, as each window has its own connection and only
+  one was waited on. The Wayland wait now covers every window's; an app says so with
+  `Runner.set_shared_wait(true)` and then sleeps until something happens.
+- `WindowHost.set_app_id` (`blood_ui_set_app_id`): the app id was the window's title in lower case, which
+  no launcher entry or window rule can name.
+`View.edit_cursor` marks a custom `on_input` editor as a text field and gives the window the
+caret's local rectangle for input methods. Only the currently focused mark enables composition.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't

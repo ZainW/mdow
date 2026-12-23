@@ -372,7 +372,6 @@ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_
     cs->sel_offer = NULL;
     cs->sel_mime[0] = '\0';
     cs->sel_rank = 0;
-    wl_clip_clear_pend(cs);
     if (id) {
         cs->sel_offer = id;
         (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank, NULL);
@@ -1119,7 +1118,8 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     if (!s->xdg_top) goto fail;
     xdg_toplevel_add_listener(s->xdg_top, &top_l, s);
     char app_id[256];
-    app_id_of(s->title, app_id, sizeof(app_id));
+    if (linux_app_id()[0]) snprintf(app_id, sizeof(app_id), "%s", linux_app_id());
+    else app_id_of(s->title, app_id, sizeof(app_id));
     xdg_toplevel_set_title(s->xdg_top, s->title);
     if (blood_linux_window_opened) blood_linux_window_opened(s->xdg_top, NULL, 0);
     else xdg_toplevel_set_app_id(s->xdg_top, app_id);
@@ -1201,12 +1201,13 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, int timeout) {
         int ms = (int)((remaining + 999999uLL) / 1000000uLL);
         if (ms < timeout) timeout = ms;
     }
-    struct pollfd pfds[3] = {
+    struct pollfd pfds[3u + 2u * UI_MAX_WINDOWS] = {
         { .fd = wl_display_get_fd(s->wl_dpy), .events = wl_events },
         { .fd = s->wake_fds[0], .events = POLLIN },
         { .fd = drop_fd, .events = POLLIN },
     };
-    int n = poll(pfds, 3u, timeout);
+    nfds_t peers = linux_peers(s, &pfds[3], &timeout);
+    int n = poll(pfds, 3u + peers, timeout);
     if (n < 0) {
         wl_display_cancel_read(s->wl_dpy);
         return errno == EINTR;
