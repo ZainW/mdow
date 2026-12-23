@@ -1163,7 +1163,7 @@ priv fn ll_band_place(mut base: ui.engine.LayerBand, mut ov: ui.engine.LayerBand
 
 @budget(max_heap_allocs: 0)
 priv fn ll_surface_reach(st: ui.Style, at: ui.Rect, alpha: f32, draw_focus: bool, has_body: bool) -> ui.Rect {
-    let reach = if draw_focus { at.inset(-ui.engine.FOCUS_OUTSET) } else { at }
+    let reach = if draw_focus { at.inset(-ui.engine.FOCUS_ROOM) } else { at }
     let is_glass = !(st.glass is ui.Glass.Flat) || (st.glass_rim is .Some(_))
     if has_body && !st.vibrancy && st.gradient is .None && !is_glass {
         let sblur_raw = st.shadow_blur
