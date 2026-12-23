@@ -73,6 +73,7 @@ fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk) -> bool needs { ui.Window
                 let id = r.slot_id(slot)
                 let leased = r.take_slot(slot)
                 if move leased is .Some(w) {
+                    if g.find(id) is .Some(i) { g.windows[i].set_faces(mut w.sh, g.shared.fonts) }
                     defer r.restore_slot(slot, move w)
                     draw(id, g, mut w.session.scene.draft)
                 }

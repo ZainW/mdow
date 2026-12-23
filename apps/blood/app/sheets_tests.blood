@@ -143,6 +143,8 @@ test "a font menu keeps its highlight until Return" {
         r.settings_key(.Enter)
         assert r.state().popup.is_none()
         assert r.desk.shared.prefs.get().body_font == .Inter
+        // The window is drawn with it at once.
+        assert r.state().faces.body == .Inter
         assert r.state().sheet == .Some(.Settings)
     }
 }
