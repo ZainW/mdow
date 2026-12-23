@@ -400,3 +400,19 @@ test "the thumb takes the page with it" {
     let _ = r.settle()
     assert r.a.sides[0].list.visible().1 == 100
 }
+
+priv enum ScopedMsg { Inner(u64) }
+
+test "what a view tells inside a scope reaches the app wrapped" {
+    let w = ui.Scene.new<ScopedMsg>(100.0, 100.0)
+    let heard: Vec<u64> = []
+    let draw: u64 = 0
+    let _ = w.step_with(draw, mut ui.FakeShell {}, ui.OutlineText {}) { _, mut v =>
+        v.scope("inner", |move n: u64| -> ScopedMsg { .Inner(n) }) { mut v =>
+            v.rect("r", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0) })
+            v.tell(7u64)
+        }
+    }
+    for l in w.later { if l.msg is .Inner(n) { heard.push(n) } }
+    assert heard == [7u64]
+}

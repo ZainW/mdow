@@ -1416,6 +1416,8 @@ pub fn View.scope<Msg, Child>(
     let child_consumed = child.request_consumed
     let child_input_reply = child.input_reply
     let child_last_closed = child.last_closed
+    let child_told = move child.told
+    child.told = []
     was_probe = entry_probe || child_consumed || child.request is .Some(_) || v.request is .Some(_) || child.drag_request is .Some(_) || v.drag_request is .Some(_)
         || child.input_request is .Some(_) || v.input_request is .Some(_)
     scope_restore_buffers<Msg, Child>(mut v, mut child, start_nodes, start_open, start_scopes, saved_ord, had_reply, false)
@@ -1427,8 +1429,11 @@ pub fn View.scope<Msg, Child>(
             has_reply = true
         }
     }
+    // What was told goes last, by the one call of `wrap` an inline function may make.
+    let own = child_msgs.len()
+    for t in move child_told { child_msgs.push(move t) }
     if !child_msgs.is_empty() {
-        let msg_count = if has_reply { child_msgs.len() - 1 } else { child_msgs.len() }
+        let msg_count = if has_reply { own - 1 } else { own }
         if msg_count > 0 {
             require_msg_count(msg_base, msg_count)
             let base_u32 = msg_base.to_u32()
@@ -1440,7 +1445,9 @@ pub fn View.scope<Msg, Child>(
         let i: u64 = 0
         for cm in move child_msgs {
             let wrapped = wrap(move cm)
-            if has_reply && i == msg_count {
+            if i >= own {
+                v.told.push(move wrapped)
+            } else if has_reply && i == msg_count {
                 v.reply = .Some(move wrapped)
             } else {
                 v.msgs.push(move wrapped)
