@@ -124,9 +124,11 @@ pub fn split_pane<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, ratio: f32, li
     first: (mut ui.View<Msg>) -> (), second: (mut ui.View<Msg>) -> ()) {
     let at = clamp(ratio, limits.min, limits.max) * limits.points
     v.stack(key, ui.Box { h: .Fill }) { mut v =>
-        v.row("panes", ui.Box { h: .Fill }) { mut v =>
-            v.col("first", ui.Box { w: .Fixed(at), h: .Fill }) { mut v => first(mut v) }
-            v.col("second", ui.Box { w: .Fixed(limits.points - at), h: .Fill }) { mut v => second(mut v) }
+        // The line between them has a point of its own.
+        let room = std.num.max<f32>(limits.points - 1.0, 0.0) * clamp(ratio, limits.min, limits.max)
+        v.row("panes", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+            v.col("first", ui.Box { w: .Fixed(room), h: .Fill }) { mut v => first(mut v) }
+            v.col("second", ui.Box { w: .Fixed(std.num.max<f32>(limits.points - 1.0 - room, 0.0)), h: .Fill }) { mut v => second(mut v) }
         }
         v.row("split-handle-track", ui.Box { h: .Fill, pad: ui.Insets { left: std.num.max<f32>(at - 3.5, 0.0) } }) { mut v =>
             panel_edge(mut v, p, "split-handle", ratio,

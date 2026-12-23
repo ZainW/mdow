@@ -72,7 +72,8 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
                 // Drawn from a whole pixel, as the letters are, so a line under them stays one pixel.
                 let y = pt(l.heights.top(i) - l.heights.top(top) - within)
                 pen.top = y
-                let nudge = v.style(ui.Style { offset_y: std.f32.round(y * scale) / scale - y })
+                // Half a pixel goes down, over the page's top too, where `round` would go up.
+                let nudge = v.style(ui.Style { offset_y: std.f32.floor(y * scale + 0.5) / scale - y })
                 v.col_ix(l.names[i].to_u64(), ui.Box { w: .Fill, h: .Hug, style: nudge }) { mut v => row(mut v, mut pen, kept, i) }
                 for t in move pen.texts { texts.push(move t) }
                 for a in pen.across { across.push(a) }
