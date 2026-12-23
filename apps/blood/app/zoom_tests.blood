@@ -46,8 +46,10 @@ test "pictures_open_large_step_and_close" {
         let r = with_pictures(dir, "# Pictures\n\n![A](a.svg)\n\nBetween.\n\n![B](b.svg)\n\n[![Linked](a.svg)](https://example.com)\n")?
         defer r.close()
         let (a, b) = (r.picture(1), r.picture(3))
-        // A linked picture follows its link instead.
-        assert r.presented(a.id()).is_some()
+        let at = r.presented(a.id()) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        r.pointer_move(at.x + at.w * 0.5, at.y + at.h * 0.5)
+        r.frame(1.0 / 60.0)
+        assert mdow.frame.cursor(r.scene, r.state()) == ui.PointerCursor.Pointer
         r.enlarge(a)
         assert r.presented(kit.IMAGE_ZOOM_KEY).is_some()
         // Its place in the page is kept.
@@ -160,5 +162,25 @@ test "escape_closes_an_opened_picture_before_what_is_under_it" {
         r.frame(1.0 / 60.0)
         r.key(.Escape, ui.Mods {})
         assert r.state().zoomed == .None && r.state().find.is_some()
+    }
+}
+
+test "a_closed_picture_gets_the_focus_back" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = with_pictures(dir, "# A\n\n![Chart](a.svg)\n")?
+        defer r.close()
+        let z = r.picture(1)
+        let id = z.id()
+        r.update { mut _, mut _, mut tx => tx.focus(id, true) }
+        r.frame(1.0 / 60.0)
+        r.tap(.Enter)
+        assert r.state().zoomed == .Some(z)
+        r.tap(.Escape)
+        assert r.state().zoomed == .None
+        // Return opens it again.
+        r.tap(.Enter)
+        assert r.state().zoomed == .Some(z)
     }
 }

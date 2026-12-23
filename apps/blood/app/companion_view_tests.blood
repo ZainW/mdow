@@ -291,3 +291,26 @@ test "the_sidebar_gives_way_to_the_companion_in_a_narrow_window" {
         assert r.state().prefs.sidebar_width == 420.0
     }
 }
+
+test "the_pointer_is_a_hand_over_a_link_in_a_reply_and_a_bar_over_its_words" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.companion_panel.follow = true }
+        r.frame(0.1)
+        // Down the replies, a point at a time: words, and the links in them.
+        let shapes = Set.new<ui.PointerCursor>()
+        let list = r.presented("companion-scroll") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let y = list.y + 2.0
+        while y < list.y + list.h {
+            let x = list.x + 20.0
+            while x < list.x + list.w {
+                r.pointer_move(x, y)
+                let _ = shapes.insert(mdow.frame.cursor(r.scene, r.state()))
+                x += 24.0
+            }
+            y += 10.0
+        }
+        assert shapes.contains(.Pointer) && shapes.contains(.Text) && shapes.contains(.Default)
+    }
+}
