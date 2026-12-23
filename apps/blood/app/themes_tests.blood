@@ -228,6 +228,18 @@ test "a formula never shows its source between two themes" {
     }
 }
 
+test "connecting Notion takes the picker down" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 800.0, .Scale1x, [])?
+        defer r.close()
+        r.update { mut g, mut s, mut tx => s.run(mut g, .Themes, mut tx) }
+        r.frame(0.1)
+        assert r.state().themes.is_some()
+        r.update { mut g, mut s, mut tx => s.run(mut g, .ConnectNotion, mut tx) }
+        assert r.state().themes.is_none() && r.state().sheet == .Some(.Settings)
+    }
+}
+
 test "Tab goes from the search past the themes to the buttons" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let r = settings_rig(false, 1100.0, 800.0, .Scale1x, [])?
