@@ -25,6 +25,8 @@ pub struct RowsLook {
     pub sizing: u64 = 0
     /// What a screen reader calls it.
     pub label: str = ""
+    /// What it is, where that isn't a list ("document").
+    pub kind: str = ""
     /// Rows show the pointer is over them (`Rows.over`): crossing into another draws again.
     pub rows_light: bool = false
     pub ink: kit.PageInk
@@ -64,6 +66,7 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
         v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             node = v.scope_id()
             if !look.label.is_empty() { v.name(look.label) }
+            if !look.kind.is_empty() { v.describe(0u8, look.kind) }
             for i in first..end {
                 let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under, fresh, top: 0.0, view, scale }
                 // Drawn from a whole pixel, as the letters are, so a line under them stays one pixel.

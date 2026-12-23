@@ -158,8 +158,8 @@ priv const STRIP: f32 = 14.0
 priv const THUMB_LEAST: f32 = 24.0
 priv const BAR_EDGE: f32 = 2.0
 priv const BAR_HOLD: u64 = 750_000_000
-/// How far past each edge of the view rows are built.
-const OVER: f32 = 300.0
+/// How far past each edge of a view `view` high rows are built: about as far as Rune's lists do.
+fn beyond(view: f32) -> f32 { view * 0.7 }
 /// The most frames an ask waits.
 priv const TRIES: u32 = 12u32
 
@@ -409,9 +409,9 @@ fn Rows.built(l: kit.Rows, row: u64, within: i64, view: f32) -> (u64, u64) {
     if n == 0 { return (0, 0) }
     let at = l.heights.top(row) + within
     let first = row
-    while first > 0 && l.heights.top(first) > at - units(OVER) { first -= 1 }
+    while first > 0 && l.heights.top(first) > at - units(beyond(view)) { first -= 1 }
     let end = row + 1
-    while end < n && l.heights.top(end) < at + units(view + OVER) { end += 1 }
+    while end < n && l.heights.top(end) < at + units(view + beyond(view)) { end += 1 }
     (first, end)
 }
 
