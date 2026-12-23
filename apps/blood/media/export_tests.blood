@@ -46,3 +46,76 @@ test "relative_images_resolve_against_the_document" {
         assert made.contains("src=\"file:///docs/img/a%20b.png\"")
     }
 }
+
+/// What rune-mermaid's `fmt_num` writes for each of these, as its own code gave them
+/// (`~/.cache/mdow-blood-parity/scratch/media/svgnum`): the bits of an `f32`, and its text.
+priv const NUMBERS: [(u32, str); 48] = [
+    (0x00000000, "0"), (0x80000000, "0"), (0x3f800000, "1"), (0xbf800000, "-1"),
+    (0x3b83126f, "0"), (0xbb83126f, "0"), (0x3ba3d70a, "0.01"), (0x3c75c28f, "0.02"),
+    (0x3e000000, "0.13"), (0x3ec00000, "0.38"), (0x402b3333, "2.68"), (0x4145851f, "12.35"),
+    (0x42c7fd71, "100"), (0x42c80000, "100"), (0x449a5000, "1234.5"), (0x449a51ec, "1234.56"),
+    (0x449a5225, "1234.57"), (0xc0490fd0, "-3.14"), (0x3dcccccd, "0.1"), (0x3e800000, "0.25"),
+    (0x3e99999a, "0.3"), (0x3f7fbe77, "1"), (0x3f7ff972, "1"), (0x3f800150, "1"),
+    (0x40f00000, "7.5"), (0x41833333, "16.4"), (0x442a0000, "680"), (0x4151eb85, "13.12"),
+    (0x4e6e6b28, "1000000000"), (0x7f7fc99e, "inf"), (0xcbbebc20, "-25000000"), (0x47f12064, "123456.78"),
+    (0x3c23d70a, "0.01"), (0x3f7d70a4, "0.99"), (0x40b1999a, "5.55"), (0x40b170a4, "5.55"),
+    (0x40b1c28f, "5.56"), (0x3089705f, "0"), (0x7fc00000, "0"), (0x7f800000, "0"),
+    (0xff800000, "0"), (0x42055555, "33.33"), (0x42855555, "66.67"), (0x3effffff, "0.5"),
+    (0x3f80a3d7, "1.01"), (0x3f81eb85, "1.02"), (0x4104cccd, "8.3"), (0x411e064f, "9.88"),
+]
+
+/// The same for `fmt_alpha`.
+priv const ALPHAS: [(u32, str); 15] = [
+    (0x00000000, "0"), (0x3a83126f, "0.001"), (0x39d1b717, "0"), (0x3a03126f, "0.001"),
+    (0x3d8f5c29, "0.07"), (0x3db851ec, "0.09"), (0x3e800000, "0.25"), (0x3eaaa64c, "0.333"),
+    (0x3f000000, "0.5"), (0x3f2aa64c, "0.667"), (0x3f7f9724, "0.998"), (0x3f7f9db2, "0.999"),
+    (0x3f7fbe77, "0.999"), (0x3f7fd8ae, "0.999"), (0x3f800000, "1"),
+]
+
+/// And for `push_paint_attr`: a colour's four parts, and the attributes it becomes.
+priv const PAINTS: [([u32; 4], str); 10] = [
+    ([0x00000000, 0x00000000, 0x00000000, 0x3f800000], "fill=\"#000000\""),
+    ([0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000], "fill=\"#ffffff\""),
+    ([0x3c2c8dcc, 0x3c3b5599, 0x3c5c065c, 0x3f800000], "fill=\"#1a1c1f\""),
+    ([0x3f000000, 0x3e800000, 0x3e000000, 0x3f000000], "fill=\"#bc8963\" fill-opacity=\"0.5\""),
+    ([0x3e4ccccd, 0x3ecccccd, 0x3f19999a, 0x3d8f5c29], "fill=\"#7caacb\" fill-opacity=\"0.07\""),
+    ([0x3fc00000, 0xbe4ccccd, 0x3b4d2e1c, 0x3f7fdf3b], "fill=\"#ff000a\""),
+    ([0x3b4b295f, 0x3b51b717, 0x3f666666, 0x3851b717], "fill=\"none\""),
+    ([0x3f5cf5e9, 0x3f5f1a8c, 0x3f6387a3, 0x3eaa7efa], "fill=\"#eff0f2\" fill-opacity=\"0.333\""),
+    ([0x3e5b2d9a, 0x3e5b2d9a, 0x3e5b2d9a, 0x3f7f7cee], "fill=\"#808080\" fill-opacity=\"0.998\""),
+    ([0x3b03126f, 0x3b30f27c, 0x3a03126f, 0x3f800000], "fill=\"#070902\""),
+]
+
+test "a diagram's numbers, colours and names are written as rune-mermaid writes them" {
+    for pair in NUMBERS {
+        let out = ""
+        fmt_num(mut out, std.f32.from_bits(pair.0))
+        assert out == pair.1
+    }
+    for pair in ALPHAS {
+        let out = ""
+        fmt_alpha(mut out, std.f32.from_bits(pair.0))
+        assert out == pair.1
+    }
+    for pair in PAINTS {
+        let c = pair.0
+        let out = ""
+        push_paint_attr(mut out, "fill", diagrams.Color { r: std.f32.from_bits(c[0]), g: std.f32.from_bits(c[1]), b: std.f32.from_bits(c[2]), a: std.f32.from_bits(c[3]) })
+        assert out == " ${pair.1}"
+    }
+    assert svg_font_family("Inter Variable") == "'Inter Variable', sans-serif"
+    assert svg_font_family("Inter") == "Inter, sans-serif"
+    assert svg_font_family("'Geist Mono', monospace") == "'Geist Mono', monospace, sans-serif"
+    assert svg_font_family("\"Quoted Name\" , url(x), Fine;Name, <b>") == "'Quoted Name', FineName, b, sans-serif"
+    assert svg_font_family("") == "system-ui, sans-serif"
+    assert svg_font_family(" , ,") == "system-ui, sans-serif"
+    assert svg_font_family("A B,C") == "'A B', C, sans-serif"
+    assert svg_font_family("curly (one)") == "system-ui, sans-serif"
+    assert svg_font_family("URLish, Tab\tbed") == "Tabbed, sans-serif"
+    let out = ""
+    push_xml_escaped(mut out, "a<b>&\"c\"'d'")
+    assert out == "a&lt;b&gt;&amp;&quot;c&quot;&#39;d&#39;"
+    let kept = ""
+    push_xml_escaped(mut kept, "tab\there\nnew\x01\x1f\x7fé✓")
+    assert kept == "tab\there\nnew\x7fé✓"
+}
