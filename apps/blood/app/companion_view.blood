@@ -262,6 +262,9 @@ pub fn sync(mut s: mdow.App, now: f64, mut tx: mdow.Tx) -> bool {
     if s.companion_panel.copied is .Some((_, until)) {
         if now >= until { s.companion_panel.copied = .None; changed = true } else { tx.wake_at(until) }
     }
+    // Settings and scenes only say which picker is open.
+    if s.companion.picker is .Some(target) && !s.companion_panel.picking.up { mdow.companion_picker.open(mut s, target, mut tx); changed = true }
+    if s.companion.picker.is_none() { s.companion_panel.picking.up = false }
     if !s.companion.open { return changed }
     if s.companion.focus_composer && s.companion.is_available() {
         s.companion.focus_composer = false
@@ -415,8 +418,7 @@ priv fn header(s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg
             kit.face(mut v, "t", name, kit.sans(13.0, 600.0), p.text, p.text)
             kit.icon(mut v, "chevron", kit.icons.CHEVRON_DOWN, 9.0, p.tertiary)
         }
-        kit.opens(mut v) { at => send(.Agent(at)) }
-        mdow.companion_messages.tip(s, help, mut v)
+        kit.opens_with_tip(mut v, s.tips, help, { move a => mdow.Msg.Tip(move a) }, { at => send(.Agent(at)) })
         v.spacer("room", .Fill, .Fixed(1.0))
         icon_button("companion-new-chat", kit.companion.icons.NEW_CHAT, "New Chat", "New Chat", started, p.chrome, s, p, send(.NewChat), mut v)
     }
@@ -444,15 +446,18 @@ pub enum Pill {
     Quiet
 }
 
+/// The accent of a button while it is held.
+pub fn submit_press(p: look.Palette) -> ui.Color { ui.Color.mix_srgb(p.controls().submit, kit.hex(if p.dark { 0x9B9B9B } else { 0x8C8C8C }), 0.2) }
+
 /// A small pill button.
 pub fn pill(key: str, label: str, kind: Pill, p: look.Palette, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>) {
     let c = p.controls()
     let skin = match kind {
-        .Primary => kit.Skin { fill: c.submit, hover: c.submit_hover, press: c.submit_hover, ink: c.on_submit }
+        .Primary => kit.Skin { fill: c.submit, hover: c.submit_hover, press: submit_press(p), ink: c.on_submit }
         .Secondary => kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.text, border: p.strong_line }
         .Quiet => kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
     }
-    let st = v.style(skin.style(12.0, true))
+    let st = v.style(skin.style(p.r(12.0), true))
     v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
         kit.press(mut v, move msg, label, 0u8, "")
         kit.face(mut v, "t", label, kit.sans(12.0, 500.0), skin.ink, skin.ink)
