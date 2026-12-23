@@ -923,7 +923,12 @@ pub struct ImageAt { node: u32, image: ui.ImageId }
 
 /// Node `node` carries shared tag `tag`: the node that takes the tag next grows out of its rect.
 @derive(Eq, Copy)
-pub struct Share { node: u32, tag: ui.Id }
+pub struct Share {
+    node: u32
+    tag: ui.Id
+    /// It's drawn over everything while it flies (`View.shared_above`).
+    above: bool = false
+}
 
 @budget(max_heap_allocs: 0)
 pub fn sub_cap(cap: u64, floor: u64, scaled: u64) -> u64 {

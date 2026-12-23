@@ -459,3 +459,8 @@ test "a scroll ends exactly as far on as it was asked to go" {
         assert l.offset() == 40.0
     }
 }
+
+test "a line half a pixel down goes down, whichever side of the page's top it's on" {
+    assert kit.to_pixel(271.75, 2.0) == 272.0
+    assert kit.to_pixel(-928.25, 2.0) == -928.0
+}

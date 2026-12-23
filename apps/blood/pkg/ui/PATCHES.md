@@ -355,8 +355,12 @@ The shared Wayland wait includes the other windows' drop pipes and activation de
 
 Mdow's picture grows out of the page into the preview while the page fades behind it.
 
-- An image is cut to its own `Style.radius`, as a quad is. Only an ancestor's rounded clip rounded it
-  before, and a clip doesn't scale the picture it holds as the picture flies.
+- An image is cut to its own `Style.radius`, as a quad is, inside a rounded clip too. Only an
+  ancestor's rounded clip rounded it before, and a clip doesn't scale the picture it holds as the
+  picture flies.
+- `View.shared_above(tag)` is `shared` for one that flies over the window. Until it lands it's drawn
+  on the overlay layer, and its clip goes from what clipped the last holder to what clips it at rest.
+  Without it, a picture flying back into a page is under the text after it and cut at the card's edge.
 - A node whose parent is new takes its own entrance (`fade_enter`, `enter_dy`) when its transition is
   a `Curve`. Otherwise the parent brings it in, as before.
 

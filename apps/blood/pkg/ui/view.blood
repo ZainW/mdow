@@ -2608,6 +2608,14 @@ pub fn View.shared<Msg>(mut v: ui.View<Msg>, tag: str) {
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
 }
 
+/// `shared`, for one that flies over the window: until it's there it's drawn on the overlay layer,
+/// and what clips it goes from what clipped the last holder to what clips it at rest.
+pub fn View.shared_above<Msg>(mut v: ui.View<Msg>, tag: str) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    v.decl.shares.push(ui.engine.Share { node, tag: ui.key(tag), above: true })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
 @budget(max_heap_allocs: 0)
 priv fn decl_node_overlay(d: ui.engine.Decl, node: u64) -> bool {
     loop (cur: u64 = node) {
