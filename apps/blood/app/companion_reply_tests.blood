@@ -43,6 +43,19 @@ fn Rig.told(r: Rig, name: str) -> Option<(u8, str, ui.Rect)> {
     .None
 }
 
+/// How many wide things fade at their left and at their right.
+fn Rig.fades(r: Rig) -> (u64, u64) {
+    let (left, right) = (0u64, 0u64)
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    for i in 0..d.id.len() {
+        let parent = d.parent[i].to_u64()
+        if parent >= d.id.len() { continue }
+        if d.id[i] == d.id[parent].child("fade-left") { left += 1 }
+        if d.id[i] == d.id[parent].child("fade-right") { right += 1 }
+    }
+    (left, right)
+}
+
 fn Rig.top_of(r: Rig, words: str) -> f32 {
     let .Some(at) = r.text_at(words) else { assert false; return 0.0 }
     at.y
@@ -171,6 +184,22 @@ test "a_wide_table_in_a_reply_scrolls_sideways_between_faded_ends" {
         for _ in 0..4 { r.frame(0.1) }
         let .Some(after) = r.text_at("A cell with") else { assert false; return }
         assert after.x < cell.x - 10.0 && after.y == cell.y
+    }
+}
+
+test "wide_code_in_a_reply_fades_where_there_is_more_of_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("```\nshort\n```\n\nBetween\n\n```\n${"wide ".repeat(40)}end\n```")?
+        defer r.close()
+        // Only the wide one, and only where it goes on.
+        assert r.fades() == (0, 1)
+        let .Some(at) = r.text_at("wide") else { assert false; return }
+        r.wheel(at.x + 20.0, at.y + 5.0, 60.0, 0.0)
+        for _ in 0..4 { r.frame(0.1) }
+        assert r.fades() == (1, 1)
+        r.wheel(at.x + 20.0, at.y + 5.0, 5000.0, 0.0)
+        for _ in 0..4 { r.frame(0.1) }
+        assert r.fades() == (1, 0)
     }
 }
 

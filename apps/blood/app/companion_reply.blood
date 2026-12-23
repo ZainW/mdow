@@ -587,15 +587,21 @@ priv fn task(done: bool, label: str, p: look.Palette, inset: f32, mut v: ui.View
     }
 }
 
+/// What code is on.
+priv fn card(p: look.Palette, mut v: ui.View<mdow.Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(p.paper), border: .Some(p.line), border_w: 0.5, radius: p.r(8.0), clip_children: true })
+}
+
+/// Code as it is written, a line wider than the card fading at its ends as it scrolls sideways.
 priv fn code_block(src: str, spans: [look.Span], p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let ty = kit.mono(11.5, 400.0).lh_pt(16.0)
     let widest: f32 = 0.0
     for line in src.split("\n") { widest = std.num.max<f32>(widest, kit.width_of(mut v, line, ty)) }
     let inner = std.num.max<f32>(std.f32.ceil(widest) + 22.0, width)
-    let card = v.style(ui.Style { bg: .Some(p.paper), border: .Some(p.line), border_w: 1.0, radius: p.r(8.0), clip_children: true })
-    v.col("code", ui.Box { w: .Fixed(width), style: card }) { mut v =>
+    v.stack("code", ui.Box { w: .Fixed(width), style: card(p, mut v) }) { mut v =>
         let part = pen.part(v, l, "scroll", width, inner)
         part.show(mut v) { mut v => code_lines(src, spans, p, ty, inner, mut pen, l, mut v) }
+        part.fade(mut v, p.paper, 12.0)
     }
 }
 
