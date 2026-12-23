@@ -9,11 +9,11 @@ pub fn button_width(mut v: ui.View<mdow.Msg>, title: str) -> f32 {
 }
 
 pub fn button(mut v: ui.View<mdow.Msg>, p: look.Palette, key: str, title: str, kind: Variant, enabled: bool, move msg: mdow.Msg) {
-    wide_button(mut v, p, 0.0, p.line, key, title, kind, enabled, move msg)
+    wide_button(mut v, p, 0.0, kit.over(p.line, p.paper), key, title, kind, enabled, move msg)
 }
 
 /// A button `wide`, or as wide as its title where that's 0. `line` is the hairline round a default
-/// one, mixed for what it lies on.
+/// one, opaque: mixed with what it lies on.
 pub fn wide_button(mut v: ui.View<mdow.Msg>, p: look.Palette, wide: f32, line: ui.Color, key: str, title: str, kind: Variant, enabled: bool, move msg: mdow.Msg) {
     let c = p.controls()
     // Mixed here rather than by the row's opacity, which would fade the label over a faded fill.
@@ -35,7 +35,7 @@ pub fn wide_button(mut v: ui.View<mdow.Msg>, p: look.Palette, wide: f32, line: u
         kit.press(mut v, msg.clone(), title, if enabled { 0 } else { ui.DISABLED }, "")
         if kind == .Default {
             let round = p.r(6.0)
-            ringed(mut v, ui.Rect.new(0.0, 0.0, width, 24.0), round, ui.Color.clear(), 0.5, kit.alpha(line, line.a * shown))
+            ringed(mut v, ui.Rect.new(0.0, 0.0, width, 24.0), round, ui.Color.clear(), 0.5, look.over(kit.alpha(line, shown), p.paper))
             // The shadow darkens the hairline below as well. Blood puts it behind what a box paints.
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(round, 24.0, width - round * 2.0, 0.5), fill: kit.on(kit.shade(1.0), shade * 0.81, p.paper) })
         }
