@@ -164,7 +164,7 @@ test "a picture on the web is fetched, a redirect to it followed, and a missing 
             defer { let _ = std.tasks.Task.join<(), std.tasks.NoError>(move serving) }
             let m = Media {}
             for path in ["/dots.png", "/moved", "/nothing"] { m.request_image(.Remote("$base$path")) }
-            assert m.jobs.len() == 3 && m.jobs[0].remote()
+            assert m.jobs.len() == 3 && m.jobs[0] is .Remote { .. }
             let landed: Vec<Landed> = []
             let jobs = std.mem.take(mut m.jobs)
             for job in move jobs { run(move job, mut landed) }

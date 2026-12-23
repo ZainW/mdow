@@ -453,9 +453,18 @@ priv fn Words.path(w: Words) -> str needs { std.sys.Fs } {
     let wide = natural
     let spread: f32 = 0.0
     let squeeze: f32 = 1.0
+    // As resvg fits words to a length: the difference shared among the gaps between letters, or
+    // the whole line made narrower or wider, letters and all.
     if w.length is .Some(l) && natural > 0.0 {
-        wide = l
-        if w.stretch { squeeze = l / natural } else { spread = (l - natural) / glyphs.len().to_f32() }
+        if w.stretch {
+            if l / natural >= 0.001 {
+                squeeze = l / natural
+                wide = l
+            }
+        } else if glyphs.len() > 1 {
+            spread = (l - natural) / (glyphs.len() - 1).to_f32()
+            wide = l
+        }
     }
     let pen = w.x - (if w.ty.anchor == 1 { wide / 2.0 } else if w.ty.anchor == 2 { wide } else { 0.0 })
     let d = ""
