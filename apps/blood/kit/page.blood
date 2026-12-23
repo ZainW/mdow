@@ -197,11 +197,7 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
     v.on_input { move e =>
         match e.kind {
             .Down { button, clicks } => {
-                if button is .Right {
-                    let .Some((i, _, _)) = l.text_near(e.x, e.y) else { return ui.Reply.Pass }
-                    let at = ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)
-                    return ui.Reply.Send(send(.Menu { row: l.index_of(l.texts[i].name) ?? 0, text: l.texts[i].index, at }))
-                }
+                if button is .Right { return if l.menu_at(e) is .Some(menu) { ui.Reply.Send(send(menu)) } else { ui.Reply.Pass } }
                 if !(button is .Left) { return ui.Reply.Pass }
                 let grain = if clicks == 0u32 { 1u32 } else { (clicks - 1u32) % 3u32 + 1u32 }
                 let .Some((from, to)) = l.reach(e.x, e.y, grain) else { return ui.Reply.Send(send(.Selection(.Clear))) }
@@ -285,6 +281,14 @@ pub fn key_act(key: ui.KeyIn, mods: ui.Mods, now: u64) -> Option<kit.RowsAct> {
 priv const BAR_FADE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.14, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.28, bounce: 0.0 } }
 priv const BAR_WIDEN: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.12, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.12, bounce: 0.0 } }
 
+/// The menu for a press beside the rows or in them, about the text nearest to it.
+fn Rows.menu_at(l: kit.Rows, e: ui.InputEvent) -> Option<kit.PageAct> {
+    if l.row_at(e.y).is_none() { return .None }
+    let .Some((i, _, _)) = l.text_near(e.x, e.y) else { return .None }
+    let at = ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)
+    .Some(.Menu { row: l.index_of(l.texts[i].name) ?? 0, text: l.texts[i].index, at })
+}
+
 /// The bar over the page's right edge: unseen until the page is scrolled or the pointer is on it.
 fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move kit.PageAct| -> Msg) {
     let (y, h) = l.thumb()
@@ -299,7 +303,8 @@ fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move ki
         }
         v.on_input { move e =>
             match e.kind {
-                .Down { button, clicks: _ } => if button is .Left { ui.Reply.Send(send(.Rows(.Bar { y: e.y, press: true, now: e.time_ns }))) } else { ui.Reply.Pass }
+                .Down { button, clicks: _ } => if button is .Left { ui.Reply.Send(send(.Rows(.Bar { y: e.y, press: true, now: e.time_ns }))) }
+                    else if button is .Right && l.menu_at(e) is .Some(menu) { ui.Reply.Send(send(menu)) } else { ui.Reply.Pass }
                 .Move => if l.bar.held || l.bar.paging != 0.0 { ui.Reply.Send(send(.Rows(.Bar { y: e.y, press: false, now: e.time_ns }))) }
                     else if !l.bar.over { ui.Reply.Send(send(.Rows(.BarOver { over: true }))) } else { ui.Reply.Pass }
                 .Up { button: _ } => ui.Reply.Send(send(.Rows(.BarRelease)))

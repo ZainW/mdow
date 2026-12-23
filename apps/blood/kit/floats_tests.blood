@@ -118,9 +118,14 @@ test "a float finds its place below, above and inside the window" {
     // No room under a control at the foot: it opens upward, its bottom edge over the control.
     let up = kit.Spot { anchor: ui.Rect.new(40.0, 360.0, 80.0, 28.0) }.place(vp, 200.0, 120.0)
     assert up.above && up.y == 356.0
-    // Hung from the right edge, it slides left to stay in the window.
-    let slid = kit.Spot { anchor: ui.Rect.new(560.0, 30.0, 30.0, 28.0) }.place(vp, 200.0, 120.0)
+    // With no room to the right it hangs from the anchor's other end, as Rune's floats do.
+    let turned = kit.Spot { anchor: ui.Rect.new(560.0, 30.0, 30.0, 28.0) }.place(vp, 200.0, 120.0)
+    assert turned.x == 390.0
+    // Against the edge itself it slides to stay in the window.
+    let slid = kit.Spot { anchor: ui.Rect.new(570.0, 30.0, 28.0, 28.0) }.place(ui.Size { w: 600.0, h: 400.0 }, 200.0, 120.0)
     assert slid.x == 392.0
+    // At a point near the edge it opens to the left of it.
+    assert kit.Spot { anchor: ui.Rect.new(500.0, 30.0, 0.0, 0.0), gap: 0.0 }.place(vp, 200.0, 120.0).x == 300.0
     let ended = kit.Spot { anchor: ui.Rect.new(300.0, 30.0, 80.0, 28.0), align: kit.Align.End }.place(vp, 200.0, 120.0)
     assert ended.x == 180.0
     let side = kit.Spot { anchor: ui.Rect.new(500.0, 100.0, 80.0, 28.0), side: kit.Side.Right, gap: 2.0 }.place(vp, 160.0, 60.0)

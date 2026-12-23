@@ -318,7 +318,9 @@ pub fn menu<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: st
         for ch in 97u32..123u32 { v.key(.Char { ch }, ui.Mods {}, wrap(kit.MenuAct.Key { key: .Char { ch } })) }
         // Level 0 hangs from the anchor; each one after from the lit row of the one before.
         let w0 = menu_width(mut v, items, least)
-        let at0 = kit.Spot { anchor: s.anchor, gap: 4.0 }.place(vp, w0, menu_height(items))
+        // It opens right at a point that was pressed, and a little under a button.
+        let gap: f32 = if s.anchor.w == 0.0 && s.anchor.h == 0.0 { 0.0 } else { 4.0 }
+        let at0 = kit.Spot { anchor: s.anchor, gap }.place(vp, w0, menu_height(items))
         kit.menu_level(mut v, p, label, s, items, 0, at0, w0, wrap)
         if s.lit.len() > 1 && s.lit[0] != NO_ROW && s.lit[0] < items.len() {
             let top0 = if at0.above { at0.y - menu_height(items) } else { at0.y }
