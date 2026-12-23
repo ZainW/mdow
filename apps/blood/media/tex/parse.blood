@@ -749,10 +749,10 @@ priv fn apply_text_style(move node: MathNode, style: TextStyle) -> MathNode {
     let vals: Vec<MathNode> = []
     while tasks.try_pop() is .Some(task) {
         match move task {
-            .Go(node) => explode(move node, style, mut tasks, mut vals)
+            .Go(child) => explode(move child, style, mut tasks, mut vals)
             .Join(join) => {
-                let node = join_styled(move join, mut vals)
-                vals.push(node)
+                let joined = join_styled(move join, mut vals)
+                vals.push(joined)
             }
         }
     }
@@ -926,8 +926,8 @@ priv fn is_delimiter_name(name: str) -> bool {
     }
 }
 
-priv fn delim_from_text(s: str) -> Delimiter fails { ParseError } {
-    let s = trim(s)
+priv fn delim_from_text(raw: str) -> Delimiter fails { ParseError } {
+    let s = trim(raw)
     if s.is_empty() || s == "." || s == "\\." { return .Empty }
     let count: u64 = 0
     let only: u32 = 0
@@ -946,8 +946,8 @@ priv fn delim_from_text(s: str) -> Delimiter fails { ParseError } {
     if is_delimiter_name(name) { .Named(name.to_owned()) } else { fail ParseError.Malformed("unknown delimiter \\$name") }
 }
 
-priv fn parse_tex_dim(s: str) -> Dim fails { ParseError } {
-    let s = trim(s)
+priv fn parse_tex_dim(raw: str) -> Dim fails { ParseError } {
+    let s = trim(raw)
     if s.is_empty() { fail ParseError.Malformed("empty dimension") }
     let i: u64 = 0
     if i < s.len() && (s.byte(i) == '+' || s.byte(i) == '-') { i += 1 }

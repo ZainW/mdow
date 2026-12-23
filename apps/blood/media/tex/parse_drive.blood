@@ -577,8 +577,8 @@ priv fn step_scripts(mut parser: Parser, move st: ScriptState, mut ready: Option
 }
 
 priv fn unbox(move node: Option<MathNode>, what: str) -> MathNode fails { ParseError } {
-    let .Some(node) = node else { fail internal(what) }
-    node
+    let .Some(inner) = node else { fail internal(what) }
+    inner
 }
 
 /// Append one prime to a superscript. When the previous token was also a
@@ -729,9 +729,9 @@ priv fn step_sqrt(
     match phase {
         .Bracket => .Call(.Cmd(.Sqrt { index, phase: .AfterBracket }), FrameKind.list(Stop.index()), true)
         .AfterBracket => {
-            let index = take_node(mut ready)?
+            let read = take_node(mut ready)?
             if !closes_option(parser.bump()) { fail ParseError.Malformed("expected ']' after \\sqrt index") }
-            call_arg(.Sqrt { index: .Some(index), phase: .Finish })
+            call_arg(.Sqrt { index: .Some(read), phase: .Finish })
         }
         .Body => call_arg(.Sqrt { index, phase: .Finish })
         .Finish => {
@@ -751,11 +751,11 @@ priv fn step_xarrow(
     match phase {
         .Bracket => .Call(.Cmd(.Xarrow { arrow, under, phase: .AfterBracket }), FrameKind.list(Stop.index()), true)
         .AfterBracket => {
-            let under = take_node(mut ready)?
+            let read = take_node(mut ready)?
             if !closes_option(parser.bump()) {
                 fail ParseError.Malformed("expected ']' after x-arrow optional argument")
             }
-            call_arg(.Xarrow { arrow, under: .Some(under), phase: .Finish })
+            call_arg(.Xarrow { arrow, under: .Some(read), phase: .Finish })
         }
         .Body => call_arg(.Xarrow { arrow, under, phase: .Finish })
         .Finish => {
@@ -794,7 +794,8 @@ priv fn step_substack(
         }
         .Scan => {
             parser.skip_ws()
-            if parser.peek() is .Some(tok) && tok is .EndGroup {
+            let closes = parser.peek() is .Some(tok) && tok is .EndGroup
+            if closes {
                 parser.bump()
                 return finish_substack(move st)?
             }

@@ -7,10 +7,10 @@ namespace media.tex
 
 /// Applies the rules in the order the old string passes ran.
 priv fn apply_group_rules(move tokens: Vec<Token>) -> Vec<Token> {
-    let tokens = unwrap_delimiters(move tokens)
-    let tokens = font_scopes(move tokens)
-    let tokens = convert_infix(move tokens, .Over)
-    convert_infix(move tokens, .Choose)
+    let unwrapped = unwrap_delimiters(move tokens)
+    let scoped = font_scopes(move unwrapped)
+    let fractions = convert_infix(move scoped, .Over)
+    convert_infix(move fractions, .Choose)
 }
 
 priv fn is_space_at(tokens: [Token], i: u64) -> bool { i < tokens.len() && tokens[i] is .Space }
