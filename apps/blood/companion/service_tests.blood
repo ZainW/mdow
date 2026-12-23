@@ -498,3 +498,35 @@ test "a session nobody listens to any more isn't asked again" {
         World.release(move w)
     }
 }
+
+test "quitting ends at any moment, however many windows were at something, and ends their agents" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let pids = temp.join("pids")?
+        for pause in [0i64, 5, 40, 150, 500] {
+            let (missed, _) = with_agent("claude", "echo $$$$ >> '$pids'\n$CLAUDE") { home, r, prefs =>
+                for window in 1u64..13 {
+                    let c = companion.Companion.new(prefs)
+                    c.toggle(prefs, .Some("$home/docs/a.md"), .None)
+                    let _ = c.poll(0.0)
+                    c.send(prefs, "Write it", .{ path: .Some("$home/docs/a.md") }, 0.0)
+                    if window % 3 == 0 { c.stop() }
+                    if window % 4 == 0 { c.shutdown() }
+                    let jobs = std.mem.take(mut c.jobs)
+                    for job in move jobs { let _ = r.orders.send(.{ window, job: move job }) }
+                }
+                std.sys.Clock.sleep(std.time.millis(pause))
+                []
+            }?
+            // It takes less than two seconds, or `with_agent` would say so.
+            assert missed == []
+        }
+        let ran = 0u64
+        for pid in std.sys.Fs.read_text(pids)?.lines() {
+            ran += 1
+            assert !std.sys.Fs.exists("/proc/${pid.trim()}")?
+        }
+        assert ran > 0
+    }
+}
