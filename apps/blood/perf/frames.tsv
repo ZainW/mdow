@@ -16,3 +16,4 @@ fr11 probe only the requested outline heading	the outline rebuilt every visible 
 fr12 skip lists after a probe has its answer	hover drew rows mainly in displayed frames, outside that branch	sidebar sweep Minstr (fr11 to fr12, median 5)	207.83	208.11	no
 fr13 register each outline row style once per draw	style interning repeated for every visible heading	long 40-wheel replay Minstr (fr11 to fr13, median 5)	1989.53	1978.23	yes
 fr14 use str.contains for a tab in a run	a standard substring search might beat the byte loop	features 40-wheel replay Minstr (fr13 to fr14, median 5)	1274.99	1279.30	no
+fr15 keep shaped runs across frames	HarfBuzz shaped every text again each frame, and scrolling and hovering change few	features 40-wheel replay Minstr (g0 to h1, median 3)	1298.00	1056.36	yes

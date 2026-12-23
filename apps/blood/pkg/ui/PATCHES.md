@@ -415,3 +415,6 @@ included from `wayland_linux.c`.
   `end_handling`), so a caller's handlers may touch the outside world. The closures `input_with` takes can't.
 - `Scene.input_mods` (`step.blood`): the modifiers held with the input being routed. A plain press sends its
   message with no word of them, and Mdow opens a link pressed with Control held in a new tab.
+- `linux/text_linux.c` keeps the runs it shaped (`RunCache`), by slot, size and bytes, and shapes only
+  text that wasn't in the frames before. Two arenas of 256 KB take turns. A new scale, face or list of
+  features empties it.
