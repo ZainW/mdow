@@ -142,6 +142,9 @@ pub struct Object {
     pub up: f32
     pub down: f32 = 0.0
     pub image: ui.ImageId = ui.ImageId.none()
+    /// The picture's width over its height in its own pixels: it's drawn as large as fits the box
+    /// in that shape, in its middle. Zero stretches it over the box.
+    pub shape: f32 = 0.0
 }
 
 /// A stretch of a paragraph with a look of its own: Rune's `Span`, with what its `pill`, `strike`
@@ -753,10 +756,17 @@ pub struct Hit { pub from: u64, pub to: u64, pub current: bool = false }
 pub struct Over {
     pub sel: kit.Range = kit.Range {}
     pub sel_color: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    /// The selection's colour as it is written, before `for_blend`, and the opaque ground the text
+    /// is on: with them the selection comes out right over chips and matches too, not only over
+    /// the ground. Clear for `sel_color` all over.
+    pub sel_written: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    pub ground: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
     pub hit_color: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
     pub current_color: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
     pub hit_ink: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
     pub current_ink: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    /// How round chips and matches are.
+    pub radius: f32 = 4.0
 }
 
 /// Paints a laid-out paragraph on the open group, its top left at `(x, y)` of the group: chips and
@@ -772,8 +782,7 @@ pub fn rects_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
     let out: Vec<(u32, f32, f32)> = []
     for s in l.segs {
         if s.to <= from || s.from >= to { continue }
-        let a = s.x + offset_in(mut v, text, spans, base, s, from)
-        let b = s.x + offset_in(mut v, text, spans, base, s, to)
+        let (a, b) = reach_of(mut v, text, spans, base, s, from, to)
         let n = out.len()
         if n > 0 {
             let (line, x0, x1) = out[n - 1]
@@ -784,12 +793,54 @@ pub fn rects_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
     out
 }
 
+/// From where to where `from..to` of a piece stands across its line. An object is all of it or none.
+fn reach_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, s: kit.Seg, from: u64, to: u64) -> (f32, f32) {
+    if s.span != NO_SPAN && spans[s.span.to_u64()].object is .Some(_) { return (s.x, s.x + s.w) }
+    (s.x + offset_in(mut v, text, spans, base, s, from), s.x + offset_in(mut v, text, spans, base, s, to))
+}
+
+/// `rects_of` with how far each reaches over and under its line's baseline: as far as the letters
+/// of its own faces can, or its object does.
+fn boxes_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, l: kit.Laid, from: u64, to: u64) -> Vec<(u32, f32, f32, f32, f32)> {
+    let out: Vec<(u32, f32, f32, f32, f32)> = []
+    for s in l.segs {
+        if s.to <= from || s.from >= to { continue }
+        let (a, b) = reach_of(mut v, text, spans, base, s, from, to)
+        let f = v.font_box(type_of(spans, s.span, base).font())
+        let (up, down) = (f.ascent, f.descent)
+        if s.span != NO_SPAN {
+            let sp = spans[s.span.to_u64()]
+            if sp.object is .Some(o) { up = o.up; down = o.down }
+            up += sp.raise
+            down -= sp.raise
+        }
+        let n = out.len()
+        if n > 0 {
+            let (line, x0, x1, u, d) = out[n - 1]
+            if line == s.line && std.f32.abs(x1 - a) < 0.5 { out[n - 1] = (line, x0, b, std.num.max<f32>(u, up), std.num.max<f32>(d, down)); continue }
+        }
+        out.push((s.line, a, b, up, down))
+    }
+    out
+}
+
+/// The colour under a match at `r`: the chip it lies on, or `ground`.
+fn beneath(under: [(ui.Rect, ui.Color)], r: ui.Rect, ground: ui.Color) -> ui.Color {
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let out = ground
+    for (u, shown) in under { if x >= u.x && x < u.x + u.w && y >= u.y && y < u.y + u.h { out = shown } }
+    out
+}
+
 /// `paint_laid` with find's matches (`hits`, in order) as well.
 pub fn paint_over<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, color: ui.Color, l: kit.Laid,
     x: f32, y: f32, over: kit.Over, hits: [kit.Hit]) {
     let own = v.font_box(base.font())
     let sc = own.scale
     let n = l.segs.len()
+    let exact = !over.sel.is_empty() && over.ground.a > 0.0 && over.sel_written.a > 0.0
+    // What's painted under the selection: where, and the colour it comes to.
+    let under: Vec<(ui.Rect, ui.Color)> = []
     // Chips: runs side by side in one colour share one.
     let i: u64 = 0
     while i < n {
@@ -814,22 +865,36 @@ pub fn paint_over<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: 
             else { (std.f32.round(line_base - f.cap * sc * 1.35), std.f32.round(line_base + f.cap * sc * 0.55)) }
         let left = std.f32.round((x + s.x - (if s.from == sp.from { sp.halo } else { 0.0 })) * sc) / sc
         let right = std.f32.round((x + x1 + (if l.segs[k - 1].to == end { sp.halo } else { 0.0 })) * sc) / sc
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, y + top / sc, right - left, (bottom - top) / sc), fill: sp.bg, radius: 4.0 })
+        let at = ui.Rect.new(left, y + top / sc, right - left, (bottom - top) / sc)
+        let _ = v.paint_rect(ui.PaintRect { at, fill: sp.bg, radius: over.radius })
+        if exact { under.push((at, kit.over(sp.bg, over.ground))) }
         i = k
     }
     for h in hits {
         let fill = if h.current { over.current_color } else { over.hit_color }
-        for (line, a, b) in rects_of(mut v, text, spans, base, l, h.from, h.to) {
+        for (line, a, b, up, down) in boxes_of(mut v, text, spans, base, l, h.from, h.to) {
             let row = l.rows[line.to_u64()]
-            let top = std.f32.round((row.base - own.ascent) * sc) / sc
-            let bottom = std.f32.round((row.base + own.descent) * sc) / sc
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + a - 1.0, y + top, b - a + 2.0, bottom - top), fill, radius: 4.0 })
+            // A point more than the words all round.
+            let top = std.f32.round((row.base - up - 1.0) * sc) / sc
+            let bottom = std.f32.round((row.base + down + 1.0) * sc) / sc
+            let at = ui.Rect.new(x + a - 1.0, y + top, b - a + 2.0, bottom - top)
+            let _ = v.paint_rect(ui.PaintRect { at, fill, radius: over.radius })
+            if exact { under.push((at, kit.over(fill, beneath(under, at, over.ground)))) }
         }
     }
     if !over.sel.is_empty() {
         for (line, a, b) in rects_of(mut v, text, spans, base, l, over.sel.from, over.sel.to) {
             let row = l.rows[line.to_u64()]
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + a, y + row.top, b - a, row.h), fill: over.sel_color })
+            let at = ui.Rect.new(x + a, y + row.top, b - a, row.h)
+            let _ = v.paint_rect(ui.PaintRect { at, fill: if exact { for_blend(over.sel_written, over.ground) } else { over.sel_color } })
+            for (r, shown) in under {
+                let left = std.num.max<f32>(r.x, at.x)
+                let right = std.num.min<f32>(r.x + r.w, at.x + at.w)
+                let top = std.num.max<f32>(r.y, at.y)
+                let bottom = std.num.min<f32>(r.y + r.h, at.y + at.h)
+                if right <= left || bottom <= top { continue }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top, right - left, bottom - top), fill: kit.over(for_blend(over.sel_written, shown), shown), radius: over.radius })
+            }
         }
     }
     for i in 0u64..n {
@@ -878,8 +943,14 @@ pub fn objects_of<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], l: kit.Laid) {
         if s.span == NO_SPAN { continue }
         let .Some(o) = spans[s.span.to_u64()].object else { continue }
         if o.image.is_none() { continue }
-        let at = v.style(ui.Style { offset_x: s.x + lead_of(spans, s), offset_y: l.rows[s.line.to_u64()].base - spans[s.span.to_u64()].raise - o.up })
-        v.image_styled("o$i", ui.Size { w: o.w, h: o.up + o.down }, o.image, at)
+        let tall = o.up + o.down
+        let w = if o.shape > 0.0 { std.num.min<f32>(o.w, tall * o.shape) } else { o.w }
+        let h = if o.shape > 0.0 { std.num.min<f32>(tall, o.w / o.shape) } else { tall }
+        let at = v.style(ui.Style {
+            offset_x: s.x + lead_of(spans, s) + (o.w - w) / 2.0
+            offset_y: l.rows[s.line.to_u64()].base - spans[s.span.to_u64()].raise - o.up + (tall - h) / 2.0
+        })
+        v.image_styled("o$i", ui.Size { w, h }, o.image, at)
         v.decorative()
     }
 }
