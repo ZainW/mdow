@@ -118,6 +118,7 @@ struct UiGpu {
     WGPUPipelineLayout  image_pl;
     // By what they draw: 'pipeline' makes one that isn't there.
     WGPURenderPipeline  psos[DRAW_KINDS];
+    bool                pso_failed[DRAW_KINDS]; // tried once: a driver that can't make one won't at the next frame
     WGPUBuffer          uni_buf;
     WGPUBuffer          quad_buf;
     WGPUBuffer          glyph_buf;
@@ -343,7 +344,7 @@ static WGPURenderPipeline make_pso(UiGpu *g, WGPUShaderModule m, WGPUPipelineLay
 // when a frame first has some, a millisecond or two each.
 static WGPURenderPipeline pipeline(UiGpu *g, DrawKind kind) {
     WGPURenderPipeline *p = &g->psos[kind];
-    if (*p) return *p;
+    if (*p || g->pso_failed[kind]) return *p;
     static const struct { const char *part, *more, *vs, *fs; } of[DRAW_KINDS] = {
         [DRAW_QUADS] = { "quad", NULL, "quad_vs", "quad_fs" },
         [DRAW_HOLES] = { "quad", "hole", "quad_vs", "vibrancy_fs" },
@@ -356,6 +357,7 @@ static WGPURenderPipeline pipeline(UiGpu *g, DrawKind kind) {
     *p = make_pso(g, m, kind == DRAW_IMAGES ? g->image_pl : g->frame_pl, of[kind].vs, of[kind].fs,
         kind == DRAW_HOLES ? WGPUBlendFactor_Zero : WGPUBlendFactor_One);
     if (m) wgpuShaderModuleRelease(m);
+    g->pso_failed[kind] = !*p;
     if (!*p) fprintf(stderr, "ui wgpu: could not make the pipeline of %s\n", of[kind].fs);
     return *p;
 }

@@ -23,9 +23,11 @@ tools/install.sh    # builds the release and installs it for you; --uninstall ta
 | `tools/test.sh PACKAGE` | runs a package's tests (`mdow`, `reader`, `companion`, …); takes `blood test`'s flags |
 | `bin/mdow --snap out.png --scene NAME FILE` | draws a scene with no window; `--list-scenes` and `--help` list the rest |
 | `tools/refs.sh`, then `python3 -I tools/parity.py --all` | compares every scene with Rust's, in pixels and in what a screen reader is told |
-| `python3 -I tools/tests_ported.py` | lists Rust's tests and which have a test of the same name here |
+| `python3 -I tools/tests_ported.py` | lists Rust's tests with none of the same name here, and why; `--all` shows every pair |
 | `python3 -I tools/speak.py --compare` | starts this app and Rust's on an accessibility bus of their own, and compares what a screen reader gets |
 | `tools/live.sh SCRIPT` | runs a script against the real app in a compositor of its own, which your desktop doesn't show |
+| `tools/live-dark.sh` | the same, for following the desktop's dark mode |
+| `python3 -I tools/spoil.py` | finds tests that pass even with their assertions made false |
 | `python3 -I tools/bench.py launch` | compares builds on speed; `PERF.md` has the rest |
 
 `PORTING.md` says how the app is put together and how Rust's shapes became Blood's. `pkg/ui` is Blood's

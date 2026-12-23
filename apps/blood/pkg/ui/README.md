@@ -1,5 +1,8 @@
 # `ui`
 
+This is Blood 0.0.19's README. Here the package has the patches in `PATCHES.md` and only what Mdow needs:
+`examples/`, `ui.desktop`, `ui.web`, `ui.android`, `ui.terminal` and Blood's own `docs/` aren't in this copy.
+
 `ui` draws native desktop windows on the GPU. It has layout, text, controls, keyboard and screen reader support, and animation. You describe the window in a `draw` function and change your state in an `on` function when the user does something.
 
 ## A first app
@@ -68,10 +71,10 @@ Your program needs these to build and open a window:
 | Platform | Needs |
 |---|---|
 | macOS | Xcode Command Line Tools 16.3 or newer |
-| Linux | Clang 19 or newer, a Vulkan driver, `wgpu-native` v29 in `/usr/local`, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig |
+| Linux | Clang 19 or newer, a Vulkan driver, `wgpu-native` v29 in `/usr/local`, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz, FriBidi and Fontconfig |
 | Windows | Experimental. `ui` uses Win32, Direct3D 12 and DirectWrite. See the [Windows guide](../../docs/windows-bootstrap.md). |
 
-On Linux, the build still succeeds without the development packages, but `ui.run` returns `2`.
+On Linux, the build still succeeds without the development packages other than FriBidi's, but `ui.run` returns `2`.
 
 ## Layout
 
@@ -225,7 +228,7 @@ test "clicking Add counts up" {
 - `v.canvas` draws at most 256 strokes and 128 triangles. It drops the rest. Use `v.tris` for larger triangle meshes.
 - A `v.key` shortcut takes its key before a focused text field's own editing and before Tab and Enter handling.
 - `v.key` matches modifiers exactly. On Linux and Windows, Ctrl maps to `cmd` and Super or the Windows key maps to `ctrl`.
-- On the desktop, only the left mouse button reaches your app. Right and middle clicks are not delivered.
+- Controls answer only the left mouse button. On Linux an `on_input` also gets the right and middle ones.
 - Single-line text fields turn tabs and line breaks into spaces and drop other control characters.
 - The `frost` style works only on macOS. It needs `overlay: true` and a fill that is not fully opaque, and at most 8 frosted nodes draw per frame.
 - On Linux there is no screen reader support, no input method under Wayland, and no horizontal scrolling. Wheel events carry no modifier keys, and triangle edges are not antialiased.
