@@ -1,23 +1,696 @@
 /// The sidebar: the outline, the folder’s files, recents and the folder search, one at a time.
 namespace mdow.sidebar
 
-pub enum Msg { None }
+pub struct Recent {
+    pub path: str
+    pub label: str
+    pub detail: str
+    pub glyph: kit.Icon
+    pub exists: bool
+    pub file: bool
+}
+
+pub struct State {
+    pub recents: Vec<Recent> = []
+    priv revision: u64 = 0
+    priv focused: bool = false
+    priv field: str = ""
+    priv typed: str = ""
+    priv until: f64 = 0.0
+    priv group: str = ""
+    pub reveal: Option<u64> = .None
+}
+
+pub fn State.new() -> State { State {} }
+
+priv fn State.current(state: State, paths: [str]) -> bool {
+    if paths.len() != state.recents.len() { return false }
+    for i in 0..paths.len() { if paths[i] != state.recents[i].path { return false } }
+    true
+}
+
+/// Views cannot read the disk. Resolve recent paths when they change, and when the
+/// window comes forward after a file could have disappeared.
+pub fn sync(g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
+    let changed = false
+    let paths = s.prefs.recents.view_of()
+    let returned = s.focused && !s.sidebar.focused
+    s.sidebar.focused = s.focused
+    if returned || s.sidebar.revision != g.notion.revision() || !s.sidebar.current(paths) {
+        s.sidebar.recents.clear()
+        for path in paths {
+            let dir = data.files.is_dir(path)
+            let file = !dir && data.files.is_file(path)
+            let glyph = if g.notion.page_id(path).is_some() { kit.icons.NOTION } else if dir { kit.icons.FOLDER } else { kit.icons.DOC }
+            s.sidebar.recents.push(Recent {
+                path: path.clone(), glyph, exists: file || dir, file
+                label: g.notion.title(path) ?? data.files.display_name(path)
+                detail: g.notion.place(path) ?? data.files.display_dir(path, g.home)
+            })
+        }
+        s.sidebar.revision = g.notion.revision()
+        changed = true
+    }
+    let shown = s.sidebar_shown() && s.themes.is_none()
+    let files = shown && s.prefs.sidebar_mode == .Files && s.tab().scan.is_some()
+    let search = shown && s.prefs.sidebar_mode == .Search
+    let leaving = (!files && s.files_filter.focused) || (!search && s.search_query.focused)
+    if !files { s.files_filter.focused = false }
+    if !search { s.search_query.focused = false }
+    let field = if s.quick_open is .Some(q) && q.query.focused { "quick-open-field/f" }
+        else if s.covered() { "" }
+        else if s.search_query.focused { "search-field/f" }
+        else if s.files_filter.focused { "files-filter/f" }
+        else { "" }
+    if field != s.sidebar.field {
+        if !field.is_empty() { tx.focus(field, false) }
+        else if leaving && !s.covered() { tx.focus(reader.scroll_key(s.here().id), false) }
+        s.sidebar.field = field
+        changed = true
+    }
+    changed
+}
+
+pub enum Msg {
+    Tab(u64, bool)
+    Edit(kit.EditAct)
+    Clear
+    Leave
+    FilterEnter(bool)
+    Tree
+    TreeKey(ui.KeyIn)
+    File(u64)
+    Menu(str, bool, ui.Rect)
+    Link(str, ui.Rect)
+    Heading(u64, u64)
+    Move(u64, ui.KeyIn)
+}
+
+priv fn tab_key(mode: data.prefs.SidebarMode) -> str { "sidebar-${mode.name().lower()}" }
+
+priv fn TreeModel.first_document(m: TreeModel) -> Option<str> {
+    for i in m.visible { if !m.nodes[i].entry.dir { return .Some(m.nodes[i].entry.path.clone()) } }
+    .None
+}
+
+priv fn TreeModel.at(m: TreeModel) -> Option<u64> {
+    let i = m.cursor?
+    m.visible.find_index { n => n == i }
+}
+
+priv fn State.prefix(mut state: State, group: str, ch: u32, now: f64) -> str {
+    if now > state.until || group != state.group { state.typed = "" }
+    state.group = group.clone()
+    state.until = now + 0.7
+    if std.text.Char.check(ch) is .Some(c) { state.typed.push_char(c) }
+    data.space.lowercase(state.typed)
+}
+
+pub fn next_row(i: u64, n: u64, key: ui.KeyIn, height: f32, row: f32) -> u64 {
+    let page = std.num.max<u64>(1, (std.f32.max(0.0, height) / row).to_u64())
+    match key {
+        .Home => 0
+        .End => n - 1
+        .Up => i.saturating_sub(1)
+        .Down => std.num.min(i + 1, n - 1)
+        .PageUp => i.saturating_sub(page)
+        .PageDown => std.num.min(i + page, n - 1)
+        _ => i
+    }
+}
+
+priv fn tree_key(mut g: mdow.Shared, mut s: mdow.App, key: ui.KeyIn, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    let path: Option<str> = .None
+    let height = s.window_height - 180.0
+    let prefix = if key is .Char { ch } { s.sidebar.prefix("files", ch, tx.now) } else { "" }
+    let row = navigate(mut s.tabs[s.active].files.model, key, prefix, height, mut path)
+    if path is .Some(path) { s.open_in_front(mut g, path, false) }
+    if row is .Some(i) {
+        s.sidebar.reveal = row
+        tx.scroll_into_view(s.tab().files.model.nodes[s.tab().files.model.visible[i]].entry.path)
+    }
+}
+
+priv fn navigate(mut m: TreeModel, key: ui.KeyIn, prefix: str, height: f32, mut path: Option<str>) -> Option<u64> {
+        let n = m.visible.len()
+        if n == 0 { return Option<u64>.None }
+        let at = m.at() ?? 0
+        let i = m.visible[at]
+        let next = if m.at().is_none() { 0 } else { next_row(at, n, key, height, 26.0) }
+        if key is .Enter | .Space {
+            if m.nodes[i].entry.dir { m.toggle(i) }
+            else { path = .Some(m.nodes[i].entry.path.clone()) }
+        } else if key is .Left {
+            if m.expanded(i) { m.toggle(i) }
+            else if m.nodes[i].parent is .Some(parent) { next = m.visible.find_index({ j => j == parent }) ?? at }
+        } else if key is .Right && m.nodes[i].entry.dir {
+            if !m.expanded(i) { m.toggle(i) }
+            else if at + 1 < n && m.nodes[m.visible[at + 1]].parent == .Some(i) { next = at + 1 }
+        } else if !prefix.is_empty() {
+            for step in 1..=n {
+                let at = (at + step) % n
+                if data.space.lowercase(m.nodes[m.visible[at]].entry.name).starts_with(prefix) { next = at; break }
+            }
+        }
+        m.select(m.visible[next])
+        .Some(next)
+}
+
+priv fn move_focus(mut s: mdow.App, i: u64, key: ui.KeyIn, mut tx: mdow.Tx) {
+    let outline = s.prefs.sidebar_mode == .Outline
+    let group = if outline { "outline" } else { "recent" }
+    let prefix = if key is .Char { ch } { s.sidebar.prefix(group, ch, tx.now) } else { "" }
+    let n = if !outline { s.sidebar.recents.len() } else if s.here().doc is .Some(d) { d.doc.headings.len() } else { 0 }
+    if n == 0 { return }
+    let next = next_row(i, n, key, s.window_height - 120.0, if outline { 26.0 } else { 41.375 })
+    if !prefix.is_empty() {
+        for step in 1..=n {
+            let j = (i + step) % n
+            let name = if outline && s.here().doc is .Some(d) { d.doc.headings[j].text.clone() } else { s.sidebar.recents[j].label.clone() }
+            if data.space.lowercase(name).starts_with(prefix) { next = j; break }
+        }
+    }
+    s.sidebar.reveal = .Some(next)
+    tx.focus("$group-$next", true)
+    tx.scroll_into_view("$group-$next")
+}
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
-    match m { .None => {} }
+    match move m {
+        .Tab(i, keyboard) => {
+            let mode = data.prefs.SIDEBAR_MODES[i]
+            s.prefs = g.prefs.update { mut p => p.sidebar_mode = mode }
+            s.sidebar.reveal = .None
+            if keyboard { tx.focus(tab_key(mode), true) }
+            else if mode == .Search {
+                s.search_query.focused = true
+                s.search_query.set_selection(0, s.search_query.text.len())
+            }
+        }
+        .Edit(act) => {
+            let result = s.files_filter.apply(move act)
+            if !result.copy.is_empty() { tx.copy_text(move result.copy) }
+            if result.changed { let _ = s.sync_files() }
+        }
+        .Clear => {
+            s.files_filter.replace_text("")
+            s.files_filter.focused = true
+            let _ = s.sync_files()
+            tx.focus("files-filter/f", false)
+        }
+        .Leave => {
+            s.files_filter.focused = false
+            tx.focus(reader.scroll_key(s.here().id), false)
+        }
+        .FilterEnter(new_tab) => if !data.space.is_blank(s.files_filter.text)
+            && s.tab().files.model.first_document() is .Some(path) {
+            s.open_in_front(mut g, path, new_tab)
+            s.files_filter.focused = false
+            tx.blur()
+        }
+        .Tree => if s.tab().files.model.visible_len() > 0 {
+            s.tab_mut { mut tab =>
+                if tab.files.model.at().is_none() { tab.files.model.select(tab.files.model.visible[0]) }
+            }
+            s.files_filter.focused = false
+            tx.focus("files", true)
+        }
+        .TreeKey(key) => tree_key(mut g, mut s, key, mut tx)
+        .File(i) => {
+            let .Some(node) = s.tab().files.model.nodes.get_view(i) else { return }
+            let path = node.entry.path.clone()
+            let dir = node.entry.dir
+            s.tab_mut { mut tab =>
+                if dir { tab.files.model.toggle(i) }
+                else { tab.files.model.select(i) }
+                if dir || tx.cmd() { tab.files.doc = .None }
+            }
+            if dir { tx.focus("files", false) }
+            else {
+                s.open_in_front(mut g, path, tx.cmd())
+                tx.blur()
+            }
+        }
+        .Menu(path, recent, at) => mdow.popups.file(g, mut s, path, recent, at)
+        .Link(link, at) => {
+            let menu = kit.PopupMenu.at(at.x, at.y)
+            menu.push(kit.PopupItem.new("link", "Copy Link to Heading"))
+            s.popup = .Some(mdow.popups.Popup { menu: move menu, about: .Heading(move link) })
+        }
+        .Heading(pane, row) => s.scroll_to_row(pane, row)
+        .Move(i, key) => move_focus(mut s, i, key, mut tx)
+    }
+}
+
+/// The scan in tree order. A branch and its descendants occupy one contiguous range.
+priv struct Node {
+    entry: data.files.FileEntry
+    parent: Option<u64>
+    depth: u64
+    end: u64
+    open: bool = false
+    matched: bool = true
+    closed: bool = false
+}
+
+pub struct TreeModel {
+    priv nodes: Vec<Node> = []
+    priv index: Map<str, u64> = Map.new<str, u64>()
+    priv visible: Vec<u64> = []
+    priv filtering: bool = false
+    priv selected: Option<u64> = .None
+    priv cursor: Option<u64> = .None
+}
+
+priv fn TreeModel.add(mut m: TreeModel, nodes: [data.files.TreeNode], parent: Option<u64>, depth: u64) {
+    for n in nodes {
+        let i = m.nodes.len()
+        m.index.insert(data.files.tree_id(n.path), i)
+        let entry = data.files.FileEntry { name: n.name.clone(), path: n.path.clone(), dir: n.is_dir() }
+        m.nodes.push(Node { entry: move entry, parent, depth, end: i + 1 })
+        if n.children is .Some(children) {
+            m.add(children, .Some(i), depth + 1)
+            m.nodes[i].end = m.nodes.len()
+        }
+    }
+}
+
+pub fn TreeModel.contains(m: TreeModel, id: str) -> bool { m.index.contains(id) }
+pub fn TreeModel.visible_len(m: TreeModel) -> u64 { m.visible.len() }
+pub fn TreeModel.visible_row(m: TreeModel, id: str) -> Option<u64> {
+    let i = m.index.lookup(id)?
+    m.visible.find_index { n => n == i }
+}
+pub fn TreeModel.is_selected(m: TreeModel, id: str) -> bool { m.selected is .Some(i) && m.nodes[i].entry.path == id }
+pub fn TreeModel.is_filtering(m: TreeModel) -> bool { m.filtering }
+pub fn TreeModel.is_expanded(m: TreeModel, id: str) -> bool { m.index.lookup(id) is .Some(i) && m.expanded(i) }
+
+priv fn TreeModel.expanded(m: TreeModel, i: u64) -> bool {
+    m.nodes[i].entry.dir && (if m.filtering { !m.nodes[i].closed } else { m.nodes[i].open })
+}
+
+priv fn TreeModel.rebuild(mut m: TreeModel) {
+    m.visible.clear()
+    let i: u64 = 0
+    while i < m.nodes.len() {
+        if !m.filtering || m.nodes[i].matched { m.visible.push(i) }
+        i = if m.expanded(i) { i + 1 } else { m.nodes[i].end }
+    }
+}
+
+priv fn TreeModel.filter(mut m: TreeModel, root: str, query: str) {
+    m.filtering = !query.is_empty()
+    if m.filtering {
+        for i in 0..m.nodes.len() {
+            m.nodes[i].closed = false
+            m.nodes[i].matched = data.files.filter_keeps(m.nodes[i].entry, root, query)
+            if m.nodes[i].matched {
+                let parent = m.nodes[i].parent
+                while parent is .Some(j) && !m.nodes[j].matched {
+                    m.nodes[j].matched = true
+                    parent = m.nodes[j].parent
+                }
+            }
+        }
+    }
+    m.rebuild()
+}
+
+priv fn TreeModel.select(mut m: TreeModel, i: u64) {
+    m.selected = .Some(i)
+    m.cursor = .Some(i)
+}
+
+priv fn TreeModel.toggle(mut m: TreeModel, i: u64) {
+    if m.filtering { m.nodes[i].closed = !m.nodes[i].closed }
+    else { m.nodes[i].open = !m.nodes[i].open }
+    m.rebuild()
 }
 
 /// A tab's Files tree: its open folders, selection and keyboard cursor over the tab's scan.
-pub struct FilesTree { priv filter: str = "" }
+pub struct FilesTree {
+    pub model: TreeModel = TreeModel {}
+    priv filter: str = ""
+    priv query: str = ""
+    priv doc: Option<str> = .None
+}
 
 pub fn FilesTree.empty() -> FilesTree { FilesTree {} }
 
-pub fn FilesTree.new(nodes: [data.files.TreeNode]) -> FilesTree { FilesTree {} }
+pub fn FilesTree.new(nodes: [data.files.TreeNode]) -> FilesTree {
+    let model = TreeModel {}
+    model.add(nodes, .None, 0)
+    model.rebuild()
+    FilesTree { model: move model }
+}
 
 /// A new scan of the same folder; folders open before stay open.
-pub fn FilesTree.rescan(mut t: FilesTree, nodes: [data.files.TreeNode]) {}
+pub fn FilesTree.rescan(mut t: FilesTree, nodes: [data.files.TreeNode]) {
+    let next = FilesTree.new(nodes)
+    // A filter has its own disclosures. Keep only the ones set without it.
+    for node in t.model.nodes {
+        if node.open && next.model.index.lookup(node.entry.path) is .Some(i) { next.model.nodes[i].open = true }
+    }
+    next.model.rebuild()
+    t = move next
+}
 
 /// Applies the filter, and selects `doc` when it changes. Whether anything changed.
-pub fn FilesTree.sync(mut t: FilesTree, root: str, filter: str, doc: Option<str>) -> bool { false }
+pub fn FilesTree.sync(mut t: FilesTree, root: str, filter: str, doc: Option<str>) -> bool {
+    let changed = false
+    if t.filter != filter {
+        t.filter = filter.clone()
+        let query = data.space.lowercase(data.space.trim(filter))
+        if query != t.query {
+            t.model.filter(root, query)
+            t.query = move query
+            changed = true
+        }
+    }
+    if t.doc != doc {
+        t.doc = doc.clone()
+        if doc is .Some(path) && t.model.index.lookup(path) is .Some(i) { t.model.select(i) }
+        else { t.model.selected = .None }
+        changed = true
+    }
+    changed
+}
 
-pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {}
+pub fn row_style(p: look.Palette, selected: bool) -> ui.Style {
+    let bg = if selected { p.selected } else { ui.Color.clear() }
+    ui.Style {
+        bg: .Some(bg), radius: p.r(6.0)
+        hover_bg: .Some(kit.over(p.hover, bg)), pressed_bg: .Some(kit.over(p.selected, bg))
+    }
+}
+
+pub fn selected(on: bool) -> u8 { if on { ui.SELECTED } else { 0 } }
+
+priv fn tabs(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    v.row("sidebar-modes-tablist", ui.Box { gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v =>
+        kit.say(mut v, "Sidebar", 0, "tablist")
+        for i in 0..4 {
+            let mode = data.prefs.SIDEBAR_MODES[i]
+            let glyph = match mode {
+                .Outline => kit.icons.OUTLINE
+                .Files => kit.icons.FOLDER
+                .Recents => kit.icons.CLOCK
+                .Search => kit.icons.SEARCH
+            }
+            let on = mode == s.prefs.sidebar_mode
+            let st = v.style(row_style(p, on))
+            v.row(tab_key(mode), ui.Box { h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+                kit.press(mut v, .Sidebar(.Tab(i, false)), mode.name(), selected(on), "tab")
+                v.on_key(.Left, ui.Mods {}, .Sidebar(.Tab((i + 3) % 4, true)))
+                v.on_key(.Right, ui.Mods {}, .Sidebar(.Tab((i + 1) % 4, true)))
+                v.on_key(.Home, ui.Mods {}, .Sidebar(.Tab(0, true)))
+                v.on_key(.End, ui.Mods {}, .Sidebar(.Tab(3, true)))
+                v.on_key(.Enter, ui.Mods {}, .Sidebar(.Tab(i, true)))
+                v.on_key(.Space, ui.Mods {}, .Sidebar(.Tab(i, true)))
+                kit.icon(mut v, "icon", glyph, 15.0, if on { p.text } else { p.secondary })
+            }
+            kit.tip(mut v, s.tips, mode.name(), []) { move act => mdow.Msg.Tip(move act) }
+        }
+    }
+}
+
+priv fn footer(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    v.row("footer", ui.Box { pad: ui.Insets.all(8.0), gap: 4.0, align: .Center }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, s.sidebar_width(), 0.5), fill: p.line })
+        let keys = data.platform.keys("mod+comma")
+        kit.chrome_button(mut v, p.kit(), "settings", kit.ChromeButton {
+            icon: .Some(kit.icons.GEAR), icon_size: 17.0, title: "Settings", keys_said: keys.clone()
+        }, .Run(.Settings))
+        kit.tip(mut v, s.tips, "Settings", [keys]) { move act => mdow.Msg.Tip(move act) }
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        let title = if p.dark { "Switch to Light" } else { "Switch to Dark" }
+        kit.chrome_button(mut v, p.kit(), "appearance", kit.ChromeButton {
+            icon: .Some(if p.dark { kit.icons.SUN } else { kit.icons.MOON }), icon_size: 17.0, title: title.clone()
+        }, .Run(.ToggleAppearance))
+        kit.tip(mut v, s.tips, title, []) { move act => mdow.Msg.Tip(move act) }
+    }
+}
+
+pub fn empty(label: str, open: str, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    v.col("empty", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 18.0, right: 18.0, top: 14.0 } }) { mut v =>
+        let _ = kit.para(mut v, "reason", label, kit.sans(12.0, kit.REGULAR).lh_pt(17.0), p.tertiary, s.sidebar_width() - 36.0)
+        if !open.is_empty() {
+            let st = v.style(ui.Style { bg: .Some(p.elevated), border: .Some(p.line), border_w: 1.0, radius: p.r(6.0),
+                hover_bg: .Some(kit.over(p.hover, p.elevated)), pressed_bg: .Some(kit.over(p.selected, p.elevated)) })
+            v.row(open, ui.Box { style: st, h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
+                kit.press(mut v, .Run(.OpenFolderDialog), "Open Folder…", 0, "")
+                kit.label(mut v, "label", "Open Folder…", kit.sans(13.0, kit.MEDIUM), p.text)
+            }
+        }
+    }
+}
+
+pub fn note(key: str, label: str, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    v.col(key, ui.Box { pad: ui.Insets.xy(18.0, 4.0) }) { mut v =>
+        let _ = kit.para(mut v, "note", label, kit.sans(11.0, kit.REGULAR).lh_pt(16.0), p.tertiary, s.sidebar_width() - 36.0)
+    }
+}
+
+/// The list's origin moves with the wheel. Draw one screen either side too, and
+/// include a jump target before the frame that scrolls it into view.
+pub fn viewport(mut v: ui.View<mdow.Msg>, rows: str) -> (f32, f32) {
+    let id = v.scope_id()
+    let area = v.rect_of(id)
+    let list = v.rect_of(id.child(rows))
+    let y = if area is .Some(a) && list is .Some(l) { std.f32.max(0.0, a.y - l.y) } else { 0.0 }
+    let h = if area is .Some(a) { a.h } else { v.height() }
+    (std.f32.max(0.0, y - h), y + 2.0 * h)
+}
+
+@inline
+priv fn rows(s: mdow.App, key: str, n: u64, mut v: ui.View<mdow.Msg>, draw: |u64, mut ui.View<mdow.Msg>| -> ()) {
+    let (top, bottom) = viewport(mut v, key)
+    let start = std.num.min(n, (top / 26.0).to_u64())
+    let end = std.num.min(n, (bottom / 26.0).to_u64() + 1)
+    let group = v.open_col(key, ui.Box { pad: ui.Insets.xy(if key == "rows" { 0.0 } else { 8.0 }, 0.0) })
+        if key == "outline-rows" { kit.say(mut v, "Outline", 0, "tree") }
+        let from: u64 = 0
+        let target = std.num.min(s.sidebar.reveal ?? n, n)
+        while from < end || (target >= from && target < n) {
+            let i = if from < start && from <= target { std.num.min(start, target) }
+                else if from < end { std.num.max(start, from) } else { target }
+            if i >= n { break }
+            if i > from { v.spacer("gap-$i", .Fill, .Fixed((i - from).to_f32() * 26.0)) }
+            draw(i, mut v)
+            from = i + 1
+        }
+        if from < n { v.spacer("after", .Fill, .Fixed((n - from).to_f32() * 26.0)) }
+    v.end(move group)
+}
+
+pub fn tip(s: mdow.App, id: ui.Id, text: str, e: ui.InputEvent) -> ui.Reply<mdow.Msg> {
+    if text.is_empty() { return .Pass }
+    let mine = s.tips.target == id.bits
+    match e.kind {
+        .Move | .Focus if !mine => .Send(.Tip(.Show {
+            id: id.bits, anchor: e.rect, text: text.clone(), keys: [], at_ns: e.time_ns, focus: e.kind is .Focus
+        }))
+        .Leave | .Blur if mine => .Send(.Tip(.Hide { id: id.bits, at_ns: e.time_ns }))
+        _ => .Pass
+    }
+}
+
+priv fn row_input(s: mdow.App, i: u64, help: str, target: str, mut v: ui.View<mdow.Msg>) {
+    let id = v.scope_id().child(if s.prefs.sidebar_mode == .Outline { "outline-$i" } else { "recent-$i" })
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Right, .. } => {
+                let at = ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)
+                if s.prefs.sidebar_mode == .Outline { ui.Reply.Send(mdow.Msg.Sidebar(.Link(target.clone(), at))) }
+                else { ui.Reply.Send(mdow.Msg.Sidebar(.Menu(target.clone(), true, at))) }
+            }
+            .Key { key, .. } if row_key(key, e.mods) => ui.Reply.Send(mdow.Msg.Sidebar(.Move(i, key)))
+            _ => tip(s, id, help, e)
+        }
+    }
+}
+
+priv fn row_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    !mods.cmd && !mods.ctrl && !mods.opt && key is .Down | .Up | .Home | .End | .PageUp | .PageDown | .Char { .. }
+}
+
+priv fn outline(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let pane = s.here()
+    let .Some(d) = pane.doc else { empty("Open a document to see its outline.", "", s, p, mut v); return }
+    if d.error.is_some() {
+        let loading = s.notion_page(g) is .Some(id) && g.notion.reading(id).is_under_way()
+        empty(if loading { "The outline appears with the page." } else { "No outline: this document couldn’t be opened." }, "", s, p, mut v)
+        return
+    }
+    let heads = d.doc.headings.view_of()
+    if heads.is_empty() { empty("This document has no headings.", "", s, p, mut v); return }
+    let level = heads[0].level
+    for h in heads { level = std.num.min(level, h.level) }
+    let current = pane.current_heading()
+    let name = data.paths.file_name(d.path) ?? ""
+    v.scroll("outline", ui.Box { h: .Fill }) { mut v =>
+        rows(s, "outline-rows", heads.len(), mut v) { (i: u64, mut v: ui.View<mdow.Msg>) -> () =>
+            let h: view doc.Heading = heads[i]
+            let depth = (h.level - level).to_u64()
+            let on = current == .Some(i)
+            let st = v.style(row_style(p, on))
+            let ty = kit.sans(12.5, kit.REGULAR)
+            let left = 10.0 + depth.to_f32() * 12.0
+            let cut = kit.width_of(mut v, h.text, ty) > s.sidebar_width() - left - 24.0
+            v.row("outline-$i", ui.Box { style: st, h: .Fixed(26.0), align: .Center, pad: ui.Insets { left, right: 8.0 } }) { mut v =>
+                kit.press(mut v, .Sidebar(.Heading(pane.id, h.row)), h.text, selected(on), "treeitem, level ${depth + 1}")
+                kit.line(mut v, "label", h.text, ty, if on { p.text } else { p.secondary }, .Fill)
+            }
+            row_input(s, i, if cut { h.text.clone() } else { "" }, "$name#${h.slug}", mut v)
+        }
+    }
+}
+
+priv fn recents(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    if s.sidebar.recents.is_empty() { empty("Documents and folders you open appear here.", "", s, p, mut v); return }
+    v.scroll("recents", ui.Box { h: .Fill }) { mut v =>
+        v.col("items", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            kit.say(mut v, "Recents", 0, "list")
+            let st = v.style(row_style(p, false))
+            for i in 0..s.sidebar.recents.len() {
+                let r: view Recent = s.sidebar.recents[i]
+                v.col("recent-$i", ui.Box { style: st, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                    kit.press(mut v, .Run(.Open([r.path.clone()])), r.label, 0, r.detail)
+                    v.row("name", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        kit.icon(mut v, "icon", r.glyph, 13.0, p.tertiary)
+                        kit.line(mut v, "label", r.label, kit.sans(12.5, kit.MEDIUM), p.text, .Fill)
+                    }
+                    v.row("dir", ui.Box { pad: ui.Insets { left: 19.0 } }) { mut v =>
+                        kit.line_middle(mut v, "detail", r.detail, kit.sans(11.0, kit.REGULAR), p.tertiary, s.sidebar_width() - 55.0)
+                    }
+                }
+                let help = if g.notion.page_id(r.path).is_some() { r.label.clone() } else { r.path.clone() }
+                row_input(s, i, help, r.path, mut v)
+            }
+        }
+    }
+}
+
+pub fn field(s: mdow.App, p: look.Palette, search: bool, mut v: ui.View<mdow.Msg>) {
+    let edit: view kit.TextEdit = if search { s.search_query } else { s.files_filter }
+    let clear = !edit.text.is_empty()
+    let key = if search { "search-field" } else { "files-filter" }
+    let label = if search { "Search this folder" } else { "Filter documents" }
+    let st = v.style(ui.Style {
+        bg: .Some(p.elevated), radius: p.r(6.0), border_w: if edit.focused { 1.0 } else { 0.5 }
+        shadow_dy: 1.0, shadow_blur: 2.0, shadow_alpha: if edit.focused { 0.0 } else { 0.12 }
+        border: .Some(if edit.focused { p.controls().focus } else { p.line })
+    })
+    v.col("field", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v =>
+        v.row("shell", ui.Box { style: st, pad: ui.Insets { left: 8.0 } }) { mut v =>
+            let width = s.sidebar_width() - 24.0 - (if clear { 28.0 } else { 8.0 })
+            let f = kit.Field { label, width, icon: .Some(kit.icons.SEARCH), plain: true }
+            if search { mdow.folder_search.field(s, p, f, mut v) }
+            else {
+                kit.text_edit_with(mut v, p.kit(), key, f, s.files_filter, |move a| -> mdow.Msg { .Sidebar(.Edit(move a)) }) { mut v =>
+                    v.on_key(.Enter, ui.Mods {}, .Sidebar(.FilterEnter(false)))
+                    v.on_key(.Enter, ui.Mods { cmd: true }, .Sidebar(.FilterEnter(true)))
+                    if s.tab().files.model.visible_len() > 0 { v.on_key(.Down, ui.Mods {}, .Sidebar(.Tree)) }
+                    v.on_key(.Escape, ui.Mods {}, .Sidebar(if clear { Msg.Clear } else { Msg.Leave }))
+                }
+            }
+            if clear {
+                let st = v.style(row_style(p, false))
+                v.row("action", ui.Box { style: st, w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
+                    if search { kit.press(mut v, .Search(.Clear), "Clear Search", 0, "") }
+                    else { kit.press(mut v, .Sidebar(.Clear), "Clear Filter", 0, "") }
+                    kit.icon_lit(mut v, "icon", kit.icons.CLOSE, 16.0, p.tertiary, p.text)
+                }
+            }
+        }
+    }
+}
+
+priv fn tree_input(mut v: ui.View<mdow.Msg>) {
+    v.on_input { move e =>
+        match e.kind {
+            .Key { key, repeat } if row_key(key, e.mods) || key is .Left | .Right || (!repeat && key is .Enter | .Space) =>
+                ui.Reply.Send(mdow.Msg.Sidebar(.TreeKey(key)))
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+priv fn tree(s: mdow.App, p: look.Palette, m: TreeModel, mut v: ui.View<mdow.Msg>) {
+    v.col("files", ui.Box { h: .Fill }) { mut v =>
+        kit.say(mut v, "Files", 0, "tree")
+        v.scroll("viewport", ui.Box { h: .Fill }) { mut v =>
+            rows(s, "rows", m.visible_len(), mut v) { (row: u64, mut v: ui.View<mdow.Msg>) -> () =>
+                let i = m.visible[row]
+                let node: view Node = m.nodes[i]
+                let on = m.selected == .Some(i)
+                let open = m.expanded(i)
+                let st = v.style(row_style(p, on))
+                let left = 8.0 + node.depth.to_f32() * 12.0
+                let ty = kit.sans(12.5, kit.REGULAR)
+                let id = v.scope_id().child(node.entry.path)
+                let cut = kit.width_of(mut v, node.entry.name, ty) > s.sidebar_width() - left - 46.0
+                v.row(node.entry.path, ui.Box { style: st, h: .Fixed(26.0), align: .Center, gap: 6.0, pad: ui.Insets { left, right: 8.0 } }) { mut v =>
+                    let flags = selected(on) | (if open { ui.EXPANDED } else { 0u8 })
+                    kit.press(mut v, .Sidebar(.File(i)), node.entry.name, flags, "treeitem, level ${node.depth + 1}")
+                    let glyph = if !node.entry.dir { kit.icons.DOC } else if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }
+                    kit.icon(mut v, "icon", glyph, 16.0, p.tertiary)
+                    kit.line(mut v, "label", node.entry.name, ty, if on { p.text } else { p.secondary }, .Fill)
+                }
+                v.on_input { move e =>
+                    match e.kind {
+                        .Down { button: .Right, .. } => ui.Reply.Send(mdow.Msg.Sidebar(.Menu(node.entry.path.clone(), false,
+                            ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0))))
+                        .Key { key, .. } if row_key(key, e.mods) || key is .Left | .Right => ui.Reply.Send(mdow.Msg.Sidebar(.TreeKey(key)))
+                        _ => if cut { tip(s, id, node.entry.name, e) } else { ui.Reply.Pass }
+                    }
+                }
+            }
+        }
+    }
+    tree_input(mut v)
+}
+
+priv fn files_view(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let .Some(folder) = s.tab().folder else {
+        empty("Open a folder to browse its documents.", "files-open-folder", s, p, mut v)
+        return
+    }
+    let .Some(scan) = s.tab().scan else { empty("Reading the folder…", "", s, p, mut v); return }
+    v.col("files-panel", ui.Box { h: .Fill }) { mut v =>
+        field(s, p, false, mut v)
+        let name = data.files.display_name(folder.clone())
+        let ty = kit.sans(11.0, kit.SEMIBOLD)
+        v.row("section", ui.Box { pad: ui.Insets { left: 18.0, right: 18.0, top: 8.0, bottom: 4.0 } }) { mut v =>
+            kit.line(mut v, "title", name, ty, p.tertiary, .Fill)
+        }
+        if kit.width_of(mut v, name, ty) > s.sidebar_width() - 36.0 {
+            kit.tip(mut v, s.tips, name, []) { move a => mdow.Msg.Tip(move a) }
+        }
+        if s.tab().files.model.visible_len() == 0 {
+            let blank = data.space.is_blank(s.files_filter.text)
+            empty(if blank { "No documents in this folder." } else { "No matching documents." }, "", s, p, mut v)
+        } else {
+            v.col("list", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                tree(s, p, s.tab().files.model, mut v)
+            }
+        }
+        if scan.truncated { note("limit", "Showing the first ${data.search.count(data.files.MAX_FILES)} documents.", s, p, mut v) }
+    }
+}
+
+pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    v.col("sidebar", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        tabs(s, p, mut v)
+        v.col("sidebar-panel", ui.Box { h: .Fill }) { mut v =>
+            kit.say(mut v, s.prefs.sidebar_mode.name(), 0, "tabpanel")
+            match s.prefs.sidebar_mode {
+                .Outline => outline(g, s, p, mut v)
+                .Files => files_view(s, p, mut v)
+                .Recents => recents(g, s, p, mut v)
+                .Search => mdow.folder_search.view(g, s, p, mut v)
+            }
+        }
+        footer(s, p, mut v)
+    }
+}

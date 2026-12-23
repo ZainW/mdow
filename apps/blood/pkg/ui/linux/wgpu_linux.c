@@ -21,7 +21,7 @@
 #endif
 
 #if UI_LINUX_HAS_WGPU && UI_LINUX_MEASURE_DIRECT_HB
-static void ui_measure_note_face(const UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight, bool registered);
+static void ui_measure_note_face(const UiText *t, uint32_t face, bool registered);
 static void ui_measure_forget_text(const UiText *t);
 static void ui_measure_forget_widths(const UiText *t);
 #endif
@@ -34,6 +34,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 
@@ -89,6 +90,8 @@ struct UiGpu {
     WGPUBuffer          image_buf;
     WGPUTexture         atlas_tex;
     WGPUTextureView     atlas_view;
+    WGPUTexture         color_tex;
+    WGPUTextureView     color_view;
     WGPUSampler         nearest;
     WGPUSampler         linear;
     WGPUBindGroup       frame_bg;
@@ -353,7 +356,7 @@ static bool make_pipelines(UiGpu *g) {
     if (!g->shader) return false;
 
     // Group 0, every pipeline: uniforms, the six instance and clip buffers, the glyph atlas.
-    WGPUBindGroupLayoutEntry fe[9];
+    WGPUBindGroupLayoutEntry fe[10];
     memset(fe, 0, sizeof(fe));
     for (uint32_t b = 0; b < 6; b++) {
         fe[b].binding = b;
@@ -365,7 +368,8 @@ static bool make_pipelines(UiGpu *g) {
     fe[7].binding = 7; fe[7].visibility = WGPUShaderStage_Fragment; fe[7].sampler.type = WGPUSamplerBindingType_Filtering;
     WGPUBindGroupLayoutDescriptor fd = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     fe[8] = fe[1]; fe[8].binding = 8;
-    fd.entryCount = 9; fd.entries = fe;
+    fe[9] = fe[6]; fe[9].binding = 9;
+    fd.entryCount = 10; fd.entries = fe;
     g->frame_bgl = wgpuDeviceCreateBindGroupLayout(g->device, &fd);
 
     // Group 1, images only: the image's texture and a linear sampler.
@@ -417,6 +421,11 @@ static bool make_resources(UiGpu *g) {
     g->atlas_tex = wgpuDeviceCreateTexture(g->device, &ad);
     g->atlas_view = g->atlas_tex ? wgpuTextureCreateView(g->atlas_tex, NULL) : NULL;
 
+    ad.size = (WGPUExtent3D){ UI_COLOR_ATLAS_DIM, UI_COLOR_ATLAS_DIM, 1 };
+    ad.format = WGPUTextureFormat_RGBA8UnormSrgb;
+    g->color_tex = wgpuDeviceCreateTexture(g->device, &ad);
+    g->color_view = g->color_tex ? wgpuTextureCreateView(g->color_tex, NULL) : NULL;
+
     WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
     sd.addressModeU = WGPUAddressMode_ClampToEdge;
     sd.addressModeV = WGPUAddressMode_ClampToEdge;
@@ -424,9 +433,9 @@ static bool make_resources(UiGpu *g) {
     g->nearest = wgpuDeviceCreateSampler(g->device, &sd);
     sd.magFilter = WGPUFilterMode_Linear; sd.minFilter = WGPUFilterMode_Linear;
     g->linear = wgpuDeviceCreateSampler(g->device, &sd);
-    if (!g->atlas_view || !g->nearest || !g->linear) return false;
+    if (!g->atlas_view || !g->color_view || !g->nearest || !g->linear) return false;
 
-    WGPUBindGroupEntry be[9];
+    WGPUBindGroupEntry be[10];
     memset(be, 0, sizeof(be));
     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
     for (uint32_t b = 0; b < 6; b++) {
@@ -437,8 +446,9 @@ static bool make_resources(UiGpu *g) {
     be[8].binding = 8; be[8].buffer = g->tri_buf; be[8].size = wgpuBufferGetSize(g->tri_buf);
     be[6].binding = 6; be[6].textureView = g->atlas_view;
     be[7].binding = 7; be[7].sampler = g->nearest;
+    be[9].binding = 9; be[9].textureView = g->color_view;
     WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    bgd.layout = g->frame_bgl; bgd.entryCount = 9; bgd.entries = be;
+    bgd.layout = g->frame_bgl; bgd.entryCount = 10; bgd.entries = be;
     g->frame_bg = wgpuDeviceCreateBindGroup(g->device, &bgd);
 
     g->quads = calloc(MAX_QUADS, sizeof(QuadInst));
@@ -446,6 +456,15 @@ static bool make_resources(UiGpu *g) {
     g->clips = calloc(MAX_CLIPS, sizeof(ClipRect));
     g->imgs = calloc(MAX_IMAGE_INSTS, sizeof(ImageInst));
     return g->frame_bg && g->quads && g->glyphs && g->clips && g->imgs;
+}
+
+// NVIDIA's Vulkan driver takes half a second to load and then finds no card, on a machine that has
+// it installed but not its kernel module loaded. It can't draw there, so the loader leaves it out,
+// unless the user has said which drivers to use.
+static void skip_dead_drivers(void) {
+    if (access("/sys/module/nvidia", F_OK) == 0) return;
+    if (getenv("VK_LOADER_DRIVERS_DISABLE") || getenv("VK_LOADER_DRIVERS_SELECT") || getenv("VK_DRIVER_FILES") || getenv("VK_ICD_FILENAMES")) return;
+    setenv("VK_LOADER_DRIVERS_DISABLE", "*nvidia*", 0);
 }
 
 UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
@@ -458,7 +477,11 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
     g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
     g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
 
+    skip_dead_drivers();
     WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+    // Only the backend the adapter below is asked of: loading OpenGL too took over half a second.
+    WGPUInstanceExtras only = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan };
+    idesc.nextInChain = &only.chain;
     g->instance = wgpuCreateInstance(&idesc);
     if (!g->instance) { free(g); return NULL; }
     if (!g->headless) {
@@ -569,7 +592,7 @@ bool ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t
     if (!g) return false;
     bool ok = ui_text_register_face(g->text, face, spec, spec_len, weight);
 #if UI_LINUX_MEASURE_DIRECT_HB
-    ui_measure_note_face(g->text, face, spec, spec_len, weight, ok);
+    ui_measure_note_face(g->text, face, ok);
 #endif
     return ok;
 }
@@ -1048,6 +1071,16 @@ uint64_t ui_gpu_render_scene(
         WGPUExtent3D ext = { UI_ATLAS_DIM, dy1 - dy0, 1 };
         wgpuQueueWriteTexture(g->queue, &dst, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)(dy1 - dy0) * UI_ATLAS_DIM, &lay, &ext);
     }
+    const uint8_t *color = ui_text_take_color(g->text);
+    if (color) {
+        WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        dst.texture = g->color_tex;
+        WGPUTexelCopyBufferLayout lay = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        lay.bytesPerRow = UI_COLOR_ATLAS_DIM * 4u;
+        lay.rowsPerImage = UI_COLOR_ATLAS_DIM;
+        WGPUExtent3D ext = { UI_COLOR_ATLAS_DIM, UI_COLOR_ATLAS_DIM, 1 };
+        wgpuQueueWriteTexture(g->queue, &dst, color, (size_t)UI_COLOR_ATLAS_DIM * UI_COLOR_ATLAS_DIM * 4u, &lay, &ext);
+    }
     FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
     wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
     if (qn) wgpuQueueWriteBuffer(g->queue, g->quad_buf, 0, g->quads, (size_t)qn * sizeof(QuadInst));
@@ -1508,6 +1541,8 @@ void ui_gpu_destroy(UiGpu *g) {
     if (g->frame_bg) wgpuBindGroupRelease(g->frame_bg);
     if (g->linear) wgpuSamplerRelease(g->linear);
     if (g->nearest) wgpuSamplerRelease(g->nearest);
+    if (g->color_view) wgpuTextureViewRelease(g->color_view);
+    if (g->color_tex) wgpuTextureRelease(g->color_tex);
     if (g->atlas_view) wgpuTextureViewRelease(g->atlas_view);
     if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
@@ -1702,6 +1737,8 @@ typedef struct {
     uint64_t   style_key;
     FT_Face    ft;
     hb_font_t *hb;
+    // SizedFont.fix (text_linux.c).
+    float      fix;
     uint64_t   last_use;
     bool       used;
 } MeasureSizedFont;
@@ -1712,7 +1749,6 @@ typedef struct {
     FT_Library        ft;
     hb_buffer_t      *buf;
     MeasureFaceFile   sys_faces[UI_FACE_USER];
-    MeasureFaceFile   fallback;
     MeasureRegFace    reg_faces[MEASURE_REG_CAP];
     MeasureSizedFont  fonts[MEASURE_FONT_CAP];
     uint64_t          clock;
@@ -1805,10 +1841,6 @@ static bool ui_measure_ensure_init_locked(void) {
     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
     ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
-    if (!ui_measure_fc_find(FC_FAMILY, "DejaVu Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback) &&
-        !ui_measure_fc_find(FC_FAMILY, "Noto Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback)) {
-        g_measure.fallback = g_measure.sys_faces[0];
-    }
     if (!g_measure.sys_faces[0].set) {
         g_measure.failed = true;
         return false;
@@ -1842,22 +1874,10 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, 
     }
     FT_Face ft_face = NULL;
     if (FT_New_Face(g_measure.ft, ff->path, ff->face_ix, &ft_face) != 0) return NULL;
-    if (FT_Set_Char_Size(ft_face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
-        bool selected = false;
-        if (ft_face->num_fixed_sizes > 0 && ft_face->available_sizes) {
-            int best = 0;
-            double want_px = (double)px_q4 * 0.25;
-            double best_diff = fabs((double)ft_face->available_sizes[0].height - want_px);
-            for (int si = 1; si < ft_face->num_fixed_sizes; si++) {
-                double d = fabs((double)ft_face->available_sizes[si].height - want_px);
-                if (d < best_diff) { best_diff = d; best = si; }
-            }
-            selected = FT_Select_Size(ft_face, best) == 0;
-        }
-        if (!selected) {
-            FT_Done_Face(ft_face);
-            return NULL;
-        }
+    float fix = ui_face_set_size(ft_face, px_q4);
+    if (!(fix > 0.0f)) {
+        FT_Done_Face(ft_face);
+        return NULL;
     }
     ui_face_apply_axes(g_measure.ft, ft_face, st, size_pt);
     hb_font_t *hb = hb_ft_font_create_referenced(ft_face);
@@ -1871,6 +1891,7 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, 
     slot->face_ix = ff->face_ix;
     slot->px_q4 = px_q4;
     slot->ft = ft_face;
+    slot->fix = fix;
     slot->hb = hb;
     slot->last_use = ++g_measure.clock;
     slot->used = true;
@@ -1886,11 +1907,11 @@ static void ui_measure_clear_widths_for_locked(const UiText *t) {
     }
 }
 
-static void ui_measure_note_face(const UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight, bool registered) {
+static bool ui_measure_slot_file(const UiText *t, uint32_t slot, MeasureFaceFile *out);
+
+// Notes the file the shaper took for a slot, so both open the same one.
+static void ui_measure_note_face(const UiText *t, uint32_t face, bool registered) {
     if (!t || face < UI_FACE_USER || face >= UI_FACE_SLOTS) return;
-    // The file is the spec without its `#oblique` ending; the slant itself moves no advance.
-    bool oblique = false;
-    if (spec) spec_len = ui_face_spec_split(spec, spec_len, &oblique);
     pthread_mutex_lock(&g_measure_mu);
     ui_measure_clear_widths_for_locked(t);
     uint32_t slot = MEASURE_REG_CAP;
@@ -1902,30 +1923,12 @@ static void ui_measure_note_face(const UiText *t, uint32_t face, const uint8_t *
         }
         if (!g_measure.reg_faces[i].used && free_ix == MEASURE_REG_CAP) free_ix = i;
     }
-    if (!registered || !spec || spec_len == 0 || spec_len >= MEASURE_PATH_CAP || memchr(spec, 0, (size_t)spec_len) != NULL) {
-        if (slot < MEASURE_REG_CAP) memset(&g_measure.reg_faces[slot], 0, sizeof(g_measure.reg_faces[slot]));
-        pthread_mutex_unlock(&g_measure_mu);
-        return;
-    }
-    if (ui_measure_ensure_init_locked()) {
-        char name[MEASURE_PATH_CAP];
-        memcpy(name, spec, (size_t)spec_len);
-        name[spec_len] = '\0';
-        MeasureFaceFile ff;
-        // The generic families the shaper takes for a slot (text_linux.c), taken here too.
-        bool generic = strcasecmp(name, "monospace") == 0 || strcasecmp(name, "sans-serif") == 0 ||
-                       strcasecmp(name, "serif") == 0 || strcasecmp(name, "system-ui") == 0;
-        if (ui_measure_resolve_spec(g_measure.ft, name, (size_t)spec_len, weight, generic, &ff)) {
-            uint32_t dst_ix = slot < MEASURE_REG_CAP ? slot : free_ix;
-            if (dst_ix < MEASURE_REG_CAP) {
-                g_measure.reg_faces[dst_ix].owner = t;
-                g_measure.reg_faces[dst_ix].face = (uint8_t)face;
-                g_measure.reg_faces[dst_ix].used = true;
-                g_measure.reg_faces[dst_ix].file = ff;
-            }
-        } else if (slot < MEASURE_REG_CAP) {
-            memset(&g_measure.reg_faces[slot], 0, sizeof(g_measure.reg_faces[slot]));
-        }
+    MeasureFaceFile file;
+    if (registered && ui_measure_slot_file(t, face, &file)) {
+        if (slot == MEASURE_REG_CAP) slot = free_ix;
+        if (slot < MEASURE_REG_CAP) g_measure.reg_faces[slot] = (MeasureRegFace){ .owner = t, .face = (uint8_t)face, .used = true, .file = file };
+    } else if (slot < MEASURE_REG_CAP) {
+        memset(&g_measure.reg_faces[slot], 0, sizeof(g_measure.reg_faces[slot]));
     }
     pthread_mutex_unlock(&g_measure_mu);
 }
@@ -1950,8 +1953,8 @@ static void ui_measure_forget_text(const UiText *t) {
 }
 #endif
 
-// What View.font_box asks by the two bytes 1 and a letter, in pixels. No text starts with a
-// control character, so no width is lost to it.
+// What View.font_box asks of the run's face, in pixels. No text starts with a control character, so
+// no width is lost to it.
 static float ui_measure_metric_px(FT_Face face, uint8_t what) {
     if (!FT_IS_SCALABLE(face)) return 0.0f;
     float em = (float)face->size->metrics.y_scale / 65536.0f / 64.0f;
@@ -1967,6 +1970,26 @@ static float ui_measure_metric_px(FT_Face face, uint8_t what) {
         case 'K': return os2 ? (float)os2->yStrikeoutSize * em : 0.0f;
         default: return 0.0f;
     }
+}
+
+static bool ui_measure_slot_file(const UiText *t, uint32_t slot, MeasureFaceFile *out) {
+    const UiFaceStyle *st = NULL;
+    const char *path = ui_text_slot_file(t, slot, &out->face_ix, &st);
+    size_t n = strlen(path);
+    if (n == 0 || n >= sizeof(out->path)) return false;
+    memcpy(out->path, path, n + 1u);
+    out->path_hash = ui_measure_fnv1a((const uint8_t *)path, n);
+    out->set = true;
+    return true;
+}
+
+// How far a face's lines reach over or under the baseline, from its tables: a font of bitmaps has
+// no scaled metrics of its own.
+static float ui_measure_line_px(FT_Face face, uint32_t px_q4, bool under) {
+    const TT_Header *head = (const TT_Header *)FT_Get_Sfnt_Table(face, FT_SFNT_HEAD);
+    const TT_HoriHeader *hhea = (const TT_HoriHeader *)FT_Get_Sfnt_Table(face, FT_SFNT_HHEA);
+    if (!head || !hhea || head->Units_Per_EM == 0) return 0.0f;
+    return (float)(under ? -hhea->Descender : hhea->Ascender) / (float)head->Units_Per_EM * (float)px_q4 * 0.25f;
 }
 
 // Single-pass non-rasterizing HarfBuzz width measurement: never calls ui_text_shape or
@@ -2046,40 +2069,76 @@ float ui_text_measure(
     const UiFaceStyle *st = (!custom_family && face >= UI_FACE_USER) ? ui_text_face_style(t, face) : NULL;
     float real_pt = (float)size_milli / 16.0f;
     if (real_pt < 6.0f) real_pt = 6.0f;
-    MeasureSizedFont *fb = ui_measure_get_sized_locked(&g_measure.fallback, px_q4, NULL, real_pt);
     MeasureSizedFont *f = ui_measure_get_sized_locked(ff, px_q4, st, real_pt);
     if (!f) {
         pthread_mutex_unlock(&g_measure_mu);
         return 0.0f;
     }
-    if (fb && (!fb->used || fb->px_q4 != px_q4 || fb->style_key != 0uLL || fb->path_hash != g_measure.fallback.path_hash ||
-               fb->face_ix != g_measure.fallback.face_ix || strcmp(fb->path, g_measure.fallback.path) != 0)) {
-        fb = NULL;
-    }
-    if (fb == f) fb = NULL;
-    if (text_len == 2 && text[0] == 1u) {
-        float m = text[1] == 's' ? sc : ui_measure_metric_px(f->ft, text[1]) / sc;
+    // View.font_box and View.font_routes ask by the byte 1 and a letter.
+    uint8_t metric = text_len >= 2 && text[0] == 1u ? text[1] : 0u;
+    if (metric != 0u && metric != 'r') {
+        float m = 0.0f;
+        uint32_t route = metric == 'A' || metric == 'D' ? UI_ROUTE_EMOJI : (metric == 'B' || metric == 'E' ? UI_ROUTE_MATHS : 0u);
+        if (metric == 's') m = sc;
+        else if (route == 0u) m = ui_measure_metric_px(f->ft, metric) / sc;
+        else {
+            uint32_t slot = ui_text_route_slot(t, route);
+            MeasureFaceFile other;
+            if (slot != UI_NO_FALLBACK && ui_measure_slot_file(t, slot, &other)) {
+                MeasureSizedFont *with = ui_measure_get_sized_locked(&other, px_q4, NULL, real_pt);
+                if (with) m = ui_measure_line_px(with->ft, px_q4, metric == 'D' || metric == 'E') / sc;
+            }
+        }
         pthread_mutex_unlock(&g_measure_mu);
         return m;
     }
-
-    hb_buffer_clear_contents(g_measure.buf);
-    hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);
-    hb_buffer_guess_segment_properties(g_measure.buf);
-    hb_shape(f->hb, g_measure.buf, st ? st->feats : NULL, st ? st->nfeat : 0u);
-    unsigned int count = 0;
-    const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
-    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
+    if (metric == 'r') { text += 2; text_len -= 2; cacheable = false; }
+    uint32_t routes = 0u;
     double w_px = 0.0;
-    for (unsigned int i = 0; i < count; i++) {
-        if (info[i].codepoint == 0u && fb && fb->used) {
-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
-            if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
-                w_px += (double)fb->ft->glyph->advance.x / 64.0;
-                continue;
+    uint32_t len = (uint32_t)text_len;
+    for (uint32_t at = 0; at < len;) {
+        // f is asked for again: making another face may have taken its place.
+        f = ui_measure_get_sized_locked(ff, px_q4, st, real_pt);
+        if (!f) break;
+        UiStretch part = ui_text_stretch(t, face, f->hb, text, len, at);
+        if (metric == 'r') {
+            routes |= ui_text_route(t, part.slot);
+            at = part.end;
+            continue;
+        }
+        MeasureSizedFont *with = f;
+        const UiFaceStyle *with_st = st;
+        float own_cell = 0.0f;
+        if (part.slot != face) {
+            own_cell = ui_face_cell(f->ft, text, len, at);
+            MeasureFaceFile other;
+            int ix = 0;
+            ui_text_slot_file(t, part.slot, &ix, &with_st);
+            ui_measure_slot_file(t, part.slot, &other);
+            with = ui_measure_get_sized_locked(&other, px_q4, with_st, real_pt);
+            if (!with) {
+                with = ui_measure_get_sized_locked(ff, px_q4, st, real_pt);
+                with_st = st;
+                if (!with) break;
             }
         }
-        w_px += (double)pos[i].x_advance / 64.0;
+        hb_buffer_clear_contents(g_measure.buf);
+        hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)len, at, (int)(part.end - at));
+        hb_buffer_guess_segment_properties(g_measure.buf);
+        hb_shape(with->hb, g_measure.buf, with_st ? with_st->feats : NULL, with_st ? with_st->nfeat : 0u);
+        unsigned int count = 0;
+        const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
+        const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
+        float cell = part.slot == face || with == f ? 0.0f : own_cell;
+        for (unsigned int i = 0; i < count; i++) {
+            float adv = (float)pos[i].x_advance / 64.0f * with->fix;
+            w_px += (double)(cell > 0.0f ? ui_face_celled(adv, cell, ui_utf8_scalar_at(text, len, info[i].cluster)) : adv);
+        }
+        at = part.end;
+    }
+    if (metric == 'r') {
+        pthread_mutex_unlock(&g_measure_mu);
+        return (float)routes;
     }
     float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
     if (cacheable) {

@@ -56,14 +56,17 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
     let across: Vec<kit.Across> = []
     let current: Option<(u32, u32, f32, f32)> = .None
     let node = ui.Id.none()
+    let scale = v.font_box(kit.sans(13.0, 400.0).font()).scale
     v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        let clip = v.style(ui.Style { clip_children: true })
-        v.list("rows", ui.Box { w: .Fill, h: .Fill, style: clip }, at) { mut v =>
+        v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             node = v.scope_id()
             if !look.label.is_empty() { v.name(look.label) }
             for i in first..end {
                 let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under }
-                v.col_ix(l.names[i].to_u64(), ui.Box { w: .Fill, h: .Hug }) { mut v => row(mut v, mut pen, kept, i) }
+                // Drawn from a whole pixel, as the letters are, so a line under them stays one pixel.
+                let y = pt(l.heights.top(i) - l.heights.top(top) - within)
+                let nudge = v.style(ui.Style { offset_y: std.f32.round(y * scale) / scale - y })
+                v.col_ix(l.names[i].to_u64(), ui.Box { w: .Fill, h: .Hug, style: nudge }) { mut v => row(mut v, mut pen, kept, i) }
                 for t in move pen.texts { texts.push(move t) }
                 for a in pen.across { across.push(a) }
                 if pen.current.is_some() { current = pen.current }
@@ -72,7 +75,7 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
         bar(mut v, l, look, send)
     }
     if fresh || node != l.node || !texts.is_empty() || !across.is_empty() || (current.is_some() && current != l.current) {
-        v.tell(send(.Rows(.Drawn { rows: if fresh { .Some(l.clone()) } else { .None }, node, texts: move texts, across: move across, current })))
+        v.tell(send(.Rows(.Drawn { epoch: l.epoch, rows: if fresh { .Some(l.clone()) } else { .None }, node, texts: move texts, across: move across, current })))
     }
     follow(mut v, l, sel, look, view, span, pieces, send)
     input(mut v, l, sel, look, send)
@@ -118,7 +121,7 @@ fn Rows.text_near(l: kit.Rows, x: f32, y: f32) -> Option<(u64, f32, f32)> {
         }
         let (px, py) = (x - t.x, y - top - t.y)
         let down = if py < 0.0 { -py } else { std.num.max<f32>(py - t.laid.tall, 0.0) }
-        let side = if px < 0.0 { -px } else { std.num.max<f32>(px - t.laid.width, 0.0) }
+        let side = if px < 0.0 { -px } else { std.num.max<f32>(px - t.laid.right, 0.0) }
         let far = down * 4096.0 + side
         if far < least {
             least = far
@@ -228,14 +231,19 @@ pub fn key_act(key: ui.KeyIn, mods: ui.Mods, now: u64) -> Option<kit.RowsAct> {
     }
 }
 
+priv const BAR_FADE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.14, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.28, bounce: 0.0 } }
+priv const BAR_WIDEN: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.12, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.12, bounce: 0.0 } }
+
+/// The bar over the page's right edge: unseen until the page is scrolled or the pointer is on it.
 fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move kit.PageAct| -> Msg) {
     let (y, h) = l.thumb()
     if h == 0.0 { return }
-    let wide: f32 = if l.bar.over || l.bar.held { 10.0 } else { 6.0 }
+    let seen = v.spring("bar-seen", if l.bar.shown { 1.0 } else { 0.0 }, BAR_FADE)
+    let wide = v.spring("bar-wide", if l.bar.over || l.bar.held { 10.0 } else { 6.0 }, BAR_WIDEN)
     v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
         v.col("track", ui.Box { w: .Fixed(STRIP), h: .Fill, align: .End, pad: ui.Insets { top: y, right: BAR_EDGE } }) { mut v =>
             v.decorative()
-            let fill = v.style(ui.Style { bg: .Some(look.ink.thumb), radius: wide / 2.0 })
+            let fill = v.style(ui.Style { bg: .Some(look.ink.thumb), radius: wide / 2.0, opacity: seen })
             v.rect("thumb", ui.Box { w: .Fixed(wide), h: .Fixed(h), style: fill })
         }
         v.on_input { move e =>

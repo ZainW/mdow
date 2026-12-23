@@ -2,6 +2,37 @@
 /// need both Command and Control on the Mac.
 namespace mdow.menu
 
+/// The commands with shortcuts, in the order the menus show them.
+pub fn shortcuts() -> Vec<(str, Vec<(str, str)>)> {
+    [
+        ("File", [
+            ("New Window", "mod+n"), ("New Tab", "mod+t"), ("Open…", "mod+o"),
+            ("Open Folder…", "mod+shift+o"), ("Close Tab", "mod+w"), ("Close Window", "mod+shift+w"),
+            ("Reload", "mod+r"), (data.platform.SHOW_IN_FILES, "mod+alt+r"),
+            ("Open in Editor", "mod+shift+e"), ("Copy Path", "mod+alt+c")
+        ])
+        ("Find", [
+            ("Find in Document…", "mod+f"), ("Find in Folder…", "mod+shift+f"),
+            ("Find Next", "mod+g"), ("Find Previous", "mod+shift+g"), ("Use Selection for Find", "mod+e"),
+            ("Quick Open…", "mod+k"), ("Open from Notion…", "mod+shift+k")
+        ])
+        ("View", [
+            ("Toggle Sidebar", "mod+ctrl+s"), ("Show Outline", "mod+ctrl+1"), ("Show Files", "mod+ctrl+2"),
+            ("Show Recents", "mod+ctrl+3"), ("Show Search", "mod+ctrl+4"), ("Toggle Companion", "mod+alt+0"),
+            ("Toggle Split View", "mod+\\"), ("Actual Size", "mod+0"), ("Change Theme…", "mod+shift+l"),
+            ("Zoom In", "mod+plus"), ("Zoom Out", "mod+-"), ("Enter Full Screen", "mod+ctrl+f")
+        ])
+        ("Go", [
+            ("Back", "mod+["), ("Forward", "mod+]"), ("Previous Heading", "mod+alt+up"), ("Next Heading", "mod+alt+down")
+        ])
+        ("Window", [
+            ("Previous Tab", "mod+shift+[ or ctrl+shift+tab"), ("Next Tab", "mod+shift+] or ctrl+tab"),
+            ("Go to Tab 1–8 or Last Tab", "mod+1–mod+9")
+        ])
+        ("App", [("Settings…", "mod+comma"), ("Keyboard Shortcuts", "mod+/"), ("Quit", "mod+q")])
+    ]
+}
+
 /// The modifiers held besides Command. Off the Mac, Command is the Control key, and the toolkit
 /// may report both for one press; there Control says nothing more.
 pub fn chord_mods(mods: ui.Mods) -> ui.Mods {

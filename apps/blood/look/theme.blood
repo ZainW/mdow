@@ -20,6 +20,22 @@ pub const FONTS: [str; 14] = [
     "Charter-Regular.ttf", "Charter-Bold.ttf", "Charter-Italic.ttf", "Charter-BoldItalic.ttf"
 ]
 
+/// What the pointer and being chosen make of a surface, worked out for the ones that aren't the
+/// paper: opaque, so exactly what Rune shows there.
+@derive(Copy, Eq)
+pub struct Ground {
+    pub hover: ui.Color = ui.Color.clear()
+    pub selected: ui.Color = ui.Color.clear()
+    /// `hover` over `selected`.
+    pub lit: ui.Color = ui.Color.clear()
+}
+
+/// `Palette.hover` and `selected` on the opaque `bg`, before `painted` has fitted them to the paper.
+priv fn ground(p: Palette, bg: ui.Color) -> Ground {
+    let selected = over(p.selected, bg)
+    Ground { hover: over(p.hover, bg), selected, lit: over(p.hover, selected) }
+}
+
 /// Every colour a view draws with, as it must be painted: `painted` has been over the washes.
 @derive(Copy, Eq)
 pub struct Palette {
@@ -50,6 +66,8 @@ pub struct Palette {
     pub on_accent: ui.Color
     pub accent_soft: ui.Color
     pub selection: ui.Color
+    /// `selection` as Rust writes it, for what works out the wash itself (`kit.PageInk`).
+    pub selecting: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
     pub inline_code_bg: ui.Color
     pub quote_bar: ui.Color
     pub mark: ui.Color
@@ -63,6 +81,9 @@ pub struct Palette {
     pub syntax: [ui.Color; 5]
     /// Alert colours: note, tip, important, warning and caution.
     pub alerts: [ui.Color; 5]
+    /// `hover` and `selected` on the chrome, and on what floats.
+    pub on_chrome: Ground = Ground {}
+    pub on_elevated: Ground = Ground {}
 }
 
 /// The id of Mdow's own theme, the default for both light and dark.
@@ -355,12 +376,15 @@ priv fn fingerprint(p: Palette) -> u32 {
 /// a view's own, Rust's `p.text.alpha(0.1)`, is `p.wash(p.text, 0.1)`.
 priv fn painted(p: Palette) -> Palette {
     let q = p
+    q.on_chrome = ground(p, p.chrome)
+    q.on_elevated = ground(p, p.elevated)
     q.line = kit.for_blend(p.line, p.paper)
     q.strong_line = kit.for_blend(p.strong_line, p.paper)
     q.hover = kit.for_blend(p.hover, p.paper)
     q.selected = kit.for_blend(p.selected, p.paper)
     q.accent_soft = kit.for_blend(p.accent_soft, p.paper)
     q.selection = kit.for_blend(p.selection, p.paper)
+    q.selecting = p.selection
     q.inline_code_bg = kit.for_blend(p.inline_code_bg, p.paper)
     q.quote_bar = kit.for_blend(p.quote_bar, p.paper)
     q.mark = kit.for_blend(p.mark, p.paper)
@@ -371,6 +395,14 @@ priv fn painted(p: Palette) -> Palette {
 
 /// `c` at opacity `a`, as Rust's `c.alpha(a)` shows on the paper.
 pub fn Palette.wash(p: Palette, c: ui.Color, a: f32) -> ui.Color { kit.on(c, a, p.paper) }
+
+/// For each byte of opacity a letter's edge has in a picture drawn in the text's colour, the one
+/// it takes to look on the paper as Rune shows it: what `kit.for_blend` does for a wash.
+pub fn Palette.weights(p: Palette) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(256)
+    for i in 0..256 { out.push(byte_of(kit.for_blend(kit.alpha(p.text, i.to_f32() / 255.0), p.paper).a).to_u8()) }
+    out
+}
 
 pub fn Palette.r(p: Palette, pt: f32) -> f32 { pt * std.f32.min(p.radius / CARD_RADIUS, 1.0) }
 
@@ -405,7 +437,7 @@ pub fn Palette.token(p: Palette, tok: Tok) -> Option<ui.Color> {
 /// The palette the kit's controls draw with.
 pub fn Palette.kit(p: Palette) -> kit.Pal {
     kit.Pal {
-        dark: p.dark
+        dark: p.dark, round: p.r(1.0)
         chrome: p.chrome, paper: p.paper, elevated: p.elevated, well: p.well
         text: p.text, secondary: p.secondary, tertiary: p.tertiary
         line: p.line, strong_line: p.strong_line, hover: p.hover, selected: p.selected

@@ -10,6 +10,7 @@ pub enum About {
     /// A file in the sidebar, whether from Recents, and its page's address if it's Notion's.
     File { path: str, recent: bool, page: Option<str> }
     More
+    Settings(mdow.sheets.Menu)
     /// A menu of the companion's or of Settings'.
     Other(u32)
 }
@@ -106,6 +107,7 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
             "split" => s.run(mut g, .ToggleSplit, mut tx)
             _ => {}
         }
-        .Other(_) => {}
+        .Other(menu) => { let _ = mdow.companion_view.picked(mut g, mut s, menu, id, mut tx) }
+        .Settings(menu) => mdow.sheets.picked(mut g, mut s, menu, id)
     }
 }

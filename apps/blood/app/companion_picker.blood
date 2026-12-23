@@ -1,0 +1,213 @@
+/// The model picker: a searchable panel grouped by provider, as OpenCode can offer hundreds of
+/// models. The composer's picker switches the conversation's model; the one in Settings sets the
+/// default for new ones.
+namespace mdow.companion_picker
+
+pub enum Msg {
+    Edit(kit.EditAct)
+    Down
+    Up
+    /// Return: the row lit.
+    Enter
+    Choose(Option<str>)
+    Close
+}
+
+/// The picker's search and place, while one is open (`Companion.picker` says whose).
+pub struct Picking {
+    pub query: kit.TextEdit = kit.TextEdit.new("")
+    pub index: u64 = 0
+    /// It has been opened: searched afresh, with the keyboard in it.
+    pub up: bool = false
+    /// Where the control it hangs from was drawn, once a frame has said.
+    anchor: Option<ui.Rect> = .None
+}
+
+/// A choice in the list: a model, or (without a `value`) OpenCode's own default.
+@derive(Eq, Show)
+pub struct Choice {
+    pub value: Option<str>
+    pub name: str
+    pub provider: str = ""
+}
+
+/// The control the panel hangs from.
+fn anchor_key(target: companion.PickerFor) -> str {
+    match target { .Composer => "companion-model", .Settings => "companion-default-model" }
+}
+
+/// The choices matching `query` (every word of it found in the model's name, provider or id), in
+/// the list's order. `with_default` leads with "OpenCode’s default" while the query is empty.
+pub fn choices(state: companion.types.ModelState, query: str, with_default: bool) -> Vec<Choice> {
+    let words: Vec<str> = []
+    for w in data.space.trim(query).lower().split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    let out: Vec<Choice> = []
+    if with_default && words.is_empty() { out.push(Choice { value: .None, name: "OpenCode’s default" }) }
+    // Grouped by provider in the order providers first appear, as the options are sorted.
+    let providers: Vec<str> = []
+    for o in state.options { if !providers.contains(o.provider_id) { providers.push(o.provider_id.clone()) } }
+    for provider in providers {
+        for o in state.options {
+            if o.provider_id != provider { continue }
+            let text = "${o.name} ${o.provider_name} ${o.value}".lower()
+            if words.any({ w => !text.contains(w) }) { continue }
+            out.push(Choice { value: .Some(o.value.clone()), name: o.name.clone(), provider: o.provider_name.clone() })
+        }
+    }
+    out
+}
+
+/// What the picker shows as chosen.
+priv fn chosen(s: mdow.App, target: companion.PickerFor) -> Option<str> {
+    match target { .Composer => s.companion.models.current.clone(), .Settings => s.prefs.companion_model.clone() }
+}
+
+priv fn listed(s: mdow.App, target: companion.PickerFor) -> Vec<Choice> {
+    choices(s.companion.models, s.companion_panel.picking.query.text, target == .Settings)
+}
+
+priv fn row_key(i: u64) -> str { "companion-pick-$i" }
+
+/// Opens `target`'s picker with an empty search and the current model lit.
+pub fn open(mut s: mdow.App, target: companion.PickerFor, mut tx: mdow.Tx) {
+    let now = chosen(s, target)
+    let picking = Picking { up: true }
+    picking.query.focused = true
+    s.companion_panel.picking = move picking
+    s.companion.picker = .Some(target)
+    let at = listed(s, target).find_index({ c => c.value == now }) ?? 0
+    s.companion_panel.picking.index = at
+    tx.focus_when_shown("companion-pick-search", false)
+    tx.scroll_into_view(row_key(at))
+}
+
+/// Closes it, and gives the keyboard back to the control it hung from.
+priv fn close(mut s: mdow.App, mut tx: mdow.Tx) {
+    if std.mem.take(mut s.companion.picker) is .Some(target) { tx.focus(anchor_key(target), tx.focus_visible) }
+}
+
+priv fn choose(mut g: mdow.Shared, mut s: mdow.App, value: Option<str>, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    let .Some(target) = s.companion.picker else { return }
+    close(mut s, mut tx)
+    match target {
+        .Composer => if value is .Some(v) && s.companion.models.current != value {
+            s.prefs = g.prefs.update { mut p => s.companion.select_model(mut p, v) }
+        }
+        .Settings => s.prefs = g.prefs.update { mut p => s.companion.set_default_model(mut p, value) }
+    }
+}
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    let .Some(target) = s.companion.picker else { return }
+    let n = listed(s, target).len()
+    match move m {
+        .Edit(act) => {
+            let done = s.companion_panel.picking.query.apply(move act)
+            if !done.copy.is_empty() { tx.copy_text(done.copy.clone()) }
+            if done.changed { s.companion_panel.picking.index = 0 }
+        }
+        .Down => if n > 0 { light(mut s, (s.companion_panel.picking.index + 1) % n, mut tx) }
+        .Up => if n > 0 { light(mut s, (std.num.min(s.companion_panel.picking.index, n - 1) + n - 1) % n, mut tx) }
+        .Enter => if n > 0 {
+            let list = listed(s, target)
+            choose(mut g, mut s, list[std.num.min(s.companion_panel.picking.index, n - 1)].value, mut tx)
+        }
+        .Choose(value) => choose(mut g, mut s, value, mut tx)
+        .Close => close(mut s, mut tx)
+    }
+}
+
+priv fn light(mut s: mdow.App, at: u64, mut tx: mdow.Tx) {
+    s.companion_panel.picking.index = at
+    tx.scroll_into_view(row_key(at))
+}
+
+/// Notes where the control the picker hangs from is. Whether another frame is wanted.
+fn drawn(mut s: mdow.App, w: ui.Scene<mdow.Event>) -> bool {
+    let at: Option<ui.Rect> = .None
+    if s.companion.picker is .Some(target) && mdow.element(w, anchor_key(target)) is .Some(id) { at = w.rect_of(id) }
+    if at == s.companion_panel.picking.anchor { return false }
+    s.companion_panel.picking.anchor = at
+    true
+}
+
+priv const WIDTH: f32 = 300.0
+priv const MOST: f32 = 378.0
+priv const SEARCH: f32 = 44.0
+priv const ROW: f32 = 26.0
+priv const HEADING: f32 = 26.75
+
+priv fn send(move m: Msg) -> mdow.Msg { mdow.Msg.Companion(.Picker(move m)) }
+
+/// The picker, if one is open and what it hangs from shows. Draw it over the page and the sheets.
+pub fn overlay(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let .Some(target) = s.companion.picker else { return }
+    let shown = match target {
+        .Composer => s.companion.open
+        .Settings => s.sheet == .Some(mdow.Sheet.Settings) || s.panel == .Some(mdow.Sheet.Settings)
+    }
+    let .Some(anchor) = s.companion_panel.picking.anchor else { return }
+    if !shown { return }
+    let kp = p.kit()
+    let list = listed(s, target)
+    let tall: f32 = 6.0
+    if list.is_empty() { tall = 120.0 }
+    let last = ""
+    for c in list {
+        if c.value.is_some() && c.provider != last { tall += HEADING + 1.0; last = c.provider.clone() }
+        tall += ROW + 1.0
+        if c.value.is_none() { tall += 10.0 }
+    }
+    let state = kit.Panel { open: true, anchor }
+    let up = target == .Composer
+    let look = kit.PanelLook {
+        label: "Models", width: WIDTH, side: if up { .Above } else { .Below }, align: .End
+        gap: 6.0, min_h: SEARCH + 1.0 + std.num.min<f32>(tall, MOST - SEARCH - 1.0), max_h: MOST, pad: 0.0
+    }
+    kit.panel(mut v, kp, "companion-picker", state, look, send(.Close)) { mut v => body(s, target, list, std.num.min<f32>(tall, MOST - SEARCH - 1.0), p, mut v) }
+}
+
+priv fn body(s: mdow.App, target: companion.PickerFor, list: [Choice], tall: f32, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    v.col("top", ui.Box { w: .Fill, h: .Fixed(SEARCH), pad: ui.Insets.all(8.0) }) { mut v =>
+        let field = kit.Field { label: "Search models", placeholder: "Search models", width: WIDTH - 16.0, icon: .Some(kit.icons.SEARCH) }
+        kit.text_edit_with(mut v, p.kit(), "companion-pick-search", field, s.companion_panel.picking.query, { move a => send(.Edit(move a)) }) { mut v =>
+            v.on_key(.Down, ui.Mods {}, send(.Down))
+            v.on_key(.Up, ui.Mods {}, send(.Up))
+            v.on_key(.Enter, ui.Mods {}, send(.Enter))
+        }
+    }
+    kit.rule(mut v, p.kit(), "rule")
+    if list.is_empty() {
+        v.row("none", ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, justify: .Center }) { mut v =>
+            kit.label(mut v, "t", "No matching models", kit.sans(12.5, 400.0), p.secondary)
+        }
+        return
+    }
+    let now = chosen(s, target)
+    let lit = std.num.min(s.companion_panel.picking.index, list.len() - 1)
+    let last = ""
+    v.scroll("models", ui.Box { w: .Fill, h: .Fixed(tall), gap: 1.0, pad: ui.Insets { left: 6.0, right: 6.0, bottom: 6.0 } }) { mut v =>
+        for i in 0..list.len() {
+            let c: view Choice = list[i]
+            if c.value.is_some() && c.provider != last {
+                last = c.provider.clone()
+                v.col("by-$i", ui.Box { w: .Fill, h: .Fixed(HEADING), pad: ui.Insets { left: 8.0, right: 8.0, top: 10.0 } }) { mut v =>
+                    kit.line(mut v, "t", c.provider, kit.sans(11.0, 500.0), p.tertiary, .Fill)
+                }
+            }
+            row(c, i, i == lit, c.value == now, p, mut v)
+            if c.value.is_none() {
+                v.col("after", ui.Box { w: .Fill, h: .Fixed(9.0), pad: ui.Insets.xy(2.0, 4.0) }) { mut v => kit.rule(mut v, p.kit(), "rule") }
+            }
+        }
+    }
+}
+
+priv fn row(c: Choice, i: u64, lit: bool, now: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let st = v.style(kit.Skin { fill: if lit { p.selected } else { ui.Color.clear() }, hover: p.hover, press: p.selected, ink: p.text }.style(p.r(4.0), true))
+    v.row(row_key(i), ui.Box { w: .Fill, h: .Fixed(ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+        kit.press(mut v, send(.Choose(c.value.clone())), c.name, if now { ui.CHECKED } else { 0u8 }, "")
+        kit.line(mut v, "name", c.name, kit.sans(12.5, 400.0), p.text, .Fill)
+        if now { kit.icon(mut v, "check", kit.icons.CHECK, 12.0, p.accent) }
+    }
+}

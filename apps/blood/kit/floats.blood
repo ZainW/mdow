@@ -90,8 +90,24 @@ pub fn surface(p: kit.Pal, raise: kit.Raise) -> ui.Style {
     }
     ui.Style {
         overlay: true, blocks_input: true
-        bg: .Some(p.elevated), border_w: 1.0, border: .Some(over(p.line, p.elevated)), radius
+        bg: .Some(p.elevated), border_w: 1.0, border: .Some(over(p.line, p.elevated)), radius: radius * p.round
         shadow_blur: blur, shadow_dy: dy, shadow_alpha: shade
+    }
+}
+
+/// How wide the ring round a floating card is.
+pub const RING: f32 = 1.0
+
+/// The surface of a menu and of find: rune-kit's `elevation.floating`, a hairline ring over a
+/// short shadow, the same in every theme. Rune's ring lies outside its card and a border here
+/// inside its box, so give it a box `RING` larger on every side.
+pub fn floating(p: kit.Pal, radius: f32) -> ui.Style {
+    // The ring lies round the card, on what's under it.
+    let ring = if p.dark { on(hex(0xFFFFFF), 0.05, p.paper) } else { on(hex(0x000000), 0.1, p.paper) }
+    ui.Style {
+        overlay: true, blocks_input: true
+        bg: .Some(p.elevated), border_w: 1.0, border: .Some(over(ring, p.paper)), radius: if p.round > 0.0 { radius * p.round + RING } else { 0.0 }
+        shadow_blur: 8.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.42 } else { 0.16 }
     }
 }
 
@@ -130,12 +146,14 @@ fn closed_id<Msg>(v: ui.View<Msg>) -> ui.Id {
 /// window, which is the anchor to hang a panel or a menu from. The control's own press message
 /// is then only what an assistive tool's "activate" sends.
 pub fn opens<Msg>(mut v: ui.View<Msg>, open: |ui.Rect| -> Msg) {
-    v.on_input { move e =>
-        match e.kind {
-            .Down { button, clicks: _ } => if button is .Left { ui.Reply.Send(open(e.rect)) } else { ui.Reply.Pass }
-            .Key { key, repeat } => if !repeat && (key is .Enter || key is .Space) && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt { ui.Reply.Send(open(e.rect)) } else { ui.Reply.Pass }
-            _ => ui.Reply.Pass
-        }
+    v.on_input { move e => if opening(e) { ui.Reply.Send(open(e.rect)) } else { ui.Reply.Pass } }
+}
+
+priv fn opening(e: ui.InputEvent) -> bool {
+    match e.kind {
+        .Down { button, clicks: _ } => button is .Left
+        .Key { key, repeat } => !repeat && (key is .Enter || key is .Space) && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt
+        _ => false
     }
 }
 
@@ -316,21 +334,30 @@ pub fn Tips.due(t: kit.Tips, now: u64) -> Option<u64> {
 /// the control's own description. `wrap` makes the message for a `TipAct`.
 pub fn tip<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, keys: [str], wrap: |move kit.TipAct| -> Msg) {
     let id = closed_id(v).bits
-    let mine = t.target == id
-    let by_focus = t.by_focus
+    v.on_input { move e => if tip_act(t, id, text, keys, e) is .Some(act) { ui.Reply.Send(wrap(move act)) } else { ui.Reply.Pass } }
+}
+
+/// `tip` and `opens` for one control. A node keeps only the first handler it is given, so a
+/// control that has both takes them together.
+pub fn opens_with_tip<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, wrap: |move kit.TipAct| -> Msg, open: |ui.Rect| -> Msg) {
+    let id = closed_id(v).bits
+    let keys: Vec<str> = []
     v.on_input { move e =>
-        match e.kind {
-            .Move => if mine { ui.Reply.Pass } else {
-                ui.Reply.Send(wrap(kit.TipAct.Show { id, anchor: e.rect, text: text.clone(), keys: caps_of(keys), at_ns: e.time_ns, focus: false }))
-            }
-            // The pointer brings focus with a press, and its tip is already up (or put away).
-            .Focus => if mine { ui.Reply.Pass } else {
-                ui.Reply.Send(wrap(kit.TipAct.Show { id, anchor: e.rect, text: text.clone(), keys: caps_of(keys), at_ns: e.time_ns, focus: true }))
-            }
-            .Leave => if mine && !by_focus { ui.Reply.Send(wrap(kit.TipAct.Hide { id, at_ns: e.time_ns })) } else { ui.Reply.Pass }
-            .Blur => if mine { ui.Reply.Send(wrap(kit.TipAct.Hide { id, at_ns: e.time_ns })) } else { ui.Reply.Pass }
-            _ => ui.Reply.Pass
-        }
+        if opening(e) { ui.Reply.Send(open(e.rect)) }
+        else if tip_act(t, id, text, keys, e) is .Some(act) { ui.Reply.Send(wrap(move act)) }
+        else { ui.Reply.Pass }
+    }
+}
+
+priv fn tip_act(t: kit.Tips, id: u64, text: str, keys: [str], e: ui.InputEvent) -> Option<kit.TipAct> {
+    let mine = t.target == id
+    match e.kind {
+        // The pointer brings focus with a press, and its tip is already up (or put away).
+        .Move if !mine => .Some(.Show { id, anchor: e.rect, text: text.clone(), keys: caps_of(keys), at_ns: e.time_ns, focus: false })
+        .Focus if !mine => .Some(.Show { id, anchor: e.rect, text: text.clone(), keys: caps_of(keys), at_ns: e.time_ns, focus: true })
+        .Leave if mine && !t.by_focus => .Some(.Hide { id, at_ns: e.time_ns })
+        .Blur if mine => .Some(.Hide { id, at_ns: e.time_ns })
+        _ => .None
     }
 }
 
@@ -364,6 +391,49 @@ pub fn tips<Msg>(mut v: ui.View<Msg>, p: kit.Pal, t: kit.Tips) {
                 }
             }
             kit.keycaps(mut v, p, "k", t.keys, false)
+        }
+    }
+}
+
+/// How Mdow draws a tip: one line of plain words, its keys after them.
+@derive(Copy)
+pub struct HelpLook {
+    pub fill: ui.Color
+    pub ink: ui.Color
+    pub ring: ui.Color
+    pub radius: f32
+    pub shadow: f32
+}
+
+/// Draws the window's tip in `look`. When it shows is the app's to say.
+pub fn help_tip<Msg>(mut v: ui.View<Msg>, look: kit.HelpLook, t: kit.Tips) {
+    if t.target == 0 || t.quiet || t.text.is_empty() { return }
+    let words = t.text.clone()
+    for i in 0..t.keys.len() {
+        words.push(if i == 0 { "  " } else { "+" })
+        words.push(t.keys[i])
+    }
+    let ty = kit.sans(12.0, kit.REGULAR).lh_pt(16.0)
+    let most = std.num.max<f32>(std.num.min<f32>(300.0, v.vp().w - 8.0) - 14.0, 1.0)
+    let none: Vec<kit.Span> = []
+    let l = kit.lay(mut v, words, none, ty, kit.Wrap { width: most })
+    let w = std.f32.ceil(l.width) + 14.0
+    let h = l.height() + 8.0
+    // 6 points under its control, or 4 over it.
+    let under = kit.Spot { anchor: t.anchor, side: .Below, align: .Center, gap: 6.0, margin: 4.0 }
+    let at = under.place(v.vp(), w, h)
+    if at.above { at = kit.Spot { side: .Above, gap: 4.0, ..under }.place(v.vp(), w, h) }
+    kit.stand(mut v, "kit-tip", at, true) { mut v =>
+        // The ring goes round the card.
+        let st = v.style(ui.Style {
+            blocks_input: false, bg: .Some(look.fill), radius: look.radius, border_w: 1.0, border: .Some(look.ring)
+            shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: look.shadow
+        })
+        v.row_ix(t.target, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st, pad: ui.Insets.xy(7.0, 4.0) }) { mut v =>
+            v.decorative()
+            v.col("t", ui.Box { w: .Fixed(w - 14.0), h: .Fixed(h - 8.0) }) { mut v =>
+                kit.paint_laid(mut v, words, none, ty, look.ink, l, 0.0, 0.0, kit.Range {}, ui.Color.clear())
+            }
         }
     }
 }

@@ -31,6 +31,8 @@ pub enum Msg {
 pub struct Event { pub window: u64, pub msg: Msg }
 
 fn handle(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs } {
+    // Anything done takes the tip down, until the pointer comes back.
+    if !(m is .Tip(_) | .Changed(_) | .Woken | .Frame(.Tab(.Leave))) { s.tips.dismiss() }
     match move m {
         .Run(cmd) => s.run(mut g, move cmd, mut tx)
         .Key(key, mods, repeat) => {
@@ -52,14 +54,17 @@ fn handle(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs
         .Companion(m) => mdow.companion_view.on(mut g, mut s, move m, mut tx)
         .Popup(act) => {
             let done = kit.PopupDone.Nothing
-            if s.popup is .Some(popup) { done = popup.menu.apply(act) }
+            if s.popup.take() is .Some(popup) {
+                done = popup.menu.apply(act)
+                s.popup = .Some(move popup)
+            }
             match move done {
                 .Nothing => {}
                 .Closed => mdow.popups.picked(mut g, mut s, .None, mut tx)
                 .Picked(id) => mdow.popups.picked(mut g, mut s, .Some(move id), mut tx)
             }
         }
-        .Tip(act) => s.tips.apply(move act)
+        .Tip(act) => s.tip(move act, mut tx)
         .Close => tx.close_window()
         .Changed(info) => {
             s.focused = info.focused

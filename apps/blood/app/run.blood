@@ -14,6 +14,12 @@ priv fn size_of(s: App) -> ((f32, f32), (f32, f32)) {
     }
 }
 
+/// How long a link waits for the desktop's leave, before it's opened without.
+priv const LEAVE_NS: u64 = 200_000_000
+
+/// A link waiting for the desktop's leave.
+pub struct Link { window: u64, url: str, until: u64 }
+
 /// The windows there should be, and when to wake next.
 fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
     for s in d.windows {
@@ -73,6 +79,10 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
         let key = d.windows[i].key
         let tx = Tx { now: now.to_f64() / 1.0e9 }
         if d.windows[i].poll(mut d.shared, tx.now, mut tx) { r.invalidate(key) }
+        if r.find_slot(key) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
+            kit.focus_ring(mut slot.session.scene, d.windows[i].palette(d.shared).kit())
+            r.restore_slot(ix, move slot)
+        }
         let _ = r.with_window(key) { sh =>
             if mdow.pages.pictures(mut d.windows[i], mut sh, now, mut tx) { d.changed = true }
             let dropped = sh.take_drop()
@@ -98,7 +108,12 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
     for (id, effect) in move effects {
         match move effect {
             .Copy(text) => { let _ = r.with_window(id) { sh => let _ = sh.clipboard_write(text) } }
-            .OpenUrl(url) => send(out, .Open(id, move url))
+            .Announce(text) => { let _ = r.with_window(id) { sh => let _ = sh.a11y_announce(text, true) } }
+            .OpenUrl(url) => {
+                let asked = false
+                let _ = r.with_window(id) { sh => asked = sh.activation_token() }
+                if asked { d.links.push(Link { window: id, url: move url, until: r.now_ns() + LEAVE_NS }) } else { send(out, .Open(id, move url, "")) }
+            }
             .RevealPath(path) => send(out, .Reveal(id, move path))
             .Launch(l) => send(out, .Launch(id, move l))
             .OpenFile => send(out, .AskFile(id))
@@ -115,6 +130,17 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
             }
         }
     }
+    let links = std.mem.take(mut d.links)
+    for l in move links {
+        let token: Option<str> = .None
+        let _ = r.with_window(l.window) { sh => token = sh.take_activation_token() }
+        if token.is_none() && r.now_ns() < l.until {
+            d.wake = .Some(std.num.min(d.wake ?? l.until, l.until))
+            d.links.push(move l)
+        } else { send(out, .Open(l.window, l.url.clone(), token ?? "")) }
+    }
+    let raise = std.mem.take(mut d.raise)
+    for (id, token) in move raise { let _ = r.with_window(id) { sh => sh.raise(token) } }
     // A key that never shows is given up on after a few frames.
     d.patience = if later.is_empty() { PATIENCE } else { d.patience - 1 }
     d.effects = move later
@@ -137,7 +163,8 @@ fn send(out: std.sync.Channel<Errand>, move e: Errand) {
 /// What a worker is given: a package's job, or something to ask of the desktop.
 pub enum Errand {
     Job(Job)
-    Open(u64, str)
+    /// A link, and the desktop's leave for the browser to come forward.
+    Open(u64, str, str)
     Reveal(u64, str)
     Launch(u64, data.platform.Launch)
     AskFile(u64)
@@ -210,7 +237,7 @@ fn answer(move e: Errand) -> Vec<Reply> needs { Work, data.platform.Desktop } {
             Work.run(move job, mut landed)
             for l in move landed { out.push(.Landed(move l)) }
         }
-        .Open(id, url) => if !data.platform.Desktop.open_url(url) { out.push(.Say(id, "Couldn’t open the link.")) }
+        .Open(id, url, token) => if !data.platform.Desktop.open_url(url, token) { out.push(.Say(id, "Couldn’t open the link.")) }
         .Reveal(id, path) => if !data.platform.Desktop.reveal(path) { out.push(.Say(id, "Couldn’t open the folder.")) }
         .Launch(id, l) => if data.platform.Desktop.launch(l) is .Err(why) { out.push(.Say(id, move why)) }
         .AskFile(id) => out.push(.Picked(id, data.platform.Desktop.pick_files()))
@@ -258,11 +285,14 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         let now = r.now_ns()
         if hear(mut d, replies) { r.invalidate_all() }
         if next_step < steps.len() && now >= step_at {
+            let asked = std.sys.Clock.now()
             let tx = Tx { now: now.to_f64() / 1.0e9 }
             if !mdow.actions.run(steps[next_step], mut d.shared, mut d.windows[0], mut tx) {
                 std.sys.Stdio.eprintln("MDOW_ACTIONS: unknown step ${steps[next_step].name}")
             }
             d.keep(mdow.windows.MAIN, move tx)
+            if steps[next_step].name == "glide" { d.perf.count(mdow.actions.glide(steps[next_step].arg).1 + 0.2) }
+            d.perf.asked(mut d.windows[0], asked)
             next_step += 1
             step_at = now + 1_000_000_000
             r.invalidate_all()
@@ -292,13 +322,13 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
 }
 
 /// Opens the windows and runs the app until it's closed. `door` is where other launches come.
-fn run(move g: Shared, opt: Options, fonts: Fonts, door: Option<mdow.launch.Door>) -> u8
+fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, door: Option<mdow.launch.Door>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Unix
-            std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks } fails { std.sys.IoError } {
+            std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     // Before anything starts a thread: they all have to leave these signals to the loop.
     let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
     defer { let _ = try signals.close() }
-    let d = Desk { shared: move g }
+    let d = Desk { shared: move g, perf }
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { d.signals = .Some(fd.raw_fd()) }
     d.open(mdow.windows.MAIN, paths_in(opt.rest, working_folder()))
     if !opt.scene.is_empty() {
@@ -326,13 +356,14 @@ fn run(move g: Shared, opt: Options, fonts: Fonts, door: Option<mdow.launch.Door
     let jobs = std.sync.Channel.unbounded<Errand>()
     let replies = std.sync.Channel.unbounded<Reply>()
     let orders = std.sync.Channel.unbounded<companion.service.Order>()
+    let done = std.sync.Channel.unbounded<bool>()
     let pages = d.shared.notion.root().to_owned()
     let steps = mdow.actions.steps(std.sys.Env.var("MDOW_ACTIONS") ?? "")
     let code = scope(max_concurrency = 6) {
-        let a = fork { worker(jobs, replies, host) }
-        let b = fork { worker(jobs, replies, host) }
-        let c = fork { worker(jobs, replies, host) }
-        let e = fork { worker(jobs, replies, host) }
+        let a = fork { worker(jobs, replies, host); let _ = done.send(true) }
+        let b = fork { worker(jobs, replies, host); let _ = done.send(true) }
+        let c = fork { worker(jobs, replies, host); let _ = done.send(true) }
+        let e = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let service = fork { attend(orders, replies, pages, host) }
         let at_door = fork { if door is .Some(d) { stand(d, jobs, replies, host) } }
         let status = drive(mut d, mut r, jobs, orders, replies, fonts, move steps, signals)
@@ -340,16 +371,35 @@ fn run(move g: Shared, opt: Options, fonts: Fonts, door: Option<mdow.launch.Door
         jobs.close()
         orders.close()
         if door is .Some(d) { mdow.launch.knock(d.path()) }
+        // The agents end first. A worker still waiting on the network is left behind, as Rune's
+        // `fast_exit` leaves it: whatever it would bring, there's no loop to save it.
+        service.join_ok()
+        if !finished(done, 4) {
+            if door is .Some(d) { let _ = try std.sys.Fs.remove(d.path()) }
+            std.os.exit(status)
+        }
         a.join_ok()
         b.join_ok()
         c.join_ok()
         e.join_ok()
-        service.join_ok()
         at_door.join_ok()
         status
     }
     jobs.release()
     orders.release()
     replies.release()
+    done.release()
     code
+}
+
+/// How long workers get to end by themselves once the app is quitting.
+priv const PARTING_NS: u64 = 300_000_000
+
+/// Whether `n` workers said they're done before time was up.
+priv fn finished(done: std.sync.Channel<bool>, n: u64) -> bool needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + PARTING_NS
+    for _ in 0..n {
+        if done.recv_timeout(until.saturating_sub(std.sys.Clock.now())).is_err() { return false }
+    }
+    true
 }

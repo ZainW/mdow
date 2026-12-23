@@ -140,7 +140,7 @@ pub fn script(text: str) -> Vec<Timed> fails { Invalid } {
 }
 
 /// Does what an event says to the window in `r`.
-pub fn Rig.play(mut r: Rig, e: Timed) needs { std.sys.Fs } fails { Invalid } {
+pub fn Rig.play(mut r: Rig, e: Timed) needs { std.sys.Fs, ui.WindowHost, Work } fails { Invalid } {
     match e.action {
         .Mark => {}
         .Input(ev) => match ev {

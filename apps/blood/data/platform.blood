@@ -63,7 +63,8 @@ priv fn runs(path: str, ext: str) -> bool needs { std.sys.Fs } {
 /// The desktop around the app. Each of these may wait on another program, so a worker calls them.
 pub shareable service Desktop {
     /// Opens a link in its app, the browser for most. Whether something took it.
-    fn open_url(url: str) -> bool
+    /// `token` is the desktop's leave for what opens it to come forward. May be empty.
+    fn open_url(url: str, token: str) -> bool
     /// Shows a file in the file manager. Whether something took it.
     fn reveal(path: str) -> bool
     /// Does what a handler decided. An `Err` is for the person; Rust says nothing when one fails.
@@ -82,12 +83,12 @@ priv const HANDOVER: u64 = 2_000_000_000
 /// the portal's dialogs. Workers can't share the environment, which says where the session's bus
 /// is, so `env` is a copy of it: `Desktop.Live(std.sys.Env.snapshot())`.
 pub layer Desktop.Live(move env: std.sys.EnvMap): Desktop needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Process } {
-    fn open_url(url: str) -> bool { open_with_system(url) }
+    fn open_url(url: str, token: str) -> bool { open_with_system(url, token) }
     fn reveal(path: str) -> bool { show(path, env) }
     fn launch(l: Launch) -> Result<(), str> {
         match l {
             .Editor(path) => if edit(path) { .Ok(()) } else { .Err("Couldn’t open a text editor.") }
-            .Open(path) => if open_with_system(path) { .Ok(()) } else { .Err("Couldn’t open the file.") }
+            .Open(path) => if open_with_system(path, "") { .Ok(()) } else { .Err("Couldn’t open the file.") }
             .Reveal(path) => if show(path, env) { .Ok(()) } else { .Err("Couldn’t open the folder.") }
         }
     }
@@ -116,8 +117,10 @@ priv fn ask(options: desktop.FileDialogOptions, folder: bool) -> Option<str>
     try { if folder { desktop.open_folder(options)? } else { desktop.open_file(options)? } } catch { _ => fail Unanswered {} }
 }
 
-priv fn open_with_system(what: str) -> bool needs { std.sys.Process } {
-    run(if MAC { "/usr/bin/open" } else { "xdg-open" }, [what.clone()])
+priv fn open_with_system(what: str, token: str) -> bool needs { std.sys.Process } {
+    if MAC { return run("/usr/bin/open", [what.clone()]) }
+    // `Command.env` would replace all of the environment, and this only adds to it.
+    if token.is_empty() { run("xdg-open", [what.clone()]) } else { run("env", ["XDG_ACTIVATION_TOKEN=$token", "xdg-open", what.clone()]) }
 }
 
 /// Shows a file in the file manager, or its folder where the file manager can't be asked for that.
@@ -126,7 +129,7 @@ priv fn show(path: str, env: std.sys.EnvMap) -> bool
     if MAC { return run("/usr/bin/open", ["-R", path.clone()]) }
     let shown = provide { std.sys.Env.Fixed(env.clone()) } { try { ask_to_reveal(path)?; true } catch { Unanswered {} => false } }
     if shown { return true }
-    open_with_system(data.paths.parent(path) ?? path.clone())
+    open_with_system(data.paths.parent(path) ?? path.clone(), "")
 }
 
 priv fn ask_to_reveal(path: str)
