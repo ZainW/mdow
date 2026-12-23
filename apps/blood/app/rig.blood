@@ -141,7 +141,8 @@ pub fn Rig.input(mut r: Rig, move ev: ui.Input, button: ui.Button = ui.Button.Le
     }
 }
 
-pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs } {
+pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, ui.WindowHost, Work } {
+    if !r.later.is_empty() { r.frame(0.0) }
     r.mods = mods
     r.input(.Key { key, mods })
     r.mods = ui.Mods {}
@@ -200,8 +201,10 @@ pub fn element<M>(w: ui.Scene<M>, key: str) -> Option<ui.Id> {
     let root = ui.Id.root().child(start)
     if w.rect_of(root).is_some() { return under(w, root, parts) }
     for parent in w.slab.v.decl.id {
-        let id = parent.child(start)
-        if w.rect_of(id).is_some() { return under(w, id, parts) }
+        // A scope is part of the ids in it and is no element: a pane draws its document in "doc".
+        for id in [parent.child(start), parent.child("doc").child(start)] {
+            if w.rect_of(id).is_some() { return under(w, id, parts) }
+        }
     }
     .None
 }

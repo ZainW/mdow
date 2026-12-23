@@ -450,8 +450,8 @@ test "the_reader_keeps_its_place_as_the_sidebar_comes_and_goes" {
         r.side_mode(.Outline)
         r.frame(1.0)
         assert r.state().here().list.len() == 300
-        assert r.desk.windows[0].tabs[0].panes[0].list.scroll_by(1440.0, 0.0)
-        r.frame(1.0)
+        assert r.desk.windows[0].tabs[0].panes[0].list.scroll_by(1440.0, r.now.to_f64() / 1.0e9)
+        for _ in 0..30 { r.frame(1.0 / 60.0) }
         assert r.state().here().list.offset() == 1440.0
         for open in [false, true] {
             r.side_msg(.Run(.ToggleSidebar))

@@ -57,12 +57,13 @@ test "searching_the_folder_opens_a_match_with_find_on_it" {
         }
         assert r.state().find is .Some(f) && f.matches.len() == 2
         r.frame(10.0)
-        r.frame(10.0 + 1.0 / 60.0)
+        for _ in 0..8 { r.frame(1.0 / 60.0) }
         assert r.state().here().path() == .Some(path)
         assert r.state().find.is_some()
         if r.state().find is .Some(f) {
             assert f.query.text == "needle" && f.matches.len() == 2 && f.current == .Some(1)
-            let key = reader.row_key(r.state().here().id, f.matches[1].row.to_u32())
+            let .Some(d) = r.state().here().doc else { return }
+            let key = reader.row_key(r.state().here().id, d.rows[f.matches[1].row])
             assert r.presented(key).is_some()
         }
     }
