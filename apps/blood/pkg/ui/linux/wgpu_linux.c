@@ -1159,11 +1159,14 @@ uint64_t ui_gpu_render_scene(
 // PNG writing without a PNG library: rows filtered Sub (1), wrapped in single-block fixed-Huffman
 // deflate (falling back to stored blocks when incompressible), so the bytes need no external zlib.
 static uint32_t crc32_of(uint32_t crc, const uint8_t *p, size_t n) {
-    crc = ~crc;
-    for (size_t i = 0; i < n; i++) {
-        crc ^= p[i];
-        for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    uint32_t table[256];
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t c = i;
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+        table[i] = c;
     }
+    crc = ~crc;
+    for (size_t i = 0; i < n; i++) crc = (crc >> 8) ^ table[(crc ^ p[i]) & 255u];
     return ~crc;
 }
 

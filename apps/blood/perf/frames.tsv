@@ -11,3 +11,4 @@ fr7 stop settling at the first idle pass with only motion	64 draws at one timest
 fr7b allow one more draw with the measured row heights	the scroll thumb uses heights from the previous draw	long snap Minstr (fr6 to fr7b, median 5)	1174.01	743.22	yes
 fr8 reuse the plain text walker for find	find discarded spans and link targets after flattening every block	long type gauge Minstr (fr7 to fr8, median 5)	1052.75	1044.20	yes
 fr9 sum 32 bytes at a time in Adler-32	weighted sums remove the byte dependency in the inner loop	README snap Minstr (fr8 to fr9, median 5)	582.4	553.1	yes
+fr10 look up the PNG CRC one byte at a time	eight shift and xor steps per byte dominated chunk writing	README snap Minstr (fr9 to fr10, median 5)	553.1	538.0	yes
