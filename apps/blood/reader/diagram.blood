@@ -143,6 +143,7 @@ pub fn draw(c: reader.blocks.Ctx, s: diagrams.Scene, width: f32, mut v: ui.View<
             v.col_ix(i, ui.Box { w: .Fill, h: .Fill, pad: at }) { mut v =>
                 v.col("spot", ui.Box { w: .Fixed(spot.size.width * scale), h: .Fixed(spot.size.height * scale) }) { _ => {} }
                 v.on_input { move _ => ui.Reply.Pass }
+                v.input_pointer_only()
                 v.decorative()
                 let over = v.last_id()
                 if v.is_hovered(over) { lit = .Some(i) }

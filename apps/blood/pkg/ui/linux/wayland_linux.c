@@ -743,6 +743,8 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
     s->ptr_enter_serial = ser;
     s->ptr_inside = true;
     (void)wayland_set_cursor(s, s->cursor_kind);
+    // It may rest here: a window that opened under it is scrolled and lit without a motion first.
+    push_point(s, EV_MOVE, s->ptr_x, s->ptr_y);
 }
 static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) {
     (void)p; (void)ser; (void)sf;
@@ -775,7 +777,8 @@ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, w
     (void)p; (void)t;
     LinuxShell *s = d;
     if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL && axis != WL_POINTER_AXIS_HORIZONTAL_SCROLL) return;
-    double delta = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4);
+    // A touchpad's gain is Chromium's on Wayland, and Rune's.
+    double delta = -wl_fixed_to_double(v) * (s->axis_fine ? 12.0 : 2.4);
     // The modifier keys held, and whether the deltas are a touchpad's points or a wheel's notches.
     uint32_t mods = (s->xkb_st ? xkb_mods(s->xkb_st) : 0u) | (s->axis_fine ? UI_WHEEL_PRECISE : 0u);
     HostEvent ev = { .kind = EV_SCROLL, .mods = mods, .t_ns = mono_ns() };

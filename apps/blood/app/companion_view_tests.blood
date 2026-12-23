@@ -287,7 +287,7 @@ test "the_pointer_is_a_hand_over_a_link_in_a_reply_and_a_bar_over_its_words" {
 }
 
 /// How long a frame takes while a reply streams into a long chat. On its own it only checks that the
-/// words arrive; for the times: `MDOW_BENCH=1 tools/test.sh mdow.bench_companion_frame --release`.
+/// words arrive; for the times: `MDOW_BENCH=1 tools/test.sh mdow.bench_companion_frame --release --show-output`.
 test "bench_companion_frame" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let timed = std.sys.Env.var("MDOW_BENCH").is_some()
@@ -359,13 +359,14 @@ test "tab_goes_round_the_companion_as_it_does_in_rust" {
         r.update { mut _, mut _, mut tx => mdow.companion_view.focus_input(mut tx) }
         for _ in 0..5 { r.frame(1.0 / 60.0) }
         // Back from the message box: the review bar's three buttons, what was read, the document,
-        // the two links in the reply, then the header.
+        // the two links in the reply, what it did above them, which is scrolled into view, then the
+        // header.
         for key in ["companion-review-accept", "companion-review-decline", "companion-review-open"] {
             r.key(.Tab, ui.Mods { shift: true })
             r.frame(1.0 / 60.0)
             assert r.has_focus(key)
         }
-        for _ in 0..5 {
+        for _ in 0..6 {
             assert !r.has_focus("companion-new-chat")
             r.key(.Tab, ui.Mods { shift: true })
             r.frame(1.0 / 60.0)

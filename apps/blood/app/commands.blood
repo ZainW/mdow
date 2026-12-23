@@ -172,6 +172,9 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
         .ToggleSplit => {
             let id = s.id()
             let ti = s.front()
+            // The page gets another width: hold it by the row at its top.
+            let place = s.tabs[ti].panes[0].list.anchors(1)
+            for a in place { s.tabs[ti].panes[0].list.scroll_to_anchor(a) }
             if s.tabs[ti].panes.len() > 1 {
                 s.tabs[ti].panes.truncate(1)
                 s.tabs[ti].focus = 0
@@ -268,12 +271,12 @@ priv fn App.reload_pane(mut s: App, mut g: Shared, id: u64) needs { std.sys.Fs }
         s.notion_told = .None
         g.notion.read(page, true)
     }
-    s.hold_place(id)
     let fresh = reader.LoadedDoc.load(path, s.id())
     if s.place_of(id) is .Some((ti, pi)) {
         let old = std.mem.take(mut s.tabs[ti].panes[pi].doc)
         s.tabs[ti].panes[pi].doc = .Some(fresh.keeping(move old))
     }
+    s.hold_place(id)
     s.assets_dirty = true
     s.refresh_find()
 }

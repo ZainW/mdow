@@ -130,6 +130,19 @@ namespace ui
 @derive(Eq, Copy)
 enum HostClip { Local, Wrote, Read, Rejected }
 
+/// What Tab went to last in a list, which list, and its row: where Tab goes on from once that row is
+/// scrolled so far that it isn't built.
+@derive(Copy)
+priv struct TabRow {
+    id: ui.Id = ui.Id.none()
+    list: ui.Id = ui.Id.none()
+    row: u64 = 0u64
+    /// How many rows the list had.
+    count: u64 = 0u64
+    /// The focus went with the row, and to nothing since.
+    lost: bool = false
+}
+
 /// One window: its slab, its `Ephemera`, its moving values, and the frame its inputs have
 /// asked for so far. `now_ns` is the next frame's present time; `shown_ns` the last painted one's.
 pub struct Scene<Msg> {
@@ -187,6 +200,9 @@ pub struct Scene<Msg> {
     priv prev_pose_gen: u64 = 0u64
     /// `eph.focus` recorded at the latest full commit.
     priv last_commit_focus: ui.Id = ui.Id.none()
+    /// What Tab went to in a list, until the list shows it (`Scene.tabbed_into`).
+    priv tabbed: ui.Id = ui.Id.none()
+    priv tab_row: TabRow = TabRow {}
     /// `eph.press` recorded at the latest full commit.
     priv last_commit_press: ui.Id = ui.Id.none()
     /// `eph.pointer_focus` recorded at the latest full commit.
@@ -327,7 +343,14 @@ pub fn Scene.step_motion<Msg>(mut w: ui.Scene<Msg>, dt_ns: u64) -> u64 { w.clock
 /// false when only a future `Cmds.after` timer is queued, so hosts can wait until `next_deadline_ns`.
 @budget(max_heap_allocs: 0)
 pub fn Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool {
-    !(w.pending is ui.engine.FrameKind.Idle) || moving(w)
+    w.wants_frame_at_same_time() || moving(w)
+}
+
+/// After a step, whether another frame can change the scene with the clock held still.
+/// Captures can drain work without waiting for an animation that needs time to pass.
+@budget(max_heap_allocs: 0)
+pub fn Scene.wants_frame_at_same_time<Msg>(w: ui.Scene<Msg>) -> bool {
+    !(w.pending is ui.engine.FrameKind.Idle) || w.eph.scroll_clock != w.last_commit_scroll_clock
         || (!w.quit && w.eph.input_grip is .None && w.eph.drag is .None && w.input_pending_leave is .Some(_))
 }
 
@@ -3528,8 +3551,86 @@ priv fn tab_reveal<Msg>(mut w: Scene<Msg>, i: u64, at: u64) -> bool {
     true
 }
 
+/// Whether node `i` is wholly before its view at node `at`, the way Tab goes.
+@budget(max_heap_allocs: 0)
+priv fn passed_by<Msg>(w: Scene<Msg>, i: u64, at: u64, reverse: bool) -> bool {
+    let (rect, port) = (w.slab.shown.presented[i], w.slab.shown.presented[at])
+    if reverse { rect.y >= port.y + port.h - 1.0 } else { rect.y + rect.h <= port.y + 1.0 }
+}
+
+/// Whether Tab, coming into the view at node `at` from outside, has a stop in it that isn't before
+/// what shows of it.
+@budget(max_heap_allocs: 0)
+priv fn starts_in_view<Msg>(w: Scene<Msg>, at: u64, reverse: bool) -> bool {
+    for t in w.routing.displayed.tabs {
+        if w.slab.v.decl.find(ui.Id { bits: t.owner.key }) is .Some(n) && n.to_u64() > at && n < w.slab.v.decl.end[at] { return true }
+    }
+    for i in (at + 1)..w.slab.v.decl.end[at].to_u64() {
+        if ui.engine.scrolled_away(w.slab.v.decl, w.slab.shown, i) is .Some(_) && !passed_by(w, i, at, reverse) { return true }
+    }
+    false
+}
+
+/// Where what Tab went to stands, when it's in `list`: once for each Tab. A list scrolls itself, so
+/// it's the list's owner that brings it into view.
+pub fn Scene.tabbed_into<Msg>(mut w: ui.Scene<Msg>, list: ui.Id) -> Option<ui.Rect> {
+    if w.tabbed.is_none() || w.tabbed != w.eph.focus { return .None }
+    let d: view ui.engine.Decl = w.slab.v.decl
+    let node = d.find(w.tabbed)?.to_u64()
+    let k = d.parent[node]
+    while k != ui.NO_NODE && d.id[k.to_u64()] != list { k = d.parent[k.to_u64()] }
+    if k == ui.NO_NODE { return .None }
+    let at = w.slab.shown.presented[node]
+    w.tabbed = ui.Id.none()
+    .Some(at)
+}
+
+/// Notes the row `id` is in, if a list has it.
+@budget(max_heap_allocs: 0)
+priv fn note_tab_row<Msg>(mut w: Scene<Msg>, id: ui.Id) {
+    w.tab_row = TabRow {}
+    let d: view ui.engine.Decl = w.slab.v.decl
+    let .Some(node) = d.find(id) else { return }
+    let row = node
+    loop {
+        let up = d.parent[row.to_u64()]
+        if up == ui.NO_NODE { return }
+        if d.kind[up.to_u64()] is .List { at } {
+            let n: u64 = 0
+            let k = up + 1u32
+            while k < row { k = d.end[k.to_u64()]; n += 1 }
+            w.tab_row = TabRow { id, list: d.id[up.to_u64()], row: d.lists[at.to_u64()].first + n, count: d.lists[at.to_u64()].count }
+            return
+        }
+        row = up
+    }
+}
+
+/// Where Tab goes from a control whose row its list no longer builds: to the next one there is, in
+/// the list or out of it.
+@budget(max_heap_allocs: 0)
+priv fn tab_from_row<Msg>(w: Scene<Msg>, reverse: bool) -> Option<ui.Id> {
+    let TabRow { list, row, count, lost, .. } = w.tab_row
+    if !lost || !w.eph.focus.is_none() { return .None }
+    let at = w.slab.v.decl.find(list)?.to_u64()
+    let .List { at: ix } = w.slab.v.decl.kind[at] else { return .None }
+    if w.slab.v.decl.lists[ix.to_u64()].count != count { return .None }
+    let n = w.slab.v.decl.len()
+    let from = if row < w.slab.v.decl.lists[ix.to_u64()].first { at } else { w.slab.v.decl.end[at].to_u64() - 1 }
+    // The list's last node may be a stop itself, and Tab hasn't been there.
+    let first: u64 = if reverse && from != at { 0 } else { 1 }
+    for k in first..n {
+        let i = (from + if reverse { n - k } else { k }) % n
+        let one = w.slab.v.decl.id[i]
+        for t in w.routing.displayed.tabs { if t.owner.key == one.bits { return .Some(one) } }
+        if ui.engine.scrolled_away(w.slab.v.decl, w.slab.shown, i) is .Some(k) && w.slab.v.decl.kind[k] is .List { at: _ } { return .Some(one) }
+    }
+    .None
+}
+
 /// Where Tab goes when `next` is the control in sight it would go to: one before it that's scrolled
-/// out of its view comes first. Whichever it is, its view shows all of it.
+/// out of its view comes first. Whichever it is, its view shows all of it. Coming into a view, Tab
+/// starts where the reader is: what's before that is passed by, while anything else in it is left.
 @budget(max_heap_allocs: 0)
 priv fn tab_scrolled<Msg>(mut w: Scene<Msg>, next: ui.Id, reverse: bool) -> ui.Id {
     let n = w.slab.v.decl.len()
@@ -3540,7 +3641,9 @@ priv fn tab_scrolled<Msg>(mut w: Scene<Msg>, next: ui.Id, reverse: bool) -> ui.I
             let id = w.slab.v.decl.id[i]
             if id == next { break }
             let .Some(at) = ui.engine.scrolled_away(w.slab.v.decl, w.slab.shown, i) else { continue }
-            if tab_reveal(mut w, i, at) { return id }
+            let within = from.to_u64() > at && from < w.slab.v.decl.end[at]
+            if !within && passed_by(w, i, at, reverse) && starts_in_view(w, at, reverse) { continue }
+            if w.slab.v.decl.kind[at] is .List { at: _ } || tab_reveal(mut w, i, at) { return id }
         }
     }
     if w.slab.v.decl.find(next) is .Some(node) {
@@ -3692,8 +3795,14 @@ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mo
     match key {
         ui.KeyIn.Tab => {
             clear_pending_focus(mut w)
-            let seen = tab_focus(w, mods.shift)
-            let target = tab_scrolled(mut w, seen, mods.shift)
+            // The row may have come back.
+            if w.tab_row.lost && w.eph.focus.is_none() && w.slab.v.decl.find(w.tab_row.id).is_some() { let _ = w.eph.focus_to(w.tab_row.id) }
+            let target = if tab_from_row(w, mods.shift) is .Some(id) { id } else {
+                let seen = tab_focus(w, mods.shift)
+                tab_scrolled(mut w, seen, mods.shift)
+            }
+            w.tabbed = target
+            note_tab_row(mut w, target)
             let moved = focus_button(mut w.eph, target)
             let field_moved = ui.engine.place_field_focus(mut w, target)
             (paint_if(moved || field_moved), .Done)

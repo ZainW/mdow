@@ -1,0 +1,95 @@
+/// Documents nobody would write: Markdown's and HTML's own marks in any order. Reading one always
+/// ends, and what it says of places in the text is so. Sampled, not proved.
+namespace doc
+
+priv const MARKS: [str; 74] = [
+    "a", "b c", "é", "日本", "😺", "e\u{301}", "\u{a0}", "\n", "\n", "\n\n", "\r\n", "\t", "    ", "  \n", "# ", "\n# a\n", "\n# a-1\n", "## a\n", "a\n===\n", "---\n", "***", "* ", "- ", "+ ",
+    "1. ", "99. ", "- [x] ", "> ", "> [!NOTE]\n", "`", "``", "```\n", "```mermaid\n", "~~~", "~", "~~", "_", "*", "**", "^", "==", "[", "]", "](", ")", "![", "[^1]", "[^1]: ", "\n: ",
+    "<", ">", "&", "&amp;", "&#x0;", "\\", "|", "|---|\n", "|:-:|", "$", "$$", "\n$$\n", "http://a.b", "a@b.c", "<!--", "-->", "\x00", "\u{feff}",
+    "---\ntitle: a\n---\n", "\u{2028}", "[a]: /b\n", "<br>", "&copy", "{#a}", "\x1b",
+]
+
+priv const TAGS: [str; 40] = [
+    "p", "div", "b", "i", "a href=x", "a href='#y'", "img src=z", "img src=\"a b\" alt=c", "ul", "ol", "li", "table", "tr", "td", "th", "pre", "code", "blockquote", "h1", "h6",
+    "details", "details open", "summary", "br", "hr", "script", "style", "title", "head", "body", "sup", "sub", "u", "mark", "dl", "dt", "dd", "input type=checkbox", "svg", "video",
+]
+
+priv fn any_text(mut t: std.Tape, html: bool) -> str {
+    let out = ""
+    let n = t.pick(60)
+    for _ in 0..n {
+        if html && t.pick(20) == 0 {
+            out.push("\n\n<pre><code>")
+            for _ in 0..t.pick(200) { out.push("a\n") }
+            out.push("</code></pre>\n\n")
+        } else if html && t.pick(10) == 0 { out.push(["<h1>a</h1>", "<h2>a-1</h2>"][t.pick(2)]) } else if html && t.pick(2) == 0 {
+            let tag = TAGS[t.pick(TAGS.len())]
+            out.push(match t.pick(5) { 0 | 1 => "<$tag>", 2 | 3 => "</$tag>", _ => "<$tag" })
+        } else if t.pick(12) == 0 {
+            // Enough lines for a code block to be cut into rows.
+            let line = MARKS[t.pick(6)]
+            for _ in 0..t.pick(200) { out.push(line); out.push("\n") }
+        } else { out.push(MARKS[t.pick(MARKS.len())]) }
+    }
+    out
+}
+
+priv fn wrong_code(d: Doc, i: u64, chunk: CodeChunk) -> bool {
+    let rows = chunk.rows
+    if i < rows.start || i >= rows.end || rows.end > d.blocks.len() { return true }
+    if !(d.blocks[rows.start] is .Code(_)) { return true }
+    if i != rows.start { return false }
+    // The first row has the whole; the rows are it, cut at line ends.
+    let whole: view str = chunk.source.text
+    let made = ""
+    for row in rows.start..rows.end {
+        let .Code(c) = d.blocks[row] else { return true }
+        if c.range.start > c.range.end || c.range.end > whole.len() { return true }
+        if !whole.is_char_boundary(c.range.start) || !whole.is_char_boundary(c.range.end) { return true }
+        if c.text() != whole[c.range.start..c.range.end] && rows.end - rows.start > 1 { return true }
+        if row > rows.start { made.push("\n") }
+        made.push(c.text())
+    }
+    made != whole
+}
+
+/// What's wrong with `d`, or nothing.
+priv fn wrong(d: Doc) -> str {
+    for i in 0..d.blocks.len() {
+        if d.blocks[i] is .Code(chunk) && wrong_code(d, i, chunk) { return "code" }
+    }
+    for h in d.headings {
+        if h.row >= d.blocks.len() || !(d.blocks[h.row] is .Heading { .. }) { return "heading" }
+        // A link to a heading goes to that one and no other.
+        if d.anchors.get_cloned(h.slug) != .Some(h.row) { return "anchor" }
+    }
+    ""
+}
+
+test "any Markdown is read to its end, and its places are in the text" (seed: u64) {
+    verify.property(.{ name: "markdown", seed, trials: 60 }) { mut t =>
+        let text = any_text(mut t, false)
+        t.show("text", text)
+        wrong(parse_markdown(text, "/d/a.md")) == ""
+    }
+}
+
+test "any HTML is read to its end, and its places are in the text" (seed: u64) {
+    verify.property(.{ name: "html", seed, trials: 60 }) { mut t =>
+        let text = any_text(mut t, true)
+        t.show("text", text)
+        wrong(parse_html(text, "/d/a.html")) == ""
+    }
+}
+
+test "a mark twenty thousand times over doesn't hold the reader up" {
+    for m in MARKS {
+        let text = m.repeat(20_000)
+        assert wrong(parse_markdown(text, "/d/a.md")) != "code"
+        assert wrong(parse_markdown("a ${text}", "/d/a.md")) != "code"
+    }
+}
+
+test "a tag twenty thousand times over doesn't hold the reader up" {
+    for m in TAGS { assert wrong(parse_html("<$m>".repeat(20_000), "/d/a.html")) != "code" }
+}

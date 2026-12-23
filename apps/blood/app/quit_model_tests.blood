@@ -1,0 +1,244 @@
+/// Quitting, as a model: the loop, the thread at the door, two workers, and the companion's service
+/// with its hub, two windows' actors, the task that keeps OpenCode's server, and the one that runs
+/// the other agents. Any of them may be anywhere when the reader quits.
+///
+/// Proved over every order of their steps: nobody waits for somebody who waits for them, quitting
+/// comes to an end, and when it has, no server or agent Mdow started still runs and no launch that
+/// came to the door is left without an answer. A worker may wait on the network for ever, and a
+/// server may be deaf to being asked to end; that one is left behind, as the code says.
+/// This is `mdow.run`, `companion.service.serve` and `companion.process.serve` written again by
+/// hand, so it says nothing of a slip in them. It trusts that a cancelled request to the server gives up.
+namespace mdow.quit_model
+
+@derive(Copy, Eq, Hash)
+priv enum Loop { Run, Closed, Rung, DoorIn, Refused, ServiceIn, Ended }
+@derive(Copy, Eq, Hash)
+priv enum Door { Waits, Has, Gone }
+@derive(Copy, Eq, Hash)
+priv enum Worker { Waits, Busy, Stuck, Gone }
+@derive(Copy, Eq, Hash)
+priv enum Hub { Attends, Asked, Joining, Cancelled, AgentsAsked, Gone }
+/// An actor waits for its window, for its turn to start the server, for the server to say where it
+/// is, or for an answer from it.
+@derive(Copy, Eq, Hash)
+priv enum Actor { Waits, Queues, Starts, Calls, Gone }
+@derive(Copy, Eq, Hash)
+priv enum Keeper { Waits, Spawns, Serves, Gone }
+@derive(Copy, Eq, Hash)
+priv enum Server { None, Up, Told, Deaf }
+
+@derive(Copy, Eq, Hash)
+priv struct S {
+    main: Loop = .Run
+    door: Door = .Waits
+    bell: bool = false
+    /// Launches the loop hasn't answered.
+    callers: u8 = 0
+    came: bool = false
+    workers: [Worker; 2] = [.Waits, .Waits]
+    jobs: u8 = 0
+    jobs_closed: bool = false
+    orders_closed: bool = false
+    quit_mail: bool = false
+    hub: Hub = .Attends
+    /// The hub has closed what actors wait on: their inboxes, and what the server says.
+    inboxes_closed: bool = false
+    started_closed: bool = false
+    actors: [Actor; 2] = [.Waits, .Waits]
+    /// Who may start the server.
+    lock: Option<u8> = .None
+    want: bool = false
+    started: bool = false
+    keeper: Keeper = .Waits
+    keeper_cancelled: bool = false
+    server: Server = .None
+    /// Whether anybody can ask it to end.
+    known: bool = false
+    agents: bool = true
+    agents_told: bool = false
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { Quit, Main, GiveUp, Come, Pass, Job(u8), Work(u8), Stick(u8), Taker, Hub, Use(u8), Actor(u8), Keep, Deafen, Agents, Rest }
+
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// The door's thread is waited for without being told.
+    NoBell
+    /// The service is waited for before it's told there's no more to do.
+    ServiceFirst
+    /// Nobody tells an actor that no server is coming.
+    StartedOpen
+    /// The task that keeps the server isn't told to end.
+    NoCancel
+    /// Workers are waited for however long they take.
+    NoPatience
+    /// Launches that were let in aren't told that Mdow quits.
+    Silent
+}
+
+@derive(Copy)
+priv struct Quitting { bug: Bug = .None }
+
+priv fn stop_server(mut s: S) { if s.known && s.server is .Up { s.server = .Told } }
+
+priv fn Quitting.go(m: Quitting, s: S, a: Act) -> Option<S> {
+    let n = s
+    match a {
+        .Quit => {
+            if !(s.main is .Run) { return .None }
+            n.main = .Closed
+            n.jobs_closed = true
+            n.orders_closed = m.bug != .ServiceFirst
+        }
+        .Main => match s.main {
+            .Closed => { n.main = .Rung; n.bell = m.bug != .NoBell }
+            .Rung => { if !(s.door is .Gone) { return .None }; n.main = .DoorIn }
+            .DoorIn => { n.main = .Refused; if m.bug != .Silent { n.callers = 0 } }
+            .Refused => { if !(s.hub is .Gone) { return .None }; n.main = .ServiceIn }
+            .ServiceIn => {
+                for w in s.workers { if !(w is .Gone) { return .None } }
+                n.main = .Ended
+            }
+            _ => return .None
+        }
+        // Time is up, and the program ends with the workers in it.
+        .GiveUp => { if !(s.main is .ServiceIn) || m.bug is .NoPatience { return .None }; n.main = .Ended }
+        .Come => { if s.came || !(s.door is .Waits) { return .None }; n.came = true; n.door = .Has }
+        .Pass => match s.door {
+            .Has => { n.door = .Waits; n.callers += 1 }
+            .Waits => { if !s.bell { return .None }; n.door = .Gone }
+            .Gone => return .None
+        }
+        .Job(i) => { if !(s.main is .Run) || s.jobs > 0 || i > 0 { return .None }; n.jobs = 1 }
+        .Work(i) => {
+            let k = i.to_u64()
+            match s.workers[k] {
+                .Waits => if s.jobs > 0 { n.jobs -= 1; n.workers[k] = .Busy }
+                    else if s.jobs_closed { n.workers[k] = .Gone }
+                    else { return .None }
+                .Busy => n.workers[k] = .Waits
+                _ => return .None
+            }
+        }
+        .Stick(i) => { if !(s.workers[i.to_u64()] is .Busy) { return .None }; n.workers[i.to_u64()] = .Stuck }
+        .Taker => { if !s.orders_closed || s.quit_mail { return .None }; n.quit_mail = true }
+        .Hub => match s.hub {
+            .Attends => { if !s.quit_mail { return .None }; n.hub = .Asked; stop_server(mut n) }
+            .Asked => { n.hub = .Joining; n.inboxes_closed = true; n.started_closed = m.bug != .StartedOpen }
+            .Joining => {
+                for x in s.actors { if !(x is .Gone) { return .None } }
+                n.hub = .Cancelled
+                n.keeper_cancelled = m.bug != .NoCancel
+            }
+            .Cancelled => { if !(s.keeper is .Gone) { return .None }; n.hub = .AgentsAsked; n.agents_told = true }
+            .AgentsAsked => { if s.agents { return .None }; n.hub = .Gone }
+            .Gone => return .None
+        }
+        // A window asks something of its actor.
+        .Use(i) => {
+            if !(s.main is .Run) || !(s.actors[i.to_u64()] is .Waits) { return .None }
+            n.actors[i.to_u64()] = if s.known && s.server is .Up { .Calls } else { .Queues }
+        }
+        .Actor(i) => {
+            let k = i.to_u64()
+            match s.actors[k] {
+                .Waits => { if !s.inboxes_closed { return .None }; n.actors[k] = .Gone }
+                .Queues => {
+                    if s.lock.is_some() { return .None }
+                    if s.known && s.server is .Up { n.actors[k] = .Calls }
+                    // No more servers are started.
+                    else if s.inboxes_closed { n.actors[k] = .Waits }
+                    else { n.lock = .Some(i); n.want = true; n.actors[k] = .Starts }
+                }
+                .Starts => {
+                    if s.started { n.started = false; n.actors[k] = .Calls }
+                    else if s.started_closed { n.actors[k] = .Waits }
+                    else { return .None }
+                    n.lock = .None
+                }
+                .Calls => n.actors[k] = .Waits
+                .Gone => return .None
+            }
+        }
+        .Keep => match s.keeper {
+            .Waits => if s.want { n.want = false; n.keeper = .Spawns; n.server = .Up }
+                // What was asked for before the close is still seen to.
+                else if s.inboxes_closed { n.keeper = .Gone }
+                else { return .None }
+            .Spawns => { n.keeper = .Serves; n.known = true; if !s.started_closed { n.started = true } }
+            .Serves => {
+                if s.server is .Told { n.server = .None; n.known = false; n.keeper = .Waits }
+                else if s.keeper_cancelled && s.server is .Up { stop_server(mut n) }
+                // Asked, and given its second of grace.
+                else if s.keeper_cancelled { n.known = false; n.keeper = .Gone }
+                else { return .None }
+            }
+            .Gone => return .None
+        }
+        .Deafen => { if !(s.server is .Told) { return .None }; n.server = .Deaf }
+        .Agents => { if !s.agents || !s.agents_told { return .None }; n.agents = false }
+        .Rest => {}
+    }
+    .Some(n)
+}
+
+impl verify.Model<S, Act> for Quitting {
+    fn init(_m: Self, mut out: Vec<S>) { out.push(S {}) }
+    fn actions(m: Self, s: S, mut out: Vec<Act>) {
+        for a in [Act.Quit, .Main, .GiveUp, .Come, .Pass, .Job(0), .Work(0), .Work(1), .Stick(0), .Stick(1), .Taker, .Hub, .Use(0), .Use(1), .Actor(0), .Actor(1), .Keep, .Deafen, .Agents, .Rest] {
+            if m.go(s, a).is_some() { out.push(a) }
+        }
+    }
+    fn step(m: Self, s: S, a: Act) -> Option<S> { m.go(s, a) }
+    fn check(_m: Self, s: S, mut broken: Vec<verify.FailureId>) {
+        if !(s.main is .Ended) { return }
+        if s.server is .Up | .Told || s.agents { broken.push(verify.FailureId.invariant("ended", .Custom("still runs"))) }
+        if s.callers > 0 || s.door is .Has { broken.push(verify.FailureId.invariant("ended", .Custom("launch waits"))) }
+    }
+}
+
+impl verify.Named<Act> for Quitting { fn action_name(_m: Self, a: Act) -> str { "$a" } }
+
+@derive(Copy, Eq, Hash)
+priv enum Is { Asked, Ended }
+
+impl verify.Temporal<S, Act, Is, u8> for Quitting {
+    fn holds(_m: Self, p: Is, s: S) -> bool { match p { .Asked => !(s.main is .Run), .Ended => s.main is .Ended } }
+    /// Every thread gets on with what it can do. Nothing outside has to happen.
+    fn law(_m: Self, a: Act) -> Option<u8> {
+        match a {
+            .Main => .Some(0), .GiveUp => .Some(1), .Pass => .Some(2), .Work(i) => .Some(3 + i), .Taker => .Some(5)
+            .Hub => .Some(6), .Actor(i) => .Some(7 + i), .Keep => .Some(9), .Agents => .Some(10)
+            _ => .None
+        }
+    }
+    fn law_bit(_m: Self, law: u8) -> u8 { law }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Is>>, mut fair: Vec<verify.Fairness<u8>>) {
+        props.push(.LeadsTo { trigger: .Asked, response: .Ended })
+        for i in 0u8..11u8 { fair.push(.Weak { law: i }) }
+    }
+}
+
+priv fn hangs(bug: Bug) -> verify.Proof<Act> needs { std.test.Asserts } {
+    let sp = verify.spec<Quitting, S, Act>(Quitting { bug })
+    sp.try_liveness(sp.explore(.{ name: "quit" }), .{ name: "quit" })
+}
+
+test "model: quitting ends, whatever Mdow was at, and leaves nothing it started" {
+    let sp = verify.spec<Quitting, S, Act>(Quitting {})
+    sp.liveness(sp.explore(.{ name: "quit" }), .{ name: "quit" })
+}
+
+test "model: the quitting checks catch what they're for" {
+    let silent = verify.spec<Quitting, S, Act>(Quitting { bug: .Silent }).try_explore(.{ name: "quit" }).verdict
+    verify.assert_all_break([
+        verify.breaks("the door isn't told", hangs(.NoBell), kind: .Some(.Liveness))
+        verify.breaks("the service is waited for first", hangs(.ServiceFirst), kind: .Some(.Liveness))
+        verify.breaks("an actor waits for a server that won't come", hangs(.StartedOpen), kind: .Some(.Liveness))
+        verify.breaks("the server's keeper isn't told", hangs(.NoCancel), kind: .Some(.Liveness))
+        verify.breaks("a stuck worker is waited for", hangs(.NoPatience), kind: .Some(.Liveness))
+        verify.breaks("a launch isn't told", silent, op: .Some("ended"), kind: .Some(.Custom("launch waits")))
+    ])
+}
