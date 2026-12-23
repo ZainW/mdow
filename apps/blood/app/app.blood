@@ -215,6 +215,7 @@ pub struct App {
     pub zoom_next: Option<reader.Zoomed> = .None
     pub picture_zoom: kit.ImageZoom = kit.ImageZoom.new()
     pub companion: companion.Companion = companion.Companion {}
+    pub default_picker: mdow.companion_settings.Picker = mdow.companion_settings.Picker {}
     pub selection: kit.Selection = kit.Selection {}
     pub tips: kit.Tips = kit.Tips {}
     /// When the tip the pointer waits for shows, until it does.

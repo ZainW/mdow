@@ -1,5 +1,128 @@
-/// Settings › Companion: the agent, its model and its folder.
+/// Settings › Companion: the agent, its status and the model for new chats.
 namespace mdow.companion_settings
+
+pub struct Picker {
+    pub query: kit.TextEdit = kit.TextEdit.new("")
+    pub index: u64 = 0
+    pub anchor: ui.Rect = ui.Rect.zero()
+}
+
+pub enum Msg { Edit(kit.EditAct), Step(bool), Choose(Option<str>), Close }
+
+priv struct Choice {
+    value: Option<str>
+    name: str
+    provider: str
+}
+
+priv fn choices(models: companion.types.ModelState, query: str) -> Vec<Choice> {
+    let words = data.space.split_whitespace(data.space.lowercase(query))
+    let list: Vec<Choice> = []
+    if words.is_empty() { list.push(Choice { value: .None, name: "OpenCode’s default", provider: "" }) }
+    let providers: Vec<str> = []
+    for m in models.options {
+        if !providers.contains(m.provider_id) { providers.push(m.provider_id.clone()) }
+    }
+    for provider in providers {
+        for m in models.options {
+            if m.provider_id != provider { continue }
+            let text = data.space.lowercase("${m.name} ${m.provider_name} ${m.value}")
+            if words.any({ w => !text.contains(w) }) { continue }
+            list.push(Choice { value: .Some(m.value.clone()), name: m.name.clone(), provider: m.provider_name.clone() })
+        }
+    }
+    list
+}
+
+pub fn open(mut s: mdow.App, at: ui.Rect, mut tx: mdow.Tx) {
+    let list = choices(s.companion.models, "")
+    let index = list.find_index({ item => item.value == s.prefs.companion_model }) ?? 0
+    s.default_picker = Picker { anchor: at, index }
+    s.default_picker.query.focused = true
+    s.companion.picker = .Some(.Settings)
+    tx.focus("companion-pick-search/f", false)
+    tx.scroll_into_view("companion-pick-$index")
+}
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    if s.companion.picker != .Some(.Settings) { return }
+    match move m {
+        .Edit(act) => {
+            let edit = s.default_picker.query.apply(move act)
+            if !edit.copy.is_empty() { tx.copy_text(move edit.copy) }
+            if edit.changed {
+                s.default_picker.index = 0
+                tx.scroll_into_view("companion-pick-0")
+            }
+            return
+        }
+        .Step(down) => {
+            let n = choices(s.companion.models, s.default_picker.query.text).len()
+            if n == 0 { return }
+            let i = std.num.min(s.default_picker.index, n - 1)
+            s.default_picker.index = if down { (i + 1) % n } else { (i + n - 1) % n }
+            tx.scroll_into_view("companion-pick-${s.default_picker.index}")
+            return
+        }
+        .Choose(value) => s.prefs = g.prefs.update { mut prefs => s.companion.set_default_model(mut prefs, value) }
+        .Close => {}
+    }
+    s.companion.picker = .None
+    tx.focus("companion-default-model", tx.focus_visible)
+}
+
+/// The list is above the sheet so it can extend past the sheet's scroll view.
+pub fn overlay(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    if s.companion.picker != .Some(.Settings) { return }
+    let picker: view Picker = s.default_picker
+    let list = choices(s.companion.models, picker.query.text)
+    let index = std.num.min(picker.index, list.len().saturating_sub(1))
+    let panel = kit.Panel { open: true, anchor: picker.anchor }
+    let style = kit.PanelLook { width: 300.0, max_h: 378.0, min_h: 200.0, label: "Models", align: .End }
+    kit.panel(mut v, p.kit(), "companion-picker", panel, style, .Sheets(.Model(.Close))) { mut v =>
+        v.row("search", ui.Box { pad: ui.Insets.all(8.0) }) { mut v =>
+            let field = kit.Field { label: "Search models", icon: .Some(kit.icons.SEARCH), width: 284.0 }
+            kit.text_edit_with(mut v, p.kit(), "companion-pick-search", field, picker.query, |move act| .Sheets(.Model(.Edit(move act)))) { mut v =>
+                v.on_key(.Up, ui.Mods {}, .Sheets(.Model(.Step(false))))
+                v.on_key(.Down, ui.Mods {}, .Sheets(.Model(.Step(true))))
+                if !list.is_empty() {
+                    v.on_key(.Enter, ui.Mods {}, .Sheets(.Model(.Choose(list[index].value.clone()))))
+                }
+                v.on_key(.Escape, ui.Mods {}, .Sheets(.Model(.Close)))
+            }
+        }
+        mdow.sheets.rule(mut v, "under-search", p, 300.0)
+        if list.is_empty() {
+            v.row("empty", ui.Box { h: .Fixed(120.0), align: .Center, justify: .Center }) { mut v =>
+                kit.label(mut v, "text", "No matching models", kit.sans(12.5, kit.REGULAR), p.secondary)
+            }
+        } else {
+            v.scroll("models", ui.Box { max_h: 334.0 }) { mut v =>
+                v.col("list", ui.Box { gap: 1.0, pad: ui.Insets { left: 6.0, right: 6.0, bottom: 6.0 } }) { mut v =>
+                    kit.say(mut v, "Models", 0, "listbox")
+                    for i in 0..list.len() {
+                        let item = list[i]
+                        if item.value.is_some() && (i == 0 || list[i - 1].provider != item.provider) {
+                            v.row("provider-$i", ui.Box { pad: ui.Insets { left: 8.0, top: 10.0, bottom: 3.0 } }) { mut v =>
+                                kit.label(mut v, "name", item.provider, kit.sans(11.0, kit.MEDIUM), p.tertiary)
+                            }
+                        }
+                        let chosen = item.value == s.prefs.companion_model
+                        let st = v.style(ui.Style { radius: p.r(4.0), hover_bg: .Some(p.hover), pressed_bg: .Some(p.selected), bg: if i == index { .Some(p.selected) } else { .None } })
+                        v.row("companion-pick-$i", ui.Box { h: .Fixed(26.0), pad: ui.Insets.xy(8.0, 0.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+                            kit.press(mut v, .Sheets(.Model(.Choose(item.value.clone()))), item.name, if chosen { ui.CHECKED } else { 0 }, "option")
+                            kit.line(mut v, "name", item.name, kit.sans(12.5, kit.REGULAR), p.text, .Fill)
+                            if chosen { kit.icon(mut v, "check", kit.icons.CHECK, 12.0, p.accent) }
+                        }
+                        if item.value.is_none() {
+                            v.col("divider", ui.Box { pad: ui.Insets.xy(2.0, 4.0) }) { mut v => mdow.sheets.rule(mut v, "line", p, 284.0) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 priv fn status(c: companion.Companion) -> str {
     let .Some(st) = c.status else { return "Not started" }
