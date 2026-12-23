@@ -81,6 +81,14 @@ Of 18.0 s, 11.1 went to the query wave (17,406 checks, 6,454 retries), 4.7 to op
 store and 1.5 to import. These are individual profiles, not estimates of how long a build
 usually takes.
 
+On that tree, `blood check mdow` repeated all 17,406 checks for each invocation: clean,
+unchanged and after a one-line edit. `BLOOD_QUERY_PROFILE=1` showed `path=overlay edits=44351`
+each time and the store stayed below 1 MB. `blood check` without a selector wrote a 290 MB
+store and then checked zero and one definitions respectively. It cost 607 billion instructions
+up front (34,715 checks) against 186 billion scoped, then 0.137 and 2.407 billion against
+184 and 185 billion. For repeated checks use the workspace command. A reusable cache for a
+package selection would avoid the extra cold work without claiming the whole workspace passed.
+
 With `BLOOD_QUERY_PROFILE=1 BLOOD_TEST_PROFILE=1`, an unchanged release reported
 `artifact miss=none`, then `hits=278 misses=0 compiled=0` and `native_stage jobs=0`.
 It still spent 0.54 s closing the graph, 0.92 s in emit and 1.12 s linking (2.97 s total).
