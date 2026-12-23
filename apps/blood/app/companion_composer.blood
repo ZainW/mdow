@@ -291,7 +291,7 @@ priv fn model_button(s: mdow.App, m: Model, width: f32, p: look.Palette, mut v: 
     let open = s.companion.picker == .Some(.Composer)
     v.row("companion-model", ui.Box { w: .Fixed(width), h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
         let flags = (if m.usable { 0u8 } else { ui.DISABLED }) | (if open { ui.EXPANDED } else { 0u8 })
-        kit.press(mut v, send(.Model(ui.Rect.new(s.window_width - 160.0, s.window_height - 42.0, width, 24.0))), "Model: ${m.label}", flags, "combo box, ${m.help}")
+        kit.press(mut v, send(.Model(ui.Rect.new(s.window_width - 160.0, s.window_height - 42.0, width, 24.0))), "Model: ${m.label}", flags, "combobox, ${m.help}")
         kit.line(mut v, "t", kit.fit_end(mut v, m.label, named, left + 0.5), named, ink, .Fixed(std.num.max<f32>(left, 0.0)))
         if m.effort is .Some(e) {
             v.spacer("gap", .Fixed(5.0), .Fixed(1.0))

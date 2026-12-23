@@ -87,6 +87,8 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
     }
     follow(mut v, l, sel, look, view, span, pieces, send)
     input(mut v, l, sel, look, send)
+    // A press gives it the keyboard; Tab goes to what is in it.
+    v.input_pointer_only()
 }
 
 /// `y` on a whole pixel. Half of one goes down, over the page's top too, where `round` would go up:
@@ -306,5 +308,6 @@ fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move ki
                 _ => ui.Reply.Pass
             }
         }
+        v.input_pointer_only()
     }
 }
