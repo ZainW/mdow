@@ -362,8 +362,8 @@ Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the fi
   `paint_linux.c`: the shaders' own arithmetic, blended as the card blends into an sRGB target.
   `ui_gpu_render_scene` is in two halves for it, so both follow one list of draws.
 - `paint_can` says which frames it paints: plain rectangles with their corners, borders and shadows,
-  and letters. Strokes, pictures, triangles, colour glyphs, letters on the move, scales under 1 and
-  very large shadows make a frame wait for the card, as every frame did.
+  and letters, those on the move and those of their own colours too. Strokes, pictures, triangles,
+  scales under 1 and very large shadows make a frame wait for the card, as every frame did.
 - glibc starts no thread while another loads a library, so whoever starts one while the drivers load
   waits for all of them. The painter's helpers (`PaintCrew`) are there before, and end at the
   hand-over. An app that needs a thread for its first frame starts it before `blood_ui_warm_up`.
@@ -426,6 +426,13 @@ One child-launch request can be outstanding per source window. `ui.raise_at`,
 `ui.request_activation_token_at`, and `ui.take_activation_token_at` take `Runner.window_handle(id)`.
 All calls run on the UI thread. The regular Wayland poll delivers replies; no round-trip is used.
 The shared Wayland wait includes the other windows' drop pipes and activation deadlines.
+
+## An opacity that a spring moves (`slab/motion.blood`, `routing/projection.blood`)
+
+A message that came while a spring faded something in started a transition to the opacity of that
+moment. Frames the spring asks for start no tracks, so that opacity was the last one shown: Mdow's
+sidebar stayed at nine tenths when the window lost the keyboard on the way. `Tracks.follow_opacity`
+sends such a transition on to what the style says now.
 
 ## A picture that flies (`gpu/encode.blood`, `slab/motion.blood`)
 
