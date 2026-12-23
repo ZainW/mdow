@@ -1370,8 +1370,10 @@ pub fn Window.close(mut sh: ui.Window) needs { ui.WindowHost } {
 impl ui.engine.Backend for ui.Window {
     fn present(mut sh: ui.Window, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind) {
         if !sh.defer_encode {
-            sh.core.encode(decl, shown, kind)
+            if !(out.stands && sh.core.encode_again(kind)) { sh.core.encode(decl, shown, kind) }
             stage_overlay_hits(mut sh, decl.has_overlay, out.hits.view_of())
+        } else {
+            sh.core.skip_encode()
         }
     }
     fn access(mut sh: ui.Window, a: ui.engine.Access) {

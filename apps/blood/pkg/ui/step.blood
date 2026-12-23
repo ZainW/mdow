@@ -1277,9 +1277,11 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
     let build = kind is ui.engine.FrameKind.Rebuild { cause: _ }
     let asked = kind
     let measured = std.mem.replace(mut w.measures_with, .None)
+    let redrew_same = false
     if std.mem.replace(mut w.redrew_same, false) && build && !(kind is ui.engine.FrameKind.Rebuild { cause: .Open }) && only_paints(w, measured) {
         kind = .Paint
         build = false
+        redrew_same = true
     }
     // Flush deferred selection after build_view (covers staged rebuilds where preedit cleared
     // after dispatch, as well as non-rebuild steps when IME was canceled without a commit).
@@ -1308,6 +1310,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
         }
     }
     w.surfaces_dirty = false
+    w.slab.out.stands = false
     if paint {
         let projects_paint = S.projects_paint()
         let quiescent_same_pose = hover_only
@@ -1367,7 +1370,9 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             // Whatever moved on its own may have left the pointer, or come under it.
             let slid = w.slab.v.springs.show() && w.eph.pointer is .Hovers
             let repick = (scrolled || slid) && w.eph.pointer_x >= 0.0 && w.eph.pointer_y >= 0.0
-            ui.engine.project(w.slab.v.decl, w.slab.shown, projects_paint, mut w.slab.out)
+            w.slab.out.stands = redrew_same && w.last_projects_paint == projects_paint && !w.last_commit_had_tracks
+                && ui.engine.same_shown(w.slab.shown, w.slab.prev)
+            if !w.slab.out.stands { ui.engine.project(w.slab.v.decl, w.slab.shown, projects_paint, mut w.slab.out) }
             let picked_hover = w.routing.prepare_at(mut w.latch, w.members, w.slab.v.decl, w.slab.laid, w.slab.shown,
                 w.slab.out.hits, w.slab.v.fields, w.slab.v.field_stops, repick, w.eph.pointer_x, w.eph.pointer_y,
                 w.slab.v.vw, w.slab.v.vh, w.eph.focus, !w.staged && w.slab.v.decl.has_routes)
@@ -1383,6 +1388,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
                     .None => ui.Id.none()
                 }
                 if w.eph.hover_to(next_hover) {
+                    w.slab.out.stands = false
                     if w.slab.shown.has_hover_effects {
                         ui.engine.sync_hover_effects(w.slab.v.decl, w.eph, mut w.slab.shown)
                         sync_scene_hover_sidecars(mut w)

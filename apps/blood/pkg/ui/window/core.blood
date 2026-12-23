@@ -188,6 +188,8 @@ pub struct ShellCore {
     priv has_auto_loose: bool = false
     /// True while `sync_moving_run_loose` has stamped `1.0` into `fb.runs` awaiting `restore_auto_loose`.
     priv loose_applied: bool = false
+    /// Whether `fb` holds the last frame, and the theme it was encoded in is the light one.
+    priv encoded: Option<bool> = .None
 }
 
 /// Constructs a headless `ShellCore` (`handle == 0`). Live non-zero handles are only minted
@@ -246,6 +248,7 @@ pub fn ShellCore.detach_host(mut c: ui.engine.ShellCore) -> u64 {
     c.runs_fresh = false
     c.has_auto_loose = false
     c.loose_applied = false
+    c.encoded = .None
     handle
 }
 
@@ -278,16 +281,35 @@ pub fn ShellCore.encode(mut c: ui.engine.ShellCore, decl: ui.engine.Decl, shown:
     c.fb.ensure_for(decl, shown)
     ui.engine.encode_gpu(decl, shown, c.theme, mut c.fb)
     ui.engine.grow_vec(mut c.last_runs, c.fb.runs.cap())
-    c.runs_fresh = true
-    c.loose_applied = false
-    c.plan_frame()
-    c.presented = c.presented + 1u64
-    c.last_kind = kind
     let surf_changed = ui.engine.surfaces_differ(c.last_surfaces.view_of(), shown.surfaces.view_of())
     if surf_changed {
         c.last_surfaces.clear()
         for sp in shown.surfaces { c.last_surfaces.push(sp) }
     }
+    c.encoded = .Some(c.theme is ui.tokens.Theme.Light)
+    c.hand_over(kind, surf_changed)
+}
+
+/// A frame went by that `fb` doesn't hold.
+@budget(max_heap_allocs: 0)
+fn ShellCore.skip_encode(mut c: ui.engine.ShellCore) { c.encoded = .None }
+
+/// Hands the last frame over again, for one that looks just the same. False when it has to be encoded.
+@budget(max_heap_allocs: 0)
+fn ShellCore.encode_again(mut c: ui.engine.ShellCore, kind: ui.engine.FrameKind) -> bool {
+    if c.encoded != .Some(c.theme is ui.tokens.Theme.Light) || c.loose_applied { return false }
+    c.hand_over(kind, false)
+    true
+}
+
+/// `fb` holds a frame to present.
+@budget(max_heap_allocs: 0)
+priv fn ShellCore.hand_over(mut c: ui.engine.ShellCore, kind: ui.engine.FrameKind, surf_changed: bool) {
+    c.runs_fresh = true
+    c.loose_applied = false
+    c.plan_frame()
+    c.presented = c.presented + 1u64
+    c.last_kind = kind
     c.pending_onscreen = PendingSubmit {
         pending: true
         kind: if c.pending_onscreen.pending { c.pending_onscreen.kind.join(kind) } else { kind }

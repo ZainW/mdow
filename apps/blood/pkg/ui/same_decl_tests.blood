@@ -77,3 +77,49 @@ test "other faces are measured though the same is declared" {
     let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw)
     assert w.slab.ran.any { x => x is .Layout }
 }
+
+/// Whether the window's frame is what encoding the scene now gives.
+priv fn up_to_date(w: ui.Scene<bool>, sh: ui.Window, theme: ui.tokens.Theme) -> bool {
+    let fresh = ui.Window.headless(theme)
+    fresh.core.encode(w.slab.v.decl, w.slab.shown, .Paint)
+    same_look(fresh.core.fb, sh.core.fb)
+}
+
+priv fn same_look(a: ui.engine.FrameBuffers, b: ui.engine.FrameBuffers) -> bool {
+    if a.quads.len() != b.quads.len() || a.runs.len() != b.runs.len() || a.text != b.text { return false }
+    for i in 0u64..a.quads.len() {
+        let (x, y) = (std.simd.f16x4.to_array(a.quads[i].fill), std.simd.f16x4.to_array(b.quads[i].fill))
+        for c in 0u64..4u64 { if x[c].to_f32() != y[c].to_f32() { return false } }
+    }
+    for i in 0u64..a.runs.len() { if a.runs[i].rgba != b.runs[i].rgba { return false } }
+    true
+}
+
+test "a frame handed over again is the one encoding would give" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let p = Page {}
+    let _ = again(mut w, mut sh, p)
+    let _ = again(mut w, mut sh, p)
+    assert w.slab.out.stands && up_to_date(w, sh, .Dark)
+    let handed = sh.core.presented
+    let _ = again(mut w, mut sh, p)
+    assert w.slab.out.stands && sh.core.presented == handed + 1u64
+    // The pointer comes over the button, whose look is the shell's to draw.
+    w.input_with(mut p, .Move { x: 10.0, y: 10.0 }, draw, on)
+    let _ = again(mut w, mut sh, p)
+    assert !w.slab.out.stands && up_to_date(w, sh, .Dark)
+    let _ = again(mut w, mut sh, p)
+    assert w.slab.out.stands && up_to_date(w, sh, .Dark)
+    // Another theme colours the same frame another way.
+    sh.core.theme = .Light
+    let _ = again(mut w, mut sh, p)
+    assert up_to_date(w, sh, .Light) && !up_to_date(w, sh, .Dark)
+    // A frame the shell only heard of is not one it has.
+    let _ = sh.swap_defer_encode(true)
+    let _ = again(mut w, mut sh, Page { word: true })
+    let _ = again(mut w, mut sh, Page { word: true })
+    let _ = sh.swap_defer_encode(false)
+    let _ = again(mut w, mut sh, Page { word: true })
+    assert w.slab.out.stands && up_to_date(w, sh, .Light)
+}

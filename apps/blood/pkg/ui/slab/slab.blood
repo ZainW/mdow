@@ -1475,7 +1475,13 @@ pub struct Run { at: ui.Rect, clip: ui.Rect, text_at: u32, text_len: u32, alpha:
 
 /// Phase 3's projection of `Shown`: what the shell draws and what input hits, back to front. A shell
 /// that encodes `shown` itself (`ui.engine.Backend.projects_paint`) fills `hits` alone.
-pub struct Projected { hits: Vec<ui.engine.Hit>, quads: Vec<ui.engine.Quad>, runs: Vec<ui.engine.Run> }
+pub struct Projected {
+    hits: Vec<ui.engine.Hit>
+    quads: Vec<ui.engine.Quad>
+    runs: Vec<ui.engine.Run>
+    /// The frame looks just as the one before it, so what a shell made of that one stands.
+    stands: bool = false
+}
 
 pub fn Projected.new(cap: u64) -> ui.engine.Projected {
     ui.engine.Projected {

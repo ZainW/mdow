@@ -35,6 +35,28 @@ fn same_decl(a: Decl, b: Decl) -> bool {
         && same(a.keys, b.keys) && same(a.sprung, b.sprung)
 }
 
+/// Whether `a` shows what `b` did, where both showed the same declaration and no track moved either,
+/// so that each has the declared styles. What is seldom there (a
+/// ghost, a field, a drawing) is never the same.
+@budget(max_heap_allocs: 0)
+fn same_shown(a: Shown, b: Shown) -> bool {
+    let n = a.id.len()
+    n > 0u64 && a.exiting_from.to_u64() == n && b.exiting_from.to_u64() == n
+        && a.ghost_payload.is_empty() && b.ghost_payload.is_empty()
+        && a.live.is_empty() && a.lives.is_empty() && a.tris.is_empty() && a.surfaces.is_empty()
+        && b.live.is_empty() && b.lives.is_empty() && b.tris.is_empty() && b.surfaces.is_empty()
+        && a.field_slides.is_empty() && a.field_paints.is_empty() && a.field_text.is_empty()
+        && b.field_slides.is_empty() && b.field_paints.is_empty() && b.field_text.is_empty()
+        && a.field_preedit_node == b.field_preedit_node && a.ime_cursor == b.ime_cursor
+        && a.focus_anchor == b.focus_anchor && a.focus_visible == b.focus_visible
+        && a.ring_set == b.ring_set && a.ring_color == b.ring_color && a.ring_w == b.ring_w && a.ring_out == b.ring_out
+        && a.cell_medium == b.cell_medium
+        && !a.moving && !b.moving && !a.scrolling && !b.scrolling && !a.cancel_ime && !b.cancel_ime
+        && same(a.state, b.state) && same(a.presented, b.presented) && same(a.alpha, b.alpha)
+        && same(a.clip, b.clip) && same(a.id, b.id) && same(a.laid, b.laid) && same(a.kind, b.kind)
+        && same(a.clip_radii, b.clip_radii) && same(a.clips, b.clips) && same(a.clip_slot_radii, b.clip_slot_radii)
+}
+
 /// What a layout was made for, besides its declaration: the window's size, and the text it was
 /// measured with, where the caller of the step said.
 @derive(Copy, Eq)
