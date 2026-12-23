@@ -143,7 +143,6 @@ pub struct Object {
 /// A stretch of a paragraph with a look of its own: Rune's `Span`, with what its `pill`, `strike`
 /// and link ranges add. `from..to` are bytes of the paragraph's text. Spans are given in order
 /// and don't overlap; what lies between them is drawn in the paragraph's own type and colour.
-/// A `kit.Prose` makes these from ranges that do overlap.
 @derive(Copy)
 pub struct Span {
     pub from: u64
@@ -216,8 +215,10 @@ pub struct Laid {
     pub segs: Vec<kit.Seg> = []
     pub rows: Vec<kit.Line> = []
     pub lines: u32 = 1u32
-    /// The widest line.
+    /// The widest line, and how far right the words reach from the paragraph's left edge: more than
+    /// that when they are centred or against the right.
     pub width: f32 = 0.0
+    pub right: f32 = 0.0
     /// The height of a line with nothing in it but the paragraph's own type.
     pub lh: f32 = 0.0
     pub tall: f32 = 0.0
@@ -300,12 +301,54 @@ priv fn box_around(f: ui.FontBox, lh: f32) -> (f32, f32) {
 
 /// A piece of a word in one look, or the spaces after one.
 @derive(Copy)
-priv struct Bit { from: u64, to: u64, w: f32, span: u32 }
+priv struct Bit { from: u64, to: u64, w: f32, span: u32, route: u32 = 0u32 }
 
 /// What a line can't break inside: bits `lo..hi`, `w` wide with the spaces that end it and `ink`
 /// without.
 @derive(Copy)
 priv struct Word { from: u64, to: u64, lo: u64, hi: u64, w: f32, ink: f32, ends: bool, part: bool = false }
+
+/// Whether bytes `from..to` may hold emoji or a formula's letters, which the host is then asked
+/// about: symbols from U+2100, a variation selector or anything past the first plane.
+priv fn may_route(text: str, from: u64, to: u64) -> bool {
+    for i in from..to {
+        let b = text.byte(i)
+        if b >= 0xEFu8 || (b == 0xE2u8 && i + 1 < to && text.byte(i + 1) >= 0x83u8) { return true }
+    }
+    false
+}
+
+/// Where the spaces that end `from..to` start. Thin spaces and the like hang at the end of a line
+/// as a plain one does, and count at the `last` of a paragraph.
+priv fn ink_end(text: str, from: u64, to: u64, last: bool) -> u64 {
+    let end = to
+    while end > from {
+        if is_space(text.byte(end - 1)) { end = end - 1; continue }
+        if last { break }
+        // U+2000 to U+200A, but for the figure space, which doesn't break.
+        if end >= from + 3 && text.byte(end - 3) == 0xE2u8 && text.byte(end - 2) == 0x80u8 {
+            let b = text.byte(end - 1)
+            if b >= 0x80u8 && b <= 0x8Au8 && b != 0x87u8 { end = end - 3; continue }
+        }
+        break
+    }
+    end
+}
+
+/// Whether the first letter of `text` with a direction is of a script written from the right.
+priv fn from_right(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) { return false }
+        let (c, next) = char_at(text, i)
+        if c >= 0x590u32 && c <= 0x8FFu32 || c >= 0xFB1Du32 && c <= 0xFDFFu32 || c >= 0xFE70u32 && c <= 0xFEFCu32 { return true }
+        // Letters from here on; before are signs.
+        if c >= 0xC0u32 && !(c >= 0x2000u32 && c <= 0x2BFFu32) && c < 0x1F000u32 { return false }
+        i = next
+    }
+    false
+}
 
 /// Cuts `text` into words and measures them.
 priv fn words_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, single: bool, mut bits: Vec<kit.Bit>) -> Vec<kit.Word> {
@@ -325,8 +368,7 @@ priv fn words_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: k
         let hard = false
         let end = to
         for k in i..to { if text.byte(k) == 10u8 { hard = true; to = k; end = k + 1; break } }
-        let ink_to = to
-        while ink_to > i && is_space(text.byte(ink_to - 1)) { ink_to = ink_to - 1 }
+        let ink_to = ink_end(text, i, to, hard || end == n)
         let lo = bits.len()
         let w: f32 = 0.0
         let ink: f32 = 0.0
@@ -356,16 +398,25 @@ priv fn words_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: k
                 ink = w + bw
             }
             if stop > words_end {
-                if sp == NO_SPAN {
+                if text.byte(words_end) >= 128u8 || text.byte(stop - 1) >= 128u8 {
+                    let thin: view str = text[words_end..stop]
+                    bw = bw + advance(mut v, thin, ty)
+                } else if sp == NO_SPAN {
                     if space < 0.0 { space = v.measure_text(" ", base.font()) + base.track }
                     bw = bw + space * (stop - words_end).to_f32()
                 } else { bw = bw + (v.measure_text(" ", ty.font()) + ty.track) * (stop - words_end).to_f32() }
             }
             w = w + bw
-            bits.push(Bit { from: at, to: stop, w: bw, span: sp })
+            let route = if words_end > at && may_route(text, at, words_end) { let piece: view str = text[at..words_end]; v.font_routes(piece, ty.font()) } else { 0u32 }
+            bits.push(Bit { from: at, to: stop, w: bw, span: sp, route })
             at = stop
         }
-        words.push(Word { from: i, to, lo, hi: bits.len(), w, ink, ends: hard })
+        let was = words.len()
+        if ink == 0.0 && was > 0 && !words[was - 1].ends && !single {
+            // Spaces by themselves (the thin one before a code chip) hang after the word before.
+            let q = words[was - 1]
+            words[was - 1] = Word { to, hi: bits.len(), w: q.w + w, ends: hard, ..q }
+        } else { words.push(Word { from: i, to, lo, hi: bits.len(), w, ink, ends: hard }) }
         i = end
     }
     words
@@ -387,7 +438,7 @@ priv fn letters_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base:
             }
             let cw = if whole { b.w } else { advance(mut v, piece, ty) + pad }
             let lo = bits.len()
-            bits.push(Bit { from: at, to: next, w: cw, span: b.span })
+            bits.push(Bit { from: at, to: next, w: cw, span: b.span, route: b.route })
             let space = next == at + 1 && is_space(text.byte(at))
             out.push(Word { from: at, to: next, lo, hi: lo + 1, w: cw, ink: if space { 0.0 } else { cw }, ends: false, part: true })
             at = next
@@ -524,7 +575,7 @@ pub fn lay<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Typ
     let lo: u64 = 0
     let x: f32 = 0.0
     let para: u64 = 0
-    let pretty = !wrap.anywhere && !wrap.single && base.family != kit.Family.Mono && base.family != kit.Family.Code
+    let pretty = !wrap.single && base.family != kit.Family.Mono && base.family != kit.Family.Code
     for i in 0u64..words.len() {
         let w = words[i]
         let hang = if rows.len() == para { 0.0 } else { wrap.hang }
@@ -568,6 +619,7 @@ priv fn place<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.
     let total: u32 = rows.len().to_u32()
     let show = if wrap.max_lines > 0u32 && total > wrap.max_lines { wrap.max_lines } else { total }
     let out = kit.Laid { lh, lines: show, cut: show < total }
+    let align = if wrap.align is .Left && !wrap.single && from_right(text) { ui.TextAlign.Right } else { wrap.align }
     let y: f32 = 0.0
     for r in 0u64..show.to_u64() {
         let row = rows[r]
@@ -578,7 +630,7 @@ priv fn place<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.
         let to = if row.hi > row.lo { words[row.hi - 1].to } else { from }
         let hang = if r > 0 && !rows[r - 1].ends { wrap.hang } else { 0.0 }
         let left = wrap.width - hang - row.w
-        let x0 = hang + (match wrap.align { .Left => 0.0, .Center => std.num.max<f32>(left / 2.0, 0.0), .Right => std.num.max<f32>(left, 0.0) })
+        let x0 = hang + (match align { .Left => 0.0, .Center => std.num.max<f32>(left / 2.0, 0.0), .Right => std.num.max<f32>(left, 0.0) })
         let x = x0
         for w in row.lo..row.hi {
             for k in words[w].lo..words[w].hi {
@@ -587,6 +639,17 @@ priv fn place<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.
                     let (a, d) = reach[b.span.to_u64()]
                     over = std.num.max<f32>(over, a)
                     under = std.num.max<f32>(under, d)
+                }
+                if b.route != 0u32 {
+                    let ty = type_of(spans, b.span, base)
+                    let rise = if b.span == NO_SPAN { 0.0 } else { spans[b.span.to_u64()].raise }
+                    for bit in 0u32..2u32 {
+                        if (b.route >> bit) & 1u32 == 0u32 { continue }
+                        let .Some((up, down)) = v.route_box(bit + 1u32, ty.font()) else { continue }
+                        let (a, d) = box_around(ui.FontBox { ascent: up, descent: down, ..own }, lh / base.size * ty.size)
+                        over = std.num.max<f32>(over, a + rise)
+                        under = std.num.max<f32>(under, d - rise)
+                    }
                 }
                 let m = out.segs.len()
                 let whole = b.span != NO_SPAN && spans[b.span.to_u64()].object is .Some(_)
@@ -604,7 +667,8 @@ priv fn place<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.
         }
         let top = std.f32.round(y * own.scale) / own.scale
         out.rows.push(kit.Line { from, to, top, h: over + under, base: top + over, x: x0, w: row.w })
-        out.width = std.num.max<f32>(out.width, x0 + row.w)
+        out.width = std.num.max<f32>(out.width, hang + row.w)
+        out.right = std.num.max<f32>(out.right, x0 + row.w)
         y = y + over + under
     }
     out.tall = std.f32.round(y * own.scale * 64.0) / 64.0 / own.scale
@@ -788,8 +852,8 @@ pub fn paint_over<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: 
             if at < s.to { words_at(mut v, text, at, s.to, ty, ink, f, x + s.x + offset_in(mut v, text, spans, base, s, at), y + row.base - raise, at == s.from, left) }
         }
         if sp is .Some(k) {
-            // A line under or through words stops where they do, not under the spaces after them.
-            let w = std.num.min<f32>(s.w, std.num.max<f32>(row.x + row.w - s.x, 0.0))
+            // It goes on under the space a line was broken at, as Rune's does.
+            let w = s.w
             if k.strike {
                 let h = std.num.max<f32>(std.f32.round(std.num.max<f32>(f.strike_h * sc, sc)), 1.0) / sc
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, y + row.base - raise - f.strike, w, h), fill: ink })
@@ -800,6 +864,19 @@ pub fn paint_over<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: 
             }
         }
         if l.cut && i + 1 == n { words_at(mut v, "…", 0, 3, ty, ink, f, x + s.x + s.w, y + row.base - raise, false, 0.0) }
+    }
+}
+
+/// The pictures of a laid-out paragraph's objects, as children of the stack it was painted on.
+pub fn objects_of<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], l: kit.Laid) {
+    for i in 0u64..l.segs.len() {
+        let s = l.segs[i]
+        if s.span == NO_SPAN { continue }
+        let .Some(o) = spans[s.span.to_u64()].object else { continue }
+        if o.image.is_none() { continue }
+        let at = v.style(ui.Style { offset_x: s.x + lead_of(spans, s), offset_y: l.rows[s.line.to_u64()].base - spans[s.span.to_u64()].raise - o.up })
+        v.image_styled("o$i", ui.Size { w: o.w, h: o.up + o.down }, o.image, at)
+        v.decorative()
     }
 }
 
@@ -902,22 +979,65 @@ pub fn link_at(spans: [kit.Span], l: kit.Laid, px: f32, py: f32) -> u32 {
     0u32
 }
 
-/// The word around byte `at`: what a double click selects.
+/// The word at byte `at`, as Unicode divides them: letters, digits and `_`, with a mark that stands
+/// between two of them (`don't`, `example.com`, `3,000`). Between words, the run of spaces or the
+/// one sign there. A run of Chinese or Japanese is one word, where Unicode cuts it.
 pub fn word_at(text: str, at: u64) -> kit.Range {
     let n = text.len()
     if n == 0 { return kit.Range {} }
-    let i = std.num.min<u64>(at, n - 1)
-    let wordy = is_wordy(text.byte(i))
+    let i = text.floor_char_boundary(std.num.min<u64>(at, n - 1))
+    if !wordy(text, i) && !joins(text, i) {
+        let (from, to) = (i, next_boundary(text, i))
+        if is_space(text.byte(i)) {
+            while from > 0 && is_space(text.byte(from - 1)) { from = from - 1 }
+            while to < n && is_space(text.byte(to)) { to = to + 1 }
+        }
+        return kit.Range { from, to }
+    }
     let from = i
-    while from > 0 && is_wordy(text.byte(from - 1)) == wordy && text.byte(from - 1) != 10u8 { from = from - 1 }
-    let to = i
-    while to < n && is_wordy(text.byte(to)) == wordy && text.byte(to) != 10u8 { to = to + 1 }
-    kit.Range { from: text.floor_char_boundary(from), to }
+    while from > 0 {
+        let p = prev_boundary(text, from)
+        if !wordy(text, p) && !joins(text, p) { break }
+        from = p
+    }
+    let to = next_boundary(text, i)
+    while to < n && (wordy(text, to) || joins(text, to)) { to = next_boundary(text, to) }
+    kit.Range { from, to }
 }
 
-priv fn is_wordy(b: u8) -> bool {
-    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b >= 128u8
+/// Whether the character at `i` is one of a word's: signs, dashes and quotes aren't.
+priv fn wordy(text: str, i: u64) -> bool {
+    let b = text.byte(i)
+    if b < 128u8 { return ascii_letter(b) || ascii_digit(b) || b == 95u8 }
+    let c = if i + 1 < text.len() { text.byte(i + 1) } else { 0u8 }
+    // Latin-1's signs, U+2000 to U+2BFF but for small figures and letter-like signs, and the
+    // marks of Chinese and Japanese.
+    if b == 0xC2u8 { return c == 0xAAu8 || c == 0xB5u8 || c == 0xBAu8 }
+    if b == 0xC3u8 { return c != 0x97u8 && c != 0xB7u8 }
+    if b == 0xE2u8 { return (c == 0x81u8 && text.byte(i + 2) >= 0xB0u8) || c == 0x82u8 || c == 0x84u8 }
+    if b == 0xE3u8 && c == 0x80u8 { return false }
+    !(b == 0xF0u8 && c == 0x9Fu8)
 }
+
+/// Whether the mark at `i` holds the characters either side together as one word.
+priv fn joins(text: str, i: u64) -> bool {
+    let b = text.byte(i)
+    let end = next_boundary(text, i)
+    if i == 0 || end >= text.len() { return false }
+    let quote = b == 39u8 || (end - i == 3 && b == 0xE2u8 && text.byte(i + 1) == 0x80u8 && text.byte(i + 2) == 0x99u8)
+    let (before, after) = (prev_boundary(text, i), end)
+    let digits = ascii_digit(text.byte(before)) && ascii_digit(text.byte(after))
+    let letters = lettered(text, before) && lettered(text, after)
+    if quote || b == 46u8 { return digits || letters }
+    if b == 44u8 || b == 59u8 { return digits }
+    b == 58u8 && letters
+}
+
+priv fn lettered(text: str, i: u64) -> bool { wordy(text, i) && !ascii_digit(text.byte(i)) && text.byte(i) != 95u8 }
+/// Whether a field's caret, moving by words, goes over byte `b` as part of one.
+priv fn is_wordy(b: u8) -> bool { ascii_letter(b) || ascii_digit(b) || b == 95u8 || b >= 128u8 }
+priv fn ascii_letter(b: u8) -> bool { (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) }
+priv fn ascii_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
 
 /// A wrapped paragraph in one type and colour: Rune's `text(s).font(f).color(c).wrap()` in a box
 /// `width` wide. Returns its height.
@@ -940,8 +1060,9 @@ pub fn rich<Msg>(mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span], ty
 pub fn para_with<Msg>(mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span], ty: kit.Type, color: ui.Color, wrap: kit.Wrap) -> f32 {
     let l = lay(mut v, text, spans, ty, wrap)
     let h = l.height()
-    v.col(key, ui.Box { w: .Fixed(wrap.width), h: .Fixed(h) }) { mut v =>
+    v.stack(key, ui.Box { w: .Fixed(wrap.width), h: .Fixed(h) }) { mut v =>
         paint_laid(mut v, text, spans, ty, color, l, 0.0, 0.0, kit.Range {}, ui.Color.clear())
+        objects_of(mut v, spans, l)
     }
     v.describe(0u8, text)
     h

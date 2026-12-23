@@ -458,6 +458,21 @@ pub fn View.font_box<Msg>(mut v: ui.View<Msg>, font: ui.Font) -> ui.FontBox {
     ui.FontBox { ascent, descent, cap, strike, strike_h, middle, scale }
 }
 
+/// Which of `text`'s characters come from a face of their own whatever `font` has: bit 0 for emoji,
+/// bit 1 for the letters and operators of formulas. 0 in a scene with no window.
+pub fn View.font_routes<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font) -> u32 {
+    let got = v.measure_text("\u{1}r$text", font)
+    if got == 1.0 { 1u32 } else if got == 2.0 { 2u32 } else if got == 3.0 { 3u32 } else { 0u32 }
+}
+
+/// How far the lines of the face that draws `route` (one bit of `View.font_routes`) reach over and
+/// under the baseline at `font`'s size, in points. Nothing when the machine has no such face.
+pub fn View.route_box<Msg>(mut v: ui.View<Msg>, route: u32, font: ui.Font) -> Option<(f32, f32)> {
+    let over = v.measure_text(if route == 1u32 { "\u{1}A" } else { "\u{1}B" }, font)
+    let under = v.measure_text(if route == 1u32 { "\u{1}D" } else { "\u{1}E" }, font)
+    if over > 0.0 && over != under { .Some((over, under)) } else { .None }
+}
+
 /// Internal to `pkg/ui`: transfers the single live `TextMeasureCache` from `other` into `v`
 /// when `other` holds the newer sequence.
 @budget(max_heap_allocs: 0)
