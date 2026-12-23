@@ -53,6 +53,22 @@ test "quitting stops the agents" {
     }
 }
 
+test "an agent that can't be started says why, with the system's number" {
+    provide { std.sys.Host } {
+        let launch = Launch.new(.Cursor, ["/nowhere/agent"], "/bin:/usr/bin", false)
+        let started = try start(move launch, .Null, 0)
+        let said = match move started {
+            .Ok(running) => {
+                let Running { child, .. } = move running
+                std.sys.IoChild.abort(move child)
+                ""
+            }
+            .Err(e) => e.message.clone()
+        }
+        assert said == "Couldn’t start ${companion.agents.Agent.Cursor.process()} at /nowhere/agent: No such file or directory (os error 2)"
+    }
+}
+
 test "stderr survives early exit before initialization" {
     provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
         let dir = std.r#test.TempDir.new()?

@@ -1146,7 +1146,7 @@ priv fn start(move launch: Launch, params: std.json.Value, next: u64) -> Running
         companion.claude.configure(mut command, client.claude.id, params)
     }
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch {
-        std.sys.IoError { kind, .. } => fail companion.types.Failed.new("Couldn’t start ${agent.process()} at ${command.program}: ${kind.message()}")
+        std.sys.IoError { kind, .. } => fail companion.types.Failed.new("Couldn’t start ${agent.process()} at ${command.program}: ${companion.process.why(kind)}")
     }
     .{ client, child: move child }
 }
