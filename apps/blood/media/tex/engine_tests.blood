@@ -1,0 +1,91 @@
+namespace media.tex
+
+priv fn stix() -> MathFont needs { std.sys.Fs } fails { Error } { MathFont.stix_two_math("media/assets")? }
+
+priv fn ord(c: u32) -> MathNode { .Atom(c, .Ord) }
+
+priv fn sup(base: u32, exp: u32) -> MathNode { .Superscript(ord(base), ord(exp)) }
+
+/// Whether `node` is as wide, tall and deep in `style` as latex-rust 3.0.3 makes it: each a
+/// fraction of an em, as `media-ref formulas` prints them.
+priv fn is_sized(node: MathNode, style: MathStyle, w: (i64, i64), h: (i64, i64), d: (i64, i64)) -> bool needs { std.sys.Fs } {
+    let .Ok(font) = (try stix()) else { return false }
+    let .Ok(b) = (try layout(node, font, style)) else { return false }
+    b.width.eq_dim(Dim.ratio(w.0, w.1)) && b.height.eq_dim(Dim.ratio(h.0, h.1)) && b.depth.eq_dim(Dim.ratio(d.0, d.1))
+}
+
+test "a letter, a sum and a row of powers are the size latex-rust makes them" {
+    provide { std.sys.Host } {
+        assert is_sized(ord('x'), .Display, (559, 1000), (479, 1000), (1, 100))
+        let sum: MathNode = .Row([ord('x'), .Atom('+', .Bin), ord('y')])
+        assert is_sized(sum, .Text, (10163, 4500), (279, 500), (11, 50))
+        let powers: MathNode = .Row([sup('a', '2'), .Atom('+', .Bin), sup('b', '2'), .Atom('=', .Rel), sup('c', '2')])
+        assert is_sized(powers, .Display, (12881, 2500), (8297, 10000), (1, 25))
+    }
+}
+
+test "a fraction is smaller in a line of text than on its own" {
+    provide { std.sys.Host } {
+        let half: MathNode = .Fraction(.Frac, ord('a'), ord('b'))
+        assert is_sized(half, .Display, (111, 200), (1119, 1000), (163, 250))
+        assert is_sized(half, .Text, (4263, 10000), (9469, 10000), (5941, 10000))
+    }
+}
+
+test "a root grows to cover what is under it, with or without a degree" {
+    provide { std.sys.Host } {
+        let two: MathNode = .Radical(.None, ord('2'))
+        assert is_sized(two, .Display, (1289, 1000), (89, 80), (61, 400))
+        assert is_sized(two, .Text, (1289, 1000), (107, 100), (39, 200))
+        let cube: MathNode = .Radical(.Some(ord('3')), .Row([ord('x'), .Atom('+', .Bin), ord('1')]))
+        assert is_sized(cube, .Display, (550979, 180000), (109, 100), (7, 40))
+        let tall: MathNode = .Radical(.None, .Fraction(.Frac, ord('a'), ord('b')))
+        assert is_sized(tall, .Text, (14673, 10000), (12579, 10000), (6741, 10000))
+    }
+}
+
+test "a sum's limits sit above and below on its own, and beside it in text" {
+    provide { std.sys.Host } {
+        let top: MathNode = .Row([ord('n'), .Atom('(', .Open), ord('n'), .Atom('+', .Bin), ord('1'), .Atom(')', .Close)])
+        let whole: MathNode = .Row([
+            .Sum(.Some(.Row([ord('i'), .Atom('=', .Rel), ord('1')])), .Some(ord('n'))),
+            ord('i'),
+            .Atom('=', .Rel),
+            .Fraction(.Frac, top, ord('2')),
+        ])
+        assert is_sized(whole, .Display, (191357, 30000), (989, 625), (1351, 1250))
+        assert is_sized(whole, .Text, (2249, 360), (11359, 10000), (117, 200))
+    }
+}
+
+test "a tree nested past the cap is refused in latex-rust's words" {
+    provide { std.sys.Host } {
+        let found = (try stix())
+        assert found is .Ok(_)
+        let .Ok(font) = found else { return }
+        let node = ord('x')
+        for _ in 0..3 { node = .Row([node]) }
+        assert (try layout_with_max_depth(node, font, .Text, 3)) is .Err(e) && e.to_str() == "unsupported: tree nests deeper than 3 levels"
+        assert (try layout_with_max_depth(node, font, .Text, 4)) is .Ok(_)
+        assert (try layout_with_em_size_pt(node, font, .Text, Dim.zero())) is .Err(e) && e.to_str() == "invalid option: em_size_pt must be positive"
+    }
+}
+
+test "a letter's SVG is latex-rust's, byte for byte" {
+    provide { std.sys.Host } {
+        let found = (try stix())
+        assert found is .Ok(_)
+        let .Ok(font) = found else { return }
+        let laid = (try layout(ord('x'), font, .Display))
+        assert laid is .Ok(_)
+        let .Ok(tree) = laid else { return }
+        let options = SvgOptions { font_size_pt: Dim.from_i64(16), color: Color.rgb(0x1f, 0x1d, 0x1a), display: true }
+        let drawn = (try render_svg_with_metrics(tree, font, options))
+        assert drawn is .Ok(_)
+        let .Ok(image) = drawn else { return }
+        assert image.svg.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8.944pt\" height=\"7.824pt\" viewBox=\"0.0 0.0 8.944 7.824\">\n<g fill=\"#1f1d1a\">\n<path d=\"M 315.0 298.0 L 312.0 298.0 L 300.0 349.0 C 286.0 403.0 267.0 447.0 243.0 475.0 L 228.0 475.0 ")
+        assert image.svg.ends_with("C 431.0 479.0 391.0 430.0 364.0 382.0 Z\" transform=\"translate(0.0 7.664) scale(0.016 -0.016)\"/>\n</g>\n</svg>\n")
+        assert image.svg.len() == 1049
+        assert image.baseline_pt.eq_dim(Dim.ratio(7664, 1000))
+    }
+}

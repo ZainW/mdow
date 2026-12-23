@@ -25,6 +25,8 @@ draws.
 - `filter.blood`: `feGaussianBlur`, `feDropShadow`, `feOffset`, `feFlood`, `feColorMatrix`, `feBlend`,
   `feComposite`, `feMerge`, `feImage` (from a `data:` URL or an element of the drawing), and the functions `blur()`, `drop-shadow()`, `opacity()`, `grayscale()`.
   Other primitives are passed over, as in Rune.
+- `svg.blood`: `probe_svg_sized` gives the viewport of a drawing at a scale of its own size, for a
+  caller that sizes drawings its own way (`media` sizes them as resvg does, in fractions of a pixel).
 - `blend.blood`: `mix-blend-mode`, without the four that work on hue and lightness, as in Rune.
 
 ## Limits

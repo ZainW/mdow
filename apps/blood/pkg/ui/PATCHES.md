@@ -10,6 +10,8 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
 
 ## The app shell
 
+- `pump.blood`: let Mdow's offscreen window route secondary clicks through the same input driver as the host.
+- `step.blood`: apply a focus request between frames, after the target has been drawn and the input pump has finished.
 - `app/runner.blood`: `Runner.next` lends the draw callback mutable state so Mrow can
   swap a review window’s selection and panels into the shared app around a read-only draw.
   `app/runner_tests.blood` uses that signature for its named callback.
@@ -184,6 +186,15 @@ It is now, and three faults in it are fixed:
 Checked under a private headless sway with a fake input method (`kit/tools/wayland`): the composing
 text shows underlined in the field and the committed word lands in it.
 
+### File drops (`wayland_linux.c`, `shell_linux.c`, `window/drop.blood`)
+
+The Wayland data device accepts `text/uri-list` with the copy action. Its receive pipe joins
+the display poll with bounded, nonblocking reads; the offer is finished on EOF and released on
+cancellation, failure, timeout or close. `EV_FILE_DROP` wakes the loop. `Window.take_drop()` (or
+`ui.take_drop_at(handle)`) drains decoded local paths in order and ignores comments, remote URIs
+and malformed entries. The text clipboard still uses its own selection and MIME negotiation.
+`ui.app.Shell.on_drop(msg)` routes the notification to the app's handler.
+
 ## The focus ring's look (`slab/slab.blood`, `gpu/encode.blood`, `step.blood`)
 
 The engine draws the keyboard's focus ring itself: the theme's text at 0.8, 1.5 points wide,
@@ -263,6 +274,36 @@ storage still grows only as it is used. Two tests that spelled out the old numbe
 Mdow uses them to scroll and reorder tabs in a clipped strip, and to pan a zoomed picture
 past the top or leading edge. Layout, pointer hit testing and accessibility all see the shift.
 Two tests that pin the size of `Style` say 432 bytes for 424.
+
+## Unhandled window keys (`view.blood`, `slab/slab.blood`, `step.blood`)
+
+`View.on_window_key` is a single fallback for unhandled presses after focused inputs, scoped
+bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the host repeat bit.
+
+## Descriptors, several windows and the app id on Linux (`linux/shell_linux.c`, `wayland_linux.c`, `app/runner.blood`)
+
+- `blood_ui_watch_fd` returned 0, so `Shell.fd` fell back to waking the app every 4 ms, and each wake
+  drew a frame: an app that watches one folder used 5% of a core at rest. A thread now sleeps in epoll
+  on the descriptors and wakes the window that asked. Same contract as the Mac's.
+- With two windows open `Runner` woke 60 times a second, as each window has its own connection and only
+  one was waited on. The Wayland wait now covers every window's; an app says so with
+  `Runner.set_shared_wait(true)` and then sleeps until something happens.
+- `blood_ui_app_takes_quit_key`: Ctrl+Q closed the window in front, not the app, when there were several.
+- `blood_ui_set_app_id`, which `app` declares for itself so that the host's ABI stays as it is: the app id was the window's title in lower case, which
+  no launcher entry or window rule can name.
+`View.edit_cursor` marks a custom `on_input` editor as a text field and gives the window the
+caret's local rectangle for input methods. Only the currently focused mark enables composition.
+
+On Wayland, `Window.raise(token)` sends a forwarded XDG activation token to the compositor.
+Pass `""` to request a new token from the last real pointer press or key press, even if it
+occurred in another window. The request uses that window's seat and surface. `Window.activation_token()`
+requests a token for a child launch from the current window's input. If it returns `true`,
+`Shell.on_activation_token(msg)` (or `EV_ACTIVATION_TOKEN` in a raw event loop) signals completion;
+`Window.take_activation_token()` returns the token once, or `None` on denial or a 400 ms timeout.
+One child-launch request can be outstanding per source window. `ui.raise_at`,
+`ui.request_activation_token_at`, and `ui.take_activation_token_at` take `Runner.window_handle(id)`.
+All calls run on the UI thread. The regular Wayland poll delivers replies; no round-trip is used.
+The shared Wayland wait includes the other windows' drop pipes and activation deadlines.
 
 ## Looked at, not patched
 

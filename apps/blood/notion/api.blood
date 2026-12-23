@@ -43,6 +43,7 @@ pub struct Identity {
     pub owner: str
 }
 
+@derive(Copy)
 pub struct Api {}
 
 pub fn Api.new() -> Api { Api {} }
@@ -167,4 +168,80 @@ pub fn Api.markdown(_api: Api, way: Way, id: str) -> str
 
 pub fn Api.picture(_api: Api, url: str) -> Option<Vec<u8>> needs { Transport } {
     Transport.picture(url)
+}
+
+// Only this layer can send a token. The base is fixed and curl never follows a Location.
+pub layer Transport.Live: Transport needs { std.sys.Process, std.sys.Clock, http.Client } {
+    fn send(token: str, path: str, body: Option<str>) -> Reply fails { Error } {
+        let child = start_curl(token, path, body, .None)?
+        finish_curl(move child)?
+    }
+
+    fn picture(url: str) -> Option<Vec<u8>> {
+        let req = http.ClientRequest.get(url)
+        req.max_response_bytes = MAX_BYTES
+        req.timeout = http.ClientTimeout { connect_ms: 60000, headers_ms: 60000, idle_ms: 60000, total_ms: 60000 }
+        let retry = http.RetryConfig.backoff(http.BackoffOptions { attempts: 1, deadline_ms: .Some(60000) })
+        let config = http.RedirectConfig { max_redirects: 10, allow_https_downgrade: true }
+        let got = (try http.execute_with_retry_and_redirects(req, move retry, config)).ok()?
+        if got.status >= 400 || got.body.len() > MAX_BYTES { return .None }
+        .Some(got.body)
+    }
+
+    fn pause(seconds: u64) { std.sys.Clock.sleep(std.time.seconds(seconds.to_i64())) }
+}
+
+priv fn quoted(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+}
+
+// Only the loopback test supplies a port.
+priv fn start_curl(token: str, path: str, body: Option<str>, port: Option<u16>) -> std.sys.IoChild
+    needs { std.sys.Process } fails { Error } {
+    if !path.starts_with("/v1/") { fail .Offline }
+    for c in token.chars() { if c < 32 || c == 127 { fail .Offline } }
+    for c in path.chars() { if c <= 32 || c == 127 || c == '\\' { fail .Offline } }
+    let base = if port is .Some(p) { "http://127.0.0.1:$p" } else { "https://api.notion.com" }
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.env = .Some([])
+    cmd.timeout_ns = 60_000_000_000
+    cmd.args = [
+        "--disable", "--silent", "--globoff", "--max-redirs", "0",
+        "--proto", if port.is_some() { "=http" } else { "=https" },
+        "--connect-timeout", "10", "--max-time", "60", "--max-filesize", "$MAX_BYTES",
+        "--write-out", "\n%{http_code}\n%header{retry-after}", "--config", "-",
+    ]
+    let config = "url = \"${quoted(base)}${quoted(path)}\"\nheader = \"Authorization: Bearer ${quoted(token)}\"\nheader = \"Notion-Version: $VERSION\"\n"
+    if body is .Some(json) {
+        config.push("header = \"Content-Type: application/json\"\ndata-raw = \"${quoted(json)}\"\n")
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => fail .Offline }
+    if (try child.write_all(config)).is_err() {
+        std.sys.IoChild.abort(move child)
+        fail .Offline
+    }
+    child.close_stdin()
+    child
+}
+
+priv fn finish_curl(move child: std.sys.IoChild) -> Reply needs { std.sys.Process } fails { Error } {
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let read = child.read_stdout_some(mut bytes) ?? (MAX_BYTES + 1)
+        if read > MAX_BYTES || bytes.len() > MAX_BYTES + 65536 {
+            std.sys.IoChild.abort(move child)
+            fail .Offline
+        }
+        if read == 0 { break }
+    }
+    let exit = std.sys.IoChild.close_exit(move child) catch { std.sys.IoError { .. } => fail .Offline }
+    if !(exit is .Code(0)) { fail .Offline }
+    let raw = bytes.view_of()
+    let end = std.bytes.rfind(raw, b"\n") ?? (fail .Offline)
+    if end < 4 || raw[end - 4] != '\n' || end - 4 > MAX_BYTES { fail .Offline }
+    let code = std.text.from_utf8_lossy(raw[end - 3..end])
+    let status = std.num.parse_u64(code) ?? (fail .Offline)
+    let wait = (try std.num.parse_u64(std.text.from_utf8_lossy(raw[end + 1..]).trim())).ok()
+    let json = std.json.Value.parse_bytes(raw[..end - 4]) ?? .Null
+    Reply { status: status.to_u16(), wait, json }
 }

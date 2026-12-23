@@ -5,6 +5,8 @@ pub struct Ntn {
     pub program: Vec<str>
     pub workspace: Option<str> = .None
     pub env: Vec<(str, str)> = []
+    pub pending: Option<str> = .None
+    pub dirs: Vec<str> = []
 }
 
 @derive(Eq)
@@ -21,11 +23,132 @@ pub struct Output {
 }
 
 pub service Program {
-    fn find() -> Option<Vec<str>>
+    fn find() -> Option<Ntn>
     fn run(ntn: Ntn, args: Vec<str>, input: Option<str>, timeout: u64) -> Output fails { notion.api.Error }
 }
 
-pub fn find() -> Option<Vec<str>> needs { Program } { Program.find() }
+pub fn find() -> Option<Vec<str>> needs { Program } { .Some(Program.find()?.program) }
+
+// Finder and launchers often supply less of PATH than a terminal would.
+priv fn directories() -> Vec<str> needs { std.sys.Env, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let shell = std.sys.command(std.sys.Env.var("SHELL") ?? "/bin/zsh")
+    shell.args = ["-l", "-i", "-c", "printf 'mdow-path:%s:mdow-end' \"$$PATH\""]
+    shell.timeout_ns = 4_000_000_000
+    shell.stderr = .Null
+    let dirs = std.path.split_paths(std.sys.Env.var("PATH") ?? "")
+    let login: Option<std.sys.Output> = try std.sys.Process.run(shell)
+    if login is .Some(out) && out.status is .Code(0) {
+        if (try out.stdout.split_once("mdow-path:")) is .Ok(a) && (try a.after.split_once(":mdow-end")) is .Ok(b) {
+            dirs.append_move(std.path.split_paths(b.before))
+        }
+    }
+    dirs.append_move(["$home/.opencode/bin", "$home/.local/bin", "$home/.bun/bin", "$home/.npm-global/bin",
+        "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"])
+    let unique: Vec<str> = []
+    for dir in move dirs {
+        if !dir.is_empty() && !unique.contains(dir) { unique.push(dir) }
+    }
+    unique
+}
+
+priv fn command(ntn: Ntn, args: Vec<str>, dirs: Vec<str>, timeout: u64) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(ntn.program[0])
+    for i in 1..ntn.program.len() { cmd.args.push(ntn.program[i].clone()) }
+    cmd.args.append_move(args.clone())
+    cmd.cwd = std.sys.Env.var("HOME") ?? ""
+    cmd.timeout_ns = timeout * 1_000_000_000
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if key is "NOTION_API_TOKEN" | "NOTION_WORKSPACE_ID" | "PATH" | "NO_COLOR" { continue }
+        if !key.is_empty() { env.push("$key=$value") }
+    }
+    env.push("PATH=${std.text.join(dirs, ":")}")
+    env.push("NO_COLOR=1")
+    if ntn.workspace is .Some(id) { env.push("NOTION_WORKSPACE_ID=$id") }
+    for (key, value) in ntn.env { env.push("$key=$value") }
+    cmd.env = .Some(env)
+    cmd
+}
+
+priv fn drain(mut child: std.sys.IoChild, stdout: bool, mut into: std.bytes.Bytes) -> bool fails { std.sys.IoError } {
+    let n = if stdout { child.read_stdout_within(mut into, 5_000_000)? }
+        else { child.read_stderr_within(mut into, 5_000_000)? }
+    n == 0
+}
+
+priv fn capture(mut child: std.sys.IoChild, pending: Option<str>, deadline: u64) -> Option<Output>
+    needs { std.sys.Clock, std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let eof = false
+    let ended = false
+    let until = deadline
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { return .None }
+        if pending is .Some(path) && !data.paths.is_file(path) { return .None }
+        // A background process can keep a pipe open after ntn exits.
+        if until == deadline && (try child.try_wait()).ok()?.is_some() {
+            until = std.num.min(deadline, now + 500_000_000)
+        }
+        if !eof {
+            match (try drain(mut child, true, mut out)) {
+                .Ok(done) => eof = done,
+                .Err(e) => if e.kind != .TimedOut { return .None },
+            }
+        }
+        if !ended {
+            match (try drain(mut child, false, mut err)) {
+                .Ok(done) => ended = done,
+                .Err(e) => if e.kind != .TimedOut { return .None },
+            }
+        }
+        if out.len() > notion.api.MAX_BYTES || err.len() > notion.api.MAX_BYTES { return .None }
+        if eof && ended {
+            if (try child.wait_within(5_000_000)).ok()? is .Some(status) {
+                return .Some(Output {
+                    code: if status is .Code(code) { .Some(code) } else { .None },
+                    stdout: std.text.from_utf8_lossy(out.view_of()), stderr: std.text.from_utf8_lossy(err.view_of()),
+                })
+            }
+        }
+    }
+}
+
+pub layer Program.Live: Program needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    fn find() -> Option<Ntn> {
+        let dirs = directories()
+        for dir in dirs {
+            let path = std.path.join(dir, "ntn")
+            if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) &&
+                stat.kind == .File && stat.mode & 0o111 != 0 { return .Some(Ntn { program: [path], dirs: dirs.clone() }) }
+        }
+        .None
+    }
+    fn run(ntn: Ntn, args: Vec<str>, input: Option<str>, timeout: u64) -> Output fails { notion.api.Error } {
+        if ntn.pending is .Some(path) && !data.paths.is_file(path) { fail .Offline }
+        let dirs = if ntn.dirs.is_empty() { directories() } else { ntn.dirs.clone() }
+        let cmd = command(ntn, args, dirs, timeout)
+        let deadline = std.sys.Clock.now() + cmd.timeout_ns
+        let options = std.sys.SpawnOptions.piped()
+        options.detached = true
+        let child = std.sys.spawn_io(cmd, options) catch {
+            e => fail .Other("Couldn’t run ntn: $e"),
+        }
+        if input is .Some(body) && (try child.write_all(body)).is_err() {
+            child.abort()
+            fail .Offline
+        }
+        child.close_stdin()
+        let .Some(result) = capture(mut child, ntn.pending, deadline) else {
+            child.abort()
+            fail .Offline
+        }
+        let _exit = try child.close_exit()
+        result
+    }
+}
 
 pub fn Ntn.send(ntn: Ntn, path: str, body: Option<str>) -> notion.api.Reply
     needs { Program } fails { notion.api.Error } {

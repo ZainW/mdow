@@ -101,6 +101,11 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
 uint64_t blood_linux_set_visible(uint64_t host, uint64_t visible);
 uint64_t blood_linux_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap);
+uint64_t blood_ui_take_drop(uint64_t host, uint8_t *out, uint64_t cap);
+void     blood_ui_raise(uint64_t host, const uint8_t *token, uint64_t len);
+uint64_t blood_ui_request_activation_token(uint64_t host);
+uint64_t blood_ui_take_activation_token(uint64_t host, uint8_t *out, uint64_t cap);
+uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len);
 uint64_t blood_linux_present(
     uint64_t host,
     const QuadInst *quads, uint64_t quad_count,

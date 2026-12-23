@@ -5,7 +5,7 @@
 /// screen reader its name, what it is and how it stands.
 namespace kit
 
-/// Gives the window Mrow's focus ring: 2 points of the accent, 1 point clear of the control.
+/// Gives the window Mdow's focus ring: 2 points of the accent, 1 point clear of the control.
 /// Call it once for a scene, and again when the palette changes.
 pub fn focus_ring<Msg>(mut w: ui.Scene<Msg>, p: kit.Pal) {
     w.set_focus_ring(p.accent, 2.0, 3.0)
@@ -312,15 +312,32 @@ pub fn link<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: u
 /// A switch: on or off, named `label` for a screen reader (draw its words beside it yourself).
 /// `msg` is what turning it over sends.
 pub fn switch<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, on: bool, enabled: bool, move msg: Msg) {
+    switch_with(mut v, p, key, label, on, enabled, kit.SwitchLook { off: p.strong_line, knob: kit.hex(0xFFFFFF) }, move msg)
+}
+
+@derive(Copy)
+pub struct SwitchLook {
+    pub off: ui.Color
+    pub knob: ui.Color
+    pub outline: Option<ui.Color> = .None
+}
+
+/// Alternate themes supply the knob and the off track and can add a one-point outline.
+pub fn switch_with<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, on: bool, enabled: bool, look: kit.SwitchLook, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let hover = enabled && v.hover_within(id)
     let track = v.style(ui.Style {
-        bg: .Some(if on { p.accent } else { p.strong_line }), radius: 8.0
+        bg: .Some(if on { p.accent } else { look.off }), radius: 8.0
+        border_w: if look.outline.is_some() { 1.0 } else { 0.0 },
+        border: if on && look.outline.is_some() { .Some(p.accent) } else { look.outline },
         opacity: if enabled { 1.0 } else { 0.5 }
     })
-    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(16.0), style: track, align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+    v.row(key, ui.Box { w: .Fixed(36.0), h: .Fixed(16.0), style: track, align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
         kit.press(mut v, move msg, label, if enabled { 0u8 } else { ui.DISABLED }, "")
         if enabled { v.describe_switch(on) }
-        let knob = v.style(ui.Style { bg: .Some(if p.dark && !on { p.text } else { hex(0xFFFFFF) }), radius: 6.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.2, animate: true })
-        v.rect("knob", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: knob })
+        let knob = v.style(ui.Style { bg: .Some(look.knob), radius: 7.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.2, animate: true })
+        v.rect("knob", ui.Box { w: .Fixed(if hover { 23.0 } else { 21.0 }), h: .Fixed(14.0), style: knob })
+        v.decorative()
     }
 }
 
@@ -359,7 +376,7 @@ pub fn segmented<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, labe
     let msgs: Vec<Msg> = []
     for i in 0u64..n { msgs.push(pick(i)) }
     let track = v.style(ui.Style {
-        bg: .Some(if p.dark { p.well } else { p.layer(1u8) }), radius: RADIUS_MD, border_w: 0.5, border: .Some(p.line)
+        bg: .Some(p.well), radius: 6.0, border_w: 0.5, border: .Some(p.line)
     })
     v.row(key, ui.Box { w: .Fixed(cell * n.to_f32()), h: .Fixed(28.0), style: track }) { mut v =>
         kit.say(mut v, label, 0u8, "choose one")
@@ -367,7 +384,7 @@ pub fn segmented<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, labe
             let here = i == selected
             let st = v.style(ui.Style {
                 bg: if here { .Some(if p.dark { p.elevated } else { p.paper }) } else { .None }
-                radius: RADIUS_MD, border_w: if here { 0.5 } else { 0.0 }, border: if here { .Some(p.strong_line) } else { .None }
+                radius: 6.0, border_w: if here { 0.5 } else { 0.0 }, border: if here { .Some(p.strong_line) } else { .None }
             })
             v.row_ix(i, ui.Box { w: .Fixed(cell), h: .Fixed(28.0), style: st, align: .Center, justify: .Center }) { mut v =>
                 v.name(options[i])

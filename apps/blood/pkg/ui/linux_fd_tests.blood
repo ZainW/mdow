@@ -1,0 +1,41 @@
+/// Mdow's own: what `blood_ui_watch_fd` and the wait over several windows do on Linux. See PATCHES.md.
+namespace ui.linux_fd_tests
+
+priv const NEWS: u32 = 0x4003u32
+
+priv fn heard(mut sh: ui.Window, wait_ms: u64) -> u64 needs { ui.WindowHost } {
+    let buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(8, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut buf, 0u64, 8u64)
+    let n = sh.poll(wait_ms, mut into)
+    let count = 0u64
+    for i in 0..n { if into[i].kind == NEWS { count += 1u64 } }
+    count
+}
+
+test "a watched descriptor wakes its window once until it's armed again, and never after it's let go" {
+    provide { ui.WindowHost, std.sys.Unix.Live, std.sys.Net.Live } {
+        let sh = ui.Window.open(64.0, 64.0, "fd", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        if !(std.os.target() is .Linux) || !sh.is_open() { sh.close(); return }
+        // The window's own first events.
+        while heard(mut sh, 0u64) > 0u64 {}
+        let (near, far) = std.sys.Unix.pair()?
+        defer { std.sys.Net.close_quiet(move near); std.sys.Net.close_quiet(move far) }
+        let .Some(watch) = sh.watch_fd(near.borrow().raw_fd(), NEWS) else { assert false; return }
+        assert heard(mut sh, 20u64) == 0u64
+        std.sys.Net.send(far, [1u8])?
+        assert heard(mut sh, 2000u64) == 1u64
+        // Still readable, and quiet: an app that's slow to read isn't woken again and again.
+        assert heard(mut sh, 20u64) == 0u64
+        assert watch.rearm()
+        assert heard(mut sh, 2000u64) == 1u64
+        let got = std.bytes.Bytes.new()
+        assert std.sys.Net.recv(near, mut got)? == 1u64
+        assert watch.rearm()
+        assert heard(mut sh, 20u64) == 0u64
+        watch.close()
+        assert !watch.rearm()
+        std.sys.Net.send(far, [1u8])?
+        assert heard(mut sh, 20u64) == 0u64
+        sh.close()
+    }
+}

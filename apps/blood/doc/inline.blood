@@ -104,10 +104,6 @@ priv fn inline_html(mut line: Line, tag: str, base: str) {
 
 priv fn footnote_ref(mut line: Line, t: str, mut notes: Notes) {
     let name = t[2..t.len() - 1].lower()
-    if !notes.defs.contains(name) {
-        line.pending.push(t)
-        return
-    }
     let number = notes.numbers.get(name) ?? 0
     if number == 0 {
         notes.order.push(name.clone())

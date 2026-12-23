@@ -14,6 +14,7 @@ pub struct Field {
     pub ty: kit.Type = kit.Type { size: 13.0, weight: 400.0 }
     /// A glyph before the words (the search field's).
     pub icon: Option<kit.Icon> = .None
+    pub icon_size: f32 = 16.0
     /// No box at all: the words alone, for a field that is a panel's own head (the palette's).
     pub plain: bool = false
     pub invalid: bool = false
@@ -54,7 +55,7 @@ pub fn text_input_with<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Fi
     let empty = send("")
     v.row(key, frame) { mut v =>
         if f.icon is .Some(i) {
-            kit.icon(mut v, "i", i, 16.0, p.tertiary)
+            kit.icon(mut v, "i", i, f.icon_size, p.tertiary)
             v.decorative()
         }
         // The toolkit's field would paint a box and padding of its own inside ours, and shows the
@@ -482,6 +483,7 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
     let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, pressed_border: .None, ..shell })
     v.row(key, ui.Box { w: .Fixed(look.width), h: .Fixed(view_h + pad * 2.0), style: st }) { mut v =>
         let y = pad - scroll
+        v.edit_cursor(ui.Rect.new(pad + cx, y + cline.to_f32() * lh + 1.0, 1.5, lh - 2.0))
         if shown.is_empty() {
             let _ = v.paint_text(look.placeholder, ui.PaintText { at: ui.Rect.new(pad, pad, inner, lh), color: p.tertiary, font: ty.font() })
         } else {
@@ -565,11 +567,8 @@ fn go_to(extend: bool, anchor: u64, to: u64) -> Option<kit.EditKind> {
 /// What was typed or pasted, as a text box keeps it: line ends as "\n" alone, no other controls.
 fn clean_typed(text: str) -> str {
     let out: str = ""
-    for i in 0u64..text.len() {
-        let b = text.byte(i)
-        if b == 13u8 { continue }
-        if b < 32u8 && b != 10u8 && b != 9u8 { continue }
-        out.push_byte(b)
+    for c in text.chars() {
+        if c >= ' ' || c == '\n' || c == '\t' { out.push_char(c) }
     }
     move out
 }

@@ -4,11 +4,13 @@ namespace mdow.popups
 
 /// What a menu was opened on, for the item picked in it.
 pub enum About {
+    Heading(str)
     /// The document: the code block under the pointer, and the text selected.
     Reader { code: Option<str>, selected: Option<str> }
     /// A file in the sidebar, whether from Recents, and its page's address if it's Notion's.
     File { path: str, recent: bool, page: Option<str> }
     More
+    Settings(mdow.sheets.Menu)
     /// A menu of the companion's or of Settings'.
     Other(u32)
 }
@@ -18,11 +20,11 @@ pub struct Popup {
     pub about: About
 }
 
-priv fn item(id: str, title: str) -> kit.PopupItem { kit.PopupItem.new(id, title) }
+fn item(id: str, title: str) -> kit.PopupItem { kit.PopupItem.new(id, title) }
 
 /// The document's context menu, at the pointer: copying the selection or the code block under it.
-pub fn reader(mut s: mdow.App, code: Option<str>, at: ui.Rect, tx: mdow.Tx) {
-    let selected: Option<str> = if data.space.trim(tx.selected).is_empty() { .None } else { .Some(tx.selected.clone()) }
+pub fn reader(mut s: mdow.App, code: Option<str>, at: ui.Rect) {
+    let selected: Option<str> = if data.space.trim(s.selection.text()).is_empty() { .None } else { .Some(s.selection.text().to_owned()) }
     let menu = kit.PopupMenu.at(at.x, at.y)
     if code.is_some() { menu.push(item("code", "Copy Code Block")) }
     if selected.is_some() {
@@ -71,32 +73,20 @@ pub fn more(g: mdow.Shared, mut s: mdow.App, at: ui.Rect) {
     s.popup = .Some(Popup { menu: move menu, about: .More })
 }
 
-/// `text` as Google's search page takes it.
-priv fn encode(text: str) -> str {
-    let out = ""
-    let words = data.space.trim(text)
-    for i in 0..words.len() {
-        let b = words.byte(i)
-        let plain = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8 || b == 46u8
-        if plain { out.push_byte(b) } else if b == 32u8 { out.push("+") } else {
-            let hex = "0123456789ABCDEF"
-            out.push("%")
-            out.push_byte(hex.byte((b >> 4u8).to_u64()))
-            out.push_byte(hex.byte((b & 15u8).to_u64()))
-        }
-    }
-    out
-}
-
 /// Does what was picked, or nothing when the menu was only closed.
 pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow.Tx) needs { std.sys.Fs } {
     let .Some(popup) = std.mem.take(mut s.popup) else { return }
     let .Some(id) = id else { return }
     match move popup.about {
+        .Heading(link) => if id == "link" { tx.copy_text(move link) }
         .Reader { code, selected } => match id {
             "code" => if code is .Some(c) { tx.copy_text(c.clone()) }
             "copy" => if selected is .Some(t) { tx.copy_text(t.clone()) }
-            "google" => if selected is .Some(t) { tx.open_url("https://www.google.com/search?q=${encode(t)}") }
+            "google" => if selected is .Some(t) {
+                let url = "https://www.google.com/search?q="
+                std.enc.push_percent(mut url, data.space.trim(t), .Form)
+                tx.open_url(url)
+            }
             "all" => { let _ = s.select_all() }
             _ => {}
         }
@@ -105,7 +95,7 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
             "tab" => s.open_in_front(mut g, path, true)
             "finder" => if page is .Some(url) { tx.open_url(url) } else { tx.reveal_path(path) }
             "path" => tx.copy_text(if page is .Some(url) { url.clone() } else { path.clone() })
-            "remove" => s.prefs = g.prefs.update { mut p => p.recents.retain { r => r != path } }
+            "remove" => s.prefs = g.prefs.update { mut p => p.forget_recent(path) }
             "clear" => s.clear_recents(mut g)
             _ => {}
         }
@@ -117,6 +107,7 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
             "split" => s.run(mut g, .ToggleSplit, mut tx)
             _ => {}
         }
+        .Settings(menu) => mdow.sheets.picked(mut g, mut s, menu, id)
         .Other(_) => {}
     }
 }

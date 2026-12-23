@@ -8,6 +8,7 @@ pub enum Effect {
     /// Start a program: an editor, or a file's own app.
     Launch(data.platform.Launch)
     Copy(str)
+    Announce(str)
     /// Give the element with this key the keyboard, with its focus ring or without.
     Focus(str, bool)
     /// The same, once the element shows: something closing over it is still in the way.
@@ -34,9 +35,6 @@ pub struct Tx {
     pub pressed: bool = false
     /// Whether the keyboard moved the focus last, so that rings show.
     pub focus_visible: bool = false
-    /// The text selected in the window, and the pane and row it starts in.
-    pub selected: str = ""
-    pub selected_row: Option<(u64, u32)> = .None
     pub effects: Vec<Effect> = []
 }
 

@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Runs the Rust and the Blood Mdow through the same steps and writes what each took.
+
+    python3 -I tools/measure.py run    startup, memory, idle and scrolling, in a private headless sway
+    python3 -I tools/measure.py build  clean and incremental builds, checks and tests (slow)
+    python3 -I tools/measure.py size   binaries, what they load, dependencies and lines of code
+
+Each adds to ~/.cache/mdow-blood-parity/measure.json. The machine should be quiet: the load is
+written beside every number.
+"""
+
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parents[1]
+RUST = HERE.parent / "rune"
+CACHE = Path.home() / ".cache/mdow-blood-parity"
+DOCS = HERE / "parity/docs"
+OUT = CACHE / "measure.json"
+TARGET = CACHE / "rust-target"
+APPS = {"rust": TARGET / "release/mdow", "blood": HERE / "bin/mdow-release"}
+
+
+def note(section, values):
+    kept = json.loads(OUT.read_text()) if OUT.exists() else {}
+    kept[section] = values | {"load": round(os.getloadavg()[0], 1)}
+    OUT.write_text(json.dumps(kept, indent=1))
+    print(json.dumps({section: kept[section]}, indent=1))
+
+
+def middle(values):
+    values = sorted(values)
+    return {"median": round(statistics.median(values), 2), "least": round(values[0], 2), "most": round(values[-1], 2), "runs": len(values)}
+
+
+# Running
+
+
+class Sway:
+    """A compositor of its own, which nothing on the desktop shows."""
+
+    def __enter__(self):
+        self.home = Path(tempfile.mkdtemp(prefix="mdow-measure."))
+        env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS")}
+        for name in ("RUNTIME_DIR", "CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME"):
+            folder = self.home / name.lower()
+            folder.mkdir(mode=0o700)
+            env[f"XDG_{name}"] = str(folder)
+        (self.home / "cfg").write_text("output HEADLESS-1 resolution 2360x1600 scale 2\ndefault_border none\n")
+        self.env = env
+        self.sway = subprocess.Popen(["sway", "-c", self.home / "cfg"], env=env | {"WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        run = self.home / "runtime_dir"
+        for _ in range(100):
+            if (run / "wayland-1").exists() and list(run.glob("sway-ipc.*")):
+                break
+            time.sleep(0.05)
+        env["WAYLAND_DISPLAY"] = "wayland-1"
+        env["SWAYSOCK"] = str(next(run.glob("sway-ipc.*")))
+        env["LD_LIBRARY_PATH"] = str(HERE / "bin/lib")
+        return self
+
+    def __exit__(self, *_):
+        self.sway.terminate()
+        self.sway.wait()
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def start(self, app, *args, **env):
+        """The process, and the milliseconds from starting it to its window being on the screen."""
+        said = subprocess.Popen(["swaymsg", "-m", "-r", "-t", "subscribe", '["window"]'], env=self.env, stdout=subprocess.PIPE, text=True)
+        time.sleep(0.15)
+        began = time.perf_counter()
+        p = subprocess.Popen([APPS[app], *args], env=self.env | env, cwd=DOCS, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        while True:
+            line = said.stdout.readline()
+            if json.loads(line).get("change") == "new":
+                break
+        took = (time.perf_counter() - began) * 1000
+        said.terminate()
+        said.wait()
+        return p, took
+
+
+def cpu(pid):
+    """Processor time so far, in milliseconds."""
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) * 1000 / os.sysconf("SC_CLK_TCK")
+
+
+def memory(pid):
+    text = Path(f"/proc/{pid}/smaps_rollup").read_text()
+    at = lambda k: round(int(re.search(rf"^{k}:\s+(\d+)", text, re.M).group(1)) / 1024, 1)
+    return {"pss_mb": at("Pss"), "private_mb": round(at("Private_Dirty") + at("Private_Clean"), 1), "anonymous_mb": at("Anonymous")}
+
+
+def stop(p):
+    p.terminate()
+    try:
+        return p.communicate(timeout=5)[1]
+    except subprocess.TimeoutExpired:
+        p.kill()
+        return p.communicate()[1]
+
+
+def big():
+    """A long document: the fixture's text many times over."""
+    path = CACHE / "scratch/long.md"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = (DOCS / "README.md").read_text()
+        path.write_text("\n\n".join(text.replace("Harbour", f"Harbour {i}") for i in range(400)))
+    return path
+
+
+def run():
+    for app in APPS:
+        got = {}
+        with Sway() as sway:
+            sway.start(app, "README.md")[0].kill()  # Fills the disk cache and the shader cache.
+            time.sleep(1)
+            starts = []
+            for _ in range(20):
+                p, took = sway.start(app, "README.md")
+                starts.append(took)
+                stop(p)
+                time.sleep(0.2)
+            got["window_ms"] = middle(starts)
+
+            p, _ = sway.start(app, "README.md")
+            time.sleep(4)
+            got["memory"] = memory(p.pid)
+            got["threads"] = len(os.listdir(f"/proc/{p.pid}/task"))
+            before = cpu(p.pid)
+            time.sleep(10)
+            got["idle_cpu_ms_per_s"] = round((cpu(p.pid) - before) / 10, 2)
+            stop(p)
+
+            p, took = sway.start(app, big())
+            time.sleep(4)
+            got["long_document"] = {"bytes": big().stat().st_size, "window_ms": round(took, 1), **memory(p.pid)}
+            stop(p)
+
+            # A glide down the page: both apps time their own frames, and the processor is read here.
+            p, _ = sway.start(app, big(), MDOW_ACTIONS="wait;wait;glide=60000,6;wait;wait;wait;wait;wait;wait;wait", MDOW_PERF="1")
+            time.sleep(2.7)
+            before = cpu(p.pid)
+            time.sleep(6)
+            spent = cpu(p.pid) - before
+            time.sleep(1.5)
+            said = stop(p)
+            bench = re.search(r"MDOWBENCH (.*)", said or "")
+            got["glide"] = {"cpu_ms_per_s": round(spent / 6, 1), "frames": bench.group(1) if bench else None}
+
+            shots = []
+            for _ in range(10):
+                began = time.perf_counter()
+                subprocess.run([APPS[app], "--snap", sway.home / "x.png", "--settle", "README.md"], env=sway.env, cwd=DOCS, check=True, capture_output=True)
+                shots.append((time.perf_counter() - began) * 1000)
+            got["capture_ms"] = middle(shots)
+        note(f"run.{app}", got)
+
+
+# Building
+
+
+def timed(command, cwd, env=None):
+    began = time.perf_counter()
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    done = subprocess.run(["/usr/bin/time", "-f", "PEAK %M", *map(str, command)], cwd=cwd, env=os.environ | (env or {}), capture_output=True, text=True)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    peak = re.findall(r"PEAK (\d+)", done.stderr)
+    return {
+        "seconds": round(time.perf_counter() - began, 2),
+        "cpu_seconds": round(after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime, 1),
+        "largest_process_mb": round(int(peak[-1]) / 1024) if peak else None,
+        "ok": done.returncode == 0,
+    } | ({} if done.returncode == 0 else {"said": (done.stdout + done.stderr)[-600:]})
+
+
+def folder_mb(path):
+    return round(sum(f.stat().st_blocks * 512 for f in Path(path).rglob("*") if f.is_file() and not f.is_symlink()) / 1e6)
+
+
+class Edited:
+    """A one-line change that means something, to a file a day's work would touch, undone afterwards."""
+
+    def __init__(self, path, old, new):
+        self.path, self.old, self.new = path, old, new
+
+    def __enter__(self):
+        self.before = self.path.read_text()
+        assert self.old in self.before, self.path
+        self.path.write_text(self.before.replace(self.old, self.new, 1))
+
+    def __exit__(self, *_):
+        self.path.write_text(self.before)
+
+
+def build():
+    got = {"rust": {}, "blood": {}}
+    target = CACHE / "scratch/measure-target"
+    env = {"CARGO_TARGET_DIR": str(target)}
+    store = CACHE / "scratch/measure-store"
+    blood = lambda verb, *args: ["blood", "--db", store, verb, *args]
+    leaf = Edited(RUST / "src/sidebar.rs", "No headings", "No headings yet")
+    leaf_blood = Edited(HERE / "app/sidebar.blood", "No headings", "No headings yet")
+
+    steps = {
+        "rust": [
+            ("check", ["cargo", "check"], RUST, env),
+            ("dev", ["cargo", "build"], RUST, env),
+            ("release", ["cargo", "build", "--release"], RUST, env),
+            ("test", ["cargo", "test"], RUST, env),
+        ],
+        "blood": [
+            ("check", blood("check", "mdow"), HERE, None),
+            ("dev", blood("build", "mdow.main", "--dev", "-o", "bin/measure"), HERE, None),
+            ("release", blood("build", "mdow.main", "-o", "bin/measure"), HERE, None),
+        ],
+    }
+    for app, edit in (("rust", leaf), ("blood", leaf_blood)):
+        for name, command, cwd, extra in steps[app]:
+            shutil.rmtree(target if app == "rust" else store, ignore_errors=True)
+            got[app][f"{name}.clean"] = timed(command, cwd, extra)
+            got[app][f"{name}.again"] = timed(command, cwd, extra)
+            with edit:
+                got[app][f"{name}.one_line"] = timed(command, cwd, extra)
+            got[app][f"{name}.disk_mb"] = folder_mb(target if app == "rust" else store)
+            note(f"build.{app}", got[app])
+
+
+# Size
+
+
+def lines(folder, ending, skip=()):
+    total = {"files": 0, "lines": 0, "code": 0, "test": 0}
+    for f in Path(folder).rglob(f"*{ending}"):
+        if any(s in f.parts for s in skip) or ".blood" in f.parts:
+            continue
+        text = f.read_text(errors="replace")
+        total["files"] += 1
+        rows = [r.strip() for r in text.splitlines()]
+        total["lines"] += len(rows)
+        code = sum(1 for r in rows if r and not r.startswith("//"))
+        cut = text.find("#[cfg(test)]\nmod tests {")
+        if f.stem == "tests" or f.stem.endswith("_tests"):
+            total["test"] += code
+        elif cut >= 0:
+            tests = sum(1 for r in map(str.strip, text[cut:].splitlines()) if r and not r.startswith("//"))
+            total["test"] += tests
+            total["code"] += code - tests
+        else:
+            total["code"] += code
+    return total
+
+
+def size():
+    got = {}
+    for app, path in APPS.items():
+        needs = subprocess.run(["ldd", path], capture_output=True, text=True, env=os.environ | {"LD_LIBRARY_PATH": str(HERE / "bin/lib")}).stdout
+        plain = path.with_suffix(".plain")
+        subprocess.run(["strip", "-o", plain, path], check=True)
+        got[app] = {"bytes": path.stat().st_size, "stripped_bytes": plain.stat().st_size, "libraries": len(needs.splitlines())}
+        plain.unlink()
+    libwgpu = HERE / "bin/lib/libwgpu_native.so"
+    got["blood"]["libwgpu_native_bytes"] = libwgpu.stat().st_size
+    got["blood"]["assets_bytes"] = sum(f.stat().st_size for f in (HERE / "kit/assets").rglob("*") if f.is_file())
+    got["rust"]["crates"] = (RUST / "Cargo.lock").read_text().count("[[package]]")
+    own = ["app", "companion", "data", "doc", "kit", "look", "media", "notion", "reader"]
+    got["rust"]["source"] = lines(RUST / "src", ".rs")
+    got["blood"]["source"] = {p: lines(HERE / p, ".blood") for p in own}
+    got["blood"]["own_packages"] = {p.name: lines(p, ".blood", skip=("ui",)) for p in sorted((HERE / "pkg").iterdir()) if p.name != "ui"}
+    got["blood"]["toolkit"] = lines(HERE / "pkg/ui", ".blood")
+    note("size", got)
+
+
+if __name__ == "__main__":
+    for step in sys.argv[1:] or ["run"]:
+        {"run": run, "build": build, "size": size}[step]()

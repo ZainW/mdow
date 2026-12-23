@@ -1,30 +1,402 @@
 /// Choosing a theme: the picker (⇧⌘L), which tries each one on the open document, and the galleries in Settings.
 namespace mdow.themes
 
-pub enum Msg { None }
+priv const REST: f64 = 0.12
+priv const PAGE: i64 = 8
 
-pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
-    match m { .None => {} }
+@derive(Eq)
+pub enum Choice {
+    Automatic
+    Theme(bool, look.ThemeOption)
+}
+
+priv fn side(dark: bool) -> str { if dark { "dark" } else { "light" } }
+
+priv fn saved(g: mdow.Shared, prefs: data.prefs.Prefs, system_dark: bool) -> Choice {
+    let dark = match prefs.appearance {
+        .System if g.omarchy_palette.is_some() => return .Automatic
+        .System => system_dark
+        .Dark => true
+        .Light => false
+    }
+    .Theme(dark, look.picked(prefs, dark))
+}
+
+pub fn Choice.name(c: Choice) -> str {
+    match c { .Automatic => "Automatic", .Theme(_, t) => t.name.clone() }
+}
+
+priv fn Choice.key(c: Choice) -> str {
+    match c { .Automatic => "try-automatic", .Theme(dark, t) => "try-${t.id}-${side(dark)}" }
+}
+
+priv fn Choice.palette(c: Choice, g: mdow.Shared, prefs: data.prefs.Prefs) -> look.Palette {
+    match c {
+        .Automatic => look.worn(prefs, .System, g.system_dark, g.omarchy_palette)
+        .Theme(dark, t) => look.named(dark, t.id)
+    }
+}
+
+priv fn Choice.matches(c: Choice, words: [str]) -> bool {
+    if words.is_empty() { return true }
+    let said = match c {
+        .Automatic => "automatic system omarchy"
+        .Theme(dark, t) => "${data.space.lowercase(t.name)} ${side(dark)}"
+    }
+    let parts = said.split(" ")
+    for word in words {
+        if !parts.any({ part => part.starts_with(word) }) { return false }
+    }
+    true
 }
 
 pub struct ThemePicker {
     pub query: kit.TextEdit
+    priv highlighted: Choice
+    priv hovered: Option<Choice> = .None
+    priv worn: Choice
+    priv wear_at: Option<f64> = .None
+    // Trying a theme from the other side mustn't turn the list over.
     priv dark_first: bool
 }
 
 pub fn ThemePicker.new(g: mdow.Shared, prefs: data.prefs.Prefs, dark: bool) -> ThemePicker {
+    ThemePicker.open(g, prefs, g.system_dark, dark)
+}
+
+pub fn ThemePicker.open(g: mdow.Shared, prefs: data.prefs.Prefs, system_dark: bool, dark: bool) -> ThemePicker {
     let query = kit.TextEdit.new("")
     query.focused = true
-    ThemePicker { query: move query, dark_first: dark }
+    let choice = saved(g, prefs, system_dark)
+    ThemePicker { query: move query, highlighted: choice.clone(), worn: move choice, dark_first: dark }
 }
 
 /// The key of the highlighted theme's row.
-pub fn ThemePicker.shown_key(t: ThemePicker) -> str { "" }
+pub fn ThemePicker.shown_key(t: ThemePicker) -> str { t.highlighted.key() }
 
 /// The palette of the theme being tried.
-pub fn ThemePicker.palette(t: ThemePicker, g: mdow.Shared, prefs: data.prefs.Prefs) -> look.Palette { g.worn(prefs) }
+pub fn ThemePicker.palette(t: ThemePicker, g: mdow.Shared, prefs: data.prefs.Prefs) -> look.Palette { t.worn.palette(g, prefs) }
+
+pub fn ThemePicker.next(t: ThemePicker) -> view Choice from { t } {
+    if t.hovered is .Some(choice) { choice } else { t.highlighted }
+}
+
+pub fn ThemePicker.choices(t: ThemePicker) -> Vec<Choice> {
+    let words = data.space.split_whitespace(data.space.lowercase(t.query.text))
+    let out: Vec<Choice> = []
+    if Choice.Automatic.matches(words) { out.push(.Automatic) }
+    for dark in [t.dark_first, !t.dark_first] {
+        let options = look.options(dark)
+        for item in move options {
+            let c = Choice.Theme(dark, move item)
+            if c.matches(words) { out.push(move c) }
+        }
+    }
+    out
+}
+
+priv fn ThemePicker.wear(mut t: ThemePicker) {
+    if std.mem.take(mut t.hovered) is .Some(c) { t.highlighted = c.clone() }
+    t.worn = t.highlighted.clone()
+    t.wear_at = .None
+}
 
 /// Wears what the pointer has rested on, or typing has settled on. Whether that changed anything.
-pub fn ThemePicker.poll(mut t: ThemePicker, now: f64, mut tx: mdow.Tx) -> bool { false }
+pub fn ThemePicker.poll(mut t: ThemePicker, now: f64, mut tx: mdow.Tx) -> bool {
+    if t.hovered.is_none() && t.highlighted == t.worn {
+        t.wear_at = .None
+        return false
+    }
+    let due = t.wear_at ?? (now + REST)
+    if now < due { t.wear_at = .Some(due); tx.wake_at(due); return false }
+    t.wear()
+    true
+}
 
-pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {}
+priv fn ThemePicker.step(mut t: ThemePicker, by: i64, mut tx: mdow.Tx) {
+    let choices = t.choices()
+    let n = choices.len().to_i64()
+    if n == 0 { return }
+    let at = std.num.max(0, -by)
+    if choices.find_index({ c => c == t.highlighted }) is .Some(i) {
+        at = i.to_i64() + by
+        if by == 1 || by == -1 { at = (at + n) % n }
+    }
+    t.hovered = .None
+    t.highlighted = choices[std.num.clamp(at, 0, n - 1).to_u64()].clone()
+    t.wear()
+    tx.scroll_into_view(t.shown_key())
+}
+
+pub fn ThemePicker.query_changed(mut t: ThemePicker, mut tx: mdow.Tx) {
+    let choices = t.choices()
+    t.hovered = .None
+    t.wear_at = .None
+    if !choices.is_empty() && !choices.contains(t.highlighted) { t.highlighted = choices[0].clone() }
+    tx.scroll_into_view(t.shown_key())
+}
+
+pub enum Msg {
+    Edit(kit.EditAct)
+    Step(i64)
+    Hover(Choice)
+    Leave(Choice)
+    Pick(Choice)
+    Keep
+    Close
+    Toggle(bool)
+    Select(bool, u64)
+}
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    if m is .Toggle(dark) {
+        s.themes_shown = if s.themes_shown == .Some(dark) { .None } else { .Some(dark) }
+        return
+    }
+    if m is .Select(dark, index) {
+        let options = look.options(dark)
+        let .Some(item) = options.get_view(index) else { return }
+        let omarchy = g.omarchy_palette.is_some()
+        s.prefs = g.prefs.update { mut pr => pr.pick_theme(dark, item.id, omarchy) }
+        let key = swatch_key(dark, item.id)
+        tx.scroll_into_view(key)
+        tx.focus(key, tx.focus_visible)
+        return
+    }
+    let .Some(t) = s.themes.take() else { return }
+    let close = false
+    defer { if !close { s.themes = .Some(move t) } }
+    match move m {
+        .Toggle(_) | .Select(_, _) => return
+        .Edit(act) => {
+            let edited = t.query.apply(move act)
+            if !edited.copy.is_empty() { tx.copy_text(move edited.copy) }
+            if edited.changed { t.query_changed(mut tx) }
+            return
+        }
+        .Step(by) => { t.step(by, mut tx); return }
+        .Hover(c) => {
+            t.hovered = if c == t.highlighted { .None } else { .Some(move c) }
+            t.wear_at = .None
+            return
+        }
+        .Leave(c) => {
+            if t.hovered is .Some(h) && h == c { t.hovered = .None; t.wear_at = .None }
+            return
+        }
+        .Pick(c) => t.highlighted = move c
+        .Keep => {}
+        .Close => { close = true; tx.blur(); return }
+    }
+    // A passing pointer doesn't change what Return keeps.
+    if !t.choices().contains(t.highlighted) { return }
+    let system_dark = g.system_dark
+    let omarchy = g.omarchy_palette.is_some()
+    s.prefs = g.prefs.update { mut prefs =>
+        match t.highlighted {
+            .Automatic => prefs.appearance = .System
+            .Theme(dark, item) => prefs.wear_theme(dark, item.id, system_dark, omarchy)
+        }
+    }
+    close = true
+    tx.blur()
+}
+
+priv fn consequence(g: mdow.Shared, s: mdow.App, c: Choice) -> str {
+    let omarchy = g.omarchy_palette.is_some()
+    match c {
+        .Automatic => if omarchy { "Follows Omarchy" } else { "Follows your system" }
+        .Theme(dark, _) if s.prefs.appearance == .System && !data.prefs.shows_in_automatic(dark, g.system_dark, omarchy) => "Turns Automatic off"
+        _ => "↑ ↓ to try, Return to keep"
+    }
+}
+
+priv fn chip(mut v: ui.View<mdow.Msg>, t: look.Palette, p: look.Palette) {
+    let st = v.style(ui.Style { bg: .Some(t.chrome), border: .Some(p.line), border_w: 1.0, radius: p.r(5.0), clip_children: true })
+    v.row("chip", ui.Box { w: .Fixed(40.0), h: .Fixed(28.0), style: st, pad: ui.Insets { left: 9.0, top: 5.0 } }) { mut v =>
+        let page = v.style(ui.Style { bg: .Some(t.paper), border: .Some(t.line), border_w: 1.0, radius: p.r(3.0) })
+        v.row("page", ui.Box { w: .Fixed(31.0), h: .Fixed(23.0), style: page, gap: 3.0, align: .Center, justify: .Center }) { mut v =>
+            kit.label(mut v, "letter", "A", kit.serif(12.0, kit.BOLD), t.text)
+            let dot = v.style(ui.Style { bg: .Some(t.accent), radius: 3.0 })
+            v.rect("accent", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot })
+        }
+    }
+}
+
+priv fn option(mut v: ui.View<mdow.Msg>, g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, c: Choice, current: bool) {
+    let chosen = t.highlighted == c
+    let hovered = t.hovered is .Some(h) && h == c
+    let name = c.name()
+    let st = v.style(ui.Style {
+        bg: if chosen { .Some(p.accent_soft) } else if hovered { .Some(p.hover) } else { .None }
+        pressed_bg: .Some(p.selected), radius: p.r(6.0)
+    })
+    v.row(c.key(), ui.Box { h: .Fixed(40.0), gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center, style: st }) { mut v =>
+        kit.press(mut v, .Themes(.Pick(c.clone())), name, if chosen { ui.CHECKED } else { 0 }, "option")
+        chip(mut v, c.palette(g, s.prefs), p)
+        kit.line(mut v, "name", name, kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
+        if current { kit.icon(mut v, "check", kit.icons.CHECK, 13.0, p.accent_text) }
+    }
+    v.on_input { move e => match e.kind {
+        .Move if t.next() != c => .Send(.Themes(.Hover(c.clone())))
+        .Leave if hovered => .Send(.Themes(.Leave(c.clone())))
+        _ => .Pass
+    } }
+}
+
+pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {
+    let width = s.sidebar_width() - look.GUTTER
+    let current = saved(g, s.prefs, g.system_dark)
+    let choices = t.choices()
+    let lit = choices.contains(t.highlighted)
+    let changes = lit && t.highlighted != current
+    let st = v.style(ui.Style {
+        bg: .Some(p.elevated), radius: p.radius, border: .Some(p.float_line()), border_w: 1.0, clip_children: true
+    })
+    v.col("themes-slot", ui.Box { w: .Fixed(s.sidebar_width()), pad: ui.Insets { left: look.GUTTER } }) { mut v =>
+        v.col("themes", ui.Box { h: .Fixed(std.num.max(height - look.HEADER_HEIGHT - look.GUTTER, 0.0)), style: st }) { mut v =>
+            v.describe_dialog()
+            v.name("Change Theme")
+            v.row("search", ui.Box { pad: ui.Insets.xy(16.0, 4.0) }) { mut v =>
+                let field = kit.Field { label: "Search themes", icon: .Some(kit.icons.SEARCH), width: width - 32.0, height: 28.875, plain: true, ty: kit.sans(13.5, kit.REGULAR) }
+                kit.text_edit_with(mut v, p.kit(), "themes-field", field, t.query, |move act| .Themes(.Edit(move act))) { mut v =>
+                    v.on_key(.Down, ui.Mods {}, .Themes(.Step(1)))
+                    v.on_key(.Up, ui.Mods {}, .Themes(.Step(-1)))
+                    v.on_key(.PageDown, ui.Mods {}, .Themes(.Step(PAGE)))
+                    v.on_key(.PageUp, ui.Mods {}, .Themes(.Step(-PAGE)))
+                    v.on_key(.Enter, ui.Mods {}, .Themes(.Keep))
+                    v.on_key(.Escape, ui.Mods {}, .Themes(.Close))
+                }
+            }
+            mdow.sheets.rule(mut v, "under-search", p, width)
+            v.scroll("themes-list", ui.Box { h: .Fill }) { mut v =>
+                v.col("list", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
+                    kit.say(mut v, "Themes", 0, "listbox")
+                    let above: Option<bool> = .None
+                    for i in 0..choices.len() {
+                        let c = choices[i]
+                        if c is .Theme(dark, _) && above != .Some(dark) {
+                            above = .Some(dark)
+                            let top: f32 = if i == 0 { 4.0 } else { 12.0 }
+                            v.row(side(dark), ui.Box { pad: ui.Insets { left: 8.0, top, bottom: 4.0 } }) { mut v =>
+                                kit.label(mut v, "title", if dark { "Dark" } else { "Light" }, kit.sans(11.5, kit.MEDIUM), p.tertiary)
+                            }
+                        }
+                        option(mut v, g, s, t, p, c, c == current)
+                    }
+                    if choices.is_empty() {
+                        v.row("empty", ui.Box { pad: ui.Insets.xy(8.0, 10.0) }) { mut v =>
+                            kit.label(mut v, "label", "No themes by that name", kit.sans(13.0, kit.REGULAR), p.tertiary)
+                        }
+                    }
+                }
+            }
+            mdow.sheets.rule(mut v, "above-footer", p, width)
+            v.col("footer", ui.Box { gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
+                v.row("hint", ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                    kit.line(mut v, "text", if lit { consequence(g, s, t.highlighted) } else { "" }, kit.sans(11.5, kit.REGULAR).lh_pt(16.0), p.tertiary, .Fill)
+                }
+                v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
+                    mdow.sheets.button(mut v, p, "themes-cancel", if changes { "Go Back" } else { "Close" }, .Ghost, true, .Themes(.Close))
+                    mdow.sheets.button(mut v, p, "themes-keep", "Keep", .Submit, changes, .Themes(.Keep))
+                }
+            }
+        }
+    }
+}
+
+pub fn gallery(s: mdow.App, dark: bool, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    let title = if dark { "Dark theme" } else { "Light theme" }
+    let key = "${side(dark)}-theme"
+    let item = look.picked(s.prefs, dark)
+    let shown = s.themes_shown == .Some(dark)
+    v.col("$key-row", ui.Box { gap: 8.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        v.row(key, ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0 }) { mut v =>
+            kit.press(mut v, .Themes(.Toggle(dark)), "$title: ${item.name}", if shown { ui.EXPANDED } else { 0 }, "")
+            mdow.sheets.setting(mut v, p, title, "", width)
+            v.row("picked", ui.Box { w: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
+                kit.label(mut v, "name", item.name, kit.sans(12.5, kit.MEDIUM), p.secondary)
+                chip(mut v, look.named(dark, item.id), p)
+                kit.icon(mut v, "arrow", if shown { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 12.0, p.tertiary)
+            }
+        }
+        if shown { swatches(mut v, p, dark, item.id, width - 28.0) }
+    }
+}
+
+pub fn swatch_key(dark: bool, id: str) -> str { "theme-$id-${side(dark)}" }
+
+priv fn swatches(mut v: ui.View<mdow.Msg>, p: look.Palette, dark: bool, picked: str, width: f32) {
+    let items = look.options(dark)
+    let n = items.len()
+    let cols = std.num.max(1, ((width + 4.0) / 122.0).to_u64())
+    let shifted = v.style(ui.Style { offset_x: -4.0 })
+    v.col("${side(dark)}-themes", ui.Box { gap: 4.0, style: shifted }) { mut v =>
+        kit.say(mut v, if dark { "Dark themes" } else { "Light themes" }, 0, "radiogroup")
+        for row in 0..((n + cols - 1) / cols) {
+            v.row_ix(row, ui.Box { gap: 4.0 }) { mut v =>
+                for i in (row * cols)..std.num.min(n, (row + 1) * cols) {
+                    let item = items[i]
+                    let chosen = item.id == picked
+                    let st = v.style(ui.Style {
+                        radius: p.r(12.0), border: if chosen { .Some(p.accent) } else { .None }
+                        border_w: if chosen { 2.0 } else { 0.0 }, hover_bg: if chosen { .None } else { .Some(p.hover) }
+                    })
+                    v.col(swatch_key(dark, item.id), ui.Box { w: .Fixed(118.0), gap: 5.0, pad: ui.Insets.all(4.0), style: st }) { mut v =>
+                        kit.press(mut v, .Themes(.Select(dark, i)), item.name, if chosen { ui.CHECKED } else { 0 }, "radio")
+                        v.position(i + 1, n)
+                        swatch(mut v, p, look.named(dark, item.id))
+                        v.row("label", ui.Box { h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+                            let ty = kit.sans(12.0, kit.REGULAR)
+                            let w = std.num.min(kit.width_of(mut v, item.name, ty), 106.0)
+                            kit.line(mut v, "text", item.name, ty, if chosen { p.text } else { p.secondary }, .Fixed(w))
+                        }
+                    }
+                    if chosen {
+                        v.on_input { move e => match e.kind {
+                            .Key { key, .. } if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => match key {
+                                .Left | .Up => .Send(.Themes(.Select(dark, (i + n - 1) % n)))
+                                .Right | .Down => .Send(.Themes(.Select(dark, (i + 1) % n)))
+                                .Home => .Send(.Themes(.Select(dark, 0)))
+                                .End => .Send(.Themes(.Select(dark, n - 1)))
+                                _ => .Pass
+                            }
+                            _ => .Pass
+                        } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn bar(mut v: ui.View<mdow.Msg>, key: str, width: f32, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color), radius: 1.5 })
+    v.rect(key, ui.Box { w: .Fixed(width), h: .Fixed(3.0), style: st })
+}
+
+priv fn swatch(mut v: ui.View<mdow.Msg>, p: look.Palette, t: look.Palette) {
+    let st = v.style(ui.Style { bg: .Some(t.chrome), radius: p.r(8.0), border: .Some(p.line), border_w: 1.0, clip_children: true })
+    v.row("window", ui.Box { h: .Fixed(62.0), style: st }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fixed(24.0), h: .Fill, gap: 5.0, pad: ui.Insets { left: 6.0, top: 9.0 } }) { mut v =>
+            bar(mut v, "active", 12.0, t.accent)
+            bar(mut v, "second", 9.0, kit.alpha(t.tertiary, 0.6))
+            bar(mut v, "third", 11.0, kit.alpha(t.tertiary, 0.6))
+        }
+        let page = v.style(ui.Style { offset_y: 7.0, bg: .Some(t.paper), radius: p.r(5.0), border: .Some(t.line), border_w: 1.0 })
+        v.col("page", ui.Box { w: .Fixed(92.0), h: .Fixed(72.0), gap: 5.0, pad: ui.Insets { top: 6.0, left: 8.0, right: 14.0 }, style: page }) { mut v =>
+            v.row("heading", ui.Box { h: .Fixed(15.0), gap: 5.0, align: .Center }) { mut v =>
+                kit.label(mut v, "letters", "Aa", kit.serif(14.0, kit.BOLD), t.text)
+                bar(mut v, "text", 22.0, t.secondary)
+                bar(mut v, "link", 14.0, t.accent_text)
+            }
+            let code = v.style(ui.Style { bg: .Some(t.well), border: .Some(t.line), border_w: 0.5, radius: p.r(3.0) })
+            v.row("code", ui.Box { h: .Fixed(13.0), gap: 3.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: code }) { mut v =>
+                bar(mut v, "keyword", 11.0, t.syntax[1])
+                bar(mut v, "entity", 14.0, t.syntax[3])
+                bar(mut v, "string", 16.0, t.syntax[2])
+                bar(mut v, "constant", 6.0, t.syntax[4])
+            }
+        }
+    }
+}

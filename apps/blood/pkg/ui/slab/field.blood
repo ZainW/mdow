@@ -218,6 +218,18 @@ fn refresh_field_chrome_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fiel
     shown.field_text.clear()
     shown.field_preedit_node = ui.NO_NODE
     shown.ime_cursor = ui.ImeCursor.inactive()
+    if decl.custom_edit && !eph.focus.is_none() {
+        if decl.find(eph.focus) is .Some(i) && i < shown.presented.len() {
+            for mark in decl.marks {
+                if mark.node.to_u64() != i { continue }
+                if mark.edit_rect is .Some(caret) {
+                    let box = shown.presented[i]
+                    shown.ime_cursor = ui.ImeCursor.at(ui.Rect.new(box.x + caret.x, box.y + caret.y, caret.w, caret.h), 0u32, 0u32)
+                    break
+                }
+            }
+        }
+    }
     if fields.len == 0 { return }
     let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
     for f in fields {

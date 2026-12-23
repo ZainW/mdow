@@ -1,5 +1,56 @@
 namespace companion.claude
 
+priv layer Quiet: companion.acp.Wake {
+    fn notify() {}
+}
+
+test "a fake Claude checks startup, control framing and a read permission" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?.set("CLAUDECODE", "1")?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = companion.acp.scripted(.Claude, """
+                test -z "$$CLAUDECODE" && test "$$CLAUDE_AGENT_SDK_CLIENT_APP" = Mdow && test "$$NO_COLOR" = 1 || exit 1
+                test "$$PWD" = "$$HOME" || exit 2
+                case "$$*" in
+                    *'--permission-prompt-tool stdio --permission-mode default --tools Read,Glob,Grep,Edit,Write --setting-sources= --strict-mcp-config'*'--session-id='*'--append-system-prompt'*) ;;
+                    *) exit 3 ;;
+                esac
+                read -r hello
+                case "$$hello" in *control_request*mdow_1*initialize*) ;; *) exit 4 ;; esac
+                echo '{"type":"control_response","response":{"request_id":"mdow_1","subtype":"success","response":{"models":[{"value":"default"}]}}}'
+                echo '{"type":"control_request","request_id":"can-read","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file_path":"note.md"}}}'
+                read -r decision
+                case "$$decision" in *control_response*can-read*allow*updatedInput*note.md*) ;; *) exit 5 ;; esac
+                echo '{"type":"assistant","message":{"id":"ok","content":[{"type":"text","text":"allowed"}]}}'
+                """, dir.path(), false, [], 3)
+            assert events.len() == 3
+            assert events[0] is .Reply { key: 1, result: .Ok(v), .. } && companion.json.word(v, "sessionId").len() == 36 &&
+                companion.acp.models_in(v) == [("default", "default")]
+            assert events[1] is .Event { key: 1, event: .Update(u) } && u.encode().contains("allowed")
+            assert events[2] is .Exited(1)
+        }
+    }
+}
+
+test "control errors leave options alone and a successful switch drops unsupported effort" {
+    let c = companion.acp.Client { agent: .Claude, ready: true, claude: .{ id: "t", key: 8, effort: "low" } }
+    let out = companion.acp.Output {}
+    let (method, params) = companion.acp.set_option("t", "effort", "high")
+    c.request(.{ to: .{ key: 8, ticket: 7 }, method, params }, mut out)
+    assert out.lines[0].contains("apply_flag_settings") && out.lines[0].contains("effortLevel")
+    let failure = c.line(r#"{"type":"control_response","response":{"request_id":"mdow_1","subtype":"error","error":"login required"}}"#)
+    assert failure.landed[0] is .Reply { ticket: 7, result: .Err(e), .. } && e == companion.agents.Agent.Claude.sign_in()
+    assert c.claude.effort == "low"
+    let (model, value) = companion.acp.set_model("t", [], "other")
+    c.request(.{ to: .{ key: 8, ticket: 8 }, method: model, params: value }, mut out)
+    assert out.lines[1].contains("set_model") && c.claude.model == "default"
+    let ok = c.line(r#"{"type":"control_response","response":{"request_id":"mdow_2","subtype":"success"}}"#)
+    assert ok.landed[0] is .Reply { ticket: 8, result: .Ok(_), .. }
+    assert c.claude.model == "other" && c.claude.effort.is_empty()
+}
+
 test "edits become diffs and tools get kinds" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?

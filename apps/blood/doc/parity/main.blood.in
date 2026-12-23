@@ -44,6 +44,11 @@ priv fn inl(xs: [doc.Inline]) -> str { array(xs, inline) }
 priv fn cells(xs: [Vec<doc.Inline>]) -> str { array(xs) { c => inl(c) } }
 priv fn blocks(bs: [doc.Block]) -> str { array(bs, block) }
 
+priv fn code(c: doc.CodeChunk, lang: str) -> str {
+    let p = match c.part { .First => "First", .Middle => "Middle", .Last => "Last", .Whole => "Whole" }
+    "[\"Code\",${q(lang)},${q(c.text())},${q(p)},${c.range.start},${c.range.end},${c.rows.start},${c.rows.end}]"
+}
+
 priv fn block(b: doc.Block) -> str {
     match b {
         .Heading { level, inlines, slug } => "[\"Heading\",$level,${inl(inlines)},${q(slug)}]"
@@ -52,10 +57,7 @@ priv fn block(b: doc.Block) -> str {
         .Mermaid(s) => "[\"Mermaid\",${q(s)}]"
         .Math(s) => "[\"Math\",${q(s)}]"
         .Quote(bs) => "[\"Quote\",${blocks(bs)}]"
-        .Code(c) => {
-            let p = match c.part { .First => "First", .Middle => "Middle", .Last => "Last", .Whole => "Whole" }
-            "[\"Code\",${q(c.source.lang)},${q(c.text())},${q(p)},${c.range.start},${c.range.end},${c.rows.start},${c.rows.end}]"
-        }
+        .Code(c) => code(c, c.source.lang)
         .Alert(k, t, bs) => {
             let name = match k { .Note => "Note", .Tip => "Tip", .Warning => "Warning", .Important => "Important", .Caution => "Caution" }
             "[\"Alert\",${q(name)},${std.json.encode(t)},${blocks(bs)}]"
@@ -95,7 +97,14 @@ priv fn dump(d: doc.Doc) -> str {
     let keys = d.anchors.keys()
     keys.sort()
     let anchors = array(keys) { k => "[${q(k)},${d.anchors.get(k) ?? 0}]" }
-    "[${std.json.encode(d.title)},${d.details},${blocks(d.blocks)},$hs,$anchors]"
+    let rows = array(d.blocks) { b =>
+        if b is .Code(c) {
+            let row = ""
+            d.code_source(c) { source => row = code(c, source.lang) }
+            row
+        } else { block(b) }
+    }
+    "[${std.json.encode(d.title)},${d.details},$rows,$hs,$anchors]"
 }
 
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {

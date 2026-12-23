@@ -55,7 +55,7 @@ pub enum Cmd {
     JumpToSelection
 }
 
-priv fn Cmd.reaches_past_a_layer(c: Cmd) -> bool {
+fn Cmd.reaches_past_a_layer(c: Cmd) -> bool {
     c is .Open(_) | .QuickOpen | .OpenFromNotion | .CloseTab | .CloseWindow | .NewWindow | .Quit
         | .Settings | .Themes | .ConnectNotion | .Shortcuts
 }

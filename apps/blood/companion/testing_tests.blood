@@ -12,6 +12,11 @@ pub fn program(path: str, script: str) needs { std.sys.Fs } fails { std.sys.IoEr
 /// An environment of just these variables.
 pub fn env(pairs: [(str, str)]) -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from(pairs)? }
 
+/// An environment whose home and cache are `home`, with programs in `home`/bin first.
+pub fn at_home(home: str) -> std.sys.EnvMap fails { std.Malformed } {
+    env([("HOME", home.clone()), ("XDG_CACHE_HOME", "$home/cache"), ("PATH", "$home/bin:/usr/bin:/bin"), ("SHELL", "/bin/sh")])?
+}
+
 // MARK: A server on this computer
 
 pub fn listen() -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {

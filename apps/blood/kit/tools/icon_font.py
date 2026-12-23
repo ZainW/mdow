@@ -25,6 +25,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 SOURCE = os.path.join(KIT, "..", "..", "rune", "src")
 SOURCES = [("icons.rs", "kit.icons"), ("companion/icons.rs", "kit.companion.icons")]
+# Rune Kit draws its find bar with glyphs of its own (its `tokens/glyphs.rs`), not Mdow's.
+KIT_GLYPHS = [
+    ("SEARCH", "kit-search", '<path d="M14 14L10.3454 10.3454M6.88889 11.7778C9.58889 11.7778 11.7778 9.58889 11.7778 '
+     '6.88889C11.7778 4.18889 9.58889 2 6.88889 2C4.18889 2 2 4.18889 2 6.88889C2 9.58889 4.18889 11.7778 6.88889 '
+     '11.7778Z" stroke="currentColor"/>'),
+    ("CHEVRON_UP", "kit-chevron-up", '<path d="M11 9.5L8 6.5L5 9.5" stroke="currentColor" stroke-width="1" '
+     'stroke-linecap="round" stroke-linejoin="round"/>'),
+    ("CHEVRON_DOWN", "kit-chevron-down", '<path d="M5 6.5L8 9.5L11 6.5" stroke="currentColor" stroke-width="1" '
+     'stroke-linecap="round" stroke-linejoin="round"/>'),
+    ("CLOSE", "kit-close", '<path d="M4.25 11.75L11.75 4.25" stroke="currentColor"/>'
+     '<path d="M11.75 11.75L4.25 4.25" stroke="currentColor"/>'),
+]
+NAMESPACES = [namespace for _, namespace in SOURCES] + ["kit.glyphs"]
 UPM = 2048
 FIRST = 0xE000
 KAPPA = 0.5522847498307936
@@ -81,7 +94,7 @@ def shape(tag, a):
     return p
 
 
-def outline(elements):
+def outline(elements, stroke_scale=1):
     """The union of everything the body inks, in the icon's own units, y down."""
     parts = []
     for tag, a in elements:
@@ -95,14 +108,14 @@ def outline(elements):
             filled.simplify(fix_winding=True)
             parts.append(filled)
         if a.get("stroke", "none") != "none":
-            stroked = shape(tag, a)
+            stroked = shape(tag, a).transform(stroke_scale, 0, 0, stroke_scale, 0, 0)
             dash = [float(x) for x in a["stroke-dasharray"].split()] if "stroke-dasharray" in a else ()
-            stroked.stroke(float(a.get("stroke-width", 1)), CAPS[a.get("stroke-linecap", "butt")],
+            stroked.stroke(float(a.get("stroke-width", 1)) * stroke_scale, CAPS[a.get("stroke-linecap", "butt")],
                            JOINS[a.get("stroke-linejoin", "miter")], 4.0, dash)
             # Skia rounds a cap with conics, which a font can't hold.
             stroked.convertConicsToQuads(0.01)
             stroked.simplify(fix_winding=True)
-            parts.append(stroked)
+            parts.append(stroked.transform(1 / stroke_scale, 0, 0, 1 / stroke_scale, 0, 0))
     whole = pathops.Path()
     pathops.union(parts, whole.getPen())
     whole.convertConicsToQuads(0.01)
@@ -120,6 +133,8 @@ def main():
             sys.exit(f"icon_font: read {len(entries)} icons of {declared} in {path}")
         for name, ident, view, body in entries:
             icons.append((namespace, name, ident, float(view or 20), body))
+    for name, ident, body in KIT_GLYPHS:
+        icons.append(("kit.glyphs", name, ident, 16.0, body))
 
     order = [".notdef"]
     glyphs = {".notdef": TTGlyphPen(None).glyph()}
@@ -131,7 +146,8 @@ def main():
         scale = UPM / view
         # SVG's y runs down from the top of the box; a font's runs up from the baseline.
         flip = TransformPen(Cu2QuPen(pen, max_err=0.6, reverse_direction=True), (scale, 0, 0, -scale, 0, UPM))
-        outline(elements).draw(flip)
+        # At the logo's 20-unit size Skia loses the arrow where its three round caps meet.
+        outline(elements, scale if gname == "mdow-logo" else 1).draw(flip)
         glyphs[gname] = pen.glyph()
         order.append(gname)
         cmap[cp] = gname
@@ -173,7 +189,7 @@ def main():
         "",
     ]
     out.append("")
-    out.append("/// Both sets in source order, for the gallery.")
+    out.append("/// Every set in source order, for the gallery.")
     out.append(f"pub const ALL: [kit.Icon; {len(icons)}] = [")
     for ns, name, _, _, _ in icons:
         out.append(f"    {ns}.{name},")
@@ -187,7 +203,7 @@ def main():
     out.append('        _ => ""')
     out.append("    }")
     out.append("}")
-    for _, namespace in SOURCES:
+    for namespace in NAMESPACES:
         out.extend(["", f"namespace {namespace}", ""])
         for i, (ns, name, ident, view, _) in enumerate(icons):
             if namespace != ns:

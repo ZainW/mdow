@@ -14,20 +14,35 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mu
         }
         .Details(id) => s.toggle_details(pane, id)
         .Picture(row, index) => s.open_picture(reader.Zoomed { pane, row, index }, mut tx)
-        .Menu(code, at) => mdow.popups.reader(mut s, code, at, tx)
+        .Menu(code, at) => mdow.popups.reader(mut s, code, at)
         .TryAgain => s.run(mut g, .ReloadPane(pane), mut tx)
         .ConnectNotion => s.run(mut g, .ConnectNotion, mut tx)
-        .OpenInNotion => if s.pane(pane) is .Some(p) && p.path() is .Some(path) && g.notion.page_id(path) is .Some(id) {
+        .OpenInNotion => if s.document(pane) is .Some(d) && g.notion.page_id(d.path) is .Some(id) {
             tx.open_url(notion.page_url(id))
         }
-        .Rows(act) => { let _ = s.pane_mut(pane) { mut p => p.list.apply(move act) } }
-        .Selection(act) => s.selection.apply(pane, move act)
+        .Rows(act) => if s.place_of(pane) is .Some((ti, pi)) { s.tabs[ti].panes[pi].list.apply(act) }
+        .Selection(act) => {
+            if act is .Press { .. } { s.focus_pane(pane) }
+            s.selection.apply(pane, move act)
+        }
     }
+}
+
+/// What stands in a pane whose document couldn't be read: why, or how a Notion page is coming.
+pub fn unreadable(g: mdow.Shared, d: reader.LoadedDoc, kind: data.files.ErrorKind, page: reader.Page, p: look.Palette, mut v: ui.View<reader.Msg>) {
+    let .Some(id) = g.notion.page_id(d.path) else { reader.error(kind, d.path, g.home, page, p, mut v); return }
+    let why: reader.Unread = match g.notion.reading(id) {
+        .Loading | .Done => .Loading
+        .Disconnected => .Disconnected
+        .Failed(why) => .Failed(why.clone())
+    }
+    let title = if g.notion.library().get(id) is .Some(e) && !e.title.is_empty() { e.title.clone() } else { "Notion page" }
+    reader.unread(title, why, page, p, mut v)
 }
 
 /// Reads back what the last frame drew of each pane in front: the rows on screen, their heights,
 /// and where the selection's text is. Whether another frame is wanted.
-pub fn drawn(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool {
+pub fn drawn(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool needs { std.sys.Fs } {
     let again = false
     let ids: Vec<u64> = []
     for p in s.tab().panes { ids.push(p.id) }
@@ -41,4 +56,12 @@ pub fn drawn(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -
         if rows is .Some(r) && s.rows_visible(g, id, r) { again = true }
     }
     again
+}
+
+/// Hands the window the pictures made for it, and shows the frames of moving ones that are due.
+/// Whether anything changed.
+pub fn pictures(mut s: mdow.App, mut sh: ui.Window, now: u64, mut tx: mdow.Tx) -> bool needs { ui.WindowHost } {
+    let changed = s.media.upload(mut sh, now)
+    if s.media.due(now) is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
+    changed
 }

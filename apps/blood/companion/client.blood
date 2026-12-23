@@ -85,7 +85,7 @@ pub fn HttpError.from_body(status: u16, body: [u8]) -> HttpError {
         let message = nested ?? companion.json.word(json, "message")
         if !message.is_empty() { return .{ status, message } }
     }
-    let text = companion.outside.trim(std.text.from_utf8_lossy(body))
+    let text = data.space.trim(std.text.from_utf8_lossy(body))
     if text.is_empty() { return .{ status, message: "OpenCode returned an error ($status)." } }
     let end: u64 = 0
     for _ in 0..200 {

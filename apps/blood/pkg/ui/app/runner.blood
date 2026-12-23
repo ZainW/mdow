@@ -374,6 +374,7 @@ pub struct Runner<WinId, Msg> {
     priv open_errs: Vec<ui.app.OpenError<WinId>>
     priv quit_policy: ui.app.QuitPolicy = .LastWindowClosed
     priv idle_wait_ms: u64 = ui.app.DEFAULT_IDLE_WAIT_MS
+    priv shared_wait: bool = false
     priv next_win_seq: u64 = 1u64
     priv last_now_ns: u64 = 0u64
     priv host_clock_ns: u64 = 0u64
@@ -520,6 +521,12 @@ pub fn Runner.set_quit_policy<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, poli
 
 pub fn Runner.set_idle_wait_ms<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, ms: u64) {
     r.idle_wait_ms = ms
+}
+
+/// Says that the host's poll of one window also returns for the others' events, so that several idle
+/// windows sleep as one does. True of the Wayland host here.
+pub fn Runner.set_shared_wait<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, shared: bool) {
+    r.shared_wait = shared
 }
 
 /// Registers a font face on every live window and remembers it for windows opened later.
@@ -1196,7 +1203,7 @@ priv fn compute_wait_ms<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> u64 {
         r.idle_wait_ms
     }
     // Cap multi-window wait so secondary windows without a shared wake queue do not stall indefinitely.
-    if r.live.len() > 1u64 && cap > ui.app.ACTIVE_WAIT_MS {
+    if r.live.len() > 1u64 && !r.shared_wait && cap > ui.app.ACTIVE_WAIT_MS {
         cap = ui.app.ACTIVE_WAIT_MS
     }
     let best = ui.Wakeup.wait_ms(r.sh.wakeup(), r.now_ns(), cap)
@@ -1961,6 +1968,18 @@ priv fn advance_route<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut r: ui.app.Ru
         let ix = match slot_opt {
             .Some(v) => v
             .None => continue
+        }
+        if ev.kind == ui.engine.EV_FILE_DROP || ev.kind == ui.engine.EV_ACTIVATION_TOKEN {
+            let id = r.live[ix].id
+            let at = r.sh.items.find_index({ item => item.id == id })
+            if at is .Some(di) {
+                let binding = if ev.kind == ui.engine.EV_FILE_DROP { r.sh.items[di].drop_msg } else { r.sh.items[di].activation_token_msg }
+                if binding is .Some(mi) {
+                    let msg = r.sh.msgs[mi].clone()
+                    r.pending_shell.push(PendingShell<Msg>.Msg { seq, commit: .None, msg: move msg })
+                }
+            }
+            continue
         }
         if ev.kind == ui.engine.EV_QUIT {
             let wid = r.live[ix].id

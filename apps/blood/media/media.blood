@@ -1,0 +1,363 @@
+/// Images and display math, made off the main thread and shown as uploaded images.
+///
+/// Raster files decode with `image`. SVG (local, remote, and every formula) is rasterised here by
+/// `svg` at twice its size. Remote files are fetched with `http`. What Rust starts threads for is
+/// a `Job` here: the app's workers `run` it and the window `land`s what comes back, remote files
+/// on workers of their own, so a slow server doesn't hold up what's on disk.
+namespace media
+
+/// Pixels per point for everything this module rasterises.
+pub const SCALE: f32 = 2.0
+priv const MAX_PIXELS: f32 = 8192.0
+priv const CACHE_LIMIT: u64 = 600
+/// The most bytes read for one picture, from disk or the web.
+priv const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024
+/// How long a remote picture may take, in milliseconds, so a server that never answers doesn't
+/// leave it loading.
+priv const FETCH_TIMEOUT: u64 = 30_000
+/// Workers fetching remote files at once.
+pub const REMOTE_THREADS: u64 = 4
+
+pub enum Asset {
+    Pending
+    /// The image and its size in points.
+    Ready(ui.ImageId, [f32; 2])
+    Failed(str)
+}
+
+/// Work for a worker: what Rust hands a thread as a closure.
+pub enum Job {
+    File { key: str, path: str }
+    Remote { key: str, url: str }
+    /// A formula in `color` (`#rrggbb`), set at `size` points; `depth` when its reach below the
+    /// baseline is wanted too.
+    Math { key: str, tex: str, color: str, size: f32, display: bool }
+}
+
+/// Remote files go to workers of their own.
+pub fn Job.remote(j: Job) -> bool { j is .Remote { .. } }
+
+/// A picture's frames after its first, each as large as the picture and straight RGBA, and the
+/// nanoseconds from the start of a play to the end of each frame, the first frame's first.
+pub struct Motion {
+    pub rest: Vec<Vec<u8>>
+    pub ends: Vec<u64>
+    /// How many times it plays before it stops on its last frame. None never stops.
+    pub plays: Option<u32>
+}
+
+/// What a worker made.
+pub enum Landed {
+    /// Straight-alpha RGBA, its pixel size and its size in points.
+    Raster { key: str, w: u32, h: u32, rgba: Vec<u8>, size: [f32; 2], motion: Option<Motion> }
+    /// How far an inline formula reaches below the baseline, in points.
+    Depth(str, f32)
+    Failed(str, str)
+}
+
+/// A picture that plays: the frames, and the one showing.
+priv struct Playing {
+    key: str
+    image: ui.ImageId
+    w: u32
+    h: u32
+    first: Vec<u8>
+    motion: Motion
+    /// When it was first drawn.
+    began: u64
+    frame: u64
+}
+
+pub struct Media {
+    /// What has been asked for and no worker has yet.
+    pub jobs: Vec<Job> = []
+    assets: Map<str, Asset> = Map.new()
+    /// Pictures a worker has made, waiting for the window to take them (`upload`).
+    decoding: Vec<Landed> = []
+    /// Images whose pictures were forgotten, for the window to free.
+    dropped: Vec<ui.ImageId> = []
+    playing: Vec<Playing> = []
+    /// How far each inline formula reaches below the baseline, in points.
+    depths: Map<str, f32> = Map.new()
+    /// The last palette all of whose formulas were drawn: they stand in for the next one's until
+    /// those are, so a change of theme never shows a formula's source or moves the page.
+    pub before: Option<u32> = .None
+}
+
+pub fn image_key(src: doc.ImageSrc) -> str {
+    match src {
+        .File(p) => "file:$p"
+        .Remote(u) => "url:$u"
+        .Missing => "missing"
+    }
+}
+
+priv fn rotl(x: u64, by: u64) -> u64 { (x << by) | (x >> (64 - by)) }
+
+/// What Rust's `DefaultHasher` makes of a `&str`: SipHash-1-3 with a zero key over the bytes and
+/// the `0xff` that ends a string.
+priv fn hash(text: str) -> u64 {
+    let v: [u64; 4] = [0x736f6d6570736575, 0x646f72616e646f6d, 0x6c7967656e657261, 0x7465646279746573]
+    let len = text.len() + 1
+    let at: u64 = 0
+    loop {
+        let m: u64 = 0
+        let last = len - at < 8
+        for i in 0..8 {
+            let b: u64 = if at + i < text.len() { text.byte(at + i).to_u64() } else if at + i == text.len() { 0xff } else { 0 }
+            m = m | (b << (i * 8))
+        }
+        if last { m = (m & 0x00ff_ffff_ffff_ffff) | ((len & 0xff) << 56) }
+        v[3] = v[3] ^ m
+        sip_round(mut v)
+        v[0] = v[0] ^ m
+        if last { break }
+        at += 8
+    }
+    v[2] = v[2] ^ 0xff
+    sip_round(mut v)
+    sip_round(mut v)
+    sip_round(mut v)
+    v[0] ^ v[1] ^ v[2] ^ v[3]
+}
+
+priv fn sip_round(mut v: [u64; 4]) {
+    v[0] = v[0].wrapping_add(v[1])
+    v[1] = rotl(v[1], 13)
+    v[1] = v[1] ^ v[0]
+    v[0] = rotl(v[0], 32)
+    v[2] = v[2].wrapping_add(v[3])
+    v[3] = rotl(v[3], 16)
+    v[3] = v[3] ^ v[2]
+    v[0] = v[0].wrapping_add(v[3])
+    v[3] = rotl(v[3], 21)
+    v[3] = v[3] ^ v[0]
+    v[2] = v[2].wrapping_add(v[1])
+    v[1] = rotl(v[1], 17)
+    v[1] = v[1] ^ v[2]
+    v[2] = rotl(v[2], 32)
+}
+
+pub fn math_key(tex: str, palette: u32, size: f32) -> str {
+    "math:$palette:${std.f32.round(size).to_i32()}:${std.text.fmt_hex_u64(hash(tex), 1)}"
+}
+
+/// An inline formula: text style, so its depth below the baseline is known (`Media.depth`).
+pub fn inline_math_key(tex: str, palette: u32, size: f32) -> str {
+    "imath:$palette:${std.f32.round(size).to_i32()}:${std.text.fmt_hex_u64(hash(tex), 1)}"
+}
+
+/// Whether `key` is a formula's in palette `palette`.
+priv fn of_palette(key: str, palette: u32) -> bool {
+    let rest: view str = if key.starts_with("math:") { key[5..] } else if key.starts_with("imath:") { key[6..] } else { return false }
+    rest.starts_with("$palette:")
+}
+
+pub fn Media.get(m: Media, key: str) -> Option<view Asset> { m.assets.get_view_str(key) }
+
+/// The key of a formula in `palette`'s colours, or while that's being drawn, in the last one's:
+/// `now` and `before` are its keys in the two. Rust's `formula`, which takes the key as a closure
+/// and hands back the asset too; here that is `get` of the key this returns.
+pub fn Media.formula(m: Media, now: str, before: Option<str>) -> str {
+    let waiting = match m.assets.get_view_str(now) {
+        .Some(.Pending) | .None => true
+        _ => false
+    }
+    if waiting && before is .Some(old) && m.assets.get_view_str(old) is .Some(.Ready(_, _)) { return old.clone() }
+    now.clone()
+}
+
+/// The window's palette is no longer `old`.
+pub fn Media.recolored(mut m: Media, old: u32) {
+    for key in m.assets.keys_view() {
+        if of_palette(key, old) && m.assets.get_view_str(key) is .Some(.Pending) { return }
+    }
+    m.before = .Some(old)
+}
+
+priv fn Media.start(mut m: Media, key: str) -> bool {
+    if m.assets.contains_str(key) { return false }
+    m.assets.insert(key.clone(), .Pending)
+    true
+}
+
+/// Lets go of the asset at `key`, and of its image once the window can free it.
+priv fn Media.forget(mut m: Media, key: str) {
+    if m.assets.remove(key) is .Some(.Ready(image, _)) && !image.is_none() { m.dropped.push(image) }
+    let _ = m.depths.remove(key)
+    let kept: Vec<Playing> = []
+    let playing = std.mem.take(mut m.playing)
+    for p in move playing {
+        if p.key != key { kept.push(move p) }
+    }
+    m.playing = move kept
+}
+
+/// Forgets the files that failed to load and `arrived` since, so they're loaded again.
+pub fn Media.retry(mut m: Media, arrived: |str| -> bool) {
+    let again: Vec<str> = []
+    for key in m.assets.keys_view() {
+        if key.starts_with("file:") && m.assets.get_view_str(key) is .Some(.Failed(_)) && arrived(key[5..].clone()) { again.push(key.clone()) }
+    }
+    for key in again { m.forget(key) }
+}
+
+/// Once the cache holds more than `CACHE_LIMIT`, forgets what isn't in `wanted` and has
+/// finished loading.
+pub fn Media.retain(mut m: Media, wanted: Set<str>) {
+    if m.assets.len() <= CACHE_LIMIT { return }
+    let gone: Vec<str> = []
+    for key in m.assets.keys_view() {
+        if !wanted.contains_str(key) && !(m.assets.get_view_str(key) is .Some(.Pending)) { gone.push(key.clone()) }
+    }
+    for key in gone { m.forget(key) }
+}
+
+pub fn Media.request_image(mut m: Media, src: doc.ImageSrc) {
+    let key = image_key(src)
+    if !m.start(key) { return }
+    match src {
+        .Missing => m.assets.insert(move key, .Failed("No image"))
+        .File(path) => m.jobs.push(.File { key, path: path.clone() })
+        .Remote(url) => m.jobs.push(.Remote { key, url: url.clone() })
+    }
+}
+
+/// `#rrggbb` of a colour that `look.to_hex` writes as `#rrggbbaa`.
+priv fn opaque(c: ui.Color) -> str { look.to_hex(c)[..7].clone() }
+
+pub fn Media.request_math(mut m: Media, tex: str, palette: look.Palette, size: f32) {
+    let key = math_key(tex, palette.id, size)
+    if !m.start(key) { return }
+    m.jobs.push(.Math { key, tex: tex.clone(), color: opaque(palette.text), size, display: true })
+}
+
+/// An inline formula, typeset in text style at `size`.
+pub fn Media.request_inline_math(mut m: Media, tex: str, palette: look.Palette, size: f32) {
+    let key = inline_math_key(tex, palette.id, size)
+    if !m.start(key) { return }
+    // STIX Two's x-height is larger than the body faces', so formulas set a little smaller.
+    let set = std.f32.round(size * 0.92)
+    m.jobs.push(.Math { key, tex: tex.clone(), color: opaque(palette.text), size: set, display: false })
+}
+
+/// Something requested is still on its way.
+pub fn Media.loading(m: Media) -> bool {
+    if !m.decoding.is_empty() { return true }
+    for a in m.assets.values_view() {
+        if a is .Pending { return true }
+    }
+    false
+}
+
+pub fn Media.depth(m: Media, key: str) -> f32 { m.depths.lookup_str(key) ?? 0.0 }
+
+/// Takes in what a worker made. A picture is `Pending` until the window has it (`upload`).
+pub fn Media.land(mut m: Media, move l: Landed) {
+    match move l {
+        .Depth(key, depth) => m.depths.insert(move key, depth)
+        .Failed(key, err) => if !key.is_empty() { m.assets.insert(move key, .Failed(move err)) }
+        other => m.decoding.push(move other)
+    }
+}
+
+/// Which frame of `motion` shows `t` nanoseconds after it began, and when the next is due.
+priv fn Motion.due(motion: Motion, t: u64) -> (u64, Option<u64>) {
+    let n = motion.ends.len()
+    if n == 0 { return (0, .None) }
+    let period = std.num.max(motion.ends[n - 1], 1)
+    let play = t / period
+    if motion.plays is .Some(times) && play >= times.to_u64() { return (n - 1, .None) }
+    let within = t - play * period
+    // The first frame that ends after `within`.
+    let low: u64 = 0
+    let high = n - 1
+    while low < high {
+        let middle = low + (high - low) / 2
+        if motion.ends[middle] <= within { low = middle + 1 } else { high = middle }
+    }
+    (low, .Some(play * period + motion.ends[low]))
+}
+
+pub fn Media.new() -> Media { Media {} }
+
+/// Hands the window what workers made, frees what was forgotten, and shows the frame of each
+/// moving picture that is due at `now`; true when anything changed. The other half of Rust's
+/// `poll`: call it each turn with the window the pictures are drawn in.
+pub fn Media.upload(mut m: Media, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost } {
+    let changed = false
+    for image in std.mem.take(mut m.dropped) { sh.release_image(image) }
+    let made = std.mem.take(mut m.decoding)
+    for l in move made {
+        let .Raster { key, w, h, rgba, size, motion } = move l else { continue }
+        changed = true
+        let image = sh.upload_image(rgba, w.to_u64(), h.to_u64())
+        if image.is_none() {
+            m.assets.insert(move key, .Failed("No image cache"))
+            continue
+        }
+        m.assets.insert(key.clone(), .Ready(image, size))
+        if motion is .Some(moves) {
+            m.playing.push(Playing { key, image, w, h, first: move rgba, motion: move moves, began: now, frame: 0 })
+        }
+    }
+    for i in 0..m.playing.len() {
+        let frame = m.playing[i].motion.due(now - std.num.min(m.playing[i].began, now)).0
+        if frame == m.playing[i].frame { continue }
+        m.playing[i].frame = frame
+        let p = m.playing[i]
+        if frame == 0 {
+            let _ = sh.replace_image(p.image, p.first, p.w.to_u64(), p.h.to_u64())
+        } else {
+            let _ = sh.replace_image(p.image, p.motion.rest[frame - 1], p.w.to_u64(), p.h.to_u64())
+        }
+        changed = true
+    }
+    changed
+}
+
+/// When a moving picture's next frame is due, for the app to wake at.
+pub fn Media.due(m: Media, now: u64) -> Option<u64> {
+    let soonest: Option<u64> = .None
+    for p in m.playing {
+        if p.motion.due(now - std.num.min(p.began, now)).1 is .Some(next) {
+            let at = p.began + next
+            if soonest is .None || at < (soonest ?? 0) { soonest = .Some(at) }
+        }
+    }
+    soonest
+}
+
+/// What a worker needs to do a job: files, and the network for a remote one.
+pub bundle Works = { std.sys.Fs, Web }
+
+/// Does `job` and adds what comes of it to `out`.
+pub fn run(move job: Job, mut out: Vec<Landed>) needs { Works } {
+    match move job {
+        .File { key, path } => {
+            match (try data.files.read_bounded(path, MAX_IMAGE_BYTES)) {
+                .Ok(bytes) => out.push(decode(move key, bytes.view_of(), data.paths.parent(path)))
+                .Err(e) => out.push(.Failed(move key, e.kind.title()))
+            }
+        }
+        .Remote { key, url } => {
+            match fetch(url, FETCH_TIMEOUT) {
+                .Ok(bytes) => out.push(decode(move key, bytes, .None))
+                .Err(e) => out.push(.Failed(move key, move e))
+            }
+        }
+        .Math { key, tex, color, size, display } => {
+            let .Some(font) = math_font() else {
+                out.push(.Failed(move key, "No math font"))
+                return
+            }
+            match math_svg(font, tex, color, size, display) {
+                .Ok((svg, depth)) => {
+                    if !display { out.push(.Depth(key.clone(), depth)) }
+                    out.push(raster(move key, svg, .None))
+                }
+                .Err(e) => out.push(.Failed(move key, move e))
+            }
+        }
+    }
+}

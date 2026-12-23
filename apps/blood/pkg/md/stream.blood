@@ -129,6 +129,7 @@ priv fn maybe_reference(events: [Block], s: [u8]) -> bool {
 
 @inline(always)
 priv fn clear_blocks(mut b: Blocks) {
+    if b.reader && !b.events.is_empty() { b.previous_para = b.events[b.events.len() - 1] is .Para { .. } }
     b.events.clear()
     b.columns.clear()
     b.text.clear()
@@ -210,6 +211,10 @@ priv fn parse_line_slow(mut d: Document, s: [u8], mut o: Out, on_batch: (Batch, 
 }
 
 priv fn parse_line(mut d: Document, s: [u8], mut o: Out, on_batch: (Batch, mut Inlines) -> ()) {
+    if d.blocks.reader && s.len > 0 && s[0] is ':' | '~' | '[' {
+        parse_line_slow(mut d, s, mut o, on_batch)
+        return
+    }
     if d.blocks.path.len() == 0 {
         match d.blocks.leaf {
             .Idle => {

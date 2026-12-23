@@ -37,7 +37,9 @@ priv fn App.focus_folder_search(mut s: App) {
 }
 
 /// Turns the theme picker off and leaves the settings as they were.
-priv fn App.close_themes(mut s: App) { s.themes = .None }
+priv fn App.close_themes(mut s: App, mut tx: Tx) {
+    if s.themes.is_some() { s.themes = .None; tx.blur() }
+}
 
 pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std.sys.Fs } {
     if s.panel.is_some() {
@@ -57,7 +59,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
     // These need the keyboard, or the room the theme picker has.
     if cmd is .QuickOpen | .OpenFromNotion | .Settings | .Shortcuts | .FindInFolder | .ToggleSidebar
         | .Sidebar(_) | .ToggleCompanion {
-        s.close_themes()
+        s.close_themes(mut tx)
     }
     match move cmd {
         .Open(paths) => s.open_paths(mut g, paths)
@@ -77,7 +79,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             if s.zoomed.is_some() { s.zoomed = .None }
             else if s.sheet.is_some() { s.sheet = .None }
             else if s.quick_open.is_some() { s.quick_open = .None }
-            else if s.themes.is_some() { s.close_themes() }
+            else if s.themes.is_some() { s.close_themes(mut tx) }
             else { s.close_tab(s.active, mut tx) }
         }
         .CloseWindow => tx.close_window()
@@ -98,40 +100,44 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
         }
         .OpenInEditor => {
             if s.notion_page(g) is .Some(id) { tx.open_url(notion.page_url(id)) }
-            else if s.here().path() is .Some(p) { tx.push(.Launch(data.platform.open_in_editor(p))) }
+            else {
+                let path = ""
+                if s.here().path() is .Some(p) { path = p.to_owned() }
+                if !path.is_empty() { tx.push(.Launch(data.platform.open_in_editor(path))) }
+            }
         }
         .CopyPath => {
             if s.notion_page(g) is .Some(id) {
                 tx.copy_text(notion.page_url(id))
                 s.show_toast("Link copied")
             } else if s.here().path() is .Some(p) {
-                tx.copy_text(p.clone())
+                tx.copy_text(p.to_owned())
                 s.show_toast("Path copied")
             }
         }
-        .Find => s.start_find()
+        .Find => s.start_find(mut tx)
         .FindInFolder => {
             s.prefs = g.prefs.update { mut p =>
                 p.sidebar_open = true
                 p.sidebar_mode = .Search
             }
             let _ = s.make_room_for_sidebar()
-            let selected = data.space.trim(tx.selected)
+            let selected = data.space.trim(s.selection.text())
             if !selected.is_empty() && !selected.contains("\n") { s.search_query.replace_text(selected) }
             s.focus_folder_search()
         }
         .FindNext => {
-            if s.find.is_none() { s.start_find() }
+            if s.find.is_none() { s.start_find(mut tx) }
             s.find_step(true)
         }
         .FindPrevious => {
-            if s.find.is_none() { s.start_find() }
+            if s.find.is_none() { s.start_find(mut tx) }
             s.find_step(false)
         }
         .UseSelectionForFind => {
-            let selected = data.space.trim(tx.selected)
+            let selected = data.space.trim(s.selection.text())
             if !selected.is_empty() {
-                s.start_find()
+                s.start_find(mut tx)
                 if s.find is .Some(f) { f.query.replace_text(selected) }
                 s.find_changed()
             }
@@ -153,7 +159,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             if mode == .Search && s.prefs.sidebar_open { s.focus_folder_search() }
         }
         .ToggleCompanion => {
-            let path: Option<str> = if s.here().path() is .Some(p) { .Some(p.clone()) } else { .None }
+            let path: Option<str> = if s.here().path() is .Some(p) { .Some(p.to_owned()) } else { .None }
             let folder = s.tab().folder.clone()
             s.companion.toggle(s.prefs, path, folder)
         }
@@ -164,8 +170,10 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
                 s.tabs[ti].panes.truncate(1)
                 s.tabs[ti].focus = 0
             } else {
-                let pane = Pane { id }
-                if s.here().path() is .Some(path) { pane.doc = .Some(reader.LoadedDoc.load(path, id)) }
+                let pane = Pane { id, notion_title: s.here().notion_title.clone() }
+                let path = ""
+                if s.here().path() is .Some(p) { path = p.to_owned() }
+                if !path.is_empty() { pane.doc = .Some(reader.LoadedDoc.load(path, id)) }
                 s.tabs[ti].panes.push(move pane)
                 s.tabs[ti].focus = 1
             }
@@ -177,12 +185,13 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
         .ZoomOut => s.prefs = g.prefs.update { mut p => p.zoom_out() }
         .ReadingWidth(w) => s.prefs = g.prefs.update { mut p => p.reading_width = w }
         .Themes => {
-            if s.themes.is_some() { s.close_themes() }
+            if s.themes.is_some() { s.close_themes(mut tx) }
             else {
                 s.sheet = .None
                 s.quick_open = .None
                 s.zoomed = .None
                 let picker = mdow.themes.ThemePicker.new(g, s.prefs, s.dark(g))
+                tx.focus("themes-field/f", false)
                 tx.scroll_into_view(picker.shown_key())
                 s.themes = .Some(move picker)
             }
@@ -193,8 +202,8 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             s.prefs = g.prefs.update { mut p => p.appearance = if dark { .Light } else { .Dark } }
         }
         .FullScreen => {}
-        .Back => s.history(false, mut tx)
-        .Forward => s.history(true, mut tx)
+        .Back => s.history(g, false, mut tx)
+        .Forward => s.history(g, true, mut tx)
         .PreviousHeading => s.heading_step(false)
         .NextHeading => s.heading_step(true)
         .QuickOpen => s.toggle_quick_open(mut g, false)
@@ -203,7 +212,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
         .PreviousTab => s.select_tab((s.active + s.tabs.len() - 1) % s.tabs.len())
         // ⌘9 is the last tab, as in browsers.
         .SelectTab(i) => s.select_tab(if i >= 8 { s.tabs.len() - 1 } else { i })
-        .JumpToSelection => if tx.selected_row is .Some((pane, row)) {
+        .JumpToSelection => if s.selection.start() is .Some((pane, row)) {
             let _ = s.pane_mut(pane) { mut p => p.list.scroll_center(row) }
         }
         .ConnectNotion => {
@@ -223,10 +232,10 @@ priv fn App.show_sheet(mut s: App, mut g: Shared, kind: Sheet) {
 }
 
 /// ⌘F: opens find on the pane in front, or moves it there, with its words selected.
-priv fn App.start_find(mut s: App) {
+priv fn App.start_find(mut s: App, mut tx: Tx) {
     let id = s.here().id
     s.find_origin = s.here().visible.start
-    let there = if s.find is .Some(f) { .Some(f.pane) } else { Option<u64>.None }
+    let there = if s.find is .Some(f) { Option.Some(f.pane) } else { Option<u64>.None }
     match there {
         .None => s.open_find()
         .Some(pane) if pane != id => {
@@ -242,6 +251,7 @@ priv fn App.start_find(mut s: App) {
         f.query.focused = true
         let n = f.query.text.len()
         f.query.set_selection(0, n)
+        tx.focus(mdow.frame.FIND_FIELD, false)
     }
 }
 
@@ -254,7 +264,10 @@ priv fn App.reload_pane(mut s: App, mut g: Shared, id: u64) needs { std.sys.Fs }
     }
     s.hold_place(id)
     let fresh = reader.LoadedDoc.load(path, s.id())
-    let _ = s.pane_mut(id) { mut p => p.doc = .Some(fresh.keeping(std.mem.take(mut p.doc))) }
+    if s.place_of(id) is .Some((ti, pi)) {
+        let old = std.mem.take(mut s.tabs[ti].panes[pi].doc)
+        s.tabs[ti].panes[pi].doc = .Some(fresh.keeping(move old))
+    }
     s.assets_dirty = true
     s.refresh_find()
 }
@@ -282,7 +295,7 @@ pub fn App.on_key(mut s: App, mut g: Shared, key: ui.KeyIn, mut tx: Tx) -> bool 
         if std.mem.take(mut s.zoomed) is .Some(z) { tx.focus_when_shown(z.id(), tx.focus_visible) }
         else if s.sheet.is_some() { s.sheet = .None }
         else if s.quick_open.is_some() { s.quick_open = .None }
-        else if s.themes.is_some() { s.close_themes() }
+        else if s.themes.is_some() { s.close_themes(mut tx) }
         else if s.find.is_some() { s.leave_find(mut tx) }
         else { return s.companion.escape() }
         return true

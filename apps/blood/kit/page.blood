@@ -60,6 +60,7 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
     v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             node = v.scope_id()
+            if !look.label.is_empty() { v.name(look.label) }
             for i in first..end {
                 let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under }
                 // Drawn from a whole pixel, as the letters are, so a line under them stays one pixel.
@@ -71,7 +72,6 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
                 if pen.current.is_some() { current = pen.current }
             }
         }
-        if !look.label.is_empty() { v.name(look.label) }
         bar(mut v, l, look, send)
     }
     if fresh || node != l.node || !texts.is_empty() || !across.is_empty() || (current.is_some() && current != l.current) {

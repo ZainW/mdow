@@ -1061,7 +1061,7 @@ priv fn ans_leaf(mut o: Out, event: Block, s: [u8], heads: [TableColumn], width:
         .Table { text, layout } => {
             ans_render_table(mut o, s[text.start..text.end], layout.body, heads[layout.start..layout.end], width, mut sc, mut ctx)
         }
-        .Quote { .. } | .EndQuote { .. } | .EndList { .. } | .Item { .. } | .EndItem => (),
+        .Note { .. } | .EndNote | .Alert { .. } | .Quote { .. } | .EndQuote { .. } | .EndList { .. } | .Item { .. } | .EndItem => (),
     }
 }
 

@@ -1,0 +1,60 @@
+/// Input trim run before tokenization.
+///
+/// Before 3.0.0 this module also rewrote the input string (`{a \over b}` →
+/// `\frac`, `{\rm x}` → `\mathrm`, `{ (}` → `(`, `\mbox` → `\text`). Those
+/// rewrites could match bytes inside text bodies and escapes, so they are now
+/// token rules in `group_rules` and the command table (spec 3.1).
+namespace media.tex
+
+/// Normalize raw math input for the tokenizer: trim the surrounding
+/// whitespace, keeping the space of a trailing control space `\ `.
+pub fn preprocess(raw_input: str) -> str {
+    // `str::trim` would delete the space in a trailing `\ `, and the tokenizer
+    // would then see a stray backslash. `trim_math` keeps that one space.
+    trim_math(raw_input).clone()
+}
+
+/// Where Rust's `str::trim` would cut `s`: the byte its result starts at and the byte it ends
+/// before. Both are the length of `s` when it is all whitespace.
+priv fn trim_bounds(s: str) -> (u64, u64) {
+    let lo = s.len()
+    let hi = s.len()
+    let at: u64 = 0
+    let seen = false
+    for c in s.chars() {
+        let start = at
+        at += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x1_0000 { 3 } else { 4 }
+        if !is_white(c) {
+            if !seen {
+                lo = start
+                seen = true
+            }
+            hi = at
+        }
+    }
+    (lo, hi)
+}
+
+/// Drop surrounding whitespace, but keep the ASCII space of a trailing
+/// control space.
+///
+/// A control space is an odd-length run of backslashes followed by one
+/// space (`\ `, `\\\ `, …). `str::trim` deletes that space and leaves a
+/// stray `\`, which the tokenizer reports as a trailing backslash. Extra
+/// whitespace after that space is still dropped. An even run (`\\ `) is a
+/// control symbol plus an ordinary space, so the space goes.
+priv fn trim_math(input: str) -> view str {
+    let bounds = trim_bounds(input)
+    let start = bounds.0
+    let end = bounds.1
+    if end == input.len() || !ends_with_odd_backslash(input[start..end]) { return input[start..end] }
+    // The first discarded character is the control space only when it is an
+    // ASCII space. A trailing newline after `\` is not a control space.
+    if input.byte(end) == ' ' { input[start..end + 1] } else { input[start..end] }
+}
+
+priv fn ends_with_odd_backslash(s: str) -> bool {
+    let n: u64 = 0
+    while n < s.len() && s.byte(s.len() - 1 - n) == '\\' { n += 1 }
+    n % 2 == 1
+}
