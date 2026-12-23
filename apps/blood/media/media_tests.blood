@@ -175,3 +175,82 @@ test "a picture on the web is fetched, a redirect to it followed, and a missing 
         }
     }
 }
+
+/// A GIF a pixel square that shows red for 50 ms, then blue for as short as it can, three times.
+priv fn blink() -> Vec<u8> {
+    let gif: Vec<u8> = []
+    gif.push_bytes(b"GIF89a\x01\x00\x01\x00\x80\x00\x00")
+    gif.push_bytes(b"\xff\x00\x00\x00\x00\xff")
+    gif.push_bytes(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x02\x00\x00")
+    gif.push_bytes(b"\x21\xf9\x04\x00\x05\x00\x00\x00")
+    gif.push_bytes(b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00")
+    gif.push_bytes(b"\x21\xf9\x04\x00\x00\x00\x00\x00")
+    gif.push_bytes(b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00")
+    gif.push_bytes(b"\x3b")
+    gif
+}
+
+test "a GIF that moves lands with every frame, and each is due in its turn" {
+    let landed = decode("k", blink(), .None)
+    let .Raster { w, h, rgba, size, motion, .. } = move landed else {
+        assert false
+        return
+    }
+    assert w == 1 && h == 1 && size == [1.0f32, 1.0]
+    assert rgba == [255u8, 0, 0, 255]
+    let .Some(m) = move motion else {
+        assert false
+        return
+    }
+    assert m.rest.len() == 1 && m.rest[0] == [0u8, 0, 255, 255]
+    // A delay of nothing is a tenth of a second, as in browsers.
+    assert m.ends == [50_000_000u64, 150_000_000]
+    assert m.plays == .Some(3)
+    assert m.due(0) == (0, .Some(50_000_000))
+    assert m.due(60_000_000) == (1, .Some(150_000_000))
+    assert m.due(160_000_000) == (0, .Some(200_000_000))
+    // After its third play it rests on its last frame.
+    assert m.due(450_000_000) == (1, .None)
+}
+
+/// An icon of two pictures: one of two colours, and one two pixels wide of all of them, whose
+/// mask clears its second pixel.
+priv fn icon_file() -> Vec<u8> {
+    let small: Vec<u8> = []
+    small.push_bytes(b"\x28\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x01\x00\x01\x00\x00\x00\x00\x00")
+    small.resize_u8(40, 0)
+    small.push_bytes(b"\x00\x00\x00\x00\xff\xff\xff\x00")
+    small.push_bytes(b"\x80\x00\x00\x00\x00\x00\x00\x00")
+    let large: Vec<u8> = []
+    large.push_bytes(b"\x28\x00\x00\x00\x02\x00\x00\x00\x02\x00\x00\x00\x01\x00\x20\x00\x00\x00\x00\x00")
+    large.resize_u8(40, 0)
+    // Blue, green, red and alpha: a red pixel, then a green one half clear.
+    large.push_bytes(b"\x00\x00\xff\xff\x00\xff\x00\x80")
+    large.push_bytes(b"\x40\x00\x00\x00")
+    let file: Vec<u8> = []
+    file.push_bytes(b"\x00\x00\x01\x00\x02\x00")
+    file.push_bytes(b"\x01\x01\x02\x00\x01\x00\x01\x00")
+    file.push_bytes([small.len().to_u8(), 0, 0, 0, 38, 0, 0, 0])
+    file.push_bytes(b"\x02\x01\x00\x00\x01\x00\x20\x00")
+    file.push_bytes([large.len().to_u8(), 0, 0, 0, (38 + small.len()).to_u8(), 0, 0, 0])
+    file.push_bytes(small)
+    file.push_bytes(large)
+    file
+}
+
+test "an icon gives its picture of the most colours, cleared where its mask says" {
+    let landed = decode("k", icon_file(), .None)
+    assert landed is .Raster { w: 2, h: 1, rgba, size, motion: .None, .. } && rgba == [255u8, 0, 0, 255, 0, 255, 0, 0] && size == [2.0f32, 1.0]
+    // One cut short is no picture.
+    let file = icon_file()
+    assert decode("k", file[..file.len() - 9], .None) is .Failed(_, why) && why == "ICO: ICO entry payload out of bounds"
+}
+
+test "a kind of picture the Rust app doesn't read is refused" {
+    let ppm: Vec<u8> = []
+    ppm.push_bytes(b"P6\n1 1\n255\n\xff\x00\x00")
+    assert decode("k", ppm, .None) is .Failed(_, why) && why == "unsupported image format"
+    assert decode("k", b"not a picture at all", .None) is .Failed(_, why) && why == "unsupported image format"
+    // And a PNG is read.
+    assert decode("k", two_dots(), .None) is .Raster { w: 2, h: 1, .. }
+}
