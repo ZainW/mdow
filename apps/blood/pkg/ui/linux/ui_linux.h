@@ -105,6 +105,7 @@ uint64_t blood_ui_take_drop(uint64_t host, uint8_t *out, uint64_t cap);
 void     blood_ui_raise(uint64_t host, const uint8_t *token, uint64_t len);
 uint64_t blood_ui_request_activation_token(uint64_t host);
 uint64_t blood_ui_take_activation_token(uint64_t host, uint8_t *out, uint64_t cap);
+uint64_t blood_ui_set_app_id(const uint8_t *id, uint64_t len);
 uint64_t blood_linux_present(
     uint64_t host,
     const QuadInst *quads, uint64_t quad_count,

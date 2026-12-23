@@ -1,6 +1,7 @@
 /// Mdow's document view: a document's texts, find, and its blocks drawn. See README.md.
 Package {
     name: "reader"
+    entry: "reader.gallery.main"
     test_caps: [.Env, .Fs, .Stdio]
     deps: [
         Dep { name: "data", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }

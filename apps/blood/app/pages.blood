@@ -21,8 +21,22 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mu
             tx.open_url(notion.page_url(id))
         }
         .Rows(act) => if s.place_of(pane) is .Some((ti, pi)) { s.tabs[ti].panes[pi].list.apply(act) }
-        .Selection(act) => s.selection.apply(pane, move act)
+        .Selection(act) => {
+            if act is .Press { .. } { s.focus_pane(pane) }
+            s.selection.apply(pane, move act)
+        }
     }
+}
+
+/// What stands in a pane whose document couldn't be read: why, or how a Notion page is coming.
+pub fn unreadable(g: mdow.Shared, d: reader.LoadedDoc, kind: data.files.ErrorKind, page: reader.Page, p: look.Palette, mut v: ui.View<reader.Msg>) {
+    let .Some(id) = g.notion.page_id(d.path) else { reader.error(kind, d.path, g.home, page, p, mut v); return }
+    let why: reader.Unread = match g.notion.reading(id) {
+        .Loading | .Done => .Loading
+        .Disconnected => .Disconnected
+        .Failed(why) => .Failed(why.clone())
+    }
+    reader.unread(data.files.display_name(d.path), why, page, p, mut v)
 }
 
 /// Reads back what the last frame drew of each pane in front: the rows on screen, their heights,

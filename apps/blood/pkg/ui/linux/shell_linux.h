@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
@@ -326,6 +327,9 @@ UI_LINUX_INTERNAL void     sync_wayland_min_size(LinuxShell *s);
 UI_LINUX_INTERNAL void     teardown_wayland(LinuxShell *s);
 UI_LINUX_INTERNAL bool     open_wayland(LinuxShell *s);
 UI_LINUX_INTERNAL bool     wayland_wait(LinuxShell *s, int timeout);
+UI_LINUX_INTERNAL nfds_t   linux_peers(LinuxShell *s, struct pollfd *fds, int *timeout);
+UI_LINUX_INTERNAL struct pollfd wayland_transfers(LinuxShell *s, uint64_t now, int *timeout);
+UI_LINUX_INTERNAL const char *linux_app_id(void);
 UI_LINUX_INTERNAL void     wayland_dispatch_pending(LinuxShell *s);
 UI_LINUX_INTERNAL void     wayland_request_frame(LinuxShell *s);
 UI_LINUX_INTERNAL void     wayland_drop_frame(LinuxShell *s);

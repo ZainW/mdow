@@ -1249,7 +1249,8 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     if (!s->xdg_top) goto fail;
     xdg_toplevel_add_listener(s->xdg_top, &top_l, s);
     char app_id[256];
-    app_id_of(s->title, app_id, sizeof(app_id));
+    if (linux_app_id()[0]) snprintf(app_id, sizeof(app_id), "%s", linux_app_id());
+    else app_id_of(s->title, app_id, sizeof(app_id));
     xdg_toplevel_set_title(s->xdg_top, s->title);
     if (blood_linux_window_opened) blood_linux_window_opened(s->xdg_top, NULL, 0);
     else xdg_toplevel_set_app_id(s->xdg_top, app_id);
@@ -1307,6 +1308,21 @@ fail:
     return false;
 }
 
+UI_LINUX_INTERNAL struct pollfd wayland_transfers(LinuxShell *s, uint64_t now, int *timeout) {
+    WlClipState *cs = wl_clip_find(s);
+    int drop_fd = cs && cs->drop_offer ? cs->drop_fd : -1;
+    uint64_t deadline = drop_fd >= 0 ? cs->drop_deadline : UINT64_MAX;
+    for (WlActivationRequest *r = s->activation_requests; r; r = r->next) {
+        if (r->deadline < deadline) deadline = r->deadline;
+    }
+    if (deadline != UINT64_MAX) {
+        uint64_t remaining = deadline > now ? deadline - now : 0u;
+        int ms = (int)((remaining + 999999uLL) / 1000000uLL);
+        if (ms < *timeout) *timeout = ms;
+    }
+    return (struct pollfd){ .fd = drop_fd, .events = POLLIN };
+}
+
 // Waits for compositor input; false when the connection is gone and will never answer again.
 UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, int timeout) {
     // Read through prepare_read so no other reader of this display can lose an event.
@@ -1323,25 +1339,13 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, int timeout) {
         }
         wl_events |= POLLOUT;
     }
-    WlClipState *cs = wl_clip_find(s);
-    int drop_fd = cs && cs->drop_offer ? cs->drop_fd : -1;
-    uint64_t now = mono_ns();
-    if (drop_fd >= 0) {
-        uint64_t remaining = cs->drop_deadline > now ? cs->drop_deadline - now : 0u;
-        int ms = (int)((remaining + 999999uLL) / 1000000uLL);
-        if (ms < timeout) timeout = ms;
-    }
-    for (WlActivationRequest *r = s->activation_requests; r; r = r->next) {
-        uint64_t remaining = r->deadline > now ? r->deadline - now : 0u;
-        int ms = (int)((remaining + 999999uLL) / 1000000uLL);
-        if (ms < timeout) timeout = ms;
-    }
-    struct pollfd pfds[3] = {
+    struct pollfd pfds[3u * UI_MAX_WINDOWS] = {
         { .fd = wl_display_get_fd(s->wl_dpy), .events = wl_events },
         { .fd = s->wake_fds[0], .events = POLLIN },
-        { .fd = drop_fd, .events = POLLIN },
+        wayland_transfers(s, mono_ns(), &timeout),
     };
-    int n = poll(pfds, 3u, timeout);
+    nfds_t peers = linux_peers(s, &pfds[3], &timeout);
+    int n = poll(pfds, 3u + peers, timeout);
     if (n < 0) {
         wl_display_cancel_read(s->wl_dpy);
         return errno == EINTR;

@@ -175,7 +175,7 @@ priv fn Runtime.state(r: Runtime, agent: companion.agents.Agent) -> companion.Ag
 priv fn Runtime.available(r: Runtime) -> bool { r.status is .Some(s) && s.availability == .Available }
 
 /// Decides anew when the server has been idle for long enough.
-priv fn Runtime.rest(mut r: Runtime, now: u64) {
+priv fn rest(mut r: Runtime, now: u64) {
     let used = r.server.is_none() || r.seats.any { s => s.visible || s.turn }
     r.idle_at = if used { .None } else { .Some(now + IDLE_TIMEOUT) }
 }
@@ -228,7 +228,7 @@ priv fn World.ensure_client(w: World) -> companion.client.Client
                 r.server = .Some(server.clone())
                 r.stopping = false
                 r.status = .Some(.{ availability: .Available, version: .Some(found.version.clone()) })
-                r.rest(now)
+                rest(mut r, now)
                 w.announce(r, .OpenCode)
             }
             r.ended != id
@@ -297,7 +297,7 @@ priv linear struct Chair {
     priv task: std.tasks.Task<(), std.tasks.NoError>
 }
 
-/// Hands out what comes in: to the actors, and by `on` to the windows.
+/// Hands out what comes in: to the actors, and by [[Teller]] to the windows.
 priv fn World.attend(w: World)
     needs { Teller, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, companion.client.Transport } {
     scope {
@@ -395,7 +395,7 @@ priv fn World.count_turn(w: World, id: u64, turn: bool) needs { std.sys.Clock } 
     let now = std.sys.Clock.now()
     w.runtime.with { mut r =>
         for s in mut r.seats { if s.id == id { s.turn = turn } }
-        r.rest(now)
+        rest(mut r, now)
     }
 }
 
@@ -403,7 +403,7 @@ priv fn World.count_visible(w: World, id: u64, visible: bool) needs { std.sys.Cl
     let now = std.sys.Clock.now()
     w.runtime.with { mut r =>
         for s in mut r.seats { if s.id == id { s.visible = visible } }
-        r.rest(now)
+        rest(mut r, now)
     }
 }
 
@@ -436,7 +436,7 @@ priv fn World.order(w: World, mut chairs: Vec<Chair>, id: u64, move job: compani
             tell(chairs, id, .Shutdown)
             let last = w.runtime.with { mut r =>
                 r.seats.retain { s => s.id != id }
-                r.rest(now)
+                rest(mut r, now)
                 r.seats.is_empty()
             }
             if last {
@@ -979,7 +979,7 @@ priv fn Actor.switch_model(mut a: Actor, w: World, ears: Ears, value: str)
 
 /// "Anthropic", "OpenAI"…: how a model list groups an agent's models.
 priv fn maker(model: str) -> str {
-    let id = companion.outside.lower(model)
+    let id = data.space.lowercase(model)
     if id.starts_with("auto") || id.starts_with("composer") { return "Cursor" }
     if names(id, ["claude", "anthropic", "opus", "sonnet", "haiku", "fable"]) { "Anthropic" }
     else if names(id, ["gpt", "openai", "codex", "o3", "o4"]) { "OpenAI" }

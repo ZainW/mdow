@@ -99,13 +99,21 @@ pub layer Desktop.Live(move env: std.sys.EnvMap): Desktop needs { dbus.Dial, std
     fn pick_folder() -> Vec<str> { pick(desktop.FileDialogOptions { title: "Open Folder" }, true, env) }
 }
 
+/// The desktop couldn't be asked, or wouldn't do it.
+priv struct Unanswered {}
+
 /// What was picked in the system's dialog: nothing if it was cancelled or couldn't be shown.
 priv fn pick(options: desktop.FileDialogOptions, folder: bool, env: std.sys.EnvMap) -> Vec<str>
     needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
     let path = provide { std.sys.Env.Fixed(env.clone()) } {
-        try { if folder { desktop.open_folder(options)? } else { desktop.open_file(options)? } } catch { _ => .None }
+        try { ask(options, folder)? } catch { Unanswered {} => .None }
     }
     if path is .Some(p) { [p] } else { [] }
+}
+
+priv fn ask(options: desktop.FileDialogOptions, folder: bool) -> Option<str>
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { Unanswered } {
+    try { if folder { desktop.open_folder(options)? } else { desktop.open_file(options)? } } catch { _ => fail Unanswered {} }
 }
 
 priv fn open_with_system(what: str) -> bool needs { std.sys.Process } {
@@ -116,9 +124,14 @@ priv fn open_with_system(what: str) -> bool needs { std.sys.Process } {
 priv fn show(path: str, env: std.sys.EnvMap) -> bool
     needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Process } {
     if MAC { return run("/usr/bin/open", ["-R", path.clone()]) }
-    let shown = provide { std.sys.Env.Fixed(env.clone()) } { try { desktop.reveal_path(path)?; true } catch { _ => false } }
+    let shown = provide { std.sys.Env.Fixed(env.clone()) } { try { ask_to_reveal(path)?; true } catch { Unanswered {} => false } }
     if shown { return true }
     open_with_system(data.paths.parent(path) ?? path.clone())
+}
+
+priv fn ask_to_reveal(path: str)
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { Unanswered } {
+    try { desktop.reveal_path(path)? } catch { _ => fail Unanswered {} }
 }
 
 /// Runs a helper and forgets it: nothing to read back, and a failure leaves things as they were.
