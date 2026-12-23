@@ -227,7 +227,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
         .ConnectNotion => {
             mdow.notion_settings.want(mut g)
             s.quick_open = .None
-            if s.sheet != .Some(.Settings) { s.show_sheet(mut g, .Settings) }
+            if s.sheet != .Some(.Settings) { s.run(mut g, .Settings, mut tx) }
         }
         .Settings => s.show_sheet(mut g, .Settings)
         .Shortcuts => s.show_sheet(mut g, .Shortcuts)

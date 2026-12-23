@@ -181,6 +181,10 @@ fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
     if opt.settle {
         let still = false
         for _ in 0..SETTLE {
+            // Time won't take a glide there.
+            if r.desk.find(r.id) is .Some(i) {
+                for t in mut r.desk.windows[i].tabs { for p in mut t.panes { p.list.arrive() } }
+            }
             r.frame(0.0)
             let ready = !r.state().media.loading() && r.later.is_empty()
             if ready && !r.scene.wants_frame_now() { break }

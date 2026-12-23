@@ -2,7 +2,7 @@
 namespace mdow.pages
 
 /// How long the copy button says a block was copied.
-priv const COPIED: f64 = 1.5
+priv const COPIED: f64 = 2.0
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
     match move m {
