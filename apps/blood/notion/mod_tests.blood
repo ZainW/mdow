@@ -126,6 +126,24 @@ test "page_addresses_are_known_and_others_left_alone" {
     ] { assert Link.parse(url).is_none() }
 }
 
+test "a saved page names its tab before the library loads" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let n = scenario(temp.path())
+        let path = n.page_path(PROPOSAL)
+        assert n.title(path) == .Some("Notion page")
+        assert n.title(temp.join("page.md")?).is_none()
+        std.sys.Fs.make_dir_all("${n.root}/$PROPOSAL")?
+        std.sys.write_text(path, "#  A \\*proposal\\* \r\n\n## Details\n")?
+        assert n.title(path) == .Some("A *proposal*")
+        std.sys.write_text(path, "# No newline")?
+        assert n.title(path) == .Some("No newline")
+        std.sys.write_text(path, "## Details\n")?
+        assert n.title(path) == .Some("Notion page")
+    }
+}
+
 test "a_page_is_saved_as_a_document_and_kept_current" {
     provide { std.sys.Host, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
