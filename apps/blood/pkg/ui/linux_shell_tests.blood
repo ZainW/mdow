@@ -154,10 +154,8 @@ test "LinuxShell supports SurfaceMode with Wayland/X11 markers and fail-closed E
     }
 }
 
-test "the checked-in shaders_wgsl.h embeds shaders.wgsl.inc as a NUL-terminated C string, and the WGSL structs keep ui_types.h's fields in order" {
+test "the WGSL structs keep ui_types.h's fields in order" {
     provide { std.sys.FsSys, std.sys.SystemFs } {
-        let hdr: str = std.sys.Fs.read_text("pkg/ui/linux/shaders_wgsl.h")?
-        assert hdr.contains("static const char ui_shaders_wgsl[] = {\n#embed \"shaders.wgsl.inc\" suffix(,)\n    0\n};")
         let wgsl: str = std.sys.Fs.read_text("pkg/ui/linux/shaders.wgsl.inc")?
         let c: str = ui.engine.abi_c_header()
         assert c.contains("typedef struct QuadInst {\n    blood_f32x4 rect;\n    blood_f32x4 clip;\n    uint32_t kind;\n    uint32_t flags;\n    blood_f16x4 radii;\n    blood_f16x4 border;\n    blood_f16x4 fill;\n    blood_f16x4 second_ink;\n    blood_f16x4 shadow;\n}")
@@ -429,7 +427,7 @@ test "W1-A: shell_linux.c eliminates raw pointer casts, gates off UI_CAP_A11Y, c
         assert h.contains("%0x6fff4c04")
         for opt in [
             "optional=wayland-client", "optional=xkbcommon", "optional=xcb", "optional=xcb-randr",
-            "optional=wgpu_native", "optional=harfbuzz", "optional=fontconfig", "optional=freetype",
+            "optional=harfbuzz", "optional=fontconfig", "optional=freetype",
         ] {
             assert pkg.contains(opt)
         }

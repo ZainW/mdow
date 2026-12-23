@@ -1,0 +1,107 @@
+/// Instances, and the adapters they find.
+namespace bgpu_hal
+
+/// A connection to one graphics API. `Instance.close` it last: after its adapters are no longer used and everything
+/// made from them is closed.
+pub enum Instance {
+    Vulkan(bgpu_hal.vulkan.Instance),
+}
+
+/// A GPU, or something that acts like one. It names what the instance found and owns nothing, so there is nothing to
+/// close, but it must not be used after its instance is.
+pub enum Adapter {
+    Vulkan(bgpu_hal.vulkan.Adapter),
+}
+
+/// The back ends of this package. `Instance.init` fails with those that this system does not have.
+pub fn backends() -> [Backend; 1] { [.Vulkan] }
+
+pub fn Instance.init(backend: Backend, desc: InstanceDescriptor) -> Instance needs { Gpu, std.Log } fails { InstanceError } {
+    match backend {
+        .Vulkan => .Vulkan(bgpu_hal.vulkan.Instance.init(desc, bgpu_hal.vulkan.Additions {})?),
+    }
+}
+
+pub fn Instance.close(move i: Instance) needs { Gpu } {
+    match move i {
+        .Vulkan(v) => bgpu_hal.vulkan.Instance.close(move v),
+    }
+}
+
+pub fn Instance.backend(i: Instance) -> Backend {
+    match i {
+        .Vulkan(_) => .Vulkan,
+    }
+}
+
+/// The display and the window must live as long as the surface.
+pub fn Instance.create_surface(i: Instance, display: RawDisplayHandle, window: RawWindowHandle) -> Surface needs { Gpu, std.Log } fails { InstanceError } {
+    match i {
+        .Vulkan(v) => Surface.from_vulkan(v.create_surface(display, window)?),
+    }
+}
+
+/// The adapters, in no order of preference. `surface_hint` helps back ends that can only find those of one surface.
+pub fn Instance.enumerate_adapters(i: Instance, _surface_hint: Option<view Surface>) -> Vec<ExposedAdapter> needs { Gpu, std.Log } {
+    match i {
+        .Vulkan(v) => v.enumerate_adapters(),
+    }
+}
+
+pub fn Adapter.backend(a: Adapter) -> Backend {
+    match a {
+        .Vulkan(_) => .Vulkan,
+    }
+}
+
+/// Opens a device with one queue of family `queue_family`, an index into `AdapterInfo.queue_families`.
+///
+/// `features` and `limits` must be within what the adapter exposed.
+pub fn Adapter.open(a: Adapter, features: bgpu_types.Features, limits: bgpu_types.Limits, memory_hints: bgpu_types.MemoryHints, queue_family: u32) -> OpenDevice needs { Gpu, std.Log } fails { DeviceError } {
+    match a {
+        .Vulkan(v) => v.open(features, limits, memory_hints, queue_family, bgpu_hal.vulkan.Additions {})?,
+    }
+}
+
+/// `TextureFormatCapabilities` bits: what textures of `format` can be used for.
+pub fn Adapter.texture_format_capabilities(a: Adapter, format: bgpu_types.TextureFormat) -> u32 needs { Gpu } {
+    match a {
+        .Vulkan(v) => v.texture_format_capabilities(format),
+    }
+}
+
+/// `.None` if the adapter cannot present to `surface`.
+pub fn Adapter.surface_capabilities(a: Adapter, surface: Surface) -> Option<SurfaceCapabilities> needs { Gpu, std.Log } {
+    match a {
+        .Vulkan(v) => v.surface_capabilities(surface.vulkan[0]),
+    }
+}
+
+/// What the system says now of the display `surface` is on. `.None` if it says nothing.
+pub fn Adapter.surface_display_hdr_info(a: Adapter, surface: Surface) -> Option<bgpu_types.DisplayHdrInfo> needs { Gpu, std.Log } {
+    match a {
+        .Vulkan(v) => v.surface_display_hdr_info(surface.vulkan[0]),
+    }
+}
+
+/// The time, on the clock that presentation statistics use.
+pub fn Adapter.get_presentation_timestamp(a: Adapter) -> bgpu_types.PresentationTimestamp needs { Gpu } {
+    match a {
+        .Vulkan(v) => v.get_presentation_timestamp(),
+    }
+}
+
+/// `BufferUses` bits the hardware orders by itself: while a buffer stays in one of these, uses of it need no barrier
+/// between them.
+pub fn Adapter.get_ordered_buffer_usages(a: Adapter) -> u16 {
+    match a {
+        .Vulkan(_) => bgpu_types.BufferUses.INCLUSIVE | bgpu_types.BufferUses.MAP_WRITE,
+    }
+}
+
+/// `TextureUses` bits the hardware orders by itself, as for buffers.
+pub fn Adapter.get_ordered_texture_usages(a: Adapter) -> u32 {
+    match a {
+        .Vulkan(_) => bgpu_types.TextureUses.INCLUSIVE,
+    }
+}

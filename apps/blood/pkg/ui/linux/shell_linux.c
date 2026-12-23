@@ -1721,7 +1721,7 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
     if (save_png && s->kind == UI_SURFACE_HEADLESS && s->gpu && !s->headless_daemon && s->png_path) {
         bool ok = ui_gpu_save_png(s->gpu, s->png_path);
         printf("saved PNG: %s (%s)\n", s->png_path, ok ? "ok" : "FAILED");
-        printf("ui headless run (Blood + owned wgpu-native Vulkan + FreeType R8 atlas):\n");
+        printf("ui headless run (Blood + owned bgpu Vulkan + FreeType R8 atlas):\n");
         printf("  last frame: %u quads, %u text runs, %u strokes, %u images, viewport %ux%u@%.0fx\n",
                s->last_quads, s->last_runs, s->last_strokes, s->last_images, s->w_pt, s->h_pt, (double)s->scale);
         printf("  frames: %u paint, %u relayout, %u rebuild\n", s->paint_n, s->relayout_n, s->rebuild_n);

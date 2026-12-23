@@ -1,8 +1,8 @@
-// Owned wgpu-native (Vulkan) renderer for ui on Linux (pkg/ui/linux/wgpu_linux.c): 80-byte
+// Owned WebGPU (Vulkan) renderer for ui on Linux (pkg/ui/linux/wgpu_linux.c): 80-byte
 // QuadInst, 64-byte ImageInst, 64-byte StrokeInst and 32-byte GlyphInst as instanced draws through
 // shaders.wgsl.inc, in unified banded layer order (base then overlay; within each ascending draw
 // band: quads, tris, images, strokes, glyphs), into a Vulkan swapchain or,
-// offscreen target it can write out as a PNG. Built against wgpu-native v29 (webgpu.h + wgpu.h).
+// offscreen target it can write out as a PNG. Written against webgpu.h, which pkg/bgpu-native answers.
 #define _POSIX_C_SOURCE 200809L
 #include "ui_linux.h"
 #include "../ui_ime.h"
@@ -28,7 +28,6 @@ static void ui_measure_open(void);
 #endif
 
 #if UI_LINUX_HAS_WGPU
-UI_LINUX_DEP_LIB("wgpu_native");
 #include <dirent.h>
 #include <dlfcn.h>
 #include <math.h>
@@ -40,11 +39,10 @@ UI_LINUX_DEP_LIB("wgpu_native");
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include <webgpu/webgpu.h>
-#include <webgpu/wgpu.h>
+#include "../../bgpu-native/include/webgpu/wgpu.h"
 
-// C23 embeds shaders.wgsl.inc as the NUL-terminated ui_shaders_wgsl array.
-#include "shaders_wgsl.h"
+// Made from shaders.wgsl.inc by `blood run shaders.main`: a module to each entry point.
+#include "shaders_spirv.h"
 #include "../ui_clips.h"
 
 #define MAX_QUADS       4096u
@@ -166,10 +164,6 @@ struct UiGpu {
     bool                backed;
 };
 
-static WGPUStringView sv(const char *s) {
-    return (WGPUStringView){ .data = s, .length = s ? strlen(s) : 0 };
-}
-
 static uint64_t now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -279,44 +273,22 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
     map_wait_release(w);
 }
 
-// The part of shaders.wgsl.inc under "// part: NAME", or what's above them all for no name.
-static WGPUStringView shader_part(const char *name) {
-    static const char mark[] = "\n// part: ";
-    const char *at = ui_shaders_wgsl, *next = strstr(at, mark);
-    while (name && next) {
-        at = next + sizeof(mark) - 1u;
-        size_t n = strlen(name);
-        next = strstr(at, mark);
-        if (strncmp(at, name, n) == 0 && at[n] == '\n') { at += n; break; }
-    }
-    return (WGPUStringView){ .data = at, .length = next ? (size_t)(next - at) : strlen(at) };
-}
+typedef struct { const uint32_t *code; uint32_t words; } Shader;
+#define SHADER(name) { spirv_##name, sizeof(spirv_##name) / sizeof(uint32_t) }
 
-// A module of the common part and up to two more: checking the whole file takes the card's thread
-// longer than anything else that's ours.
-static WGPUShaderModule make_module(UiGpu *g, const char *part, const char *more) {
-    const char *names[3] = { NULL, part, more };
-    char *code = malloc(sizeof(ui_shaders_wgsl));
-    if (!code) return NULL;
-    size_t len = 0;
-    for (size_t i = 0; i < 3u && (i == 0 || names[i]); i++) {
-        WGPUStringView p = shader_part(names[i]);
-        memcpy(code + len, p.data, p.length);
-        len += p.length;
-    }
-    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-    wgsl.code = (WGPUStringView){ .data = code, .length = len };
+static WGPUShaderModule make_module(UiGpu *g, Shader from) {
+    WGPUShaderSourceSPIRV spirv = WGPU_SHADER_SOURCE_SPIRV_INIT;
+    spirv.code = from.code;
+    spirv.codeSize = from.words;
     WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-    smd.nextInChain = &wgsl.chain;
-    WGPUShaderModule m = wgpuDeviceCreateShaderModule(g->device, &smd);
-    free(code);
-    return m;
+    smd.nextInChain = &spirv.chain;
+    return wgpuDeviceCreateShaderModule(g->device, &smd);
 }
 
 // Everything is blended premultiplied source-over, as metal_mac.m does, but a hole ('src' zero),
 // which only takes away.
-static WGPURenderPipeline make_pso(UiGpu *g, WGPUShaderModule m, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendFactor src) {
-    if (!m) return NULL;
+static WGPURenderPipeline make_pso(UiGpu *g, WGPUShaderModule vs, WGPUShaderModule fs, WGPUPipelineLayout pl, WGPUBlendFactor src) {
+    if (!vs || !fs) return NULL;
     WGPUBlendComponent over = { .operation = WGPUBlendOperation_Add, .srcFactor = src, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha };
     WGPUBlendState blend = { .color = over, .alpha = over };
     WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
@@ -324,14 +296,12 @@ static WGPURenderPipeline make_pso(UiGpu *g, WGPUShaderModule m, WGPUPipelineLay
     target.blend = &blend;
     target.writeMask = WGPUColorWriteMask_All;
     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
-    frag.module = m;
-    frag.entryPoint = sv(fs);
+    frag.module = fs;
     frag.targetCount = 1;
     frag.targets = &target;
     WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = pl;
-    desc.vertex.module = m;
-    desc.vertex.entryPoint = sv(vs);
+    desc.vertex.module = vs;
     desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
     desc.primitive.cullMode = WGPUCullMode_None;
     desc.multisample.count = 1;
@@ -345,20 +315,20 @@ static WGPURenderPipeline make_pso(UiGpu *g, WGPUShaderModule m, WGPUPipelineLay
 static WGPURenderPipeline pipeline(UiGpu *g, DrawKind kind) {
     WGPURenderPipeline *p = &g->psos[kind];
     if (*p || g->pso_failed[kind]) return *p;
-    static const struct { const char *part, *more, *vs, *fs; } of[DRAW_KINDS] = {
-        [DRAW_QUADS] = { "quad", NULL, "quad_vs", "quad_fs" },
-        [DRAW_HOLES] = { "quad", "hole", "quad_vs", "vibrancy_fs" },
-        [DRAW_TRIS] = { "triangle", NULL, "tri_vs", "tri_fs" },
-        [DRAW_IMAGES] = { "image", NULL, "image_vs", "image_fs" },
-        [DRAW_STROKES] = { "stroke", NULL, "stroke_vs", "stroke_fs" },
-        [DRAW_GLYPHS] = { "glyph", NULL, "glyph_vs", "glyph_fs" },
+    static const struct { Shader vs, fs; } of[DRAW_KINDS] = {
+        [DRAW_QUADS] = { SHADER(quad_vs), SHADER(quad_fs) },
+        [DRAW_HOLES] = { SHADER(quad_vs), SHADER(vibrancy_fs) },
+        [DRAW_TRIS] = { SHADER(tri_vs), SHADER(tri_fs) },
+        [DRAW_IMAGES] = { SHADER(image_vs), SHADER(image_fs) },
+        [DRAW_STROKES] = { SHADER(stroke_vs), SHADER(stroke_fs) },
+        [DRAW_GLYPHS] = { SHADER(glyph_vs), SHADER(glyph_fs) },
     };
-    WGPUShaderModule m = make_module(g, of[kind].part, of[kind].more);
-    *p = make_pso(g, m, kind == DRAW_IMAGES ? g->image_pl : g->frame_pl, of[kind].vs, of[kind].fs,
-        kind == DRAW_HOLES ? WGPUBlendFactor_Zero : WGPUBlendFactor_One);
-    if (m) wgpuShaderModuleRelease(m);
+    WGPUShaderModule vs = make_module(g, of[kind].vs), fs = make_module(g, of[kind].fs);
+    *p = make_pso(g, vs, fs, kind == DRAW_IMAGES ? g->image_pl : g->frame_pl, kind == DRAW_HOLES ? WGPUBlendFactor_Zero : WGPUBlendFactor_One);
+    if (vs) wgpuShaderModuleRelease(vs);
+    if (fs) wgpuShaderModuleRelease(fs);
     g->pso_failed[kind] = !*p;
-    if (!*p) fprintf(stderr, "ui wgpu: could not make the pipeline of %s\n", of[kind].fs);
+    if (!*p) fprintf(stderr, "ui wgpu: could not make pipeline %d\n", (int)kind);
     return *p;
 }
 
@@ -485,12 +455,7 @@ static bool make_pipelines(UiGpu *g) {
     g->image_pl = wgpuDeviceCreatePipelineLayout(g->device, &pld);
     if (!g->frame_pl || !g->image_pl) return false;
 
-    // Both in one module: what they share is checked once.
-    WGPUShaderModule m = make_module(g, "quad", "glyph");
-    g->psos[DRAW_QUADS] = make_pso(g, m, g->frame_pl, "quad_vs", "quad_fs", WGPUBlendFactor_One);
-    g->psos[DRAW_GLYPHS] = make_pso(g, m, g->frame_pl, "glyph_vs", "glyph_fs", WGPUBlendFactor_One);
-    if (m) wgpuShaderModuleRelease(m);
-    return g->psos[DRAW_QUADS] && g->psos[DRAW_GLYPHS];
+    return pipeline(g, DRAW_QUADS) && pipeline(g, DRAW_GLYPHS);
 }
 
 static bool make_resources(UiGpu *g) {

@@ -1,0 +1,21 @@
+/// `bgpu-native`: the part of `webgpu.h` that Mdow's renderer calls, over `bgpu` instead of `wgpu-native`. native.c has
+/// the names and structures of C, native.blood the calls.
+Package {
+    name: "bgpu_native"
+    src: "."
+    deps: [
+        Dep { name: "bgpu", allow_ffi: true }
+        Dep { name: "bgpu_core", allow_ffi: true }
+        Dep { name: "bgpu_hal", allow_ffi: true }
+        Dep { name: "bgpu_types" }
+    ]
+    caps: []
+    ffi: Ffi {
+        symbols: ["bgpu_native_*"]
+        linux: Link {
+            c_sources: ["native.c"]
+            include_dirs: ["include"]
+            c_flags: ["-std=c23"]
+        }
+    }
+}

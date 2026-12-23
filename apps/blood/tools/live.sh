@@ -16,6 +16,6 @@ WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c "$work/sway.cfg" > "$out
 sway=$!
 trap 'kill $sway 2>/dev/null || true; wait $sway 2>/dev/null || true; rm -rf "$work"' EXIT
 i=0; while [ $i -lt 40 ] && [ ! -S "$XDG_RUNTIME_DIR/wayland-1" ]; do sleep 0.1; i=$((i + 1)); done
-export WAYLAND_DISPLAY=wayland-1 LD_LIBRARY_PATH="$here/bin/lib" app="${MDOW_APP:-$here/bin/mdow}" out
+export WAYLAND_DISPLAY=wayland-1 app="${MDOW_APP:-$here/bin/mdow}" out
 SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock); export SWAYSOCK
 cd "$here/parity/docs"; sh -eu "$script"

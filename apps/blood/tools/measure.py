@@ -66,7 +66,6 @@ class Sway:
             time.sleep(0.05)
         env["WAYLAND_DISPLAY"] = "wayland-1"
         env["SWAYSOCK"] = str(next(run.glob("sway-ipc.*")))
-        env["LD_LIBRARY_PATH"] = str(HERE / "bin/lib")
         return self
 
     def __exit__(self, *_):
@@ -295,17 +294,14 @@ def stripped_bytes(path, *flags):
 def size():
     got = {}
     for app, path in APPS.items():
-        needs = subprocess.run(["ldd", path], capture_output=True, text=True, env=os.environ | {"LD_LIBRARY_PATH": str(HERE / "bin/lib")}).stdout
+        needs = subprocess.run(["ldd", path], capture_output=True, text=True).stdout
         got[app] = {"bytes": path.stat().st_size, "stripped_bytes": stripped_bytes(path), "libraries": len(needs.splitlines())}
-    libwgpu = HERE / "bin/lib/libwgpu_native.so"
     blood = got["blood"]
-    blood["libwgpu_native_bytes"] = libwgpu.stat().st_size
-    # tools/install.sh strips the GPU library and adds the math font and its licence.
-    blood["installed_libwgpu_bytes"] = stripped_bytes(libwgpu, "--strip-unneeded")
+    # tools/install.sh adds the math font and its licence.
     assets = [f for f in (HERE / "kit/assets").rglob("*") if f.is_file()]
     assets.extend(HERE / "media/assets" / name for name in ("STIXTwoMath-Regular.otf", "STIXTwoMath-OFL.txt"))
     blood["assets_bytes"] = sum(f.stat().st_size for f in assets)
-    blood["payload_bytes"] = blood["bytes"] + blood["installed_libwgpu_bytes"] + blood["assets_bytes"]
+    blood["payload_bytes"] = blood["bytes"] + blood["assets_bytes"]
     got["rust"]["payload_bytes"] = got["rust"]["bytes"]
     got["rust"]["crates"] = (RUST / "Cargo.lock").read_text().count("[[package]]")
     own = ["app", "companion", "data", "doc", "kit", "look", "media", "notion", "reader"]

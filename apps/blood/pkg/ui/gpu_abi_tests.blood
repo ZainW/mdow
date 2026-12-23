@@ -138,8 +138,7 @@ test "C23 embeds the shader sources byte-for-byte with one trailing NUL" {
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let dir = std.sys.Fs.read_text("pkg/ui/mac/ui_types.metal.inc")?
         let metal = std.sys.Fs.read_text("pkg/ui/mac/shaders.metal.inc")?
-        let wgsl = std.sys.Fs.read_text("pkg/ui/linux/shaders.wgsl.inc")?
-        let source: str = "#include <stdio.h>\n#ifdef _WIN32\n#include <fcntl.h>\n#include <io.h>\n#endif\n#include \"pkg/ui/mac/shaders_msl.h\"\n#include \"pkg/ui/linux/shaders_wgsl.h\"\nint main(void) {\n#ifdef _WIN32\n    _setmode(_fileno(stdout), _O_BINARY);\n#endif\n    if (ui_shaders_msl[sizeof(ui_shaders_msl)-1] || ui_shaders_wgsl[sizeof(ui_shaders_wgsl)-1]) return 1;\n    fwrite(ui_shaders_msl, 1, sizeof(ui_shaders_msl)-1, stdout);\n    fwrite(ui_shaders_wgsl, 1, sizeof(ui_shaders_wgsl)-1, stdout);\n    return 0;\n}\n"
+        let source: str = "#include <stdio.h>\n#ifdef _WIN32\n#include <fcntl.h>\n#include <io.h>\n#endif\n#include \"pkg/ui/mac/shaders_msl.h\"\nint main(void) {\n#ifdef _WIN32\n    _setmode(_fileno(stdout), _O_BINARY);\n#endif\n    if (ui_shaders_msl[sizeof(ui_shaders_msl)-1]) return 1;\n    fwrite(ui_shaders_msl, 1, sizeof(ui_shaders_msl)-1, stdout);\n    return 0;\n}\n"
         let td = std.r#test.TempDir.with_prefix("ui_shader_embed")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = td.join("ui_shader_embed_test.c")?
@@ -152,7 +151,7 @@ test "C23 embeds the shader sources byte-for-byte with one trailing NUL" {
         let built = std.sys.Process.run(cmd)?
         assert built.status is std.sys.Exit.Code { code: 0 }
         let ran = std.sys.Process.run(std.sys.command(bin))?
-        assert ran.stdout == dir.concat(metal).concat(wgsl)
+        assert ran.stdout == dir.concat(metal)
         assert ran.status is std.sys.Exit.Code { code: 0 }
     }
 }
