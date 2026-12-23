@@ -51,9 +51,9 @@ pub fn Pictures.keep(mut p: kit.Pictures, keep: |str| -> bool) {
     while i < p.all.len() { if keep(p.all[i].key) { i += 1 } else { let key = p.all[i].key.clone(); p.drop(key) } }
 }
 
-/// Uploads what is new to the window and frees what is gone. Cheap when nothing changed.
-pub fn Pictures.sync(mut p: kit.Pictures, mut sh: ui.Window) needs { ui.WindowHost } {
-    if !p.dirty { return }
+/// Uploads what is new to the window and frees what is gone. Cheap when nothing changed, and says whether anything did.
+pub fn Pictures.sync(mut p: kit.Pictures, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    if !p.dirty { return false }
     p.dirty = false
     for id in std.mem.take(mut p.old) { sh.release_image(id) }
     for q in mut p.all {
@@ -62,12 +62,13 @@ pub fn Pictures.sync(mut p: kit.Pictures, mut sh: ui.Window) needs { ui.WindowHo
         // The window has its own copy.
         q.rgba = std.bytes.Bytes.new()
     }
+    true
 }
 
 /// Frees them all, before the window closes.
 pub fn Pictures.close(mut p: kit.Pictures, mut sh: ui.Window) needs { ui.WindowHost } {
     p.keep({ _ => false })
-    p.sync(mut sh)
+    let _ = p.sync(mut sh)
 }
 
 /// Picture `key` as a view draws it: `ui.ImageId.none()` until it is uploaded.

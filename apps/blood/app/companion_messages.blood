@@ -460,7 +460,7 @@ priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut p
             }
             match m.parts[i] {
                 .Text(t) => if !data.space.trim(t).is_empty() && s.companion_panel.replies.get_view(reply_key(m.id, i)) is .Some(r) {
-                    v.col("companion-reply-${m.id}-$i", ui.Box { w: .Fixed(k.width) }) { mut v => mdow.companion_reply.draw(r, p, k.width, mut pen, l, mut v) }
+                    v.col("companion-reply-${m.id}-$i", ui.Box { w: .Fixed(k.width) }) { mut v => mdow.companion_reply.draw(r, mdow.companion_reply.Look { p, pictures: s.companion_panel.pictures }, k.width, mut pen, l, mut v) }
                 }
                 .Change(ch) => change_card(s, ch, k, mut pen, l, mut v)
                 .Status(t) => note("companion-status-${m.id}-$i", kit.companion.icons.BANG, t, p, k.width, mut v)

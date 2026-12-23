@@ -62,6 +62,8 @@ pub struct Panel {
     /// Replies and edits as they were last read, by message and part, and by card and file.
     pub replies: Map<str, mdow.companion_reply.Reply> = Map.new<str, mdow.companion_reply.Reply>()
     pub diffs: Map<str, Diffed> = Map.new<str, Diffed>()
+    /// The glyph for a reply's pictures, once there is one.
+    pub pictures: kit.Pictures = kit.Pictures {}
     names: Vec<u32> = []
     version: u64 = 0
 }
@@ -295,7 +297,9 @@ priv fn read(mut panel: Panel, c: companion.Companion) -> bool {
                     let live = m.status == .Some(.Streaming) && i + 1 == m.parts.len()
                     let key = mdow.companion_messages.reply_key(m.id, i)
                     if panel.replies.get_view(key) is .Some(r) && r.is_of(t, live) { continue }
-                    let _ = panel.replies.insert(move key, mdow.companion_reply.read(t, live))
+                    let reply = mdow.companion_reply.read(t, live)
+                    if reply.has_picture() { panel.pictures.keep_broken() }
+                    let _ = panel.replies.insert(move key, move reply)
                     changed = true
                 }
                 .Change(ch) => for f in ch.files {

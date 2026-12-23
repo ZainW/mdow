@@ -18,6 +18,8 @@ priv enum Block {
     Quote(Vec<Block>)
     List { ordered: bool, start: u64, items: Vec<Item> }
     Table { aligns: Vec<doc.Align>, rows: Vec<Vec<reader.inline.Flat>>, columns: u64, headed: bool }
+    /// What a picture shows: a reply's are never fetched, so its words stand beside a glyph.
+    Picture(str)
     Rule
 }
 
@@ -44,7 +46,8 @@ pub fn read(markdown: str, live: bool) -> Reply {
 pub fn Reply.is_of(r: Reply, markdown: str, live: bool) -> bool { r.len == markdown.len() && r.live == live }
 
 fn words(inlines: [doc.Inline], weight: f32) -> reader.inline.Flat {
-    let f = reader.inline.flatten(inlines, reader.inline.InlineStyle { size: SIZE, base_weight: weight })
+    let st = reader.inline.InlineStyle { size: SIZE, base_weight: weight }
+    let f = if pictured(inlines) { reader.inline.flatten(unpictured(inlines), st) } else { reader.inline.flatten(inlines, st) }
     // Code in a link is drawn as the link's words are, with no box and no room about it.
     for i in 0..f.spans.len() {
         let s = f.spans[i]
@@ -96,7 +99,7 @@ priv fn blocks_of(list: [doc.Block]) -> Vec<Block> {
 /// are one here; what only a document has a look for reads as the text it holds.
 priv fn add(b: doc.Block, mut out: Vec<Block>) {
     match b {
-        .Paragraph(inlines) => out.push(.Words(words(inlines, 400.0)))
+        .Paragraph(inlines) => paragraph(inlines, mut out)
         .Heading { level, inlines, .. } => out.push(.Heading(level, words(inlines, 600.0)))
         .Code(chunk) => if chunk.part is .Whole | .First { out.push(code(chunk.source.lang, chunk.source.text)) }
         .Mermaid(src) => out.push(code("mermaid", src))
@@ -126,7 +129,14 @@ priv fn add(b: doc.Block, mut out: Vec<Block>) {
             for r in t.rows { rows.push(cells(r, columns, 400.0)) }
             out.push(.Table { aligns: t.aligns.clone(), rows: move rows, columns, headed: !t.head.is_empty() })
         }
-        .Images(images) => { for i in images { out.push(.Words(said(reader.label(i.alt)))) } }
+        .Images(images) => {
+            let line: Vec<doc.Inline> = []
+            for i in images {
+                if !line.is_empty() { line.push(.Text(" ")) }
+                line.push(if i.link is .Some(url) { .Link { url: url.clone(), children: [.Text(i.alt.clone())] } } else { .Image { src: i.src.clone(), alt: i.alt.clone() } })
+            }
+            paragraph(line, mut out)
+        }
         .Rule => out.push(.Rule)
         .Details { summary, blocks, .. } => {
             out.push(.Heading(3, words(summary, 600.0)))
@@ -144,6 +154,74 @@ priv fn add(b: doc.Block, mut out: Vec<Block>) {
             out.push(.List { ordered: true, start: 1, items: move items })
         }
     }
+}
+
+/// A paragraph, or several with the pictures between them. A picture in a link or emphasis is its words,
+/// and so is one still arriving.
+priv fn paragraph(inlines: [doc.Inline], mut out: Vec<Block>) {
+    let from: u64 = 0
+    for i in 0..inlines.len() {
+        let .Image { src, alt } = inlines[i] else { continue }
+        if src is .Missing { continue }
+        words_before(inlines[from..i], mut out)
+        out.push(.Picture(alt.clone()))
+        from = i + 1
+    }
+    if from == 0 { out.push(.Words(words(inlines, 400.0))) } else { words_before(inlines[from..], mut out) }
+}
+
+priv fn words_before(inlines: [doc.Inline], mut out: Vec<Block>) {
+    if inlines.is_empty() { return }
+    let f = words(inlines, 400.0)
+    if !data.space.trim(f.text).is_empty() { out.push(.Words(move f)) }
+}
+
+/// Whether there's a picture among `list` or inside one of them.
+priv fn pictured(list: [doc.Inline]) -> bool {
+    for i in list {
+        let has = match i {
+            .Image { .. } => true
+            .Strong(c) | .Emph(c) | .Strike(c) | .Underline(c) | .Mark(c) | .Sup(c) | .Sub(c) | .Link { children: c, .. } => pictured(c)
+            _ => false
+        }
+        if has { return true }
+    }
+    false
+}
+
+/// `list` with the words of its pictures in their place.
+priv fn unpictured(list: [doc.Inline]) -> Vec<doc.Inline> {
+    let out: Vec<doc.Inline> = []
+    for i in list {
+        out.push(match i {
+            .Image { alt, .. } => .Text(alt.clone())
+            .Strong(c) => .Strong(unpictured(c))
+            .Emph(c) => .Emph(unpictured(c))
+            .Strike(c) => .Strike(unpictured(c))
+            .Underline(c) => .Underline(unpictured(c))
+            .Mark(c) => .Mark(unpictured(c))
+            .Sup(c) => .Sup(unpictured(c))
+            .Sub(c) => .Sub(unpictured(c))
+            .Link { url, children } => .Link { url: url.clone(), children: unpictured(children) }
+            _ => i.clone()
+        })
+    }
+    out
+}
+
+/// Whether the reply has a picture, whose glyph the window then needs.
+pub fn Reply.has_picture(r: Reply) -> bool { picture_in(r.blocks) }
+
+priv fn picture_in(list: [Block]) -> bool {
+    for b in list {
+        match b {
+            .Picture(alt) => if !alt.is_empty() { return true }
+            .Quote(inner) => if picture_in(inner) { return true }
+            .List { items, .. } => { for i in items { if picture_in(i.blocks) { return true } } }
+            _ => {}
+        }
+    }
+    false
 }
 
 priv fn cells(row: [Vec<doc.Inline>], columns: u64, weight: f32) -> Vec<reader.inline.Flat> {
@@ -259,7 +337,7 @@ priv fn pieces_in(list: [Block], mut out: Vec<kit.Piece>) {
             .Quote(inner) => pieces_in(inner, mut out)
             .List { items, .. } => { for i in items { pieces_in(i.blocks, mut out) } }
             .Table { rows, .. } => { for r in rows { for i in 0..r.len() { out.push(piece(r[i], i > 0)) } } }
-            .Rule => {}
+            .Picture(_) | .Rule => {}
         }
     }
 }
@@ -275,6 +353,7 @@ priv fn space(b: Block, i: u64, item: bool) -> (f32, f32) {
         .List { .. } => if item { (4.0, 4.0) } else { (8.0, 12.0) }
         .Quote(_) => (16.0, 16.0)
         .Rule => (32.0, 32.0)
+        .Picture(_) => (24.0, 24.0)
         .Table { .. } => (12.0, 16.0)
     }
 }
@@ -308,22 +387,26 @@ priv fn item_gap(items: [Item], k: u64) -> f32 {
     std.num.max<f32>(ITEM_GAP, std.num.max<f32>(under_item(items[k - 1]), first))
 }
 
-pub fn draw(r: Reply, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
-    draw_in(r.blocks, p, width, false, mut pen, l, mut v)
+/// What a reply is drawn with: the colours, and the pictures that have the glyph for its own.
+pub struct Look { pub p: look.Palette, pub pictures: view kit.Pictures }
+
+pub fn draw(r: Reply, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    draw_in(r.blocks, k, width, false, mut pen, l, mut v)
 }
 
-priv fn draw_in(list: [Block], p: look.Palette, width: f32, item: bool, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn draw_in(list: [Block], k: Look, width: f32, item: bool, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let below: f32 = 0.0
     for i in 0..list.len() {
         // Right under a heading only what stands apart by itself keeps its own space.
-        let close = i > 0 && list[i - 1] is .Heading(_, _) && !(list[i] is .Heading(_, _) | .Rule)
+        let close = i > 0 && list[i - 1] is .Heading(_, _) && !(list[i] is .Heading(_, _) | .Rule | .Picture(_))
         let gap = if i == 0 { 0.0 } else if close { below } else { std.num.max<f32>(below, over(list[i], i, item)) }
         below = under(list[i], i, item)
-        v.col_ix(i, ui.Box { w: .Fixed(width), pad: ui.Insets { top: gap } }) { mut v => block(list[i], p, width, mut pen, l, mut v) }
+        v.col_ix(i, ui.Box { w: .Fixed(width), pad: ui.Insets { top: gap } }) { mut v => block(list[i], k, width, mut pen, l, mut v) }
     }
 }
 
-priv fn block(b: Block, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn block(b: Block, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
     match b {
         .Words(f) => text(f, p, kit.serif(SIZE, 400.0).lh_pt(LINE), p.text, width, .Left, mut pen, l, mut v)
         .Heading(level, f) => {
@@ -338,14 +421,15 @@ priv fn block(b: Block, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Ro
                 v.describe(0u8, "blockquote")
                 v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fill, style: bar })
                 v.decorative()
-                v.col("in", ui.Box { pad: ui.Insets { left: 12.0 } }) { mut v => draw_in(inner, p, width - 14.0, false, mut pen, l, mut v) }
+                v.col("in", ui.Box { pad: ui.Insets { left: 12.0 } }) { mut v => draw_in(inner, k, width - 14.0, false, mut pen, l, mut v) }
             }
         }
-        .List { ordered, start, items } => list_of(ordered, start, items, p, width, mut pen, l, mut v)
+        .List { ordered, start, items } => list_of(ordered, start, items, k, width, mut pen, l, mut v)
         .Table { aligns, rows, columns, headed } => table(aligns, rows, columns, headed, p, width, mut pen, l, mut v)
+        .Picture(alt) => if !alt.is_empty() { kit.broken_picture(mut v, k.pictures, "picture", alt, kit.serif(SIZE, 400.0).lh_pt(LINE), p.text, width) }
         .Rule => {
             let line = v.style(ui.Style { bg: .Some(p.line) })
-            v.rect("rule", ui.Box { w: .Fixed(width), h: .Fixed(1.0), style: line })
+            v.rect("rule", ui.Box { w: .Fixed(width), h: .Fixed(0.5), style: line })
             v.decorative()
         }
     }
@@ -406,7 +490,8 @@ priv fn dress(s: reader.inline.Span, p: look.Palette, ty: kit.Type, mut out: kit
     if s.marked { out.bg = p.mark }
 }
 
-priv fn list_of(ordered: bool, start: u64, items: [Item], p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn list_of(ordered: bool, start: u64, items: [Item], k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+    let p = k.p
     let ty = kit.serif(SIZE, 400.0).lh_pt(LINE).tabular()
     let marker = MARKER
     // A number too wide for the marker's column widens it.
@@ -424,7 +509,7 @@ priv fn list_of(ordered: bool, start: u64, items: [Item], p: look.Palette, width
                     kit.line_aligned(mut v, "n", "•", ty, p.secondary, .Fixed(marker), .Center)
                     v.decorative()
                 }
-                v.col("in", ui.Box { w: .Fixed(width - inset) }) { mut v => draw_in(items[i].blocks, p, width - inset, true, mut pen, l, mut v) }
+                v.col("in", ui.Box { w: .Fixed(width - inset) }) { mut v => draw_in(items[i].blocks, k, width - inset, true, mut pen, l, mut v) }
             }
         }
     }
@@ -436,6 +521,7 @@ priv fn said_as(list: [Block]) -> str {
     for b in list {
         let part = match b {
             .Words(f) | .Heading(_, f) => spoken(f)
+            .Picture(alt) => alt.clone()
             .Code { text, .. } => if out.is_empty() { text.clone() } else { "" }
             _ => ""
         }
@@ -534,30 +620,28 @@ priv fn code_lines(src: str, spans: [look.Span], p: look.Palette, ty: kit.Type, 
     }
 }
 
+/// A table as wide as its words are: no cell wraps, and one wider than the reply scrolls sideways, its ends
+/// fading into the panel.
 priv fn table(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], columns: u64, headed: bool, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
-    let lo: Vec<f32> = Vec.filled(columns, 0.0f32)
-    let hi: Vec<f32> = Vec.filled(columns, 0.0f32)
+    let widths: Vec<f32> = Vec.filled(columns, CELL.0 * 2.0)
     for r in 0..rows.len() {
         let ty = cell_type(headed && r == 0)
         for i in 0..columns {
-            let (a, b) = kit.content_widths(mut v, rows[r][i].text, looks(rows[r][i], p, ty, p.text), ty)
-            lo[i] = std.num.max<f32>(lo[i], std.num.min<f32>(a, SIZE * 12.0))
-            hi[i] = std.num.max<f32>(hi[i], b)
+            let across = kit.content_widths(mut v, rows[r][i].text, looks(rows[r][i], p, ty, p.text), ty).1
+            widths[i] = std.num.max<f32>(widths[i], across + CELL.0 * 2.0)
         }
     }
-    for i in 0..columns {
-        hi[i] = std.num.max<f32>(hi[i], lo[i]) + CELL.0 * 2.0
-        lo[i] += CELL.0 * 2.0
-    }
-    let widths = reader.table.column_widths(lo, hi, width - 1.0)
     let total: f32 = 1.0
     for w in widths { total += w }
     let shown = std.num.min<f32>(total, width)
     let frame = v.style(ui.Style { border: .Some(p.line), border_w: 0.5, radius: p.r(6.0), clip_children: true })
-    v.col("table", ui.Box { w: .Fixed(shown), style: frame }) { mut v =>
+    v.stack("table", ui.Box { w: .Fixed(shown) }) { mut v =>
         v.describe(0u8, "table")
         let part = pen.part(v, l, "scroll", shown, total)
-        part.show(mut v) { mut v => table_rows(aligns, rows, widths, headed, p, mut pen, l, mut v) }
+        part.show(mut v) { mut v =>
+            v.col("frame", ui.Box { w: .Fixed(total), style: frame }) { mut v => table_rows(aligns, rows, widths, headed, p, mut pen, l, mut v) }
+        }
+        part.fade(mut v, p.chrome, 24.0)
     }
 }
 

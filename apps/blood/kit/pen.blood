@@ -346,6 +346,50 @@ pub fn Part.show<Msg>(p: kit.Part, mut v: ui.View<Msg>, body: |mut ui.View<Msg>|
     }
 }
 
+/// Fades the ends of a part into `ground` over `reach` points, each as far as there is more
+/// beyond it: Rune's `scroll_edge_fade`. It goes over the part, in one stack with it.
+pub fn Part.fade<Msg>(p: kit.Part, mut v: ui.View<Msg>, ground: ui.Color, reach: f32) {
+    let (left, right) = p.fades()
+    fade_end(mut v, "fade-left", ground, left, 0.0, reach)
+    fade_end(mut v, "fade-right", ground, right, p.w, -reach)
+}
+
+/// How much of its fade each end of a part has: all of it once 15 points are beyond.
+pub fn Part.fades(p: kit.Part) -> (f32, f32) {
+    (ui.clamp01(p.x / 15.0), ui.clamp01((p.inner - p.w - p.x) / 15.0))
+}
+
+/// How many straight steps draw the fade's curve.
+priv const FADE_STEPS: u64 = 6
+
+/// `reach` points from `x` on, to the left when it's below zero.
+priv fn fade_end<Msg>(mut v: ui.View<Msg>, key: str, ground: ui.Color, much: f32, x: f32, reach: f32) {
+    if much <= 0.0 { return }
+    let step = reach / FADE_STEPS.to_f32()
+    // Mixed as Rune mixes, over the words that go: dark ones on a light ground, light ones on a dark.
+    let under = shade(1.0)
+    if luminance(ground) < 0.5 { under = glow(1.0) }
+    v.stack(key, ui.Box { w: .Fixed(std.f32.abs(reach)), h: .Fill, style: v.style(ui.Style { offset_x: std.num.min<f32>(x, x + reach), blocks_input: false }) }) { mut v =>
+        for i in 0..FADE_STEPS {
+            let (near, far) = (veil(i), veil(i + 1))
+            let (from, to) = if reach > 0.0 { (near, far) } else { (far, near) }
+            let at = if reach > 0.0 { i.to_f32() * step } else { (i + 1).to_f32() * step - reach }
+            let st = v.style(ui.Style {
+                offset_x: at, blocks_input: false, bg: .Some(ground)
+                gradient: .Some(ui.Gradient { from: on(ground, from * much, under), to: on(ground, to * much, under), vertical: false })
+            })
+            v.rect("s$i", ui.Box { w: .Fixed(std.f32.abs(step)), h: .Fill, style: st })
+        }
+    }
+    v.decorative()
+}
+
+/// How much of the ground shows `i` steps in from the edge.
+priv fn veil(i: u64) -> f32 {
+    let t = i.to_f32() / FADE_STEPS.to_f32()
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
 /// A part drawn where it's made: `body` declares children of a column `inner` wide.
 @inline
 pub fn Pen.sideways<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: str, w: f32, inner: f32, body: |mut kit.Pen, mut ui.View<Msg>| -> ()) {
