@@ -1,7 +1,7 @@
 namespace kit.page_tests
 
 /// A row's texts: one, or cells side by side.
-struct Block { name: u32, cells: Vec<str>, above: f32 = 0.0, link: str = "", wide: f32 = 0.0, hit: Option<kit.Hit> = .None }
+struct Block { name: u32, cells: Vec<str>, above: f32 = 0.0, link: str = "", wide: f32 = 0.0, hit: Option<kit.Hit> = .None, boxed: bool = false }
 
 struct Side { list: kit.Rows = kit.Rows {}, blocks: Vec<Block> = [], names: Vec<u32> = [], version: u64 = 1 }
 
@@ -45,11 +45,20 @@ fn draw_block(mut v: ui.View<Msg>, mut pen: kit.Pen, l: kit.Rows, b: Block) {
     v.row("cells", ui.Box { w: .Fill }) { mut v =>
         for i in 0..b.cells.len() {
             v.col_ix(i, ui.Box { w: .Fixed(200.0) }) { mut v =>
-                if b.wide > 0.0 { wide(mut v, mut pen, l, b.cells[i], b.wide, ty) } else {
+                if b.boxed { boxed(mut v, mut pen, l, b.cells[i], ty) } else if b.wide > 0.0 { wide(mut v, mut pen, l, b.cells[i], b.wide, ty) } else {
                     let _ = pen.text(mut v, l, "t", b.cells[i], spans, links, ty, INK.hit_ink, kit.Wrap { width: 200.0 }, hits)
                 }
             }
         }
+    }
+}
+
+/// Bytes 3 to 6 are a box, which is drawn here.
+fn boxed(mut v: ui.View<Msg>, mut pen: kit.Pen, l: kit.Rows, text: str, ty: kit.Type) {
+    let thing = [kit.Span { from: 3, to: 6, ty, color: INK.link, object: .Some(kit.Object { w: 40.0, up: 14.0, down: 4.0 }) }]
+    v.stack("boxed", ui.Box { w: .Fixed(200.0) }) { mut v =>
+        let _ = pen.text(mut v, l, "t", text, thing, [], ty, INK.hit_ink, kit.Wrap { width: 200.0 }, [])
+        for o in pen.held { v.rect("held", ui.Box { w: .Fixed(o.at.w), h: .Fixed(o.at.h), style: v.style(ui.Style { bg: .Some(INK.link), offset_x: o.at.x, offset_y: o.at.y }) }) }
     }
 }
 
@@ -139,6 +148,17 @@ fn Rig.drag(mut r: Rig, x0: f32, y0: f32, x1: f32, y1: f32) {
     r.send(.Move { x: x1, y: y1 })
     r.send(.Up { x: x1, y: y1 })
     let _ = r.settle()
+}
+
+test "an object without a picture is its caller's to draw, where the words leave room for it" {
+    let s = side_of(["ab box cd"])
+    s.blocks[0].boxed = true
+    let r = rig([s], 600.0)
+    let line = node(0).index(0).child("cells").index(0).child("boxed")
+    let .Some(all) = r.w.rect_of(line) else { assert false; return }
+    let .Some(at) = r.w.rect_of(line.child("held")) else { assert false; return }
+    assert at.w == 40.0 && at.h == 18.0
+    assert at.x > all.x + 10.0 && at.y >= all.y && at.y + at.h <= all.y + all.h
 }
 
 test "twenty thousand rows build only the ones near the view" {

@@ -96,7 +96,7 @@ Sans Math. In code each takes whole cells. Nothing has to be asked for.
 | `.pill(range, PillStyle)` | `kit.Span { bg: fill, pad: 3.0, .. }`: the chip takes that room either side |
 | `Span::bg(c, pad)`, markdown's inline code and marks | `kit.Span { bg: fill, halo: 3.0, .. }`: the chip reaches that far and takes none |
 | `.baseline_offset(pt)` (small raised or lowered text) | `kit.Span { raise: pt, .. }`, below zero to lower it |
-| `InlineBox`, an inline formula or picture | `kit.Span { object: .Some(kit.Object { w, up, down, image }), .. }` over the words it is read and copied as; `up` and `down` are from the baseline |
+| `InlineBox`, an inline formula or picture | `kit.Span { object: .Some(kit.Object { w, up, down, image }), .. }` over the words it is read and copied as; `up` and `down` are from the baseline. Without an `image`, `pen.held` says where to draw it once the text is set |
 | `.align(..)` of a paragraph | `kit.Wrap { align: .Center, .. }` |
 | `.strike(range)` | `kit.Span { strike: true, .. }` |
 | a link in a paragraph | `kit.Span { link: n, underline: true, under: line_color, .. }`; in a list `pen.text` follows it, elsewhere `kit.link_at(spans, laid, x, y)` in the group's `on_input` |

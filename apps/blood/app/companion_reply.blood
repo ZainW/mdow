@@ -13,13 +13,16 @@ pub struct Reply {
     coming: Vec<kit.Reveal> = []
 }
 
+/// A text of a reply, and the shortcuts in it.
+struct Text { f: reader.inline.Flat = reader.inline.Flat {}, keys: Vec<mdow.companion_keys.Keys> = [] }
+
 priv enum Block {
-    Words(reader.inline.Flat)
-    Heading(u8, reader.inline.Flat)
+    Words(Text)
+    Heading(u8, Text)
     Code { text: str, spans: Vec<look.Token>, lang: str }
     Quote(Vec<Block>)
     List { ordered: bool, start: u64, items: Vec<Item> }
-    Table { aligns: Vec<doc.Align>, rows: Vec<Vec<reader.inline.Flat>>, columns: u64, headed: bool }
+    Table { aligns: Vec<doc.Align>, rows: Vec<Vec<Text>>, columns: u64, headed: bool }
     /// What a picture shows: a reply's are never fetched, so its words stand beside a glyph.
     Picture(str)
     Rule
@@ -41,7 +44,33 @@ priv const CELL: (f32, f32) = (10.0, 6.0)
 pub fn read(markdown: str, live: bool) -> Reply {
     let text = if live { settled(markdown) } else { markdown.clone() }
     let d = doc.parse_markdown(text, "/reply.md")
-    Reply { len: markdown.len(), live, blocks: blocks_of(d.blocks) }
+    let blocks = blocks_of(d.blocks)
+    // Code still being typed may yet be more than the shortcut it is so far.
+    if text.count("`") > markdown.count("`") { plain_end(mut blocks) }
+    Reply { len: markdown.len(), live, blocks: move blocks }
+}
+
+/// Makes a shortcut that ends the last text of `list` code.
+priv fn plain_end(mut list: Vec<Block>) {
+    if list.is_empty() { return }
+    let .Ok(last) = try list.pop() else { return }
+    let shut: Block = match move last {
+        .Words(t) => .Words(code_at_end(move t))
+        .Heading(level, t) => .Heading(level, code_at_end(move t))
+        .Quote(inner) => { plain_end(mut inner); .Quote(move inner) }
+        .List { ordered, start, items } => {
+            let n = items.len()
+            if n > 0 { plain_end(mut items[n - 1].blocks) }
+            .List { ordered, start, items: move items }
+        }
+        other => move other
+    }
+    list.push(move shut)
+}
+
+priv fn code_at_end(move t: Text) -> Text {
+    t.keys.retain({ k => k.to < t.f.text.len() })
+    t
 }
 
 /// Whether `markdown` is what was read.
@@ -77,6 +106,17 @@ fn words(inlines: [doc.Inline], weight: f32) -> reader.inline.Flat {
     f
 }
 
+/// `words` with their shortcuts.
+fn text_of(inlines: [doc.Inline], weight: f32) -> Text {
+    let f = words(inlines, weight)
+    let keys: Vec<mdow.companion_keys.Keys> = []
+    for s in f.spans {
+        if !s.boxed { continue }
+        if mdow.companion_keys.strokes_of(f.text[s.start..s.end].clone()) is .Some(strokes) { keys.push(mdow.companion_keys.Keys { from: s.start, to: s.end, strokes }) }
+    }
+    Text { f, keys }
+}
+
 /// The thin space `flatten` puts either side of code, in bytes.
 priv const THIN: u64 = 3
 
@@ -96,7 +136,7 @@ priv fn left_by(r: doc.Range, from: u64, to: u64) -> doc.Range { doc.Range { sta
 /// Where byte `at` is once `from..to` are gone.
 priv fn after_cut(at: u64, from: u64, to: u64) -> u64 { if at <= from { at } else if at >= to { at - (to - from) } else { from } }
 
-priv fn said(text: str) -> reader.inline.Flat { reader.inline.Flat { text: text.clone() } }
+priv fn said(text: str) -> Text { Text { f: reader.inline.Flat { text: text.clone() } } }
 
 /// Code, its colours worked out here so that a frame doesn't.
 priv fn code(lang: str, text: str) -> Block {
@@ -116,7 +156,7 @@ priv fn blocks_of(list: [doc.Block]) -> Vec<Block> {
 priv fn add(b: doc.Block, mut out: Vec<Block>) {
     match b {
         .Paragraph(inlines) => paragraph(inlines, mut out)
-        .Heading { level, inlines, .. } => out.push(.Heading(level, words(inlines, 600.0)))
+        .Heading { level, inlines, .. } => out.push(.Heading(level, text_of(inlines, 600.0)))
         .Code(chunk) => if chunk.part is .Whole | .First { out.push(code(chunk.source.lang, chunk.source.text)) }
         .Mermaid(src) => out.push(code("mermaid", src))
         .Math(tex) => out.push(code("latex", tex))
@@ -140,7 +180,7 @@ priv fn add(b: doc.Block, mut out: Vec<Block>) {
         }
         .Table(t) => {
             let columns = reader.table.columns(t)
-            let rows: Vec<Vec<reader.inline.Flat>> = []
+            let rows: Vec<Vec<Text>> = []
             if !t.head.is_empty() { rows.push(cells(t.head, columns, 600.0)) }
             for r in t.rows { rows.push(cells(r, columns, 400.0)) }
             out.push(.Table { aligns: t.aligns.clone(), rows: move rows, columns, headed: !t.head.is_empty() })
@@ -155,12 +195,12 @@ priv fn add(b: doc.Block, mut out: Vec<Block>) {
         }
         .Rule => out.push(.Rule)
         .Details { summary, blocks, .. } => {
-            out.push(.Heading(3, words(summary, 600.0)))
+            out.push(.Heading(3, text_of(summary, 600.0)))
             for x in blocks { add(x, mut out) }
         }
         .Definitions(defs) => {
             for d in defs {
-                out.push(.Heading(3, words(d.term, 600.0)))
+                out.push(.Heading(3, text_of(d.term, 600.0)))
                 for detail in d.details { for x in detail { add(x, mut out) } }
             }
         }
@@ -183,13 +223,13 @@ priv fn paragraph(inlines: [doc.Inline], mut out: Vec<Block>) {
         out.push(.Picture(alt.clone()))
         from = i + 1
     }
-    if from == 0 { out.push(.Words(words(inlines, 400.0))) } else { words_before(inlines[from..], mut out) }
+    if from == 0 { out.push(.Words(text_of(inlines, 400.0))) } else { words_before(inlines[from..], mut out) }
 }
 
 priv fn words_before(inlines: [doc.Inline], mut out: Vec<Block>) {
     if inlines.is_empty() { return }
-    let f = words(inlines, 400.0)
-    if !data.space.trim(f.text).is_empty() { out.push(.Words(move f)) }
+    let t = text_of(inlines, 400.0)
+    if !data.space.trim(t.f.text).is_empty() { out.push(.Words(move t)) }
 }
 
 /// Whether there's a picture among `list` or inside one of them.
@@ -240,9 +280,9 @@ priv fn picture_in(list: [Block]) -> bool {
     false
 }
 
-priv fn cells(row: [Vec<doc.Inline>], columns: u64, weight: f32) -> Vec<reader.inline.Flat> {
-    let out: Vec<reader.inline.Flat> = []
-    for i in 0..columns { out.push(if i < row.len() { words(row[i], weight) } else { reader.inline.Flat {} }) }
+priv fn cells(row: [Vec<doc.Inline>], columns: u64, weight: f32) -> Vec<Text> {
+    let out: Vec<Text> = []
+    for i in 0..columns { out.push(if i < row.len() { text_of(row[i], weight) } else { Text {} }) }
     out
 }
 
@@ -344,11 +384,11 @@ pub fn pieces(r: Reply, mut out: Vec<kit.Piece>) { pieces_in(r.blocks, mut out) 
 priv fn pieces_in(list: [Block], mut out: Vec<kit.Piece>) {
     for b in list {
         match b {
-            .Words(f) | .Heading(_, f) => out.push(kit.Piece { text: f.text.clone() })
+            .Words(t) | .Heading(_, t) => out.push(kit.Piece { text: t.f.text.clone() })
             .Code { text, .. } => out.push(kit.Piece { text: text.clone() })
             .Quote(inner) => pieces_in(inner, mut out)
             .List { items, .. } => { for i in items { pieces_in(i.blocks, mut out) } }
-            .Table { rows, .. } => { for r in rows { for i in 0..r.len() { out.push(kit.Piece { text: r[i].text.clone(), beside: i > 0 }) } } }
+            .Table { rows, .. } => { for r in rows { for i in 0..r.len() { out.push(kit.Piece { text: r[i].f.text.clone(), beside: i > 0 }) } } }
             .Picture(_) | .Rule => {}
         }
     }
@@ -421,11 +461,11 @@ priv fn draw_in(list: [Block], k: Look, width: f32, item: bool, mut pen: kit.Pen
 priv fn block(b: Block, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     match b {
-        .Words(f) => text(f, p, kit.serif(SIZE, 400.0).lh_pt(LINE), p.text, width, .Left, mut pen, l, mut v)
-        .Heading(level, f) => {
+        .Words(t) => text(t, p, kit.serif(SIZE, 400.0).lh_pt(LINE), p.text, width, .Left, mut pen, l, mut v)
+        .Heading(level, t) => {
             let ty = if level <= 2 { kit.serif(16.0, 600.0).lh_pt(22.0) } else { kit.serif(SIZE, 600.0).lh_pt(LINE) }
             pen.say("heading, level $level")
-            text(f, p, ty, if level <= 3 { p.text } else { p.secondary }, width, .Left, mut pen, l, mut v)
+            text(t, p, ty, if level <= 3 { p.text } else { p.secondary }, width, .Left, mut pen, l, mut v)
         }
         .Code { text, spans, .. } => code_block(text, spans, p, width, mut pen, l, mut v)
         .Quote(inner) => {
@@ -448,14 +488,56 @@ priv fn block(b: Block, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut 
     }
 }
 
-priv fn text(f: reader.inline.Flat, p: look.Palette, ty: kit.Type, ink: ui.Color, width: f32, align: ui.TextAlign, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn text(t: Text, p: look.Palette, ty: kit.Type, ink: ui.Color, width: f32, align: ui.TextAlign, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let to: Vec<str> = []
-    for x in f.links { to.push(x.to.clone()) }
+    for x in t.f.links { to.push(x.to.clone()) }
+    if t.keys.is_empty() { line_of(t, looks(t.f, p, ty, ink), to, ty, ink, width, align, mut pen, l, mut v); return }
+    let spans = shown(t, p, ty, ink, mut v)
+    // Clear, so that a selection shows through the caps.
+    let fill = kit.on(p.text, 0.08, p.chrome)
+    v.stack("keyed", ui.Box { w: .Fixed(width) }) { mut v =>
+        line_of(t, spans, to, ty, ink, width, align, mut pen, l, mut v)
+        for o in pen.held {
+            for i in 0..t.keys.len() {
+                if t.keys[i].from != spans[o.span].from { continue }
+                let struck = t.f.strikes.any({ r => within(r, t.keys[i].from) })
+                t.keys[i].draw(mut v, "k$i", o.at, ty, kit.alpha(fill, fill.a * o.shown), kit.alpha(p.text, o.shown), struck)
+            }
+        }
+    }
+}
+
+priv fn line_of(t: Text, spans: [kit.Span], to: [str], ty: kit.Type, ink: ui.Color, width: f32, align: ui.TextAlign, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let none: Vec<kit.Hit> = []
-    let _ = pen.linked(mut v, l, "t", f.text, looks(f, p, ty, ink), to, ty, ink, kit.Wrap { width, anywhere: true, align, greedy: true }, none) { to =>
+    let _ = pen.linked(mut v, l, "t", t.f.text, spans, to, ty, ink, kit.Wrap { width, anywhere: true, align, greedy: true }, none) { to =>
         .Some(mdow.Msg.Companion(.Rows(.Link(to.clone()))))
     }
 }
+
+/// `t`'s looks, with a shortcut's caps in place of its words.
+priv fn shown(t: Text, p: look.Palette, ty: kit.Type, ink: ui.Color, mut v: ui.View<mdow.Msg>) -> Vec<kit.Span> {
+    let had = looks(t.f, p, ty, ink)
+    if t.keys.is_empty() { return had }
+    let out: Vec<kit.Span> = []
+    let i: u64 = 0
+    for s in had {
+        let from = s.from
+        while i < t.keys.len() && t.keys[i].from < s.to {
+            let k = t.keys[i]
+            if from < k.from { out.push(kit.Span { from, to: k.from, ..s }) }
+            // One that goes on past this look has its caps once the looks under it are over.
+            if k.to > s.to { from = s.to; break }
+            out.push(caps(k, ty, mut v))
+            from = std.num.max<u64>(from, k.to)
+            i += 1
+        }
+        if from < s.to { out.push(kit.Span { from, ..s }) }
+    }
+    while i < t.keys.len() { out.push(caps(t.keys[i], ty, mut v)); i += 1 }
+    out
+}
+
+priv fn caps(k: mdow.companion_keys.Keys, ty: kit.Type, mut v: ui.View<mdow.Msg>) -> kit.Span { kit.Span { from: k.from, to: k.to, ty, color: ui.Color.clear(), object: .Some(k.object(mut v, ty)) } }
 
 priv fn within(r: doc.Range, at: u64) -> bool { at >= r.start && at < r.end }
 
@@ -535,7 +617,7 @@ priv fn said_as(list: [Block]) -> str {
     let out = ""
     for b in list {
         let part = match b {
-            .Words(f) | .Heading(_, f) => f.text.clone()
+            .Words(t) | .Heading(_, t) => t.f.text.clone()
             .Picture(alt) => alt.clone()
             .Code { text, .. } => if out.is_empty() { text.clone() } else { "" }
             _ => ""
@@ -643,12 +725,12 @@ priv fn code_lines(src: str, spans: [look.Token], p: look.Palette, ty: kit.Type,
 
 /// A table as wide as its words are: no cell wraps, and one wider than the reply scrolls sideways, its ends
 /// fading into the panel.
-priv fn table(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], columns: u64, headed: bool, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn table(aligns: [doc.Align], rows: [Vec<Text>], columns: u64, headed: bool, p: look.Palette, width: f32, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let widths: Vec<f32> = Vec.filled(columns, CELL.0 * 2.0)
     for r in 0..rows.len() {
         let ty = cell_type(headed && r == 0)
         for i in 0..columns {
-            let across = kit.content_widths(mut v, rows[r][i].text, looks(rows[r][i], p, ty, p.text), ty).1
+            let across = kit.content_widths(mut v, rows[r][i].f.text, shown(rows[r][i], p, ty, p.text, mut v), ty).1
             widths[i] = std.num.max<f32>(widths[i], across + CELL.0 * 2.0)
         }
     }
@@ -665,7 +747,7 @@ priv fn table(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], columns: u64
 
 fn cell_type(head: bool) -> kit.Type { kit.serif(SIZE, if head { 670.0 } else { 400.0 }).lh_pt(LINE).tabular() }
 
-priv fn table_rows(aligns: [doc.Align], rows: [Vec<reader.inline.Flat>], widths: [f32], total: f32, headed: bool, p: look.Palette, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn table_rows(aligns: [doc.Align], rows: [Vec<Text>], widths: [f32], total: f32, headed: bool, p: look.Palette, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let head = v.style(ui.Style { bg: .Some(p.well) })
     let line = v.style(ui.Style { bg: .Some(p.line) })
     let frame = v.style(ui.Style { border: .Some(p.line), border_w: 0.5, radius: p.r(6.0), clip_children: true })

@@ -159,6 +159,65 @@ test "code_that_starts_a_line_stands_inside_the_margin" {
     }
 }
 
+test "shortcuts_in_a_reply_are_read_as_their_keys" {
+    for (raw, keys) in [
+        ("⌘⇧K", "⌘ ⇧ K"), ("⌘+⇧+k", "⌘ ⇧ K"), ("⌘-K", "⌘ K"), ("⌘+", "⌘ +"), ("⌘", "⌘"), ("Esc", "ESC"), ("PgUp", "PGUP"), ("⏎", "⏎")
+        ("Ctrl+Shift+P", "CTRL SHIFT P"), ("CTRL-ALT-DEL", "CTRL ALT DEL"), ("Ctrl-+", "CTRL +"), ("Ctrl+f12", "CTRL F12"), ("Cmd+Up", "CMD ↑")
+        ("⌥ ↑", "⌥ ↑"), ("Ctrl Shift B", "CTRL SHIFT B"), ("Ctrl+Page Up", "CTRL PAGE UP"), ("Caps Lock", "CAPS LOCK"), ("⌘K ⌘S", "⌘ K, ⌘ S")
+    ] { assert keys_in(raw) == keys }
+    for raw in [
+        "", "F1", "Tab", "DELETE", "esc", "k", "mod+1", "shift++", "ctrl+c", "Ctrl++", "Ctrl+", "+K", "⌘⌘", "⌘++", "Ctrl+Ctrl+C", "Option A", "Option+A"
+        "Shift K", "⌘⇧K › Composer", " ⌘K", "command-menu", "--flag", "a-b", "⌘K S", "⌘K ⌘S ⌘T ⌘U", "é", "Ünter+K", "→", "Ctrl+tide"
+    ] { assert keys_in(raw) == "" }
+}
+
+/// The caps `raw` is drawn as, a comma between strokes.
+fn keys_in(raw: str) -> str {
+    let .Some(strokes) = mdow.companion_keys.strokes_of(raw) else { return "" }
+    let out = ""
+    for caps in strokes {
+        if !out.is_empty() { out.push(", ") }
+        for i in 0..caps.len() { out.push(if i > 0 { " ${caps[i]}" } else { caps[i].clone() }) }
+    }
+    out
+}
+
+test "a_shortcut_in_a_reply_is_keycaps_that_copy_as_it_is_written" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for dark in [false, true] {
+            let r = replied("Press `⌘⇧K` or `Esc` or `F1`, ~~not `Ctrl+C`~~, or [use `⌘J`](https://a.b)", dark)?
+            defer r.close()
+            let ink = look.to_hex(r.settings_palette().text)
+            assert r.ink_of("⇧") == .Some((ink, 1.0))
+            // Code that isn't a shortcut, or is a link's, stays code.
+            for (words, shown) in [("F1", true), ("⌘J", true), ("⌘⇧K", false), ("Ctrl+C", false)] { assert r.painted(words).is_some() == shown }
+            let .Some((sign, _)) = r.painted("⌘") else { assert false; return }
+            let .Some((k, _)) = r.painted("K") else { assert false; return }
+            // Caps of 18 points, 2.5 apart: the third's letter is two caps on.
+            assert (k - sign - 41.0).abs() < 1.5
+        }
+    }
+    let pieces: Vec<kit.Piece> = []
+    mdow.companion_reply.pieces(mdow.companion_reply.read("Press `⌘⇧K` or `code`", false), mut pieces)
+    assert pieces.len() == 1 && pieces[0].text == "Press ⌘⇧K or code"
+}
+
+test "code_still_being_typed_is_not_yet_a_shortcut" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for (md, code) in [("Press `⌘K", true), ("- a\n- `⌘K", true), ("Press `⌘K`", false)] {
+            let r = replied("Before")?
+            defer r.close()
+            r.update { mut _, mut s, mut _ =>
+                s.companion.conversation.append_user_message("And then?")
+                s.companion.conversation.begin_request(0)
+                s.companion.conversation.apply(.Delta(md.clone()), 0)
+            }
+            for _ in 0..8 { r.frame(0.2) }
+            assert r.painted("⌘K").is_some() == code && r.painted("K").is_some() != code
+        }
+    }
+}
+
 test "digits_in_a_reply_table_are_as_wide_as_each_other" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let widths: Vec<f32> = []
