@@ -1,0 +1,81 @@
+/// TeX math style and transitions.
+namespace media.tex
+
+/// The eight TeX math styles (four sizes, each cramped or not).
+@derive(Copy, Eq)
+pub enum MathStyle {
+    /// Display style.
+    Display
+    /// Display, cramped (denominators, under radicals).
+    DisplayCramped
+    /// Inline text style.
+    Text
+    /// Text, cramped.
+    TextCramped
+    /// First-level scripts.
+    Script
+    /// Script, cramped.
+    ScriptCramped
+    /// Second-level scripts.
+    ScriptScript
+    /// Script-script, cramped.
+    ScriptScriptCramped
+}
+
+/// True for `Display` and `DisplayCramped`.
+pub fn MathStyle.is_display(s: MathStyle) -> bool { s is .Display | .DisplayCramped }
+
+/// True for any cramped variant.
+pub fn MathStyle.is_cramped(s: MathStyle) -> bool {
+    s is .DisplayCramped | .TextCramped | .ScriptCramped | .ScriptScriptCramped
+}
+
+/// 0 for display/text, 1 for script, 2 for script-script.
+pub fn MathStyle.script_level(s: MathStyle) -> u8 {
+    match s {
+        .Display | .DisplayCramped | .Text | .TextCramped => 0
+        .Script | .ScriptCramped => 1
+        .ScriptScript | .ScriptScriptCramped => 2
+    }
+}
+
+/// Cramped variant of this style (no change if already cramped).
+pub fn MathStyle.cramp(s: MathStyle) -> MathStyle {
+    match s {
+        .Display => .DisplayCramped
+        .Text => .TextCramped
+        .Script => .ScriptCramped
+        .ScriptScript => .ScriptScriptCramped
+        other => other
+    }
+}
+
+/// Style for a superscript or subscript relative to this style.
+pub fn MathStyle.into_script(s: MathStyle) -> MathStyle {
+    let cramped = s.is_cramped()
+    if s.script_level() == 0 {
+        if cramped { .ScriptCramped } else { .Script }
+    } else {
+        if cramped { .ScriptScriptCramped } else { .ScriptScript }
+    }
+}
+
+/// Style for a fraction numerator.
+pub fn MathStyle.numerator(s: MathStyle) -> MathStyle { if s.is_display() { .Text } else { s.into_script() } }
+
+/// Style for a fraction denominator (numerator style, cramped).
+pub fn MathStyle.denominator(s: MathStyle) -> MathStyle { s.numerator().cramp() }
+
+/// Short name for gold tests (`display`, `text-cramped`, ...).
+pub fn MathStyle.gold(s: MathStyle) -> str {
+    match s {
+        .Display => "display"
+        .DisplayCramped => "display-cramped"
+        .Text => "text"
+        .TextCramped => "text-cramped"
+        .Script => "script"
+        .ScriptCramped => "script-cramped"
+        .ScriptScript => "scriptscript"
+        .ScriptScriptCramped => "scriptscript-cramped"
+    }
+}
