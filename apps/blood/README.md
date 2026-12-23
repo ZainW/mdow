@@ -7,7 +7,7 @@ one: its settings are in `~/.config/mdow-blood`, its command is `mdow-blood`.
 ## Install
 
 You need Blood 0.0.19, a C compiler, `pkg-config`, and the development files of Wayland, xkbcommon,
-xcb (with xcb-randr), FreeType, HarfBuzz and Fontconfig. It draws with Vulkan.
+xcb (with xcb-randr), FreeType, HarfBuzz, FriBidi and Fontconfig. It draws with Vulkan.
 
 ```sh
 tools/setup.sh      # once: fetches wgpu-native, checked against its digest
@@ -19,7 +19,7 @@ tools/install.sh    # builds the release and installs it for you; --uninstall ta
 | Command | Does |
 | --- | --- |
 | `blood check` | checks every package |
-| `blood build mdow.main --dev -o bin/mdow` | builds it; run it with `bin/mdow FILE` |
+| `tools/build.sh --dev -o bin/mdow` | builds it with lld when available; run it with `bin/mdow FILE` |
 | `tools/test.sh PACKAGE` | runs a package's tests (`mdow`, `reader`, `companion`, …); takes `blood test`'s flags |
 | `bin/mdow --snap out.png --scene NAME FILE` | draws a scene with no window; `--list-scenes` and `--help` list the rest |
 | `tools/refs.sh`, then `python3 -I tools/parity.py --all` | compares every scene with Rust's, in pixels and in what a screen reader is told |
@@ -37,17 +37,10 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 - macOS and Windows. The toolkit can open a window on X11 too, but Mdow hasn't been tried there.
 - Screen readers: the element tree is there and tested, but it isn't connected to the desktop
   (AT-SPI) yet.
-- Fonts in your home folder, inside diagrams and SVGs. Icons (`.ico`) with a compressed bitmap, QOI and
-  PPM pictures.
-- A line that mixes right-to-left and left-to-right text is ordered run by run, not as a whole.
-- Pinching to zoom, scrolling sideways by itself while you select, and scroll bars on wide blocks.
 
 **Different**
 
-- Each row of the file tree, and each option of Quick Open, is a Tab stop of its own. In Rust the list
-  is one.
 - When a link or a folder can't be opened, it says so. Rust says nothing.
-- Documents attached with @ wrap onto more lines. In Rust they scroll sideways.
 - Text can sit up to half a point from where Rust has it.
 - With Notion's `ntn`, an answer larger than Mdow takes is an error. Rust cuts it short.
 

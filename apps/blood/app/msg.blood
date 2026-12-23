@@ -32,7 +32,7 @@ pub struct Event { pub window: u64, pub msg: Msg }
 
 fn handle(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs } {
     // Anything done takes the tip down, until the pointer comes back.
-    if !(m is .Tip(_) | .Changed(_) | .Woken | .Frame(.Tab(.Leave)) | .Reader(_, .Tip(_) | .Diagram(_) | .Rows(.Under { .. } | .Drawn { .. }))) { s.tips.dismiss() }
+    if !(m is .Tip(_) | .Changed(_) | .Woken | .Frame(.Tab(.Leave)) | .Themes(.Leave(_)) | .Reader(_, .Tip(_) | .Diagram(_) | .Rows(.Under { .. } | .Drawn { .. }))) { s.tips.dismiss() }
     match move m {
         .Run(cmd) => s.run(mut g, move cmd, mut tx)
         .Key(key, mods, repeat) => {

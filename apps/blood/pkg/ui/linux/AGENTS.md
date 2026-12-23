@@ -12,6 +12,6 @@ on the translation units in `linux_c()` (`shell_linux.c` includes the Wayland an
 
 ## Traps
 - `shaders_wgsl.h` embeds `shaders.wgsl.inc` directly with C23 `#embed`. Keep the `.inc` suffix: the native object cache tracks it as a header dependency.
-- `third_party/` is `wayland-scanner` output (1.22 for xdg-shell and xdg-decoration-unstable-v1; 1.26 for text-input-v3, fractional-scale-v1, viewporter, cursor-shape-v1 and the tablet-v2 code cursor-shape refers to); regenerate, never hand-edit. Those optional protocols are `#include`d by `wayland_linux.c`, not `protocols_linux.c`: tests link the shell with a fixed list of files. AT-SPI stays off by default (`UI_LINUX_A11Y_ENABLED = 0`).
+- `third_party/` is `wayland-scanner` output (1.22 for xdg-shell and xdg-decoration-unstable-v1; 1.26 for text-input-v3, fractional-scale-v1, viewporter, pointer-gestures-unstable-v1, cursor-shape-v1 and the tablet-v2 code cursor-shape refers to); regenerate, never hand-edit. Those optional protocols are `#include`d by `wayland_linux.c`, not `protocols_linux.c`: tests link the shell with a fixed list of files. AT-SPI stays off by default (`UI_LINUX_A11Y_ENABLED = 0`).
 - WGSL storage carries no f16: each `f16x4` is `vec2<u32>` read by `unpack2x16float`; `meta` is `info` (reserved word).
 - App-specific desktop host pieces (icons, SVG, dictionary, media, notifications, tabs, file watching, daemon socket) stay in each app's own host layer.

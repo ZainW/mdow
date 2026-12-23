@@ -366,3 +366,314 @@ test "Tab comes into a scrolled page where the reader is" {
         assert r.scrolled() > 2000.0
     }
 }
+
+/// Where the text that starts with `words` stands in the pane, from its top, and the pane's height.
+fn Rig.stands(r: Rig, words: str) -> (f32, f32, f32) {
+    let pane = r.presented(reader.scroll_key(r.state().here().id)) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    for e in tree(r, 1.0).elements { if e.text.starts_with(words) { return (e.rect[1].to_f32() - pane.y, e.rect[3].to_f32(), pane.h) } }
+    (-1.0e6, 0.0, pane.h)
+}
+
+/// A page with a text of `n` runs of words between each of the links `a0`, `a1` and `a2`.
+fn linked_text(n: u64) -> str {
+    let words = "words that fill the line and go on for a while so that it wraps ".repeat(n)
+    let (above, between, below) = ("Filler.\n\n".repeat(24), "Filler.\n\n".repeat(18), "Filler.\n\n".repeat(26))
+    "# Top\n\n${above}Before [a0](a0.md) $words[a1](a1.md) $words[a2](a2.md) end.\n\n${between}Then $words[b0](b0.md) $words[b1](b1.md)\n\n${below}"
+}
+
+/// Presses Tab with the scroll at `at`, coming from outside the page. What has the keyboard then.
+fn Rig.tab_in(mut r: Rig, at: f32) -> str needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.scroll_to_y(at)
+    r.update { mut _, mut _, mut tx => tx.focus("sidebar-resize", true) }
+    r.frame(TURN)
+    r.tab_on(false)
+}
+
+fn Rig.tab_on(mut r: Rig, back: bool) -> str needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.press(.Tab, ui.Mods { shift: back })
+    r.frame(TURN)
+    r.on_keyboard().0
+}
+
+test "Tab to a link shows the whole text it's in, and goes on in that text without scrolling" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", linked_text(6))?
+        defer r.close()
+        let (top, tall, view) = r.stands("Before a0")
+        assert tall > 150.0 && tall < view
+        // Partly below: up by its foot, though the first link showed.
+        let part = top + 60.0 - view
+        assert part > 0.0
+        assert r.tab_in(part) == "a0"
+        assert std.f32.abs(r.scrolled() - (top + tall - view)) < 0.5
+        let stays = r.scrolled()
+        assert r.tab_on(false) == "a1" && r.tab_on(false) == "a2" && r.tab_on(true) == "a1" && r.scrolled() == stays
+        // Partly above: its first link, out of sight, isn't passed by.
+        assert r.tab_in(top + 60.0) == "a0"
+        assert std.f32.abs(r.scrolled() - top) < 0.5
+        // All in sight: nothing moves.
+        assert r.tab_in(top - 100.0) == "a0" && r.scrolled() == top - 100.0
+        assert r.tab_on(false) == "a1" && r.tab_on(false) == "a2" && r.scrolled() == top - 100.0
+        // On to a text wholly below, and back to the one wholly above.
+        assert r.tab_on(false) == "b0"
+        let (at, h, _) = r.stands("Then words")
+        assert std.f32.abs(at + h - view) < 0.5
+        r.scroll_to_y(top + tall + 40.0)
+        assert r.tab_on(true) == "a2"
+        assert std.f32.abs(r.stands("Before a0").0) < 0.5
+        assert r.tab_on(true) == "a1" && r.tab_on(true) == "a0" && std.f32.abs(r.scrolled() - top) < 0.5
+    }
+}
+
+test "Tab through a text taller than the pane leaves it where it fills the pane" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", linked_text(34))?
+        defer r.close()
+        let (top, tall, view) = r.stands("Before a0")
+        assert tall > view + 200.0
+        // It comes in by its foot from above, and by its head from below.
+        assert r.tab_in(0.0) == "a0"
+        assert std.f32.abs(r.scrolled() - (top + tall - view)) < 0.5
+        r.scroll_to_y(top + tall + 40.0)
+        r.update { mut _, mut _, mut tx => tx.focus("sidebar-resize", true) }
+        r.frame(TURN)
+        assert r.tab_on(false) == "b0"
+        r.scroll_to_y(top + tall + 40.0)
+        assert r.tab_on(true) == "a2"
+        assert std.f32.abs(r.scrolled() - top) < 0.5
+        // Filling the pane it stays, and Tab goes through links that aren't in sight.
+        assert r.tab_in(top + 100.0) == "a0"
+        assert r.tab_on(false) == "a1" && r.tab_on(false) == "a2" && r.tab_on(true) == "a1" && r.tab_on(true) == "a0"
+        assert r.scrolled() == top + 100.0
+        assert r.tab_on(true) == "Sidebar width"
+    }
+}
+
+test "Tab brings a cell of a wide table into sight sideways" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let head = ""
+        let line = ""
+        for i in 0..12 {
+            head.push("| Averylongcolumnheading$i ")
+            line.push(if i == 0 || i == 5 || i == 11 { "| [c$i](c$i.md) in it " } else { "| cell " })
+        }
+        let r = reading_rig(dir, "a.md", "# Top\n\n$head|\n${"|---".repeat(12)}|\n$line|\n")?
+        defer r.close()
+        let pane = r.presented(reader.scroll_key(r.state().here().id)) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let shift = ui.Mods { shift: true }
+        // Coming in backwards with nothing focused, the last link is the first, out of sight or not.
+        for name in ["c11", "c5", "c0"] {
+            r.press(.Tab, shift)
+            r.frame(TURN)
+            assert r.on_keyboard().0 == name
+            for e in tree(r, 1.0).elements { if e.focused { assert e.rect[0] >= pane.x.to_f64() && e.rect[0] + e.rect[2] <= (pane.x + pane.w).to_f64() } }
+        }
+        assert r.scrolled() == 0.0
+    }
+}
+
+/// Goes to footnote `n` from where the page is. How far that scrolled it, and where the note is in the pane.
+fn Rig.to_note(mut r: Rig, n: u64) -> (f32, ui.Rect, f32) needs { ui.WindowHost, std.sys.Fs, Work } {
+    let pane = r.state().here().id
+    let from = r.scrolled()
+    r.update { mut g, mut s, mut tx => s.open_link(mut g, pane, "#fn-$n", mut tx) }
+    r.settle_down(6)
+    let none = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let view = r.presented(reader.scroll_key(pane)) ?? none
+    let at = r.presented(reader.note_key(pane, "$n")) ?? none
+    (r.scrolled() - from, ui.Rect.new(at.x, at.y - view.y, at.w, at.h), view.h)
+}
+
+/// A page with `before` paragraphs, then six references and as many footnotes, `lines` long.
+fn noted(before: u64, lines: u64) -> str {
+    let out = "# Top\n\n${"The tide came in.\n\n".repeat(before)}"
+    for i in 1..7 { out.push("See this[^$i].\n\n") }
+    for i in 1..7 { out.push("[^$i]: Note $i. ${"The tide came in over the flats. ".repeat(lines * 3)}\n\n") }
+    out
+}
+
+test "a footnote gone to is scrolled no further than it takes to show it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // All on the screen: nothing moves.
+        let r = reading_rig(dir, "short.md", noted(2, 1))?
+        let (by, at, _) = r.to_note(1)
+        assert by == 0.0 && at.h > 0.0
+        r.close()
+
+        // Its row isn't built yet: it comes in at the foot of the pane.
+        let r = reading_rig(dir, "long.md", noted(300, 6))?
+        defer r.close()
+        assert r.presented(reader.note_key(r.state().here().id, "2")).is_none()
+        let (by, at, view) = r.to_note(2)
+        assert by > view && at.h > 0.0 && (at.y + at.h - view).abs() < 1.0
+        // There, it stays put.
+        assert r.to_note(2).0 == 0.0
+        // One below comes up to the foot, and one above down to the top.
+        let (by, at, view) = r.to_note(6)
+        assert by > 0.0 && (at.y + at.h - view).abs() < 1.0
+        assert r.to_note(6).0 == 0.0
+        let (by, at, _) = r.to_note(1)
+        if by == 0.0 { assert at.y >= 0.0 } else { assert by < 0.0 && at.y.abs() < 1.0 }
+    }
+}
+
+test "the way back from a footnote is a link, underlined under the pointer" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", noted(1, 1))?
+        defer r.close()
+        let at = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        for e in tree(r, 1.0).elements {
+            if e.label == "Back to reference" && at.w == 0.0 {
+                assert e.role == "link"
+                at = ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32())
+            }
+        }
+        assert at.w > 0.0
+        // It ends where the note does, in the row itself.
+        let key = reader.note_key(r.state().here().id, "1")
+        let note = r.presented(key) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert r.presented("$key/back") == .Some(at) && (at.x + at.w - note.x - note.w).abs() < 0.01
+        let line = r.presented("$key/back/line") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert line.h == 1.0 && line.w == at.w && r.side_fill(line) is .None
+        r.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0)
+        r.frame(1.0)
+        assert r.side_fill(line).is_some()
+    }
+}
+
+test "a document that can't be read is one to a screen reader, and has its whole path in a tip when it's cut" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let long = "gone-${"a-long-name-".repeat(12)}.md"
+        for (name, cut) in [("${dir.path()}/$long", true), ("/gone.md", false)] {
+            let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [name.clone()])?
+            r.settle_down(5)
+            assert r.state().here().doc is .Some(d) && d.error.is_some()
+            assert tree(r, 1.0).elements.any({ e => e.role == "document" })
+            let at = r.presented("path/p") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+            assert at.w > 0.0
+            let before = tree(r, 1.0).elements.len()
+            r.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0)
+            r.frame(1.0)
+            r.frame(1.0 / 60.0)
+            // The tip is one element over the rest.
+            assert tree(r, 1.0).elements.len() == before + (if cut { 1 } else { 0 })
+            assert (r.state().tips.target != 0) == cut
+            assert !cut || r.state().tips.text.ends_with(long)
+            r.close()
+        }
+    }
+}
+
+test "code in parts has no line where they meet" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", "```\n${"let a = 1\n".repeat(150)}```\n", 4000.0)?
+        defer r.close()
+        assert r.state().here().doc is .Some(d) && d.doc.blocks.len() == 3
+        assert r.keyed("code") == 3 && r.keyed("edge") == 3
+        // The corners are the first's at the top and the last's at the foot.
+        assert r.keyed("top") == 1 && r.keyed("foot") == 1 && r.keyed("sides") == 3
+        let d: view ui.engine.Decl = r.scene.slab.v.decl
+        for i in 1..d.id.len() {
+            if d.parent[i] == ui.NO_NODE || d.id[d.parent[i].to_u64()].child("code") != d.id[i] { continue }
+            let at = r.scene.slab.shown.presented[i]
+            for q in r.sh.core.fb.quads {
+                let b = std.simd.f32x4.to_array(q.rect)
+                // Nothing outlines a part as a whole.
+                if (b[2] - at.w).abs() < 0.1 && (b[3] - at.h).abs() < 0.1 && (b[1] - at.y).abs() < 0.1 { assert std.simd.f16x4.to_array(q.border)[0].to_f32() == 0.0 }
+            }
+        }
+    }
+}
+
+test "a table's rows tell a screen reader no place" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n")?
+        defer r.close()
+        let sem = r.scene.a11y.curr
+        let rows: u64 = 0
+        for node in sem.nodes {
+            if std.text.from_utf8_lossy(sem.bytes[node.value_at.to_u64()..(node.value_at + node.value_len).to_u64()]) != "row" { continue }
+            rows += 1
+            assert node.pos_in_set == 0 && node.set_size == 0
+        }
+        assert rows == 3
+    }
+}
+
+test "code is selected by dragging over it, and a secondary press in it asks about all of it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", "Before.\n\n```rust\nlet a = 1\nlet b = 2\n```\n\nAfter.\n")?
+        defer r.close()
+        let code = r.presented("code") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert code.h > 60.0
+        let y = code.y + reader.CODE_STRIP + 10.0
+        r.pointer_down(code.x + 15.0, y)
+        r.pointer_move(code.x + 60.0, y)
+        r.pointer_move(code.x + 400.0, y)
+        r.pointer_up(code.x + 400.0, y)
+        r.settle_down(4)
+        assert r.state().selection.text() == "let a = 1"
+        // Its strip and its padding are part of it; the words over it aren't.
+        for (dy, inside) in [(8.0f32, true), (y - code.y, true), (code.h - 3.0, true), (-20.0, false)] {
+            r.input(.Move { x: code.x + 20.0, y: code.y + dy })
+            r.input(.Down { x: code.x + 20.0, y: code.y + dy }, .Right)
+            r.input(.Up { x: code.x + 20.0, y: code.y + dy }, .Right)
+            let held: Option<str> = if r.state().popup is .Some(p) && p.about is .Reader { code, .. } { code.clone() } else { .None }
+            assert held == (if inside { .Some("let a = 1\nlet b = 2") } else { .None })
+            r.update { mut _, mut s, mut _ => s.popup = .None }
+            r.settle_down(4)
+        }
+    }
+}
+
+/// How plainly the first Copy button of the document is drawn.
+fn Rig.copy_shown(r: Rig) -> f32 {
+    let d: view ui.engine.Decl = r.scene.slab.v.decl
+    if r.state().here().doc is .Some(doc) && doc.doc.blocks[1] is .Code(chunk) {
+        let .Some(id) = element(r.scene, "copy-${r.state().here().id}-${chunk.source.id}") else { return -1.0 }
+        for i in 0..d.id.len() { if d.id[i] == id { return d.styles[d.style[i].to_u64()].opacity } }
+    }
+    -1.0
+}
+
+test "Copy shows while the pointer is over its code, and in a drag while that is" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = reading_rig(dir, "a.md", "Before.\n\n```\nlet a = 1\n```\n\nAfter.\n")?
+        defer r.close()
+        let code = r.presented("code") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert r.copy_shown() < 0.01 && r.copy_shown() >= 0.0
+        for (dy, shown) in [(20.0f32, true), (-20.0, false), (2.0, true)] {
+            r.pointer_move(code.x + 50.0, code.y + dy)
+            r.settle_down(2)
+            assert (r.copy_shown() == 1.0) == shown
+        }
+        r.pointer_down(code.x + 20.0, code.y + 20.0)
+        r.pointer_move(code.x + 80.0, code.y + 20.0)
+        r.settle_down(2)
+        assert r.copy_shown() == 1.0
+        r.pointer_move(code.x + 80.0, code.y - 40.0)
+        r.settle_down(2)
+        assert r.copy_shown() < 0.01
+        r.pointer_up(code.x + 80.0, code.y - 40.0)
+    }
+}

@@ -25,9 +25,6 @@ pub const FACE_READING: u8 = 48u8
 pub const FACE_CODE: u8 = 64u8
 /// The icons of `kit.icons`, one glyph each.
 pub const FACE_ICONS: u8 = 72u8
-/// The first slot the kit leaves alone.
-pub const FACE_FREE: u8 = 73u8
-
 /// `Reading` and `Code` are what `kit.set_reading_fonts` last set.
 @derive(Copy, Eq)
 pub enum Family { Sans, Mono, Serif, Reading, Code }

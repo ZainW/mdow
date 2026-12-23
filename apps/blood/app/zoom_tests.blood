@@ -52,6 +52,19 @@ test "pictures_open_large_step_and_close" {
         assert mdow.frame.cursor(r.scene, r.state()) == ui.PointerCursor.Pointer
         r.enlarge(a)
         assert r.presented(kit.IMAGE_ZOOM_KEY).is_some()
+        // The bar holds its four buttons and the line between them, each an element of its own.
+        let elements = tree(r, 1.0).elements
+        let bar = ""
+        for e in elements {
+            if e.label != "Zoom out" { continue }
+            let own = e.path.len()
+            while e.path.byte(own - 1) != 0x2F { own -= 1 }
+            bar = e.path[0..own].clone()
+        }
+        let held: u64 = 0
+        for e in elements { if e.path.starts_with(bar) { held += 1 } }
+        // Three icons and a number are in the buttons.
+        assert !bar.is_empty() && held == 9
         // Its place in the page is kept.
         assert r.presented("${a.id()}-open").is_some()
         r.tap(.Right)
@@ -182,5 +195,77 @@ test "a_closed_picture_gets_the_focus_back" {
         // Return opens it again.
         r.tap(.Enter)
         assert r.state().zoomed == .Some(z)
+    }
+}
+
+test "an opened picture fits its margins, fades out past them, and closes from beside it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = with_pictures(dir, "![A](a.svg)\n")?
+        defer r.close()
+        let a = r.picture(0)
+        r.enlarge(a)
+        r.settle_down()
+        let body = r.presented("image-preview-body") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert (body.x, body.y, body.w, body.h) == (33.0, 44.0, 1034.0, 712.0)
+        for side in ["left", "right", "top", "foot"] { assert r.presented("image-preview-body/$side").is_none() }
+        for _ in 0..4 { r.key(.Char { ch: '=' }, ui.Mods { cmd: true }) }
+        r.settle_down()
+        // 1600 by 800 now, larger than the body both ways.
+        for side in ["left", "right", "top", "foot"] { assert r.presented("image-preview-body/$side").is_some() }
+        r.key(.Char { ch: '0' }, ui.Mods { cmd: true })
+        r.settle_down()
+        r.pointer_down(200.0, 120.0)
+        r.pointer_up(200.0, 120.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().zoomed == .None
+    }
+}
+
+test "a pinch zooms the enlarged picture about the pointer, and does nothing to a page" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let filler = ""
+        for i in 0..60 { filler.push("Paragraph $i.\n\n") }
+        let r = with_pictures(dir, "# Pictures\n\n![A](a.svg)\n\n$filler")?
+        defer r.close()
+        let a = r.picture(1)
+        let page = r.presented(a.id())
+        r.pinch(550.0, 400.0, 1.2)
+        r.frame(1.0 / 60.0)
+        assert r.presented(a.id()) == page && r.state().zoomed == .None
+
+        r.enlarge(a)
+        for _ in 0..40 { r.frame(1.0 / 60.0) }
+        assert r.state().picture_zoom.shown.scale == 1.0
+        let at = r.presented(kit.IMAGE_ZOOM_KEY) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let (x, y) = (at.x + at.w * 0.5 + 60.0, at.y + at.h * 0.5 - 30.0)
+        r.pinch(x, y, 1.25)
+        let z = r.state().picture_zoom.shown
+        assert std.f32.abs(z.scale - 1.25) < 0.001
+        for _ in 0..6 { r.pinch(x, y, 1.25) }
+        // The place under the pointer, 60 to the right and 30 up of the middle, stays there.
+        let near = r.state().picture_zoom.shown
+        r.pinch(x, y, 1.25)
+        let far = r.state().picture_zoom.shown
+        assert far.scale > near.scale * 1.2
+        assert std.f32.abs((60.0 - far.x) / far.scale - (60.0 - near.x) / near.scale) < 0.01
+        assert std.f32.abs((-30.0 - far.y) / far.scale - (-30.0 - near.y) / near.scale) < 0.01
+        // One event goes no further than a notch of the wheel does.
+        r.pinch(x, y, 0.1)
+        assert std.f32.abs(r.state().picture_zoom.shown.scale / far.scale - std.f32.exp(-0.3)) < 0.001
+        for _ in 0..20 { r.pinch(x, y, 0.5) }
+        assert r.state().picture_zoom.shown.scale == 1.0 && r.state().zoomed == .Some(a)
+        // Beside the picture too, but not over the bar under it; and a press there still closes.
+        r.pinch(at.x + 60.0, 400.0, 1.25)
+        assert std.f32.abs(r.state().picture_zoom.shown.scale - 1.25) < 0.001
+        r.pinch(at.x + 60.0, 795.0, 1.25)
+        assert std.f32.abs(r.state().picture_zoom.shown.scale - 1.25) < 0.001
+        r.pointer_down(at.x + 60.0, 400.0)
+        r.pointer_up(at.x + 60.0, 400.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().zoomed == .None
     }
 }

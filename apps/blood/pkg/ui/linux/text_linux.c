@@ -7,6 +7,53 @@
 #include "ui_linux.h"
 #include "../ui_ime.h"
 #include "../ui_clips.h"
+#include <fribidi/fribidi.h>
+#include <stdlib.h>
+#include <string.h>
+
+// Keep logical byte offsets for Blood. Bit 7 carries P2/P3 separately from the
+// resolved level: a number can start an RTL paragraph at level two.
+uint32_t blood_linux_bidi(const uint8_t *s, size_t len, uint8_t *out, size_t cap) {
+    if (!len || len > INT32_MAX) return 0;
+    if (!cap) {
+        for (size_t i = 0; i < len; ++i) {
+            if (s[i] < 0xd6) continue;
+            uint32_t c = ui_utf8_scalar_at(s, (uint32_t)len, (uint32_t)i);
+            if ((c >= 0x590 && c <= 0x8ff) || c == 0x200f || (c >= 0x202a && c <= 0x202e)
+                || (c >= 0x2066 && c <= 0x2069) || (c >= 0xfb1d && c <= 0xfefc)
+                || (c >= 0x10800 && c <= 0x10fff) || (c >= 0x1e800 && c <= 0x1eeff)) return 1;
+        }
+        return 0;
+    }
+    if (cap < len) return 0;
+    FriBidiChar *chars = malloc(len * sizeof(*chars));
+    FriBidiCharType *types = malloc(len * sizeof(*types));
+    FriBidiBracketType *pairs = malloc(len * sizeof(*pairs));
+    FriBidiLevel *levels = malloc(len * sizeof(*levels));
+    size_t at = 0;
+    if (chars && types && pairs && levels) {
+        while (at < len) {
+            const uint8_t *nl = memchr(s + at, '\n', len - at);
+            size_t end = nl ? (size_t)(nl - s) + 1 : len;
+            int n = fribidi_charset_to_unicode(FRIBIDI_CHAR_SET_UTF8, (const char *)s + at, (int)(end - at), chars);
+            if (n <= 0 || (size_t)n > end - at) break;
+            fribidi_get_bidi_types(chars, n, types);
+            fribidi_get_bracket_types(chars, n, types, pairs);
+            FriBidiParType base = FRIBIDI_PAR_ON;
+            if (!fribidi_get_par_embedding_levels_ex(types, pairs, n, &base, levels)) break;
+            for (int i = 0; i < n && at < end; ++i) {
+                uint8_t level = (uint8_t)levels[i] | (FRIBIDI_IS_RTL(base) ? 128 : 0);
+                do { out[at++] = level; } while (at < end && (s[at] & 192) == 128);
+            }
+            if (at != end) break;
+        }
+    }
+    free(chars);
+    free(types);
+    free(pairs);
+    free(levels);
+    return at == len;
+}
 #if UI_LINUX_HAS_TEXT
 UI_LINUX_DEP_LIB("harfbuzz");
 UI_LINUX_DEP_LIB("fontconfig");
@@ -94,6 +141,9 @@ typedef struct {
     uint32_t n;
     uint16_t face, size_milli;
     float    width;
+    // How its direction was come by (shape), and whether it runs from the right.
+    uint8_t  way;
+    bool     rtl;
 } RunEntry;
 
 // The runs of the frames before. Two arenas take turns: when one is full the older one is emptied,
@@ -787,19 +837,43 @@ const char *ui_text_slot_file(const UiText *t, uint32_t slot, int *index, const 
     return ff->path;
 }
 
+static void reverse_glyphs(Shaped *g, uint32_t lo, uint32_t hi) {
+    while (lo < hi && lo < --hi) {
+        Shaped tmp = g[lo];
+        g[lo++] = g[hi];
+        g[hi] = tmp;
+    }
+}
+
 // Shapes 'len' bytes into t->shaped, each stretch of them with the face that has it. Answers the
 // glyph count and, through width_px, their whole advance.
-static uint32_t shape_anew(UiText *t, SizedFont *f, const TextRun *tr, const uint8_t *s, uint32_t len, float *width_px) {
+static uint32_t shape_anew(UiText *t, SizedFont *f, const TextRun *tr, const uint8_t *s, uint32_t len, float *width_px, bool *rtl) {
     // HarfBuzz's UTF-8 entry points take int lengths; a run longer than int can hold is cut there.
     if (len > 0x7FFFFFFFu) len = 0x7FFFFFFFu;
     uint32_t n = 0;
     float w = 0.0f;
+    bool resolved = (tr->align & 3u) == 3u;
+    uint8_t *levels = NULL;
+    if (rtl && !resolved && blood_linux_bidi(s, len, NULL, 0)) {
+        levels = malloc(len);
+        if (levels && !blood_linux_bidi(s, len, levels, len)) { free(levels); levels = NULL; }
+        if (levels) *rtl = levels[0] >= 128;
+    }
+    uint32_t end = 0;
+    unsigned max_level = resolved ? 1 : 0;
     for (uint32_t at = 0; at < len && n < SHAPE_CAP;) {
-        UiStretch part = ui_text_stretch(t, tr->face, f->hb, s, len, at);
+        unsigned level = levels ? levels[at] & 127u : resolved;
+        if (level > max_level) max_level = level;
+        if (at >= end) {
+            end = levels ? at + 1 : len;
+            while (end < len && levels[end] == levels[at]) ++end;
+        }
+        UiStretch part = ui_text_stretch(t, tr->face, f->hb, s, end, at);
         SizedFont *with = part.slot == tr->face ? f : get_font(t, part.slot, tr->size_milli);
         if (!with) { with = f; part.slot = tr->face; }
         hb_buffer_clear_contents(t->buf);
         hb_buffer_add_utf8(t->buf, (const char *)s, (int)len, at, (int)(part.end - at));
+        if (levels || resolved) hb_buffer_set_direction(t->buf, level & 1 ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
         hb_buffer_guess_segment_properties(t->buf);
         hb_shape(with->hb, t->buf, with->st ? with->st->feats : NULL, with->st ? with->st->nfeat : 0u);
         unsigned int count = 0;
@@ -807,6 +881,7 @@ static uint32_t shape_anew(UiText *t, SizedFont *f, const TextRun *tr, const uin
         const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
         float k = with->fix / 64.0f;
         float cell = with == f ? 0.0f : ui_face_cell(f->ft, s, len, at);
+        uint32_t first = n;
         for (uint32_t i = 0; i < count && n < SHAPE_CAP; i++) {
             float own = (float)pos[i].x_advance * k, adv = cell > 0.0f ? ui_face_celled(own, cell, ui_utf8_scalar_at(s, len, info[i].cluster)) : own;
             t->shaped[n++] = (Shaped){
@@ -815,7 +890,20 @@ static uint32_t shape_anew(UiText *t, SizedFont *f, const TextRun *tr, const uin
             };
             w += adv;
         }
+        // Return to logical order before L2 so fallback faces move together.
+        if (level & 1) reverse_glyphs(t->shaped, first, n);
         at = part.end;
+    }
+    if (resolved) reverse_glyphs(t->shaped, 0, n);
+    if (levels) {
+        for (unsigned k = max_level; k; --k) {
+            for (uint32_t i = 0; i < n; ++i) {
+                uint32_t start = i;
+                while (i < n && (levels[t->shaped[i].cluster] & 127u) >= k) ++i;
+                reverse_glyphs(t->shaped, start, i);
+            }
+        }
+        free(levels);
     }
     *width_px = w;
     return n;
@@ -854,7 +942,9 @@ static uint32_t run_hash(uint32_t face, uint32_t size_milli, const uint8_t *s, u
 
 // shape_anew, or what it answered for the same run before. The glyphs are at t->line until the next
 // call.
-static uint32_t shape(UiText *t, SizedFont *f, const TextRun *tr, const uint8_t *s, uint32_t len, float *width_px) {
+static uint32_t shape(UiText *t, SizedFont *f, const TextRun *tr, const uint8_t *s, uint32_t len, float *width_px, bool *rtl) {
+    // The same text comes out another way when its direction is given, and when nobody asks for it.
+    uint8_t way = (uint8_t)(((tr->align & 3u) == 3u ? 1u : 0u) | (rtl ? 2u : 0u));
     RunCache *c = &t->run_cache;
     uint32_t hash = run_hash(tr->face, tr->size_milli, s, len);
     RunEntry *at = NULL;
@@ -862,11 +952,12 @@ static uint32_t shape(UiText *t, SizedFont *f, const TextRun *tr, const uint8_t 
         RunEntry *e = &c->slots[(hash + probe) & ((1u << RUN_BITS) - 1u)];
         bool live = e->gen != 0u && (e->gen == c->gen[0] || e->gen == c->gen[1]);
         if (!live) { if (!at) at = e; continue; }
-        if (e->hash != hash || e->len != len || e->face != tr->face || e->size_milli != tr->size_milli) continue;
+        if (e->hash != hash || e->len != len || e->face != tr->face || e->size_milli != tr->size_milli || e->way != way) continue;
         const uint8_t *kept = c->arena[e->gen == c->gen[1]] + e->off;
         uint32_t glyphs = e->n * (uint32_t)sizeof(Shaped);
         if (memcmp(kept + glyphs, s, len) != 0) continue;
         *width_px = e->width;
+        if (rtl) *rtl = e->rtl;
         t->line = (const Shaped *)(const void *)kept;
         if (e->gen != c->gen[c->now] && glyphs <= sizeof(t->shaped)) {
             // Making room may empty the arena it is in.
@@ -883,7 +974,7 @@ static uint32_t shape(UiText *t, SizedFont *f, const TextRun *tr, const uint8_t 
         }
         return e->n;
     }
-    uint32_t n = shape_anew(t, f, tr, s, len, width_px);
+    uint32_t n = shape_anew(t, f, tr, s, len, width_px, rtl);
     t->line = t->shaped;
     uint64_t size = (uint64_t)n * sizeof(Shaped) + len;
     // One so long is rare, and would push out the rest.
@@ -896,7 +987,7 @@ static uint32_t shape(UiText *t, SizedFont *f, const TextRun *tr, const uint8_t 
     memcpy(room + (size_t)n * sizeof(Shaped), s, len);
     *at = (RunEntry){
         .gen = c->gen[c->now], .hash = hash, .off = off, .len = len, .n = n,
-        .face = (uint16_t)tr->face, .size_milli = tr->size_milli, .width = *width_px,
+        .face = (uint16_t)tr->face, .size_milli = tr->size_milli, .width = *width_px, .way = way, .rtl = rtl && *rtl,
     };
     return n;
 }
@@ -953,7 +1044,8 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, uint3
     float sc = t->scale;
     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
     float tw = 0.0f;
-    uint32_t n = shape(t, f, tr, s, len, &tw);
+    bool rtl = false;
+    uint32_t n = shape(t, f, tr, s, len, &tw, &rtl);
     uint32_t keep = n;
     uint32_t ell = 0;
     if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
@@ -961,20 +1053,50 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, uint3
         float ell_adv = 0.0f;
         ell = FT_Get_Char_Index(f->ft, 0x2026u);
         if (ell && FT_Load_Glyph(f->ft, ell, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) ell_adv = (float)f->ft->glyph->advance.x / 64.0f;
+        // Truncate the logical prefix, not the visible end of a nested run.
+        if (len <= INT32_MAX && blood_linux_bidi(s, len, NULL, 0)) {
+            float *advances = calloc(len, sizeof(*advances));
+            if (advances) {
+                for (uint32_t i = 0; i < n; ++i) {
+                    const Shaped *g = &t->line[i];
+                    if (g->cluster < len) advances[g->cluster] += g->adv;
+                }
+                uint32_t end = 0;
+                float used = ell_adv;
+                while (end < len && used + advances[end] <= box_w) used += advances[end++];
+                free(advances);
+                if (end < len) {
+                    bool direction = false;
+                    n = shape(t, f, tr, s, end, &tw, &direction);
+                }
+            }
+        }
         float w = 0.0f;
         keep = 0;
-        while (keep < n && w + t->line[keep].adv <= box_w - ell_adv) w += t->line[keep++].adv;
+        while (keep < n) {
+            float adv = t->line[rtl ? n - keep - 1 : keep].adv;
+            if (w + adv > box_w - ell_adv) break;
+            w += adv;
+            ++keep;
+        }
         tw = w + ell_adv;
     }
     float ox = box_x;
     uint8_t al = tr->align & 0x03u;
     if (al == 1 && tw < box_w) ox += (box_w - tw) * 0.5f;
-    else if (al == 2 && tw < box_w) ox += box_w - tw;
+    else if ((al == 2 || (rtl && !al)) && tw < box_w) ox += box_w - tw;
     float base = ((tr->align & UI_RUN_TRIM_CAP) != 0u && f->cap_px > 0.0f)
         ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
         : (tr->rect[1] * sc + (tr->rect[3] * sc + f->ascent_px - f->descent_px) * 0.5f);
+    if (rtl && ell) {
+        emit_glyph(t, em, f, ell, ox, base, 0.0f);
+        float pen = ox + tw;
+        for (uint32_t i = n - keep; i < n; ++i) pen -= t->line[i].adv;
+        emit_range(t, em, f, tr, n - keep, n, pen, base);
+        return;
+    }
     emit_range(t, em, f, tr, 0, keep, ox, base);
-    if (keep < n && ell) {
+    if (ell) {
         float pen = ox;
         for (uint32_t i = 0; i < keep; i++) pen += t->line[i].adv;
         emit_glyph(t, em, f, ell, pen, base, 0.0f);
@@ -994,7 +1116,7 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, ui
         uint32_t p1 = p0;
         while (p1 < len && s[p1] != '\n') p1++;
         float pw = 0.0f;
-        uint32_t n = p1 > p0 ? shape(t, f, tr, s + p0, p1 - p0, &pw) : 0;
+        uint32_t n = p1 > p0 ? shape(t, f, tr, s + p0, p1 - p0, &pw, NULL) : 0;
         uint32_t start = 0;
         do {
             if (base + f->descent_px > bottom + 0.5f || lines >= MAX_LINES) return;

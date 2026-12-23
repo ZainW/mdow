@@ -47,6 +47,9 @@ typedef uint16_t blood_f16x2 __attribute__((vector_size(4)));
 #  if defined(UI_LINUX_HAS_WAYLAND_PROTO) && __has_include("third_party/cursor-shape-v1-client-protocol.h")
 #    define UI_LINUX_HAS_CURSOR_SHAPE 1
 #  endif
+#  if defined(UI_LINUX_HAS_WAYLAND_PROTO) && __has_include("third_party/pointer-gestures-unstable-v1-client-protocol.h")
+#    define UI_LINUX_HAS_GESTURES 1
+#  endif
 #  if !defined(UI_LINUX_HAS_WGPU) && __has_include(<webgpu/webgpu.h>) && __has_include(<webgpu/wgpu.h>)
 #    define UI_LINUX_HAS_WGPU 1
 #  endif

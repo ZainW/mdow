@@ -14,6 +14,7 @@ pub struct PaintText {
     pub pin_x: ui.Pin = .Start
     pub pin_y: ui.Pin = .Start
     pub trim_cap: bool = false
+    pub rtl: bool = false
     pub shift_x: f32 = 0.0
     pub shift_y: f32 = 0.0
     pub fade_y: f32 = 0.0
@@ -198,7 +199,7 @@ pub fn View.paint_text<Msg>(mut v: ui.View<Msg>, text: str, mark: ui.PaintText) 
             ink_lin: ui.engine.lin_y(mark.color)
             rgb
             face
-            align: text_align_code(mark.font.align)
+            align: if mark.rtl { 3u8 } else { text_align_code(mark.font.align) }
             flags
         })
     }

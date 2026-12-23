@@ -355,7 +355,7 @@ priv fn thought(s: mdow.App, m: companion.types.Message, i: u64, text: str, live
     let body = data.space.trim(text)
     v.col("thought", ui.Box { w: .Fixed(width), gap: 4.0 }) { mut v =>
         v.row("title", ui.Box { h: .Fixed(18.0), align: .Center }) { mut v => kit.label(mut v, "t", title, kit.sans(12.0, 500.0), p.secondary) }
-        words("t", body, kit.sans(12.0, 400.0).lh_pt(17.0), p.tertiary, kit.Wrap { width, max_lines: if whole { 0u32 } else { 4u32 } }, mut pen, l, mut v)
+        words("t", body, kit.sans(12.0, 400.0).lh_pt(17.0), p.tertiary, kit.Wrap { width, max_lines: if whole { 0u32 } else { 4u32 }, greedy: true }, mut pen, l, mut v)
         if !whole && long(body) {
             let st = v.style(ui.Style { offset_x: -4.0, ..kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.accent_text }.style(p.r(4.0), true) })
             v.row("companion-show-$key", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: st }) { mut v =>
@@ -460,7 +460,7 @@ priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut p
             }
             match m.parts[i] {
                 .Text(t) => if !data.space.trim(t).is_empty() && s.companion_panel.replies.get_view(reply_key(m.id, i)) is .Some(r) {
-                    v.col("companion-reply-${m.id}-$i", ui.Box { w: .Fixed(k.width) }) { mut v => mdow.companion_reply.draw(r, p, k.width, mut pen, l, mut v) }
+                    v.col("companion-reply-${m.id}-$i", ui.Box { w: .Fixed(k.width) }) { mut v => mdow.companion_reply.draw(r, mdow.companion_reply.Look { p, broken: s.companion_panel.broken, now: k.now }, k.width, mut pen, l, mut v) }
                 }
                 .Change(ch) => change_card(s, ch, k, mut pen, l, mut v)
                 .Status(t) => note("companion-status-${m.id}-$i", kit.companion.icons.BANG, t, p, k.width, mut v)
@@ -486,8 +486,9 @@ priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut p
 /// Copies the reply's Markdown, ready to paste.
 priv fn copy_reply(m: companion.types.Message, copied: bool, stays: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
-    let st = v.style(skin.style(p.r(12.0), true))
-    let around = v.style(ui.Style { offset_x: -10.0, offset_y: -6.0, opacity: if stays { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+    // Not quite clear: what can't be seen at all can't be reached by Tab or a screen reader, and Tab shows it.
+    let st = v.style(ui.Style { opacity: if stays { 1.0 } else { 0.0001 }, hover_opacity: .Some(1.0), ..skin.style(p.r(12.0), true) })
+    let around = v.style(ui.Style { offset_x: -10.0, offset_y: -6.0 })
     // It stands 6 points into the gap above it, and takes that much less room.
     v.col("copy", ui.Box { w: .Hug, h: .Fixed(18.0), style: around }) { mut v =>
         v.row("companion-copy-${m.id}", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
@@ -506,7 +507,7 @@ priv fn turn_error(s: mdow.App, c: companion.conversation.Conversation, k: Look,
     let look = p.controls()
     let retry = ""
     for m in c.messages { if m.role == .User { retry = m.content.clone() } }
-    let card = v.style(ui.Style { bg: .Some(over(p.removed, 0.07, p.chrome)), border: .Some(over(p.removed, 0.22, over(p.removed, 0.07, p.chrome))), border_w: 1.0, radius: p.r(8.0) })
+    let card = v.style(ui.Style { bg: .Some(over(p.removed, 0.07, p.chrome)), border: .Some(over(p.removed, 0.22, over(p.removed, 0.07, p.chrome))), border_w: 1.0, radius: p.r(10.0) })
     v.row("companion-error", ui.Box { w: .Fixed(k.width), gap: 10.0, pad: ui.Insets.xy(13.0, 11.0), style: card }) { mut v =>
         kit.say(mut v, why(c), 0u8, "alert")
         v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), align: .Center }) { mut v => kit.icon(mut v, "icon", kit.companion.icons.WARNING, 16.0, look.danger_icon) }

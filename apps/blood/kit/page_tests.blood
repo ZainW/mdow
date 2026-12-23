@@ -86,7 +86,7 @@ fn on(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             .Rows(r) => a.sides[k].list.apply(move r)
             .Selection(s) => a.sel.apply(k, move s)
             .Link(to) => a.followed = "${a.followed}$to;"
-            .Menu { row, text, at: _ } => a.menu = .Some((row, text))
+            .Menu { row, text, .. } => a.menu = .Some((row, text))
         }
     }
     move c
@@ -151,7 +151,7 @@ test "twenty thousand rows build only the ones near the view" {
     let took = r.settle()
     assert took < 6
     assert near(r.top(0, 12_000), 0.0)
-    assert r.a.sides[0].list.top_row() == 12_000
+    assert r.a.sides[0].list.visible().0 == 12_000
     assert r.w.node_count() < 400
 }
 
@@ -271,11 +271,11 @@ test "a jump to the middle glides, from two views away at most, and lands on the
     r.a.sides[0].list.scroll_center(300)
     let _ = r.frame(16)
     // By rows: how far down the page they are changes as they turn out lower than the guess of 30.
-    let from = r.a.sides[0].list.top_row()
+    let from = r.a.sides[0].list.visible().0
     let was = from
     let frames: u64 = 0
     while r.frame(16) && frames < 100 {
-        let now = r.a.sides[0].list.top_row()
+        let now = r.a.sides[0].list.visible().0
         assert now >= was
         was = now
         frames += 1
@@ -398,6 +398,56 @@ test "a drag keeps the rows it scrolls past, and goes on past an edge" {
     assert text.contains("Paragraph 30.\n")
 }
 
+/// A page of `n` rows whose first is a line 900 wide in a part 200 wide.
+priv fn wide_first(n: u64) -> Side {
+    let s = numbered(n)
+    s.blocks[0].cells = ["The tide came in over the flats and the boats swung round to face it, one after another, as they do."]
+    s.blocks[0].wide = 900.0
+    s
+}
+
+test "a drag past the side of a wide part scrolls it while it can" {
+    let r = rig([wide_first(400)], 600.0)
+    r.send(.Down { x: 20.0, y: 10.0 })
+    r.send(.Move { x: 150.0, y: 10.0 })
+    for _ in 0..20 { let _ = r.frame(16) }
+    assert r.a.sides[0].list.across[0].x == 0.0
+    // Forty-one points past the last one inside: 410 a second, for eight tenths.
+    r.send(.Move { x: 240.0, y: 10.0 })
+    for _ in 0..50 { let _ = r.frame(16) }
+    let x = r.a.sides[0].list.across[0].x
+    assert x > 290.0 && x < 340.0 && r.a.sides[0].list.offset() == 0.0
+    // The selection follows what comes in under the pointer.
+    let end = r.a.sel.b0.at
+    for _ in 0..200 { let _ = r.frame(16) }
+    assert r.a.sel.b0.at > end && r.a.sides[0].list.across[0].x == 700.0
+    // Held there it rests.
+    assert !r.frame(16)
+    // The view's own edge is an edge too.
+    r.send(.Move { x: 0.0, y: 10.0 })
+    for _ in 0..50 { let _ = r.frame(16) }
+    let x = r.a.sides[0].list.across[0].x
+    assert x > 620.0 && x < 645.0
+    r.send(.Up { x: 0.0, y: 10.0 })
+    let _ = r.settle()
+    assert r.a.sides[0].list.across[0].x > 620.0
+}
+
+test "a drag past a corner scrolls the page first, and the wide part when the page is at its end" {
+    let r = rig([wide_first(400)], 600.0)
+    r.send(.Down { x: 20.0, y: 10.0 })
+    r.send(.Move { x: 240.0, y: 640.0 })
+    for _ in 0..30 { let _ = r.frame(16) }
+    assert r.a.sides[0].list.offset() > 100.0
+    for a in r.a.sides[0].list.across { assert a.x == 0.0 }
+
+    let r = rig([wide_first(3)], 600.0)
+    r.send(.Down { x: 20.0, y: 10.0 })
+    r.send(.Move { x: 240.0, y: 640.0 })
+    for _ in 0..30 { let _ = r.frame(16) }
+    assert r.a.sides[0].list.offset() == 0.0 && r.a.sides[0].list.across[0].x > 100.0
+}
+
 test "two clicks take a word, three a line, and shift goes on from the press" {
     let r = rig([side_of(["Alpha beta gamma", "one\ntwo words\nthree"])], 600.0)
     let t = r.a.sides[0].list.texts[0].stops[8].x
@@ -439,7 +489,6 @@ test "a link opens on a click, once, and not after a drag" {
     let r = rig([move s], 600.0)
     r.send(.Move { x: 5.0, y: 10.0 })
     assert r.a.sides[0].list.cursor() == ui.PointerCursor.Pointer
-    assert r.a.sides[0].list.link_under() == .Some("guide.md")
     r.send(.Down { x: 5.0, y: 10.0 })
     assert r.a.followed == ""
     r.send(.Up { x: 5.0, y: 10.0 })

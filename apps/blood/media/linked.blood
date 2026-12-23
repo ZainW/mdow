@@ -1,0 +1,69 @@
+/// Pictures an SVG takes from files beside it. `svg` reads `data:` URLs alone, so before a drawing
+/// is rendered each of its links to a file is written into it as one.
+namespace media
+
+/// The most bytes of files one drawing takes in.
+priv const MAX_LINKED_BYTES: u64 = MAX_IMAGE_BYTES
+
+/// What `href` means in a drawing kept in `dir`, as usvg reads it: a path as it's written, not a URL.
+priv fn linked_path(dir: str, href: str) -> Option<str> {
+    if href.is_empty() || href.starts_with("#") || href.starts_with("data:") { return .None }
+    let path = std.path.join(dir, href)
+    if data.files.reaches_out(path, dir) { .None } else { .Some(path) }
+}
+
+/// The type of a file usvg takes: an SVG by its name, a picture by how it starts.
+priv fn linked_type(path: str, bytes: [u8]) -> Option<str> {
+    if std.text.ascii_lower_str(path).ends_with(".svg") { return .Some("image/svg+xml") }
+    let header = image.probe(bytes, image.Caps.default())?
+    match header.format {
+        .Png => .Some("image/png")
+        .Jpeg => .Some("image/jpeg")
+        .Gif => .Some("image/gif")
+        .Webp => .Some("image/webp")
+        _ => .None
+    }
+}
+
+/// The file at `path` as a `data:` URL, when it's a picture that fits in `room` bytes.
+priv fn linked_url(path: str, room: u64) -> Option<str> needs { std.sys.Fs } {
+    let read: Option<std.bytes.Bytes> = (try data.files.read_bounded(path, room)).ok()
+    let bytes = read?
+    let kind = linked_type(path, bytes)?
+    .Some("data:$kind;base64,${std.enc.base64_str(bytes, .Standard)}")
+}
+
+/// `source` with the files its `<image>`s and `<feImage>`s link to written into it; as it is when
+/// there are none. A drawing inside this one keeps its links, which SVG has it ignore.
+priv fn with_linked(source: [u8], dir: str) -> Vec<u8> needs { std.sys.Fs } {
+    let same: Vec<u8> = []
+    same.push_bytes(source)
+    if std.bytes.find(source, 0, source.len(), b"mage") >= source.len() { return same }
+    let scanner = xml.Scanner.new()
+    scanner.push(source)
+    scanner.finish()
+    let out: Vec<u8> = []
+    let done: u64 = 0
+    let room = MAX_LINKED_BYTES
+    loop {
+        let next: Option<xml.Step> = try scanner.next()
+        let .Some(step) = next else { return same }
+        let token = match step {
+            .Token { token } => token
+            .Eof => break
+            .NeedMore => continue
+        }
+        if !(token.kind is .StartTag | .EmptyTag) { continue }
+        let buf = scanner.buffer()
+        if !token.named(buf, "image") && !token.named(buf, "feImage") { continue }
+        let .Some(a) = token.attr(buf, "href") else { continue }
+        let .Some(path) = linked_path(dir, a.value(buf)) else { continue }
+        let .Some(url) = linked_url(path, room) else { continue }
+        room -= std.num.min(room, url.len())
+        out.push_bytes(source[done..a.value_start])
+        out.push_bytes(url)
+        done = a.value_end
+    }
+    out.push_bytes(source[done..])
+    out
+}

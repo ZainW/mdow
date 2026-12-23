@@ -3,18 +3,16 @@ namespace kit.tests
 struct Pad {
     ed: kit.TextEdit = kit.TextEdit.new("")
     copied: str = ""
-    name: str = ""
     posts: u64 = 0
 }
 
-enum PadMsg { Edit(kit.EditAct), Name(str), Post }
+enum PadMsg { Edit(kit.EditAct), Post }
 
 fn pad_draw(s: Pad, mut v: ui.View<PadMsg>) {
-    let p = kit.Pal.new(true)
+    let p = pal(true)
     v.col("root", ui.Box { pad: ui.Insets.all(10.0), gap: 10.0 }) { mut v =>
         kit.editor(mut v, p, "ed", s.ed, kit.EditorLook { label: "Comment", placeholder: "Write a comment", width: 156.0, min_rows: 2u32, max_rows: 3u32, ty: kit.sans(13.0, kit.REGULAR).lh_pt(16.0) }) { move a => PadMsg.Edit(move a) }
         v.on_key(.Enter, ui.Mods { cmd: true }, PadMsg.Post)
-        kit.text_input(mut v, p, "name", kit.Field { label: "Name", placeholder: "Your name", clear: true }, s.name) { move t => PadMsg.Name(move t) }
     }
 }
 
@@ -24,7 +22,6 @@ fn pad_on(mut s: Pad, move m: PadMsg, move c: ui.Cmds<PadMsg>) -> ui.Cmds<PadMsg
             let d = s.ed.apply(move a)
             if !d.copy.is_empty() { s.copied = d.copy.clone() }
         }
-        .Name(t) => { s.name = move t }
         .Post => { s.posts += 1 }
     }
     move c
@@ -112,22 +109,18 @@ test "paste puts the clipboard at the caret and a press sets it" {
     assert s.ed.text == "one two three"
 }
 
-test "a field says its name, and its × empties it" {
-    let (w, s) = pad_open()
-    let f = ui.key("root").child("name").child("f")
-    w.input_with(mut s, .Focus { id: f }, pad_draw, pad_on)
-    pad_type(mut w, mut s, "Mara")
-    assert s.name == "Mara" && !s.ed.focused
-    assert w.a11y.speak(f).starts_with("Name")
-    let x = ui.key("root").child("name").child("x")
-    assert w.a11y.speak(x).starts_with("Clear")
-    w.input_with(mut s, .Activate { id: x }, pad_draw, pad_on)
-    assert s.name == ""
+fn square_draw(round: f32, mut v: ui.View<PadMsg>) {
+    let p = kit.Pal { round, ..pal(true) }
+    v.col("root", ui.Box { pad: ui.Insets.all(10.0) }) { mut v =>
+        kit.secret_input(mut v, p, "token", kit.Field { label: "Token" }, kit.SecretInput.empty()) { move a => PadMsg.Edit(move a) }
+    }
 }
 
-test "a number field keeps to its range" {
-    assert kit.Number.typed("12", 1, 30).value == 12
-    assert kit.Number.typed("99", 1, 30).value == 30
-    assert !kit.Number.typed("", 1, 30).has
-    assert kit.Number.typed("-4x", -9, 9).value == -4
+test "a field is as square as its theme" {
+    for (round, radius) in [(1.0f32, 6.0f32), (0.0, 0.0)] {
+        let w = ui.Scene.open<PadMsg>(64, 400.0, 300.0)
+        let _ = w.step_with(round, mut ui.FakeShell {}, ui.OutlineText {}, square_draw)
+        let at = w.slab.v.decl.id.find_index({ id => id == ui.key("root").child("token") })
+        assert at is .Some(i) && w.slab.v.decl.style_of(i).radius == radius
+    }
 }

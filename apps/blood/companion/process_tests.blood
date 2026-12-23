@@ -127,6 +127,12 @@ test "a server that stops before it listens says why" {
         defer std.r#test.TempDir.close_quiet(move temp)
         let home = temp.path().clone()
         companion.testing.program("$home/opencode", "for i in 1 2 3 4; do echo line $$i; done >&2; exit 9")?
+        for (name, mode) in [("closed", 0o600u32), ("other", 0o700u32)] {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$home/$name"), .Truncate, mode)?
+            let wrote = try std.sys.Fs.write_all(fd, "not for this machine")
+            std.sys.Fs.close(move fd)?
+            wrote?
+        }
         provide { std.sys.Env.Fixed(companion.testing.at_home(home)?) } {
             let running = Running.new()
             let seen: Vec<Report> = []
@@ -134,7 +140,14 @@ test "a server that stops before it listens says why" {
             assert seen == [.Failed("OpenCode stopped (code 9): line 2\nline 3\nline 4"), .Exited(1)]
             seen.clear()
             serve(2, "$home/missing", [], running, { move r => seen.push(r) })
-            assert seen.len() == 1 && seen[0] is .Failed(why) && why.starts_with("Couldn’t start OpenCode: ")
+            assert seen == [.Failed("Couldn’t start OpenCode: No such file or directory (os error 2)")]
+            // One that may not be run, and one for another machine.
+            seen.clear()
+            serve(3, "$home/closed", [], running, { move r => seen.push(r) })
+            assert seen == [.Failed("Couldn’t start OpenCode: Permission denied (os error 13)")]
+            seen.clear()
+            serve(4, "$home/other", [], running, { move r => seen.push(r) })
+            assert seen == [.Failed("Couldn’t start OpenCode: Exec format error (os error 8)")]
             running.release()
         }
     }

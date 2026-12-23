@@ -159,13 +159,6 @@ pub fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods, repeat: bool = false) n
     r.mods = ui.Mods {}
 }
 
-pub fn Rig.write(mut r: Rig, text: str) needs { std.sys.Fs } {
-    // As the host sends typing: text for each character, and a key for the space bar.
-    for c in text.chars() {
-        if c == ' ' { r.input(.Key { key: .Space }) } else { r.input(.Commit { text: std.text.from_scalar(c) }) }
-    }
-}
-
 pub fn Rig.pointer_move(mut r: Rig, x: f32, y: f32) needs { std.sys.Fs } {
     r.x = x
     r.y = y
@@ -181,49 +174,43 @@ pub fn Rig.wheel(mut r: Rig, x: f32, y: f32, dx: f32, dy: f32) needs { std.sys.F
     r.pointer_move(x, y)
     r.input(.Wheel { x, y, dx, dy, precise: true })
 }
+/// Two fingers spread or closed on a touchpad, over (x, y).
+pub fn Rig.pinch(mut r: Rig, x: f32, y: f32, scale: f32) needs { std.sys.Fs } {
+    r.pointer_move(x, y)
+    r.input(.Pinch { x, y, scale })
+}
 
 /// Where the element with this key was drawn.
 pub fn Rig.presented(r: Rig, key: str) -> Option<ui.Rect> {
     if element(r.scene, key) is .Some(id) { r.scene.rect_of(id) } else { .None }
 }
 
-/// Presses the middle of the element with this key. Whether there is one.
-pub fn Rig.click(mut r: Rig, key: str) -> bool needs { std.sys.Fs, ui.WindowHost, Work } {
-    if r.scene.needs_routes_step() || !r.later.is_empty() { r.frame(0.0) }
-    let .Some(at) = r.presented(key) else { return false }
-    let x = at.x + at.w * 0.5
-    let y = at.y + at.h * 0.5
-    r.pointer_down(x, y)
-    r.pointer_up(x, y)
-    true
-}
-
-/// Whether the element with this key has the keyboard.
-pub fn Rig.has_focus(r: Rig, key: str) -> bool {
-    if element(r.scene, key) is .Some(id) { r.scene.focused() == id } else { false }
-}
-
 /// The element drawn last with this key: keys are only told apart from their siblings', so a path
 /// (`sidebar/filter`) says which where two share one.
 pub fn element<M>(w: ui.Scene<M>, key: str) -> Option<ui.Id> {
+    let ids = w.slab.v.decl.id
     // A tree row's key is a path in its own right, including its slashes.
     if key.contains("/") {
-        for parent in w.slab.v.decl.id {
-            let id = parent.child(key)
-            if w.rect_of(id).is_some() { return .Some(id) }
-        }
+        for i in 0..ids.len() { if inside(w, i, ids[i].child(key)) { return .Some(ids[i].child(key)) } }
     }
     let parts = key.split("/")
     let start = parts[0]
     let root = ui.Id.root().child(start)
     if w.rect_of(root).is_some() { return under(w, root, parts) }
-    for parent in w.slab.v.decl.id {
+    for i in 0..ids.len() {
         // A scope is part of the ids in it and is no element: a pane draws its document in "doc".
-        for id in [parent.child(start), parent.child("doc").child(start)] {
-            if w.rect_of(id).is_some() { return under(w, id, parts) }
+        for id in [ids[i].child(start), ids[i].child("doc").child(start)] {
+            if inside(w, i, id) { return under(w, id, parts) }
         }
     }
     .None
+}
+
+/// Whether `id` was drawn inside element `at`. Only what's in it is looked through: most have little in
+/// them, where all there is on screen would be gone through once for each.
+fn inside<M>(w: ui.Scene<M>, at: u64, id: ui.Id) -> bool {
+    for i in at + 1..w.slab.v.decl.end[at].to_u64() { if w.slab.v.decl.id[i] == id { return w.rect_of(id).is_some() } }
+    false
 }
 
 fn under<M>(w: ui.Scene<M>, start: ui.Id, parts: [str]) -> Option<ui.Id> {

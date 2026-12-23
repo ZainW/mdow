@@ -403,15 +403,19 @@ priv fn footnotes(c: Ctx, mut pen: kit.Pen, mut n: u64, notes: [doc.Footnote], w
     v.col("notes", ui.Box { w: .Fixed(width), gap: 6.0 }) { mut v =>
         v.col("top", ui.Box { pad: ui.Insets { bottom: 10.0 } }) { mut v => reader.blocks.slab(mut v, "rule", .Fill, .Fixed(1.0), rule) }
         for i in 0..notes.len() {
-            v.row("fn-${c.pane}-${notes[i].label}", ui.Box {}) { mut v =>
+            v.row(reader.note_key(c.pane, notes[i].label), ui.Box {}) { mut v =>
                 kit.line(mut v, "n", "${notes[i].label}.", small.st.body_type(400.0).tabular(), p.tertiary, .Fixed(28.0))
-                v.col("body", ui.Box { w: .Fixed(width - 56.0) }) { mut v =>
+                // It takes what the way back leaves, which puts that at the end of the line.
+                v.col("body", ui.Box { w: .Fill }) { mut v =>
                     blocks(small, mut pen, mut n, notes[i].blocks, width - 56.0, p.secondary, depth, reader.BLOCK_GAP, mut v)
                 }
                 // Back to where it's referenced.
-                kit.line_aligned(mut v, "back", "↩", kit.sans(small.st.size, kit.MEDIUM).lh_pt(line), p.accent_text, .Fixed(28.0), .Right)
-                v.on_click(reader.Msg.Link("#fnref-${notes[i].label}"))
-                v.name("Back to reference")
+                let ty = kit.sans(small.st.size, kit.MEDIUM).lh_pt(line)
+                v.stack("back", ui.Box { w: .Hug, h: .Fixed(line), style: v.style(ui.Style { radius: 3.0 }) }) { mut v =>
+                    kit.press(mut v, reader.Msg.Link("#fnref-${notes[i].label}"), "Back to reference", 0u8, "link")
+                    kit.face(mut v, "mark", "↩", ty, p.accent_text, p.accent_text)
+                    kit.hover_line(mut v, "line", ty, p.accent_text)
+                }
             }
         }
     }
@@ -444,46 +448,56 @@ priv fn code(c: Ctx, mut pen: kit.Pen, src: str, lang: str, part: doc.Part, id: 
     let r = p.r(8.0)
     let above: f32 = if top { r } else { 0.0 }
     let below: f32 = if bottom { r } else { 0.0 }
+    let whole_edge = top && bottom
     let well = v.style(ui.Style {
-        bg: .Some(p.well), border: .Some(p.line), border_w: 1.0, clip_children: true
+        bg: .Some(p.well), border: if whole_edge { .Some(p.line) } else { .None }, border_w: if whole_edge { 1.0 } else { 0.0 }, clip_children: true
         radii: .Some(ui.CornerRadii { tl: above, tr: above, br: below, bl: below })
     })
     let label: Option<str> = if top && id.is_some() { look.display_name(lang) } else { .None }
     let ty = st.code_type(st.code_size())
     let inner = std.num.max(widest(mut v, flat.text, ty) + 28.0, width)
+    let over = top && id.is_some() && pen.zone(v, c.list, "code", whole)
     v.stack("code", ui.Box { w: .Fixed(width), style: well }) { mut v =>
+        if !whole_edge { part_edge(mut v, top, bottom, r, p) }
         v.col("lines", ui.Box {}) { mut v =>
             if label is .Some(name) {
                 v.row("strip", ui.Box { h: .Fixed(reader.CODE_STRIP), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
                     kit.label(mut v, "lang", name, kit.mono(11.0, kit.MEDIUM), p.tertiary)
                 }
             }
-            v.col("src", ui.Box { pad: ui.Insets {
-                top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 }
-            } }) { mut v =>
-                let wide = pen.part(v, c.list, "wide", width, inner)
-                let was = pen.on(p.well)
-                wide.show(mut v) { mut v => padded(c, mut pen, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, mut v) }
-                let _ = pen.on(was)
+            // Its padding scrolls with it, so that the wheel and a drag work there too.
+            let pad = ui.Insets { left: 14.0, right: 14.0, top: if top && label.is_none() { 12.0 } else { 0.0 }, bottom: if bottom { 12.0 } else { 0.0 } }
+            let wide = pen.part(v, c.list, "wide", width, inner)
+            let was = pen.on(p.well)
+            wide.show(mut v) { mut v =>
+                v.col("lines", ui.Box { pad }) { mut v => let _ = text(c, mut pen, flat, Setting { ty, ink: p.text, width: inner - 28.0, single: true }, mut v) }
             }
+            let _ = pen.on(was)
         }
         if top && id is .Some(block) {
             let inset: f32 = if label.is_some() { (reader.CODE_STRIP - reader.COPY_HEIGHT) / 2.0 } else { 6.0 }
-            v.row("over", ui.Box { justify: .End, pad: ui.Insets { top: inset, right: 8.0 } }) { mut v => copy_button(c, block, whole, mut v) }
+            v.row("over", ui.Box { justify: .End, pad: ui.Insets { top: inset, right: 8.0 } }) { mut v => copy_button(c, block, whole, over, mut v) }
         }
-    }
-    if top && id.is_some() {
-        v.on_input { move e =>
-            if e.kind is .Down { button: .Right, .. } {
-                ui.Reply.Send(reader.Msg.Menu(.Some(whole.clone()), ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)))
-            } else { ui.Reply.Pass }
-        }
-        v.input_pointer_only()
     }
 }
 
-priv fn padded(c: Ctx, mut pen: kit.Pen, flat: reader.inline.Flat, set: Setting, mut v: ui.View<reader.Msg>) {
-    v.col("lines", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v => let _ = text(c, mut pen, flat, set, mut v) }
+/// The edge of a part of long code, which has none where it meets the next part: a line down each
+/// side, and at an end of the code the top or the foot of a box with its corners.
+priv fn part_edge(mut v: ui.View<reader.Msg>, top: bool, bottom: bool, r: f32, p: look.Palette) {
+    let side = v.style(ui.Style { bg: .Some(p.line) })
+    let cut = v.style(ui.Style { clip_children: true })
+    let tall = std.f32.ceil(r) + 1.0
+    let end = tall * 2.0 + 2.0
+    let whole = v.style(ui.Style { border: .Some(p.line), border_w: 1.0, radius: r, offset_y: if top { 0.0 } else { tall - end } })
+    v.col("edge", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if top { v.col("top", ui.Box { w: .Fill, h: .Fixed(tall), style: cut }) { mut v => reader.blocks.slab(mut v, "box", .Fill, .Fixed(end), whole) } }
+        v.row("sides", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween }) { mut v =>
+            reader.blocks.slab(mut v, "left", .Fixed(1.0), .Fill, side)
+            reader.blocks.slab(mut v, "right", .Fixed(1.0), .Fill, side)
+        }
+        if bottom { v.col("foot", ui.Box { w: .Fill, h: .Fixed(tall), style: cut }) { mut v => reader.blocks.slab(mut v, "box", .Fill, .Fixed(end), whole) } }
+    }
+    v.decorative()
 }
 
 /// How wide the longest line of `src` is: every letter of a code font is as wide as the next, so
@@ -501,18 +515,18 @@ priv fn widest(mut v: ui.View<reader.Msg>, src: str, ty: kit.Type) -> f32 {
     std.f32.ceil(most)
 }
 
-/// Copy, in the corner of a code block: there while the pointer is over the block, and while it
-/// says the code was copied.
-priv fn copy_button(c: Ctx, id: u64, whole: str, mut v: ui.View<reader.Msg>) {
+/// Copy, in the corner of a code block: there while the pointer is `over` the block, and while
+/// it says the code was copied.
+priv fn copy_button(c: Ctx, id: u64, whole: str, over: bool, mut v: ui.View<reader.Msg>) {
     let p = c.p
     let copied = c.copied == .Some(id)
     let skin = kit.Skin { fill: p.elevated, hover: p.hover, press: p.selected, ink: p.secondary, border: p.line }
     // All but unseen, not hidden: Tab and a screen reader pass over what is hidden.
-    let st = v.style(ui.Style { opacity: if copied { 1.0 } else { 0.004 }, hover_opacity: .Some(1.0), inherit_hover: true, ..skin.style(p.r(3.0), true) })
+    let st = v.style(ui.Style { opacity: if copied || over { 1.0 } else { 0.004 }, hover_opacity: .Some(1.0), ..skin.style(p.r(3.0), true) })
     v.row("copy-${c.pane}-$id", ui.Box { w: .Fixed(70.0), h: .Fixed(reader.COPY_HEIGHT), gap: 4.0, align: .Center, justify: .Center, style: st }) { mut v =>
         kit.press(mut v, reader.Msg.CopyCode(id, whole.clone()), "Copy Code", 0u8, "")
         kit.icon(mut v, "icon", if copied { kit.icons.CHECK } else { kit.icons.COPY }, 13.0, p.secondary)
-        kit.face(mut v, "label", if copied { "Copied" } else { "Copy" }, kit.sans(12.0, kit.MEDIUM), p.secondary, p.text)
+        kit.face(mut v, "label", if copied { "Copied" } else { "Copy" }, kit.sans(12.0, kit.MEDIUM), p.secondary, p.secondary)
     }
 }
 

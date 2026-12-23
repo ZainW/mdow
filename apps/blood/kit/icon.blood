@@ -21,7 +21,7 @@ pub fn Icon.glyph(i: kit.Icon) -> str {
 
 priv fn icon_glyph(cp: u32) -> str {
     let b: [u8; 3] = [(224u32 | (cp >> 12)).to_u8(), (128u32 | ((cp >> 6) & 63u32)).to_u8(), (128u32 | (cp & 63u32)).to_u8()]
-    try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => "" }
+    try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => "\u{FFFD}" }
 }
 
 /// `icon` in a `size` point square, inked `color`: Rune's `icon(&ICON, size).color(c)`.

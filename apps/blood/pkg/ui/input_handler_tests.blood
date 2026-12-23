@@ -333,6 +333,7 @@ priv fn draw_app(s: App, mut v: ui.View<Msg>) {
 }
 
 priv layer TenPxMeasureHost: ui.engine.MeasureTextHost {
+    fn levels(handle: u64, text: str) -> Vec<u8> { [] }
     fn measure(handle: u64, text: [u8], size_pt: f32, face: u8) -> f32 {
         let _ = handle
         let _ = size_pt

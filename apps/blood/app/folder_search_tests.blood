@@ -186,3 +186,73 @@ test "find_next_after_a_folder_result_goes_to_the_one_after" {
         assert r.state().find is .Some(f) && f.current == .Some(1)
     }
 }
+
+test "a_found_file_says_its_path" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        let intro = temp.join("guide/intro.md")?
+        assert r.side_says("search-file-$intro").contains("level 1, $intro")
+    }
+}
+
+test "space_on_a_match_opens_it_and_leaves_the_keyboard_there" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.side_mode(.Search)
+        r.desk.windows[0].search_query.replace_text("needle")
+        r.finish_search()
+        for key in [ui.KeyIn.Space, .Enter] {
+            r.side_focus("search-file-${temp.join("guide/intro.md")?}")
+            r.side_press(.Down)
+            let row = r.scene.focused()
+            r.side_press(key)
+            for _ in 0..5 { r.frame(1.0 / 60.0) }
+            assert r.state().window_title() == "intro.md"
+            assert r.scene.focused() == row
+        }
+    }
+}
+
+test "folder_search_hears_its_keys_whatever_is_held_with_them" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("notes.md")?
+        std.sys.write_text(path, "One needle.\n\nTwo needles.\n\nThree needles.\n")?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        r.key(.Down, ui.Mods { shift: true })
+        r.key(.Down, ui.Mods { opt: true })
+        assert r.state().folder_search.selected == .Some((path.clone(), 1))
+        r.key(.Up, ui.Mods { shift: true })
+        assert r.state().folder_search.selected == .Some((path.clone(), 0))
+        r.frame(1.0 / 60.0)
+        r.key(.Enter, ui.Mods { shift: true })
+        assert r.state().here().path() == .Some(path)
+    }
+}
+
+test "the_spinner_is_at_the_far_end_of_the_status" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        r.desk.windows[0].folder_search.running = true
+        r.frame(1.0 / 60.0)
+        let (line, spin) = (r.side_rect("search-status"), r.side_rect("search-status/progress"))
+        assert (spin.x + spin.w - (line.x + line.w - 18.0)).abs() < 0.01
+    }
+}

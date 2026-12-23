@@ -9,6 +9,7 @@ Each adds to ~/.cache/mdow-blood-parity/measure.json. The machine should be quie
 written beside every number.
 """
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -207,12 +208,35 @@ class Edited:
         self.path.write_text(self.before)
 
 
+def test_home(folder):
+    return {f"XDG_{name}": str(folder / name.lower()) for name in ("CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME")}
+
+
+def build_env(folder):
+    # The host object cache is shared between stores unless explicitly redirected.
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return test_home(folder) | {
+        "BLOOD_DB": str(folder / "store"),
+        "BLOOD_OBJ_CACHE": str(folder / "objects"),
+        "BLOOD_PKG_CACHE": os.environ.get("BLOOD_PKG_CACHE") or str(cache / "blood/pkgs"),
+    }
+
+
+def blood_steps():
+    blood = shutil.which("blood")
+    return {
+        "check": [blood, "check", "mdow"],
+        "dev": [HERE / "tools/build.sh", "--dev", "-o", "bin/measure"],
+        "release": [HERE / "tools/build.sh", "--release", "-o", "bin/measure"],
+        "test": [HERE / "tools/test.sh", "mdow"],
+    }
+
+
 def build():
     got = {"rust": {}, "blood": {}}
     target = CACHE / "scratch/measure-target"
-    env = {"CARGO_TARGET_DIR": str(target)}
+    env = test_home(target) | {"CARGO_TARGET_DIR": str(target)}
     store = CACHE / "scratch/measure-store"
-    blood = lambda verb, *args: ["blood", "--db", store, verb, *args]
     leaf = Edited(RUST / "src/sidebar.rs", "see its outline", "see its headings")
     leaf_blood = Edited(HERE / "app/sidebar.blood", "see its outline", "see its headings")
 
@@ -223,11 +247,7 @@ def build():
             ("release", ["cargo", "build", "--release"], RUST, env),
             ("test", ["cargo", "test"], RUST, env),
         ],
-        "blood": [
-            ("check", blood("check", "mdow"), HERE, None),
-            ("dev", blood("build", "mdow.main", "--dev", "-o", "bin/measure"), HERE, None),
-            ("release", blood("build", "mdow.main", "-o", "bin/measure"), HERE, None),
-        ],
+        "blood": [(name, command, HERE, build_env(store)) for name, command in blood_steps().items()],
     }
     for app, edit in (("rust", leaf), ("blood", leaf_blood)):
         for name, command, cwd, extra in steps[app]:
@@ -265,17 +285,28 @@ def lines(folder, ending, skip=()):
     return total
 
 
+def stripped_bytes(path, *flags):
+    with tempfile.TemporaryDirectory() as temp:
+        plain = Path(temp) / path.name
+        subprocess.run(["strip", *flags, "-o", plain, path], check=True)
+        return plain.stat().st_size
+
+
 def size():
     got = {}
     for app, path in APPS.items():
         needs = subprocess.run(["ldd", path], capture_output=True, text=True, env=os.environ | {"LD_LIBRARY_PATH": str(HERE / "bin/lib")}).stdout
-        plain = path.with_suffix(".plain")
-        subprocess.run(["strip", "-o", plain, path], check=True)
-        got[app] = {"bytes": path.stat().st_size, "stripped_bytes": plain.stat().st_size, "libraries": len(needs.splitlines())}
-        plain.unlink()
+        got[app] = {"bytes": path.stat().st_size, "stripped_bytes": stripped_bytes(path), "libraries": len(needs.splitlines())}
     libwgpu = HERE / "bin/lib/libwgpu_native.so"
-    got["blood"]["libwgpu_native_bytes"] = libwgpu.stat().st_size
-    got["blood"]["assets_bytes"] = sum(f.stat().st_size for f in (HERE / "kit/assets").rglob("*") if f.is_file())
+    blood = got["blood"]
+    blood["libwgpu_native_bytes"] = libwgpu.stat().st_size
+    # tools/install.sh strips the GPU library and adds the math font and its licence.
+    blood["installed_libwgpu_bytes"] = stripped_bytes(libwgpu, "--strip-unneeded")
+    assets = [f for f in (HERE / "kit/assets").rglob("*") if f.is_file()]
+    assets.extend(HERE / "media/assets" / name for name in ("STIXTwoMath-Regular.otf", "STIXTwoMath-OFL.txt"))
+    blood["assets_bytes"] = sum(f.stat().st_size for f in assets)
+    blood["payload_bytes"] = blood["bytes"] + blood["installed_libwgpu_bytes"] + blood["assets_bytes"]
+    got["rust"]["payload_bytes"] = got["rust"]["bytes"]
     got["rust"]["crates"] = (RUST / "Cargo.lock").read_text().count("[[package]]")
     own = ["app", "companion", "data", "doc", "kit", "look", "media", "notion", "reader"]
     got["rust"]["source"] = lines(RUST / "src", ".rs")
@@ -286,5 +317,8 @@ def size():
 
 
 if __name__ == "__main__":
-    for step in sys.argv[1:] or ["run"]:
-        {"run": run, "build": build, "size": size}[step]()
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with (CACHE / "bench.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for step in sys.argv[1:] or ["run"]:
+            {"run": run, "build": build, "size": size}[step]()

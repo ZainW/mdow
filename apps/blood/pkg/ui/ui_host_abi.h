@@ -69,6 +69,8 @@
 #define UI_EV_REOPEN      19u
 #define UI_EV_FILE_DROP   20u
 #define UI_EV_ACTIVATION_TOKEN 21u
+// Two fingers spread or closed on a touchpad: `a` is the scale since the last one, in 1/65536ths.
+#define UI_EV_PINCH       22u
 // UI_EV_COMMIT mods bit: set when active marked/preedit text preceded the commit.
 // UI_MOD_REPEAT (16u, disjoint from UI_COMMIT_COMPOSED) is set instead when an uncomposed
 // commit came from OS key auto-repeat; the two flags are never combined.

@@ -360,7 +360,7 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
                 zoomed: if s.zoomed is .Some(z) && z.pane == id { .Some((z.row, z.index)) } else { .None }
             }
             v.scope("doc", |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
-                if d.error is .Some(kind) { mdow.pages.unreadable(g, d, kind, page, p, mut v) }
+                if d.error is .Some(kind) { mdow.pages.unreadable(g, d, here.notion_title, kind, page, p, mut v) }
                 else { reader.document(d, page, p, mut v) }
             }
         } else { mdow.welcome.view(g, s, p, size.h, mut v) }
@@ -392,8 +392,8 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
             let said = if status.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, status, ty)) + 8.0 }
             // What the divider, the three buttons and the gaps between them leave.
             let room = wide - 8.0 - 3.0 * 28.0 - 5.0 - 4.0 * 4.0 - (if status.is_empty() { 0.0 } else { said + 4.0 })
-            v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0), pad: ui.Insets { left: 8.0 } }) { mut v =>
-                let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true }
+            v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0) }) { mut v =>
+                let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true, pad: ui.Insets { left: 8.0 } }
                 kit.text_edit_with(mut v, pal, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
                     v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
                     v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))

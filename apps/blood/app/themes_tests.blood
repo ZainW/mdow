@@ -252,3 +252,42 @@ test "Tab goes from the search past the themes to the buttons" {
         assert r.has_focus("themes-cancel")
     }
 }
+
+test "the picker hears its keys whatever is held with them" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        r.open_themes()
+        for (mods, at) in [(ui.Mods { shift: true }, 1u64), (ui.Mods { opt: true }, 2), (ui.Mods { cmd: true }, 3)] {
+            r.key(.Down, mods)
+            r.frame(1.0 / 60.0)
+            assert r.highlighted() == look.options(false)[at].name
+        }
+        r.key(.Enter, ui.Mods { shift: true })
+        r.frame(1.0 / 60.0)
+        assert r.state().themes.is_none()
+        assert r.desk.shared.prefs.get().light_theme == look.options(false)[3].id
+    }
+}
+
+test "a cut theme name has a tip over it alone" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_width = 180.0 } }
+        r.open_themes()
+        r.theme_search("silver point")
+        for _ in 0..2 { r.frame(1.0 / 60.0) }
+        let at = r.settings_rect("try-silver-point-light-light")
+        assert r.side_tip(at.x + 70.0, at.y + 20.0)
+        assert r.state().tips.text == "Silver Point Light"
+        // The row is drawn again as the theme it tries on is worn, and the tip stays.
+        for _ in 0..30 { r.frame(1.0 / 60.0) }
+        assert r.state().tips.target != 0 && !r.state().tips.quiet
+        assert !r.side_tip(at.x + 20.0, at.y + 20.0)
+        assert r.side_tip(at.x + 70.0, at.y + 20.0)
+        r.pointer_move(800.0, 400.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target == 0
+    }
+}

@@ -1,0 +1,11 @@
+/// What only tests ask of the file tree.
+namespace mdow.sidebar
+
+fn TreeModel.contains(m: TreeModel, id: str) -> bool { m.index.contains(id) }
+fn TreeModel.visible_row(m: TreeModel, id: str) -> Option<u64> {
+    let i = m.index.lookup(id)?
+    m.visible.find_index { n => n == i }
+}
+fn TreeModel.is_selected(m: TreeModel, id: str) -> bool { m.selected is .Some(i) && m.nodes[i].entry.path == id }
+fn TreeModel.is_filtering(m: TreeModel) -> bool { m.filtering }
+fn TreeModel.is_expanded(m: TreeModel, id: str) -> bool { m.index.lookup(id) is .Some(i) && m.expanded(i) }

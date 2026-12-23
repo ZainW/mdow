@@ -4,9 +4,6 @@ priv struct WindowControls {
     line: kit.TextEdit = kit.TextEdit.new("é one three")
     secret: kit.SecretInput = kit.SecretInput.new("sample-token")
     secret_copy: str = ""
-    find: kit.TextEdit = kit.TextEdit.new("tide")
-    find_steps: Vec<bool> = []
-    find_closed: bool = true
     tab: kit.TabDrag = kit.TabDrag.new()
     tips: kit.Tips = kit.Tips {}
     selected: u64 = 0
@@ -14,25 +11,20 @@ priv struct WindowControls {
     keys: Vec<ui.KeyPress> = []
 }
 
-priv enum WindowControlMsg { Line(kit.EditAct), Secret(kit.EditAct), Find(kit.FindAct), Tab(kit.TabAct), Tip(kit.TipAct), Key(ui.KeyPress) }
+priv enum WindowControlMsg { Line(kit.EditAct), Secret(kit.EditAct), Tab(kit.TabAct), Tip(kit.TipAct), Key(ui.KeyPress) }
 
 priv fn window_draw(s: WindowControls, mut v: ui.View<WindowControlMsg>) {
-    let p = kit.Pal.new(false)
+    let p = pal(false)
     v.on_window_key { key => .Some(WindowControlMsg.Key(key)) }
     v.col("root", ui.Box { gap: 4.0 }) { mut v =>
-        kit.text_edit(mut v, p, "query", kit.Field { label: "Find", width: 200.0 }, s.line) { move act => WindowControlMsg.Line(move act) }
+        kit.text_edit_with(mut v, p, "query", kit.Field { label: "Find", width: 200.0 }, s.line, { move act => WindowControlMsg.Line(move act) }) { mut _ => }
         kit.secret_input(mut v, p, "token", kit.Field { label: "Token", width: 200.0 }, s.secret) { move act => WindowControlMsg.Secret(move act) }
         let items: Vec<kit.TabItem> = [
             kit.TabItem { id: "one", title: "One" },
             kit.TabItem { id: "two", title: "Two" },
             kit.TabItem { id: "three", title: "Three" },
         ]
-        kit.tab_strip(mut v, kit.TabLook.on_chrome(p), "tabs", items, items[s.selected].id, s.tab, 360.0, false, s.tips, { move act => WindowControlMsg.Tip(move act) }) { act => WindowControlMsg.Tab(act) }
-        if !s.find_closed {
-            kit.find_bar(mut v, p, "find", s.find, kit.FindLook { width: 340.0, current: .Some(1), count: 4 }) { move act =>
-                WindowControlMsg.Find(move act)
-            }
-        }
+        kit.tab_strip(mut v, on_chrome(p), "tabs", items, items[s.selected].id, s.tab, 360.0, false, s.tips, { move act => WindowControlMsg.Tip(move act) }) { act => WindowControlMsg.Tab(act) }
     }
 }
 
@@ -40,11 +32,6 @@ priv fn window_on(mut s: WindowControls, move msg: WindowControlMsg, move cmds: 
     match move msg {
         .Line(act) => { let _ = s.line.apply(move act) }
         .Secret(act) => { s.secret_copy = s.secret.apply(move act).copy }
-        .Find(act) => match move act {
-            .Edit(edit) => { let _ = s.find.apply(move edit) }
-            .Step(next) => s.find_steps.push(next)
-            .Close => s.find_closed = true
-        }
         .Tab(act) => match s.tab.apply(act) {
             .Select(i) => s.selected = i
             .Reorder { from, to } => s.reorder = .Some((from, to))
@@ -98,18 +85,6 @@ test "a controlled search field takes program focus, paste, word moves and undo;
     controls_input(mut w, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
     controls_input(mut w, mut s, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
     assert s.secret_copy.is_empty() && w.clipboard == "unchanged"
-}
-
-test "document find routes Return, Shift-Return, and Escape before the window" {
-    let (w, s) = (ui.Scene.new<WindowControlMsg>(380.0, 200.0), WindowControls { find_closed: false })
-    controls_step(mut w, s)
-    let id = kit.text_edit_id(ui.key("root").child("find"), "query")
-    controls_input(mut w, mut s, .Focus { id })
-    assert s.find.focused
-    controls_input(mut w, mut s, .Key { key: .Enter })
-    controls_input(mut w, mut s, .Key { key: .Enter, mods: ui.Mods { shift: true } })
-    controls_input(mut w, mut s, .Key { key: .Escape })
-    assert s.find_steps == [true, false].to_vec() && s.find_closed && s.keys.is_empty()
 }
 
 test "unhandled native window keys preserve modifiers and auto-repeat" {
@@ -169,22 +144,42 @@ test "split drag uses the start value, clamps both widths, and restores it on ca
 test "image zoom steps, clamps a pan, and Escape fits before closing" {
     let z = kit.ImageZoom.new()
     let b = kit.ZoomBounds.measure(ui.Size { w: 1180.0, h: 800.0 }, ui.Size { w: 640.0, h: 360.0 })
-    assert b.ratio == 1.0 && z.view().scale == 1.0
+    assert b.ratio == 1.0 && z.shown.scale == 1.0
     let act = kit.ZoomAct { kind: .In, bounds: b, now: 100, reduced: false }
     assert z.apply(act) is .Nothing && z.gliding()
-    assert z.poll(300_000_100) && !z.gliding() && z.view().scale > 1.4
+    assert z.poll(300_000_100) && !z.gliding() && z.shown.scale > 1.4
     assert z.apply(kit.ZoomAct { kind: .Pan { dx: 10000.0, dy: 10000.0 }, ..act }) is .Nothing
-    assert z.view().x == 0.0 && z.view().y == 0.0
+    assert z.shown.x == 0.0 && z.shown.y == 0.0
     assert z.apply(kit.ZoomAct { kind: .Escape, reduced: true, ..act }) is .Nothing
-    assert z.view().scale == 1.0 && z.apply(kit.ZoomAct { kind: .Escape, ..act }) is .Close
+    assert z.shown.scale == 1.0 && z.apply(kit.ZoomAct { kind: .Escape, ..act }) is .Close
 }
 
-test "settings stepper repeats at the same intervals as Mdow" {
-    let s = kit.Stepper.new()
-    assert s.apply(.Press { up: true, now: 5 }) == .Some(true)
-    assert s.due() == .Some(400_000_005)
-    assert s.poll(400_000_004, true, true).is_none()
-    assert s.poll(400_000_005, true, true) == .Some(true)
-    assert s.due() == .Some(460_000_005)
-    assert s.poll(460_000_005, true, false).is_none() && s.due().is_none()
+priv fn preview_draw(p: kit.Pal, mut v: ui.View<bool>) {
+    kit.image_preview(mut v, p, "photo-key", "Tide", ui.ImageId { raw: 1 }, ui.Size { w: 400.0, h: 200.0 }, kit.ImageZoom.new(), true, kit.Tips {}, { move _ => true }) { _ => true }
+}
+
+test "an opened picture's corners are as round as the theme's, and its edge is the page's" {
+    for (round, dark) in [(1.0f32, false), (0.5, true), (0.0, false)] {
+        let p = kit.Pal { round, ..pal(dark) }
+        let w = ui.Scene.new<bool>(800.0, 600.0)
+        let _ = w.step_with(p, mut ui.FakeShell {}, ui.OutlineText {}, preview_draw)
+        let d: view ui.engine.Decl = w.slab.v.decl
+        let edges: u64 = 0
+        for i in 1..d.id.len() {
+            if d.id[d.parent[i].to_u64()].child("edge") != d.id[i] { continue }
+            edges += 1
+            let st = d.styles[d.style[i].to_u64()]
+            assert st.radius == 6.0 * round && st.border == .Some(kit.picture_edge(dark, p.paper))
+        }
+        assert edges == 1
+    }
+}
+
+/// A strip on the chrome in `p`'s colours.
+priv fn on_chrome(p: kit.Pal) -> kit.TabLook {
+    let selected = kit.over(kit.on(p.text, 0.085, p.chrome), p.chrome)
+    kit.TabLook {
+        ground: p.chrome, hover: kit.over(kit.on(p.text, 0.05, p.chrome), p.chrome), selected, lit: kit.over(kit.on(p.text, 0.05, selected), selected)
+        ink: p.text, title: p.tertiary, icon: p.secondary, separator: p.layer(3), attention: p.amber, focus: p.accent, radius: 6.0 * p.round
+    }
 }
