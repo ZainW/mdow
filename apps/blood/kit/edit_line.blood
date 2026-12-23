@@ -120,6 +120,11 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
         v.name(f.label)
         if !e.secret { v.describe(0u8, e.text) }
         keys(mut v)
+        // The field's own use of these comes after what `keys` declared, which wins.
+        for shift in [false, true] {
+            v.on_key(.Up, ui.Mods { shift }, wrap(EditAct { kind: .Select { anchor: if shift { e.anchor } else { 0 }, caret: 0 }, seen: scroll }))
+            v.on_key(.Down, ui.Mods { shift }, wrap(EditAct { kind: .Select { anchor: if shift { e.anchor } else { e.text.len() }, caret: e.text.len() }, seen: scroll }))
+        }
         if has_clear {
             let st = v.style(ui.Style { hover_bg: .Some(p.hover), radius: 4.0 })
             v.row("x", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: st, align: .Center, justify: .Center }) { mut v =>
