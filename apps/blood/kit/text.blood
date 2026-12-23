@@ -93,22 +93,26 @@ pub fn fit_head<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) ->
     "…${tail}"
 }
 
-/// `text` cut in its middle to fit `room`, keeping both ends: `.truncate_middle()`.
+/// `text` cut in its middle to fit `room`, keeping as many letters of both ends as go in it and
+/// the odd one at the front: `.truncate_middle()`.
 pub fn fit_middle<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> str {
-    let n = text.len()
-    if v.measure_text(text, ty.font()) <= room { return text.clone() }
-    let half = (room - v.measure_text("…", ty.font())) / 2.0
-    let keep = fit_prefix(mut v, text, ty, half)
-    let lo: u64 = keep
-    let hi: u64 = n
+    if text.is_empty() || v.measure_text(text, ty.font()) <= room { return text.clone() }
+    let at: Vec<u64> = [0u64]
+    while at[at.len() - 1] < text.len() { at.push(next_boundary(text, at[at.len() - 1])) }
+    let letters = at.len() - 1
+    let lo: u64 = 0
+    let hi = letters - 1
+    let best = "…"
     while lo < hi {
-        let mid = text.floor_char_boundary((lo + hi) / 2)
-        let tail: view str = text[mid..n]
-        if v.measure_text(tail, ty.font()) <= half { hi = mid } else { lo = next_boundary(text, mid) }
+        let kept = (lo + hi + 1) / 2
+        let from = kept - kept / 2
+        while from > 0 && text.byte(at[from - 1]) == 32u8 { from -= 1 }
+        let head: view str = text[0..at[from]]
+        let tail: view str = text[at[letters - kept / 2]..text.len()]
+        let cut = "${head}…${tail}"
+        if v.measure_text(cut, ty.font()) <= room { lo = kept; best = cut } else { hi = kept - 1 }
     }
-    let head: view str = text[0..keep]
-    let tail: view str = text[lo..n]
-    "${head}…${tail}"
+    best
 }
 
 /// One line cut at its start: `.truncate_head()`. Needs its width in points.

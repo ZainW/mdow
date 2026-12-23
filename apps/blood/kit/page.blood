@@ -231,14 +231,19 @@ pub fn key_act(key: ui.KeyIn, mods: ui.Mods, now: u64) -> Option<kit.RowsAct> {
     }
 }
 
+priv const BAR_FADE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.14, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.28, bounce: 0.0 } }
+priv const BAR_WIDEN: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.12, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.12, bounce: 0.0 } }
+
+/// The bar over the page's right edge: unseen until the page is scrolled or the pointer is on it.
 fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move kit.PageAct| -> Msg) {
     let (y, h) = l.thumb()
     if h == 0.0 { return }
-    let wide: f32 = if l.bar.over || l.bar.held { 10.0 } else { 6.0 }
+    let seen = v.spring("bar-seen", if l.bar.shown { 1.0 } else { 0.0 }, BAR_FADE)
+    let wide = v.spring("bar-wide", if l.bar.over || l.bar.held { 10.0 } else { 6.0 }, BAR_WIDEN)
     v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
         v.col("track", ui.Box { w: .Fixed(STRIP), h: .Fill, align: .End, pad: ui.Insets { top: y, right: BAR_EDGE } }) { mut v =>
             v.decorative()
-            let fill = v.style(ui.Style { bg: .Some(look.ink.thumb), radius: wide / 2.0 })
+            let fill = v.style(ui.Style { bg: .Some(look.ink.thumb), radius: wide / 2.0, opacity: seen })
             v.rect("thumb", ui.Box { w: .Fixed(wide), h: .Fixed(h), style: fill })
         }
         v.on_input { move e =>

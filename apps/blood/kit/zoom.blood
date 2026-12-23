@@ -136,7 +136,7 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
     let vp = ui.Size { w: v.width(), h: v.height() }
     let b = ZoomBounds.measure(vp, natural)
     let shown = zoom_clamp(z.shown, b)
-    let style = v.style(ui.Style { overlay: true, bg: .Some(kit.alpha(p.paper, 0.96)), clip_children: true })
+    let style = v.style(ui.Style { overlay: true, bg: .Some(kit.on(p.paper, 0.96, p.text)), clip_children: true })
     let act = ZoomAct { kind: .Close, bounds: b, now: v.now_ns, reduced }
     v.stack(IMAGE_ZOOM_KEY, ui.Box { h: .Fill, style }) { mut v =>
         v.describe_dialog()
