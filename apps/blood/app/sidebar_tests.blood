@@ -530,6 +530,8 @@ test "the_sidebar_edge_takes_the_keyboard_and_escape_undoes_a_drag" {
         let edge = r.side_rect("sidebar-resize")
         let x = edge.x + edge.w * 0.5
         let y = edge.y + edge.h * 0.5
+        r.pointer_move(x, y)
+        assert mdow.frame.cursor(r.scene, r.state()) == ui.PointerCursor.ResizeEW
         r.pointer_down(x, y)
         r.pointer_move(x + 60.0, y)
         r.frame(1.0 / 60.0)

@@ -137,13 +137,15 @@ pub fn cursor(w: ui.Scene<mdow.Event>, s: mdow.App) -> ui.PointerCursor {
     let at = w.hovered()
     let d = w.slab.v.decl
     let .Some(i) = d.id.find_index({ id => id == at }) else { return .Default }
-    let above = d.parent[i].to_u64()
-    if above < d.id.len() {
-        let by = d.id[above]
-        // An edge may be found by its line, which is all it draws.
-        for id in [at, by] {
-            if mdow.element(w, "sidebar-resize") == .Some(id) || mdow.element(w, "split-handle") == .Some(id) || mdow.element(w, "companion-resize") == .Some(id) { return .ResizeEW }
-        }
+    // The pointer can hit the handle itself or the line inside it.
+    let node = i
+    for _ in 0..2 {
+        let parent = d.parent[node].to_u64()
+        if parent >= d.id.len() { break }
+        let by = d.id[parent]
+        let id = d.id[node]
+        if id == by.child("sidebar-resize") || id == by.child("split-handle") || id == by.child("companion-resize") { return .ResizeEW }
+        node = parent
     }
     // Where a field is typed in is where it says its caret stands.
     if d.marks.any({ m => m.node.to_u64() == i && m.edit_rect.is_some() }) { return .Text }
