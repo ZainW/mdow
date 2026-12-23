@@ -68,6 +68,8 @@ What we found slow or missing in the compiler, the standard library and the tool
 
 ### Frames
 
+[Results for all three builds](perf/frames.md) and [each change tried](perf/frames.tsv).
+
 - In `App.sync_notion` and `mdow.pages.drawn`, `for p in s.tab().panes` retained a whole
   `Vec<Pane>` to read a path or an id. Its elements own documents and rows. Both calls to
   `retain_t_Vec_Pane` disappeared with `.view_of()`. On the same sources, replaying 40 wheel
@@ -77,6 +79,11 @@ What we found slow or missing in the compiler, the standard library and the tool
   visible row to find it. The list's own handler can use the last frame's geometry. Building
   just that handler saved 139 million instructions in the same replay. A way to skip subtrees
   outside the requested path would also help the outline, where probing just one heading saved 42.
+- A single non-ASCII character in a run can make search decompose every letter in it.
+  `data.fold` now checks the grapheme boundary first and folds one-byte graphemes directly
+  outside Turkic locales. Typing `gauge` took 1,053 million instructions, down from 1,201.
+  A standard case-folding iterator that gives the original byte ranges would let a search
+  keep those boundaries through accents and expansions.
 - A clock held still for a capture can leave a spring or track busy forever. `--settle` drew
   the long document 64 times at the same timestamp. `Scene.wants_frame_at_same_time` lets the
   caller drain invalidations, scroll changes and deferred pointer leave separately. One more
