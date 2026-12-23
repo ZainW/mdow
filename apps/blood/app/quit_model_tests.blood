@@ -90,7 +90,7 @@ priv struct S {
 }
 
 @derive(Copy, Eq, Hash, Show)
-priv enum Act { Quit, Main, Early, GiveUp, Come, Pass, Follow, Ask, Job(u8), Work(u8), Stick(u8), Taker, Hub, Use(u8), Actor(u8), Keep, Deafen, Agents, Rest }
+priv enum Act { Quit, Main, Early, GiveUp, Come, Pass, Follow, Lose, Ask, Job(u8), Work(u8), Stick(u8), Taker, Hub, Use(u8), Actor(u8), Keep, Deafen, Agents, Rest }
 
 @derive(Copy, Eq)
 priv enum Bug {
@@ -227,6 +227,8 @@ priv fn Quitting.go(m: Quitting, s: S, a: Act) -> Option<S> {
             .Late | .Leaving => n.follow = .Gone
             _ => return .None
         }
+        // There's no bus, or it went away.
+        .Lose => { if !(s.follow is .Before | .Following) { return .None }; n.follow = .Gone }
         // The asking thread gets its question and asks the portal, then ends. Its work before
         // the run returns only matters at the join, so it is modeled there.
         .Ask => {
@@ -313,7 +315,7 @@ priv fn Quitting.go(m: Quitting, s: S, a: Act) -> Option<S> {
 impl verify.Model<S, Act> for Quitting {
     fn init(_m: Self, mut out: Vec<S>) { out.push(S {}) }
     fn actions(m: Self, s: S, mut out: Vec<Act>) {
-        for a in [Act.Quit, .Main, .Early, .GiveUp, .Come, .Pass, .Follow, .Ask, .Job(0), .Work(0), .Work(1), .Stick(0), .Stick(1), .Taker, .Hub, .Use(0), .Use(1), .Actor(0), .Actor(1), .Keep, .Deafen, .Agents, .Rest] {
+        for a in [Act.Quit, .Main, .Early, .GiveUp, .Come, .Pass, .Follow, .Lose, .Ask, .Job(0), .Work(0), .Work(1), .Stick(0), .Stick(1), .Taker, .Hub, .Use(0), .Use(1), .Actor(0), .Actor(1), .Keep, .Deafen, .Agents, .Rest] {
             if m.go(s, a).is_some() { out.push(a) }
         }
     }
