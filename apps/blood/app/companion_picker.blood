@@ -77,7 +77,7 @@ pub fn open(mut s: mdow.App, target: companion.PickerFor, mut tx: mdow.Tx) {
     s.companion.picker = .Some(target)
     let at = listed(s, target).find_index({ c => c.value == now }) ?? 0
     s.companion_panel.picking.index = at
-    tx.focus_when_shown("companion-pick-search", false)
+    tx.focus_when_shown("companion-pick-search/f", false)
     tx.scroll_into_view(row_key(at))
 }
 

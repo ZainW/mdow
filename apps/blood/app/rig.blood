@@ -15,6 +15,7 @@ pub struct Rig {
     pub asked: Vec<Effect> = []
     /// Focus and scrolling wait for the frame that shows what they name.
     later: Vec<Effect> = []
+    patience: u64 = PATIENCE
     wake: Option<u64> = .None
     x: f32 = 0.0
     y: f32 = 0.0
@@ -106,7 +107,11 @@ pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Wor
     // What waits for an element to be there may move or focus it, which takes another pass.
     let later = std.mem.take(mut r.later)
     if !later.is_empty() || changed {
-        for e in move later { reach(mut r.scene, e) }
+        for e in move later {
+            if e.is_blur() || shown(r.scene, e) { reach(mut r.scene, e) } else if r.patience > 0 { r.later.push(move e) }
+        }
+        // As the app does, give up on a key that never shows.
+        r.patience = if r.later.is_empty() { PATIENCE } else { r.patience - 1 }
         r.scene.invalidate()
         r.step()
     }
