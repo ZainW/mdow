@@ -19,6 +19,7 @@ threads, which the load hardly moves: trust it over a few milliseconds.
 """
 
 import argparse
+from contextlib import contextmanager
 import ctypes
 import fcntl
 import json
@@ -195,12 +196,22 @@ def pointer():
     return program
 
 
+@contextmanager
+def pointer_seat(hand, sway):
+    # Keep the seat's pointer capability between commands. Otherwise the client can get
+    # enter without motion and route the whole gesture to its previous pointer position.
+    with subprocess.Popen([hand, "1180", "800", "move", "800", "400", "sleep", "86400"], env=sway.env) as p:
+        try:
+            yield
+        finally:
+            p.terminate()
+
+
 def scroll(apps, rounds):
     rows, hand = {}, pointer()
     # Two fingers, 120 events a second for 3 seconds; and the pointer down the sidebar and back.
     sweep = [w for y in [*range(80, 720, 6), *range(720, 80, -6)] for w in ("move", "120", str(y), "sleep", "0.012")]
-    with measure.Sway() as sway:
-        subprocess.run([hand, "1180", "800", "move", "800", "400"], env=sway.env, check=True)
+    with measure.Sway() as sway, pointer_seat(hand, sway):
         for name, doc, does in (("long", measure.big(), ["fingers", "12", "120", "3"]), ("features", "features.md", ["fingers", "6", "120", "3"]), ("hover", "README.md", sweep)):
             if not (measure.DOCS / doc).exists():
                 raise SystemExit(f"there's no {doc}")
@@ -209,7 +220,7 @@ def scroll(apps, rounds):
                     env = sway.env | {"MDOW_PERF": "1", "MDOW_ACTIONS": "wait;glide=0,2.6;wait;wait;wait;wait;zoom=in;wait"}
                     run = Run([path, doc], env, measure.DOCS, sway.home / "said")
                     time.sleep(1.9)
-                    subprocess.run([hand, "1180", "800", "move", "801", "401"], env=sway.env, check=True)
+                    subprocess.run([hand, "1180", "800", "move", "800", "400", "move", "801", "401"], env=sway.env, check=True)
                     a, b, began = run.minstr(), measure.cpu(run.pid), time.perf_counter()
                     subprocess.run([hand, "1180", "800", *does], env=sway.env, check=True)
                     took = time.perf_counter() - began
