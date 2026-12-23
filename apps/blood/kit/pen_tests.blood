@@ -12,9 +12,13 @@ test "the link and caret follow the drawn run; copying uses its original bytes" 
     }
     assert t.link_at(15.0, 10.0) == .Some(0u32)
     assert t.link_at(45.0, 10.0).is_none()
-    assert visual_step(text, t.laid, 2, false, false) == 4
-    assert visual_step(text, t.laid, 2, true, false) == 0
     let edit = TextEdit.new(text)
+    edit.set_selection(0, 0)
+    for at in [2u64, 4, 5, 7, 6, 5] {
+        let .Some(kind) = visual_move(edit, t.laid, false, false, false) else { assert false; return }
+        let _ = edit.apply(EditAct { kind: move kind })
+        assert edit.caret == at
+    }
     edit.set_selection(7, 2)
     assert edit.selected() == "ב ab"
 }

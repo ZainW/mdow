@@ -786,8 +786,6 @@ const char *ui_text_slot_file(const UiText *t, uint32_t slot, int *index, const 
     return ff->path;
 }
 
-// Shapes 'len' bytes into t->shaped, each stretch of them with the face that has it. Answers the
-// glyph count and, through width_px, their whole advance.
 static void reverse_glyphs(Shaped *g, uint32_t lo, uint32_t hi) {
     while (lo < hi && lo < --hi) {
         Shaped tmp = g[lo];
@@ -796,6 +794,8 @@ static void reverse_glyphs(Shaped *g, uint32_t lo, uint32_t hi) {
     }
 }
 
+// Shapes 'len' bytes into t->shaped, each stretch of them with the face that has it. Answers the
+// glyph count and, through width_px, their whole advance.
 static uint32_t shape(UiText *t, SizedFont *f, const TextRun *tr, const uint8_t *s, uint32_t len, float *width_px, bool *rtl) {
     // HarfBuzz's UTF-8 entry points take int lengths; a run longer than int can hold is cut there.
     if (len > 0x7FFFFFFFu) len = 0x7FFFFFFFu;
@@ -919,6 +919,24 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, uint3
         float ell_adv = 0.0f;
         ell = FT_Get_Char_Index(f->ft, 0x2026u);
         if (ell && FT_Load_Glyph(f->ft, ell, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) ell_adv = (float)f->ft->glyph->advance.x / 64.0f;
+        // Truncate the logical prefix, not the visible end of a nested run.
+        if (len <= INT32_MAX && blood_linux_bidi(s, len, NULL, 0)) {
+            float *advances = calloc(len, sizeof(*advances));
+            if (advances) {
+                for (uint32_t i = 0; i < n; ++i) {
+                    const Shaped *g = &t->shaped[i];
+                    if (g->cluster < len) advances[g->cluster] += g->adv;
+                }
+                uint32_t end = 0;
+                float used = ell_adv;
+                while (end < len && used + advances[end] <= box_w) used += advances[end++];
+                free(advances);
+                if (end < len) {
+                    bool direction = false;
+                    n = shape(t, f, tr, s, end, &tw, &direction);
+                }
+            }
+        }
         float w = 0.0f;
         keep = 0;
         while (keep < n) {
@@ -936,15 +954,15 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, uint3
     float base = ((tr->align & UI_RUN_TRIM_CAP) != 0u && f->cap_px > 0.0f)
         ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
         : (tr->rect[1] * sc + (tr->rect[3] * sc + f->ascent_px - f->descent_px) * 0.5f);
-    if (rtl && keep < n) {
-        if (ell) emit_glyph(t, em, f, ell, ox, base, 0.0f);
+    if (rtl && ell) {
+        emit_glyph(t, em, f, ell, ox, base, 0.0f);
         float pen = ox + tw;
         for (uint32_t i = n - keep; i < n; ++i) pen -= t->shaped[i].adv;
         emit_range(t, em, f, tr, n - keep, n, pen, base);
         return;
     }
     emit_range(t, em, f, tr, 0, keep, ox, base);
-    if (keep < n && ell) {
+    if (ell) {
         float pen = ox;
         for (uint32_t i = 0; i < keep; i++) pen += t->shaped[i].adv;
         emit_glyph(t, em, f, ell, pen, base, 0.0f);

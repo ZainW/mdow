@@ -1504,8 +1504,8 @@ test "clip-table exhaustion fails closed for text runs and clipped icons across 
     // at clip_count == MAX_CLIPS and clip_count == MAX_CLIPS - 1 (and on NULL or NaN clip).
     if std.os.target_os() != 0u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let cf = run(["pkg-config", "--cflags", "freetype2", "harfbuzz", "fontconfig"])?
-        let lf = run(["pkg-config", "--libs", "freetype2", "harfbuzz", "fontconfig"])?
+        let cf = run(["pkg-config", "--cflags", "freetype2", "harfbuzz", "fribidi", "fontconfig"])?
+        let lf = run(["pkg-config", "--libs", "freetype2", "harfbuzz", "fribidi", "fontconfig"])?
         if !(cf.status is std.sys.Exit.Code { code: 0 }) || !(lf.status is std.sys.Exit.Code { code: 0 }) {
             return
         }

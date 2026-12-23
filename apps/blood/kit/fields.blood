@@ -79,6 +79,7 @@ pub struct TextEdit {
     pub scroll: f32 = 0.0
     /// The view follows the caret; the wheel lets go of it until the next key.
     priv follow: bool = true
+    priv upstream: bool = false
     priv pressed: bool = false
     /// The word or line a double or triple press took, which a drag then grows from.
     priv held: kit.Range = kit.Range {}
@@ -93,6 +94,7 @@ pub struct TextEdit {
 pub enum EditKind {
     Put { from: u64, to: u64, text: str, typed: bool }
     Select { anchor: u64, caret: u64 }
+    SelectUpstream { anchor: u64, caret: u64 }
     Press { at: u64, clicks: u32, extend: bool }
     Drag { at: u64 }
     Release
@@ -154,6 +156,7 @@ pub fn TextEdit.replace_text(mut e: kit.TextEdit, text: str) {
 
 /// Changes the selection without changing the text or the undo stack.
 pub fn TextEdit.set_selection(mut e: kit.TextEdit, from: u64, to: u64) {
+    e.upstream = false
     e.anchor = ui.doc.boundary(e.text, from, .Before)
     e.caret = ui.doc.boundary(e.text, to, .Before)
     e.preedit = ""
@@ -187,6 +190,7 @@ priv fn TextEdit.put(mut e: kit.TextEdit, from: u64, to: u64, text: str, typed: 
     let next = "${head}${text}${tail}"
     e.text = move next
     e.caret = a + text.len()
+    e.upstream = false
     e.anchor = e.caret
     e.typing = typed
     true
@@ -205,11 +209,17 @@ pub fn TextEdit.apply(mut e: kit.TextEdit, move act: kit.EditAct) -> kit.Edited 
             e.preedit = ""
             kit.Edited { changed: e.put(from, to, text, typed) }
         }
+        .SelectUpstream { anchor, caret } => {
+            e.set_selection(anchor, caret)
+            e.upstream = true
+            kit.Edited {}
+        }
         .Select { anchor, caret } => {
             e.set_selection(anchor, caret)
             kit.Edited {}
         }
         .Press { at, clicks, extend } => {
+            e.upstream = false
             e.pressed = true
             e.typing = false
             e.focused = true
@@ -354,7 +364,7 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
     let view_h = rows.to_f32() * lh
     let full_h = l.lines.to_f32() * lh
     let caret_at = if composing { sel.from + e.preedit.len() } else { e.caret }
-    let (cx, cline) = kit.place_of(mut v, shown, spans, ty, l, caret_at)
+    let (cx, cline) = kit.place_of(mut v, shown, spans, ty, l, caret_at, e.upstream && !composing)
     let most = std.num.max<f32>(full_h - view_h, 0.0)
     let scroll = std.num.min<f32>(std.num.max<f32>(e.scroll, 0.0), most)
     if e.follow {
@@ -436,7 +446,7 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
                         if to > caret { .Some(.Put { from: caret, to, text: "", typed: false }) } else { .None }
                     }
                     .Left | .Right if !to_edge && (m.shift || sel.is_empty()) && needs_bidi(e.text) =>
-                        go_to(m.shift, anchor, visual_step(e.text, l, caret, k is .Right, by_word))
+                        visual_move(e, l, k is .Right, by_word, m.shift)
                     .Left => if to_edge { go_to(m.shift, anchor, line_from) } else if by_word { go_to(m.shift, anchor, word_before(e.text, caret)) }
                         else if !m.shift && !sel.is_empty() { go_to(m.shift, anchor, sel.from) } else { go_to(m.shift, anchor, prev_boundary(e.text, caret)) }
                     .Right => if to_edge { go_to(m.shift, anchor, line_to) } else if by_word { go_to(m.shift, anchor, word_after(e.text, caret)) }

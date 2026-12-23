@@ -64,7 +64,7 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
     let mixed = !e.secret && needs_bidi(shown)
     let laid = if mixed { lay(mut v, shown, [], f.ty, Wrap { width: inner, single: true }) } else { Laid {} }
     let origin = if mixed && !laid.rows.is_empty() && laid.rows[0].rtl { std.num.max<f32>(0.0, inner - laid.width - 2.0) } else { 0.0 }
-    let caret_x = if mixed { origin + place_of(mut v, shown, [], f.ty, laid, at).0 } else { edit_x(mut v, words, shown, e.secret, at, f.ty) }
+    let caret_x = if mixed { origin + place_of(mut v, shown, [], f.ty, laid, at, e.upstream && !composing).0 } else { edit_x(mut v, words, shown, e.secret, at, f.ty) }
     let span = kit.width_of(mut v, shown, f.ty)
     let scroll = clamp(if caret_x < e.scroll { caret_x } else { std.num.max<f32>(e.scroll, caret_x + 2.0 - inner) }, 0.0, std.num.max<f32>(0.0, span + 2.0 - inner))
     let edge_a = edit_x(mut v, words, shown, e.secret, sel.from, f.ty) - scroll
@@ -245,25 +245,39 @@ priv fn put_line(sel: Range, text: str, typed: bool) -> Option<EditKind> {
     .Some(.Put { from: sel.from, to: sel.to, text: move clean, typed })
 }
 
-fn visual_step(text: str, l: Laid, at: u64, right: bool, word: bool) -> u64 {
-    let i = l.segs.find_index({ s => s.from <= at && (at < s.to || at == text.len()) }) ?? return at
+/// A logical byte shared by two runs may have two screen positions. Keep
+/// which side the arrow reached so the next step continues across the join.
+fn visual_move(e: TextEdit, l: Laid, right: bool, word: bool, extend: bool) -> Option<EditKind> {
+    let at = e.caret
+    let i = l.segs.len()
+    for j in 0..l.segs.len() {
+        let s = l.segs[j]
+        if at < s.from || at > s.to { continue }
+        i = j
+        if (if e.upstream { at > s.from } else { at < s.to }) { break }
+    }
+    if i == l.segs.len() { return go_to(extend, e.anchor, caret_step(e.text, at, right)) }
     let pos = at
     loop {
         let s = l.segs[i]
         let forward = right == (s.level & 1u8 == 0u8)
-        if forward && pos < s.to { return std.num.min(s.to, if word { word_after(text, pos) } else { caret_step(text, pos, true) }) }
-        if !forward && pos > s.from { return std.num.max(s.from, if word { word_before(text, pos) } else { caret_step(text, pos, false) }) }
-        if right {
-            if i + 1 == l.segs.len() { return at }
-            i += 1
-        } else {
-            if i == 0 { return at }
-            i -= 1
+        if forward && pos < s.to {
+            let caret = std.num.min(s.to, if word { word_after(e.text, pos) } else { caret_step(e.text, pos, true) })
+            if caret == s.to { return .Some(.SelectUpstream { anchor: if extend { e.anchor } else { caret }, caret }) }
+            return go_to(extend, e.anchor, caret)
         }
+        if !forward && pos > s.from {
+            return go_to(extend, e.anchor, std.num.max(s.from, if word { word_before(e.text, pos) } else { caret_step(e.text, pos, false) }))
+        }
+        let edge = if right { i + 1 == l.segs.len() } else { i == 0 }
+        if edge || l.segs[if right { i + 1 } else { i - 1 }].line != s.line {
+            let ahead = right != l.rows[s.line.to_u64()].rtl
+            let row = l.rows[s.line.to_u64()]
+            let dest = if ahead { row.to } else { row.from }
+            return go_to(extend, e.anchor, if dest == at { caret_step(e.text, at, ahead) } else { dest })
+        }
+        i = if right { i + 1 } else { i - 1 }
         let next = l.segs[i]
-        if next.line != s.line {
-            return caret_step(text, at, right != l.rows[s.line.to_u64()].rtl)
-        }
         pos = if right == (next.level & 1u8 == 0u8) { next.from } else { next.to }
     }
 }
@@ -276,10 +290,10 @@ priv fn line_key(e: TextEdit, k: ui.KeyIn, mods: ui.Mods, laid: Laid) -> Option<
     let after = if edge { e.text.len() } else if word && !e.secret { word_after(e.text, e.caret) } else { caret_step(e.text, e.caret, true) }
     if !laid.segs.is_empty() && !edge && (k is .Left || k is .Right) {
         let right = k is .Right
-        let target = if !mods.shift && !sel.is_empty() && !word {
-            if right == laid.rows[0].rtl { sel.from } else { sel.to }
-        } else { visual_step(e.text, laid, e.caret, right, word) }
-        return go_to(mods.shift, e.anchor, target)
+        if !mods.shift && !sel.is_empty() && !word {
+            return go_to(false, e.anchor, if right == laid.rows[0].rtl { sel.from } else { sel.to })
+        }
+        return visual_move(e, laid, right, word, mods.shift)
     }
     match k {
         // The host sends the space bar as a key, and never as text.

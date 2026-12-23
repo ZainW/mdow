@@ -1160,7 +1160,7 @@ pub fn line_start(text: str, l: kit.Laid, line: u32) -> u64 {
 
 /// Where byte `at` of a laid-out paragraph stands: its distance from the left, and its line.
 /// A byte nothing is drawn for (a line end) is where the caret would stand before it.
-pub fn place_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, l: kit.Laid, at: u64) -> (f32, u32) {
+pub fn place_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, l: kit.Laid, at: u64, upstream: bool = false) -> (f32, u32) {
     let line: u64 = 0
     while line + 1 < l.rows.len() && l.rows[line + 1].from <= at { line = line + 1 }
     let x = if l.rows.len() > 0 { l.rows[line].x } else { 0.0 }
@@ -1168,7 +1168,7 @@ pub fn place_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
         if s.line.to_u64() != line || s.from > at || s.to < at { continue }
         let off = offset_in(mut v, text, spans, base, s, at)
         x = s.x + (if s.level & 1u8 != 0u8 { s.w - off } else { off })
-        if at < s.to { break }
+        if (if upstream { at > s.from } else { at < s.to }) { break }
     }
     (x, line.to_u32())
 }
