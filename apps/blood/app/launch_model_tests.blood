@@ -3,8 +3,8 @@
 ///
 /// Proved over every order of those steps: at most one Mdow listens, a Mdow that listens is the one
 /// the socket's name leads to, a launch that ends has had its files opened, and every launch that
-/// isn't killed gets there. The model is `claim`, `Door.next`, `mdow.hear` and `Door.close` written
-/// again by hand, so it says nothing of a slip in them: `launch_tests` runs the real ones at once.
+/// isn't killed gets there. The model is `claim`, `Gate.next`, `Desk.greet`/`hear` and `Door.close`
+/// written again by hand, so it says nothing of a slip in them: `launch_tests` runs the real ones at once.
 /// It trusts the system for two things: a lock goes with the process that held it, and what was
 /// sent before a socket closed can still be read.
 namespace mdow.launch_model
