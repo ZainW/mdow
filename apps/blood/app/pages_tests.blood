@@ -7,11 +7,12 @@ fn page_rig(path: str) -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, 
     r
 }
 
-test "a wheel over a page scrolls it by as many points as Rune's" {
+test "a notch of the wheel over a page scrolls it by as many points as Rune's" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let r = page_rig("parity/docs/README.md")?
         defer r.close()
-        r.wheel(700.0, 500.0, 0.0, 36.0)
+        r.pointer_move(700.0, 500.0)
+        r.input(.Wheel { x: 700.0, y: 500.0, dx: 0.0, dy: 36.0 })
         r.frame(0.1)
         r.frame(0.1)
         r.frame(0.4)
