@@ -1,5 +1,10 @@
-/// One Mdow at a time: a second launch hands its files to the first and goes. The first listens on a
-/// socket in the user's own runtime folder; without that folder every launch opens its own window.
+/// One Mdow at a time: a second launch hands its files to the first and goes. The first holds a lock
+/// in the user's own runtime folder, and listens on a socket beside it; without that folder every
+/// launch opens its own window.
+///
+/// Only the lock says who is first. It goes with the process that holds it, however that ends, so
+/// whoever has it may take away a socket it finds: nobody listens there. `launch_model_tests` proves
+/// that this leaves one Mdow that can be reached, and that no launch's files are lost.
 namespace mdow.launch
 
 /// Opens every message, so that a stray client's bytes aren't taken for files.
@@ -7,15 +12,30 @@ priv const MAGIC: str = "mdow-blood 1"
 priv const TAKEN: u8 = 65
 /// How long either side waits for the other before it gives up on it.
 priv const PATIENCE_NS: u64 = 2_000_000_000
+/// How long a launch waits for a Mdow that's starting or quitting to be there or gone.
+priv const REACH_NS: u64 = 5_000_000_000
+priv const PAUSE_MS: i64 = 5
 /// The most a launch's arguments may take.
 priv const MOST: u64 = 1048576
 
-/// What another launch asked for.
+/// What another launch asked for. It waits for [[Launch.accept]] or [[Launch.refuse]].
 pub struct Launch {
     /// What the compositor gave that launch to come forward with. May be empty.
     pub token: str
     pub paths: Vec<str>
+    priv from: i32
 }
+
+/// Tells the launch that its files are taken. False where it stopped waiting and opened them itself.
+pub fn Launch.accept(l: Launch) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(l.from)
+    let told = (try std.sys.Net.send(fd, [TAKEN])).is_ok()
+    std.sys.Net.close_quiet(move fd)
+    told
+}
+
+/// Lets the launch go with its files, which it opens itself once this Mdow has let go of the name.
+pub fn Launch.refuse(l: Launch) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(l.from)) }
 
 pub enum Claim {
     /// This is the only one, and this is where it listens. None where nothing can be listened on.
@@ -24,87 +44,162 @@ pub enum Claim {
     Handed
 }
 
-/// The socket's number, so that the thread that waits at it and the one that closes it can both have it.
-pub struct Door {
+/// What the thread that waits at the door needs of it.
+@derive(Copy)
+pub struct Gate {
     priv listener: i32
+    /// Hears [[Door.ring]].
+    priv bell: i32
+}
+
+pub struct Door {
+    pub gate: Gate
+    /// The bell's other end.
+    priv rope: i32
+    priv lock: i32
     priv path: str
 }
 
 /// Takes the name for this process, or hands `args` to the one that has it.
-pub fn claim(args: [str], cwd: str) -> Claim needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs } {
+pub fn claim(args: [str], cwd: str) -> Claim
+    needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
     let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
     if !dir.starts_with("/") { return .First(.None) }
     let path = "$dir/mdow-blood.sock"
-    // Twice: the file of one that crashed is in the way of the first try.
-    for _ in 0..2 {
-        if (move try std.sys.Unix.listen(path, 8)) is .Ok(listener) {
-            return .First(.Some(Door { listener: std.os.into_raw(move listener), path }))
+    let .Ok(lock) = try std.sys.Fs.open("$dir/mdow-blood.lock", .ReadWriteCreateNoFollow) else { return .First(.None) }
+    let until = std.sys.Clock.now() + REACH_NS
+    let handed = false
+    loop {
+        match (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)) {
+            .Ok(_) => return .First(listen(path, move lock))
+            .Err(e) => if e.kind != .WouldBlock { break }
         }
-        if (move try std.sys.Unix.connect(path)) is .Ok(fd) {
-            let taken = hand(fd, args, cwd)
-            std.sys.Net.close_quiet(move fd)
-            // One that doesn't answer hangs, or is on its way out: this one opens its own window.
-            return if taken { .Handed } else { .First(.None) }
+        match hand(path, args, cwd) {
+            .Taken => { handed = true; break }
+            // It hangs: this one opens its own window.
+            .Silent => break
+            .Gone => {}
         }
-        let _ = try std.sys.Fs.remove(path)
+        if std.sys.Clock.now() >= until { break }
+        std.sys.Clock.sleep(std.time.millis(PAUSE_MS))
     }
-    .First(.None)
+    std.sys.close_quiet(move lock)
+    if handed { .Handed } else { .First(.None) }
 }
 
-priv fn hand(fd: std.os.Fd, args: [str], cwd: str) -> bool needs { std.sys.Env, std.sys.Net, std.sys.Poll } {
+/// Opens the door, for the one that has the lock.
+priv fn listen(path: str, move lock: std.os.Fd) -> Option<Door> needs { std.sys.Unix, std.sys.Net, std.sys.Fs } {
+    // One that was killed leaves its socket's file.
+    let _ = try std.sys.Fs.remove(path)
+    let made: Result<(std.os.Fd, std.os.Fd), std.sys.IoError> = try std.sys.Unix.pair()
+    if move made is .Ok((bell, rope)) {
+        if (move try std.sys.Unix.listen(path, 8)) is .Ok(listener) {
+            return .Some(Door {
+                gate: Gate { listener: std.os.into_raw(move listener), bell: std.os.into_raw(move bell) }
+                rope: std.os.into_raw(move rope)
+                lock: std.os.into_raw(move lock)
+                path: path.clone()
+            })
+        }
+        std.sys.Net.close_quiet(move bell)
+        std.sys.Net.close_quiet(move rope)
+    }
+    std.sys.close_quiet(move lock)
+    .None
+}
+
+/// What came of asking the first Mdow to open files.
+@derive(Copy, Eq)
+priv enum Asked {
+    Taken
+    /// Nobody listens, or it closed the door without taking them.
+    Gone
+    Silent
+}
+
+priv fn hand(path: str, args: [str], cwd: str) -> Asked
+    needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Ok(fd) = move try std.sys.Unix.connect(path) else { return .Gone }
+    defer std.sys.Net.close_quiet(move fd)
     let parts: Vec<str> = [MAGIC, std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? "", cwd.clone()]
     for a in args { parts.push(a.clone()) }
     let message = std.text.join(parts, "\0")
-    if (try std.sys.Net.send(fd, std.bytes.of_str(message).view_of())).is_err() { return false }
-    if (try std.sys.Net.shutdown_write(fd)).is_err() { return false }
-    let said = receive(fd)
-    said.len() == 1 && said.byte(0) == TAKEN
+    if (try std.sys.Net.send(fd, std.bytes.of_str(message).view_of())).is_err() { return .Gone }
+    if (try std.sys.Net.shutdown_write(fd)).is_err() { return .Gone }
+    let (said, ended) = receive(fd.borrow().raw_fd(), .None)
+    if said.len() > 0 && said.byte(0) == TAKEN { .Taken } else if ended { .Gone } else { .Silent }
 }
 
-/// Everything the other side says before it stops, or what came of it in time.
-priv fn receive(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll } {
-    let out = std.bytes.Bytes.new()
-    let .Ok(poll) = try std.sys.Poll.open() else { return out }
-    if (try std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))).is_ok() {
-        let events: Vec<std.sys.PollEvent> = []
-        while out.len() < MOST {
-            events.clear()
-            let ready = (try std.sys.Poll.wait(mut poll, mut events, .Some(PATIENCE_NS))).ok() ?? 0
-            if ready == 0 || ((try std.sys.Net.recv(fd, mut out)).ok() ?? 0) == 0 { break }
+/// Waits until one of `fds` can be read, and answers which; the first of them where several can.
+priv fn ready(fds: [i32], until: Option<u64>) -> Option<i32> needs { std.sys.Poll, std.sys.Clock } {
+    let .Ok(poll) = try std.sys.Poll.open() else { return .None }
+    let found = Option<i32>.None
+    for i in 0..fds.len() { let _ = try std.sys.Poll.register(mut poll, fds[i], std.sys.Token { raw: i }, std.sys.Interest.of(.Readable)) }
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let left: Option<u64> = if until is .Some(at) { .Some(at.saturating_sub(std.sys.Clock.now())) } else { .None }
+        let .Ok(n) = try std.sys.Poll.wait(mut poll, mut events, left) else { break }
+        if n > 0 {
+            let first = events[0].token.raw
+            for e in events { first = std.num.min(first, e.token.raw) }
+            found = .Some(fds[first])
+            break
         }
-        let _ = try std.sys.Poll.deregister_fd(mut poll, fd.borrow())
+        // A signal ends a wait early.
+        if left == .Some(0) { break }
     }
     let _ = try std.sys.Poll.close(mut poll)
-    out
+    found
 }
 
-/// The next launch that comes to the door, however long that takes. None for one that asks for
-/// nothing this understands, as [[knock]] does.
-pub fn Door.next(d: Door) -> Option<Launch> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs } {
-    let listener = std.os.from_raw(d.listener)
-    let come = try std.sys.Unix.accept(listener)
-    let _ = std.os.into_raw(move listener)
-    let .Ok(fd) = move come else { return .None }
-    let said = receive(fd).into_str_lossy()
-    let parts = said.split("\0")
-    let mine = parts.len() >= 3 && parts[0] == MAGIC
-    if mine { let _ = try std.sys.Net.send(fd, [TAKEN]) }
-    std.sys.Net.close_quiet(move fd)
-    if !mine { return .None }
-    let args: Vec<str> = []
-    for i in 3..parts.len() { args.push(parts[i].clone()) }
-    .Some(Launch { token: parts[1].clone(), paths: mdow.paths_in(args, parts[2]) })
+/// What the other side says until it stops, or time is up, or `bell` rings. Whether it stopped.
+priv fn receive(from: i32, bell: Option<i32>) -> (std.bytes.Bytes, bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    let ended = false
+    let until = std.sys.Clock.now() + PATIENCE_NS
+    let fds: Vec<i32> = if bell is .Some(b) { [b, from] } else { [from] }
+    let fd = std.os.from_raw(from)
+    while out.len() < MOST {
+        if ready(fds, .Some(until)) != .Some(from) { break }
+        if ((try std.sys.Net.recv(fd, mut out)).ok() ?? 0) == 0 { ended = true; break }
+    }
+    let _ = std.os.into_raw(move fd)
+    (out, ended)
 }
 
-pub fn Door.path(d: Door) -> str { d.path.clone() }
-
-/// Wakes the one waiting in [[Door.next]] at `path`, which finds it has nothing to open.
-pub fn knock(path: str) needs { std.sys.Unix, std.sys.Net } {
-    if (move try std.sys.Unix.connect(path)) is .Ok(fd) { std.sys.Net.close_quiet(move fd) }
+/// The next launch that comes to the door, however long that takes. None once the bell rings.
+pub fn Gate.next(g: Gate) -> Option<Launch> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+    while ready([g.bell, g.listener], .None) == .Some(g.listener) {
+        let listener = std.os.from_raw(g.listener)
+        let come = try std.sys.Unix.accept(listener)
+        let _ = std.os.into_raw(move listener)
+        let .Ok(fd) = move come else { continue }
+        let (said, ended) = receive(fd.borrow().raw_fd(), .Some(g.bell))
+        let parts = said.into_str_lossy().split("\0")
+        // One that stopped halfway hasn't said all of what it wants.
+        if !ended || parts.len() < 3 || parts[0] != MAGIC {
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        let args: Vec<str> = []
+        for i in 3..parts.len() { args.push(parts[i].clone()) }
+        return .Some(Launch { token: parts[1].clone(), paths: mdow.paths_in(args, parts[2]), from: std.os.into_raw(move fd) })
+    }
+    .None
 }
 
-/// Lets go of the name.
+/// Has [[Gate.next]] answer None from now on.
+pub fn Door.ring(d: Door) needs { std.sys.Net } {
+    let rope = std.os.from_raw(d.rope)
+    let _ = try std.sys.Net.shutdown_write(rope)
+    let _ = std.os.into_raw(move rope)
+}
+
+/// Lets go of the name, once nobody waits in [[Gate.next]]. Launches that weren't answered open
+/// their files themselves, so whatever they need of this Mdow has to be saved by now.
 pub fn Door.close(move d: Door) needs { std.sys.Net, std.sys.Fs } {
-    std.sys.Net.close_quiet(std.os.from_raw(d.listener))
+    for fd in [d.gate.listener, d.gate.bell, d.rope] { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+    // The lock goes last: the socket a next one makes has the same name.
     let _ = try std.sys.Fs.remove(d.path)
+    std.sys.close_quiet(std.os.from_raw(d.lock))
 }

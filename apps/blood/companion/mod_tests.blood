@@ -75,7 +75,7 @@ test "a screen reader hears of edits, errors and the end of a reply" {
     let _ = c.poll(1.0)
     assert c.said.is_empty() && c.due(1.0) == .Some(2.01) && c.working_for(3.5) == .Some(2)
     let file = companion.types.FileChange { path: "/a.md", display_path: "a.md", status: .Modified }
-    c.land(.Update(.Change { tool_call_id: "e", permission_id: .Some("p"), status: .Pending, files: .Some([file]), error: .None }))
+    c.land(.Chat { epoch: 0, reply: .Update(.Change { tool_call_id: "e", permission_id: .Some("p"), status: .Pending, files: .Some([file]), error: .None }) })
     // Nothing shows until the next turn of the loop.
     assert c.conversation.pending_change().is_none()
     assert c.poll(2.0) && c.said == [.{ text: "Suggested edit to a.md, waiting for review", urgent: true }]
@@ -83,14 +83,27 @@ test "a screen reader hears of edits, errors and the end of a reply" {
     assert !c.poll(2.0) && c.said.len() == 1
     c.review("p", .Approve)
     assert c.conversation.pending_change().is_none()
-    c.land(.ReviewFailed { tool_call_id: "e", permission_id: .Some("p") })
-    c.land(.Error("No"))
+    c.land(.Chat { epoch: 0, reply: .ReviewFailed { tool_call_id: "e", permission_id: .Some("p") } })
+    c.land(.Chat { epoch: 0, reply: .Error("No") })
     let _ = c.poll(2.0)
     assert c.conversation.pending_change().is_some() && c.said[1] == .{ text: "No", urgent: true }
     c.review("p", .Reject)
-    c.land(.Update(.Done("t")))
+    c.land(.Chat { epoch: 0, reply: .Update(.Done("t")) })
     let _ = c.poll(3.0)
     assert c.said[c.said.len() - 1] == .{ text: "Reply finished", urgent: false } && c.due(3.0).is_none()
+}
+
+test "what's said of a chat that's over isn't shown in the next" {
+    let prefs = named(.Claude)
+    let c = Companion.new(prefs)
+    c.send(prefs, "One", Context {}, 1.0)
+    c.new_chat(prefs)
+    c.send(prefs, "Two", Context {}, 1.0)
+    c.land(.Chat { epoch: 0, reply: .Update(.Delta("late")) })
+    c.land(.Chat { epoch: 0, reply: .Update(.Done("t")) })
+    c.land(.Chat { epoch: 0, reply: .Error("No") })
+    let _ = c.poll(1.0)
+    assert c.conversation.messages[1].content.is_empty() && c.conversation.streaming && c.conversation.error.is_none()
 }
 
 priv fn offered(id: str) -> companion.types.ModelOption {

@@ -121,7 +121,7 @@ priv struct World {
     priv heard: std.sync.Channel<companion.acp.Landed>
 }
 
-priv fn World.new(pages: str) -> World {
+pub fn World.new(pages: str) -> World {
     World {
         pages: pages.clone()
         mail: std.sync.Channel.unbounded<Mail>()
@@ -137,7 +137,7 @@ priv fn World.new(pages: str) -> World {
     }
 }
 
-priv fn World.release(move w: World) {
+pub fn World.release(move w: World) {
     let World { mail, runtime, start, wants, started, running, dirs, doors, asked, heard, .. } = move w
     mail.release()
     let _ = std.sync.Mutex.into_inner(move runtime)
@@ -636,6 +636,11 @@ priv struct Actor {
     /// The number of the last request to an agent, and of the prompt whose reply ends the turn.
     priv ticket: u64 = 0
     priv prompt: Option<u64> = .None
+    /// Prompts the reader stopped that the agent hasn't answered yet. What it says until then is
+    /// still of those.
+    priv owed: Set<u64> = Set.new<u64>()
+    /// The window's, as of the last job that had one: what's said is about the chat as it was then.
+    priv epoch: u64 = 0
     priv settings: companion.Settings = companion.Settings {}
     priv backlog: Vec<Cmd> = []
     priv ids: companion.types.Ids = companion.types.Ids.new()
@@ -664,9 +669,7 @@ priv fn act(w: World, id: u64, window: u64)
             if cmd is .Shutdown { break }
             a.handle(w, ears, move cmd)
         }
-        if a.turn.is_some() { a.cancel(w) }
-        a.close_session(ears)
-        a.close_acp(w)
+        a.leave(w, ears)
         ears.listen.close()
         std.tasks.Task.join_ok(move listener)
     }
@@ -674,6 +677,13 @@ priv fn act(w: World, id: u64, window: u64)
     inbox.release()
     listen.release()
     w.post(.Gone(id))
+}
+
+/// Puts everything down, as its window has gone.
+pub fn Actor.leave(mut a: Actor, w: World, ears: Ears) needs { std.sys.Clock, companion.client.Transport } {
+    if a.turn.is_some() { a.cancel(w) }
+    a.close_session(ears)
+    a.close_acp(w)
 }
 
 /// Streams the events of one session after another.
@@ -709,14 +719,19 @@ priv fn Actor.next(mut a: Actor, ears: Ears) -> Option<Cmd> {
     (try ears.inbox.recv()).ok()
 }
 
-priv fn Actor.handle(mut a: Actor, w: World, ears: Ears, move cmd: Cmd)
+pub fn Actor.handle(mut a: Actor, w: World, ears: Ears, move cmd: Cmd)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, companion.client.Transport } {
     match move cmd {
         .Job(job) => a.work(w, ears, move job)
-        .Agent(.Reply { ticket, result, .. }) => if a.prompt == .Some(ticket) { a.acp_done(w, move result) }
+        .Agent(.Reply { ticket, result, .. }) => if a.prompt == .Some(ticket) { a.acp_done(w, move result) } else { let _ = a.owed.remove(ticket) }
         .Agent(.Event { key, event }) => if a.chat() == .Some(key) { a.acp_event(w, move event) }
         // The agent stopped: its sessions went with it.
-        .Agent(.Exited(key)) => if a.chat() == .Some(key) { a.close_acp(w) }
+        .Agent(.Exited(key)) => if a.acp is .Some(s) && s.key == key {
+            let agent = s.agent
+            a.close_acp(w)
+            // It answered what it had been asked before it went, so this was asked too late.
+            if a.prompt.take().is_some() { a.fail_turn(w, "${agent.process()} stopped.") }
+        }
         .Stream { generation, item } => {
             if !(a.active is .Some(s) && s.generation == generation) { return }
             match move item {
@@ -725,7 +740,10 @@ priv fn Actor.handle(mut a: Actor, w: World, ears: Ears, move cmd: Cmd)
             }
         }
         .StreamFailed { generation, error } => {
-            if a.active is .Some(s) && s.generation == generation && a.turn.is_some() { a.fail_turn(w, error) }
+            if !(a.active is .Some(s) && s.generation == generation) { return }
+            // Nothing listens to this session any more, so the next question needs another.
+            a.close_session(ears)
+            if a.turn.is_some() { a.fail_turn(w, error) }
         }
         .ServerStopped => {
             a.close_session(ears)
@@ -746,6 +764,7 @@ priv fn Actor.work(mut a: Actor, w: World, ears: Ears, move job: companion.Job)
         }
         .Send { agent, text, active_path, tags, directory, settings, epoch } => {
             a.settings = move settings
+            a.epoch = epoch
             if a.turn.is_some() {
                 a.update(w, .Warning("Wait for this reply to finish, or stop it."))
                 return
@@ -754,9 +773,13 @@ priv fn Actor.work(mut a: Actor, w: World, ears: Ears, move job: companion.Job)
             let prompt = companion.logic.compose_prompt(text, active_path, tags, directory)
             if agent.is_acp() { a.acp_send(w, ears, agent, prompt, directory, epoch) } else { a.send(w, ears, prompt, directory, epoch) }
         }
-        .Stop(_) => a.cancel(w)
-        .NewChat(_) => {
+        .Stop(epoch) => {
+            a.cancel(w)
+            a.epoch = epoch
+        }
+        .NewChat(epoch) => {
             if a.turn.is_some() { a.cancel(w) }
+            a.epoch = epoch
             a.close_session(ears)
             a.close_acp(w)
         }
@@ -776,7 +799,9 @@ priv fn at_home(directory: str) -> str needs { std.sys.Env } {
 
 priv fn Actor.say(a: Actor, w: World, move l: companion.Landed) { w.post(.Say(a.window, move l)) }
 
-priv fn Actor.update(a: Actor, w: World, move u: companion.types.Update) { a.say(w, .Update(move u)) }
+priv fn Actor.tell(a: Actor, w: World, move r: companion.Reply) { a.say(w, .Chat { epoch: a.epoch, reply: move r }) }
+
+priv fn Actor.update(a: Actor, w: World, move u: companion.types.Update) { a.tell(w, .Update(move u)) }
 
 priv fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1.0e6 }
 
@@ -901,6 +926,13 @@ priv fn Actor.handle_event(mut a: Actor, w: World, event: companion.events.Openc
             if u is .Change { permission_id: .Some(p), status: .Pending, .. } { let _ = a.pending.insert(p.clone()) }
             a.update(w, u.clone())
         }
+    } else if w.current_client() is .Some(client) {
+        // Asked by a run the reader stopped, just before it ended.
+        for u in result.updates {
+            if u is .Change { permission_id: .Some(p), status: .Pending, .. } {
+                let _ = (try client.reply_permission(session_id, p, .Reject, .Some("The user stopped the response."))).is_ok()
+            }
+        }
     }
     if result.auto_reject is .Some((permission_id, reason)) && w.current_client() is .Some(client) {
         let _ = (try client.reply_permission(session_id, permission_id, .Reject, .Some(reason.clone()))).is_ok()
@@ -943,9 +975,9 @@ priv fn Actor.review(mut a: Actor, w: World, permission_id: str, tool_call_id: s
         companion.types.Failed { message } => {
             let waiting = a.pending.contains(permission_id)
             if waiting || decision == .Approve {
-                a.say(w, .ReviewFailed { tool_call_id: tool_call_id.clone(), permission_id: if waiting { .Some(permission_id.clone()) } else { .None } })
+                a.tell(w, .ReviewFailed { tool_call_id: tool_call_id.clone(), permission_id: if waiting { .Some(permission_id.clone()) } else { .None } })
             }
-            a.say(w, .Error(message))
+            a.tell(w, .Error(message))
         }
     }
 }
@@ -973,7 +1005,7 @@ priv fn Actor.switch_model(mut a: Actor, w: World, ears: Ears, value: str)
     let .Some(session) = a.active else { return }
     let .Some(model) = companion.client.ModelRef.parse(value) else { return }
     let .Some(client) = (try w.ensure_client()).ok() else { return }
-    client.switch_model(session.id, model) catch { companion.client.HttpError { message, .. } => a.say(w, .Error(message)) }
+    client.switch_model(session.id, model) catch { companion.client.HttpError { message, .. } => a.tell(w, .Error(message)) }
 }
 
 // MARK: ACP agents
@@ -1186,6 +1218,7 @@ priv fn Actor.close_acp(mut a: Actor, w: World) {
     a.decline_all(w)
     if a.acp is .Some(session) { w.end_chat(session.key) }
     a.acp = .None
+    a.owed.clear()
 }
 
 priv fn Actor.acp_send(mut a: Actor, w: World, ears: Ears, agent: companion.agents.Agent, text: str, directory: str, epoch: u64)
@@ -1226,12 +1259,12 @@ priv fn Actor.acp_event(mut a: Actor, w: World, move event: companion.acp.Event)
             let .Some(session) = a.acp.take() else { return }
             let updates = session.translator.translate(update)
             a.acp = .Some(session)
-            if a.turn.is_some() { for u in updates { a.update(w, u.clone()) } }
+            if a.turn.is_some() && a.owed.is_empty() { for u in updates { a.update(w, u.clone()) } }
         }
         .Permission { id, call, options } => {
             let .Some(session) = a.acp.take() else { return }
             // Nothing Mdow saved from Notion is edited.
-            if a.turn.is_none() || companion.logic.about_notion(session.directory, w.pages) {
+            if a.turn.is_none() || !a.owed.is_empty() || companion.logic.about_notion(session.directory, w.pages) {
                 let _ = w.asked.send(.Respond { key: session.key, id, options, allow: false })
                 a.acp = .Some(session)
                 return
@@ -1265,6 +1298,8 @@ priv fn Actor.acp_review(mut a: Actor, w: World, permission_id: str, decision: c
 
 priv fn Actor.acp_done(mut a: Actor, w: World, move result: Result<std.json.Value, str>) needs { std.sys.Clock } {
     a.prompt = .None
+    // It answers in order, so it's past whatever was stopped before this.
+    a.owed.clear()
     let .Some(id) = a.end_turn(w) else { return }
     a.decline_all(w)
     let reply = match move result {
@@ -1284,7 +1319,7 @@ priv fn Actor.acp_done(mut a: Actor, w: World, move result: Result<std.json.Valu
 
 /// Tells the agent to stop. The prompt's reply ("cancelled") ends nothing now.
 priv fn Actor.acp_interrupt(mut a: Actor, w: World) {
-    a.prompt = .None
+    if a.prompt.take() is .Some(ticket) { let _ = a.owed.insert(ticket) }
     a.decline_all(w)
     if a.chat() is .Some(key) { let _ = w.asked.send(.Cancel(key)) }
 }
@@ -1293,7 +1328,7 @@ priv fn Actor.acp_switch_model(mut a: Actor, w: World, ears: Ears, value: str) {
     let .Some(session) = a.acp else { return }
     let (agent, key, id, known) = (session.agent, session.key, session.id.clone(), session.options.clone())
     let options = a.set_model(w, ears, agent, key, id, known, value) catch {
-        companion.types.Failed { message } => { a.say(w, .Error(message)); return }
+        companion.types.Failed { message } => { a.tell(w, .Error(message)); return }
     }
     // The new model's own effort, when one was picked for it.
     let wanted = a.wanted_effort(agent, options)
@@ -1307,7 +1342,7 @@ priv fn Actor.acp_switch_effort(mut a: Actor, w: World, ears: Ears, value: str) 
     if e.config_id.is_empty() { return }
     let (agent, key, id) = (session.agent, session.key, session.id.clone())
     let options = a.set_option(w, ears, agent, key, id, e.config_id, value) catch {
-        companion.types.Failed { message } => { a.say(w, .Error(message)); return }
+        companion.types.Failed { message } => { a.tell(w, .Error(message)); return }
     }
     a.take_options(w, move options)
 }

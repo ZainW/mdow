@@ -40,7 +40,6 @@ fn start(args: Vec<str>) -> u8
             .First(d) => door = move d
         }
     }
-    defer if move door is .Some(d) { d.close() }
     let g = Shared.open(headless, opt.dark ?? false)
     if headless { return capture(move g, opt, fonts, std.sys.Env.var("MDOW_THEME") ?? "")? }
     if opt.scene.starts_with("notion") {
@@ -48,7 +47,7 @@ fn start(args: Vec<str>) -> u8
     } else {
         g.notion.start(g.prefs.get().experimental_notion)
     }
-    run(move g, move perf, opt, fonts, door)?
+    run(move g, move perf, opt, fonts, move door)?
 }
 
 pub fn main() -> u8 {

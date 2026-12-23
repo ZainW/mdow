@@ -1,0 +1,276 @@
+/// Two people's Notion on one computer, checked over every order in which answers may land.
+///
+/// The code here is the real one: `Notion` as the loop holds it, and `run` as its workers do each
+/// job. Notion itself and the disk are written for this: each reader is shown their own words for
+/// the same page, so whatever is kept can be told apart.
+///
+/// Proved with anyone connecting by token or by ntn, ntn changing hands, reads, giving up,
+/// disconnecting, turning Notion off and on, and starting Mdow again, `most` of those in any order:
+/// the pages, pictures and titles kept are those of the member they're kept for, the token too, and
+/// after disconnecting none are kept; connecting comes to an end. The test does three, for time;
+/// four and five were proved by hand (`most: 5` has 445,954 states and takes a minute and a half).
+/// Not covered: ntn changing hands and back while one job runs, a crash in the middle of one
+/// answer's writes, and more than one page.
+namespace notion
+
+priv const PAGE: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { TokenA, TokenB, ByNtn, Hands, Read, Cancel, Disconnect, Toggle, Restart, Work(u8), Land(u8), Rest }
+
+@derive(Copy, Eq)
+priv enum Slip {
+    None
+    /// Answers land whatever happened since they were asked for.
+    AnyEpoch
+    /// Nobody asks whom ntn reads as.
+    Trusting
+    /// Another member finds the last one's pages.
+    Keeps
+    /// A worker loses the answer to a login.
+    Lost
+}
+
+@derive(Copy)
+priv struct Two { most: u8 = 3, slip: Slip = .None }
+
+priv struct S {
+    n: Notion
+    disk: Vec<(str, str)> = []
+    landed: Vec<Landed> = []
+    /// Whom ntn reads as.
+    ntn: str = "A"
+    did: u8 = 0
+    key: str = ""
+}
+
+priv layer Shown(reader: str, says: str): api.Transport, ntn.Program {
+    fn send(token: str, path: str, _body: Option<str>) -> api.Reply fails { api.Error } { shown(token, token, path)? }
+    fn picture(url: str) -> Option<Vec<u8>> { .Some(std.bytes.of_str(url[url.len() - 1..].clone()).view_of().to_vec()) }
+    fn pause(_seconds: u64) {}
+    fn find() -> Option<ntn.Ntn> { .Some(ntn.Ntn.new(["ntn"], .None)) }
+    fn run(_program: ntn.Ntn, args: Vec<str>, _input: Option<str>, _timeout: u64) -> ntn.Output fails { api.Error } {
+        let reply = shown(reader, says, args[1])?
+        ntn.Output { code: .Some(0), stdout: reply.json.encode() }
+    }
+}
+
+/// What `who` gets for `path`.
+priv fn shown(who: str, says: str, path: str) -> api.Reply fails { api.Error } {
+    let page = "{\"object\":\"page\",\"id\":\"$PAGE\",\"parent\":{},\"last_edited_time\":\"2026-12-20T10:00:00.000Z\",\"properties\":{\"title\":{\"type\":\"title\",\"title\":[{\"plain_text\":\"$who\"}]}}}"
+    let json = if path == "/v1/users/me" { "{\"bot\":{\"workspace_id\":\"w\",\"workspace_name\":\"W\",\"owner\":{\"user\":{\"id\":\"$says\"}}}}" }
+        else if path == "/v1/search" { "{\"results\":[$page],\"has_more\":false}" }
+        else if path.contains("/markdown") { "{\"markdown\":\"![$who](https://files.example.test/$who.png?$who)\"}" }
+        else { page }
+    api.Reply { status: 200, json: std.json.Value.parse(json) ?? (fail .Offline) }
+}
+
+priv fn gather(dir: str, mut out: Vec<(str, str)>) needs { std.sys.Fs } {
+    for item in std.sys.Fs.list(dir) ?? [] {
+        let path = std.path.join(dir, item.name)
+        if item.kind == .Dir { gather(path, mut out) }
+        else { out.push((path, std.sys.Fs.read_text(path) ?? "?")) }
+    }
+}
+
+priv fn fill(disk: Vec<(str, str)>) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("/m") ?? ()
+    for f in disk {
+        std.sys.Fs.make_dir_all(data.paths.parent(f.0) ?? "/") ?? ()
+        std.sys.write_text(f.0, f.1) ?? ()
+    }
+}
+
+priv fn S.keep(mut s: S) needs { std.sys.Fs } {
+    s.disk.clear()
+    gather("/m", mut s.disk)
+    s.disk.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+}
+
+priv fn job_key(j: Job) -> str {
+    let what = match j.work {
+        .Load(_) => "load"
+        .Resume(_, by_ntn, pin) => "resume $by_ntn $pin"
+        .Look => "look"
+        .Connect(t) => "connect $t"
+        .ConnectNtn(_) => "ntn"
+        .Approve(_) => "approve"
+        .List(way, _, _) => "list ${way_key(way)}"
+        .Search(way, q) => "search ${way_key(way)} $q"
+        .Read(way, _) => "read ${way_key(way)}"
+        .Picture(_, name, url) => "picture $name $url"
+    }
+    "${j.epoch} ${j.owner} $what"
+}
+
+priv fn way_key(w: api.Way) -> str { match w { .Token(t) => t.clone(), .Ntn(p) => "ntn ${p.workspace} ${p.pending.is_some()}" } }
+
+priv fn titles(lib: library.Library) -> Vec<str> { [e.title.clone() for e in lib.entries()] }
+
+priv fn landed_key(l: Landed) -> str {
+    let what = match l.answer {
+        .Loaded(lib) => if lib is .Some(b) { "loaded ${b.owner} ${titles(b)}" } else { "nothing" }
+        .Resumed(way) => if way is .Some(w) { "resumed ${way_key(w)}" } else { "resumed" }
+        .Looked(b) => "looked $b"
+        .Login(_, _) => "login"
+        .Connected(r) => if r is .Ok(p) { "connected ${way_key(p.0)} ${p.1.owner}" } else { "connected !" }
+        .Listed(_, _, r) => if r is .Ok(f) { "listed ${[e.title.clone() for e in f.entries]}" } else if r is .Err(e) { "listed ${e.to_string()}" } else { "" }
+        .Found(q, _) => "found $q"
+        .Read(_, r) => if r is .Ok(p) { "read ${p.0.title} ${p.1}" } else if r is .Err(e) { "read ${e.to_string()}" } else { "" }
+        .Picture(_, name, _) => "picture $name"
+    }
+    "${l.epoch} $what"
+}
+
+priv fn S.write_key(mut s: S) {
+    let k = "${s.ntn} ${s.did} ${s.n.epoch} ${s.n.library.owner} ${s.n.library.ntn} ${s.n.library.pinned} ${s.n.library.listed} ${titles(s.n.library)}"
+    let st: view State = s.n.st
+    k.push(" ${st.on} ${st.status} ${st.before} ${st.kept} ${st.problem} ${st.trying_ntn} ${st.listing} ${st.listed.is_some()} ${s.n.pending.is_some()} ${s.n.forget}")
+    if st.way is .Some(w) { k.push(" way ${way_key(w)}") }
+    if st.resting is .Some(w) { k.push(" rest ${way_key(w)}") }
+    if st.pages.get_view(PAGE) is .Some(p) { k.push(" page ${p.busy} ${p.done.is_some()} ${p.error.is_some()} ${p.fetching} ${p.missing.len()}") }
+    // Workers take what they like, so the order of what's asked and of what's answered is nothing.
+    let asked = [job_key(j) for j in s.n.jobs]
+    let answered = [landed_key(l) for l in s.landed]
+    asked.sort()
+    answered.sort()
+    k.push(" $asked $answered")
+    for f in s.disk { if !f.0.contains("/.login") { k.push("\n${f.0} ${f.1}") } }
+    s.key = move k
+}
+
+impl std.Eq for S { fn eq(a: Self, b: Self) -> bool { a.key == b.key } }
+impl std.Hash for S { fn hash(s: Self) -> u64 { std.Hash.hash(s.key) } }
+
+priv fn fresh() -> Notion {
+    let n = Notion { root: "/m/notion", headless: false }
+    n.start(true)
+    n
+}
+
+priv fn Two.may(m: Two, s: S, a: Act) -> bool {
+    match a {
+        .Work(i) => i.to_u64() < s.n.jobs.len()
+        .Land(i) => i.to_u64() < s.landed.len()
+        .Rest => true
+        _ => s.did < m.most && match a {
+            .TokenA | .TokenB | .ByNtn => s.n.st.on
+            .Read => s.n.st.status == .On && !(s.n.st.pages.get_view(PAGE) is .Some(p) && p.busy)
+            .Cancel => s.n.st.status == .Connecting
+            .Disconnect => s.n.st.on && !s.n.library.workspace.is_empty()
+            _ => true
+        }
+    }
+}
+
+priv fn Two.go(m: Two, mut s: S, a: Act) {
+    if a is .Rest { return }
+    if !(a is .Work(_) | .Land(_)) { s.did += 1 }
+    let owner = s.n.library.owner.clone()
+    let before = s.disk.clone()
+    let reader = s.ntn.clone()
+    let says = reader.clone()
+    if m.slip == .Trusting && a is .Work(i) && !(s.n.jobs[i.to_u64()].work is .Connect(_) | .ConnectNtn(_) | .Approve(_)) { says = s.n.jobs[i.to_u64()].owner.clone() }
+    provide { std.sys.MemFs(), Shown(reader, says) } {
+        fill(s.disk)
+        match a {
+            .TokenA => s.n.connect("A")
+            .TokenB => s.n.connect("B")
+            .ByNtn => s.n.connect_ntn()
+            .Hands => s.ntn = if s.ntn == "A" { "B" } else { "A" }
+            .Read => s.n.read(PAGE, true)
+            .Cancel => s.n.cancel()
+            .Disconnect => s.n.disconnect()
+            .Toggle => { let _ = s.n.follow(!s.n.st.on) }
+            .Restart => { s.n = fresh(); s.landed.clear() }
+            .Work(i) => { if (try s.n.jobs.remove(i.to_u64())) is .Ok(job) {
+                let login = job.work is .Connect(_)
+                run(move job, mut s.landed)
+                if login && m.slip == .Lost { let _ = try s.landed.pop() }
+            } }
+            .Land(i) => {
+                if (try s.landed.remove(i.to_u64())) is .Ok(l) {
+                    if m.slip == .AnyEpoch { l.epoch = s.n.epoch }
+                    s.n.land(move l)
+                }
+            }
+            .Rest => {}
+        }
+        if m.slip == .Keeps && !owner.is_empty() && s.n.library.owner != owner && !(a is .Disconnect | .Restart) {
+            for f in before { if f.0.contains(PAGE) { fill([f.clone()]) } }
+        }
+        s.keep()
+    }
+}
+
+impl verify.Model<S, Act> for Two {
+    fn init(_m: Self, mut out: Vec<S>) {
+        let s = S { n: fresh() }
+        s.write_key()
+        out.push(s)
+    }
+    fn actions(m: Self, s: S, mut out: Vec<Act>) {
+        for a in [Act.TokenA, .TokenB, .ByNtn, .Hands, .Read, .Cancel, .Disconnect, .Toggle, .Restart, .Rest] { if m.may(s, a) { out.push(a) } }
+        for i in 0..s.n.jobs.len() { out.push(.Work(i.to_u8())) }
+        for i in 0..s.landed.len() { out.push(.Land(i.to_u8())) }
+    }
+    fn step(m: Self, s: S, a: Act) -> Option<S> {
+        if !m.may(s, a) { return .None }
+        let n = s.clone()
+        m.go(mut n, a)
+        n.write_key()
+        .Some(n)
+    }
+    fn check(_m: Self, s: S, mut broken: Vec<verify.FailureId>) {
+        let owner = s.n.library.owner.clone()
+        if titles(s.n.library).any({ t => t != owner }) { broken.push(verify.FailureId.invariant("titles", .Custom("another's"))) }
+        // What's on disk is for whoever its library says, and the loop's says the same once it's read.
+        let kept = ""
+        for f in s.disk { if f.0 == "/m/notion/library.json" && (try library.Library.decode(f.1)) is .Ok(lib) {
+            kept = lib.owner.clone()
+            if titles(lib).any({ t => t != kept }) { broken.push(verify.FailureId.invariant("titles", .Custom("another's on disk"))) }
+        } }
+        if !owner.is_empty() && kept != owner { broken.push(verify.FailureId.invariant("disk", .Custom("whose"))) }
+        for f in s.disk {
+            let theirs = if f.0.ends_with("page.md") { f.1.starts_with("# $kept\n") && f.1.contains("![$kept]") }
+                else if f.0.contains("image-") || f.0.ends_with("/token") { f.1 == kept }
+                else { true }
+            if kept.is_empty() && (f.0.contains(PAGE) || f.0.ends_with("/token")) { theirs = false }
+            if !theirs { broken.push(verify.FailureId.invariant("disk", .Custom("another's"))); return }
+        }
+    }
+}
+
+impl verify.Named<Act> for Two { fn action_name(_m: Self, a: Act) -> str { "$a" } }
+
+@derive(Copy, Eq, Hash)
+priv enum Is { Settled }
+
+impl verify.Temporal<S, Act, Is, u8> for Two {
+    fn holds(_m: Self, _p: Is, s: S) -> bool { s.n.st.status != .Connecting && !s.n.st.listing }
+    /// Workers get round to every job, and the loop to every answer.
+    fn law(_m: Self, a: Act) -> Option<u8> { match a { .Work(_) => .Some(0), .Land(_) => .Some(1), _ => .None } }
+    fn law_bit(_m: Self, law: u8) -> u8 { law }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Is>>, mut fair: Vec<verify.Fairness<u8>>) {
+        props.push(.AlwaysEventually { pred: .Settled })
+        fair.push(.Weak { law: 0 })
+        fair.push(.Weak { law: 1 })
+    }
+}
+
+priv fn explored(slip: Slip) -> verify.Proof<Act> { verify.spec<Two, S, Act>(Two { slip }).try_explore(.{ name: "notion" }).verdict }
+
+test "model: whoever connects to Notion, and whatever lands late, nobody finds another's pages" {
+    let sp = verify.spec<Two, S, Act>(Two {})
+    sp.liveness(sp.explore(.{ name: "notion" }), .{ name: "notion" })
+}
+
+test "model: Notion's checks catch what they're for" {
+    let lost = verify.spec<Two, S, Act>(Two { most: 2, slip: .Lost })
+    verify.assert_all_break([
+        verify.breaks("late answers land", explored(.AnyEpoch), op: .Some("titles"), kind: .Some(.Custom("another's")))
+        verify.breaks("ntn isn't asked who reads", explored(.Trusting), op: .Some("titles"), kind: .Some(.Custom("another's")))
+        verify.breaks("pages stay for the next member", explored(.Keeps), op: .Some("disk"), kind: .Some(.Custom("another's")))
+        verify.breaks("a login nobody answers", lost.try_liveness(lost.explore(.{ name: "notion" }), .{ name: "notion" }), kind: .Some(.Liveness))
+    ])
+}

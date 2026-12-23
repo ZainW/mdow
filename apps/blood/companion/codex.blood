@@ -414,14 +414,19 @@ pub fn reply(mut c: companion.acp.Client, wire: str, move req: companion.acp.Req
     }
     if wire == "turn/start" {
         let .Some(t) = c.codex.threads.remove(key) else { return }
+        let named: Option<str> = if result is .Ok(r) { companion.json.text(companion.acp.field(r, "turn"), "id") } else { .None }
         if t.done == .Some(req.to) {
             match result {
-                .Ok(r) => if companion.json.text(companion.acp.field(r, "turn"), "id") is .Some(turn) { t.turn = .Some(turn) }
+                .Ok(_) => if named is .Some(turn) { named_turn(mut c, mut t, turn, mut out) }
                 .Err(e) => {
                     t.done = .None
                     out.reply(req.to, .Err(companion.acp.explain(.Codex, e)))
                 }
             }
+        } else if t.done.is_some() && named is .Some(turn) {
+            // Stopped before it had a name, and another question has been asked since.
+            if t.turn == .Some(turn.clone()) { t.turn = .None }
+            if t.stale.insert(turn.clone()) { end_turn(mut c, key, turn, mut out) }
         }
         c.codex.threads.insert(key, t)
         return
@@ -450,15 +455,26 @@ pub fn reply(mut c: companion.acp.Client, wire: str, move req: companion.acp.Req
     out.reply(req.to, .Ok(companion.json.object([("sessionId", .Str(id)), ("configOptions", config)])))
 }
 
+priv fn end_turn(mut c: companion.acp.Client, key: u64, turn: str, mut out: companion.acp.Output) {
+    let .Some(id) = c.sessions.get_cloned(key) else { return }
+    c.next += 1
+    out.lines.push("{\"id\":${c.next},\"method\":\"turn/interrupt\",\"params\":{\"threadId\":${std.json.encode(id)},\"turnId\":${std.json.encode(turn)}}}")
+}
+
+/// Notes what Codex calls the turn. Only by that can it be stopped, so one the reader stopped
+/// before now is stopped now.
+priv fn named_turn(mut c: companion.acp.Client, mut t: Thread, turn: str, mut out: companion.acp.Output) {
+    let first = t.turn.is_none()
+    t.turn = .Some(turn.clone())
+    if first && t.cancelled && t.done is .Some(to) { end_turn(mut c, to.key, turn, mut out) }
+}
+
 pub fn interrupt(mut c: companion.acp.Client, key: u64, id: str, close: bool, mut out: companion.acp.Output) {
     let .Some(t) = c.codex.threads.remove(key) else { return }
     let thread = std.json.encode(id)
     if t.done.is_some() {
         t.cancelled = true
-        if t.turn is .Some(turn) {
-            c.next += 1
-            out.lines.push("{\"id\":${c.next},\"method\":\"turn/interrupt\",\"params\":{\"threadId\":$thread,\"turnId\":${std.json.encode(turn)}}}")
-        }
+        if t.turn is .Some(turn) { end_turn(mut c, key, turn, mut out) }
     }
     if close {
         c.next += 1
@@ -525,7 +541,7 @@ pub fn notification(mut c: companion.acp.Client, method: str, p: std.json.Value,
             }
             "item/started" => out.checks.push(.Codex { id: .None, method: method.clone(), params: p.clone() })
             "item/completed" => completed(mut t, key, companion.acp.field(p, "item"), mut out)
-            "turn/started" => t.turn = companion.json.text(turn, "id")
+            "turn/started" => named_turn(mut c, mut t, id, mut out)
             "turn/completed" => finish(mut t, turn, mut out)
             _ => {}
         }
@@ -575,9 +591,10 @@ pub fn inspect(mut c: companion.acp.Client, id: Option<std.json.Value>, method: 
     p: std.json.Value, mut out: companion.acp.Output) needs { std.sys.Fs } {
     let thread = companion.json.word(p, "threadId")
     let call: Option<std.json.Value> = .None
+    let over = false
     if c.route(thread) is .Some(key) && c.codex.threads.remove(key) is .Some(t) {
         if id.is_none() { started(mut t, key, companion.acp.field(p, "item"), mut out) }
-        else { call = approval(t, method, p) }
+        else { call = approval(t, method, p); over = t.stale.contains(companion.json.word(p, "turnId")) }
         c.codex.threads.insert(key, t)
     }
     let .Some(rpc) = id else { return }
@@ -588,7 +605,10 @@ pub fn inspect(mut c: companion.acp.Client, id: Option<std.json.Value>, method: 
     let choices: Vec<std.json.Value> = [
         companion.json.object([("optionId", .Str("accept")), ("kind", .Str("allow_once")), ("name", .Str("Accept"))]),
         companion.json.object([("optionId", .Str("decline")), ("kind", .Str("reject_once")), ("name", .Str("Decline"))])]
-    c.decide(thread, companion.json.object([("rpc", rpc.clone())]), move tool, move choices, mut out)
+    let ask = companion.json.object([("rpc", rpc.clone())])
+    // Asked for a question the reader has stopped, after the next one was sent.
+    if over && !companion.agents.allows(companion.json.word(tool, "kind")) { respond(ask, false, mut out); return }
+    c.decide(thread, move ask, move tool, move choices, mut out)
 }
 
 pub fn respond(id: std.json.Value, allow: bool, mut out: companion.acp.Output) {
