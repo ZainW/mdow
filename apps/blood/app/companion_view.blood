@@ -134,9 +134,9 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
 }
 
 priv fn save_width(mut g: mdow.Shared, mut s: mdow.App, width: f32) needs { std.sys.Fs } {
-    let width = companion.saved_width(width)
-    s.companion.width = width
-    s.prefs = g.prefs.update { mut p => p.companion_width = width }
+    let kept = companion.saved_width(width)
+    s.companion.width = kept
+    s.prefs = g.prefs.update { mut p => p.companion_width = kept }
 }
 
 priv fn edge_limits(s: mdow.App) -> kit.SplitLimits {
@@ -389,7 +389,7 @@ priv fn talk(t: Talk, mut v: ui.View<mdow.Msg>) {
     }
     let look = kit.RowsLook { pane: PANE, version: t.version, sizing: t.look.width.to_bits().to_u64(), label: "Conversation", rows_light: true, ink }
     kit.rows(mut v, "companion-list", t.list, t.selection, t.names[..], look,
-        |i| 120.0, |i| mdow.companion_messages.pieces(t.s, i), said_by_list,
+        |_| 120.0, |i| mdow.companion_messages.pieces(t.s, i), said_by_list,
         |mut v, mut pen, list, i| mdow.companion_messages.row(t.s, t.look, mut pen, list, i, mut v))
 }
 
