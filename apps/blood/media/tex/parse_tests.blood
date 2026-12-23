@@ -1,0 +1,53 @@
+namespace media.tex
+
+test "tokens" {
+    let t = (try tokenize("a^2"))
+    assert t is .Ok(toks) && format_tokens(toks) == "char:a ^ char:2"
+}
+
+test "preprocess keeps a control space" {
+    assert preprocess("  \\   ") == "\\ "
+}
+
+test "group rules" {
+    let t = (try tokenize("{a \\over b}"))
+    assert t is .Ok(toks) && format_tokens(apply_group_rules(toks)) == "cmd:frac { char:a } { char:b }"
+}
+
+test "a fraction parses" {
+    let n = (try parse("\\frac{1}{2}"))
+    assert n is .Ok(ast) && ast.gold() == "(frac (atom Ord \"1\") (atom Ord \"2\"))"
+}
+
+/// What `input` parses to under `options`: the tree's gold, or `err: ` and the refusal.
+priv fn gold_with(input: str, move options: ParseOptions) -> str {
+    let parsed = (try parse_with_options(input, options))
+    match parsed {
+        .Ok(pair) => pair.0.gold()
+        .Err(e) => "err: ${e.to_str()}"
+    }
+}
+
+test "a refusal reads as latex-rust words it" {
+    let off = ParseOptions.new()
+    assert gold_with("\\middle", off) == "err: unknown command: \\middle"
+    assert gold_with("a \\\\ b", off) == "err: row break \\\\ outside an environment"
+    assert gold_with("x^", off) == "err: malformed: missing argument"
+    assert gold_with("\\begin{align*} a \\end{align*}", off) == "err: unsupported: environment align*"
+}
+
+test "the lexicons are off until asked for" {
+    let off = ParseOptions.new()
+    assert gold_with("<=", off) == "(row (atom Rel \"<\") (atom Rel \"=\"))"
+    assert gold_with("<=", off.with_ascii_relations(true)) == "(symbol leq)"
+    assert gold_with("sin(x)", off.with_bare_operators(true)) == "(row (op sin) (atom Open \"(\") (atom Ord \"x\") (atom Close \")\"))"
+    assert gold_with("\\begin{cases} 0 & otherwise \\end{cases}", off.with_bare_operators(true)) == "(matrix cases ((atom Ord \"0\") (text text \"otherwise\")))"
+    assert gold_with("≤", off.with_unicode_symbols(true)) == "(symbol leq)"
+    assert gold_with("f'''", off.with_prime_symbol(true)) == "(sup (atom Ord \"f\") (row (symbol prime) (symbol prime) (symbol prime)))"
+}
+
+test "nesting past the depth asked for is refused" {
+    let shallow = ParseOptions.new().with_max_depth(2)
+    assert gold_with("{x}", shallow) == "(atom Ord \"x\")"
+    assert gold_with("{{x}}", shallow) == "err: malformed: input nests deeper than 2 levels"
+}

@@ -3,6 +3,7 @@
 ///
 ///     sheet glyphs ASSETS OUT.txt     every glyph of STIX Two Math: advance, bounds, path
 ///     sheet chars ASSETS OUT.txt      cmap, italic corrections, accents, variants
+///     sheet gold CORPUS OUT.tsv       each formula's tree or the parser's refusal (`goldsheet.blood`)
 namespace media.sheet
 
 pub bundle Tools = { std.sys.Fs, std.sys.Env, std.sys.Stdio }
@@ -77,8 +78,12 @@ pub fn main() -> u8 needs { Tools } {
         glyphs(args[1], args[2])
     } else if what == "chars" && args.len() == 3 {
         chars(args[1], args[2])
+    } else if what == "gold" && args.len() == 3 {
+        media.goldsheet.sheet(args[1], args[2], "")
+    } else if what == "gold" && args.len() == 4 {
+        media.goldsheet.sheet(args[1], args[2], args[3])
     } else {
-        std.sys.Stdio.eprintln("sheet glyphs|chars ASSETS OUT")
+        std.sys.Stdio.eprintln("sheet glyphs|chars ASSETS OUT, or sheet gold CORPUS OUT [FLAGS]")
         false
     }
     if done { 0 } else { 1 }
