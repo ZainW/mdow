@@ -835,3 +835,29 @@ test "headless demos use isolated storage and never resume or discover a CLI" {
         }
     }
 }
+
+// What is on the disk after each step of a save is all that the next launch has.
+test "a launch after quitting between a page and its pictures fetches the rest" {
+    provide { std.sys.Host, ntn.Program.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { Server(temp.path()), Script(temp.path()) } {
+            let n = connected(temp.path())?
+            std.sys.write_text(temp.join("text")?, "New.\n\n$PHOTO\n")?
+            n.read(PROPOSAL, true)
+            let page = work_one(mut n)?
+            n.land(move page)
+            let dir = "${n.root}/$PROPOSAL"
+            assert std.sys.Fs.read_text(n.page_path(PROPOSAL))?.contains("New.") && std.sys.Fs.list(dir)?.len() == 1
+            n.cancel()
+
+            let next = scenario(temp.path())
+            next.start(true)
+            settle(mut next)?
+            assert next.status() == .On && next.library().get(PROPOSAL).is_some()
+            assert next.title(next.page_path(PROPOSAL)) == .Some("Move ingest to queues")
+            read_now(mut next)?
+            assert std.sys.Fs.list(dir)?.len() == 2 && next.reading(PROPOSAL) == .Done
+        }
+    }
+}
