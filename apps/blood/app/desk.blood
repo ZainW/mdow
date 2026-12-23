@@ -21,6 +21,7 @@ pub struct Desk {
     changed: bool = false
     /// Windows to bring forward, with what the compositor gave for it.
     raise: Vec<(u64, str)> = []
+    links: Vec<Link> = []
 }
 
 /// A document window's size, where the screen has room.
