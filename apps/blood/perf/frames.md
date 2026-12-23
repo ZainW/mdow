@@ -1,5 +1,48 @@
 # Frames results
 
+## Second round
+
+`fr13` to `fr31` in [frames.tsv](frames.tsv). `start` is the release at `d7b7983`. `end` is the merge
+`4c2ff88`, before the screen reader work and the caret (`fr31`). The numbers are medians of three
+rounds with other builds running (load averages 27 to 33), so times are rough and instructions, memory
+and frames are better guides. Rust's own instructions moved by 10% between runs. For opening the
+README, start and end come from another run, of 16 rounds, with the final build.
+
+| Measure | Rust | base | start | end | Goal | Met |
+|---|---|---|---|---|---|---|
+| Hover, Minstr/s | 66.1 | 114.9 | 144.9 | 57.3 | 50 | no |
+| Features scroll, Minstr/s | 196.4 | 312.8 | 397.6 | 289.9 | 157 | no |
+| Long scroll, Minstr/s | 717.7 | 3921.0 | 811.7 | 476.2 | 574 | in this run |
+| Long scroll, memory MB | 92.9 | 74.0 | 66.9 | 56.7 | 54 | no |
+| Open README, ms | 34.2 | 12.7 | 9.6 | 8.1 | 7.5 | no |
+| Zoom in, ms | 8.9 | 7.4 | 8.5 | 7.7 | 4.5 | no |
+| Dark, ms | 4.8 | 1.7 | 1.8 | 1.7 | 1.4 | no |
+| Folder query, ms | 4.6 | 1.3 | 1.8 | 1.3 | 1.0 | no |
+| Find, ms | 19.6 | 23.7 | 15.0 | 6.3 | 12.5 | yes |
+| Memory after the actions, MB | 122.6 | 93.6 | 85.6 | 56.1 | 72 | yes |
+| README capture, Minstr | 1757.1 | 645.8 | 538.5 | 326.5 | 516 | yes |
+| Settings capture, Minstr | 1831.4 | 722.4 | 623.5 | 365.1 | 578 | yes |
+| Companion capture, Minstr | 1969.2 | 776.1 | 680.7 | 403.0 | 621 | yes |
+
+Ten seconds with the find bar open cost 199.0 Minstr on `blood/port` at `878c58e`, 40.5 now and about
+10 in Rust. With a screen reader on, 214.9 and 45.1. Before `fr31` this branch took 121.8: 32 of the 81 saved were the page built for the palette,
+and 49 the page built for the timer's message. What's left encodes the whole window for each paint.
+
+What stands in the way of the rest:
+
+- Scrolling `features.md` declares, lays out and encodes every visible row on every frame. No single
+  part is large. Less work needs rows that move without being declared again.
+- A hover still declares the window to find out that it's the same.
+- Opening is 38% Markdown parsing, and zooming in makes every glyph at a new size.
+- Switching to dark and the folder query are level with `base`, at under 2 ms, where waiting
+  for a frame probably decides more than our work.
+- Memory after the long scroll read up to 11 MB apart for one build on different days, so 2.7 MB over
+  the goal is within what the machine does by itself. It isn't shown to be met.
+
+The first round follows.
+
+# First round
+
 The long scroll drew 173 frames in 2.8 seconds, up from 91.5 in `base`. CPU time fell 84.8%.
 Five measures reached the [20% goal](../PERF.md): long scroll CPU time, both long zooms,
 and the time and instructions to capture the long document. Hover ran 22.5% more instructions

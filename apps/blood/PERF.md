@@ -141,6 +141,13 @@ We haven't changed or rebuilt that library.
   visible row to find it. The list's own handler can use the last frame's geometry. Building
   just that handler saved 139 million instructions in the same replay. A way to skip subtrees
   outside the requested path would also help the outline, where probing just one heading saved 42.
+- `ui.app.Runner` draws the window for every message, though it changed nothing, and a timer
+  reaches the app only as one. A caret's blink built the page twice. `Runner.pass_on` in our copy goes on
+  without a draw. A message kind that asks for none would do the same.
+- `View.style`, `font_box` and `to_srgb_u8` did the same work for every text in every frame: a font by
+  name, seven times, and three calls to `pow`. Remembering the last answers paid for itself.
+- A list grown by `push` starts with room for four. A document has 26,000 lists of one or two, and that
+  room was 6 MB.
 - A single non-ASCII character in a run can make search decompose every letter in it.
   `data.fold` now checks the grapheme boundary first and folds one-byte graphemes directly
   outside Turkic locales. Typing `gauge` took 1,053 million instructions, down from 1,201.
