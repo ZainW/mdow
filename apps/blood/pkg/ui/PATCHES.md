@@ -245,6 +245,26 @@ past the top or leading edge. Layout, pointer hit testing and accessibility all 
 
 `View.on_window_key` is a single fallback for unhandled presses after focused inputs, scoped
 bindings and toolkit navigation. `KeyPress` carries the key, modifiers and the host repeat bit.
+A window without a single `on_input` node takes a shorter way through `begin_input_with_meta`; that
+way passed the fallback by, so the Keyboard Shortcuts window heard no keys.
+
+## Pressed, but no Tab stop (`view.blood`, `routing/routes.blood`, `a11y.blood`)
+
+Every node with a press was a Tab stop. `View.pointer_only()` leaves the node declared last out of
+the Tab order: a row that passes its press on to the switch in it, the options of a list whose field
+keeps the keyboard, the swatches the arrows walk. One without a name isn't a button to a screen
+reader either.
+
+## Tab into what is scrolled away (`step.blood`, `routing/projection.blood`)
+
+The Tab order held only what was in sight, so nothing below the fold of a scroll view could be
+reached from the keyboard. Tab now stops at such a control too, and scrolls its view to show it
+first. A view behind a modal's backdrop is still left alone.
+
+## Hairlines one pixel thick (`linux/shaders.wgsl.inc`)
+
+A square quad covered both pixels whose centres its edges fell on, so a half-point rule that starts
+between two pixels was drawn two pixels thick. The test is half open now: each edge goes to one side.
 
 ## Descriptors, several windows and the app id on Linux (`linux/shell_linux.c`, `wayland_linux.c`, `app/runner.blood`)
 

@@ -257,6 +257,8 @@ Each of these is something a person would notice.
   with no Rune-style entrance animation.
 - **The pointer's shape.** No `Style.cursor`: the I-beam over text and the resize arrows over a
   divider have to be set from the loop with `Window.set_cursor`.
+- **Baselines.** `label`, `line`, `line_aligned` and `face` move their box by up to half a point so
+  that the words' baseline falls where Rune puts it; a node's own rect moves with it.
 - **Scroll bars.** `View.scroll` supplies scrolling but there is no Rune-style draggable,
   auto-hiding scrollbar yet. A caller can inspect the current offset via `Scene.scroll_of`.
 - **Keyboard and screen readers.** Programmatic field focus uses `Cmds.focus`; changing
