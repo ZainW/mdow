@@ -7,7 +7,7 @@ one: its settings are in `~/.config/mdow-blood`, its command is `mdow-blood`.
 ## Install
 
 You need Blood 0.0.19, a C compiler, `pkg-config`, and the development files of Wayland, xkbcommon,
-xcb (with xcb-randr), FreeType, HarfBuzz and Fontconfig. It draws with Vulkan.
+xcb (with xcb-randr), FreeType, HarfBuzz, FriBidi and Fontconfig. It draws with Vulkan.
 
 ```sh
 tools/setup.sh      # once: fetches wgpu-native, checked against its digest
@@ -36,9 +36,6 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 **Missing**
 
 - macOS and Windows. The toolkit can open a window on X11 too, but Mdow hasn't been tried there.
-- Fonts in your home folder, inside diagrams and SVGs. Icons (`.ico`) with a compressed bitmap, QOI and
-  PPM pictures.
-- A line that mixes right-to-left and left-to-right text is ordered run by run, not as a whole.
 
 **Different**
 

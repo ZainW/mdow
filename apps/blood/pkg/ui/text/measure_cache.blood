@@ -25,12 +25,18 @@ priv const DEFAULT_MEASURE_FALLBACK: f32 = 7.8
 /// Abstraction over `WindowHost.measure_text` so `TextMeasureCache` resolution can be tested
 /// deterministically alongside the live `WindowHost` layer (matching `HostTextOps`).
 service MeasureTextHost {
+    fn levels(handle: u64, text: str) -> Vec<u8>
     fn measure(handle: u64, text: [u8], size_pt: f32, face: u8) -> f32
 }
 
 /// Internal to `pkg/ui` (bare visibility because `priv` is file-scoped in Blood): live `MeasureTextHost` backed directly by `ui.WindowHost.measure_text`
 /// with an empty family slice so the host resolves the `ui.FACE_*` slot `face`.
 layer LiveMeasureTextHost: MeasureTextHost needs { ui.WindowHost } {
+    fn levels(handle: u64, text: str) -> Vec<u8> {
+        let out = Vec.filled(text.len(), 0.0f32)
+        if ui.WindowHost.field_offsets(handle, text, 0.0, 0xffffffffffffffffu64, [], mut out) != text.len() { return [] }
+        [x.to_u8() for x in out]
+    }
     fn measure(handle: u64, text: [u8], size_pt: f32, face: u8) -> f32 {
         let empty: [u8] = text[0u64..0u64]
         ui.WindowHost.measure_text(handle, text, size_pt, face.to_u64(), empty)
@@ -62,6 +68,8 @@ priv struct MeasurePending {
 /// `View.scope` via `std.mem.replace`. All backing vectors stay empty (capacity 0) until
 /// `View.measure_*` records its first miss against a live host (`handle != 0`).
 struct TextMeasureCache {
+    priv bidi: Vec<(str, Vec<u8>)> = []
+    priv waiting: Vec<str> = []
     handle: u64 = 0u64
     fontset_rev: u64 = 0u64
     fallback_adv: f32 = DEFAULT_MEASURE_FALLBACK
@@ -219,7 +227,13 @@ priv fn compact_stale_entries(mut c: TextMeasureCache) {
 @inline(always)
 @budget(max_heap_allocs: 0)
 fn TextMeasureCache.pending_len(c: TextMeasureCache) -> u64 {
-    c.pending.len()
+    c.pending.len() + c.waiting.len()
+}
+
+fn TextMeasureCache.levels(mut c: TextMeasureCache, text: str) -> Vec<u8> {
+    for (key, levels) in c.bidi { if key == text { return levels.clone() } }
+    if c.handle != 0 && !c.waiting.contains(text) { c.waiting.push(text.clone()) }
+    []
 }
 
 @inline(always)
@@ -237,6 +251,7 @@ priv fn reset_pending_buffers(mut c: TextMeasureCache) {
 @inline(always)
 @budget(max_heap_allocs: 0)
 fn TextMeasureCache.clear_pending(mut c: TextMeasureCache) {
+    c.waiting.clear()
     if c.pending.len() == 0u64 && c.pending_bytes.len() == 0u64 { return }
     if c.pending.len() > 0u64 {
         c.drop_rev = c.drop_rev.wrapping_add(1u64)
@@ -283,6 +298,7 @@ fn TextMeasureCache.sync_host(mut c: TextMeasureCache, text: HostText) {
 /// Advances the per-frame eviction stamp before a fresh (non-retry) draw pass.
 @budget(max_heap_allocs: 0)
 fn TextMeasureCache.advance_frame(mut c: TextMeasureCache) {
+    if c.bidi.len() > 128 { c.bidi.clear() }
     if c.entries.len() == 0u64 && c.pending.len() == 0u64 { return }
     let next = c.frame_id.wrapping_add(1u32)
     if next == 0u32 {
@@ -380,13 +396,18 @@ priv fn insert_resolved(
 /// queue, increments `fill_rev` when at least one entry was inserted, and returns that count.
 fn TextMeasureCache.resolve_pending(mut c: TextMeasureCache) -> u64 needs { MeasureTextHost } {
     let pn = c.pending.len()
-    if pn == 0u64 { return 0u64 }
+    if pn == 0u64 && c.waiting.is_empty() { return 0u64 }
     let handle = c.handle
     if handle == 0u64 {
         c.clear_pending()
         return 0u64
     }
-    let inserted: u64 = 0u64
+    let inserted = c.waiting.len()
+    let waiting = std.mem.take(mut c.waiting)
+    for key in move waiting {
+        let levels = MeasureTextHost.levels(handle, key)
+        c.bidi.push((move key, move levels))
+    }
     let compacted = false
     let skipped = false
     for i in 0u64..pn {

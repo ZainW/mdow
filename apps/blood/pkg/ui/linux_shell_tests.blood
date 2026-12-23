@@ -179,7 +179,7 @@ priv fn run(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { 
 
 /// The compile flags of the Linux host's libraries, or none when pkg-config cannot name them all.
 priv fn pkg_flags(what: str) -> Option<Vec<str>> needs { std.sys.Process } fails { std.sys.IoError } {
-    let out = run(["pkg-config", what.clone(), "freetype2", "harfbuzz", "fontconfig", "wayland-client", "xkbcommon", "xcb"])?
+    let out = run(["pkg-config", what.clone(), "freetype2", "harfbuzz", "fribidi", "fontconfig", "wayland-client", "xkbcommon", "xcb"])?
     if out.status is std.sys.Exit.Code { code: 0 } {
         let flags = std.text.split_whitespace(out.stdout)
         let xr = run(["pkg-config", what.clone(), "xcb-randr"])?
@@ -728,7 +728,7 @@ test "Linux font metrics and clipboard ABI: FreeType metrics + Wayland/X11 selec
     if std.os.target_os() != 0u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let cf = run(["pkg-config", "--cflags", "freetype2", "harfbuzz", "fontconfig"])?
-        let lf = run(["pkg-config", "--libs", "freetype2", "harfbuzz", "fontconfig"])?
+        let lf = run(["pkg-config", "--libs", "freetype2", "harfbuzz", "fribidi", "fontconfig"])?
         if !(cf.status is std.sys.Exit.Code { code: 0 }) || !(lf.status is std.sys.Exit.Code { code: 0 }) {
             return
         }

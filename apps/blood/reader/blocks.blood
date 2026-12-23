@@ -394,18 +394,17 @@ priv fn footnotes(c: Ctx, mut pen: kit.Pen, mut n: u64, notes: [doc.Footnote], w
         for i in 0..notes.len() {
             v.row(reader.note_key(c.pane, notes[i].label), ui.Box {}) { mut v =>
                 kit.line(mut v, "n", "${notes[i].label}.", small.st.body_type(400.0).tabular(), p.tertiary, .Fixed(28.0))
-                v.col("body", ui.Box { w: .Fixed(width - 56.0) }) { mut v =>
+                // It takes what the way back leaves, which puts that at the end of the line.
+                v.col("body", ui.Box { w: .Fill }) { mut v =>
                     blocks(small, mut pen, mut n, notes[i].blocks, width - 56.0, p.secondary, depth, reader.BLOCK_GAP, mut v)
                 }
                 // Back to where it's referenced.
                 let ty = kit.sans(small.st.size, kit.MEDIUM).lh_pt(line)
-                v.row("back", ui.Box { w: .Fixed(28.0), justify: .End }) { mut v =>
-                    v.stack("link", ui.Box { w: .Hug, h: .Fixed(line), style: v.style(ui.Style { radius: 3.0 }) }) { mut v =>
-                        kit.press(mut v, reader.Msg.Link("#fnref-${notes[i].label}"), "Back to reference", 0u8, "")
-                        v.part(.Link)
-                        kit.face(mut v, "mark", "↩", ty, p.accent_text, p.accent_text)
-                        kit.hover_line(mut v, "line", ty, p.accent_text)
-                    }
+                v.stack("back", ui.Box { w: .Hug, h: .Fixed(line), style: v.style(ui.Style { radius: 3.0 }) }) { mut v =>
+                    kit.press(mut v, reader.Msg.Link("#fnref-${notes[i].label}"), "Back to reference", 0u8, "")
+                    v.part(.Link)
+                    kit.face(mut v, "mark", "↩", ty, p.accent_text, p.accent_text)
+                    kit.hover_line(mut v, "line", ty, p.accent_text)
                 }
             }
         }

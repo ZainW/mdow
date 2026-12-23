@@ -171,7 +171,7 @@ priv fn sized(lw: f32, lh: f32) -> Sized {
 
 /// An SVG's pixels, its words drawn as their letters' outlines (`words.blood`), with the pictures it
 /// links to in files (`linked.blood`) when it's a file itself, in `dir`.
-priv fn raster(move key: str, data: [u8], dir: Option<str>) -> Landed needs { std.sys.Fs } {
+priv fn raster(move key: str, data: [u8], dir: Option<str>) -> Landed needs { std.sys.Fs, std.sys.Env } {
     match draw_in(data, dir) {
         .Ok((w, h, rgba, size)) => .Raster { key, w, h, rgba, size, motion: .None }
         .Err(e) => .Failed(move key, move e)
@@ -179,9 +179,9 @@ priv fn raster(move key: str, data: [u8], dir: Option<str>) -> Landed needs { st
 }
 
 /// The drawing as straight-alpha RGBA, its pixel size and its size in points.
-pub fn draw(source: [u8]) -> Result<(u32, u32, Vec<u8>, [f32; 2]), str> needs { std.sys.Fs } { draw_in(source, .None) }
+pub fn draw(source: [u8]) -> Result<(u32, u32, Vec<u8>, [f32; 2]), str> needs { std.sys.Fs, std.sys.Env } { draw_in(source, .None) }
 
-priv fn draw_in(source: [u8], dir: Option<str>) -> Result<(u32, u32, Vec<u8>, [f32; 2]), str> needs { std.sys.Fs } {
+priv fn draw_in(source: [u8], dir: Option<str>) -> Result<(u32, u32, Vec<u8>, [f32; 2]), str> needs { std.sys.Fs, std.sys.Env } {
     let data = lettered(source)
     let .Some(r) = root(data) else { return .Err("SVG data parsing failed") }
     let boxed: Option<(f32, f32)> = if r.view_box is .Some(text) { view_box(text) } else { .None }

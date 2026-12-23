@@ -31,6 +31,44 @@ fn lines(l: kit.Laid, text: str) -> str {
 
 fn body() -> kit.Type { kit.reading(16.0, 400.0).lh_pt(25.0) }
 
+test "a paragraph's levels cross spans and reorder each wrapped line" {
+    provide { ui.WindowHost } {
+        let text = "אב (abc) 12 גד\nabc אב"
+        let spans = [kit.Span { from: 6, to: 9, ty: body().weighted(700.0), color: ui.Color.clear(), link: 1u32 }]
+        let .Some(l) = laid(text, spans, body(), kit.Wrap { width: 300.0 }) else { return }
+        assert l.rows.len() == 2 && l.rows[0].rtl && !l.rows[1].rtl
+        assert l.rows[0].x > 100.0 && l.rows[1].x == 0.0
+        assert l.segs[0].level == 1u8 && l.segs[0].to == 18
+        let link = l.segs.find_index({ s => s.from == 6 }) ?? l.segs.len()
+        assert link < l.segs.len() && l.segs[link].level == 2u8
+        assert spans[l.segs[link].span.to_u64()].link == 1u32
+        let .Some(w) = laid("אב abc 123 abc 123", [], body(), kit.Wrap { width: 75.0 }) else { return }
+        assert w.rows.len() > 1 && w.rows[1].rtl
+    }
+}
+
+test "visual positions reverse within Hebrew; copied ranges stay logical" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "text", .Light, .Headless {})
+        defer sh.close()
+        assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+        let scene = ui.Scene.open<Msg>(256, 400.0, 300.0)
+        let text = "abc אבג 12"
+        let result = false
+        for _ in 0..3 {
+            scene.invalidate()
+            let _ = scene.step_host_with(0u8, mut sh, { _, mut v =>
+                let l = kit.lay(mut v, text, [], body(), kit.Wrap { width: 300.0 })
+                let a = kit.place_of(mut v, text, [], body(), l, 6).0
+                let b = kit.place_of(mut v, text, [], body(), l, 8).0
+                let rects = kit.rects_of(mut v, text, [], body(), l, 6, 8)
+                result = b < a && kit.index_at(mut v, text, [], body(), l, b, 1.0) == 8 && rects.len() == 1 && rects[0].1 == b && rects[0].2 == a
+            })
+        }
+        assert result
+    }
+}
+
 test "a short last word brings another down with it" {
     provide { ui.WindowHost } {
         let text = "How Mdow runs it"

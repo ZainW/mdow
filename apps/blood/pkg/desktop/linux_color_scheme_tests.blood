@@ -1,0 +1,68 @@
+namespace desktop
+
+test "gsettings_color_scheme_and_gtk_theme_resolve_dark_light_or_unknown" {
+    assert resolve_gsettings_dark("prefer-dark", "") == .Some(true)
+    assert resolve_gsettings_dark("'prefer-dark'", "Adwaita") == .Some(true)
+    assert resolve_gsettings_dark("prefer-light", "Adwaita-dark") == .Some(false)
+    assert resolve_gsettings_dark("default", "Adwaita") == .Some(false)
+    assert resolve_gsettings_dark("default", "") == .Some(false)
+    assert resolve_gsettings_dark("default", "Adwaita-dark") == .Some(true)
+    assert resolve_gsettings_dark("default", "Yaru:dark") == .Some(true)
+    assert resolve_gsettings_dark("", "Adwaita-dark") == .Some(true)
+    assert resolve_gsettings_dark("", "Adwaita").is_none()
+    assert resolve_gsettings_dark("", "").is_none()
+}
+
+test "gtk_settings_ini_parses_prefer_dark_and_dark_theme_name" {
+    assert settings_dark("[Settings]\ngtk-application-prefer-dark-theme=1\n", false) == .Some(true)
+    assert settings_dark("\u{feff}[Settings]\ngtk-application-prefer-dark-theme = true\r\n", false) == .Some(true)
+    assert settings_dark("[Settings]\ngtk-application-prefer-dark-theme=0\ngtk-theme-name=Adwaita-dark\n", false) == .Some(false)
+    assert settings_dark("[Settings]\n# gtk-application-prefer-dark-theme=1\ngtk-theme-name=Adwaita-dark\n", false) == .Some(true)
+    assert settings_dark("[Other]\ngtk-application-prefer-dark-theme=1\n[Settings]\ngtk-theme-name=Adwaita\n", false).is_none()
+    assert settings_dark("", false).is_none()
+}
+
+test "kdeglobals_parses_window_background_luminance_and_color_scheme_name" {
+    assert settings_dark("[Colors:Window]\nBackgroundNormal=42,46,50\n", true) == .Some(true)
+    assert settings_dark("[Colors:Window]\nBackgroundNormal=239,240,241\n", true) == .Some(false)
+    assert settings_dark("[General]\nColorScheme=BreezeLight\n[Colors:Window]\nBackgroundNormal=30,30,30\n", true) == .Some(true)
+    assert settings_dark("[General]\nColorScheme=BreezeDark\n", true) == .Some(true)
+    assert settings_dark("[General]\nColorScheme=BreezeLight\n", true) == .Some(false)
+    assert settings_dark("[General]\nColorScheme=Breeze\n[Colors:Window]\nBackgroundNormal=invalid\n", true).is_none()
+    assert settings_dark("[Colors:Window]\nBackgroundNormal=1,2,3,4", true).is_none()
+}
+
+priv layer FakeSettings(scheme: str): GSettings {
+    fn interface(key: str) -> str { if key == "color-scheme" { scheme.clone() } else { "" } }
+}
+
+test "fallback_precedence_skips_gsettings_on_kde_and_stays_none_when_all_sources_missing" {
+    provide { std.sys.MemFs } {
+        let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/cfg")])?
+        std.sys.Fs.make_dir_all("/cfg/gtk-4.0")?
+        let gtk = "/cfg/gtk-4.0/settings.ini"
+        let kde = "/cfg/kdeglobals"
+        provide { std.sys.Env.Fixed(env.clone()), FakeSettings("") } {
+            assert read_color_scheme_fallback().is_none()
+            std.sys.write_text(kde, "[General]\nColorScheme=BreezeLight")?
+            assert read_color_scheme_fallback() == .Some(false)
+            std.sys.write_text(gtk, "[Settings]\ngtk-theme-name=Yaru-dark")?
+            assert read_color_scheme_fallback() == .Some(true)
+            std.sys.Fs.make_dir_all("/cfg/gtk-3.0")?
+            std.sys.write_text("/cfg/gtk-3.0/settings.ini", "[Settings]\ngtk-application-prefer-dark-theme=no")?
+            assert read_color_scheme_fallback() == .Some(true)
+        }
+        provide { std.sys.Env.Fixed(env.clone()), FakeSettings("prefer-light") } {
+            assert read_color_scheme_fallback() == .Some(false)
+        }
+        provide { std.sys.Env.Fixed(env.set("XDG_CURRENT_DESKTOP", "Plasma:kDe")?), FakeSettings("prefer-light") } {
+            assert read_color_scheme_fallback() == .Some(false)
+            std.sys.write_text(kde, "")?
+            assert read_color_scheme_fallback() == .Some(true)
+            std.sys.write_text(gtk, "")?
+            assert read_color_scheme_fallback() == .Some(false)
+            std.sys.write_text("/cfg/gtk-3.0/settings.ini", "")?
+            assert read_color_scheme_fallback().is_none()
+        }
+    }
+}
