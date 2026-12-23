@@ -225,13 +225,14 @@ priv fn foot(s: mdow.App, about: companion.Context, p: look.Palette, room: f32, 
         let fit = std.num.min<f32>(free / (doc_w + model_w), 1.0)
         if about.name is .Some(name) {
             let reach = if c.agent.edits() { "and suggest edits" } else { "but can’t edit it" }
+            let help = "${c.agent.name()} can read ${about.path.clone() ?? ""} $reach."
             v.row("companion-chip-doc", ui.Box { w: .Fixed(doc_w * fit), h: .Fixed(28.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                kit.say(mut v, name, 0u8, "")
+                kit.say(mut v, name, 0u8, help)
                 kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.secondary)
                 let w = doc_w * fit - 33.0
                 kit.line(mut v, "t", kit.fit_end(mut v, name, named, w + 0.5), named, p.secondary, .Fixed(w))
             }
-            mdow.companion_messages.tip(s, "${c.agent.name()} can read ${about.path.clone() ?? ""} $reach.", mut v)
+            mdow.companion_messages.tip(s, help, mut v)
             v.input_pointer_only()
         }
         v.spacer("room", .Fill, .Fixed(1.0))

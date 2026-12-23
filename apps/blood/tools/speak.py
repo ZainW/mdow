@@ -339,6 +339,7 @@ def settings(r):
     r.key("-k", "Escape")
     r.told("and closes")
     r.press("toggle button", ".", sheet)
+    r.press("radio button", "Compact", sheet)
     r.told("a switch")
     r.key("-M", "ctrl", "-k", "w", "-m", "ctrl")
     r.told("Settings closes")
@@ -395,7 +396,7 @@ def find(r):
 
 def companion(r):
     r.events.clear()
-    r.key("-M", "ctrl", "-M", "alt", "-k", "0", "-m", "alt", "-m", "ctrl")
+    r.press("toggle button", "Companion")
     r.told("the companion opens")
     r.tree("the companion")
 
@@ -406,7 +407,9 @@ def demo(r):
 
 def toast(r):
     r.events.clear()
-    r.key("-M", "ctrl", "-M", "alt", "-k", "c", "-m", "alt", "-m", "ctrl")
+    r.press("button", "More")
+    r.events.clear()
+    r.press("menu item", "Copy Path")
     r.told("a path copied")
     r.tree("the toast")
     r.pump(4)
@@ -419,7 +422,8 @@ def menu(r):
     r.told("the menu opens")
     r.tree("the menu")
     r.key("-k", "Down")
-    r.told("Down")
+    r.key("-k", "Down")
+    r.told("Down twice")
     r.key("-k", "Escape")
     r.told("Escape")
 

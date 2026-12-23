@@ -59,6 +59,16 @@ fn Server.fronted(mut s: Server, k: u64) {
     }
 }
 
+/// Every window but the one at `k` is behind it.
+priv fn Server.others_back(mut s: Server, k: u64) {
+    for i in 0..s.windows.len() {
+        if i == k || !s.windows[i].tree.active { continue }
+        s.windows[i].tree.active = false
+        s.fronted(i)
+        s.state(i, s.windows[i].focus, "focused", false)
+    }
+}
+
 /// Takes a window's newest tree and tells what's different. A tree that isn't in order is left out,
 /// and the window stays as it was.
 pub fn Server.update(mut s: Server, move t: Tree) {
@@ -70,11 +80,14 @@ pub fn Server.update(mut s: Server, move t: Tree) {
         s.emit(ROOT, OBJECT, "ChildrenChanged", "add", count(k), 0, move r)
         for i in 0..s.windows[k].tree.nodes.len() { s.appeared(k, i.to_u32()) }
         if s.windows[k].tree.active {
+            s.others_back(k)
             s.fronted(k)
             s.focus_in(k)
         }
         return
     }
+    // Only one window is in front: the last one leaves before this one comes.
+    if fresh.tree.active && !s.windows[k].tree.active { s.others_back(k) }
     let old = std.mem.replace(mut s.windows[k], move fresh)
     // Children first: a reader that hears of an object asks its parent for it.
     let n = s.windows[k].tree.nodes.len()

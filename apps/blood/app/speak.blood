@@ -132,7 +132,7 @@ fn states_of(s: ui.engine.Sem) -> u64 {
     let off = s.flags & ui.DISABLED != 0
     if !off { out |= atspi.ENABLED | atspi.SENSITIVE }
     let roving = s.presses && s.part is .Tab | .Treeitem | .Radio | .Menuitem
-    if !off && (s.focusable || roving) { out |= atspi.FOCUSABLE }
+    if !off && (s.focusable || roving) && !(s.part is .Radiogroup) { out |= atspi.FOCUSABLE }
     let checked = s.flags & ui.CHECKED != 0
     let selected = s.flags & ui.SELECTED != 0
     match s.part {
@@ -164,6 +164,8 @@ priv struct Spot {
     priv clip: ui.Rect
     /// The element above whose words it's in, or itself.
     priv words: u64
+    /// Whether it's in a button.
+    priv leaf: bool
     /// Whether it's in a document, whose every word can be read letter by letter.
     priv document: bool
     /// Whether something at or above it takes the keyboard.
@@ -190,7 +192,7 @@ pub fn tree_of(p: Page) -> atspi.Tree {
     for s in p.sem.nodes { if s.id == p.sem.focus && s.role is .TextField { typing = true } }
     let spots: Vec<Spot> = Vec.with_capacity(p.sem.nodes.len())
     let at: Map<u64, u64> = Map.with_capacity(p.sem.nodes.len())
-    let top = Spot { node: 0, x: 0.0, y: 0.0, clip: whole, words: NO_WORDS, document: false, keyed: false, held: false }
+    let top = Spot { node: 0, x: 0.0, y: 0.0, clip: whole, words: NO_WORDS, leaf: false, document: false, keyed: false, held: false }
     for i in 0..p.sem.nodes.len() {
         let s = p.sem.nodes[i]
         let up = if at.get_cloned(s.parent.bits) is .Some(k) { spots[k] } else { top }
@@ -204,6 +206,8 @@ pub fn tree_of(p: Page) -> atspi.Tree {
         let role = role_of(s)
         // Rows of a page hold its blocks, and a document's own are no list.
         if s.role is .ListItem && s.part is .Plain && label.len() == 0 { role = .None }
+        // A button's face says no more than its name.
+        if up.leaf && role == .Some(atspi.LABEL) { role = .None }
         if s.id.bits <= FRAME_ID || is_glyph(label) { role = .None }
         if role is .Some(r) {
             let value = p.sem.text(s.value_at, s.value_len)
@@ -215,11 +219,12 @@ pub fn tree_of(p: Page) -> atspi.Tree {
             // A single choice under the arrows, a press on what listens by itself: the window sees to both.
             n.presses = s.flags & ui.DISABLED == 0 && (s.presses || s.part is .Radio | .Combobox | .Button | .Textbox)
             n.level = if s.part is .Heading | .Treeitem { s.level.to_u32() } else { 0 }
-            if s.set_size > 0 && s.set_size < 4294967295 { n.pos = s.pos_in_set.to_u32(); n.of = s.set_size.to_u32() }
+            if s.set_size > 0 && s.set_size < 4294967295 && !(s.part is .Row) { n.pos = s.pos_in_set.to_u32(); n.of = s.set_size.to_u32() }
             // A number that says it all needs no words.
             if s.part is .Separator | .Progress { if value.len() > 0 && !(value[value.len() - 1] >= 48 && value[value.len() - 1] <= 57) { n.said = t.put_bytes(value) } }
             else if !(s.role is .TextField) && !(s.part is .Textbox) && named != value { n.note = t.put_bytes(value) }
             if s.part is .Document { me.document = true }
+            if r == atspi.BUTTON || r == atspi.TOGGLE_BUTTON || r == atspi.RADIO_BUTTON || r == atspi.COMBO_BOX { me.leaf = true }
             if s.part is .Text | .Heading || (r == atspi.LABEL && me.document) {
                 n.words = n.name
                 n.has_words = true
@@ -228,6 +233,7 @@ pub fn tree_of(p: Page) -> atspi.Tree {
             for k in s.facts_at..s.facts_at + s.facts { put_fact(p, s, up, p.sem.facts[k.to_u64()], me, mut n, mut t) }
             me.node = t.nodes.len().to_u32()
             // Where the arrows are, while a field or the list round it has the keyboard.
+            if s.part is .Menu || (s.part is .Radio && up.held && s.flags & ui.CHECKED != 0) { t.focus = s.id.bits }
             if s.traits & ui.LIT != 0 && (s.part is .Menuitem || (typing && !up.keyed) || up.held) { t.focus = s.id.bits }
             t.nodes.push(n)
         }
@@ -272,7 +278,7 @@ priv fn put_fact(p: Page, s: ui.engine.Sem, up: Spot, f: ui.engine.SemFact, me: 
             while k + 3 < v.len() {
                 let count = std.num.max<f32>(v[k], 0.0).to_u64()
                 let kept: u64 = 0
-                if k + 3 + count + 1 > v.len() { break }
+                if count >= v.len() || k + 3 + count + 1 > v.len() { break }
                 let top = std.f32.round((me.y + v[k + 1]) * p.scale).to_i32()
                 let foot = std.f32.round((me.y + v[k + 1] + v[k + 2]) * p.scale).to_i32()
                 t.lines.push(atspi.Line { from_: from, letters: 0, y: top, h: foot - top, stops: t.stops.len().to_u32() })

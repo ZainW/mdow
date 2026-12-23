@@ -594,6 +594,7 @@ priv fn Scene.release_displayed_occluded<Msg>(mut w: Scene<Msg>) -> bool {
     let id = w.eph.focus
     if id.is_none() || !w.routing.displayed.is_occluded(id) { return false }
     ui.engine.clear_focus_state(mut w.eph)
+    w.eph.covered = id
     true
 }
 

@@ -185,7 +185,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
         }
         mdow.companion_view.overlay(s, p, mut v)
         if s.popup is .Some(popup) {
-            kit.popup_menu(mut v, pal, "popup", "Menu", popup.menu, 0.0) { act => mdow.Msg.Popup(act) }
+            kit.popup_menu(mut v, pal, "popup", "Context menu", popup.menu, 0.0) { act => mdow.Msg.Popup(act) }
         }
         if s.tip_due.is_none() {
             kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.float_line(), radius: p.r(5.0), shadow: p.shadow.a }, s.tips)

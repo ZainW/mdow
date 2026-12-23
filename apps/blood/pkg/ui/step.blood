@@ -546,6 +546,17 @@ fn activate_confirmed_focus<Msg>(mut w: Scene<Msg>, target: ui.authority.Target)
     moved || field_moved
 }
 
+/// Asks for the focus back for what an overlay covered, once the overlay is gone and nothing
+/// else has it.
+@budget(max_heap_allocs: 0)
+priv fn uncover_focus<Msg>(mut w: ui.Scene<Msg>) {
+    let id = w.eph.covered
+    if id.is_none() || !w.eph.focus.is_none() || w.pending_focus is .Some { return }
+    if w.slab.v.decl.find(id) is .Some && ui.engine.focus_occluded(w.slab.v.decl, w.slab.shown, id) { return }
+    w.eph.covered = ui.Id.none()
+    if w.authority.right(id.bits) is .Some(r) && r.enabled && r.target.window == w.routing.window { w.pending_focus = .Some(r.target) }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn resolve_pending_focus<Msg>(mut w: Scene<Msg>) -> Option<ui.authority.Target> {
     let candidate: Option<ui.authority.Target> = match w.pending_focus {
@@ -1325,6 +1336,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             if released_occluded {
                 ui.engine.sync_focus_shown(w.slab.v.decl, w.eph, mut w.slab.shown)
             }
+            uncover_focus(mut w)
             let staged_focus = resolve_pending_focus(mut w)
             let focus_changed = released_occluded || w.eph.focus != focus_before || w.slab.shown.focus_visible != vis_before
             if w.slab.shown.has_hover_effects && focus_changed {

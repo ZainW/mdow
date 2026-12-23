@@ -34,9 +34,6 @@ typedef uint16_t blood_f16x2 __attribute__((vector_size(4)));
 #  if defined(UI_LINUX_HAS_SHELL) && __has_include(<wayland-util.h>)
 #    define UI_LINUX_HAS_WAYLAND_PROTO 1
 #  endif
-#  if defined(UI_LINUX_HAS_SHELL) && __has_include(<dbus/dbus.h>)
-#    define UI_LINUX_HAS_ATSPI 1
-#  endif
 #  if defined(UI_LINUX_HAS_WAYLAND_PROTO) && __has_include("third_party/text-input-unstable-v3-client-protocol.h")
 #    define UI_LINUX_HAS_TEXT_INPUT 1
 #  endif
@@ -63,9 +60,6 @@ typedef uint16_t blood_f16x2 __attribute__((vector_size(4)));
 #endif
 #ifndef UI_LINUX_HAS_WAYLAND_PROTO
 #  define UI_LINUX_HAS_WAYLAND_PROTO 0
-#endif
-#ifndef UI_LINUX_HAS_ATSPI
-#  define UI_LINUX_HAS_ATSPI 0
 #endif
 #ifndef UI_LINUX_HAS_TEXT_INPUT
 #  define UI_LINUX_HAS_TEXT_INPUT 0
@@ -152,19 +146,6 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
 // Colour glyphs' own atlas, four bytes a texel.
 #define UI_COLOR_ATLAS_DIM 1024u
 #define UI_NO_CLIP      0xFFFFFFFFu
-
-// Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
-typedef struct UiLinuxA11y UiLinuxA11y;
-UiLinuxA11y *ui_linux_a11y_create(const char *title);
-bool         ui_linux_a11y_update(
-    UiLinuxA11y *a,
-    const UiA11yNode *nodes, uint64_t node_count,
-    const uint64_t *removed, uint64_t removed_count,
-    const uint8_t *text_bytes, uint64_t text_len,
-    uint64_t focus_id, bool focus_changed
-);
-bool         ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_len, bool polite);
-void         ui_linux_a11y_destroy(UiLinuxA11y *a);
 
 // Text (text_linux.c, for wgpu_linux.c): an R8 2048x2048 glyph atlas in 4 subpixel bins, rasterized
 // by FreeType from the faces Fontconfig finds, shaped by HarfBuzz.

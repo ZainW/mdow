@@ -72,14 +72,25 @@ fn Speech.take(mut p: Speech, move n: mdow.speak.News) {
 priv const ASKED: u64 = 17
 priv const PRESS: u64 = 1
 priv const FOCUS: u64 = 2
+/// Its event for a key, and Return's number.
+priv const KEY: u64 = ui.engine.EV_KEY.to_u64()
+priv const RETURN: i64 = 13
 
 /// Does what a screen reader asked for. What it asks of something that has gone is dropped.
 fn grant(mut d: Desk, mut r: ui.app.Runner<u64, Event>) needs { ui.WindowHost, std.sys.Fs, Wake } {
     if d.speech.asks.is_empty() { return }
     for a in std.mem.take(mut d.speech.asks) {
         match a {
-            .Press { window, node } => post(r.window_handle(window), PRESS, node)
-            .Focus { window, node } => post(r.window_handle(window), FOCUS, node)
+            .Press { window, node } => if place_of(mut r, window, node) is .Some(at) {
+                // What it opens gives the keyboard back to it.
+                if at.opens { post(r.window_handle(window), FOCUS, at.keyed) }
+                if at.presses { post(r.window_handle(window), PRESS, node) } else if at.keyed != 0 {
+                    // What listens for itself knows Return.
+                    post(r.window_handle(window), FOCUS, at.keyed)
+                    let _ = Wake.post(r.window_handle(window), KEY, 0, RETURN, 0)
+                }
+            }
+            .Focus { window, node } => if place_of(mut r, window, node) is .Some(at) && at.keyed != 0 { post(r.window_handle(window), FOCUS, at.keyed) }
             .Reveal { window, node } => if r.find_slot(window) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
                 reveal(mut slot.session.scene, ui.Id { bits: node })
                 slot.session.invalidate()
@@ -103,6 +114,33 @@ fn grant(mut d: Desk, mut r: ui.app.Runner<u64, Event>) needs { ui.WindowHost, s
             }
         }
     }
+}
+
+/// Whether an element takes a press, and the one that has the keyboard for it: itself, or the
+/// nearest round it, or 0.
+@derive(Copy)
+priv struct Place { presses: bool, opens: bool, keyed: u64 }
+
+priv fn place_of(mut r: ui.app.Runner<u64, Event>, window: u64, node: u64) -> Option<Place> {
+    let out: Option<Place> = .None
+    if r.find_slot(window) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
+        out = place_in(slot.session.scene.a11y.curr.nodes, node)
+        r.restore_slot(ix, move slot)
+    }
+    out
+}
+
+fn place_in(nodes: [ui.engine.Sem], node: u64) -> Option<Place> {
+    let .Some(i) = nodes.find_index({ n => n.id.bits == node }) else { return .None }
+    let k = i
+    while !nodes[k].focusable {
+        let up = nodes[k].parent
+        let at = nodes.find_index({ n => n.id == up }) ?? k
+        // A parent is always before its children.
+        if at >= k { return .Some(Place { presses: nodes[i].presses, opens: false, keyed: 0 }) }
+        k = at
+    }
+    .Some(Place { presses: nodes[i].presses, opens: k == i && nodes[i].traits & ui.OPENS != 0, keyed: nodes[k].id.bits })
 }
 
 priv fn post(host: u64, what: u64, node: u64) needs { Wake } {

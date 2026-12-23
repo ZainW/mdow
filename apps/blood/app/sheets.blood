@@ -229,9 +229,12 @@ pub fn paragraph(mut v: ui.View<mdow.Msg>, key: str, text: str, ty: kit.Type, in
     let lines = kit.lay(mut v, text, [], ty, kit.Wrap { width })
     if lines.rows.len() <= 1 { kit.line_aligned(mut v, key, text, ty, ink, .Fill, align); return }
     v.col(key, ui.Box {}) { mut v =>
+        // One paragraph to a screen reader, however many lines.
+        v.describe(0u8, text)
         for i in 0..lines.rows.len() {
             let row = lines.rows[i]
             kit.line_aligned(mut v, "line-$i", text[row.from..row.to], ty, ink, .Fill, align)
+            v.decorative()
         }
     }
 }
@@ -342,7 +345,8 @@ priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: 
                 // The ring goes round the segment chosen.
                 let st = v.style(ui.Style { radius: p.r(6.0), focus_for: if here { whole } else { ui.Id.none() } })
                 v.row("segment$i", ui.Box { w: .Fixed(cell), h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
-                    kit.say(mut v, names[i], if here { ui.CHECKED } else { 0 }, "")
+                    kit.press(mut v, .Sheets(.Pick(which, i)), names[i], if here { ui.CHECKED } else { 0 }, "")
+                    v.pointer_only()
                     v.part(.Radio)
                     v.position(i + 1, n)
                     kit.label(mut v, "label", names[i], ty, if here { p.text } else { p.secondary })

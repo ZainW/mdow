@@ -1040,18 +1040,18 @@ test "the_frame_says_what_its_controls_are" {
         let path = dir.join("README.md")?
         let r = shell_rig([path])?
         defer r.close()
-        assert r.described("More Actions") == "More Actionsmenu button"
-        assert r.described("Sidebar width") == "Sidebar widthseparator, 240"
+        assert r.described("More Actions") == "More Actions"
+        assert r.described("Sidebar width") == "Sidebar width240"
         r.update { mut _, mut _, mut tx => tx.focus("sidebar-resize", true) }
         r.frame(TURN)
         r.press(.Right)
-        assert r.described("Sidebar width") == "Sidebar widthseparator, 248"
+        assert r.described("Sidebar width") == "Sidebar width248"
         r.go(.ToggleSplit)
         r.settle_down(2)
-        assert r.described("Resize panes") == "Resize panesseparator, 50%"
+        assert r.described("Resize panes") == "Resize panes50%"
         r.go(.Find)
         r.settle_down(2)
-        assert r.described("Find in document") == "Find in documentsearch"
+        assert r.described("Find in document") == "Find in document"
     }
 }
 
