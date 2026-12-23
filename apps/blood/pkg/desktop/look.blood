@@ -29,7 +29,8 @@ pub fn appearance(within: u64 = CALL_NS) -> Look needs { dbus.Dial, std.sys.Env,
     look
 }
 
-/// Tells `tell` the desktop's theme and motion once it has them, then each change, on the thread it's
+/// Tells `tell` the desktop's theme and motion once it has them, and whether a screen reader wants
+/// the app on the accessibility bus, then each change, on the thread it's
 /// called on, which sleeps in between. It returns when the bus goes, or by [[leave]].
 pub fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, tell: |move Event| -> ())
     needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, dbus.Bad } {
@@ -48,6 +49,14 @@ pub fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Wake
     let rule = dbus.Rule { sender: PORTAL, path: PORTAL_PATH, interface: PORTAL_SETTINGS, member: "SettingChanged" }
     let _ = client.call(dbus.bus().call("AddMatch").with([dbus.text(rule.text())])?, std.sys.Clock.now(), CALL_NS)?
     let asked = client.call(portal(PORTAL_SETTINGS).call("ReadAll").with([dbus.strings([APPEARANCE, GNOME])])?, std.sys.Clock.now(), CALL_NS)?
+    // Nothing here starts the accessibility bus: without one, or with nobody on it who asks, the app
+    // stays off it.
+    let listening = Ears {}
+    for rule in [
+        dbus.Rule { sender: A11Y, path: A11Y_PATH, interface: PROPERTIES, member: "PropertiesChanged" }
+        dbus.Rule { sender: dbus.BUS, interface: dbus.BUS, member: "NameOwnerChanged", arg0: .Some(A11Y.clone()) }
+    ] { let _ = client.call(dbus.bus().call("AddMatch").with([dbus.text(rule.text())])?, std.sys.Clock.now(), CALL_NS)? }
+    listening.ask(mut client)?
     let look = Look {}
     while !over.is_closed() {
         link.turn(mut client, .None)?
@@ -61,6 +70,14 @@ pub fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Wake
                 .Signal(m) if m.interface == PORTAL_SETTINGS && m.member == "SettingChanged" && m.signature == "ssv" => {
                     let v = m.values()?
                     if look.set(v[0].as_str() ?? "", v[1].as_str() ?? "", v[2].bare()) is .Some(e) { news.push(e) }
+                }
+                .Answered { id, answer: .Reply(m) } if listening.is_waiting(id) => if listening.hear(mut client, id, m)? is .Some(e) { news.push(e) }
+                .Signal(m) if m.member == "PropertiesChanged" && m.interface == PROPERTIES && m.path == A11Y_PATH => listening.ask(mut client)?
+                .Signal(m) if m.member == "NameOwnerChanged" && m.interface == dbus.BUS && m.signature == "sss" => {
+                    let v = m.values()?
+                    if v[0].as_str() == .Some(A11Y) {
+                        if v[2].as_str() == .Some("") { if listening.off() is .Some(e) { news.push(e) } } else { listening.ask(mut client)? }
+                    }
                 }
                 .Closed(_) => return
                 _ => {}
@@ -119,4 +136,54 @@ pub fn Look.set_all(mut l: Look, all: dbus.Value, mut out: Vec<Event>) {
         let .Some(value) = group.lookup(key) else { continue }
         if l.set(space, key, value) is .Some(e) { out.push(e) }
     }
+}
+
+priv const A11Y: str = "org.a11y.Bus"
+priv const A11Y_PATH: str = "/org/a11y/bus"
+priv const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+
+/// Whether apps should join the accessibility bus, and where it is.
+priv struct Ears {
+    /// The calls out: whether to join, and where.
+    priv whether: u32 = 0
+    priv where_: u32 = 0
+    priv on: bool = false
+}
+
+/// Asks whether to join. Only the last question's answer counts.
+priv fn Ears.ask(mut e: Ears, mut c: dbus.Client) needs { std.sys.Clock } fails { dbus.Bad } {
+    let m = dbus.Remote { name: A11Y, path: A11Y_PATH, interface: PROPERTIES }.call("Get")
+    m.flags |= dbus.NO_AUTO_START
+    e.whether = c.call(m.with([dbus.text("org.a11y.Status"), dbus.text("IsEnabled")])?, std.sys.Clock.now(), CALL_NS)?
+}
+
+priv fn Ears.is_waiting(e: Ears, id: u32) -> bool { id == e.whether || id == e.where_ }
+
+priv fn Ears.off(mut e: Ears) -> Option<Event> {
+    e.where_ = 0
+    if !e.on { return .None }
+    e.on = false
+    .Some(.Heard(.None))
+}
+
+priv fn Ears.hear(mut e: Ears, mut c: dbus.Client, id: u32, m: dbus.Message) -> Option<Event> needs { std.sys.Env, std.sys.Clock } fails { dbus.Bad } {
+    let v = m.values()?
+    if v.len() != 1 { return .None }
+    if id == e.where_ {
+        e.where_ = 0
+        let at = v[0].as_str() ?? ""
+        if at.is_empty() || e.on { return .None }
+        e.on = true
+        return .Some(.Heard(.Some(at.to_owned())))
+    }
+    e.whether = 0
+    if v[0].bare().as_bool() != .Some(true) { return e.off() }
+    if e.on || e.where_ != 0 { return .None }
+    if std.sys.Env.var("AT_SPI_BUS_ADDRESS") is .Some(at) && !at.is_empty() {
+        e.on = true
+        return .Some(.Heard(.Some(at.clone())))
+    }
+    let ask = dbus.Remote { name: A11Y, path: A11Y_PATH, interface: A11Y }.call("GetAddress")
+    e.where_ = c.call(ask, std.sys.Clock.now(), CALL_NS)?
+    .None
 }

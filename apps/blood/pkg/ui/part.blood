@@ -1,0 +1,201 @@
+/// What a screen reader is told of a node beyond its name, its state and its place in a set: what
+/// it is, what a press on it does, its shortcut, where its letters stand.
+///
+/// Small things are always declared. What costs work to say (letters' places, a field's words) is
+/// declared only while [[View.heard]], so that nobody pays for it when nobody listens.
+namespace ui
+
+/// What a node is, where its kind of node doesn't tell. The names are WAI-ARIA's.
+@derive(Eq, Show, Hash, std.Name, Copy)
+pub enum Part {
+    /// What its kind of node says.
+    Plain
+    Alert
+    Blockquote
+    Button
+    Cell
+    Checkbox
+    Code
+    Columnheader
+    Combobox
+    /// A part of the window next to its document, that a reader can jump to.
+    Complementary
+    Document
+    Heading
+    Img
+    Link
+    List
+    Listbox
+    Listitem
+    @std.Name(text: "list-marker")
+    Marker
+    /// Messages, the newest last.
+    Log
+    Menu
+    Menuitem
+    Note
+    Option
+    Progress
+    Radio
+    Radiogroup
+    Row
+    Search
+    Separator
+    Slider
+    /// Words about what is going on, read out as they change.
+    Status
+    Tab
+    Table
+    Tablist
+    Tabpanel
+    /// Words that can be read letter by letter.
+    Text
+    Textbox
+    Tree
+    Treeitem
+}
+
+/// Bits for `View.traits`.
+///
+/// A press opens a menu or a list.
+pub const OPENS: u16 = 1
+/// It opens and shuts; `EXPANDED` says it's open.
+pub const FOLDS: u16 = 2
+/// A button that stays down; `SELECTED` says it is.
+pub const TOGGLES: u16 = 4
+/// The one of a list that the arrows are on while a field keeps the keyboard.
+pub const LIT: u16 = 8
+pub const VERTICAL: u16 = 16
+pub const HORIZONTAL: u16 = 32
+/// Nothing outside it can be reached.
+pub const MODAL: u16 = 64
+/// A field's words aren't to be read out.
+pub const SECRET: u16 = 128
+pub const MULTILINE: u16 = 256
+pub const INVALID: u16 = 512
+/// Work is under way in it.
+pub const BUSY: u16 = 1024
+
+/// What `View.fact` says: words, or numbers as `View.fact_numbers` has them.
+@derive(Eq, Copy)
+pub enum Fact {
+    None
+    /// Its shortcut: "Ctrl+K".
+    Keys
+    /// Where a link goes.
+    Uri
+    /// What an empty field shows.
+    Hint
+    /// A field's words.
+    Words
+    /// `[now, least, most, step]`: a number that can be read, and moved unless `step` is 0.
+    Range
+    /// `[anchor, caret]`, bytes of the field's words.
+    Caret
+    /// `[from, to]`, bytes of the words of the text a link is in.
+    Covers
+    /// Where a text's letters stand, line after line: `[letters, top, height]`, then where each
+    /// letter begins and the line ends, `letters + 1` of them.
+    Letters
+}
+
+/// Whether someone listens, and what is said with `fact` will be heard.
+pub fn View.heard<Msg>(v: ui.View<Msg>) -> bool { v.listened }
+
+priv fn push_part_mark<Msg>(mut v: ui.View<Msg>, part: ui.Part, level: u64, traits: u16) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    v.decl.marks.push(ui.engine.Mark {
+        node, part, level: std.num.min<u64>(level, 255).to_u8(), traits, flags: 0u8, value_at: 0u32, value_len: 0u32
+    })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// Says what the node declared last is. `level` is a heading's or a tree row's, from 1.
+pub fn View.part<Msg>(mut v: ui.View<Msg>, part: ui.Part, level: u64 = 0) { push_part_mark(mut v, part, level, 0) }
+
+/// Says how the node declared last behaves: `OPENS`, `FOLDS` and so on.
+pub fn View.traits<Msg>(mut v: ui.View<Msg>, traits: u16) { if traits != 0 { push_part_mark(mut v, .Plain, 0, traits) } }
+
+priv fn push_fact<Msg>(mut v: ui.View<Msg>, fact: ui.Fact, at: u64) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    v.decl.marks.push(ui.engine.Mark {
+        node, fact, flags: 0u8, value_at: at.to_u32(), value_len: (v.decl.bytes.len() - at).to_u32()
+    })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// Tells a listener more about the node declared last. Nothing happens when nobody listens.
+pub fn View.fact<Msg>(mut v: ui.View<Msg>, fact: ui.Fact, words: str) {
+    if !v.listened { return }
+    let at = v.decl.bytes.len()
+    std.buf.push_str(mut v.decl.bytes.items, words)
+    push_fact(mut v, fact, at)
+}
+
+/// `View.fact` for the facts that are numbers.
+pub fn View.fact_numbers<Msg>(mut v: ui.View<Msg>, fact: ui.Fact, numbers: [f32]) {
+    if !v.listened { return }
+    let at = v.decl.bytes.len()
+    v.decl.bytes.reserve(numbers.len() * 4)
+    for n in numbers {
+        let bits = n.to_bits()
+        v.decl.bytes.push_bytes([(bits & 255).to_u8(), ((bits >> 8) & 255).to_u8(), ((bits >> 16) & 255).to_u8(), (bits >> 24).to_u8()])
+    }
+    push_fact(mut v, fact, at)
+}
+
+/// Says whether anybody listens. Without a listener no tree is built, and `View.fact` does nothing.
+/// Draw the window anew after a change.
+pub fn Scene.set_heard<Msg>(mut w: ui.Scene<Msg>, on: bool) {
+    w.slab.v.listened = on
+    w.draft.listened = on
+    w.a11y.set_heard(on)
+}
+
+namespace ui.engine
+
+/// One thing `View.fact` said: `len` bytes of the tree's `bytes` from `at`.
+@derive(Copy)
+pub struct SemFact { pub fact: ui.Fact, pub at: u32, pub len: u32 }
+
+/// What `View.part` made of the node: "heading, level 2", or nothing.
+pub fn Sem.kind(s: ui.engine.Sem) -> str {
+    if s.part is .Plain { return "" }
+    if s.level > 0u8 { "${s.part.name()}, level ${s.level}" } else { s.part.name().clone() }
+}
+
+/// A tree's nodes, facts and text, to read elsewhere.
+pub struct SemCopy {
+    pub nodes: Vec<ui.engine.Sem>
+    pub facts: Vec<ui.engine.SemFact>
+    pub bytes: Vec<u8>
+    pub focus: ui.Id
+}
+
+pub fn Access.snapshot(a: ui.engine.Access) -> ui.engine.SemCopy {
+    ui.engine.SemCopy { nodes: a.curr.nodes.clone(), facts: a.curr.facts.clone(), bytes: a.curr.bytes.clone(), focus: a.focus }
+}
+
+pub fn SemCopy.text(c: ui.engine.SemCopy, at: u32, len: u32) -> [u8] from { c } {
+    let from = std.num.min<u64>(at.to_u64(), c.bytes.len())
+    c.bytes[from..std.num.min<u64>(from + len.to_u64(), c.bytes.len())]
+}
+
+/// The numbers `View.fact_numbers` wrote.
+pub fn SemCopy.numbers(c: ui.engine.SemCopy, f: ui.engine.SemFact) -> Vec<f32> {
+    let b = c.text(f.at, f.len)
+    let out: Vec<f32> = Vec.with_capacity(b.len() / 4)
+    for i in 0..b.len() / 4 {
+        let bits: u32 = 0
+        for k in 0..4 { bits |= b[i * 4 + k].to_u32() << (k.to_u32() * 8) }
+        out.push(f32.from_bits(bits))
+    }
+    out
+}
+
+/// Whether a listener is there. When one comes, the next frame builds the tree whatever changed.
+pub fn Access.set_heard(mut a: ui.engine.Access, on: bool) {
+    if a.asleep != on { return }
+    a.asleep = !on
+    a.stale = true
+}

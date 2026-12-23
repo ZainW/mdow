@@ -43,16 +43,11 @@ priv fn role_of(role: ui.engine.Role) -> str {
     }
 }
 
-/// What a control says it is, for the kinds the toolkit has no role for: its description starts with
-/// the kind ("option", "treeitem, level 2").
-priv fn said_role(description: str) -> Option<str> {
-    let end = description.find(",") ?? description.len()
-    let kind: view str = description[0..end]
-    for known in ["blockquote", "button", "cell", "checkbox", "columnheader", "document", "heading", "img", "combobox", "link", "list", "list-marker", "listbox", "listitem", "menu", "menuitem", "note", "option", "radio", "radiogroup", "row", "separator", "slider", "tab", "table", "tablist", "tabpanel", "text", "tree", "treeitem"] {
-        if kind == known { return .Some(known.clone()) }
-    }
-    if kind == "menu item" { return .Some("menuitem") }
-    .None
+/// The role `v.part` gave, for the kinds the toolkit has no role for. Those Rust's tree doesn't
+/// tell apart keep the toolkit's.
+priv fn said_role(part: ui.Part) -> Option<str> {
+    if part is .Plain | .Alert | .Complementary | .Log | .Progress | .Search | .Status | .Textbox { return .None }
+    .Some(part.name().clone())
 }
 
 /// Whether `text` is a glyph of the icon font.
@@ -77,10 +72,14 @@ fn tree(r: Rig, scale: f64) -> Tree {
     // name and description are what the view said of it.
     let names: Vec<(u32, u32)> = Vec.filled(d.id.len(), (0u32, 0u32))
     let says: Vec<(u32, u32, u8)> = Vec.filled(d.id.len(), (0u32, 0u32, 0u8))
+    let parts: Vec<ui.Part> = Vec.filled(d.id.len(), ui.Part.Plain)
+    let drawn: Vec<bool> = Vec.filled(d.id.len(), false)
     for m in d.marks {
         let i = m.node.to_u64()
         if m.name is .Some(at) { names[i] = at }
-        if m.value_len > 0 || m.flags != 0u8 { says[i] = (m.value_at, m.value_len, m.flags) }
+        if m.part != .Plain { parts[i] = m.part }
+        if m.decorative { drawn[i] = true }
+        if m.fact is .None && (m.value_len > 0 || m.flags != 0u8) { says[i] = (m.value_at, m.value_len, m.flags) }
     }
     for i in 0..d.id.len() {
         let id = d.id[i]
@@ -107,7 +106,7 @@ fn tree(r: Rig, scale: f64) -> Tree {
         }
         // A page's rows are its own affair, not a list's.
         if role == "listitem" && d.kind[p] is .List { if out.elements[p].role == "document" { role = "group" } }
-        if said_role(description) is .Some(kind) {
+        if said_role(parts[i]) is .Some(kind) {
             role = kind
             // Words are a text's own, not what it's called. A link in one is both.
             if role == "text" || role == "heading" { text = std.mem.replace(mut label, "") }
@@ -120,6 +119,8 @@ fn tree(r: Rig, scale: f64) -> Tree {
             role = "text"
             text = description.clone()
         } else if role == "group" && !text.is_empty() { role = "text" }
+        // A paragraph's lines are only drawn: it has said their words.
+        if drawn[i] && p < i && out.elements[p].role == "text" { text = "" }
         let focusable = !ui.engine.is_pointer_only(d, i) && (flags & ui.DISABLED) == 0 && (d.kind[i] is .Button ||
             (!(d.kind[i] is .Scroll) && d.has_routes && (d.msg[i] is .Some(_) || ui.engine.is_input_handler_node(d, i))))
         out.elements.push(Element {

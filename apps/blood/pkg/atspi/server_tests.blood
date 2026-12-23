@@ -1,0 +1,394 @@
+/// Questions as they come over the bus, with their answers written out. Each call is encoded and
+/// decoded as on the wire.
+namespace atspi
+
+const EVERY: u64 = ENABLED | SENSITIVE | VISIBLE | SHOWING
+
+/// Adds an object under the one with the id `parent`.
+fn add(mut t: Tree, id: u64, parent: u64, role: u32, name: str) -> u64 {
+    let up = NONE
+    for i in 0..t.nodes.len() { if t.nodes[i].id == parent { up = i.to_u32() } }
+    let said = t.put(name)
+    t.nodes.push(Node { id, parent: up, role, name: said, states: EVERY, x: 10, y: 10, w: 100, h: 20 })
+    t.nodes.len() - 1
+}
+
+fn words(mut t: Tree, i: u64, s: str) {
+    t.nodes[i].words = t.put(s)
+    t.nodes[i].has_words = true
+}
+
+/// A window with one of everything.
+fn sample() -> Tree {
+    let t = Tree { window: 7, active: true }
+    let _ = add(mut t, 1, 0, FRAME, "Guide")
+    t.nodes[0].w = 800
+    t.nodes[0].h = 600
+    let doc = add(mut t, 2, 1, DOCUMENT_FRAME, "Guide")
+    t.nodes[doc].states = EVERY | FOCUSABLE
+    t.nodes[doc].w = 400
+    t.nodes[doc].h = 300
+    let h = add(mut t, 3, 2, HEADING, "Tides")
+    words(mut t, h, "Tides")
+    t.nodes[h].level = 2
+    let p = add(mut t, 4, 2, LABEL, "")
+    words(mut t, p, "See the notes, now")
+    // "See the " and "notes, now", ten pixels a letter.
+    t.nodes[p].lines = 0
+    t.nodes[p].line_count = 2
+    t.lines = [Line { from_: 0, letters: 8, y: 100, h: 20, stops: 0 }, Line { from_: 8, letters: 10, y: 120, h: 20, stops: 9 }]
+    t.stops = []
+    for i in 0..9 { t.stops.push((i * 10).to_i32()) }
+    for i in 0..11 { t.stops.push((i * 10).to_i32()) }
+    let link = add(mut t, 5, 4, LINK, "notes")
+    t.nodes[link].caret = 8
+    t.nodes[link].anchor = 13
+    t.nodes[link].presses = true
+    t.nodes[link].uri = t.put("https://example.com")
+    let _ = add(mut t, 6, 2, TABLE, "")
+    let _ = add(mut t, 7, 6, TABLE_ROW, "")
+    let _ = add(mut t, 8, 7, COLUMN_HEADER, "Berth")
+    let _ = add(mut t, 9, 7, COLUMN_HEADER, "Paid")
+    let _ = add(mut t, 10, 6, TABLE_ROW, "")
+    let _ = add(mut t, 11, 10, TABLE_CELL, "A1")
+    let _ = add(mut t, 12, 10, TABLE_CELL, "yes")
+    let field = add(mut t, 13, 1, ENTRY, "Find")
+    t.nodes[field].states = EVERY | FOCUSABLE | EDITABLE
+    words(mut t, field, "h\u{e9}llo")
+    t.nodes[field].caret = 4
+    t.nodes[field].anchor = 2
+    let _ = add(mut t, 14, 1, LIST_BOX, "Results")
+    for (id, name) in [(15u64, "One"), (16u64, "Two")] {
+        let i = add(mut t, id, 14, LIST_ITEM, name)
+        t.nodes[i].states = EVERY | SELECTABLE | (if id == 15 { SELECTED } else { 0 })
+        t.nodes[i].presses = true
+        t.nodes[i].pos = (id - 14).to_u32()
+        t.nodes[i].of = 2
+    }
+    let bar = add(mut t, 17, 1, SEPARATOR, "Width")
+    t.nodes[bar].amount = .Some(Amount { now: 240.0, least: 180.0, most: 420.0, step: 8.0 })
+    t
+}
+
+/// A value as short text.
+fn shown(v: dbus.Value) -> str {
+    match v {
+        .Str(s) => "'$s'"
+        .Path(p) => p.replace("/org/a11y/atspi/", "")
+        .Bool(b) => if b { "yes" } else { "no" }
+        .I16(n) => "$n"
+        .I32(n) => "$n"
+        .U32(n) => "${n}u"
+        .F64(n) => "${n.to_i64()}."
+        .Variant(inner) => shown(inner[0])
+        .Struct(items) => "(${all_shown(items)})"
+        .Array { items, .. } => "[${all_shown(items)}]"
+        .Dict { entries, .. } => {
+            let out: Vec<str> = []
+            for e in entries { out.push("${shown(e.key)}=${shown(e.value)}") }
+            "{${std.text.join(out, " ")}}"
+        }
+        _ => "?"
+    }
+}
+
+fn all_shown(all: [dbus.Value]) -> str {
+    let out: Vec<str> = []
+    for v in all { out.push(shown(v)) }
+    std.text.join(out, " ")
+}
+
+fn message_shown(m: dbus.Message) -> str {
+    let values = m.values() ?? []
+    if m.kind == .Error { return "${m.error.replace("org.freedesktop.DBus.Error.", "")}: ${values[0].as_str() ?? ""}" }
+    all_shown(values)
+}
+
+fn ready() -> Server {
+    let s = Server.new("mdow", "1", ":1.5")
+    s.update(sample())
+    let _ = s.outgoing()
+    s
+}
+
+fn call_at(mut s: Server, path: str, interface: str, member: str, args: [dbus.Value]) -> str {
+    let to = dbus.Remote { name: ":1.5", path: path.clone(), interface: interface.clone() }
+    let m = to.call(member).with(args) ?? return "the call can't be made"
+    m.sender = ":1.9"
+    let bytes = m.encode(3) ?? return "the call can't be sent"
+    let heard = dbus.Message.decode(bytes) ?? return "the call can't be read"
+    s.answer(heard)
+    let out = s.outgoing()
+    if out.len() != 1 || out[0].reply_to != 3 { return "${out.len()} answers" }
+    message_shown(out[0])
+}
+
+/// Asks the object `node` for something of `interface`.
+fn ask(mut s: Server, node: u64, interface: str, member: str, args: [dbus.Value]) -> str {
+    call_at(mut s, "/org/a11y/atspi/accessible/7/$node", "org.a11y.atspi.$interface", member, args)
+}
+
+fn get(mut s: Server, node: u64, interface: str, name: str) -> str {
+    call_at(mut s, "/org/a11y/atspi/accessible/7/$node", PROPERTIES, "Get", [dbus.text("org.a11y.atspi.$interface"), dbus.text(name)])
+}
+
+fn asked_shown(mut s: Server) -> str {
+    let out: Vec<str> = []
+    for a in s.asked() {
+        out.push(match a {
+            .Press { node, .. } => "press $node"
+            .Focus { node, .. } => "focus $node"
+            .Reveal { node, .. } => "reveal $node"
+            .Caret { node, anchor, caret, .. } => "caret $node $anchor-$caret"
+            .Write { node, text, .. } => "write $node '$text'"
+            .Set { node, value, .. } => "set $node ${value.to_i64()}"
+        })
+    }
+    std.text.join(out, ", ")
+}
+
+test "an object says what it is, where it stands and what it answers to" {
+    let s = ready()
+    assert get(mut s, 3, "Accessible", "Name") == "'Tides'"
+    assert get(mut s, 3, "Accessible", "Parent") == "(':1.5' accessible/7/2)"
+    assert get(mut s, 1, "Accessible", "Parent") == "(':1.5' accessible/root)"
+    assert get(mut s, 2, "Accessible", "ChildCount") == "3"
+    assert ask(mut s, 2, "Accessible", "GetChildAtIndex", [.I32(2)]) == "(':1.5' accessible/7/6)"
+    assert ask(mut s, 2, "Accessible", "GetChildAtIndex", [.I32(3)]) == "('' null)"
+    assert ask(mut s, 6, "Accessible", "GetIndexInParent", []) == "2"
+    assert ask(mut s, 6, "Accessible", "GetChildren", []) == "[(':1.5' accessible/7/7) (':1.5' accessible/7/10)]"
+    assert ask(mut s, 3, "Accessible", "GetAttributes", []) == "{'level'='2'}"
+    assert ask(mut s, 16, "Accessible", "GetAttributes", []) == "{'posinset'='2' 'setsize'='2'}"
+    assert ask(mut s, 4, "Accessible", "GetInterfaces", [])
+        == "['org.a11y.atspi.Accessible' 'org.a11y.atspi.Component' 'org.a11y.atspi.Hypertext' 'org.a11y.atspi.Text']"
+}
+
+test "the root lists the windows and takes the registry's number" {
+    let s = ready()
+    let set: [dbus.Value] = [dbus.text("org.a11y.atspi.Application"), dbus.text("Id"), dbus.variant(.I32(12))]
+    assert call_at(mut s, ROOT, PROPERTIES, "Set", set) == ""
+    assert call_at(mut s, ROOT, PROPERTIES, "GetAll", [dbus.text("org.a11y.atspi.Application")])
+        == "{'ToolkitName'='Blood' 'Version'='1' 'AtspiVersion'='2.1' 'Id'=12}"
+    assert call_at(mut s, ROOT, "org.a11y.atspi.Accessible", "GetChildren", []) == "[(':1.5' accessible/7/1)]"
+    assert call_at(mut s, ROOT, "org.a11y.atspi.Accessible", "GetRole", []) == "75u"
+}
+
+test "text is counted in letters and no word runs from one paragraph into the next" {
+    let s = ready()
+    assert get(mut s, 2, "Text", "CharacterCount") == "23"
+    assert ask(mut s, 2, "Text", "GetText", [.I32(3), .I32(8)]) == "'esSee'"
+    assert ask(mut s, 2, "Text", "GetStringAtOffset", [.I32(4), .U32(1)]) == "'Tides' 0 5"
+    assert ask(mut s, 2, "Text", "GetStringAtOffset", [.I32(5), .U32(1)]) == "'See ' 5 9"
+    assert ask(mut s, 4, "Text", "GetStringAtOffset", [.I32(9), .U32(1)]) == "'notes' 8 13"
+    assert ask(mut s, 4, "Text", "GetStringAtOffset", [.I32(13), .U32(1)]) == "', ' 13 15"
+    assert ask(mut s, 2, "Text", "GetStringAtOffset", [.I32(14), .U32(3)]) == "'notes, now' 13 23"
+    assert ask(mut s, 2, "Text", "GetStringAtOffset", [.I32(23), .U32(3)]) == "'notes, now' 13 23"
+    assert ask(mut s, 2, "Text", "GetStringAtOffset", [.I32(14), .U32(4)]) == "'See the notes, now' 5 23"
+    assert ask(mut s, 13, "Text", "GetText", [.I32(1), .I32(-1)]) == "'\u{e9}llo'"
+    assert ask(mut s, 13, "Text", "GetStringAtOffset", [.I32(5), .U32(0)]) == "'' 5 5"
+}
+
+test "letters have places, and places letters" {
+    let s = ready()
+    assert ask(mut s, 4, "Text", "GetCharacterExtents", [.I32(9), .U32(1)]) == "10 120 10 20"
+    assert ask(mut s, 4, "Text", "GetRangeExtents", [.I32(6), .I32(10), .U32(1)]) == "0 100 80 40"
+    assert ask(mut s, 2, "Text", "GetOffsetAtPoint", [.I32(12), .I32(125), .U32(1)]) == "14"
+    assert ask(mut s, 4, "Text", "GetOffsetAtPoint", [.I32(-900), .I32(-900), .U32(1)]) == "0"
+    assert ask(mut s, 13, "Text", "GetCharacterExtents", [.I32(0), .U32(1)]) == "-1 -1 -1 -1"
+}
+
+test "a selection is told in order, and can be moved in a field only" {
+    let s = ready()
+    assert get(mut s, 13, "Text", "CaretOffset") == "4"
+    assert ask(mut s, 13, "Text", "GetSelection", [.I32(0)]) == "2 4"
+    assert ask(mut s, 13, "Text", "GetSelection", [.I32(1)]) == "-1 -1"
+    assert ask(mut s, 13, "Text", "SetSelection", [.I32(0), .I32(1), .I32(-1)]) == "yes"
+    assert ask(mut s, 13, "Text", "SetCaretOffset", [.I32(3)]) == "yes"
+    assert ask(mut s, 13, "Text", "RemoveSelection", [.I32(0)]) == "yes"
+    assert ask(mut s, 13, "EditableText", "SetTextContents", [dbus.text("tide")]) == "yes"
+    assert ask(mut s, 4, "Text", "SetCaretOffset", [.I32(3)]) == "no"
+    assert asked_shown(mut s) == "caret 13 1-5, caret 13 3-3, caret 13 4-4, write 13 'tide'"
+}
+
+test "a link knows its letters in the text it's in" {
+    let s = ready()
+    assert ask(mut s, 4, "Hypertext", "GetNLinks", []) == "1"
+    assert ask(mut s, 4, "Hypertext", "GetLink", [.I32(0)]) == "(':1.5' accessible/7/5)"
+    assert ask(mut s, 4, "Hypertext", "GetLinkIndex", [.I32(8)]) == "0"
+    assert ask(mut s, 4, "Hypertext", "GetLinkIndex", [.I32(13)]) == "-1"
+    assert get(mut s, 5, "Hyperlink", "StartIndex") == "8"
+    assert get(mut s, 5, "Hyperlink", "EndIndex") == "13"
+    assert ask(mut s, 5, "Hyperlink", "GetURI", [.I32(0)]) == "'https://example.com'"
+}
+
+test "a table gives its cells by row and column" {
+    let s = ready()
+    assert get(mut s, 6, "Table", "NRows") == "2"
+    assert get(mut s, 6, "Table", "NColumns") == "2"
+    assert ask(mut s, 6, "Table", "GetAccessibleAt", [.I32(1), .I32(1)]) == "(':1.5' accessible/7/12)"
+    assert ask(mut s, 6, "Table", "GetAccessibleAt", [.I32(2), .I32(0)]) == "('' null)"
+    assert ask(mut s, 6, "Table", "GetColumnDescription", [.I32(1)]) == "'Paid'"
+    assert get(mut s, 12, "TableCell", "Position") == "(1 1)"
+    assert get(mut s, 12, "TableCell", "Table") == "(':1.5' accessible/7/6)"
+    assert ask(mut s, 12, "TableCell", "GetColumnHeaderCells", []) == "[(':1.5' accessible/7/9)]"
+    assert ask(mut s, 9, "TableCell", "GetColumnHeaderCells", []) == "[]"
+}
+
+fn value(v: f64) -> Vec<dbus.Value> { [dbus.text("org.a11y.atspi.Value"), dbus.text("CurrentValue"), dbus.variant(.F64(v))] }
+
+test "what can be done is asked of the app, and what can't isn't" {
+    let s = ready()
+    assert ask(mut s, 5, "Action", "DoAction", [.I32(0)]) == "yes"
+    assert ask(mut s, 5, "Action", "DoAction", [.I32(1)]) == "no"
+    assert ask(mut s, 2, "Component", "GrabFocus", []) == "yes"
+    assert ask(mut s, 3, "Component", "GrabFocus", []) == "no"
+    assert ask(mut s, 3, "Component", "ScrollTo", [.U32(6)]) == "yes"
+    assert ask(mut s, 14, "Selection", "SelectChild", [.I32(0)]) == "yes"
+    assert ask(mut s, 14, "Selection", "SelectChild", [.I32(1)]) == "yes"
+    assert ask(mut s, 14, "Selection", "SelectChild", [.I32(2)]) == "no"
+    assert ask(mut s, 14, "Selection", "GetSelectedChild", [.I32(0)]) == "(':1.5' accessible/7/15)"
+    let bar = "/org/a11y/atspi/accessible/7/17"
+    assert call_at(mut s, bar, PROPERTIES, "Set", value(9000.0)) == ""
+    assert call_at(mut s, bar, PROPERTIES, "Set", value(std.f64.NAN)) == ""
+    assert asked_shown(mut s) == "press 5, focus 2, reveal 3, press 16, set 17 420"
+}
+
+test "the object at a point is the last one drawn there" {
+    let s = ready()
+    assert ask(mut s, 1, "Component", "GetAccessibleAtPoint", [.I32(500), .I32(500), .U32(1)]) == "(':1.5' accessible/7/1)"
+    assert ask(mut s, 1, "Component", "GetAccessibleAtPoint", [.I32(300), .I32(200), .U32(1)]) == "(':1.5' accessible/7/2)"
+    assert ask(mut s, 1, "Component", "GetAccessibleAtPoint", [.I32(20), .I32(15), .U32(1)]) == "(':1.5' accessible/7/17)"
+    assert ask(mut s, 3, "Component", "GetExtents", [.U32(2)]) == "(0 0 100 20)"
+    assert ask(mut s, 3, "Component", "Contains", [.I32(109), .I32(29), .U32(0)]) == "yes"
+    assert ask(mut s, 3, "Component", "Contains", [.I32(110), .I32(29), .U32(0)]) == "no"
+}
+
+/// A rule for objects with one of these roles.
+fn roles(some: [u32]) -> dbus.Value {
+    let bits: Vec<i32> = [0, 0, 0, 0]
+    for r in some { bits[(r / 32).to_u64()] |= 1i32 << (r % 32).to_i32() }
+    let none: Vec<dbus.Value> = []
+    .Struct([
+        .Array { item: "i", items: [] }, .I32(1), .Dict { pair: "ss", entries: [] }, .I32(1)
+        .Array { item: "i", items: [dbus.Value.I32(b) for b in bits] }, .I32(2), .Array { item: "s", items: move none }, .I32(1), .Bool(false)
+    ])
+}
+
+fn some() -> dbus.Value { roles([HEADING, LINK, TABLE_CELL]) }
+fn place(n: u64) -> dbus.Value { .Path("/org/a11y/atspi/accessible/7/$n") }
+
+test "a reader jumps to the next and the last of a kind" {
+    let s = ready()
+    assert ask(mut s, 1, "Collection", "GetMatches", [some(), .U32(1), .I32(0), .Bool(true)])
+        == "[(':1.5' accessible/7/3) (':1.5' accessible/7/5) (':1.5' accessible/7/11) (':1.5' accessible/7/12)]"
+    assert ask(mut s, 1, "Collection", "GetMatches", [some(), .U32(4), .I32(1), .Bool(true)]) == "[(':1.5' accessible/7/12)]"
+    assert ask(mut s, 1, "Collection", "GetMatches", [some(), .U32(1), .I32(0), .Bool(false)]) == "[]"
+    assert ask(mut s, 1, "Collection", "GetMatchesFrom", [place(4), some(), .U32(1), .U32(2), .I32(1), .Bool(true)])
+        == "[(':1.5' accessible/7/5)]"
+    assert ask(mut s, 1, "Collection", "GetMatchesTo", [place(11), some(), .U32(1), .U32(2), .Bool(false), .I32(1), .Bool(true)])
+        == "[(':1.5' accessible/7/5)]"
+}
+
+test "calls that make no sense are refused by name" {
+    let s = ready()
+    let max: i32 = 2147483647
+    let min: i32 = -2147483648
+    for (a, b) in [(-1i32, 0i32), (0i32, max), (max, max), (min, min), (24i32, -1i32)] {
+        assert ask(mut s, 2, "Text", "GetText", [.I32(a), .I32(b)]) == "Failed: Index is too big."
+    }
+    assert ask(mut s, 2, "Text", "GetText", [.I32(5), .I32(2)]) == "''"
+    assert ask(mut s, 2, "Text", "GetStringAtOffset", [.I32(max), .U32(1)]) == "Failed: Index is too big."
+    assert ask(mut s, 2, "Text", "GetStringAtOffset", [.I32(0), .U32(99)]) == "InvalidArgs: invalid AT-SPI2 Granularity: 99"
+    assert ask(mut s, 2, "Text", "GetStringAtOffset", [.I32(0), .U32(2)]) == "Failed: Unsupported text granularity."
+    assert ask(mut s, 2, "Text", "GetCharacterExtents", [.I32(0), .U32(77)]) == "InvalidArgs: invalid AT-SPI2 CoordType: 77"
+    assert ask(mut s, 13, "Text", "SetSelection", [.I32(0), .I32(-5), .I32(max)]) == "Failed: Index is too big."
+    assert ask(mut s, 13, "Text", "SetSelection", [.I32(7), .I32(0), .I32(1)]) == "no"
+    assert ask(mut s, 2, "Text", "GetText", [dbus.text("no")]) == "InvalidArgs: signature mismatch: expected \"ii\", got \"s\""
+    assert ask(mut s, 2, "Text", "GetText", []) == "InvalidArgs: signature mismatch: expected \"ii\", got \"\""
+    assert ask(mut s, 2, "Text", "NoSuchThing", []) == "UnknownMethod: NoSuchThing"
+    assert ask(mut s, 2, "Nothing", "GetText", []) == "UnknownInterface: No interface org.a11y.atspi.Nothing at /org/a11y/atspi/accessible/7/2"
+    assert ask(mut s, 3, "Text", "GetText", [.I32(0), .I32(1)])
+        == "UnknownInterface: No interface org.a11y.atspi.Text at /org/a11y/atspi/accessible/7/3"
+    assert get(mut s, 2, "Text", "Nothing") == "UnknownProperty: unknown property Nothing"
+    let set: [dbus.Value] = [dbus.text("org.a11y.atspi.Text"), dbus.text("CaretOffset"), dbus.variant(.I32(3))]
+    assert call_at(mut s, "/org/a11y/atspi/accessible/7/2", PROPERTIES, "Set", set) == "PropertyReadOnly: property CaretOffset is read-only"
+    assert ask(mut s, 2, "Accessible", "GetChildAtIndex", [.I32(-1)]) == "InvalidArgs: Index can't be negative."
+    assert ask(mut s, 1, "Component", "GetAccessibleAtPoint", [.I32(min), .I32(max), .U32(1)]) == "('' null)"
+    assert ask(mut s, 1, "Component", "GetAccessibleAtPoint", [.I32(max), .I32(max), .U32(2)]) == "('' null)"
+    assert asked_shown(mut s) == ""
+}
+
+test "only an object's own path finds it" {
+    let s = ready()
+    for path in [
+        "/nothing", "/org/a11y/atspi/accessible", "/org/a11y/atspi/accessible/7", "/org/a11y/atspi/accessible/7/99"
+        "/org/a11y/atspi/accessible/8/1", "/org/a11y/atspi/accessible/07/1", "/org/a11y/atspi/accessible/7/01"
+        "/org/a11y/atspi/accessible/7/1/1", "/org/a11y/atspi/accessible/7/18446744073709551617"
+        "/org/a11y/atspi/accessible/7/99999999999999999999"
+    ] {
+        assert call_at(mut s, path, "org.a11y.atspi.Accessible", "GetRole", []) == "UnknownObject: No object at $path"
+    }
+}
+
+fn odd() -> dbus.Value {
+    let many: Vec<dbus.Value> = []
+    for _ in 0..5000 { many.push(.I32(-1)) }
+    .Struct([
+        .Array { item: "i", items: [.I32(-1), .I32(-1), .I32(-1)] }, .I32(1)
+        .Dict { pair: "ss", entries: [dbus.Entry { key: dbus.text("a"), value: dbus.text("b\\") }] }, .I32(2)
+        .Array { item: "i", items: move many }, .I32(2), dbus.strings(["action(", ""]), .I32(1), .Bool(false)
+    ])
+}
+
+test "a rule that asks for everything at once is only a rule nobody meets" {
+    let s = ready()
+    assert ask(mut s, 1, "Collection", "GetMatches", [odd(), .U32(1), .I32(0), .Bool(true)]) == "[]"
+    assert ask(mut s, 1, "Collection", "GetMatches", [odd(), .U32(9), .I32(0), .Bool(true)]) == "InvalidArgs: invalid AT-SPI2 SortOrder: 9"
+    assert ask(mut s, 1, "Collection", "GetMatches", [roles([HEADING]), .U32(1), .I32(-4), .Bool(true)]) == "[]"
+}
+
+test "the cache has a line for each object" {
+    let s = ready()
+    let m = dbus.Remote { name: ":1.5", path: CACHE.clone(), interface: "org.a11y.atspi.Cache" }.call("GetItems")
+    m.serial = 3
+    m.sender = ":1.9"
+    s.answer(m)
+    let out = s.outgoing()
+    assert out[0].signature == "a((so)(so)(so)iiassusau)"
+    let values = out[0].values() ?? []
+    assert (values[0].items() ?? []).len() == 18
+}
+
+test "a tree out of order is turned down and the window stays" {
+    let s = ready()
+    let twice = sample()
+    twice.nodes[4].id = 3
+    s.update(move twice)
+    let none = sample()
+    none.nodes[4].id = 0
+    s.update(move none)
+    let loose = sample()
+    loose.nodes[2].parent = 12
+    s.update(move loose)
+    let closed = sample()
+    // Under the table, which ended before the field.
+    closed.nodes[13].parent = 5
+    s.update(move closed)
+    s.update(Tree { window: 7 })
+    assert s.outgoing().is_empty()
+    assert get(mut s, 5, "Accessible", "Name") == "'notes'"
+}
+
+test "spans, lines and links that point nowhere do no harm" {
+    let t = sample()
+    t.nodes[2].name = Span { at: 4000000000, len: 4000000000 }
+    t.nodes[3].line_count = 4000000000
+    t.nodes[4].anchor = 2147483647
+    t.lines[1].stops = 4294967295
+    let s = Server.new("mdow", "1", ":1.5")
+    s.update(move t)
+    let _ = s.outgoing()
+    assert get(mut s, 3, "Accessible", "Name") == "''"
+    assert get(mut s, 5, "Hyperlink", "EndIndex") == "-1"
+    assert ask(mut s, 4, "Text", "GetStringAtOffset", [.I32(9), .U32(3)]) == "'See the notes, now' 0 18"
+}

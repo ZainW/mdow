@@ -475,13 +475,39 @@ An enlarged picture zooms under a pinch, and the host didn't pass one on.
   wheel is, as `InputKind.Pinch { scale }`. When none takes it nothing happens: it never scrolls.
 - The protocol's swipes, holds and a pinch's turn are left out. Nothing asks for them.
 
+## What a screen reader is told (`part.blood`, `a11y.blood`, `view.blood`, `slab/memo.blood`, `step.blood`, `app/runner.blood`)
+
+Blood's `ui` knows ten roles and a label. Mdow's screens have trees, tabs, menus, documents and
+tables, and a reader asks for a field's words, its caret and where each letter stands.
+
+- `View.part` says what the node declared last is (`.Tree`, `.Menuitem`, `.Heading` with a level),
+  `View.traits` how it behaves (`OPENS`, `FOLDS`, `MODAL`), and `View.fact` the rest: a shortcut, a
+  link's address, a number's range, a caret, letters' places. All are marks beside `View.describe`'s.
+  A host that has no word for a part gets it in the node's value.
+- `Access.snapshot` copies the tree to read on another thread, and `Access.changes` counts what a
+  frame changed in it.
+- `Runner.set_heard(false)` and `Scene.set_heard(false)`: with nobody listening no tree is built
+  and compared, and `View.fact` does nothing. `View.heard` says which it is, for facts that cost
+  something to work out. Scopes know it too.
+- A box scrolled out of sight inside a clipped one counted as covered while any overlay was open,
+  and left the tree. It stays (`a11y_tests.blood` asked for the opposite, and is changed).
+- A memo played back kept a name's place, and a switch's or a dialog's value, from the first time.
+  Mdow has no memo with a name in it: found while reading.
+- `linux/a11y_linux.c`, a stub for AT-SPI that was compiled and never switched on, is gone with its
+  hooks in `shell_linux.c` and its libdbus. `pkg/atspi` does this in Blood, over `pkg/dbus`.
+
+## What an overlay covered has the keyboard again (`step.blood`, `routing/`)
+
+An overlay takes the focus from what it covers, and nothing gave it back: after Escape in a menu, Tab
+began at the top of the window. The scene remembers what lost it (`Ephemera.covered`) and gives it
+back once it's uncovered, unless something else has had the focus since.
+
 ## Looked at, not patched
 
 - **Canvas caps (256 strokes, 128 triangles a canvas) and aliased triangle edges.** `kit` doesn't
   draw icons on a canvas: they are glyphs of an icon font, so they are antialiased and cost one
   glyph each. Charts stay well under the caps.
 - **Custom SVG path icons.** Same answer: `kit/tools/icon_font.py` turns `icons.rs` into a font.
-- **AT-SPI.** See `kit/README.md`, "Accessibility".
 
 ## The tests
 

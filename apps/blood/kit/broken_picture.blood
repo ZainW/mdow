@@ -26,7 +26,8 @@ pub fn BrokenPicture.sync(mut b: kit.BrokenPicture, mut sh: ui.Window) -> bool n
 pub fn broken_picture<Msg>(mut v: ui.View<Msg>, b: kit.BrokenPicture, key: str, alt: str, ty: kit.Type, color: ui.Color, width: f32) {
     let side = BROKEN_SIDE.to_f32()
     v.row(key, ui.Box { w: .Fixed(width), gap: 6.0, align: .Start }) { mut v =>
-        kit.say(mut v, alt, 0u8, "img")
+        kit.say(mut v, alt, 0u8, "")
+        v.part(.Img)
         v.image("glyph", ui.Size { w: side, h: side }, b.id)
         v.decorative()
         let none: Vec<kit.Span> = []

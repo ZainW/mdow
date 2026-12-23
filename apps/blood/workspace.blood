@@ -13,6 +13,7 @@ Workspace {
         "pkg/highlights",
         "pkg/svg",
         "pkg/dbus",
+        "pkg/atspi",
         "pkg/desktop",
         "companion",
         "kit",

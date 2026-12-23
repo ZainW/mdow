@@ -54,10 +54,13 @@ fn Rig.texts(r: Rig) -> Vec<(str, ui.Rect)> {
     let named = (0u32, "")
     for m in d.marks {
         if m.name is .Some((at, len)) { named = (m.node, std.text.from_utf8_lossy(d.bytes[at.to_u64()..(at + len).to_u64()])) }
-        if m.value_len == 0u32 { continue }
+        if named.0 == m.node && m.part is .Text | .Heading {
+            out.push((named.1.clone(), r.scene.slab.shown.presented[m.node.to_u64()]))
+            continue
+        }
+        if m.value_len == 0u32 || !(m.fact is .None) { continue }
         let at = m.value_at.to_u64()
         let text = std.text.from_utf8_lossy(d.bytes[at..at + m.value_len.to_u64()])
-        if named.0 == m.node && (text == "text" || text.starts_with("heading")) { text = named.1.clone() }
         out.push((move text, r.scene.slab.shown.presented[m.node.to_u64()]))
     }
     out
@@ -1037,18 +1040,18 @@ test "the_frame_says_what_its_controls_are" {
         let path = dir.join("README.md")?
         let r = shell_rig([path])?
         defer r.close()
-        assert r.described("More Actions") == "More Actionsmenu button"
-        assert r.described("Sidebar width") == "Sidebar widthseparator, 240"
+        assert r.described("More Actions") == "More Actions"
+        assert r.described("Sidebar width") == "Sidebar width240"
         r.update { mut _, mut _, mut tx => tx.focus("sidebar-resize", true) }
         r.frame(TURN)
         r.press(.Right)
-        assert r.described("Sidebar width") == "Sidebar widthseparator, 248"
+        assert r.described("Sidebar width") == "Sidebar width248"
         r.go(.ToggleSplit)
         r.settle_down(2)
-        assert r.described("Resize panes") == "Resize panesseparator, 50%"
+        assert r.described("Resize panes") == "Resize panes50%"
         r.go(.Find)
         r.settle_down(2)
-        assert r.described("Find in document") == "Find in documentsearch"
+        assert r.described("Find in document") == "Find in document"
     }
 }
 

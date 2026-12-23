@@ -240,7 +240,9 @@ priv fn option(mut v: ui.View<mdow.Msg>, g: mdow.Shared, s: mdow.App, t: ThemePi
         pressed_bg: .Some(p.on_elevated.selected), radius: p.r(6.0)
     })
     v.row(c.key(), ui.Box { h: .Fixed(40.0), gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center, style: st }) { mut v =>
-        kit.press(mut v, .Themes(.Pick(c.clone())), name, if chosen { ui.CHECKED } else { 0 }, "option")
+        kit.press(mut v, .Themes(.Pick(c.clone())), name, if chosen { ui.CHECKED } else { 0 }, "")
+        v.part(.Option)
+        v.traits(if chosen { ui.LIT } else { 0u16 })
         v.pointer_only()
         chip(mut v, c.palette(g, s.prefs), p)
         kit.line(mut v, "name", name, ty, p.text, .Fill)
@@ -279,7 +281,9 @@ pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height
             mdow.sheets.rule(mut v, "under-search", p, width)
             v.scroll("themes-list", ui.Box { h: .Fill }) { mut v =>
                 v.col("list", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
-                    kit.say(mut v, "Themes", 0, "listbox")
+                    kit.say(mut v, "Themes", 0, "")
+                    v.part(.Listbox)
+                    v.traits(ui.VERTICAL)
                     let above: Option<bool> = .None
                     for i in 0..choices.len() {
                         let c = choices[i]
@@ -321,6 +325,7 @@ pub fn gallery(s: mdow.App, dark: bool, p: look.Palette, width: f32, mut v: ui.V
     v.col("$key-row", ui.Box { gap: 8.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
         v.row(key, ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0 }) { mut v =>
             kit.press(mut v, .Themes(.Toggle(dark)), "$title: ${item.name}", if shown { ui.EXPANDED } else { 0 }, "")
+            v.traits(ui.FOLDS)
             mdow.sheets.setting(mut v, p, title, "", width)
             v.row("picked", ui.Box { w: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
                 kit.label(mut v, "name", item.name, kit.sans(12.5, kit.MEDIUM), p.secondary)
@@ -340,7 +345,8 @@ priv fn swatches(mut v: ui.View<mdow.Msg>, s: mdow.App, p: look.Palette, dark: b
     let cols = std.num.max(1, ((width + 4.0) / 122.0).to_u64())
     let shifted = v.style(ui.Style { offset_x: -4.0 })
     v.col("${side(dark)}-themes", ui.Box { gap: 4.0, style: shifted }) { mut v =>
-        kit.say(mut v, if dark { "Dark themes" } else { "Light themes" }, 0, "radiogroup")
+        kit.say(mut v, if dark { "Dark themes" } else { "Light themes" }, 0, "")
+        v.part(.Radiogroup)
         for row in 0..((n + cols - 1) / cols) {
             v.row_ix(row, ui.Box { gap: 4.0 }) { mut v =>
                 for i in (row * cols)..std.num.min(n, (row + 1) * cols) {
@@ -353,7 +359,8 @@ priv fn swatches(mut v: ui.View<mdow.Msg>, s: mdow.App, p: look.Palette, dark: b
                         radius: p.r(12.0), hover_bg: if chosen { .None } else { .Some(p.hover) }
                     })
                     v.col(swatch_key(dark, item.id), ui.Box { w: .Fixed(118.0), gap: 5.0, pad: ui.Insets.all(4.0), style: st }) { mut v =>
-                        kit.press(mut v, .Themes(.Select(dark, i)), item.name, if chosen { ui.CHECKED } else { 0 }, "radio")
+                        kit.press(mut v, .Themes(.Select(dark, i)), item.name, if chosen { ui.CHECKED } else { 0 }, "")
+                        v.part(.Radio)
                         v.position(i + 1, n)
                         if chosen { look.ringed(mut v, ui.Rect.new(0.0, 0.0, 118.0, 91.0), p.r(12.0), ui.Color.clear(), 2.0, p.accent) }
                         // One Tab stop: the arrows walk the rest.

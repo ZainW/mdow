@@ -41,7 +41,7 @@ pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) 
     let sizing: u64 = 0xCBF29CE484222325
     for x in [st.size, st.line, st.column] { sizing = (sizing ^ x.to_bits().to_u64()).wrapping_mul(0x100000001B3) }
     let each = if d.doc.blocks.len() > ESTIMATED_ROWS { average_height(d, st) } else { 0.0 }
-    let look = kit.RowsLook { pane: page.pane, version: d.version, sizing, label: d.label(), kind: "document", ink }
+    let look = kit.RowsLook { pane: page.pane, version: d.version, sizing, label: d.label(), document: true, ink }
     // All of a document is copied as its text, with what's folded away and drawn as pictures.
     let whole = whole_from(d.doc, page)
     kit.rows(mut v, scroll_key(page.pane), page.list, page.selection, d.rows, look,
@@ -84,7 +84,7 @@ pub fn error(kind: data.files.ErrorKind, path: str, home: str, page: Page, p: lo
     let room = std.num.max(page.width - 80.0, 40.0)
     v.col(scroll_key(page.pane), ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: ui.Insets.xy(40.0, 0.0) }) { mut v =>
         v.name(kind.title())
-        v.describe(0u8, "document")
+        v.part(.Document)
         kit.label(mut v, "title", kind.title(), kit.serif(19.0, kit.SEMIBOLD), p.text)
         said(mut v, "body", kind.body(), kit.sans(13.0, kit.REGULAR).lh_pt(19.0), p.secondary, std.num.min(room, 420.0))
         v.row("path", ui.Box { w: .Hug, pad: ui.Insets { top: 6.0 } }) { mut v =>
@@ -114,7 +114,7 @@ pub fn unread(title: str, why: Unread, page: Page, p: look.Palette, mut v: ui.Vi
     }
     v.col(scroll_key(page.pane), ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: ui.Insets.xy(40.0, 0.0) }) { mut v =>
         v.name("$title. $body")
-        v.describe(0u8, "document")
+        v.part(.Document)
         said(mut v, "title", title, kit.serif(19.0, kit.SEMIBOLD), p.text, std.num.min(room, 520.0))
         said(mut v, "body", body, kit.sans(13.0, kit.REGULAR).lh_pt(19.0), p.secondary, std.num.min(room, 420.0))
         if !(why is .Loading) {

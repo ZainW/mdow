@@ -385,7 +385,8 @@ pub fn panel(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.M
     let ground = v.style(ui.Style { bg: .Some(p.chrome) })
     v.stack("companion", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
         v.col("in", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
-            kit.say(mut v, "Companion", 0u8, "complementary")
+            kit.say(mut v, "Companion", 0u8, "")
+            v.part(.Complementary)
             header(s, p, width, mut v)
             let asked = !c.conversation.messages.is_empty()
             if !c.is_available() && c.status.is_none() {
@@ -411,7 +412,7 @@ pub fn panel(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.M
         let out = v.style(ui.Style { offset_x: -5.0 })
         v.col("edge", ui.Box { w: .Fixed(10.0), h: .Fill, style: out }) { mut v =>
             let bare = kit.Pal { accent_soft: ui.Color.clear(), ..p.kit() }
-            kit.panel_edge(mut v, bare, "companion-resize", width, kit.EdgeLook { label: "Companion width", handle: 10.0 }) { a => send(.Edge(a)) }
+            kit.panel_edge(mut v, bare, "companion-resize", width, kit.EdgeLook { label: "Companion width", handle: 10.0, least: companion.MIN_WIDTH, most: mdow.frame.companion_max_width(s) }) { a => send(.Edge(a)) }
         }
     }
 }
@@ -468,7 +469,8 @@ priv fn header(s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg
         let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.text }
         let st = v.style(ui.Style { offset_x: -6.0, ..skin.style(p.r(7.0), true) })
         v.row("companion-agent", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
-            kit.press(mut v, send(.Agent(ui.Rect.new(s.window_width - width, 46.0, 94.0, 28.0))), "Agent: $name", 0u8, "menu button, $help")
+            kit.press(mut v, send(.Agent(ui.Rect.new(s.window_width - width, 46.0, 94.0, 28.0))), "Agent: $name", 0u8, help)
+            v.traits(ui.OPENS)
             kit.face(mut v, "t", name, kit.sans(13.0, 600.0), p.text, p.text)
             kit.icon(mut v, "chevron", kit.icons.CHEVRON_DOWN, 9.0, p.tertiary)
         }
@@ -504,7 +506,7 @@ pub enum Pill {
 pub fn submit_press(p: look.Palette) -> ui.Color { ui.Color.mix_srgb(p.controls().submit, kit.hex(if p.dark { 0x9B9B9B } else { 0x8C8C8C }), 0.2) }
 
 /// A small pill button.
-pub fn pill(key: str, label: str, kind: Pill, p: look.Palette, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>) {
+pub fn pill(key: str, label: str, kind: Pill, p: look.Palette, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>, keys: str = "") {
     let c = p.controls()
     let skin = match kind {
         .Primary => kit.Skin { fill: c.submit, hover: c.submit_hover, press: submit_press(p), ink: c.on_submit }
@@ -514,6 +516,7 @@ pub fn pill(key: str, label: str, kind: Pill, p: look.Palette, move msg: mdow.Ms
     let st = v.style(skin.style(p.r(12.0), true))
     v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
         kit.press(mut v, move msg, label, 0u8, "")
+        if !keys.is_empty() { v.fact(.Keys, keys) }
         kit.face(mut v, "t", label, kit.sans(12.0, 500.0), skin.ink, skin.ink)
     }
 }
@@ -760,9 +763,9 @@ priv fn review_buttons(s: mdow.App, ch: companion.types.ChangePart, elsewhere: b
             mdow.companion_messages.tip(s, "Open ${ch.files[0].display_path}", mut v)
         }
         if ch.permission_id is .Some(id) {
-            pill("companion-review-decline", "Decline", .Secondary, p, send(.Review(id.clone(), .Reject)), mut v)
+            pill("companion-review-decline", "Decline", .Secondary, p, send(.Review(id.clone(), .Reject)), mut v, data.platform.keys("mod+backspace"))
             kit.tip(mut v, s.tips, "Decline", data.platform.keycaps("mod+backspace")) { move a => mdow.Msg.Tip(move a) }
-            pill("companion-review-accept", "Accept", .Primary, p, send(.Review(id.clone(), .Approve)), mut v)
+            pill("companion-review-accept", "Accept", .Primary, p, send(.Review(id.clone(), .Approve)), mut v, data.platform.keys("mod+enter"))
             kit.tip(mut v, s.tips, "Accept", data.platform.keycaps("mod+enter")) { move a => mdow.Msg.Tip(move a) }
         }
     }

@@ -13,6 +13,8 @@ namespace ui
 pub struct View<Msg> {
     window: u64 = 1
     decl: ui.engine.Decl
+    /// See `View.heard`.
+    listened: bool = false
     priv memo: ui.engine.MemoBook<Msg> = ui.engine.MemoBook<Msg> { entries: [] }
     priv simple_fields: ui.engine.SimpleFieldBook = ui.engine.SimpleFieldBook {}
     /// The numbers `View.spring` keeps moving. Only one of a scene's two views holds any.
@@ -1249,6 +1251,7 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, 
         hovered: v.hovered
         reads_viewport: false
         reads_hover: false
+        listened: v.listened
         reads_measure: false
         measure_miss: false
         measure_font_epoch: v.measure_font_epoch
@@ -3019,6 +3022,12 @@ pub struct Mark {
     draggable: bool = false
     input_handler: bool = false
     edit_rect: Option<ui.Rect> = .None
+    /// `View.part` and `View.traits`.
+    part: ui.Part = .Plain
+    level: u8 = 0
+    traits: u16 = 0
+    /// `View.fact`: what the value is, where it isn't `View.describe`'s.
+    fact: ui.Fact = .None
     flags: u8
     value_at: u32
     value_len: u32

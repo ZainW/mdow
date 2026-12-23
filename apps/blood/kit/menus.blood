@@ -246,7 +246,7 @@ fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: ki
     kit.stand(mut v, "at", ringed) { mut v =>
         let st = v.style(ui.Style { fade_enter: true, ..kit.floating(p, 6.0) })
         v.col("menu", ui.Box { w: .Fixed(w + RING * 2.0), h: .Hug, style: st, pad: ui.Insets.all(MENU_PAD + RING) }) { mut v =>
-            v.describe_dialog()
+            v.part(.Menu)
             v.name(label)
             let place: u64 = 0
             for ix in 0u64..items.len() {
@@ -269,7 +269,10 @@ fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: ki
                     v.name(it.title)
                     let flags = (if it.ticked { ui.CHECKED } else { 0u8 }) | (if !it.enabled { ui.DISABLED } else { 0u8 })
                         | (if it.sub.len() > 0 && here && s.lit.len() > level + 1 { ui.EXPANDED } else { 0u8 })
-                    v.describe(flags, if it.sub.len() > 0 { "submenu" } else if it.keys.is_empty() { "menu item" } else { "menu item, ${it.keys}" })
+                    v.describe(flags, "")
+                    v.part(.Menuitem)
+                    v.traits((if it.sub.len() > 0 { ui.OPENS | ui.FOLDS } else { 0u16 }) | (if here && level + 1 == s.lit.len() { ui.LIT } else { 0u16 }))
+                    if !it.keys.is_empty() { v.fact(.Keys, it.keys) }
                     v.position(place, count)
                     if icons {
                         if it.icon is .Some(g) { kit.icon(mut v, "i", g, 14.0, if it.danger && it.enabled { p.red } else if it.enabled { p.secondary } else { p.tertiary }) } else { v.spacer("i", .Fixed(14.0), .Fixed(1.0)) }

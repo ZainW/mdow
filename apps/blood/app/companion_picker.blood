@@ -213,7 +213,9 @@ priv fn row(s: mdow.App, c: Choice, i: u64, lit: bool, now: bool, p: look.Palett
     let ty = kit.sans(12.5, 400.0)
     let cut = kit.width_of(mut v, c.name, ty) > NAME - (if now { 20.0 } else { 0.0 })
     v.row(row_key(i), ui.Box { w: .Fill, h: .Fixed(ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
-        kit.press(mut v, send(.Choose(c.value.clone())), c.name, if now { ui.CHECKED } else { 0u8 }, "option")
+        kit.press(mut v, send(.Choose(c.value.clone())), c.name, if now { ui.CHECKED } else { 0u8 }, "")
+        v.part(.Option)
+        v.traits(if lit { ui.LIT } else { 0u16 })
         // The search keeps the keyboard; its arrows walk the list.
         v.pointer_only()
         kit.line(mut v, "name", c.name, ty, p.text, .Fill)

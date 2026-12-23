@@ -36,9 +36,8 @@ fn Rig.told(r: Rig, name: str) -> Option<(u8, str, ui.Rect)> {
         let .Some(j) = sem.find(id) else { continue }
         let n = sem.nodes[j]
         let at = n.label_at.to_u64()
-        if std.text.from_utf8_lossy(sem.bytes[at..at + n.label_len.to_u64()]) != name || n.value_len == 0u32 { continue }
-        let value = n.value_at.to_u64()
-        return .Some((n.flags, std.text.from_utf8_lossy(sem.bytes[value..value + n.value_len.to_u64()]), r.scene.rect_of(id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)))
+        if std.text.from_utf8_lossy(sem.bytes[at..at + n.label_len.to_u64()]) != name || n.part is .Plain { continue }
+        return .Some((n.flags, n.kind(), r.scene.rect_of(id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)))
     }
     .None
 }
@@ -239,26 +238,10 @@ test "a_reply_diffs_lines_are_tinted_and_wrap" {
     }
 }
 
-/// What a screen reader is told is a `kind`, by name.
-fn Rig.named_as(r: Rig, kind: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let d: view ui.engine.Decl = r.scene.slab.v.decl
-    let named = (0u32, "")
-    for m in d.marks {
-        if m.name is .Some((at, len)) { named = (m.node, std.text.from_utf8_lossy(d.bytes[at.to_u64()..(at + len).to_u64()])) }
-        let at = m.value_at.to_u64()
-        if std.text.from_utf8_lossy(d.bytes[at..at + m.value_len.to_u64()]) == kind { out.push(if named.0 == m.node { named.1.clone() } else { "" }) }
-    }
-    out
-}
-
-test "code_in_a_reply_is_named_by_its_language" {
+test "the_line_end_after_the_dollars_of_a_formula_is_not_a_line_of_it" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
-        let r = replied("```rust\nlet a = 1;\n```\n\nand\n\n```\nplain\n```\n\n$$$$\nx = 1\n$$$$")?
+        let r = replied("$$$$\nx = 1\n$$$$")?
         defer r.close()
-        let groups = r.named_as("group")
-        assert groups.contains("rust") && !groups.contains("")
-        assert r.named_as("code").len() == 3
         // The line end after the `$$` isn't a line of it.
         assert r.painted("x = 1").is_some() && r.text_at("x = 1").is_some()
     }

@@ -138,6 +138,8 @@ pub struct Ephemera {
     input_focused_rect: ui.Rect = ui.Rect.zero()
     input_clicks: ui.engine.InputClickTracker = ui.engine.InputClickTracker {}
     focus: ui.Id
+    /// What had `focus` when an overlay covered it, until something else is focused.
+    covered: ui.Id = ui.Id.none()
     /// The live incarnation `focus` was last confirmed against, so a retired
     /// and reattached key cannot inherit focus while it is offscreen.
     focus_owner: Option<ui.authority.Owner> = .None
@@ -246,6 +248,7 @@ pub fn Ephemera.clear_input_state(mut e: ui.engine.Ephemera) {
 @budget(max_heap_allocs: 0)
 pub fn Ephemera.focus_to(mut e: ui.engine.Ephemera, id: ui.Id) -> bool {
     let moved = e.focus != id || e.pointer_focus
+    e.covered = ui.Id.none()
     if e.focus != id {
         e.focus_owner = .None
         e.declared_selection = .None

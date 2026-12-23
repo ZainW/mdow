@@ -124,7 +124,7 @@ priv fn file_row(s: mdow.App, p: look.Palette, folder: str, f: data.search.FileH
     let room = s.sidebar_width() - 82.0 - kit.width_of(mut v, count, digits)
     let title = std.f32.min(kit.width_of(mut v, label, ty), room)
     let st = v.style(mdow.sidebar.row_style(p, false))
-    mdow.sidebar.pressable(s, p, key, .Search(.Fold(f.path.clone())), label, if open { ui.EXPANDED } else { 0u8 }, "treeitem, level 1, ${f.path}", stop,
+    mdow.sidebar.pressable(s, p, key, .Search(.Fold(f.path.clone())), label, if open { ui.EXPANDED } else { 0u8 }, mdow.sidebar.What { part: .Treeitem, level: 1, more: f.path.clone(), traits: ui.FOLDS }, stop,
         ui.Box { style: st, h: .Fixed(26.0), gap: 6.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center }, [], mut v) { mut v =>
         kit.icon(mut v, "arrow", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 12.0, p.tertiary)
         kit.icon(mut v, "doc", kit.icons.DOC, 14.0, p.tertiary)
@@ -149,7 +149,7 @@ priv fn hit_row(s: mdow.App, p: look.Palette, path: str, hit: data.search.Hit, k
     for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
         for cmd in [false, true] { keys.push(mdow.sidebar.RowKey { key, cmd, msg: .Search(.Hit(path.clone(), hit.ordinal, false)) }) }
     }
-    mdow.sidebar.pressable(s, p, key, .Search(.Hit(path.clone(), hit.ordinal, true)), hit.snippet, mdow.sidebar.selected(on), "treeitem, level 2", stop,
+    mdow.sidebar.pressable(s, p, key, .Search(.Hit(path.clone(), hit.ordinal, true)), hit.snippet, mdow.sidebar.selected(on), mdow.sidebar.What { part: .Treeitem, level: 2, traits: if on && s.search_query.focused { ui.LIT } else { 0u16 } }, stop,
         ui.Box { style: st, h: .Fixed(24.0), align: .Center, pad: ui.Insets { left: 26.0, right: 8.0 } }, move keys, mut v) { mut v =>
         if hit.range.start < end {
             let words = v.open_stack("snippet", ui.Box { w: .Fixed(room), h: .Fixed(laid.height()) })
@@ -166,7 +166,8 @@ priv fn list(s: mdow.App, p: look.Palette, folder: str, r: data.search.Results, 
     v.scroll("search-results", ui.Box { h: .Fill }) { mut v =>
         let (top, bottom) = mdow.sidebar.viewport(s, mut v)
         v.col("search-rows", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            kit.say(mut v, "Results", 0, "tree")
+            kit.say(mut v, "Results", 0, "")
+            v.part(.Tree)
             let y: f32 = 0.0
             // One Tab stop: the row gone to last, else the match that's open, else the first one built.
             let chosen: Option<u64> = .None

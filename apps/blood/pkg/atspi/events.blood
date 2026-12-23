@@ -1,0 +1,257 @@
+/// What changed between two trees of a window, as the events readers wait for.
+namespace atspi
+
+const OBJECT: str = "org.a11y.atspi.Event.Object"
+const WINDOW: str = "org.a11y.atspi.Event.Window"
+
+/// Sends one event. A value a message can't hold isn't sent.
+fn Server.emit(mut s: Server, path: str, interface: str, member: str, kind: str, a: i32, b: i32, move v: dbus.Value) {
+    let body: Vec<dbus.Value> = [dbus.text(kind), .I32(a), .I32(b), dbus.variant(move v), dbus.options([])]
+    if (try dbus.signal(path, interface, member).with(body)) is .Ok(m) { s.out.push(move m) }
+}
+
+fn Server.event(mut s: Server, k: u64, i: u32, member: str, kind: str, a: i32, b: i32, move v: dbus.Value) {
+    let w = s.windows[k]
+    let path = path_of(w.tree.window, w.tree.nodes[i.to_u64()].id)
+    s.emit(path, OBJECT, member, kind, a, b, move v)
+}
+
+fn Server.state(mut s: Server, k: u64, i: u32, kind: str, on: bool) {
+    s.event(k, i, "StateChanged", kind, if on { 1 } else { 0 }, 0, .U32(0))
+}
+
+/// Reads something out that no object says: "Copied".
+pub fn Server.announce(mut s: Server, window: u64, words: str, urgent: bool) {
+    let .Some(k) = s.slot(window) else { return }
+    s.event(k, 0, "Announcement", "", if urgent { 2 } else { 1 }, 0, dbus.text(words))
+}
+
+fn Server.say(mut s: Server, k: u64, i: u32) {
+    let n = s.windows[k].tree.nodes[i.to_u64()]
+    if n.live == .Off || n.name.len == 0 { return }
+    let words = s.windows[k].str(n.name)
+    s.event(k, i, "Announcement", "", if n.live == .Assertive { 2 } else { 1 }, 0, dbus.text(words))
+}
+
+fn Server.appeared(mut s: Server, k: u64, i: u32) {
+    let item = s.item(k, i)
+    if (try dbus.signal(CACHE, "org.a11y.atspi.Cache", "AddAccessible").with([move item])) is .Ok(m) { s.out.push(move m) }
+    s.say(k, i)
+}
+
+fn Server.gone(mut s: Server, window: u64, node: u64) {
+    let path = path_of(window, node)
+    s.emit(path, OBJECT, "StateChanged", "defunct", 1, 0, .U32(0))
+    let r = s.ref_(path)
+    if (try dbus.signal(CACHE, "org.a11y.atspi.Cache", "RemoveAccessible").with([move r])) is .Ok(m) { s.out.push(move m) }
+}
+
+/// A window came to the front, or left it.
+fn Server.fronted(mut s: Server, k: u64) {
+    let on = s.windows[k].tree.active
+    let path = path_of(s.windows[k].tree.window, s.windows[k].tree.nodes[0].id)
+    let name = s.windows[k].str(s.windows[k].tree.nodes[0].name)
+    s.emit(path, WINDOW, if on { "Activate" } else { "Deactivate" }, "", 0, 0, dbus.text(name))
+    s.state(k, 0, "active", on)
+    if on {
+        let r = s.ref_(path)
+        s.emit(ROOT, OBJECT, "ActiveDescendantChanged", "", 0, 0, move r)
+    }
+}
+
+/// Every window but the one at `k` is behind it.
+priv fn Server.others_back(mut s: Server, k: u64) {
+    for i in 0..s.windows.len() {
+        if i == k || !s.windows[i].tree.active { continue }
+        s.windows[i].tree.active = false
+        s.fronted(i)
+        s.state(i, s.windows[i].focus, "focused", false)
+    }
+}
+
+/// Takes a window's newest tree and tells what's different. A tree that isn't in order is left out,
+/// and the window stays as it was.
+pub fn Server.update(mut s: Server, move t: Tree) {
+    let .Some(fresh) = Window.new(move t) else { return }
+    let .Some(k) = s.slot(fresh.tree.window) else {
+        s.windows.push(move fresh)
+        let k = s.windows.len() - 1
+        let r = s.object(k, 0)
+        s.emit(ROOT, OBJECT, "ChildrenChanged", "add", count(k), 0, move r)
+        for i in 0..s.windows[k].tree.nodes.len() { s.appeared(k, i.to_u32()) }
+        if s.windows[k].tree.active {
+            s.others_back(k)
+            s.fronted(k)
+            s.focus_in(k)
+        }
+        return
+    }
+    // Only one window is in front: the last one leaves before this one comes.
+    if fresh.tree.active && !s.windows[k].tree.active { s.others_back(k) }
+    let old = std.mem.replace(mut s.windows[k], move fresh)
+    // Children first: a reader that hears of an object asks its parent for it.
+    let n = s.windows[k].tree.nodes.len()
+    let selections: Vec<u32> = []
+    for i in 0..n {
+        let i = i.to_u32()
+        let id = s.windows[k].tree.nodes[i.to_u64()].id
+        match old.at.get_cloned(id) {
+            .None => s.appeared(k, i)
+            .Some(j) => s.differs(k, i, old, j)
+        }
+        if holds_selection(s.windows[k].tree.nodes[i.to_u64()].role) && !s.same_selection(k, i, old) { selections.push(i) }
+    }
+    for j in 0..old.tree.nodes.len() {
+        let id = old.tree.nodes[j].id
+        if !s.windows[k].at.contains(id) { s.gone(old.tree.window, id) }
+    }
+    let was = old.tree.nodes[old.focus.to_u64()].id
+    let is_ = s.windows[k].tree.nodes[s.windows[k].focus.to_u64()].id
+    let active = s.windows[k].tree.active
+    if active != old.tree.active { s.fronted(k) }
+    if active && (!old.tree.active || was != is_) { s.focus_in(k) }
+    if old.tree.active && (!active || was != is_) && s.windows[k].at.get_cloned(was) is .Some(i) { s.state(k, i, "focused", false) }
+    for i in selections { s.event(k, i, "SelectionChanged", "", 0, 0, .U32(0)) }
+}
+
+/// Takes a closed window out.
+pub fn Server.close(mut s: Server, window: u64) {
+    let .Some(k) = s.slot(window) else { return }
+    let old = s.windows.remove(k) catch { std.NotFound { .. } => return }
+    let r = s.ref_(path_of(window, old.tree.nodes[0].id))
+    s.emit(ROOT, OBJECT, "ChildrenChanged", "remove", -1, 0, move r)
+    // Its objects from the inside out.
+    let n = old.tree.nodes.len()
+    for back in 0..n { s.gone(window, old.tree.nodes[n - 1 - back].id) }
+}
+
+fn Server.focus_in(mut s: Server, k: u64) {
+    let i = s.windows[k].focus
+    s.state(k, i, "focused", true)
+    let n = s.windows[k].tree.nodes[i.to_u64()]
+    if !s.windows[k].has_text(i) || n.caret < 0 { return }
+    if n.anchor >= 0 && n.anchor != n.caret { s.event(k, i, "TextSelectionChanged", "", 0, 0, .U32(0)) }
+    s.event(k, i, "TextCaretMoved", "", n.caret, 0, .U32(0))
+}
+
+fn Server.same_selection(s: Server, k: u64, i: u32, old: Window) -> bool {
+    let w = s.windows[k]
+    let now = w.selected(i)
+    let .Some(j) = old.at.get_cloned(w.tree.nodes[i.to_u64()].id) else { return now.is_empty() }
+    let was = old.selected(j)
+    if now.len() != was.len() { return false }
+    for q in 0..now.len() {
+        if w.tree.nodes[now[q].to_u64()].id != old.tree.nodes[was[q].to_u64()].id { return false }
+    }
+    true
+}
+
+/// Tells what's different about one object that was there before.
+fn Server.differs(mut s: Server, k: u64, i: u32, old: Window, j: u32) {
+    let n = s.windows[k].tree.nodes[i.to_u64()]
+    let o = old.tree.nodes[j.to_u64()]
+    let now = n.states
+    let was = o.states
+    if now != was {
+        for (bit, name) in STATES { if (now ^ was) & bit != 0 { s.state(k, i, name, now & bit != 0) } }
+    }
+    if !same(s.windows[k], n.name, old, o.name) {
+        let words = s.windows[k].str(n.name)
+        s.event(k, i, "PropertyChange", "accessible-name", 0, 0, dbus.text(words))
+        s.say(k, i)
+    }
+    if !same(s.windows[k], n.note, old, o.note) {
+        let words = s.windows[k].str(n.note)
+        s.event(k, i, "PropertyChange", "accessible-description", 0, 0, dbus.text(words))
+    }
+    if n.role != o.role { s.event(k, i, "PropertyChange", "accessible-role", 0, 0, .U32(n.role)) }
+    if i != 0 && j != 0 && s.windows[k].tree.nodes[n.parent.to_u64()].id != old.tree.nodes[o.parent.to_u64()].id {
+        let r = s.object(k, n.parent)
+        s.event(k, i, "PropertyChange", "accessible-parent", 0, 0, move r)
+    }
+    if n.amount is .Some(a) && (n.amount != o.amount || !same(s.windows[k], n.said, old, o.said)) {
+        s.event(k, i, "PropertyChange", "accessible-value", 0, 0, .F64(a.now))
+    }
+    // What only moved along with its parent, as a page that scrolls does, hasn't moved itself.
+    let here = placed(s.windows[k], i)
+    if here != placed(old, j) { s.event(k, i, "BoundsChanged", "", 0, 0, rect(Box { x: n.x, y: n.y, w: n.w, h: n.h })) }
+    s.children_differ(k, i, old, j)
+    if s.windows[k].has_text(i) && old.has_text(j) {
+        if s.windows[k].seats[i.to_u64()].sum != old.seats[j.to_u64()].sum { s.text_differs(k, i, old, j) }
+        // A caret counts while the keyboard is there; its first place is told with the focus.
+        if s.windows[k].focus == i && old.focus == j && s.windows[k].tree.active && old.tree.active {
+            let chose = n.anchor != n.caret
+            let chosen = o.anchor != o.caret
+            if (chose || chosen) && (n.anchor != o.anchor || n.caret != o.caret) { s.event(k, i, "TextSelectionChanged", "", 0, 0, .U32(0)) }
+            if n.caret != o.caret && n.caret >= 0 { s.event(k, i, "TextCaretMoved", "", n.caret, 0, .U32(0)) }
+        }
+    }
+}
+
+fn same(a: Window, x: Span, b: Window, y: Span) -> bool {
+    x.len == y.len && std.bytes.eq(bytes_of(a.tree, x), bytes_of(b.tree, y))
+}
+
+/// An object's box, from its parent's corner.
+fn placed(w: Window, i: u32) -> Box {
+    let n = w.tree.nodes[i.to_u64()]
+    if n.parent == NONE { return Box { x: n.x, y: n.y, w: n.w, h: n.h } }
+    let p = w.tree.nodes[n.parent.to_u64()]
+    Box { x: std.i32.saturating_sub(n.x, p.x), y: std.i32.saturating_sub(n.y, p.y), w: n.w, h: n.h }
+}
+
+/// Children that came or went. Those that only changed places are told as gone and come again, or
+/// a reader would keep the old order.
+fn Server.children_differ(mut s: Server, k: u64, i: u32, old: Window, j: u32) {
+    let now = [s.windows[k].tree.nodes[c.to_u64()].id for c in s.windows[k].children(i)]
+    let was = [old.tree.nodes[c.to_u64()].id for c in old.children(j)]
+    let shared = std.num.min(now.len(), was.len())
+    let head: u64 = 0
+    while head < shared && now[head] == was[head] { head += 1 }
+    if head == now.len() && head == was.len() { return }
+    let tail: u64 = 0
+    while tail < shared - head && now[now.len() - 1 - tail] == was[was.len() - 1 - tail] { tail += 1 }
+    let window = old.tree.window
+    // The order both have, so what stays in it stays quiet.
+    let places: Map<u64, u64> = Map.new<u64, u64>()
+    for q in head..was.len() - tail { let _ = places.insert(was[q], q) }
+    let kept: Set<u64> = Set.new()
+    let last: u64 = 0
+    for q in head..now.len() - tail {
+        if places.get_cloned(now[q]) is .Some(at) && at + 1 > last {
+            last = at + 1
+            let _ = kept.insert(now[q])
+        }
+    }
+    let added: Vec<(u64, u64)> = []
+    for q in head..now.len() - tail { if !kept.contains(now[q]) { added.push((q, now[q])) } }
+    let left: Vec<u64> = []
+    let moved_: Vec<u64> = []
+    for q in head..was.len() - tail {
+        if kept.contains(was[q]) { continue }
+        if s.windows[k].at.contains(was[q]) { moved_.push(was[q]) } else { left.push(was[q]) }
+    }
+    for id in moved_ { s.child(k, i, "remove", -1, window, id) }
+    for (q, id) in added { s.child(k, i, "add", count(q), window, id) }
+    for id in left { s.child(k, i, "remove", -1, window, id) }
+}
+
+fn Server.child(mut s: Server, k: u64, i: u32, kind: str, at: i32, window: u64, node: u64) {
+    let r = s.ref_(path_of(window, node))
+    s.event(k, i, "ChildrenChanged", kind, at, 0, move r)
+}
+
+/// The one stretch of text that was replaced.
+fn Server.text_differs(mut s: Server, k: u64, i: u32, old: Window, j: u32) {
+    let now = s.windows[k].passage(i)
+    let was = old.passage(j)
+    let shared = std.num.min(now.len(), was.len())
+    let head: u64 = 0
+    while head < shared && now.letters[head] == was.letters[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < shared - head && now.letters[now.len() - 1 - tail] == was.letters[was.len() - 1 - tail] { tail += 1 }
+    let left = was.len() - tail - head
+    let came = now.len() - tail - head
+    if left > 0 { s.event(k, i, "TextChanged", "delete", count(head), count(left), dbus.text(was.slice(head, head + left))) }
+    if came > 0 { s.event(k, i, "TextChanged", "insert", count(head), count(came), dbus.text(now.slice(head, head + came))) }
+}

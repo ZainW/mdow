@@ -145,7 +145,9 @@ pub fn tab_strip<Msg>(mut v: ui.View<Msg>, look: TabLook, key: str, items: [TabI
     v.stack(key, ui.Box { w: .Fixed(layout.viewport), h: .Fixed(TAB_H), style: clip }) { mut v =>
         let slid = v.style(ui.Style { offset_x: -scroll })
         v.stack("list", ui.Box { w: .Fixed(layout.content), h: .Fixed(TAB_H), style: slid }) { mut v =>
-            kit.say(mut v, "Tabs", 0u8, "tablist")
+            kit.say(mut v, "Tabs", 0u8, "")
+            v.part(.Tablist)
+            v.traits(ui.HORIZONTAL)
             // The one being dragged goes over the others.
             let lifted: Option<u64> = if drag.grab is .Some(g) { .Some(g.from) } else { .None }
             for i in 0..n {
@@ -217,7 +219,8 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
     let cut = drag.grab.is_none() && wide - 1.0 > layout.width - start - (if item.closable || item.attention { CLOSE_SIDE + 6.0 } else { 10.0 })
     let slot = v.scope_id().child(key).bits
     v.stack(key, ui.Box { w: .Fixed(layout.width), h: .Fixed(TAB_H), style: place }) { mut v =>
-        kit.press(mut v, wrap(.Select(i)), item.title, if on { ui.SELECTED } else { 0u8 }, if item.attention { "tab, Needs attention" } else { "tab" })
+        kit.press(mut v, wrap(.Select(i)), item.title, if on { ui.SELECTED } else { 0u8 }, if item.attention { "Needs attention" } else { "" })
+        v.part(.Tab)
         v.position(i + 1, n)
         // One Tab stop for the row, the tab in front; the arrows go on from it.
         if !on { v.pointer_only() }

@@ -24,6 +24,7 @@ tools/install.sh    # builds the release and installs it for you; --uninstall ta
 | `bin/mdow --snap out.png --scene NAME FILE` | draws a scene with no window; `--list-scenes` and `--help` list the rest |
 | `tools/refs.sh`, then `python3 -I tools/parity.py --all` | compares every scene with Rust's, in pixels and in what a screen reader is told |
 | `python3 -I tools/tests_ported.py` | lists Rust's tests with none of the same name here, and why; `--all` shows every pair |
+| `python3 -I tools/speak.py --compare` | starts this app and Rust's on an accessibility bus of their own, and compares what a screen reader gets |
 | `tools/live.sh SCRIPT` | runs a script against the real app in a compositor of its own, which your desktop doesn't show |
 | `tools/live-dark.sh` | the same, for following the desktop's dark mode |
 | `python3 -I tools/spoil.py` | finds tests that pass even with their assertions made false |
@@ -37,13 +38,14 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 **Missing**
 
 - macOS and Windows. The toolkit can open a window on X11 too, but Mdow hasn't been tried there.
-- Screen readers: the element tree is there and tested, but it isn't connected to the desktop
-  (AT-SPI) yet.
 
 **Different**
 
 - When a link or a folder can't be opened, it says so. Rust says nothing.
 - Text can sit up to half a point from where Rust has it.
+- A screen reader is told more in places: which buttons open a menu and whether it's open, where a link
+  inside a document goes, a table's columns from each of its cells, formulas as they're shown. When a
+  menu opens it hears the menu, and an item once the arrows are on one; Rust says the first item at once.
 - With Notion's `ntn`, an answer larger than Mdow takes is an error. Rust cuts it short.
 
 **Right here, and wrong in the Rust app when this was written**

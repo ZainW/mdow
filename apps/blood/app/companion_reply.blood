@@ -510,7 +510,7 @@ priv fn block(b: Block, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut 
         .Words(t) => text(t, p, kit.serif(SIZE, 400.0).lh_pt(LINE), p.text, width, .Left, mut pen, l, mut v)
         .Heading(level, t) => {
             let ty = if level <= 2 { kit.serif(16.0, 600.0).lh_pt(22.0) } else { kit.serif(SIZE, 600.0).lh_pt(LINE) }
-            pen.say("heading, level $level")
+            pen.heading(level.to_u64())
             text(t, p, ty, if level <= 3 { p.text } else { p.secondary }, width, .Left, mut pen, l, mut v)
         }
         .Code { text, spans, lang } => code_block(text, spans, lang, p, width, mut pen, l, mut v)
@@ -518,7 +518,7 @@ priv fn block(b: Block, k: Look, width: f32, mut pen: kit.Pen, l: kit.Rows, mut 
         .Quote(inner) => {
             let bar = v.style(ui.Style { bg: .Some(own(p).layer(3u8)) })
             v.row("quote", ui.Box { w: .Fixed(width) }) { mut v =>
-                v.describe(0u8, "blockquote")
+                v.part(.Blockquote)
                 v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fill, style: bar })
                 v.decorative()
                 v.col("in", ui.Box { pad: ui.Insets { left: 12.0 } }) { mut v => draw_in(inner, k, width - 14.0, false, mut pen, l, mut v) }
@@ -639,11 +639,11 @@ priv fn list_of(ordered: bool, start: u64, items: [Item], k: Look, width: f32, m
     // A number too wide for the marker's column widens it.
     if ordered { marker = std.num.max<f32>(marker, std.f32.ceil(kit.width_of(mut v, "${start + items.len() - 1}. ", ty) + 4.0)) }
     v.col("list", ui.Box { w: .Fixed(width) }) { mut v =>
-        v.describe(0u8, "list")
+        v.part(.List)
         for i in 0..items.len() {
             let inset = if items[i].task.is_some() { std.num.max<f32>(marker, TASK + TASK_GAP) } else { marker }
             v.row_ix(i, ui.Box { w: .Fixed(width), pad: ui.Insets { top: item_gap(items, i) } }) { mut v =>
-                v.describe(0u8, "listitem")
+                v.part(.Listitem)
                 v.position(i + 1, items.len())
                 if items[i].task is .Some(done) { task(done, said_as(items[i].blocks), p, inset, mut v) }
                 else if ordered { kit.line_aligned(mut v, "n", "${start + i}.", ty, p.secondary, .Fixed(marker - 4.0), .Right); v.spacer("gap", .Fixed(4.0), .Fixed(1.0)) }
@@ -695,7 +695,8 @@ priv fn task(done: bool, label: str, p: look.Palette, inset: f32, mut v: ui.View
     let look = v.style(ui.Style { bg: if done { .Some(from.layer(1u8)) } else { .None }, border: .Some(from.lift(edge)), border_w: 1.0, radius: p.r(4.0) })
     v.row("n", ui.Box { w: .Fixed(inset), h: .Fixed(LINE), align: .Center, pad: ui.Insets { left: inset - TASK - TASK_GAP } }) { mut v =>
         v.row("box", ui.Box { w: .Fixed(TASK), h: .Fixed(TASK), align: .Center, justify: .Center, style: look }) { mut v =>
-            kit.say(mut v, label, ui.READ_ONLY | (if done { ui.CHECKED } else { 0u8 }), "checkbox")
+            kit.say(mut v, label, ui.READ_ONLY | (if done { ui.CHECKED } else { 0u8 }), "")
+            v.part(.Checkbox)
             if done { kit.icon(mut v, "check", kit.icons.CHECK, 10.0, tick_ink(p)) }
         }
     }
@@ -714,7 +715,7 @@ priv fn code_block(src: str, spans: [look.Token], lang: str, p: look.Palette, wi
     for line in src.split("\n") { widest = std.num.max<f32>(widest, kit.width_of(mut v, line, ty)) }
     let inner = std.num.max<f32>(std.f32.ceil(widest) + 22.0, width)
     v.stack("code", ui.Box { w: .Fixed(width), style: card(p, mut v) }) { mut v =>
-        if lang.is_empty() { v.describe(0u8, "code") } else { kit.say(mut v, lang, 0u8, "group") }
+        if lang.is_empty() { v.part(.Code) } else { kit.say(mut v, lang, 0u8, "") }
         let part = pen.part(v, l, "scroll", width, inner)
         part.show(mut v) { mut v => code_lines(src, spans, !lang.is_empty(), p, ty, inner, mut pen, l, mut v) }
         part.fade(mut v, p.paper, 12.0)
@@ -730,7 +731,7 @@ priv fn diff_block(lines: [str], p: look.Palette, width: f32, mut pen: kit.Pen, 
     let to: Vec<str> = []
     let hits: Vec<kit.Hit> = []
     v.col("diff", ui.Box { w: .Fixed(width), pad: ui.Insets.xy(0.5, 9.5), style: card(p, mut v) }) { mut v =>
-        v.describe(0u8, "code")
+        v.part(.Code)
         for i in 0..lines.len() {
             let line: view str = lines[i]
             let words = if line.is_empty() { " " } else { lines[i].clone() }
@@ -795,7 +796,7 @@ priv fn code_lines(src: str, spans: [look.Token], named: bool, p: look.Palette, 
     let under = pen.on(p.paper)
     v.col("lines", ui.Box { w: .Fixed(inner), pad: ui.Insets.xy(11.0, 9.0) }) { mut v =>
         // A name goes on a group: `code` can have none.
-        if named { v.describe(0u8, "code") }
+        if named { v.part(.Code) }
         let _ = pen.text(mut v, l, "t", if src.is_empty() { " " } else { src }, inks, none, ty, p.text, kit.Wrap { width: inner - 22.0, single: true }, hits)
     }
     let _ = pen.on(under)
@@ -816,7 +817,7 @@ priv fn table(aligns: [doc.Align], rows: [Vec<Text>], columns: u64, headed: bool
     for w in widths { total += w }
     let shown = std.num.min<f32>(total, width)
     v.stack("table", ui.Box { w: .Fixed(shown) }) { mut v =>
-        v.describe(0u8, "table")
+        v.part(.Table)
         let part = pen.part(v, l, "scroll", shown, total)
         part.show(mut v) { mut v => table_rows(aligns, rows, widths, total, headed, p, mut pen, l, mut v) }
         part.fade(mut v, p.chrome, 24.0)
@@ -837,11 +838,11 @@ priv fn table_rows(aligns: [doc.Align], rows: [Vec<Text>], widths: [f32], total:
             let on = if top { look.Palette { chrome: p.well, ..p } } else { p }
             let under = pen.on(on.chrome)
             v.row("r$r", ui.Box { w: .Hug, style: if top { head } else { ui.StyleId.none() } }) { mut v =>
-                v.describe(0u8, "row")
+                v.part(.Row)
                 v.position(r + 1, rows.len())
                 for i in 0..widths.len() {
                     v.col_ix(i, ui.Box { w: .Fixed(widths[i]), pad: ui.Insets.xy(CELL.0, CELL.1) }) { mut v =>
-                        v.describe(0u8, if top { "columnheader" } else { "cell" })
+                        v.part(if top { .Columnheader } else { .Cell })
                         let align: ui.TextAlign = if i >= aligns.len() { .Left } else { match aligns[i] { .Center => .Center, .Right => .Right, _ => .Left } }
                         text(rows[r][i], on, cell_type(top), p.text, widths[i] - CELL.0 * 2.0, align, mut pen, l, mut v)
                     }

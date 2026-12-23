@@ -315,12 +315,14 @@ Each of these is something a person would notice.
   that the words' baseline falls where Rune puts it; a node's own rect moves with it.
 - **Scroll bars.** `View.scroll` supplies scrolling but there is no Rune-style draggable,
   auto-hiding scrollbar yet. A caller can inspect the current offset via `Scene.scroll_of`.
-- **Keyboard and screen readers.** Programmatic field focus uses `Cmds.focus`; changing
-  `focused` alone does not request host focus. Custom text fields publish their label/value,
-  but not an editable accessibility text range. The toolkit's roles cover basic controls;
-  tab, tree row, separator, combobox and radio roles are approximations, the focused field has
-  no active-descendant reference to the selected option, and AT-SPI is disabled in the vendored
-  Linux build. Native IME candidate placement and composition still need a live input-method check.
+- **Keyboard and screen readers.** Programmatic field focus uses `Cmds.focus`; changing `focused`
+  alone does not request host focus. `kit.say` and `kit.press` name a control; `v.part(.Tab)`,
+  `v.traits(ui.OPENS)` and `v.fact(.Keys, …)` after them say what it is, where Rune has `role`, `has_popup`
+  and `shortcut` (`pkg/ui/part.blood`). Text, links and fields tell their words, spans, caret and letters
+  themselves. `ui.LIT` marks the option the arrows are on while a field keeps the keyboard: a reader hears it
+  as focused. On Linux `app/speak.blood` hands the tree to `pkg/atspi`; nothing of it runs until someone
+  listens. A field's text is replaced whole, not edited by pieces. On the Mac the toolkit's own host
+  speaks, with its ten roles.
 - **Secrets.** No clipboard, history or accessibility value is exposed. Blood's owned `str`
   is not zeroized when freed, so this is not the same memory contract as Rune's `SecretInput`.
 - **Tabs and zoom.** The strip supports local reorder and wheel scrolling; it does not spring

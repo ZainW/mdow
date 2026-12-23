@@ -199,7 +199,7 @@ priv fn pkg_flags(what: str) -> Option<Vec<str>> needs { std.sys.Process } fails
 /// Every C file of the Linux host, the smoke driver and the generated Wayland protocol code.
 priv fn linux_c() -> Vec<str> {
     [
-        "pkg/ui/linux/shell_linux.c", "pkg/ui/linux/wgpu_linux.c", "pkg/ui/linux/text_linux.c", "pkg/ui/linux/a11y_linux.c", "pkg/ui/linux/smoke_linux.c",
+        "pkg/ui/linux/shell_linux.c", "pkg/ui/linux/wgpu_linux.c", "pkg/ui/linux/text_linux.c", "pkg/ui/linux/smoke_linux.c",
         "pkg/ui/linux/third_party/xdg-shell-protocol.c", "pkg/ui/linux/third_party/xdg-decoration-unstable-v1-protocol.c",
     ]
 }
@@ -293,18 +293,14 @@ test "LinuxHost display_at_pointer and window_display keep 64-byte DisplayMetric
     }
 }
 
-test "Slice 4 Linux a11y & IME: optional AT-SPI/text-input-v3 guards, 64B/32B _Static_asserts, and ENOSYS stubs" {
+test "Slice 4 Linux IME: optional text-input-v3 guards and no AT-SPI in C, which is the app's to speak" {
     provide { std.sys.FsSys, std.sys.SystemFs } {
         let h: str = std.sys.Fs.read_text("pkg/ui/linux/ui_linux.h")?
         let wl: str = std.sys.Fs.read_text("pkg/ui/linux/wayland_linux.c")?
-        let ax: str = std.sys.Fs.read_text("pkg/ui/linux/a11y_linux.c")?
         let p: str = std.sys.Fs.read_text("pkg/ui/linux/protocols_linux.c")?
-        assert h.contains("UI_LINUX_HAS_ATSPI") && h.contains("UI_LINUX_HAS_TEXT_INPUT")
+        assert !h.contains("ATSPI") && h.contains("UI_LINUX_HAS_TEXT_INPUT")
         assert wl.contains("zwp_text_input_manager_v3_interface")
         assert wl.contains("zwp_text_input_v3_set_cursor_rectangle")
-        assert ax.contains("org.a11y.atspi.Event.Object")
-        assert ax.contains("UI_LINUX_DEP_LIB(\"dbus-1\");")
-        assert !ax.contains("blood_mac_") && !ax.contains("Knife") && !ax.contains("knife")
         assert p.contains("UI_LINUX_HAS_TEXT_INPUT")
     }
 }
@@ -418,7 +414,6 @@ test "W1-A: shell_linux.c eliminates raw pointer casts, gates off UI_CAP_A11Y, c
         let c: str = std.sys.Fs.read_text("pkg/ui/linux/shell_linux.c")?
         let wl: str = std.sys.Fs.read_text("pkg/ui/linux/wayland_linux.c")?
         let x11: str = std.sys.Fs.read_text("pkg/ui/linux/x11_linux.c")?
-        let ax: str = std.sys.Fs.read_text("pkg/ui/linux/a11y_linux.c")?
         let h: str = std.sys.Fs.read_text("pkg/ui/linux/ui_linux.h")?
         let pkg: str = std.sys.Fs.read_text("pkg/ui/package.blood")?
         assert !c.contains("(LinuxShell *)(uintptr_t)") && !wl.contains("(LinuxShell *)(uintptr_t)") && !x11.contains("(LinuxShell *)(uintptr_t)")
@@ -426,16 +421,15 @@ test "W1-A: shell_linux.c eliminates raw pointer casts, gates off UI_CAP_A11Y, c
         assert c.contains("#include \"../ui_host_table.h\"")
         assert c.contains("UI_HOST_BORROW(LinuxShell")
         assert c.contains("ui_host_table_close(&g_shells, host, wake_shell_for_close, close_shell_deferred)")
-        assert c.contains("#define UI_LINUX_A11Y_ENABLED 0")
+        assert !c.contains("caps |= UI_CAP_A11Y")
         assert c.contains("UI_PRESENT_OFFSCREEN")
         assert c.contains("s->wl_comp_ver >= 3u")
         assert wl.contains("fstat(fd, &st)")
         assert c.contains("snap_pt_for_buffer_scale(")
-        assert ax.contains("dbus_connection_set_exit_on_disconnect(conn, FALSE);")
         assert h.contains("%0x6fff4c04")
         for opt in [
             "optional=wayland-client", "optional=xkbcommon", "optional=xcb", "optional=xcb-randr",
-            "optional=wgpu_native", "optional=harfbuzz", "optional=fontconfig", "optional=freetype", "optional=dbus-1",
+            "optional=wgpu_native", "optional=harfbuzz", "optional=fontconfig", "optional=freetype",
         ] {
             assert pkg.contains(opt)
         }
@@ -1287,7 +1281,7 @@ int main(void) {
         for f in cflags { argv.push(f.clone()) }
         for file in [
             "pkg/ui/linux/shell_linux.c", "pkg/ui/linux/wgpu_linux.c", "pkg/ui/linux/text_linux.c",
-            "pkg/ui/linux/a11y_linux.c", "pkg/ui/linux/third_party/xdg-shell-protocol.c",
+            "pkg/ui/linux/third_party/xdg-shell-protocol.c",
             "pkg/ui/linux/third_party/xdg-decoration-unstable-v1-protocol.c",
         ] { argv.push(file.clone()) }
         argv.push(cpath)
@@ -1576,9 +1570,8 @@ test "Linux blood_ui_adopt rejects closing, dead, or live-poll shells without pr
         let adopt_end = c.find("uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {") ?? 0
         assert adopt_ix > 0 && adopt_end > adopt_ix
         let adopt_src: str = c[adopt_ix..adopt_end].clone()
-        let al_ix = adopt_src.find("pthread_mutex_lock(&g_linux_a11y_mu);") ?? 0
         let as_ix = adopt_src.find("pthread_mutex_lock(&s->mu);") ?? 0
-        assert al_ix > 0 && as_ix > al_ix
+        assert as_ix > 0
         let reject_ix = adopt_src.find("if (atomic_load_explicit(&s->dead, memory_order_acquire) ||") ?? 0
         assert reject_ix > as_ix
         let after_reject: str = adopt_src[reject_ix..adopt_src.len].clone()
@@ -1588,21 +1581,16 @@ test "Linux blood_ui_adopt rejects closing, dead, or live-poll shells without pr
         assert reject_block.contains("ui_shell_core_is_closing(&s->core) ||")
         assert reject_block.contains("linux_live_is_active(host, s)) {")
         assert reject_block.contains("pthread_mutex_unlock(&s->mu);")
-        assert reject_block.contains("pthread_mutex_unlock(&g_linux_a11y_mu);")
         assert reject_block.contains("return 0uLL;")
         assert !reject_block.contains("ui_gpu_post_next(")
-        assert !reject_block.contains("s->a11y = NULL;")
         assert !reject_block.contains("s->tail = s->head;")
         let post_reject: str = after_reject[focus_ix..after_reject.len].clone()
         let pn = post_reject.find("ui_gpu_post_next(") ?? 0
-        let an = post_reject.find("s->a11y = NULL;") ?? 0
         let nr = post_reject.find("for (uint32_t src = s->head; src != s->tail; src = (src + 1u) % INBOX_CAP) {") ?? 0
         let un = post_reject.find("pthread_mutex_unlock(&s->mu);") ?? 0
-        let ua = post_reject.find("pthread_mutex_unlock(&g_linux_a11y_mu);") ?? 0
-        let ad = post_reject.find("ui_linux_a11y_destroy(old_a11y);") ?? 0
         let im = post_reject.find("wayland_sync_ime_cursor(s, (UiImeCursor){ 0 });") ?? 0
-        assert pn > 0 && an > 0 && nr > 0 && un > 0 && ua > 0 && ad > 0 && im > 0
-        assert un > nr && ua > un && ad > ua && im > ua
+        assert pn > 0 && nr > 0 && un > 0 && im > 0
+        assert un > nr && im > un
         assert post_reject.contains("linux_set_resize_synthetic(host, s, false);")
     }
     if std.os.target_os() != 0u8 && std.os.target_os() != 1u8 { return }
@@ -1636,8 +1624,6 @@ test "Linux blood_ui_adopt rejects closing, dead, or live-poll shells without pr
 #include "pkg/ui/ui_shell_core.h"
 
 #define UI_LINUX_INTERNAL static
-#define UI_LINUX_HAS_ATSPI 1
-#define UI_LINUX_A11Y_ENABLED 1
 #define UI_LINUX_HAS_TEXT_INPUT 1
 #define UI_MAX_WINDOWS 16u
 #define INBOX_CAP 256u
@@ -1648,7 +1634,6 @@ test "Linux blood_ui_adopt rejects closing, dead, or live-poll shells without pr
 
 typedef enum { UI_SURFACE_HEADLESS = 0, UI_SURFACE_WAYLAND = 1, UI_SURFACE_XCB = 2 } UiSurfaceKind;
 typedef struct UiGpu { int id; } UiGpu;
-typedef struct UiLinuxA11y { int tag; } UiLinuxA11y;
 
 typedef struct LinuxShell {
     UiSurfaceKind kind;
@@ -1667,7 +1652,6 @@ typedef struct LinuxShell {
     bool quit_pending;
     uint32_t quit_pending_mods;
     uint64_t quit_pending_ns;
-    UiLinuxA11y *a11y;
     char ime_preedit[UI_IME_BUF_CAP];
     uint32_t ime_preedit_len;
     UiImeCommitQueue ime_commits;
@@ -1678,19 +1662,14 @@ typedef struct LinuxShell {
 } LinuxShell;
 
 static bool tl_linux_in_live_cb = false;
-static pthread_mutex_t g_linux_a11y_mu = PTHREAD_MUTEX_INITIALIZER;
 static LinuxShell g_s;
 static UiGpu g_gpu_obj = { 1 };
-static UiLinuxA11y g_a11y_obj = { 7 };
 static uint64_t g_adopt_host = 1u;
 static int g_live_calls = 0;
 static int g_live_second = 0;
 static int g_race_kind = 0;
 static int g_shell_locked = 0;
-static int g_a11y_locked = 0;
 static int g_post_next_calls = 0;
-static int g_a11y_destroy_calls = 0;
-static UiLinuxA11y *g_a11y_destroyed = NULL;
 static int g_ime_sync_calls = 0;
 static int g_wake_calls = 0;
 static int g_bad_order = 0;
@@ -1712,11 +1691,9 @@ static void hook_mutex_lock(pthread_mutex_t *m) {
     }
     (pthread_mutex_lock)(m);
     if (m == &g_s.mu) g_shell_locked++;
-    else if (m == &g_linux_a11y_mu) g_a11y_locked++;
 }
 static void hook_mutex_unlock(pthread_mutex_t *m) {
     if (m == &g_s.mu) g_shell_locked--;
-    else if (m == &g_linux_a11y_mu) g_a11y_locked--;
     (pthread_mutex_unlock)(m);
 }
 #define pthread_mutex_lock hook_mutex_lock
@@ -1733,30 +1710,25 @@ static bool linux_live_is_active(uint64_t host, const LinuxShell *s) {
 static uint64_t mono_ns(void) { return 100u; }
 static bool ui_gpu_post_next(UiGpu *g, void *fn, void *ctx) {
     (void)g; (void)ctx;
-    if (g_shell_locked == 0 || g_a11y_locked == 0) g_bad_order = 1;
-    if (fn != NULL || g_s.a11y != NULL) g_bad_order = 1;
+    if (g_shell_locked == 0) g_bad_order = 1;
+    if (fn != NULL) g_bad_order = 1;
     g_post_next_calls++;
     return true;
 }
-static void ui_linux_a11y_destroy(UiLinuxA11y *a) {
-    if (g_shell_locked != 0 || g_a11y_locked != 0) g_bad_order = 1;
-    g_a11y_destroy_calls++;
-    g_a11y_destroyed = a;
-}
 static uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor next) {
     (void)s; (void)next;
-    if (g_shell_locked != 0 || g_a11y_locked != 0) g_bad_order = 1;
+    if (g_shell_locked != 0) g_bad_order = 1;
     g_ime_sync_calls++;
     return 1u;
 }
 static void signal_wake(LinuxShell *s) {
     (void)s;
-    if (g_shell_locked != 0 || g_a11y_locked != 0) g_bad_order = 1;
+    if (g_shell_locked != 0) g_bad_order = 1;
     g_wake_calls++;
 }
 static void linux_set_resize_synthetic(uint64_t host, const LinuxShell *s, bool val) {
     (void)host; (void)s;
-    if (g_shell_locked == 0 || g_a11y_locked == 0) g_bad_order = 1;
+    if (g_shell_locked == 0) g_bad_order = 1;
     if (g_set_resize_calls >= 0 && g_set_resize_calls < 8) g_set_resize_vals[g_set_resize_calls] = val ? 1 : 0;
     g_set_resize_calls++;
 }
@@ -1782,7 +1754,7 @@ static bool push_locked(LinuxShell *s, HostEvent ev) {
     return true;
 }
 static bool flush_quit_locked(LinuxShell *s) {
-    if (g_shell_locked == 0 || g_a11y_locked == 0) g_bad_order = 1;
+    if (g_shell_locked == 0) g_bad_order = 1;
     g_flush_calls++;
     if (!s->quit_pending) return false;
     uint32_t next = (s->tail + 1u) % INBOX_CAP;
@@ -1807,10 +1779,7 @@ static void reset_stats(void) {
     g_live_second = 0;
     g_race_kind = 0;
     g_shell_locked = 0;
-    g_a11y_locked = 0;
     g_post_next_calls = 0;
-    g_a11y_destroy_calls = 0;
-    g_a11y_destroyed = NULL;
     g_ime_sync_calls = 0;
     g_wake_calls = 0;
     g_bad_order = 0;
@@ -1832,7 +1801,6 @@ static bool reset_shell(void) {
     g_s.focused = false;
     g_s.w_pt = 640u;
     g_s.h_pt = 480u;
-    g_s.a11y = &g_a11y_obj;
     g_s.gpu = &g_gpu_obj;
     reset_stats();
     return true;
@@ -1861,10 +1829,10 @@ static bool sentinels_untouched(void) {
            g_s.ti_preedit_pend_len == 4u && g_s.ti_commit_pend_len == 5u;
 }
 static bool no_commit_mutation(void) {
-    return g_post_next_calls == 0 && g_a11y_destroy_calls == 0 && g_s.a11y == &g_a11y_obj &&
+    return g_post_next_calls == 0 &&
            g_ime_sync_calls == 0 && g_wake_calls == 0 && g_flush_calls == 0 &&
            g_set_resize_calls == 0 && g_bad_order == 0 &&
-           g_shell_locked == 0 && g_a11y_locked == 0;
+           g_shell_locked == 0;
 }
 int main(void) {
     // 1. wake_shell_for_close flips closing true between the fast path and the s->mu recheck.
@@ -1907,7 +1875,7 @@ int main(void) {
     if (g_s.head != g_s.tail || g_s.quit_pending) return 25;
     free_shell();
 
-    // 4a. Headless adopt commits under both locks, preserves EV_QUIT, and forces focus.
+    // 4a. Headless adopt commits under the lock, preserves EV_QUIT, and forces focus.
     if (!reset_shell()) return 30;
     seed_mutation_sentinels();
     g_s.kind = UI_SURFACE_HEADLESS;
@@ -1920,8 +1888,8 @@ int main(void) {
     g_s.tail = 2u;
     r = blood_ui_adopt(g_adopt_host);
     if (r != g_adopt_host) return 31;
-    if (g_bad_order != 0 || g_shell_locked != 0 || g_a11y_locked != 0) return 32;
-    if (g_post_next_calls != 1 || g_a11y_destroy_calls != 1 || g_a11y_destroyed != &g_a11y_obj || g_s.a11y != NULL) return 33;
+    if (g_bad_order != 0 || g_shell_locked != 0) return 32;
+    if (g_post_next_calls != 1) return 33;
     if (g_ime_sync_calls != 0 || g_wake_calls != 1) return 34;
     if (!g_s.custom_headless || g_s.rep_active || g_s.ime_preedit_len != 0u || g_s.ime_preedit[0] != '\0' ||
         g_s.ime_commits.count != 0u || g_s.ti_pending_preedit || g_s.ti_pending_commit ||
@@ -1933,7 +1901,7 @@ int main(void) {
     if (g_s.inbox[2].kind != EV_FOCUS) return 40;
     free_shell();
 
-    // 4b. Wayland adopt syncs IME only after both locks are released and sends EV_BLUR when unfocused.
+    // 4b. Wayland adopt syncs IME only after the lock is released and sends EV_BLUR when unfocused.
     if (!reset_shell()) return 50;
     seed_mutation_sentinels();
     g_s.kind = UI_SURFACE_WAYLAND;
@@ -1942,8 +1910,8 @@ int main(void) {
     g_s.h_pt = 600u;
     r = blood_ui_adopt(g_adopt_host);
     if (r != g_adopt_host) return 51;
-    if (g_bad_order != 0 || g_shell_locked != 0 || g_a11y_locked != 0) return 52;
-    if (g_post_next_calls != 1 || g_a11y_destroy_calls != 1 || g_a11y_destroyed != &g_a11y_obj || g_s.a11y != NULL) return 53;
+    if (g_bad_order != 0 || g_shell_locked != 0) return 52;
+    if (g_post_next_calls != 1) return 53;
     if (g_ime_sync_calls != 1 || g_wake_calls != 1) return 54;
     if (g_s.custom_headless || g_s.rep_active) return 55;
     if (g_set_resize_calls != 2 || g_set_resize_vals[0] != 0 || g_set_resize_vals[1] != 1) return 56;
@@ -1951,13 +1919,12 @@ int main(void) {
     if (g_s.inbox[0].kind != EV_RESIZE || g_s.inbox[1].kind != EV_BLUR) return 58;
     free_shell();
 
-    // 4c. A missing a11y object is not destroyed, and headless focus stays true.
+    // 4c. Headless focus stays true.
     if (!reset_shell()) return 60;
     g_s.kind = UI_SURFACE_HEADLESS;
-    g_s.a11y = NULL;
     r = blood_ui_adopt(g_adopt_host);
     if (r != g_adopt_host) return 61;
-    if (g_bad_order != 0 || g_a11y_destroy_calls != 0 || g_post_next_calls != 1 || g_wake_calls != 1) return 62;
+    if (g_bad_order != 0 || g_post_next_calls != 1 || g_wake_calls != 1) return 62;
     if (g_s.tail != 2u || g_s.inbox[0].kind != EV_RESIZE || g_s.inbox[1].kind != EV_FOCUS) return 63;
     free_shell();
 
