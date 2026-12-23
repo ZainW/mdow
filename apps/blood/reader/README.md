@@ -14,7 +14,7 @@ let page = reader.Page {
     matches, current        // find's, when its bar is open on this pane
     copied, zoomed          // the block just copied, the picture open large
 }
-v.scope("reader", |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v => reader.document(doc, page, p, mut v) }
+v.scope("doc", |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v => reader.document(doc, page, p, mut v) }
 ```
 
 `document` works out the column itself. A document that can't be read is `reader.error(kind, path, home, page, p, mut v)`,

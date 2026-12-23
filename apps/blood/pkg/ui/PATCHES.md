@@ -178,8 +178,8 @@ containers still scroll only vertically: `kit` moves the tab strip and wide code
 Wayland is the one Linux target. The X11 backend still compiles and keeps the pointer patch above;
 nothing below was added to it.
 
-The four protocols here are `wayland-scanner` 1.26 output in `linux/third_party/`, and their code
-is compiled into `wayland_linux.c`, their one user, not `protocols_linux.c`: the vendored tests
+The protocols here are `wayland-scanner` 1.26 output in `linux/third_party/`, and the code of all but
+`xdg-shell` and `xdg-decoration` is compiled into `wayland_linux.c`, their one user, not `protocols_linux.c`: the vendored tests
 link the shell with a fixed list of files, so a protocol that needed its own would break them.
 Each is used only when its headers are there and the compositor offers it.
 
@@ -232,7 +232,7 @@ and malformed entries. The text clipboard still uses its own selection and MIME 
 ## The focus ring's look (`slab/slab.blood`, `gpu/encode.blood`, `step.blood`)
 
 The engine draws the keyboard's focus ring itself: the theme's text at 0.8, 1.5 points wide,
-standing 2 points off the control. Mdow's is 2 points of its accent, 1 point off, and nothing in a
+standing 2 points off the control. Mdow's is 2 points of its accent, 2 points off, and nothing in a
 `Style` could say so. `Scene.set_focus_ring(color, width, outset)` sets the ring for a scene
 (`kit.focus_ring` calls it); a scene that never calls it draws the ring it always did. The ring
 reaches at most the 4 points every focused quad reserves (it was 3.5).
@@ -450,7 +450,8 @@ The shared Wayland wait includes the other windows' drop pipes and activation de
 A message that came while a spring faded something in started a transition to the opacity of that
 moment. Frames the spring asks for start no tracks, so that opacity was the last one shown: Mdow's
 sidebar stayed at nine tenths when the window lost the keyboard on the way. `Tracks.follow_opacity`
-sends such a transition on to what the style says now.
+sends such a transition on to what the style says now, when what it says has just changed: a fade on
+its way elsewhere goes on.
 
 ## A picture that flies (`gpu/encode.blood`, `slab/motion.blood`)
 
@@ -492,7 +493,7 @@ An enlarged picture zooms under a pinch, and the host didn't pass one on.
 ## The tests
 
 `tools/test.sh pkg/ui` runs the vendored suite (plain `blood test` can't link or load it here; the
-script says why). It passes: 1,281 of 1,281. Five tests failed on Linux before the kit's patches. Each was either the host
+script says why). All of it passes. Five tests failed on Linux before the kit's patches. Each was either the host
 being wrong, which is fixed, or a test asking for something no Linux machine has, which is changed
 and says so where it was changed:
 

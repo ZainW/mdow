@@ -29,7 +29,8 @@ priv const DIAGRAMS: u64 = 64
 pub fn LoadedDoc.keep_diagram(mut d: LoadedDoc, move l: reader.diagram.Laid) {
     if d.diagrams.any({ k => k.of == l.of && k.src == l.src }) { return }
     d.diagrams.retain { k => k.of.palette == l.of.palette }
-    if d.diagrams.len() >= DIAGRAMS { let _ = try d.diagrams.remove(0) }
+    let spare = d.diagrams.len() >= DIAGRAMS
+    d.diagrams.retain { _ => !std.mem.replace(mut spare, false) }
     d.diagrams.push(move l)
 }
 

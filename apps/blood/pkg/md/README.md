@@ -1,5 +1,7 @@
 # md
 
+This is Blood 0.0.19's README. `bmd`, the command it speaks of, isn't in this copy.
+
 `md` renders Markdown to HTML or a terminal. Both renderers use the same block and inline
 parser. The package is pure Blood (`caps: []`); the [bmd command](../../apps/bmd) owns file
 and terminal I/O.

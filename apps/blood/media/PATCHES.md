@@ -40,7 +40,7 @@ are). `rune::text::measure_lines` is a function the caller passes (`Line`).
 ## rune-image `ico.rs`, `bmp.rs` → `media/icon.blood` (MIT)
 
 The choice of an icon's entry, its mask and its refusals are Rune's. Bitmaps are read here only
-in the form icons use: Windows' header, uncompressed, at 1, 4, 8, 24 or 32 bits.
+in the form icons use: Windows' header, at 1, 4, 8, 24 or 32 bits, uncompressed or (at 4 and 8) run-length coded.
 
 ## Mrow `data/images_motion.blood` → `media/motion.blood`
 
