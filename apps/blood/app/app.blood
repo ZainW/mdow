@@ -229,6 +229,8 @@ pub struct App {
     pub split_drag: kit.SplitDrag = kit.SplitDrag.new()
     pub caret: mdow.frame.Caret = mdow.frame.Caret {}
     pub toasts: kit.Toasts = kit.Toasts.new()
+    /// Someone looks at it: it has the focus, or it's drawn for a test or a capture.
+    pub watched: bool = false
     pub popup: Option<mdow.popups.Popup> = .None
     /// The picture open large, and how far it's zoomed and panned.
     pub zoomed: Option<reader.Zoomed> = .None
@@ -447,7 +449,8 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         if now >= at { s.tip_due = .None; changed = true } else { tx.wake_at(at) }
     }
     // A message waits for the window to be looked at.
-    s.toasts.apply(.Page { visible: s.focused || g.headless, now: nanoseconds(now) })
+    s.watched = s.focused || g.headless
+    s.toasts.apply(.Page { visible: s.watched, now: nanoseconds(now) })
     if s.toasts.poll(nanoseconds(now)) { changed = true }
     if s.toasts.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
     if std.mem.replace(mut s.reveal_find, false) { s.reveal_match() }

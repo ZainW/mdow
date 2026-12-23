@@ -989,3 +989,27 @@ fn Rig.offered(r: Rig) -> Vec<str> {
     if r.state().popup is .Some(p) { for i in p.menu.items { if !i.id.is_empty() { out.push(i.id.clone()) } } }
     out
 }
+
+test "the_caret_of_a_field_blinks_until_something_is_typed" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        r.press(.Char { ch: 'f' }, ui.Mods { cmd: true })
+        r.settle_down(3)
+        assert !r.state().caret.out
+        r.frame(0.55)
+        assert r.state().caret.out
+        r.input(.Commit { text: "t" })
+        r.frame(TURN)
+        r.frame(TURN)
+        assert !r.state().caret.out
+        r.frame(0.55)
+        r.frame(TURN)
+        assert r.state().caret.out
+        r.frame(0.5)
+        assert !r.state().caret.out
+    }
+}

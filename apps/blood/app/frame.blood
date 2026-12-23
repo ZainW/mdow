@@ -123,7 +123,7 @@ pub fn blink<M>(mut s: mdow.App, w: ui.Scene<M>, still: bool, now: f64, mut tx: 
     }
     if at != s.caret.at { s.caret = Caret { at, since: now } }
     let gone = now - s.caret.since
-    if at.is_none() || still || !s.focused || gone >= BLINK_REST { s.caret.out = false } else {
+    if at.is_none() || still || !s.watched || gone >= BLINK_REST { s.caret.out = false } else {
         let turns = std.f64.floor(gone / BLINK + 0.001)
         s.caret.out = turns.to_u64() % 2 == 1
         tx.wake_at(s.caret.since + (turns + 1.0) * BLINK)
