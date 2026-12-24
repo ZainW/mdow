@@ -53,7 +53,7 @@ Pushing the tag starts `.github/workflows/release.yml`. It builds all three apps
 - `Mdow-X.Y.Z-Linux-x64.AppImage`, built by `linux.yml`
 - `SHA256SUMS.txt`, covering all three
 
-The download page finds the files by these names, so change `apps/web/src/lib/github-releases.ts` with them. Do not `gh release create` by hand.
+The download page finds the files by these names, so change `apps/web/src/lib/download-links.ts` with them. Do not `gh release create` by hand.
 
 ## 6. Website
 
@@ -64,7 +64,7 @@ Confirm a new build for the bump commit succeeds, then check:
 - https://mdow.wania.app/changelog
 - https://mdow.wania.app/changelog/rss.xml
 
-The download page reads GitHub `releases/latest`, so it stays on the previous version until CI publishes.
+The download links follow GitHub's `releases/latest`, so they stay on the previous version until CI publishes.
 
 ## 7. Wait until it is actually out
 

@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { PLATFORM_SCRIPT } from './download-links'
+import { downloadUrl, PLATFORM_SCRIPT, SYSTEMS } from './download-links'
 
 function platformFor(userAgent: string, maxTouchPoints = 0): string | undefined {
   vi.stubGlobal('navigator', { userAgent, maxTouchPoints })
@@ -41,5 +43,19 @@ describe('PLATFORM_SCRIPT', () => {
 
   it('leaves other systems unset', () => {
     expect(platformFor('Mozilla/5.0 (X11; CrOS x86_64 14541.0.0)')).toBeUndefined()
+  })
+})
+
+describe('downloadUrl', () => {
+  const workflow = readFileSync(
+    join(__dirname, '../../../../.github/workflows/release.yml'),
+    'utf8',
+  )
+  const published = workflow.match(/FILES=\(([^)]*)\)/)?.[1] ?? ''
+
+  it.each(SYSTEMS)('links straight to the file the release has for $label', ({ id }) => {
+    const [base, file] = downloadUrl('$VERSION', id).split(/\/(?=[^/]*$)/)
+    expect(base).toBe('https://github.com/ZainW/mdow/releases/download/v$VERSION')
+    expect(published).toContain(`"${file}"`)
   })
 })

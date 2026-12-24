@@ -1,4 +1,4 @@
-import type { ReleaseInfo } from './github-releases'
+import { RELEASES_URL } from './site'
 
 export type PlatformId = 'mac' | 'windows' | 'linux'
 
@@ -10,11 +10,14 @@ export const SYSTEMS: { id: PlatformId; label: string; needs: string }[] = [
   { id: 'linux', label: 'Linux', needs: 'x64, glibc 2.39 or newer' },
 ]
 
-export function assetFor(release: ReleaseInfo | null, id: PlatformId): string | null {
-  if (!release) return null
-  return {
-    mac: release.assets.mac,
-    windows: release.assets.windows,
-    linux: release.assets.appImage,
-  }[id]
+/** The names .github/workflows/release.yml gives the files. */
+const FILES: Record<PlatformId, (version: string) => string> = {
+  mac: (version) => `Mdow-${version}-macOS-Apple-Silicon.zip`,
+  windows: (version) => `Mdow-${version}-Windows-x64-Setup.exe`,
+  linux: (version) => `Mdow-${version}-Linux-x64.AppImage`,
+}
+
+/** The file itself, so following it starts the download. */
+export function downloadUrl(version: string, id: PlatformId): string {
+  return `${RELEASES_URL}/download/v${version}/${FILES[id](version)}`
 }

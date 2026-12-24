@@ -1,19 +1,18 @@
-import { useEffect, useState } from 'react'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 import { setResponseHeader } from '@tanstack/react-start/server'
-import { assetFor, SYSTEMS, type PlatformId } from '~/lib/download-links'
-import { fetchLatestRelease } from '~/lib/github-releases'
+import { downloadUrl, SYSTEMS, type PlatformId } from '~/lib/download-links'
+import { latestRelease } from '~/lib/latest-release'
 import { formatReleaseDate, versionAnchor } from '~/lib/release-format'
 import { canonical, seo } from '~/lib/seo'
 import { GITHUB_URL, RELEASES_URL } from '~/lib/site'
 
 const loadDownloadData = createServerFn({ method: 'GET' }).handler(async () => {
-  const release = await fetchLatestRelease()
+  const { release, confirmed } = await latestRelease()
 
   setResponseHeader(
     'Cache-Control',
-    release ? 'public, max-age=600, s-maxage=600' : 'public, max-age=30, s-maxage=30',
+    confirmed ? 'public, max-age=600, s-maxage=600' : 'public, max-age=30, s-maxage=30',
   )
 
   return { release }
@@ -40,100 +39,53 @@ const HOW: Record<PlatformId, string> = {
   linux: 'It’s an AppImage. Make it executable, then run it.',
 }
 
-const REASONS = ['I want to', 'I have to', 'I was cc’d', 'I already said “looks good”']
+const FORMAT: Record<PlatformId, string> = {
+  mac: 'Download .zip',
+  windows: 'Download .exe',
+  linux: 'Download .AppImage',
+}
 
 function DownloadPage() {
   const { release } = Route.useLoaderData()
-  const [system, setSystem] = useState<PlatformId | null>(null)
-  const [issued, setIssued] = useState(false)
-
-  // CSS ticks the visitor's system from the first paint. This makes it a real choice.
-  useEffect(() => {
-    const { platform } = document.documentElement.dataset
-    if (platform !== 'mobile') setSystem(SYSTEMS.find((s) => s.id === platform)?.id ?? 'mac')
-  }, [])
 
   return (
-    <div className="requisition-page">
-      <div className="requisition">
-        <header>
-          <h1>Request to read a document</h1>
-          <p>
-            {release && (
-              <>
-                <Link to="/changelog" hash={versionAnchor(`v${release.version}`)}>
-                  Form MD-{release.version}
-                </Link>
-                <br />
-                {formatReleaseDate(release.publishedAt)}
-                <br />
-              </>
-            )}
-            Fee: none
-          </p>
-        </header>
-        <fieldset data-untouched={system ? undefined : ''}>
-          <legend>1. Your computer</legend>
-          {SYSTEMS.map((s) => (
-            <label key={s.id}>
-              <input
-                type="radio"
-                name="system"
-                value={s.id}
-                checked={system === s.id}
-                onChange={() => {
-                  setSystem(s.id)
-                  setIssued(false)
-                }}
-              />
-              <span>
-                <strong>{s.label}</strong> {s.needs}
-              </span>
-            </label>
-          ))}
-        </fieldset>
-        <fieldset>
-          <legend>2. Reason for reading</legend>
-          {REASONS.map((reason, i) => (
-            <label key={reason}>
-              <input type="checkbox" defaultChecked={i === REASONS.length - 1} />
-              <span>{reason}</span>
-            </label>
-          ))}
-        </fieldset>
-        <div className="requisition-blank">
-          <p>3. Name, email address, company size</p>
-          <p>This section intentionally left blank.</p>
-          <span className="stamp" data-down={issued ? '' : undefined} aria-hidden>
-            Issued
-          </span>
-        </div>
-        <footer>
-          {SYSTEMS.map((s) => (
-            <div
-              key={s.id}
-              data-for={system ? undefined : s.id}
-              hidden={!!system && system !== s.id}
-            >
-              <a
-                href={assetFor(release, s.id) ?? RELEASES_URL}
-                className="button"
-                onClick={() => setIssued(true)}
-              >
-                Download for {s.label}
-              </a>
-              <p>{HOW[s.id]}</p>
-            </div>
-          ))}
-          {!system && (
-            <p data-for="mobile">
-              Mdow runs on Mac, Windows and Linux. Open this page on your computer to download it.
+    <div className="wrap get">
+      <h1>Download Mdow</h1>
+      <p className="get-version">
+        Version {release.version}
+        {release.date && `, ${formatReleaseDate(release.date, 'long')}`}.{' '}
+        <Link to="/changelog" hash={versionAnchor(`v${release.version}`)}>
+          What’s new
+        </Link>
+      </p>
+      <div className="get-yours">
+        {SYSTEMS.map((s) => (
+          <div key={s.id} data-for={s.id}>
+            <a href={downloadUrl(release.version, s.id)} className="button">
+              Download for {s.label}
+            </a>
+            <p>
+              For {s.needs}. {HOW[s.id]}
             </p>
-          )}
-        </footer>
+          </div>
+        ))}
+        <p data-for="mobile">
+          Mdow runs on Mac, Windows and Linux. Open this page on your computer to download it.
+        </p>
       </div>
-      <p className="requisition-notes">
-        Mdow doesn’t update itself yet, so come back here for the next one. There’s an{' '}
+      <h2>Every system</h2>
+      <ul>
+        {SYSTEMS.map((s) => (
+          <li key={s.id}>
+            <a href={downloadUrl(release.version, s.id)}>
+              <strong>{s.label}</strong> <span>{s.needs}</span> <span>{FORMAT[s.id]}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+      <p className="get-notes">
+        Free and open source. Mdow doesn’t update itself yet, so come back here for the next one.
+        There’s an{' '}
         <Link to="/docs/$" params={{ _splat: 'installation' }}>
           installation guide
         </Link>

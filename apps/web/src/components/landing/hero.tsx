@@ -1,8 +1,8 @@
-import type { ReleaseInfo } from '~/lib/github-releases'
+import type { ReleaseInfo } from '~/lib/latest-release'
 import { Download } from './download'
 import { Pile } from './pile'
 
-export function Hero({ release }: { release: ReleaseInfo | null }) {
+export function Hero({ release }: { release: ReleaseInfo }) {
   return (
     <section className="hero">
       <h1>
