@@ -499,19 +499,7 @@ pub fn spawn(waker: rune::Waker) -> Handle {
     let id = NEXT_LISTENER.fetch_add(1, Ordering::Relaxed);
     let epoch = Arc::new(AtomicU64::new(0));
     runtime().listeners.push((id, tx.clone(), waker.clone()));
-    let actor = Actor {
-        me: tx.clone(),
-        out,
-        waker,
-        epoch: epoch.clone(),
-        chat: 0,
-        active: None,
-        turn: None,
-        pending: HashSet::new(),
-        next_generation: 1,
-        acp: None,
-        acp_turns: 0,
-    };
+    let actor = Actor::new(tx.clone(), out, waker, epoch.clone());
     std::thread::Builder::new()
         .name("mdow-companion".into())
         .spawn(move || actor.run(rx))
@@ -574,6 +562,27 @@ fn now_ms() -> f64 {
 }
 
 impl Actor {
+    fn new(
+        me: Sender<Cmd>,
+        out: Sender<(u64, Msg)>,
+        waker: rune::Waker,
+        epoch: Arc<AtomicU64>,
+    ) -> Actor {
+        Actor {
+            me,
+            out,
+            waker,
+            epoch,
+            chat: 0,
+            active: None,
+            turn: None,
+            pending: HashSet::new(),
+            next_generation: 1,
+            acp: None,
+            acp_turns: 0,
+        }
+    }
+
     fn run(mut self, rx: Receiver<Cmd>) {
         while let Ok(cmd) = rx.recv() {
             if let Cmd::Send { epoch, .. } | Cmd::Stop { epoch } | Cmd::NewChat { epoch } = &cmd {
@@ -642,24 +651,12 @@ impl Actor {
                     }
                 }
                 Cmd::StreamFailed { generation, error } => {
-                    if self.active.as_ref().map(|a| a.generation) != Some(generation) {
-                        continue;
-                    }
-                    // Nothing of this session arrives any more, so the next question starts another.
-                    self.close_session();
-                    if self.turn.is_some() {
-                        self.emit(Msg::Update(Update::Error(error)));
-                        self.set_turn(None);
+                    if self.active.as_ref().map(|a| a.generation) == Some(generation) {
+                        self.lose_session(&error);
                     }
                 }
                 Cmd::ServerStopped => {
-                    self.close_session();
-                    if self.turn.is_some() {
-                        self.emit(Msg::Update(Update::Error(
-                            "OpenCode stopped. Send your message again to restart it.".into(),
-                        )));
-                        self.set_turn(None);
-                    }
+                    self.lose_session("OpenCode stopped. Send your message again to restart it.")
                 }
                 Cmd::Shutdown => {
                     if self.turn.is_some() {
@@ -812,6 +809,16 @@ impl Actor {
             self.close_session();
         }
         opened
+    }
+
+    /// Nothing of the OpenCode session arrives any more: its turn fails, and the next question
+    /// starts another. A turn of another agent isn't OpenCode's to end.
+    fn lose_session(&mut self, why: &str) {
+        self.close_session();
+        if self.turn.is_some() && self.acp.is_none() {
+            self.emit(Msg::Update(Update::Error(why.into())));
+            self.set_turn(None);
+        }
     }
 
     fn close_session(&mut self) {
@@ -1315,6 +1322,39 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_opencode_session_is_let_go_and_ends_only_its_own_turn() {
+        let (me, _rx) = mpsc::channel();
+        let (out, told) = mpsc::channel();
+        let mut a = Actor::new(me, out, Arc::new(|| {}), Arc::default());
+        let turn = || Some(Turn { message_id: "m".into(), prompted_at: 0.0, started: true });
+        a.active = Some(ActiveSession {
+            id: "s".into(),
+            directory: "/d".into(),
+            translator: Translator::new("s", "/d"),
+            generation: 1,
+            cancel: Arc::default(),
+        });
+        a.set_turn(turn());
+        a.lose_session("Gone.");
+        assert!(a.active.is_none() && a.turn.is_none(), "the next question starts another");
+        assert!(matches!(told.try_recv(), Ok((0, Msg::Update(Update::Error(e)))) if e == "Gone."));
+
+        a.acp = Some(AcpSession {
+            agent: Agent::Claude,
+            id: "c".into(),
+            directory: "/d".into(),
+            translator: acp::Translator::new("/d"),
+            reviews: HashMap::new(),
+            options: Vec::new(),
+            instructed: true,
+        });
+        a.set_turn(turn());
+        a.lose_session("Gone.");
+        assert!(a.turn.is_some() && told.try_recv().is_err(), "Claude writes on");
+        a.set_turn(None);
+    }
 
     /// Runs a real turn against the installed `opencode`: start the server, ask for an edit,
     /// accept it, and stop the server when the window goes.
