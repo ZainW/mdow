@@ -12,11 +12,13 @@ priv fn exchange(fd: std.os.Fd, child: std.sys.IoChild) needs { std.sys.Net, std
     assert request.contains("Authorization: Bearer test-credential-only\r\n")
     assert request.contains("Notion-Version: $VERSION\r\n")
     assert request.contains("Content-Type: application/json\r\n")
-    let args = std.sys.Fs.read_text("/proc/${child.pid()}/cmdline")?
-    assert args.contains("--config\0-\0")
-    assert !args.contains("test-credential-only") && !args.contains("private text")
-    let env = std.sys.Fs.read_text("/proc/${child.pid()}/environ")?
-    assert !env.contains("test-credential-only")
+    if std.os.target() is .Linux {
+        let args = std.sys.Fs.read_text("/proc/${child.pid()}/cmdline")?
+        assert args.contains("--config\0-\0")
+        assert !args.contains("test-credential-only") && !args.contains("private text")
+        let env = std.sys.Fs.read_text("/proc/${child.pid()}/environ")?
+        assert !env.contains("test-credential-only")
+    }
     std.sys.Net.send(fd, "HTTP/1.1 302 Found\r\nRetry-After: 13\r\nLocation: /elsewhere\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}")?
 }
 
@@ -28,6 +30,7 @@ test "curl sends the token on stdin and refuses redirects" {
         let child = start_curl("test-credential-only", "/v1/search", .Some(r#"{"query":"private text"}"#), .Some(port))?
         let sent: Option<()> = try {
             let fd = std.sys.Net.accept(listener)?
+            let _ = try std.sys.Net.set_nonblocking(fd, false)
             let result: Option<()> = try exchange(fd, child)
             std.sys.Net.close_quiet(move fd)
             if result.is_none() { fail std.sys.io(.Invalid, "request") }

@@ -14,7 +14,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mu
         }
         .Details(id) => s.toggle_details(pane, id)
         .Picture(row, index) => s.open_picture(reader.Zoomed { pane, row, index }, mut tx)
-        .Menu(code, at) => mdow.popups.reader(mut s, code, at)
+        .Menu(code, at) => mdow.popups.reader(g, mut s, code, at)
         .TryAgain => s.run(mut g, .ReloadPane(pane), mut tx)
         .ConnectNotion => s.run(mut g, .ConnectNotion, mut tx)
         .OpenInNotion => if s.document(pane) is .Some(d) && g.notion.page_id(d.path) is .Some(id) {

@@ -291,7 +291,8 @@ test "a drawing finds a family in either personal fonts directory on demand" {
             let path = std.path.join(home, dir)
             let env = std.sys.EnvMap.from([("HOME", home.clone())])?
             provide { std.sys.Env.Fixed(env) } {
-                assert !std.text.from_utf8_lossy(lettered(svg)).contains("<path")
+                // A Mac has Times New Roman for a family nobody knows.
+                if std.os.target() is .Linux { assert !std.text.from_utf8_lossy(lettered(svg)).contains("<path") }
                 std.sys.Fs.make_dir_all(path)?
                 std.sys.Fs.write(std.path.join(path, "Harbour-Regular.ttf"), font)?
                 assert std.text.from_utf8_lossy(lettered(svg)).contains("<path")

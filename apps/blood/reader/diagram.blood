@@ -68,6 +68,16 @@ pub fn scene(c: reader.blocks.Ctx, src: str, width: f32, mut v: ui.View<reader.M
     if made is .Ok(s) { .Some(s) } else { .None }
 }
 
+/// The words of a diagram on a page to print: how much room they take, and their lines.
+pub fn set<Msg>(run: diagrams.Run, mut v: ui.View<Msg>) -> media.export.Set {
+    let looks = code_of(run.code, 1.0, look.Palette.get(false).text)
+    let laid = kit.lay(mut v, run.text, looks, type_of(run.font, 1.0), kit.Wrap { width: run.max_width ?? 1.0e9 })
+    media.export.Set {
+        size: diagrams.Size { width: laid.width, height: laid.height() }
+        lines: [media.export.Line { start: r.from, end: r.to, baseline: r.base } for r in laid.rows]
+    }
+}
+
 /// The most marks in one canvas: Blood drops a canvas's triangles past 128 without a word.
 priv const MARKS: u64 = 128
 

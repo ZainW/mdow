@@ -29,6 +29,20 @@ pub fn App.open_document(mut s: App, mut g: Shared, pane: u64, path: str, anchor
     if anchor is .Some(anchor) { s.scroll_to_anchor(id, anchor) }
 }
 
+/// Opens a link pressed in the HTML page in `pane`: a document here, anything else in its app.
+fn App.open_url_from_page(mut s: App, mut g: Shared, pane: u64, url: str, new_tab: bool, mut tx: Tx) needs { std.sys.Fs } {
+    if !url.starts_with("file://") { tx.open_url(url); return }
+    let rest = url[7..].clone()
+    let anchor: Option<str> = .None
+    if (try rest.find("#")) is .Ok(hash) {
+        anchor = .Some(doc.percent_decode(rest[hash + 1..].clone()))
+        rest = rest[..hash].clone()
+    }
+    let path = doc.percent_decode(data.files.file_url_path(rest))
+    if data.files.is_document(path) { s.open_document(mut g, pane, path, anchor, new_tab) }
+    else if data.files.exists(path) { tx.push(.Launch(data.platform.open_with_default_app(path))) }
+}
+
 /// `App.open_document` in the pane in front.
 pub fn App.open_in_front(mut s: App, mut g: Shared, path: str, new_tab: bool) needs { std.sys.Fs } {
     let pane = s.here().id
@@ -281,7 +295,7 @@ pub fn App.can_go(s: App, forward: bool) -> bool {
 /// ↑ and ↓ in the document in front.
 pub fn App.scroll_document(mut s: App, by: f32) -> bool {
     let .Some(d) = s.here().doc else { return false }
-    if d.error.is_some() { return false }
+    if d.html || d.error.is_some() { return false }
     let id = s.here().id
     let moved = false
     let _ = s.pane_mut(id) { mut p => moved = p.list.step_by(by) }
@@ -291,7 +305,7 @@ pub fn App.scroll_document(mut s: App, by: f32) -> bool {
 /// Does with the document in front what a key would do on it. Whether there's one.
 fn App.scroll_document_with(mut s: App, move act: kit.RowsAct) -> bool {
     let .Some(d) = s.here().doc else { return false }
-    if d.error.is_some() { return false }
+    if d.html || d.error.is_some() { return false }
     let id = s.here().id
     let held: Option<kit.RowsAct> = .Some(move act)
     let _ = s.pane_mut(id) { mut p => if held.take() is .Some(a) { p.list.apply(move a) } }

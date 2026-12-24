@@ -18,6 +18,11 @@ pub fn open_hit(mut g: mdow.Shared, mut s: mdow.App, path: str, ordinal: u64, ne
     s.find_unvisited = false
     s.find = .Some(mdow.FindState { query: kit.TextEdit.new(query), pane: s.here().id, current: .Some(ordinal) })
     s.refresh_find()
+    if s.front_is_html() {
+        // The page loads in its own time, and takes the match once it's there.
+        if s.here().path() is .Some(p) { s.web.reveal = .Some(mdow.Reveal { pane: s.here().id, path: p.to_owned(), query, ordinal }) }
+        return
+    }
     s.reveal_find = true
 }
 

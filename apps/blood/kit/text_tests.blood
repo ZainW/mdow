@@ -118,6 +118,8 @@ test "what a font lacks comes from Inter, in whole cells in code" {
     provide { ui.WindowHost } {
         // Charter's own arrow, and Inter's.
         if laid("→", [], body(), kit.Wrap { width: 200.0 }) is .Some(l) { assert std.f32.abs(l.width - 16.0) < 0.1 }
+        // CoreText takes it from the Mac's own fonts, as wide as it is there.
+        if std.os.target() is .MacOs { return }
         if laid("⇧", [], body(), kit.Wrap { width: 200.0 }) is .Some(l) { assert std.f32.abs(l.width - 16.42) < 0.1 }
         if laid("⇧", [], kit.code(14.0), kit.Wrap { width: 200.0 }) is .Some(l) { assert std.f32.abs(l.width - 8.4) < 0.1 }
     }
@@ -171,6 +173,25 @@ test "the machine's own fonts have all the document's looks" {
         assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", "SF Pro Text, system-ui, Inter Variable", "SystemMono")
         assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", "No Such Family, Charter", "Geist Mono")
         assert !kit.set_reading_fonts(mut sh, "kit/assets/fonts", "No Such Family", "Geist Mono")
+    }
+}
+
+test "a Mac has each font Settings names" {
+    provide { ui.WindowHost } {
+        if !(std.os.target() is .MacOs) || ui.host_capabilities().is_empty() { return }
+        let sh = ui.Window.open(40.0, 30.0, "fonts", .Light, .Headless {})
+        defer sh.close()
+        assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+        let wide = Set.new<str>()
+        for body in ["Charter", "Inter", "system-ui", "New York", "Georgia", "Avenir Next"] {
+            assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", body, "Geist Mono")
+            assert wide.insert("${sh.measure_text("Harbour field guide", 16.0, kit.FACE_READING, "")}")
+        }
+        let marks = Set.new<str>()
+        for code in ["Geist Mono", "monospace", "Menlo", "Monaco"] {
+            assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", "Charter", code)
+            assert marks.insert("${sh.font_metrics(14.0, kit.FACE_CODE)}")
+        }
     }
 }
 
@@ -289,7 +310,8 @@ fn darker(px: buf<u8>, n: u64) -> f64 {
 
 test "a line's letters are whole however close its lines are" {
     provide { ui.WindowHost } {
-        if ui.host_capabilities().is_empty() { return }
+        // A Mac's window cuts a label to its line, and none here stands that close.
+        if ui.host_capabilities().is_empty() || std.os.target() is .MacOs { return }
         for (size, tall) in [(13.0f32, 13.0f32), (11.0f32, 11.0f32), (11.0f32, 12.0f32)] {
             let (close, wide) = (ink_of(Close { text: "Ågj", size, tall }), ink_of(Close { text: "Ågj", size, tall: tall * 2.0 }))
             assert wide > 0.0 && std.f64.abs(close / wide - 1.0) < 0.02

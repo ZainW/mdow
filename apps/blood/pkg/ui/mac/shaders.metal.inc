@@ -1,7 +1,7 @@
 // Owned Metal shaders for ui (libs/ui/mac/shaders.metal.inc):
 // - Instanced 80-byte QuadInst: continuous squircle corners, crisp 1px borders,
 //   Wallace analytical Gaussian box shadows (polynomial erf), rounded clip, Jimenez dither.
-// - Instanced 32-byte GlyphInst: CoreText R8 4-subpixel-bin atlas with linear-premultiplied blend,
+// - Instanced 32-byte GlyphInst: CoreText R8 atlas, a bitmap for each place in a pixel,
 //   a run in motion moved between pixels by its fractional origin, and BGRA8
 //   icon/symbol/emoji atlas (icon_fs, sRGB-premultiplied decoded in-shader) sharing glyph_vs.
 // - Instanced 64-byte StrokeInst: quadratic Bézier and circle-arc distance fields, an arc-length
@@ -33,6 +33,29 @@ struct QuadFOut {
     float4 color [[color(0), index(0)]];
     float4 mask  [[color(0), index(1)]];
 };
+
+static inline float txb_srgb_encode(float l) {
+    return (l <= 0.0031308f) ? (l * 12.92f) : (1.055f * pow(max(l, 0.0031308f), 1.0f / 2.4f) - 0.055f);
+}
+
+static inline float txb_srgb_decode(float c) {
+    return (c <= 0.04045f) ? (c / 12.92f) : pow(max(c + 0.055f, 0.09545f) / 1.055f, 2.4f);
+}
+
+// The top bit of the frame's number: the window lays one colour over another in sRGB, as CSS does,
+// into a target that holds encoded values (ui_metal_set_blend_srgb).
+static inline bool blends_srgb(constant FrameUniforms &u) {
+    return (u.frame_ix & 0x80000000u) != 0u;
+}
+
+// A premultiplied linear colour as it is blended: itself in linear light, and encoded (still
+// premultiplied) where the window blends in sRGB. Everything a fragment mixes after this is mixed
+// in the space the target blends in.
+static inline float4 blend_in(constant FrameUniforms &u, float4 c) {
+    if (!blends_srgb(u) || c.a <= 0.0f) return c;
+    float3 s = c.rgb / c.a;
+    return float4(float3(txb_srgb_encode(s.r), txb_srgb_encode(s.g), txb_srgb_encode(s.b)) * c.a, c.a);
+}
 
 static inline QuadFOut quad_over(float4 c) {
     return QuadFOut { c, float4(0.0f, 0.0f, 0.0f, c.a) };
@@ -201,8 +224,10 @@ static inline float ign_dither(float2 pixel_pos) {
 
 // Scale linear-space IGN dither by the local inverse sRGB OETF derivative (dL/dE) so noise
 // stays within +-0.5 sRGB LSB across the ramp instead of amplifying by 12.92x near black.
-static inline float3 ign_dither_srgb(float2 pixel_pos, float4 premul) {
+static inline float3 ign_dither_srgb(constant FrameUniforms &u, float2 pixel_pos, float4 premul) {
     float d = ign_dither(pixel_pos);
+    // Already encoded: a step is the same size all the way up the ramp.
+    if (blends_srgb(u)) return max(premul.rgb + d * premul.a, float3(0.0f));
     float3 unpre = premul.rgb / max(premul.a, 1e-6f);
     float3 slope = clamp(2.27488f * pow(max(unpre, float3(0.0031308f)), float3(7.0f / 12.0f)),
                          float3(1.0f / 12.92f), float3(1.0f));
@@ -249,6 +274,9 @@ fragment QuadFOut quad_fs(
     device const QuadInst &q = quads[in.iid];
     float2 pt = frag_pt(in.pos, u.viewport_pt, target_px, u.scale);
     float aa = 0.5f / max(u.scale, 1.0f);
+    // The fill and second ink as they are blended (encoded where the window blends in sRGB).
+    float4 paint = blend_in(u, float4(q.fill));
+    float4 ink2 = blend_in(u, float4(q.second_ink));
     // Per-instance clip: bit 5 (UI_FLAG_CLIP_INDEX) selects clips[flags >> 16] (rounded);
     // otherwise q.clip is an inline AABB where all-zero is none and zero-area hides the quad.
     float clip_cov = 1.0f;
@@ -282,7 +310,7 @@ fragment QuadFOut quad_fs(
     if (q.kind == 1u) {
         float vc = fill_cov * clip_cov;
         if (vc <= 0.0005f) discard_fragment();
-        return QuadFOut { float4(q.fill) * vc, float4(0.0f, 0.0f, 0.0f, vc) };
+        return QuadFOut { paint * vc, float4(0.0f, 0.0f, 0.0f, vc) };
     }
 
     // Radial Gaussian glow (kind 4): rect = center/half-extents, fill = peak premul linear sRGB, shadow.x = sigma.
@@ -295,9 +323,9 @@ fragment QuadFOut quad_fs(
         float k = 0.5f / (sigma * sigma);
         float edge = exp(-k);
         float fall = clamp((exp(-k * d2) - edge) / max(1.0f - edge, 1e-5f), 0.0f, 1.0f) * (1.0f - d2);
-        float4 out_col = float4(q.fill) * (fall * clip_cov);
+        float4 out_col = paint * (fall * clip_cov);
         if (out_col.a <= 0.0005f) discard_fragment();
-        out_col.rgb = ign_dither_srgb(in.pos.xy, out_col);
+        out_col.rgb = ign_dither_srgb(u, in.pos.xy, out_col);
         return quad_over(out_col);
     }
 
@@ -326,14 +354,14 @@ fragment QuadFOut quad_fs(
 
         // The highlight takes the rim's hue at full brightness: white when the rim is neutral.
         float3 hi_tint = float3(1.0f);
-        if (float(q.second_ink.w) > 0.0005f) {
-            float3 unpre = clamp(float3(q.second_ink.rgb) / max(float(q.second_ink.w), 0.0005f), float3(0.0f), float3(1.0f));
+        if (ink2.a > 0.0005f) {
+            float3 unpre = clamp(ink2.rgb / max(ink2.a, 0.0005f), float3(0.0f), float3(1.0f));
             float mx = max(max(unpre.r, unpre.g), max(unpre.b, 0.001f));
             hi_tint = unpre / mx;
         }
 
         float ny = clamp((pt.y - q.rect.y) / max(q.rect.w, 1.0f), 0.0f, 1.0f);
-        float4 out_col = float4(q.fill) * fill_cov;
+        float4 out_col = paint * fill_cov;
         if (wash > 0.0005f) {
             float sheen = exp(-ny * 5.2f) * wash * fill_cov;
             out_col.rgb += hi_tint * sheen;
@@ -350,11 +378,11 @@ fragment QuadFOut quad_fs(
         }
         float inner_cov = clamp(0.5f - (d + bw) / (2.0f * aa), 0.0f, 1.0f);
         float ring = clamp(fill_cov - inner_cov, 0.0f, 1.0f);
-        if (ring > 0.0005f && float(q.second_ink.w) > 0.0005f) {
+        if (ring > 0.0005f && ink2.a > 0.0005f) {
             float rim_w = (q.kind == 3u)
                 ? (0.30f + 0.85f * top_light)
                 : (0.45f + 0.55f * top_light + 0.25f * bot_bounce + top_sheen * (0.35f * diag_tl + 0.22f * diag_br));
-            float4 bc = float4(q.second_ink) * (ring * rim_w);
+            float4 bc = ink2 * (ring * rim_w);
             // Optional chromatic prism dispersion packed in border.w when QUAD_FROST (bit 4) is unset.
             if ((q.flags & 16u) == 0u && float(q.border.w) > 0.0005f) {
                 float prism = float(q.border.w) * ring * (0.35f + 0.65f * (diag_tl + diag_br));
@@ -365,7 +393,7 @@ fragment QuadFOut quad_fs(
         }
         out_col *= clip_cov;
         if (out_col.a <= 0.0005f) discard_fragment();
-        out_col.rgb = ign_dither_srgb(in.pos.xy, out_col);
+        out_col.rgb = ign_dither_srgb(u, in.pos.xy, out_col);
         return quad_over(out_col);
     }
 
@@ -376,7 +404,7 @@ fragment QuadFOut quad_fs(
         float t = (float(q.shadow.x) > 0.5f)
             ? clamp((pt.y - q.rect.y) / max(q.rect.w, 1.0f), 0.0f, 1.0f)
             : clamp((pt.x - q.rect.x) / max(q.rect.z, 1.0f), 0.0f, 1.0f);
-        float4 grad = mix(float4(q.fill), float4(q.second_ink), t);
+        float4 grad = mix(paint, ink2, t);
         float bw = float(q.border.x);
         float rim_a = float(q.shadow.y);
         float ra = 0.0f;
@@ -388,7 +416,7 @@ fragment QuadFOut quad_fs(
         float4 out_col = float4(ra, ra, ra, ra) + grad * max(fill_cov - ra, 0.0f);
         out_col *= clip_cov;
         if (out_col.a <= 0.0005f) discard_fragment();
-        out_col.rgb = ign_dither_srgb(in.pos.xy, out_col);
+        out_col.rgb = ign_dither_srgb(u, in.pos.xy, out_col);
         return quad_over(out_col);
     }
 
@@ -408,20 +436,20 @@ fragment QuadFOut quad_fs(
     //    so outer AA is never double-counted, then composite once over the shadow.
     float4 bc = float4(0.0f);
     float bw = float(q.border.x);
-    if (bw > 0.01f && float(q.second_ink.w) > 0.001f) {
+    if (bw > 0.01f && ink2.a > 0.001f) {
         float inner_d = d + bw;
         float inner_cov = clamp(0.5f - inner_d / (2.0f * aa), 0.0f, 1.0f);
         float ring = clamp(fill_cov - inner_cov, 0.0f, 1.0f);
-        bc = float4(q.second_ink) * ring;
+        bc = ink2 * ring;
     }
-    float4 quad_col = bc + float4(q.fill) * max(fill_cov - bc.a, 0.0f);
+    float4 quad_col = bc + paint * max(fill_cov - bc.a, 0.0f);
     out_col = quad_col + out_col * (1.0f - clamp(quad_col.a, 0.0f, 1.0f));
 
     out_col *= clip_cov;
     if (out_col.a <= 0.0005f) discard_fragment();
     // A constant fill has no ramp to band; dither only where the shadow ramp is visible.
     if (has_shadow && quad_col.a < 1.0f) {
-        out_col.rgb = ign_dither_srgb(in.pos.xy, out_col);
+        out_col.rgb = ign_dither_srgb(u, in.pos.xy, out_col);
     }
     return quad_over(out_col);
 }
@@ -478,10 +506,10 @@ fragment float4 tri_fs(
     float wc = cross2(e0, pt - t.a) / area2;
     float3 w = max(float3(wa, 1.0f - wa - wc, wc), float3(0.0f));
     w /= max(w.x + w.y + w.z, 1e-6f);
-    float4 col = (float4(t.ink_a) * w.x + float4(t.ink_b) * w.y + float4(t.ink_c) * w.z) * cov;
+    float4 col = blend_in(u, float4(t.ink_a) * w.x + float4(t.ink_b) * w.y + float4(t.ink_c) * w.z) * cov;
     if (col.a <= 0.0005f) discard_fragment();
     if (!(all(t.ink_a == t.ink_b) && all(t.ink_a == t.ink_c))) {
-        col.rgb = ign_dither_srgb(in.pos.xy, col);
+        col.rgb = ign_dither_srgb(u, in.pos.xy, col);
     }
     return col;
 }
@@ -520,15 +548,15 @@ vertex GlyphVOut glyph_vs(
     out.clip_ix = g.clip_ix;
     out.frac = frac;
     out.size = sz;
+    // A width below zero: the run is drawn larger or smaller than it is set, so its bitmap is
+    // stretched over the quad and sampled between texels.
+    if (sz.x < 0.0f) {
+        out.pt = (g.pos + o * abs(sz)) / max(u.scale, 1e-4f);
+        out.pos = float4(to_ndc_pt(out.pt, u.viewport_pt), 0.0f, 1.0f);
+        out.uv = uv0 + o * uvs;
+        out.frac = float2(-1.0f);
+    }
     return out;
-}
-
-static inline float txb_srgb_encode(float l) {
-    return (l <= 0.0031308f) ? (l * 12.92f) : (1.055f * pow(max(l, 0.0031308f), 1.0f / 2.4f) - 0.055f);
-}
-
-static inline float txb_srgb_decode(float c) {
-    return (c <= 0.04045f) ? (c / 12.92f) : pow(max(c + 0.055f, 0.09545f) / 1.055f, 2.4f);
 }
 
 static inline float txb_srgb_cov(float a, float ink_lin, float ink_srgb, float bg_srgb) {
@@ -562,7 +590,8 @@ fragment float4 glyph_fs(
 ) {
     float coverage_scale = 1.0f;
     // Bits 0..15 select one of MAX_CLIPS (0xFFFF = none); bits 16..29 carry a 14-bit vertical
-    // edge feather in 1/64 pt; bits 30..31 carry backdrop polarity (0/3 auto, 1 light, 2 dark).
+    // edge feather in 1/64 pt; bits 30..31 carry backdrop polarity (0 auto, 1 light, 2 dark), or 3
+    // for a colour glyph, whose texture is its own premultiplied sRGB pixels.
     uint pol = in.clip_ix >> 30;
     uint slot = in.clip_ix & 0xFFFFu;
     if (slot < 16384u) {
@@ -580,8 +609,21 @@ fragment float4 glyph_fs(
         }
     }
     constexpr sampler s(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
+    constexpr sampler between(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+    if (pol == 3u) {
+        // An emoji: drawn at the run's opacity, and blended as it stands where the window blends in sRGB.
+        float4 px = in.frac.x < 0.0f ? atlas.sample(between, in.uv) : atlas.sample(s, in.uv);
+        if (px.a <= 0.002f) discard_fragment();
+        float shown = float(in.color.a) * coverage_scale;
+        if (blends_srgb(u)) return px * shown;
+        float3 own = px.rgb / px.a;
+        return float4(float3(txb_srgb_decode(own.r), txb_srgb_decode(own.g), txb_srgb_decode(own.b)) * px.a, px.a) * shown;
+    }
     float cov = atlas.sample(s, in.uv).r;
-    if (in.frac.x > 0.0f || in.frac.y > 0.0f) {
+    if (in.frac.x < 0.0f) {
+        // The atlas has one empty texel between glyphs, which is as far as this reaches.
+        cov = atlas.sample(between, in.uv).r;
+    } else if (in.frac.x > 0.0f || in.frac.y > 0.0f) {
         // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
         // own texel and the ones to the left and above, weighted by frac: the bitmap moved by a
         // fraction of a pixel. A texel outside the glyph's own bitmap counts as empty, whatever
@@ -596,6 +638,9 @@ fragment float4 glyph_fs(
         cov = mix(mix(c00, c10, in.frac.x), mix(c01, c11, in.frac.x), in.frac.y);
     }
     if (cov <= 0.002f) discard_fragment();
+    // CoreGraphics has already made the strokes as heavy as this ink wants them, and lays its
+    // coverage down as it is.
+    if (blends_srgb(u)) return blend_in(u, float4(in.color)) * (cov * coverage_scale);
     // Unpremultiply the linear run colour to judge polarity, then apply polarity-aware coverage.
     float4 lin = float4(in.color);
     float alpha = max(lin.a, 1e-6f);
@@ -627,9 +672,10 @@ fragment float4 icon_fs(
     if (tex.a <= 0.002f) discard_fragment();
     float4 tint = float4(in.color);
     if (tint.a > 0.001f) {
-        return tint * (tex.a * clip_cov);
+        return blend_in(u, tint) * (tex.a * clip_cov);
     }
     float op = tint.a < -0.001f ? -tint.a : 1.0f;
+    if (blends_srgb(u)) return tex * (op * clip_cov);
     float3 sr = clamp(tex.rgb / tex.a, float3(0.0f), float3(1.0f));
     float3 lin = float3(txb_srgb_decode(sr.r), txb_srgb_decode(sr.g), txb_srgb_decode(sr.b)) * tex.a;
     return float4(lin, tex.a) * (op * clip_cov);
@@ -860,12 +906,12 @@ fragment float4 stroke_fs(
         float duty = float(s.meta.y) / 255.0f;
         if (fract(t * len / period) > duty) discard_fragment();
     }
-    float4 ink = float4(s.ink);
+    float4 ink = blend_in(u, float4(s.ink));
     float a = ink.a * cov * fade;
     if (a <= 0.0005f) discard_fragment();
     float4 out_col = float4(ink.rgb * cov * fade, a);
     if (feather > 0.01f) {
-        out_col.rgb = ign_dither_srgb(in.pos.xy, out_col);
+        out_col.rgb = ign_dither_srgb(u, in.pos.xy, out_col);
     }
     return out_col;
 }
@@ -918,7 +964,7 @@ fragment float4 image_fs(
     constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     float4 c = tex.sample(s, in.uv);
     float4 pm = (texels & 1u) != 0u ? c : float4(c.rgb * c.a, c.a);
-    float4 out_col = pm * float4(m.tint) * clip_cov;
+    float4 out_col = blend_in(u, pm * float4(m.tint)) * clip_cov;
     if (out_col.a <= 0.0005f) discard_fragment();
     return out_col;
 }

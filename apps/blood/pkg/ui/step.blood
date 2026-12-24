@@ -682,6 +682,7 @@ priv fn prepare_build_view<Msg>(mut w: Scene<Msg>) -> bool {
         w.members.apply_blocks(mut w.slab.v.decl)
         w.redrew_same = ui.engine.same_decl(w.slab.v.decl, w.draft.decl)
         w.bind_messages()
+        post_told(mut w)
         false
     } else {
         w.slab.v.take_memo(mut w.draft)
@@ -730,13 +731,16 @@ fn step_end_draw<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind) {
     // `prepare_build_view` put the one shown there, wherever this one was drawn.
     w.redrew_same = ui.engine.same_decl(w.slab.v.decl, w.draft.decl)
     w.bind_messages()
-    // What the draw told (`View.tell`) is due at once, by the way timers are.
-    if !w.slab.v.told.is_empty() {
-        let told = move w.slab.v.told
-        w.slab.v.told = []
-        for msg in move told { w.later.push(ui.engine.Later<Msg> { due_ns: w.now_ns, msg: move msg }) }
-    }
+    post_told(mut w)
     finalize_build_phase(mut w, kind)
+}
+
+/// What the draw told (`View.tell`) is due at once, by the way timers are.
+priv fn post_told<Msg>(mut w: Scene<Msg>) {
+    if w.slab.v.told.is_empty() { return }
+    let told = move w.slab.v.told
+    w.slab.v.told = []
+    for msg in move told { w.later.push(ui.engine.Later<Msg> { due_ns: w.now_ns, msg: move msg }) }
 }
 
 fn begin_draft<Msg>(mut w: Scene<Msg>) {

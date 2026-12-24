@@ -6,7 +6,7 @@ namespace mdow.popups
 pub enum About {
     Heading(str)
     /// The document: the code block under the pointer, and the text selected.
-    Reader { code: Option<str>, selected: Option<str> }
+    Reader { code: Option<str>, selected: Option<str>, at: ui.Rect }
     /// Words of the companion's: the link under the pointer, and what's selected.
     Words { link: str, selected: str }
     /// A file in the sidebar, whether from Recents, and its page's address if it's Notion's.
@@ -25,16 +25,32 @@ pub struct Popup {
 fn item(id: str, title: str) -> kit.PopupItem { kit.PopupItem.new(id, title) }
 
 /// The document's context menu, at the pointer: copying the selection or the code block under it.
-pub fn reader(mut s: mdow.App, code: Option<str>, at: ui.Rect) {
+pub fn reader(g: mdow.Shared, mut s: mdow.App, code: Option<str>, at: ui.Rect) {
     let selected: Option<str> = if data.space.trim(s.selection.text()).is_empty() { .None } else { .Some(s.selection.text().to_owned()) }
     let menu = kit.PopupMenu.at(at.x, at.y)
     if code.is_some() { menu.push(item("code", "Copy Code Block")) }
     if selected.is_some() {
         menu.push(item("copy", "Copy"))
+        // The dictionary is the Mac's, and so is the voice.
+        if data.platform.MAC { menu.push(item("lookup", "Look Up “${short(data.space.trim(selected ?? ""))}”")) }
         menu.push(item("google", "Search with Google"))
     }
     menu.push(item("all", "Select All"))
-    s.popup = .Some(Popup { menu: move menu, about: .Reader { code: code.clone(), selected: move selected } })
+    if data.platform.MAC {
+        menu.push(kit.PopupItem.line())
+        menu.push(if g.speaking { item("stop", "Stop Speaking") } else { item("speak", "Start Speaking") })
+    }
+    s.popup = .Some(Popup { menu: move menu, about: .Reader { code: code.clone(), selected: move selected, at } })
+}
+
+/// The first of `text`, for a menu: 24 letters at the most.
+priv fn short(text: str) -> str {
+    let at: u64 = 0
+    for _ in 0..24 {
+        if at >= text.len() { return text.clone() }
+        at += std.text.decode_char(text, at).len
+    }
+    if at >= text.len() { text.clone() } else { "${text[..at]}…" }
 }
 
 /// The menu of words in the companion: the link under the pointer, and copying the selection.
@@ -82,9 +98,15 @@ pub fn more(g: mdow.Shared, mut s: mdow.App, at: ui.Rect) {
         menu.push(item("finder", data.platform.SHOW_IN_FILES))
         menu.push(item("copy", "Copy Path"))
     }
+    if data.platform.MAC { menu.push(item("share", "Share…")) }
     menu.push(kit.PopupItem.line())
     menu.push(item("split", if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" }))
     menu.push(item("reload", "Reload"))
+    if data.platform.MAC {
+        menu.push(kit.PopupItem.line())
+        menu.push(item("pdf", "Export as PDF…"))
+        menu.push(item("print", "Print…"))
+    }
     s.popup = .Some(Popup { menu: move menu, about: .More })
 }
 
@@ -94,7 +116,10 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
     let .Some(id) = id else { return }
     match move popup.about {
         .Heading(link) => if id == "link" { tx.copy_text(move link) }
-        .Reader { code, selected } => match id {
+        .Reader { code, selected, at } => match id {
+            "lookup" => if selected is .Some(t) { tx.push(.Mac(.LookUp(data.space.trim(t), at.x, at.y))) }
+            "speak" => s.run(mut g, .StartSpeaking, mut tx)
+            "stop" => s.run(mut g, .StopSpeaking, mut tx)
             "code" => if code is .Some(c) { tx.copy_text(c.clone()) }
             "copy" => if selected is .Some(t) { tx.copy_text(t.clone()) }
             "google" => if selected is .Some(t) {
@@ -126,6 +151,9 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, id: Option<str>, mut tx: mdow
             "copy" => s.run(mut g, .CopyPath, mut tx)
             "reload" => s.run(mut g, .Reload, mut tx)
             "split" => s.run(mut g, .ToggleSplit, mut tx)
+            "share" => s.run(mut g, .Share, mut tx)
+            "pdf" => s.run(mut g, .ExportPdf, mut tx)
+            "print" => s.run(mut g, .Print, mut tx)
             _ => {}
         }
         .Other(menu) => { let _ = mdow.companion_view.picked(mut g, mut s, menu, id, mut tx) }

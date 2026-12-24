@@ -210,7 +210,34 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             s.themes = .None
             s.prefs = g.prefs.update { mut p => p.appearance = if dark { .Light } else { .Dark } }
         }
-        .FullScreen => {}
+        .FullScreen => tx.push(.Mac(.FullScreen))
+        .Print => if s.here().doc is .Some(d) && d.error.is_none() { tx.push(.Mac(.Print(.None))) }
+        .ExportPdf => {
+            let .Some(d) = s.here().doc else { return }
+            if d.error.is_some() { return }
+            let name = data.files.display_name(d.path)
+            if (try name.rfind(".")) is .Ok(dot) && dot > 0 { name = name[..dot].clone() }
+            let folder = data.paths.parent(d.path) ?? ""
+            if g.notion.title(d.path) is .Some(title) {
+                name = title.replace("/", "-").replace("\\", "-").replace(":", "-")
+                folder = ""
+            }
+            tx.push(.Mac(.SavePdf { folder, name: "$name.pdf" }))
+        }
+        .PageSetup => tx.push(.Mac(.PageSetup))
+        .Share => if s.here().path() is .Some(p) {
+            let what = p.to_owned()
+            if s.notion_page(g) is .Some(id) { what = notion.page_url(id) }
+            tx.push(.Mac(.Share(move what, mdow.frame.more_button(s))))
+        }
+        .StartSpeaking => {
+            // The selection, else the whole document.
+            let text = s.selection.text().to_owned()
+            if data.space.trim(text).is_empty() { text = if s.here().doc is .Some(d) { reader.plain_text(d.doc) } else { "" } }
+            if !text.is_empty() { tx.push(.Mac(.Speak(move text))) }
+        }
+        .StopSpeaking => tx.push(.Mac(.Hush))
+        .OpenUrl(pane, url, new_tab) => s.open_url_from_page(mut g, pane, url, new_tab, mut tx)
         .Back => s.history(g, false, mut tx)
         .Forward => s.history(g, true, mut tx)
         .PreviousHeading => s.heading_step(false)
@@ -274,6 +301,7 @@ priv fn App.reload_pane(mut s: App, mut g: Shared, id: u64) needs { std.sys.Fs }
     let fresh = reader.LoadedDoc.load(path, s.id())
     if s.place_of(id) is .Some((ti, pi)) {
         let old = std.mem.take(mut s.tabs[ti].panes[pi].doc)
+        if fresh.html && fresh.error.is_none() { s.web.reload.push(id) }
         s.tabs[ti].panes[pi].doc = .Some(fresh.keeping(move old))
     }
     s.hold_place(id)
@@ -300,6 +328,11 @@ pub fn App.on_key(mut s: App, mut g: Shared, key: ui.KeyIn, mut tx: Tx) -> bool 
     let mods = mdow.menu.chord_mods(tx.mods)
     let plain = !mods.shift && !mods.opt && !mods.ctrl
     if key is .Char { ch: 'a' } && mods.cmd && plain && !s.covered() { return mdow.companion_view.select_all(mut s) || s.select_all() }
+    // A field with the keyboard has copied what's selected in it already.
+    if key is .Char { ch: 'c' | 'x' } && mods.cmd && plain && !s.covered() && !s.selection.text().is_empty() {
+        tx.copy_text(s.selection.text().to_owned())
+        return true
+    }
     if key is .Escape {
         if std.mem.take(mut s.zoomed) is .Some(z) { tx.focus_when_shown(z.id(), tx.focus_visible) }
         else if s.sheet.is_some() { s.sheet = .None }

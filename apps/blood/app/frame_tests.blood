@@ -84,6 +84,8 @@ test "the_header_stays_clear_of_the_windows_own_buttons" {
         sidebar_fixture(dir.path())?
         let r = shell_rig([dir.join("README.md")?])?
         defer r.close()
+        r.update { mut _, mut s, mut _ => s.controls = Controls {} }
+        r.frame(TURN)
         // Three buttons, 46 points each, at the end, and then room at the start.
         let (left, more) = (r.settings_rect("sidebar-toggle").x, r.settings_rect("more"))
         let right = more.x + more.w
@@ -986,10 +988,10 @@ fn Rig.right_click(mut r: Rig, x: f32, y: f32) needs { ui.WindowHost, std.sys.Fs
     r.frame(TURN)
 }
 
-/// What the menu that's open offers.
+/// What the menu that's open offers, without what only a Mac has.
 fn Rig.offered(r: Rig) -> Vec<str> {
     let out: Vec<str> = []
-    if r.state().popup is .Some(p) { for i in p.menu.items { if !i.id.is_empty() { out.push(i.id.clone()) } } }
+    if r.state().popup is .Some(p) { for i in p.menu.items { if !i.id.is_empty() && i.id != "lookup" && i.id != "speak" && i.id != "share" { out.push(i.id.clone()) } } }
     out
 }
 

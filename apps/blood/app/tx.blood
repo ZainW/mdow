@@ -24,6 +24,8 @@ pub enum Effect {
     CloseWindow
     Quit
     WakeAt(f64)
+    /// Something only a Mac does.
+    Mac(mdow.mac.Ask)
 }
 
 /// What a handler does to its window and the system beyond the app's state: Rune's `Tx`, by its

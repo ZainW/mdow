@@ -5,7 +5,7 @@ pub const EV_FILE_DROP: u32 = 20u32
 
 namespace ui
 
-/// Drains all completed Wayland file drops for this window. The host queues `EV_FILE_DROP`
+/// Drains all completed Wayland and AppKit file drops for this window. The host queues `EV_FILE_DROP`
 /// when a transfer completes; other platforms return an empty vector.
 pub fn Window.take_drop(mut sh: ui.Window) -> Vec<str> needs { ui.WindowHost } {
     take_drop_at(sh.host_handle())
@@ -13,7 +13,7 @@ pub fn Window.take_drop(mut sh: ui.Window) -> Vec<str> needs { ui.WindowHost } {
 
 /// As `Window.take_drop` for an application loop that keeps a native handle.
 pub fn take_drop_at(host: u64) -> Vec<str> needs { ui.WindowHost } {
-    if std.os.target() is .Linux && host != 0u64 {
+    if (std.os.target() is .Linux || std.os.target() is .MacOs) && host != 0u64 {
         provide { std.mem.Arena } {
             let empty: [u8] = std.slice.new<u8>(0, 0)
             let n = ui.WindowHost.take_drop(host, mut empty)

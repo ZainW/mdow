@@ -53,6 +53,15 @@ pub enum Cmd {
     Settings
     Shortcuts
     JumpToSelection
+    /// These are the Mac's: WebKit makes the pages, and the system has the voice and the Share menu.
+    ExportPdf
+    PageSetup
+    Print
+    Share
+    StartSpeaking
+    StopSpeaking
+    /// A link pressed in an HTML page: the pane, the address, and whether for a new tab.
+    OpenUrl(u64, str, bool)
 }
 
 fn Cmd.reaches_past_a_layer(c: Cmd) -> bool {

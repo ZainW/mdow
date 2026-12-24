@@ -73,6 +73,34 @@ uint64_t   ui_mac_a11y_node_count(UiMacA11y *a);
 void       ui_mac_a11y_detach(UiMacA11y *a);
 void       ui_mac_a11y_destroy(UiMacA11y *a);
 
+// One report for rune.log, or stderr without a listener: a code and a line (shell_mac.m).
+void ui_mac_diagnostic(const char *code, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+// What Mdow asks of the Mac beyond its windows (desk_mac.m, web_mac.m). A program that never calls
+// blood_mac_start keeps the toolkit's own menus, quit and reopen.
+bool ui_mac_desk_running(void);
+void ui_mac_desk_reopened(void);
+void ui_mac_desk_quit(void);
+void ui_mac_desk_launched(void);
+// Ends the wait for the next event, from any thread.
+void ui_shell_wake(void);
+// Finishes launching the app, as opening the first window does.
+void ui_shell_launch(void);
+// The NSWindow, its NSView and how much larger than its points the interface is drawn (shell_mac.m).
+void *ui_shell_window(uint64_t host);
+void *ui_shell_view(uint64_t host);
+double ui_shell_scale_of(void *view);
+#ifdef __OBJC__
+@class NSMenu, NSEvent, NSURL, NSString;
+void ui_shell_own_menus(NSMenu *bar, NSMenu *edit);
+// Whether a key goes to the window before the menu bar.
+bool ui_mac_desk_leaves_key(NSEvent *e);
+void ui_mac_desk_open(NSArray<NSURL *> *urls);
+// Something for the app: a letter for its kind, and its words.
+void ui_mac_happened(char kind, NSArray<NSString *> *words);
+NSString *ui_mac_str(const uint8_t *bytes, uint64_t len);
+#endif
+
 // Metal renderer internal C interface (metal_mac.m -> shell_mac.m).
 typedef struct UiMetal UiMetal;
 UiMetal *ui_metal_create(void *ca_metal_layer_or_null, uint32_t width_pt, uint32_t height_pt, float scale, bool headless);
@@ -102,6 +130,14 @@ uint64_t ui_metal_render_frame(
     const ImageInst *images, uint32_t image_count, const ClipRect *clips, uint32_t clip_count,
     float sidebar_w_pt, uint32_t flags
 );
+// What a slot past every face says to `blood_ui_font` and `blood_ui_measure_text`: not a face, but
+// how the window blends (`ui.FACE_HOOKS`), and where words end (`ui.WORDS_FACE`).
+#define UI_FACE_HOOKS 0x100000000uLL
+#define UI_FACE_WORDS 254u
+bool     ui_metal_set_blend_srgb(UiMetal *m, bool on);
+bool     ui_metal_measure_probe(UiMetal *m, const uint8_t *text, uint64_t len, float size, uint32_t face, float *out);
+bool     ui_metal_measure_box(UiMetal *m, const uint8_t *text, uint64_t len, float size, uint32_t face, float *out);
+float    ui_metal_measure_words(const uint8_t *text, uint64_t len, uint32_t part);
 bool     ui_metal_register_face(UiMetal *m, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
 bool     ui_metal_set_face_features(UiMetal *m, uint32_t face, const uint8_t *spec, uint64_t spec_len);
 uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, float size, uint64_t face, const uint64_t *bytes, uint64_t count, float *out, uint64_t cap);

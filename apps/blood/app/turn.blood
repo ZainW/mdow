@@ -2,7 +2,7 @@ namespace mdow
 
 /// Reads back what each window's new frame drew, and moves its page on: a scroll on its way asks for
 /// another frame here.
-priv fn measure(mut r: ui.app.Runner<u64, Event>, mut g: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn measure(mut r: ui.app.Runner<u64, Event>, mut g: Desk) needs { mdow.mac.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     for i in 0..g.windows.len() {
         let key = g.windows[i].key
         let .Some(ix) = r.find_slot(key) else { continue }
@@ -12,8 +12,11 @@ priv fn measure(mut r: ui.app.Runner<u64, Event>, mut g: Desk) needs { std.sys.F
         if key == mdow.windows.MAIN { g.perf.frame(g.windows[i]) }
         if r.take_slot(ix) is .Some(slot) {
             let again = mdow.pages.drawn(mut g.shared, mut g.windows[i], mut slot.session.scene)
+            mdow.mac.pages(g.shared, mut g.windows[i], slot.session.scene, slot.sh.host_handle())
             r.restore_slot(ix, move slot)
             if again { r.invalidate(key) }
+            // What had to wait for an element may find it in this frame, and nothing else need wake the loop.
+            if g.effects.any({ e => e.0 == key }) { r.wake_now() }
         }
     }
 }
@@ -21,7 +24,7 @@ priv fn measure(mut r: ui.app.Runner<u64, Event>, mut g: Desk) needs { std.sys.F
 /// Gives windows that just opened Mdow's fonts, before anything is drawn or measured in them, and
 /// the first one the desktop's light or dark. False
 /// when a file couldn't be read.
-priv fn dress(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Channel<Option<desktop.Look>>) -> bool needs { ui.WindowHost, std.sys.Clock } {
+priv fn dress(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Channel<Option<desktop.Look>>) -> bool needs { ui.WindowHost, mdow.mac.Host, std.sys.Clock } {
     if g.asked {
         g.asked = false
         if looks.recv_timeout(DARK_NS) is .Ok(said) { g.told = g.shared.suit(said) }
@@ -34,6 +37,7 @@ priv fn dress(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Cha
         let _ = r.with_window(s.key) { sh => ok = kit.register_fonts(mut sh, g.shared.fonts, g.icons) }
         if !ok { g.fontless = true; return false }
         s.dressed = true
+        mdow.mac.settle(r.window_handle(s.key), s.key)
         s.faces = Faces {}
     }
     true
@@ -42,7 +46,7 @@ priv fn dress(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Cha
 /// `ui.app.Runner.next`, except that a handler may touch the outside world. Rust's handlers read
 /// a document the moment it's opened, so the frame that answers a click already shows it; the
 /// toolkit's own loop only takes handlers that can't.
-fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Channel<Option<desktop.Look>>) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Channel<Option<desktop.Look>>) -> bool needs { ui.WindowHost, mdow.mac.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if r.should_exit() { return false }
     let clean = false
     defer { if !clean { r.abort_turn() } }

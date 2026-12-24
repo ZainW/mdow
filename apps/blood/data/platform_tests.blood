@@ -77,6 +77,11 @@ test "every shortcut the app lists is one" {
 test "settings and data have folders of their own" {
     let env = std.sys.EnvMap.from([("HOME", "/home/me"), ("XDG_CONFIG_HOME", "/cfg"), ("XDG_DATA_HOME", "not/a/full/path")])?
     provide { std.sys.Env.Fixed(env) } {
+        if MAC {
+            assert settings_file() == "/home/me/Library/Application Support/Mdow Blood/settings.json"
+            assert data_dir() == "/home/me/Library/Application Support/Mdow Blood"
+            return
+        }
         assert settings_file() == "/cfg/mdow-blood/settings.json"
         assert data_dir() == "/home/me/.local/share/mdow-blood"
     }
@@ -107,7 +112,10 @@ test "a helper is started, or said not to be there, and isn't waited out" {
         watcher.set(move late_only, Set.new<str>())
         assert run("sh", ["-c", "sleep 3; touch \"$0\"", late.clone()])
         assert !data.paths.exists(late)
-        assert watcher.wait(10_000)
+        if MAC {
+            // There the desk watches, not this.
+            for _ in 0..100 { if !data.paths.exists(late) { std.sys.Clock.sleep(std.time.millis(100)) } }
+        } else { assert watcher.wait(10_000) }
         assert data.paths.exists(late)
     }
 }

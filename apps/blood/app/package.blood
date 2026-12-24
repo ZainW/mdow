@@ -2,7 +2,7 @@
 Package {
     name: "mdow"
     entry: "mdow.main"
-    ffi: .Some { value: Ffi { symbols: ["blood_ui_post_event", "blood_ui_set_app_id", "blood_ui_app_takes_quit_key", "blood_ui_cardless", "blood_ui_paint_apart", "blood_ui_warm_up", "blood_ui_interface_setting", "blood_ui_trim_memory"] } }
+    ffi: .Some { value: Ffi { symbols: ["blood_ui_post_event", "blood_ui_set_app_id", "blood_ui_app_takes_quit_key", "blood_ui_cardless", "blood_ui_paint_apart", "blood_ui_warm_up", "blood_ui_interface_setting", "blood_ui_trim_memory", "blood_ui_begin_move", "blood_ui_toggle_fullscreen", "blood_mac_*"] } }
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [

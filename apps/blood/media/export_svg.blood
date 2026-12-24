@@ -11,6 +11,9 @@ namespace media.export
 @derive(Copy)
 pub struct Line { pub start: u64, pub end: u64, pub baseline: f32 }
 
+/// Words as a window sets them.
+pub struct Set { pub size: diagrams.Size, pub lines: Vec<Line> }
+
 /// The padding of the card a framed diagram sits on.
 priv const CARD_PAD: f32 = 16.0
 

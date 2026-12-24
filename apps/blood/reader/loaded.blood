@@ -6,6 +6,9 @@ pub struct LoadedDoc {
     pub doc: doc.Doc = doc.Doc {}
     /// Gaps above each row, in units of the body size.
     pub gaps: Vec<f64> = []
+    /// An HTML file, shown by WebKit as the page itself. Without WebKit it's read as a document:
+    /// turned into markdown and drawn like any other.
+    pub html: bool = false
     pub error: Option<data.files.ErrorKind> = .None
     /// Bumped on every reload, so rows rebuild.
     pub version: u64
@@ -43,6 +46,7 @@ pub fn modified(path: str) -> Option<i64> needs { std.sys.Fs } {
 pub fn LoadedDoc.load(path: str, version: u64) -> LoadedDoc needs { std.sys.Fs } {
     let full = data.files.normalize(path)
     let d = LoadedDoc { modified: modified(full), path: full, version }
+    d.html = data.platform.MAC && data.files.is_html(d.path)
     let text = try { data.files.read_document(d.path)? } catch {
         data.files.Unread { kind } => {
             d.error = .Some(kind)

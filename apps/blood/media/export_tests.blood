@@ -14,9 +14,9 @@ priv fn rows(run: diagrams.Run) -> Vec<Line> {
     out
 }
 
-priv fn page(text: str, path: str, title: str) -> str needs { std.sys.Fs } {
+priv fn page(text: str, path: str, title: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let d = doc.parse_markdown(text, path)
-    html(d, title, "Charter", diagrams.Style.light(), { run => diagrams.fixed(run) }, { run => rows(run) })
+    html(d, title, "Charter", diagrams.Style.light(), { run => Set { size: diagrams.fixed(run), lines: rows(run) } })
 }
 
 test "documents_become_pages" {

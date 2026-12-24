@@ -571,3 +571,24 @@ included from `wayland_linux.c`.
   SPIR-V made from `shaders.wgsl.inc` ahead of time (`pkg/shaders`). `bgpu` allocates on Blood's heap, so the nine
   functions that reach it through the host lost `@budget(max_heap_allocs: 0)`. `gpu_names` keeps the linker from
   dropping what C calls.
+
+## The Mac's host (`mac/`)
+
+- `metal_mac.m`, `shaders.metal.inc` and its built library are the ones made for Mrow in Blood: fonts from files, with
+  their weight, slant and features, and colour emoji. `#italic` and `#fallback` are read from a font's name here too.
+- `ui_metal_measure_box` answers `View.font_box`, `font_routes` and `route_box`, as the Linux host does. Without it text
+  stood too high in its line.
+- `shell_mac.m` has the calls Mdow makes beside the toolkit's own (`Wake` in `app/run.blood`).
+- `desk_mac.m` and `web_mac.m` are Mdow's own (`PORTING.md`, "Platforms"). While they run, the app's menu bar takes the
+  toolkit's place (`ui_shell_own_menus`), keys go to the menus inside Edit too, and AppKit doesn't save windows.
+- A press isn't passed on to AppKit (`mouseDown:`): the title bar lies under the view, and moved the window by any press.
+- The next window gets the keyboard when the one that had it closes or hides (`pass_keyboard_on`).
+- `blood_ui_field_offsets` answers `View.bidi_levels` with ICU's levels, from `libicucore`. A run the app has sorted right
+  to left (alignment 3) is drawn that way, signs mirrored and its last space at the left.
+- The accessibility tree is built from the first time something looks inside a window (`looked_inside`), as `set_heard`
+  does it on Linux.
+
+## Any host
+
+- What `View.tell` says in a draw between two inputs is kept when the frame takes that draw as its own (`post_told` in
+  `step.blood`). It was lost, or came with the next event.

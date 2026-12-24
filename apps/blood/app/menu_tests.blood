@@ -9,6 +9,8 @@ test "every listed shortcut is one" {
 test "the website lists every shortcut as the app spells it" {
     provide { std.sys.Host } {
         let text = std.sys.Fs.read_text("../web/content/docs/shortcuts.md") ?? ""
+        // A copy of the app by itself, as a Mac is given to build, has no website beside it.
+        if text.is_empty() && !(try std.sys.Fs.exists("../web")).ok().unwrap_or(false) { return }
         assert !text.is_empty()
         let listed: Vec<str> = []
         for line in text.replace("\\\\", "\\").split("\n") {
@@ -35,4 +37,25 @@ test "the website lists every shortcut as the app spells it" {
         }
         assert missing.is_empty()
     }
+}
+
+test "recents_with_one_name_show_their_folders" {
+    let items = recent_items(["/a/README.md", "/b/README.md", "/b/notes.md"], "/home/me")
+    assert [i.title.clone() for i in items] == ["README.md — /a", "README.md — /b", "notes.md", "", "Clear Recents"]
+    // Nothing to clear.
+    assert recent_items([], "/home/me")[0].greyed
+}
+
+test "every_shortcut_belongs_to_one_item" {
+    let keys: Vec<str> = []
+    let ids: Vec<str> = []
+    for i in items(["/a/README.md", "/b/README.md"], .Wide, true, "/home/me") {
+        if i.cmd.is_none() { continue }
+        assert !ids.contains(i.id())
+        ids.push(i.id())
+        if i.keys.is_empty() { continue }
+        assert !keys.contains(i.keys)
+        keys.push(i.keys.clone())
+    }
+    assert keys.contains("mod+f") && keys.contains("mod+comma")
 }

@@ -63,7 +63,8 @@ pub struct Door {
 /// Takes the name for this process, or hands `args` to the one that has it.
 pub fn claim(args: [str], cwd: str) -> Claim
     needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
-    let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    // A Mac's folder for passing things is the user's own too, and goes when they log out.
+    let dir = std.sys.Env.var(if data.platform.MAC { "TMPDIR" } else { "XDG_RUNTIME_DIR" }) ?? ""
     if !dir.starts_with("/") { return .First(.None) }
     let path = "$dir/mdow-blood.sock"
     let .Ok(lock) = try std.sys.Fs.open("$dir/mdow-blood.lock", .ReadWriteCreateNoFollow) else { return .First(.None) }

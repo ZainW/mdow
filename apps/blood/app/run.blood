@@ -7,11 +7,11 @@ priv const BLINK: str = "blink"
 /// How many frames focus or a scroll waits for what it names to be drawn.
 const PATIENCE: u64 = 4
 
-priv fn size_of(s: App) -> ((f32, f32), (f32, f32)) {
+priv fn size_of(s: App, usual: (f32, f32)) -> ((f32, f32), (f32, f32)) {
     match s.panel {
         .Some(.Settings) => ((560.0, 680.0), (500.0, 360.0))
         .Some(.Shortcuts) => ((480.0, 640.0), (420.0, 360.0))
-        .None => (WINDOW, (640.0, 420.0))
+        .None => (usual, (640.0, 420.0))
     }
 }
 
@@ -24,11 +24,12 @@ pub struct Link { window: u64, url: str, until: u64 }
 /// The windows there should be, and when to wake next.
 fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
     for s in d.windows {
-        if s.hidden { continue }
+        // The main window is only hidden: the workers wake the loop through it.
+        if s.hidden && s.key != mdow.windows.MAIN { continue }
         let key = s.key
-        let ((w, h), (min_w, min_h)) = size_of(s)
+        let ((w, h), (min_w, min_h)) = size_of(s, d.size)
         sh.window_with(key, s.window_title(), ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(ui.app.Size.new(min_w, min_h)) }
+            kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(ui.app.Size.new(min_w, min_h)), visible: !s.hidden }
             theme: if s.dark(d.shared) { .Dark } else { .Light }
             motion: if d.shared.reduced_motion { .Instant } else { .Full }
             capacity: 1024
@@ -70,7 +71,7 @@ priv fn Desk.keep(mut d: Desk, window: u64, move tx: Tx) {
 
 /// Polls every window, opens and closes the ones asked for, and redraws those that changed.
 priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll } {
+    needs { ui.WindowHost, mdow.mac.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll } {
     if d.wake is .Some(at) && at <= now { d.wake = .None }
     d.blink = .None
     d.shared.notion.tick(now.to_f64() / 1.0e9, std.time.wall_ns() / 1_000_000_000)
@@ -115,11 +116,13 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
             r.restore_slot(ix, move slot)
         }
         d.close(id)
+        if d.find(id).is_none() { mdow.mac.forget(id) }
     }
 }
 
 /// Does what a handler asked of its window. What needs an element that isn't drawn yet waits.
-priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Channel<Errand>) needs { ui.WindowHost } {
+priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Channel<Errand>)
+    needs { ui.WindowHost, mdow.mac.Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let later: Vec<(u64, Effect)> = []
     let effects = std.mem.take(mut d.effects)
     for (id, effect) in move effects {
@@ -133,8 +136,12 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
             }
             .RevealPath(path) => send(out, .Reveal(id, move path))
             .Launch(l) => send(out, .Launch(id, move l))
-            .OpenFile => send(out, .AskFile(id))
-            .OpenFolder => send(out, .AskFolder(id))
+            .OpenFile => if data.platform.MAC { mdow.mac.pick(r.window_handle(id), id, false) } else { send(out, .AskFile(id)) }
+            .OpenFolder => if data.platform.MAC { mdow.mac.pick(r.window_handle(id), id, true) } else { send(out, .AskFolder(id)) }
+            .Mac(ask) => if d.find(id) is .Some(i) && r.find_slot(id) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
+                mdow.mac.perform(mut d.shared, mut d.windows[i], mut slot.session.scene, slot.sh.host_handle(), ask)
+                r.restore_slot(ix, move slot)
+            }
             other => {
                 let done = false
                 if r.find_slot(id) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
@@ -385,7 +392,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
               orders: std.sync.Channel<companion.service.Order>
               replies: std.sync.Channel<Reply>, looks: std.sync.Channel<Option<desktop.Look>>
               spoken: std.sync.Channel<mdow.speak.Order>, gongs: std.sync.Channel<std.sys.Waker>, mut script: Script, signals: std.sys.SignalWatcher, speaking: bool) -> Option<u8>
-    needs { std.sys.Signals, ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, Wake } {
+    needs { std.sys.Signals, ui.WindowHost, mdow.mac.Host, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, Wake } {
     loop {
         r.sample_clock()
         let now = r.now_ns()
@@ -397,7 +404,8 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
             Wake.trim()
             d.trim_at = .None
         }
-        r.set_heard(d.speech.heard)
+        if mdow.mac.attend(mut d) { r.invalidate_all() }
+        r.set_heard(d.speech.heard || d.listener)
         grant(mut d, mut r)
         if script.next < script.steps.len() && now >= script.at {
             let asked = std.sys.Clock.now()
@@ -418,6 +426,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
             d.quitting = true
         }
         tend(mut d, mut r, now)
+        mdow.mac.follow(mut d)
         d.greet()
         // A command for another window waits in its queue for the next pass.
         if d.shared.windows.waiting() { r.wake_now() }
@@ -458,18 +467,30 @@ fn last_session(prefs: data.prefs.Prefs) -> Vec<str> needs { std.sys.Fs } {
 fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, move door: Option<mdow.launch.Door>
        signals: std.sys.SignalWatcher, asks: std.sync.Channel<bool>, looks: std.sync.Channel<Option<desktop.Look>>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Unix
-            std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, std.tasks.Tasks, std.os.Libc, dbus.Dial } fails { std.sys.IoError } {
+            std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, mdow.mac.Host, std.tasks.Tasks, std.os.Libc, dbus.Dial } fails { std.sys.IoError } {
     let d = Desk { shared: move g, perf }
     d.shared.fonts = fonts.dir.clone()
     d.icons = fonts.icons.clone()
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { d.signals = .Some(fd.raw_fd()) }
     let paths = paths_in(opt.rest, working_folder())
+    d.themed = opt.dark.is_some()
+    let comes_back = data.platform.keeps_windows()
+    if std.os.target() is .MacOs {
+        mdow.mac.Host.start()
+        // It says how it looks at once, before there's a window to draw.
+        let _ = mdow.mac.attend(mut d)
+        d.told = true
+        d.shared.menu_bar = true
+        d.size = mdow.mac.saved_size() ?? WINDOW
+        d.noted = if d.shared.prefs.get().recents.is_empty() { "" } else { d.shared.prefs.get().recents[0].clone() }
+        comes_back = mdow.mac.Host.keeps_windows() != 0
+    }
     let automatic = opt.dark.is_none() && d.shared.prefs.get().appearance == .System
-    d.asked = automatic && asks_dark(d.shared)
+    d.asked = automatic && !d.told && asks_dark(d.shared)
     // A scene may show the theme.
     if d.asked && !opt.scene.is_empty() { d.told = d.shared.suit(try desktop.appearance(DARK_NS)); d.asked = false }
     let _ = asks.send(d.asked)
-    if paths.is_empty() && data.platform.keeps_windows() { paths = last_session(d.shared.prefs.get()) }
+    if paths.is_empty() && comes_back { paths = last_session(d.shared.prefs.get()) }
     d.open(mdow.windows.MAIN, paths)
     if !opt.scene.is_empty() {
         let tx = Tx {}
@@ -506,8 +527,8 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     let bells = std.sync.Channel.unbounded<std.sys.Waker>()
     let spoken = std.sync.Channel.unbounded<mdow.speak.Order>()
     let gongs = std.sync.Channel.unbounded<std.sys.Waker>()
-    let themed = opt.dark.is_some()
     // A theme named on the command line stays, whatever the desktop says.
+    let themed = d.themed
     if themed { d.told = true }
     let code = scope(max_concurrency = 8) {
         let a = fork { worker(jobs, replies, host); let _ = done.send(true) }

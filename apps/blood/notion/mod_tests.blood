@@ -816,7 +816,7 @@ test "headless demos use isolated storage and never resume or discover a CLI" {
         let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("TMPDIR", dir.clone()), ("XDG_DATA_HOME", dir.clone())])?
         provide { std.sys.Env.Fixed(env) } {
             let desktop = Notion.new(false)
-            assert desktop.root() == "$dir/mdow-blood/notion"
+            assert desktop.root() == (if std.os.target() is .MacOs { "$dir/Library/Application Support/Mdow Blood/notion" } else { "$dir/mdow-blood/notion" })
             let n = Notion.new(true)
             assert n.root() != desktop.root() && data.paths.starts_with(n.root(), dir)
             n.start(true)

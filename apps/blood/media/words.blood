@@ -284,8 +284,8 @@ priv struct Type {
 }
 
 /// The folders fonts are kept in: the app's own, then the computer's.
-priv fn app_fonts() -> Vec<str> needs { std.sys.Fs } {
-    let exe = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+priv fn app_fonts() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let exe = data.paths.program()
     let bin = std.path.parent(exe) ?? "."
     [std.path.join(bin, "assets/fonts"), std.path.join(bin, "../kit/assets/fonts"), "kit/assets/fonts", "apps/blood/kit/assets/fonts"]
 }
@@ -375,11 +375,12 @@ priv fn own_font(family: str, weight: u32) -> Option<str> {
 /// comes `serif`, which is Times New Roman. None when there is no font for any, and then the
 /// words aren't drawn, as they aren't there.
 priv fn face_for(families: str, weight: u32) -> Option<Face> needs { std.sys.Fs, std.sys.Env } {
-    let system: Vec<str> = ["/usr/share/fonts", "/usr/local/share/fonts"]
+    let system: Vec<str> = if std.os.macos() { ["/System/Library/Fonts", "/Library/Fonts"] } else { ["/usr/share/fonts", "/usr/local/share/fonts"] }
     let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
     if data.starts_with("/") { system.push(std.path.join(data, "fonts")) }
     let home = std.sys.Env.var("HOME") ?? ""
     if !home.is_empty() {
+        if std.os.macos() { system.push(std.path.join(home, "Library/Fonts")) }
         system.push(std.path.join(home, ".local/share/fonts"))
         system.push(std.path.join(home, ".fonts"))
     }

@@ -41,6 +41,8 @@ fn main() { println!("{}", 1 + 2); } // A comment
 """
 
 test "every scene is painted as the card draws it, in both themes and at any scale" {
+    // The painter for the first frame is Linux's.
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, ui.WindowHost, SettingsWork, Painter } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)

@@ -36,3 +36,29 @@ test "the_wheel_scrolls_the_document" {
         assert r.state().here().visible.start > 0
     }
 }
+
+test "an_html_page_fills_its_pane_below_the_find_bar_and_hides_behind_a_layer" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let page = temp.join("page.html")?
+        std.sys.write_text(page, "<p>A page.</p>")?
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [page])?
+        defer r.close()
+        r.frame(0.0)
+        // Stands in for the Mac, which shows the page itself.
+        r.update { mut g, mut s, mut tx => let _ = s.tabs[0].panes[0].doc_mut { mut d => d.html = true } }
+        let pane = r.state().here().id
+        for _ in 0..60 { r.frame(1.0 / 60.0) }
+        let .Some(at) = r.scene.surface(pane.to_u32()) else { assert false; return }
+        assert at.visible && at.rect.w > 300.0
+        r.update { mut g, mut s, mut tx => s.run(mut g, .Find, mut tx) }
+        for _ in 0..60 { r.frame(1.0 / 60.0) }
+        let .Some(below) = r.scene.surface(pane.to_u32()) else { assert false; return }
+        assert below.rect == ui.Rect.new(at.rect.x, at.rect.y + 56.0, at.rect.w, at.rect.h - 56.0)
+        r.update { mut g, mut s, mut tx => s.close_find() }
+        assert !r.state().covered()
+        r.update { mut g, mut s, mut tx => s.run(mut g, .QuickOpen, mut tx) }
+        assert r.state().covered()
+    }
+}

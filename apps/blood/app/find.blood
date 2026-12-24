@@ -43,10 +43,32 @@ fn App.first_match_from_origin(s: App) -> Option<u64> {
 /// How the search stands, in words: which match of how many, or nothing before anything is typed.
 pub fn FindState.status(f: FindState) -> str {
     let n = f.matches.len()
+    if f.html { return if f.missing() { "No matches" } else { "" } }
     if f.query.text.is_empty() { "" } else if n == 0 { "No matches" } else { "${(f.current ?? 0) + 1} of $n" }
 }
 
+/// Whether the words are known not to be there.
+pub fn FindState.missing(f: FindState) -> bool {
+    if f.html { f.web_found == .Some(false) && !f.query.text.is_empty() } else { f.matches.is_empty() }
+}
+
+pub fn App.front_is_html(s: App) -> bool { s.here().doc is .Some(d) && d.html && d.error.is_none() }
+
+/// Whether find is on an HTML page, where WebKit looks.
+priv fn App.finds_in_html(s: App) -> bool {
+    let .Some(f) = s.find else { return false }
+    s.document(f.pane) is .Some(d) && d.html && d.error.is_none()
+}
+
+priv fn App.find_in_page(mut s: App, backwards: bool) {
+    let .Some(f) = s.find else { return }
+    s.web.find = if f.query.text.is_empty() { .None } else { .Some((f.pane, f.query.text.clone(), backwards)) }
+    if f.query.text.is_empty() { let _ = s.find_mut { mut f => f.web_found = .None } }
+}
+
 pub fn App.refresh_find(mut s: App) {
+    let html = s.finds_in_html()
+    let _ = s.find_mut { mut f => f.html = html }
     let .Some(f) = s.find else { return }
     let pane = f.pane
     let query = f.query.text.clone()
@@ -60,6 +82,7 @@ pub fn App.refresh_find(mut s: App) {
 }
 
 pub fn App.find_changed(mut s: App) {
+    if s.finds_in_html() { s.find_in_page(false); return }
     s.find_unvisited = false
     s.refresh_find()
     let first = s.first_match_from_origin()
@@ -68,6 +91,7 @@ pub fn App.find_changed(mut s: App) {
 }
 
 pub fn App.find_step(mut s: App, forward: bool) {
+    if s.finds_in_html() { s.find_in_page(!forward); return }
     let unvisited = std.mem.replace(mut s.find_unvisited, false)
     let .Some(f) = s.find else { return }
     let n = f.matches.len()
