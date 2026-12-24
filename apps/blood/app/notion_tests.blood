@@ -588,7 +588,7 @@ test "quitting while a page is on its way leaves the saved one whole" {
             let before = std.sys.Fs.read_text(path)?
             std.sys.write_text(temp.join("text")?, "Never seen.\n")?
             w.g.notion.read(PROPOSAL, true)
-            let desk = Desk { shared: move w.g, windows: [move w.s] }
+            let desk = Desk { shared: move w.g, windows: [move w.s], outlives: false }
             assert desk.jobs().any({ j => j is .Notion(_) })
             // The answer comes to a loop that has ended, so nobody lands it.
             desk.close(mdow.windows.MAIN)

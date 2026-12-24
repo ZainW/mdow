@@ -9,6 +9,8 @@ test "every listed shortcut is one" {
 test "the website lists every shortcut as the app spells it" {
     provide { std.sys.Host } {
         let text = std.sys.Fs.read_text("../web/content/docs/shortcuts.md") ?? ""
+        // A copy of the app by itself, as a Mac is given to build, has no website beside it.
+        if text.is_empty() && !(try std.sys.Fs.exists("../web")).ok().unwrap_or(false) { return }
         assert !text.is_empty()
         let listed: Vec<str> = []
         for line in text.replace("\\\\", "\\").split("\n") {

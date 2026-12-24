@@ -3737,6 +3737,9 @@ uint64_t blood_ui_take_drop(uint64_t host, uint8_t *out, uint64_t cap) {
     return len;
 }
 
+// Linux paints the first frame without the graphics card; a Mac never does.
+uint64_t blood_ui_paint_apart(uint64_t host, uint64_t next_milli) { (void)host; (void)next_milli; return UINT64_MAX; }
+
 void blood_ui_raise(uint64_t host, const uint8_t *token, uint64_t len) {
     (void)token;
     (void)len;

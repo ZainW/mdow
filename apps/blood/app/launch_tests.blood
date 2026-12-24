@@ -1,7 +1,7 @@
 namespace mdow.launch
 
 priv fn runtime(dir: str, token: str) -> std.sys.EnvMap fails { std.Malformed } {
-    std.sys.EnvMap.from([("XDG_RUNTIME_DIR", dir.clone()), ("XDG_ACTIVATION_TOKEN", token.clone())])?
+    std.sys.EnvMap.from([("XDG_RUNTIME_DIR", dir.clone()), ("TMPDIR", dir.clone()), ("XDG_ACTIVATION_TOKEN", token.clone())])?
 }
 
 /// What the system does to a process that's killed: its socket's file stays.
