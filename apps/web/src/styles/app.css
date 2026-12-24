@@ -34,7 +34,7 @@
   line-gap-override: 0%;
 }
 
-/* The pen on the memo and the ticks on the download form. */
+/* The pen on the memo. */
 @font-face {
   font-family: 'Red Pen';
   src: url('../assets/fonts/CoveredByYourGrace.woff2') format('woff2');
