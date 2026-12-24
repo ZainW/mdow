@@ -52,6 +52,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/rune
+          # Only main saves: a pull request's cache is scoped to its own branch, so a copy saved
+          # there is unreadable by the next pull request and only fills the repository's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy
         run: cargo clippy --locked --release --config ci.toml --all-targets -- -D warnings
