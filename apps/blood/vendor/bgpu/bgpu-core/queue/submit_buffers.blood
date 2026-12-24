@@ -6,8 +6,8 @@ namespace bgpu_core
 pub fn Device.submit(d: Device, commands: [CommandBufferId]) -> Option<u64> needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<u64> {
         let maps: Vec<DeferredMap> = []
-        for id in commands { l.state.slot[0].take_maps(id, mut maps) }
-        let index = submit_all(mut l.state.slot[0], mut l.gear, commands)
+        for id in commands { l.state[0].take_maps(id, mut maps) }
+        let index = submit_all(mut l.state[0], mut l.gear, commands)
         for m in maps { let _ = map_deferred(mut l, m) }
         index
     })

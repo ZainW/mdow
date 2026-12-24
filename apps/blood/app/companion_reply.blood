@@ -384,7 +384,8 @@ priv fn open_mark(text: view str, mark: str) -> bool {
     while i < text.len() {
         let b = text.byte(i)
         if b == '`' { code = !code }
-        if code || i + mark.len() > text.len() || !text[i..].starts_with(mark) { i += 1; continue }
+        // The byte first: `text` can only be cut where a character begins, and most bytes of a `π` aren't there.
+        if code || b != mark.byte(0) || !text[i..].starts_with(mark) { i += 1; continue }
         // `*` isn't half of a `**`.
         if mark.len() == 1 && ((i + 1 < text.len() && text.byte(i + 1) == b) || (i > 0 && text.byte(i - 1) == b)) { i += 1; continue }
         let after = i + mark.len()

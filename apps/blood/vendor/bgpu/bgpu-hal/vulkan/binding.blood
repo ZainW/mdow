@@ -82,7 +82,7 @@ fn Device.create_bind_group_layout(d: Device, desc: bgpu_hal.BindGroupLayoutDesc
     errdefer d.c.raw.destroy_descriptor_set_layout(raw)
     d.c.set_label(bgpu_vk.ObjectType.DESCRIPTOR_SET_LAYOUT, raw.raw, desc.label)
     let key = BucketKey { counts, update_after_bind: has_arrays }
-    let entry = std.sync.Mutex.with_try(d.descriptors, |mut a: DescriptorAllocator| -> u32 { a.register(d.c, key, move bindings)? })
+    let entry = std.sync.Mutex.with(d.descriptors, |mut a: DescriptorAllocator| -> u32 { a.register(d.c, key, move bindings)? })
     bgpu_hal.BindGroupLayout { raw: raw.raw, entry }
 }
 
@@ -182,7 +182,7 @@ priv fn DescriptorAllocator.types_of(a: DescriptorAllocator, entry: u32, entries
 }
 
 fn Device.create_bind_group(d: Device, desc: bgpu_hal.BindGroupDescriptor) -> bgpu_hal.BindGroup needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    let (set, types) = std.sync.Mutex.with_try(d.descriptors, |mut a: DescriptorAllocator| -> (Set, Vec<bgpu_types.BindingType>) {
+    let (set, types) = std.sync.Mutex.with(d.descriptors, |mut a: DescriptorAllocator| -> (Set, Vec<bgpu_types.BindingType>) {
         let set = a.allocate(d.c, bgpu_vk.DescriptorSetLayout { raw: desc.layout.raw }, desc.layout.entry)?
         (set, a.types_of(desc.layout.entry, desc.entries))
     })

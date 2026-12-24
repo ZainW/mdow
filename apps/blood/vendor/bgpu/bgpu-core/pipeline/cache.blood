@@ -11,8 +11,8 @@ fn State.cache_ident(s: State, i: u32) -> ResourceIdent { ResourceIdent { kind: 
 /// have been kept safe.
 pub fn Device.create_pipeline_cache(d: Device, desc: PipelineCacheDescriptor) -> PipelineCacheId needs { bgpu_hal.Gpu, std.Log, std.Unsafe } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> PipelineCacheId {
-        let i = add_cache(mut l.state.slot[0], l.gear, desc)
-        PipelineCacheId { at: l.state.slot[0].caches.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_cache(mut l.state[0], l.gear, desc)
+        PipelineCacheId { at: l.state[0].caches.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -42,7 +42,7 @@ priv fn make_cache(mut s: State, g: Gear, desc: PipelineCacheDescriptor) -> bgpu
 
 /// What to give a cache of a later run, or `None` if the cache is invalid or the driver's cannot be stored.
 pub fn Device.pipeline_cache_data(d: Device, id: PipelineCacheId) -> Option<Vec<u8>> needs { bgpu_hal.Gpu } {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<Vec<u8>> { l.state.slot[0].cache_data(l.gear, id) })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<Vec<u8>> { l.state[0].cache_data(l.gear, id) })
 }
 
 priv fn State.cache_data(s: State, g: Gear, id: PipelineCacheId) -> Option<Vec<u8>> needs { bgpu_hal.Gpu } {

@@ -206,7 +206,7 @@ priv fn World.directories(w: World) -> Vec<str> needs { std.sys.Env, std.sys.Pro
 priv fn World.ensure_client(w: World) -> companion.client.Client
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { companion.types.Failed } {
     if w.running_client() is .Some(c) { return c }
-    w.start.with_try { mut count =>
+    w.start.with { mut count =>
         if w.running_client() is .Some(c) { return c }
         let dirs = w.directories()
         let (status, binary) = companion.process.detect(dirs)

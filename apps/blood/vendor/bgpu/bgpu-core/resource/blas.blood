@@ -47,8 +47,8 @@ fn State.blas_ident(s: State, i: u32) -> ResourceIdent { ResourceIdent { kind: .
 /// `sizes` has the most that it will ever be built with. It has nothing in it until it is built.
 pub fn Device.create_blas(d: Device, desc: bgpu_types.CreateBlasDescriptor, sizes: bgpu_types.BlasGeometrySizeDescriptors) -> BlasId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> BlasId {
-        let i = add_blas(mut l.state.slot[0], l.gear, desc, sizes)
-        BlasId { at: l.state.slot[0].blases.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_blas(mut l.state[0], l.gear, desc, sizes)
+        BlasId { at: l.state[0].blases.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -127,7 +127,7 @@ priv fn box_build_sizes(s: State, g: Gear, all: Vec<bgpu_types.BlasAABBGeometryS
 
 /// A number that a native API may take in place of the structure. Without one that is good it is 0.
 pub fn Device.blas_handle(d: Device, id: BlasId) -> u64 {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u64 { if l.state.slot[0].blas_at(id) is .Some(i) { l.state.slot[0].blases.items[i.to_u64()].address } else { 0 } })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u64 { if l.state[0].blas_at(id) is .Some(i) { l.state[0].blases.items[i.to_u64()].address } else { 0 } })
 }
 
 fn State.blas_at(s: State, id: BlasId) -> Option<u32> { s.blases.find(id.at, s.facts.tag, s.clock.now) }

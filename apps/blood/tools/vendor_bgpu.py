@@ -13,7 +13,8 @@ Left out:
 - The shader compiler, from the program though not from here: Mdow's shaders are SPIR-V by the time it's built (see
   pkg/shaders). bgpu's own, which check indirect calls and convert timestamps, are of no use to it.
 
-Mended: each frame left a little memory behind, 8 kB a second with a moving picture.
+Mended: each frame left a little memory behind, 8 kB a second with a moving picture. And what Blood 0.0.21 changed
+(`Mutex.with` can fail, a `Box`'s slot is its own), as bgpu's 53aa098 has it.
 """
 from pathlib import Path
 import re
@@ -77,6 +78,11 @@ def replaced(text, old, new):
 
 
 def mended(name, text):
+    text = re.sub(r"\bwith_try\b", "with", text).replace(".slot[0]", "[0]")
+    if name == "bgpu-core/device/state.blood":
+        text = replaced(text, "state: Box<State> }", "state: Vec<State> }")
+    if name == "bgpu-core/device/device.blood":
+        text = replaced(text, "state: Box.new(move state) })", "state: [move state] })")
     if name == "bgpu-core/queue/pending.blood":
         # What the queue's own writes held was put with the spare ones each time, and never taken from them.
         lists = ("buffers", "textures", "blases", "ray_pipelines")

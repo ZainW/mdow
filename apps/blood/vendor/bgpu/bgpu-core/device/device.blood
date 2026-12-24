@@ -44,7 +44,7 @@ fn open_device(move open: bgpu_hal.OpenDevice, move facts: Facts, instance: std.
     } }
     let tag = state.facts.tag
     let clock = gear.clock.share()
-    let locked = std.sync.Shared.new_mutex(move Locked { gear: move gear, state: Box.new(move state) })
+    let locked = std.sync.Shared.new_mutex(move Locked { gear: move gear, state: [move state] })
     let entry = DeviceEntry { tag, locked: locked.share() }
     std.sync.Shared.with_mutex(instance, |mut i: InstanceState| { i.devices.push_linear(move entry) })
     Device { link: DeviceLink { locked: move locked, clock: move clock, instance: instance.share(), tag } }
@@ -113,7 +113,7 @@ fn drop_locked(move l: std.sync.Shared<std.sync.Mutex<Locked>>) needs { bgpu_hal
 
 fn Locked.dispose(move x: Locked) needs { bgpu_hal.Gpu, std.Log } {
     let Locked { gear, state } = move x
-    tear_down(mut state.slot[0], mut gear)
+    tear_down(mut state[0], mut gear)
     close_gear(move gear)
 }
 
@@ -135,49 +135,49 @@ priv fn tear_down(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Log } {
 }
 
 pub fn Device.features(d: Device) -> bgpu_types.Features {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_types.Features { l.state.slot[0].facts.features })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_types.Features { l.state[0].facts.features })
 }
 pub fn Device.limits(d: Device) -> bgpu_types.Limits {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_types.Limits { l.state.slot[0].facts.limits.clone() })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_types.Limits { l.state[0].facts.limits.clone() })
 }
 /// `DownlevelFlags` bits.
 pub fn Device.downlevel_flags(d: Device) -> u32 {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u32 { l.state.slot[0].facts.downlevel })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u32 { l.state[0].facts.downlevel })
 }
 pub fn Device.adapter_info(d: Device) -> bgpu_types.AdapterInfo {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_types.AdapterInfo { l.state.slot[0].facts.info.clone() })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_types.AdapterInfo { l.state[0].facts.info.clone() })
 }
 
 /// Whether it is neither lost nor destroyed.
 pub fn Device.is_valid(d: Device) -> bool {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bool { l.state.slot[0].valid })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bool { l.state[0].valid })
 }
 
 /// Why the device is no longer good. After [[Device.destroy]] it says so once the GPU has finished and it was polled.
 pub fn Device.lost(d: Device) -> Option<DeviceLost> {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<DeviceLost> { l.state.slot[0].lost.clone() })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<DeviceLost> { l.state[0].lost.clone() })
 }
 
 /// Gives the device up. What was submitted still runs, and everything after this does nothing.
 pub fn Device.destroy(d: Device) {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state.slot[0].valid = false })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state[0].valid = false })
 }
 
 /// Tells a graphics debugger to record from here.
 pub fn Device.start_graphics_debugger_capture(d: Device) needs { bgpu_hal.Gpu } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        if l.state.slot[0].valid { let _ = l.gear.hal.start_graphics_debugger_capture() }
+        if l.state[0].valid { let _ = l.gear.hal.start_graphics_debugger_capture() }
     })
 }
 pub fn Device.stop_graphics_debugger_capture(d: Device) needs { bgpu_hal.Gpu } {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { if l.state.slot[0].valid { l.gear.hal.stop_graphics_debugger_capture() } })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { if l.state[0].valid { l.gear.hal.stop_graphics_debugger_capture() } })
 }
 
 /// How many things the device has now. Buffers and textures are told by the hal, with the device's own among them.
 pub fn Device.get_internal_counters(d: Device) -> bgpu_types.HalCounters {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_types.HalCounters {
         let out = l.gear.hal.get_internal_counters()
-        let s = l.state.slot[0]
+        let s = l.state[0]
         out.texture_views = bgpu_types.InternalCounter.of(s.views.count())
         out.bind_groups = bgpu_types.InternalCounter.of(s.groups.count())
         out.bind_group_layouts = bgpu_types.InternalCounter.of(s.layouts.count())

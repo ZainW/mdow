@@ -46,8 +46,8 @@ fn State.render_pipeline_ident(s: State, i: u32) -> ResourceIdent { ResourceIden
 
 pub fn Device.create_render_pipeline(d: Device, desc: RenderPipelineDescriptor) -> RenderPipelineId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> RenderPipelineId {
-        let i = add_render_pipeline(mut l.state.slot[0], mut l.gear, desc)
-        RenderPipelineId { at: l.state.slot[0].render_pipelines.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_render_pipeline(mut l.state[0], mut l.gear, desc)
+        RenderPipelineId { at: l.state[0].render_pipelines.ref_to(i, l.state[0].facts.tag) }
     })
 }
 

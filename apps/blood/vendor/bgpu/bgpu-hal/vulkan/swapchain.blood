@@ -282,7 +282,7 @@ fn Swapchain.present(mut s: Swapchain, q: Queue, texture: bgpu_hal.SurfaceTextur
     }
     info.p_next = chain_before(s.next_chain, info.p_next)
     s.next_chain = bgpu_vk.Ptr {}
-    let result = std.sync.Mutex.with_try(q.order, |mut _o: QueueOrder| -> bgpu_vk.VkResult {
+    let result = std.sync.Mutex.with(q.order, |mut _o: QueueOrder| -> bgpu_vk.VkResult {
         try { s.functor.queue_present(q.raw, info)? } catch { e => fail acquire_error(e) }
     })
     if result == bgpu_vk.VkResult.SUBOPTIMAL_KHR { std.Log.debug("Suboptimal present of frame ${texture.index}") }

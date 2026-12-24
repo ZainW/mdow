@@ -67,7 +67,7 @@ pub fn CommandEncoder.begin_ray_tracing_pass(mut e: CommandEncoder, label: str) 
         .Recording => .None,
         .Locked => if e.fail_locked() { .Some(.Locked) } else { .Some(.Invalid) },
         .Consumed => {
-            std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(.CommandEncoder(.State(.Ended)), label, "CommandEncoder::begin_ray_tracing_pass") })
+            std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state[0].handle_error(.CommandEncoder(.State(.Ended)), label, "CommandEncoder::begin_ray_tracing_pass") })
             .Some(.Ended)
         }
         .Error => .Some(.Invalid),
@@ -92,7 +92,7 @@ pub fn RayTracingPass.close(move p: RayTracingPass) needs { bgpu_hal.Gpu, std.Lo
 @cold
 priv fn RayTracingPass.report(p: RayTracingPass, move source: ErrorSource, fn_ident: str) {
     let label = p.label.clone()
-    std.sync.Shared.with_mutex(p.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(move source, label, fn_ident) })
+    std.sync.Shared.with_mutex(p.link.locked, |mut l: Locked| { l.state[0].handle_error(move source, label, fn_ident) })
 }
 
 /// Whether commands are being taken down. If the pass was ended that is an error.
