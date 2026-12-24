@@ -54,13 +54,13 @@ priv fn matrix_scalar(t: bgpu_types.CooperativeScalarType) -> bnaga.Scalar {
 
 /// Reads and validates a shader. If that fails, [[Device.compilation_info]] says why.
 pub fn Device.create_shader_module(d: Device, desc: ShaderModuleDescriptor, move source: ShaderSource) -> ShaderModuleId {
-    let rules = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> ShaderRules { l.state.slot[0].shader_rules() })
+    let rules = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> ShaderRules { l.state[0].shader_rules() })
     // It can take long, so others can use the device meanwhile.
     let info = bgpu_types.CompilationInfo {}
     let made = move try { read_shader(rules, desc.label, move source, mut info)? }
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> ShaderModuleId {
-        let i = l.state.slot[0].add_shader(desc, move made, move info)
-        ShaderModuleId { at: l.state.slot[0].shaders.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = l.state[0].add_shader(desc, move made, move info)
+        ShaderModuleId { at: l.state[0].shaders.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -122,8 +122,8 @@ priv fn of_bnaga(at: Option<bnaga.SourceLocation>) -> Option<bgpu_types.SourceLo
 /// Takes a shader that is already in the form the driver wants, which nobody checks: whoever gives it answers for it.
 pub fn Device.create_shader_module_passthrough(d: Device, desc: bgpu_types.CreateShaderModuleDescriptorPassthrough) -> ShaderModuleId needs { bgpu_hal.Gpu, std.Log, std.Unsafe } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> ShaderModuleId {
-        let i = add_passthrough(mut l.state.slot[0], l.gear, desc)
-        ShaderModuleId { at: l.state.slot[0].shaders.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_passthrough(mut l.state[0], l.gear, desc)
+        ShaderModuleId { at: l.state[0].shaders.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -172,8 +172,8 @@ priv fn make_passthrough(mut s: State, g: Gear, desc: bgpu_types.CreateShaderMod
 /// What the compiler had to say about a shader.
 pub fn Device.compilation_info(d: Device, id: ShaderModuleId) -> bgpu_types.CompilationInfo {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_types.CompilationInfo {
-        let .Some(i) = l.state.slot[0].shader_at(id) else { return bgpu_types.CompilationInfo {} }
-        l.state.slot[0].shaders.items[i.to_u64()].info.clone()
+        let .Some(i) = l.state[0].shader_at(id) else { return bgpu_types.CompilationInfo {} }
+        l.state[0].shaders.items[i.to_u64()].info.clone()
     })
 }
 

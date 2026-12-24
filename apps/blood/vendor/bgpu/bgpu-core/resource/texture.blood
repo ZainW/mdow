@@ -62,14 +62,14 @@ fn State.sample_counts(s: State, format: bgpu_types.TextureFormat) -> (Vec<u32>,
 
 pub fn Device.create_texture(d: Device, desc: bgpu_types.TextureDescriptor) -> TextureId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> TextureId {
-        let i = add_texture(mut l.state.slot[0], mut l.gear, desc)
-        TextureId { at: l.state.slot[0].textures.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_texture(mut l.state[0], mut l.gear, desc)
+        TextureId { at: l.state[0].textures.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
 /// Whether a texture could be made like this. The error does not go to an error scope.
 pub fn Device.validate_texture_descriptor(d: Device, desc: bgpu_types.TextureDescriptor) needs { bgpu_hal.Gpu } fails { CreateTextureError } {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { let _ = check_texture(l.state.slot[0], desc)? })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { let _ = check_texture(l.state[0], desc)? })
 }
 
 fn add_texture(mut s: State, mut g: Gear, desc: bgpu_types.TextureDescriptor) -> u32 needs { bgpu_hal.Gpu, std.Log } {
@@ -144,8 +144,8 @@ priv fn clear_views(g: Gear, raw: bgpu_hal.Texture, desc: bgpu_types.TextureDesc
 
 pub fn Device.texture_descriptor(d: Device, id: TextureId) -> Option<bgpu_types.TextureDescriptor> {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<bgpu_types.TextureDescriptor> {
-        let .Some(i) = l.state.slot[0].texture_at(id) else { return .None }
-        .Some(l.state.slot[0].textures.items[i.to_u64()].desc.clone())
+        let .Some(i) = l.state[0].texture_at(id) else { return .None }
+        .Some(l.state[0].textures.items[i.to_u64()].desc.clone())
     })
 }
 
@@ -156,23 +156,23 @@ pub fn Device.drop_texture(d: Device, id: TextureId) needs { bgpu_hal.Gpu } { d.
 /// Takes a texture away at once, whoever needs it.
 pub fn Device.destroy_texture(d: Device, id: TextureId) needs { bgpu_hal.Gpu } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let .Some(i) = l.state.slot[0].texture_at(id) else {
-            l.state.slot[0].report_bad_id(l.gear, .Texture, id.at, "Texture::destroy")
+        let .Some(i) = l.state[0].texture_at(id) else {
+            l.state[0].report_bad_id(l.gear, .Texture, id.at, "Texture::destroy")
             return
         }
-        discard_texture(mut l.state.slot[0], mut l.gear, i)
+        discard_texture(mut l.state[0], mut l.gear, i)
     })
 }
 
 /// Forgets what was written to a texture: it is all zeros for whoever reads it next. They are only written if somebody does.
 pub fn Device.mark_texture_uninitialized(d: Device, id: TextureId) needs { bgpu_hal.Gpu } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let .Some(i) = l.state.slot[0].texture_at(id) else {
-            l.state.slot[0].report_bad_id(l.gear, .Texture, id.at, "Texture::mark_uninitialized")
+        let .Some(i) = l.state[0].texture_at(id) else {
+            l.state[0].report_bad_id(l.gear, .Texture, id.at, "Texture::mark_uninitialized")
             return
         }
-        let extent = l.state.slot[0].textures.items[i.to_u64()].extent()
-        l.state.slot[0].textures.items[i.to_u64()].init = TextureInitTracker.new(extent.mips, extent.layers)
+        let extent = l.state[0].textures.items[i.to_u64()].extent()
+        l.state[0].textures.items[i.to_u64()].init = TextureInitTracker.new(extent.mips, extent.layers)
     })
 }
 

@@ -66,9 +66,9 @@ fn Device.allocate(d: Device, r: Request, flags: u32, name: str) -> u32 needs { 
     let is_transient = flags & bgpu_hal.MemoryFlags.TRANSIENT != 0
     let at = try {
         if is_transient {
-            std.sync.Mutex.with_try(d.transient, |mut a: Allocator| -> u32 { a.allocate(d.c, r, name)? })
+            std.sync.Mutex.with(d.transient, |mut a: Allocator| -> u32 { a.allocate(d.c, r, name)? })
         } else {
-            std.sync.Mutex.with_try(d.general, |mut a: Allocator| -> u32 { a.allocate(d.c, r, name)? })
+            std.sync.Mutex.with(d.general, |mut a: Allocator| -> u32 { a.allocate(d.c, r, name)? })
         }
     } catch { e => fail e.to_device() }
     if is_transient { at | TRANSIENT_BIT } else { at }

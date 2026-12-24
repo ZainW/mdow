@@ -18,8 +18,8 @@ fn State.compute_pipeline_ident(s: State, i: u32) -> ResourceIdent { ResourceIde
 
 pub fn Device.create_compute_pipeline(d: Device, desc: ComputePipelineDescriptor) -> ComputePipelineId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> ComputePipelineId {
-        let i = add_compute_pipeline(mut l.state.slot[0], mut l.gear, desc)
-        ComputePipelineId { at: l.state.slot[0].compute_pipelines.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_compute_pipeline(mut l.state[0], mut l.gear, desc)
+        ComputePipelineId { at: l.state[0].compute_pipelines.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -69,10 +69,10 @@ fn State.compute_pipeline_at(s: State, id: ComputePipelineId) -> Option<u32> { s
 /// How many invocations a subgroup has, if it is always the same and the device has `COMPUTE_PIPELINE_SUBGROUP_SIZE`.
 pub fn Device.compute_pipeline_subgroup_size(d: Device, id: ComputePipelineId) -> Option<u32> {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<u32> {
-        if l.state.slot[0].lacks(bgpu_types.Features.COMPUTE_PIPELINE_SUBGROUP_SIZE).is_some() { return .None }
-        let .Some(i) = l.state.slot[0].compute_pipeline_at(id) else { return .None }
-        if !l.state.slot[0].compute_pipelines.is_valid(i) { return .None }
-        l.state.slot[0].compute_pipelines.items[i.to_u64()].raw.get_subgroup_size()
+        if l.state[0].lacks(bgpu_types.Features.COMPUTE_PIPELINE_SUBGROUP_SIZE).is_some() { return .None }
+        let .Some(i) = l.state[0].compute_pipeline_at(id) else { return .None }
+        if !l.state[0].compute_pipelines.is_valid(i) { return .None }
+        l.state[0].compute_pipelines.items[i.to_u64()].raw.get_subgroup_size()
     })
 }
 

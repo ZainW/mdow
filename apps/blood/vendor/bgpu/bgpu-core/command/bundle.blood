@@ -30,7 +30,7 @@ pub linear struct RenderBundleEncoder {
 priv struct FreshBundle { number: u64, seen: u64, target: Option<BundleTarget>, tape: RenderTape }
 
 pub fn Device.create_render_bundle_encoder(d: Device, desc: RenderBundleEncoderDescriptor) -> RenderBundleEncoder needs { bgpu_hal.Gpu } {
-    let fresh = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> FreshBundle { open_bundle(mut l.state.slot[0], desc) })
+    let fresh = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> FreshBundle { open_bundle(mut l.state[0], desc) })
     // One that is of no use has no label.
     let label = if fresh.target.is_none() { "" } else { desc.label.to_owned() }
     let FreshBundle { number, seen, target, tape } = move fresh
@@ -78,7 +78,7 @@ priv fn check_bundle_target(s: State, desc: RenderBundleEncoderDescriptor) -> Bu
 pub fn RenderBundleEncoder.close(move e: RenderBundleEncoder) needs { bgpu_hal.Gpu, std.Log } {
     let RenderBundleEncoder { link, number, r, .. } = move e
     let RenderRecorder { tape, .. } = move r
-    std.sync.Shared.with_mutex(link.locked, |mut l: Locked| { close_bundle_encoder(mut l.state.slot[0], mut l.gear, number, move tape) })
+    std.sync.Shared.with_mutex(link.locked, |mut l: Locked| { close_bundle_encoder(mut l.state[0], mut l.gear, number, move tape) })
     DeviceLink.close(move link)
 }
 
@@ -102,7 +102,7 @@ priv fn RenderBundleEncoder.takes(e: RenderBundleEncoder, scope: PassErrorScope,
 @cold
 priv fn RenderBundleEncoder.refuse(e: RenderBundleEncoder, scope: PassErrorScope, fn_ident: str) {
     let label = e.label.clone()
-    std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(.PassState(PassStateError { scope, inner: .Ended }), label, fn_ident) })
+    std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state[0].handle_error(.PassState(PassStateError { scope, inner: .Ended }), label, fn_ident) })
 }
 
 @inline
@@ -156,9 +156,9 @@ pub fn RenderBundleEncoder.finish(move e: RenderBundleEncoder, label: str) -> Re
     let RenderBundleEncoder { link, label: encoder_label, number, is_dead, target, error, r } = move e
     let RenderRecorder { tape, .. } = move r
     let id = std.sync.Shared.with_mutex(link.locked, |mut l: Locked| -> RenderBundleId {
-        let i = add_bundle(mut l.state.slot[0], l.gear, label, encoder_label, target, tape, error, is_dead)
-        close_bundle_encoder(mut l.state.slot[0], mut l.gear, number, move tape)
-        RenderBundleId { at: l.state.slot[0].bundles.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_bundle(mut l.state[0], l.gear, label, encoder_label, target, tape, error, is_dead)
+        close_bundle_encoder(mut l.state[0], mut l.gear, number, move tape)
+        RenderBundleId { at: l.state[0].bundles.ref_to(i, l.state[0].facts.tag) }
     })
     DeviceLink.close(move link)
     id

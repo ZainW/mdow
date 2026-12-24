@@ -479,7 +479,8 @@ priv fn changes(a: [str], b: [str]) -> Vec<Range> {
     let back: Vec<i64> = Vec.filled(size, 0)
     let stack: Vec<Range> = [.{ a: 0, b: 0, end_a: a.len(), end_b: b.len() }]
     let out: Vec<Range> = []
-    while (try stack.pop()).ok() is .Some(r) {
+    while (try stack.pop()).ok() is .Some(next) {
+        let r = next
         while r.a < r.end_a && r.b < r.end_b && a[r.a] == b[r.b] {
             r.a += 1
             r.b += 1

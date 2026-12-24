@@ -187,7 +187,7 @@ fn Adapter.surface_display_hdr_info(_a: Adapter, s: Surface) -> Option<bgpu_type
 
 /// DXGI allows one swapchain for a window, so the old one goes first.
 priv fn Surface.configure_dxgi(s: Surface, r: bgpu_hal.dxgi.Runtime, target: bgpu_hal.dxgi.Target, device: Device, config: bgpu_hal.SurfaceConfiguration) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.SurfaceError } {
-    std.sync.Mutex.with_try(s.dxgi, |mut x: DxgiState| {
+    std.sync.Mutex.with(s.dxgi, |mut x: DxgiState| {
         release_dxgi(std.mem.replace(mut x.swapchain, Vec.new_linear()))
         if target is .Visual(hwnd) && x.composition is .None { x.composition = .Some(bgpu_hal.dxgi.Composition.new(hwnd)?) }
         x.swapchain.push_linear(DxgiSwapchain.create(device, r, target, x.composition, config)?)
@@ -200,7 +200,7 @@ fn Surface.configure(s: Surface, device: Device, config: bgpu_hal.SurfaceConfigu
         s.configure_dxgi(r, target, device, config)?
         return
     }
-    std.sync.Mutex.with_try(s.swapchain, |mut all: Vec<Swapchain>| {
+    std.sync.Mutex.with(s.swapchain, |mut all: Vec<Swapchain>| {
         // The old one helps to make the new one, and goes when that is done or has failed.
         let old = std.mem.replace(mut all, Vec.new_linear())
         defer old.drain_with(|move x: Swapchain| { Swapchain.close(move x) })
@@ -225,8 +225,8 @@ fn Surface.acquire_texture(s: Surface, timeout: Option<std.time.Duration>, fence
         .Some(t) => nanoseconds_of(t),
         .None => u64.MAX,
     }
-    if s.target is .Some { return std.sync.Mutex.with_try(s.dxgi, |mut x: DxgiState| -> bgpu_hal.AcquiredSurfaceTexture { x.swapchain[0].acquire(nanoseconds)? }) }
-    std.sync.Mutex.with_try(s.swapchain, |mut all: Vec<Swapchain>| -> bgpu_hal.AcquiredSurfaceTexture { all[0].acquire(nanoseconds, fence)? })
+    if s.target is .Some { return std.sync.Mutex.with(s.dxgi, |mut x: DxgiState| -> bgpu_hal.AcquiredSurfaceTexture { x.swapchain[0].acquire(nanoseconds)? }) }
+    std.sync.Mutex.with(s.swapchain, |mut all: Vec<Swapchain>| -> bgpu_hal.AcquiredSurfaceTexture { all[0].acquire(nanoseconds, fence)? })
 }
 
 /// Vulkan has no way to give an image back without presenting it, so nothing happens, as in the original.
@@ -234,10 +234,10 @@ fn Surface.discard_texture(_s: Surface, _texture: bgpu_hal.SurfaceTexture) {}
 
 fn Queue.present(q: Queue, s: Surface, texture: bgpu_hal.SurfaceTexture, damage_rects: [bgpu_types.Rect]) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.SurfaceError } {
     if s.target is .Some {
-        std.sync.Mutex.with_try(s.dxgi, |mut x: DxgiState| { x.swapchain[0].present(texture)? })
+        std.sync.Mutex.with(s.dxgi, |mut x: DxgiState| { x.swapchain[0].present(texture)? })
         return
     }
-    std.sync.Mutex.with_try(s.swapchain, |mut all: Vec<Swapchain>| { all[0].present(q, texture, damage_rects)? })
+    std.sync.Mutex.with(s.swapchain, |mut all: Vec<Swapchain>| { all[0].present(q, texture, damage_rects)? })
 }
 
 /// `.None` if it is not configured, or presents through DXGI.

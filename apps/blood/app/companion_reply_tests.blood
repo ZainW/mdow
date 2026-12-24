@@ -308,6 +308,19 @@ test "code_still_being_typed_is_not_yet_a_shortcut" {
     }
 }
 
+/// The reply that ended the app on 2026-12-23, and what else isn't ASCII beside every mark there is.
+test "a_reply_can_stop_at_any_character_of_any_script" {
+    let reply = "- `TAU` is 2π, one **full cycle — the wave’s** speed (`φ` ≈ 0).\n- *日本語* and __é__ ~~ü~~ **ß\n\n| Höhe | ‘m’ |\n|---:|---|\n| 5·5 | 🌊 *hoch* |\n\n[Ünï](söme.md#ä) 👩‍👩‍👧 _naïve_ «»**\n\n```rust\n// ωt + φ\n```\n\n1. ✓ **été"
+    let at: u64 = 0
+    while at < reply.len() {
+        at += reply.decode_char(at).len
+        let blocks = mdow.companion_reply.read(reply[..at].clone(), true)
+        assert !blocks.blocks.is_empty() || at < 4
+    }
+    assert mdow.companion_reply.settled("**2π, one") == "**2π, one**"
+    assert mdow.companion_reply.settled("2π, *one — two") == "2π, *one — two*"
+}
+
 test "digits_in_a_reply_table_are_as_wide_as_each_other" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let widths: Vec<f32> = []

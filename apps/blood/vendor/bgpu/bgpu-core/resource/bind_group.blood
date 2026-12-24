@@ -63,8 +63,8 @@ fn State.group_ident(s: State, i: u32) -> ResourceIdent { ResourceIdent { kind: 
 
 pub fn Device.create_bind_group(d: Device, desc: BindGroupDescriptor) -> BindGroupId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> BindGroupId {
-        let i = add_group(mut l.state.slot[0], l.gear, desc)
-        BindGroupId { at: l.state.slot[0].groups.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_group(mut l.state[0], l.gear, desc)
+        BindGroupId { at: l.state[0].groups.ref_to(i, l.state[0].facts.tag) }
     })
 }
 

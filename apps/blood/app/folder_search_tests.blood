@@ -53,7 +53,8 @@ test "searching_the_folder_opens_a_match_with_find_on_it" {
         r.side_msg(.Search(.Hit(path.clone(), 1, false)))
         assert r.state().here().doc is .Some(d) && d.doc.blocks.len() == 402
         if r.desk.windows[0].tabs[0].panes[0].doc is .Some(d) {
-            assert reader.find(mut d, "needle").len() == 2
+            let shown = d.clone()
+            assert reader.find(mut shown, "needle").len() == 2
         }
         assert r.state().find is .Some(f) && f.matches.len() == 2
         r.frame(10.0)

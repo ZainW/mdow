@@ -34,7 +34,7 @@ pub linear struct CommandEncoder {
 priv struct FreshEncoder { number: u64, raw: Option<u32>, seen: u64, tape: EncoderTape, error: Option<CommandEncoderError> }
 
 pub fn Device.create_command_encoder(d: Device, label: str) -> CommandEncoder needs { bgpu_hal.Gpu, std.Log } {
-    let fresh = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> FreshEncoder { open_encoder(mut l.state.slot[0], mut l.gear, label) })
+    let fresh = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> FreshEncoder { open_encoder(mut l.state[0], mut l.gear, label) })
     let FreshEncoder { number, raw, seen, tape, error } = move fresh
     let state: EncoderState = if error.is_some() { .Error } else { .Recording }
     CommandEncoder { link: d.link.share(), label: label.clone(), number, state, error: move error, raw, seen, tape: move tape }
@@ -68,7 +68,7 @@ priv fn CommandEncoder.let_go(mut e: CommandEncoder) needs { bgpu_hal.Gpu } {
     let tape = std.mem.take(mut e.tape)
     let number = e.number
     let raw = e.raw
-    std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { close_encoder(mut l.state.slot[0], mut l.gear, number, raw, move tape) })
+    std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { close_encoder(mut l.state[0], mut l.gear, number, raw, move tape) })
 }
 
 fn close_encoder(mut s: State, mut g: Gear, number: u64, raw: Option<u32>, move tape: EncoderTape) needs { bgpu_hal.Gpu } {
@@ -81,7 +81,7 @@ fn close_encoder(mut s: State, mut g: Gear, number: u64, raw: Option<u32>, move 
 
 fn CommandEncoder.report(e: CommandEncoder, move source: ErrorSource, with_label: bool, fn_ident: str) {
     let label = if with_label { e.label.clone() } else { "" }
-    std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(move source, label, fn_ident) })
+    std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state[0].handle_error(move source, label, fn_ident) })
 }
 
 fn CommandEncoder.invalidate(mut e: CommandEncoder, move error: CommandEncoderError) {
@@ -93,7 +93,7 @@ fn CommandEncoder.invalidate(mut e: CommandEncoder, move error: CommandEncoderEr
 /// first mistake, and the answer is false.
 @cold
 fn CommandEncoder.fail_locked(mut e: CommandEncoder) -> bool {
-    let earlier = std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| -> Option<CommandEncoderError> { find_wrong_name(l.state.slot[0], l.gear, e.tape) })
+    let earlier = std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| -> Option<CommandEncoderError> { find_wrong_name(l.state[0], l.gear, e.tape) })
     let is_first = earlier.is_none()
     e.invalidate(move earlier ?? CommandEncoderError.State(.Locked))
     is_first
@@ -235,8 +235,8 @@ pub fn CommandEncoder.finish(mut e: CommandEncoder, label: str) -> CommandBuffer
     let request = FinishRequest { maps: move maps, number: e.number, raw: e.raw, is_open: !(was is .Consumed), label: label.clone(), encoder_label: e.label.clone(), error: move error }
     let tag = e.link.tag
     std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| -> CommandBufferId {
-        let i = finish_encoder(mut l.state.slot[0], mut l.gear, move request, move tape)
-        CommandBufferId { at: l.state.slot[0].command_buffers.ref_to(i, tag) }
+        let i = finish_encoder(mut l.state[0], mut l.gear, move request, move tape)
+        CommandBufferId { at: l.state[0].command_buffers.ref_to(i, tag) }
     })
 }
 

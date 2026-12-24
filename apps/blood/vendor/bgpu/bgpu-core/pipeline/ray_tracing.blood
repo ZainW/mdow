@@ -41,8 +41,8 @@ fn State.ray_pipeline_ident(s: State, i: u32) -> ResourceIdent { ResourceIdent {
 
 pub fn Device.create_ray_tracing_pipeline(d: Device, desc: RayTracingPipelineDescriptor) -> RayTracingPipelineId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> RayTracingPipelineId {
-        let i = add_ray_pipeline(mut l.state.slot[0], mut l.gear, desc)
-        RayTracingPipelineId { at: l.state.slot[0].ray_pipelines.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_ray_pipeline(mut l.state[0], mut l.gear, desc)
+        RayTracingPipelineId { at: l.state[0].ray_pipelines.ref_to(i, l.state[0].facts.tag) }
     })
 }
 

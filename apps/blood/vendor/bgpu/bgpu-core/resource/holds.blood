@@ -187,7 +187,7 @@ fn State.find_at(s: State, kind: ResourceKind, at: Ref, now: u64) -> Option<u32>
 
 /// Gives up one hold of whoever made a resource.
 fn Device.drop_resource(d: Device, kind: ResourceKind, at: Ref) needs { bgpu_hal.Gpu } {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { drop_user(mut l.state.slot[0], mut l.gear, kind, at) })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { drop_user(mut l.state[0], mut l.gear, kind, at) })
 }
 
 fn drop_user(mut s: State, mut g: Gear, kind: ResourceKind, at: Ref) needs { bgpu_hal.Gpu } {
@@ -245,7 +245,7 @@ priv fn foreign(g: Gear, kind: ResourceKind, at: Ref) -> Option<Foreign> {
         let answer = std.sync.Shared.with_mutex(g.instance, |mut i: InstanceState| -> Option<Option<Foreign>> {
             for n in 0..i.devices.len_linear() {
                 if i.devices[n].tag != at.device { continue }
-                return std.sync.Shared.try_with_mutex(i.devices[n].locked, |mut l: Locked| -> Option<Foreign> { l.state.slot[0].describe(kind, at) })
+                return std.sync.Shared.try_with_mutex(i.devices[n].locked, |mut l: Locked| -> Option<Foreign> { l.state[0].describe(kind, at) })
             }
             .Some(.None)
         })

@@ -24,7 +24,7 @@ struct Facts {
 }
 
 /// What the lock guards. The state is in a box because the lock moves what it guards.
-linear struct Locked { gear: Gear, state: Box<State> }
+linear struct Locked { gear: Gear, state: Vec<State> }
 
 /// The parts of the hal that calls are made on.
 linear struct Gear {

@@ -230,7 +230,7 @@ fn Device.create_sampler(d: Device, desc: bgpu_hal.SamplerDescriptor) -> bgpu_ha
         info.max_anisotropy = desc.anisotropy_clamp.to_f32()
     }
     if desc.border_color is .Some(color) { info.border_color = map_border_color(color) }
-    let sampler = std.sync.Mutex.with_try(d.samplers, |mut s: SamplerCache| -> bgpu_hal.Sampler { s.create(d.c, info)? })
+    let sampler = std.sync.Mutex.with(d.samplers, |mut s: SamplerCache| -> bgpu_hal.Sampler { s.create(d.c, info)? })
     d.c.set_label(bgpu_vk.ObjectType.SAMPLER, sampler.raw, desc.label)
     sampler
 }

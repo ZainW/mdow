@@ -12,12 +12,15 @@
 #import <CoreServices/CoreServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "ui_abi.h"
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -521,10 +524,31 @@ void ui_mac_desk_open(NSArray<NSURL *> *urls) {
     if (paths.count > 0) ui_mac_happened('p', paths);
 }
 
+// Finder gives an app /dev/null to write its errors to, and with them would go what a crash says of
+// itself. They're kept in ~/Library/Logs, which Console shows, and begun again once there's 1 MB.
+static void ui_mac_keep_errors(void) {
+    struct stat now, null;
+    if (fstat(STDERR_FILENO, &now) != 0 || stat("/dev/null", &null) != 0) return;
+    if (!S_ISCHR(now.st_mode) || now.st_rdev != null.st_rdev) return;
+    NSString *logs = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"Logs"];
+    NSString *name = NSBundle.mainBundle.infoDictionary[@"CFBundleName"] ?: @"Mdow (Blood)";
+    const char *path = [logs stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"log"]].fileSystemRepresentation;
+    struct stat old;
+    int again = path && stat(path, &old) == 0 && old.st_size > 1000000 ? O_TRUNC : 0;
+    int fd = path ? open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | again, 0600) : -1;
+    if (fd < 0) return;
+    if (dup2(fd, STDERR_FILENO) >= 0) {
+        NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"";
+        dprintf(STDERR_FILENO, "-- %s, version %s, process %d\n", NSDate.date.description.UTF8String, version.UTF8String, getpid());
+    }
+    close(fd);
+}
+
 void blood_mac_start(void) {
     if (g_started) return;
     g_started = true;
     @autoreleasepool {
+        ui_mac_keep_errors();
         [NSUserDefaults.standardUserDefaults registerDefaults:@{
             // The View menu has the item already; AppKit would add another.
             @"NSFullScreenMenuItemEverywhere": @NO,

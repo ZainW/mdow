@@ -27,9 +27,9 @@ priv fn play_hyprland(listener: std.os.Fd) -> str needs { std.sys.Unix, std.sys.
 
 test "asks Hyprland itself for the rounding" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let dir = std.r#test.TempDir.with_prefix("mdow-hypr")?
-        let run = dir.path().clone()
-        defer std.r#test.TempDir.close_quiet(move dir)
+        // A test's own folder has a name too long for a socket in it: 107 bytes are all it gets.
+        let run = "/tmp/mdow-${std.sys.Clock.now()}"
+        defer { let _ = try std.sys.Fs.remove_tree(run) }
         std.sys.Fs.make_dir_all(data.paths.join(run, "hypr/one"))?
         let env = std.sys.EnvMap.from([("XDG_RUNTIME_DIR", run.clone()), ("HYPRLAND_INSTANCE_SIGNATURE", "one")])?
         // Nobody is there.
