@@ -104,7 +104,7 @@ test "the server says where it listens, and ends when it's stopped" {
         scope {
             let server = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(7, binary, ["/usr/bin"], running, { move r => let _ = reports.send(r) }) } }
             if (move reports.recv_timeout(10_000_000_000)) is .Ok(r) { seen.push(r) }
-            let recorded = std.sys.Fs.read_text("$home/cache/mdow-blood/opencode-server.pid") ?? ""
+            let recorded = std.sys.Fs.read_text(companion.testing.noted(home)) ?? ""
             assert recorded.ends_with(" ${std.sys.Process.pid()}")
             running.stop()
             if (move reports.recv_timeout(10_000_000_000)) is .Ok(r) { seen.push(r) }
@@ -117,7 +117,7 @@ test "the server says where it listens, and ends when it's stopped" {
         assert seen[1] == .Exited(7)
         assert std.sys.Fs.read_text("$home/args")? == "serve --hostname=127.0.0.1 --port=0\n"
         assert seen[0] is .Started(started) && std.sys.Fs.read_text("$home/password")? == "${started.password}\n"
-        assert !std.sys.Fs.exists("$home/cache/mdow-blood/opencode-server.pid")?
+        assert !std.sys.Fs.exists(companion.testing.noted(home))?
     }
 }
 
@@ -147,7 +147,8 @@ test "a server that stops before it listens says why" {
             assert seen == [.Failed("Couldn’t start OpenCode: Permission denied (os error 13)")]
             seen.clear()
             serve(4, "$home/other", [], running, { move r => seen.push(r) })
-            assert seen == [.Failed("Couldn’t start OpenCode: Exec format error (os error 8)")]
+            // A Mac has the shell run what isn't a program.
+            if !(std.os.target() is .MacOs) { assert seen == [.Failed("Couldn’t start OpenCode: Exec format error (os error 8)")] }
             running.release()
         }
     }
@@ -160,8 +161,8 @@ test "only a server of Mdow's own is stopped as an orphan" {
         let home = temp.path().clone()
         companion.testing.program("$home/opencode", "sleep 60 & wait")?
         companion.testing.program("$home/other", "sleep 60 & wait")?
-        std.sys.Fs.make_dir_all("$home/cache/mdow-blood")?
-        let file = "$home/cache/mdow-blood/opencode-server.pid"
+        std.sys.Fs.make_dir_all(std.path.parent(companion.testing.noted(home)) ?? "")?
+        let file = companion.testing.noted(home)
         provide { std.sys.Env.Fixed(companion.testing.at_home(home)?) } {
             for (name, args, stopped) in [("other", "serve --hostname=127.0.0.1 --port=0", false), ("opencode", "serve --port=0", false), ("opencode", "serve --hostname=127.0.0.1 --port=0", true)] {
                 let command = std.sys.command("$home/$name")

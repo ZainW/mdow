@@ -68,6 +68,25 @@ pub struct FindState {
     pub pane: u64
     pub matches: Vec<reader.Match> = []
     pub current: Option<u64> = .None
+    /// The pane shows an HTML page, where WebKit does the looking, and whether it found the words: it
+    /// gives no count.
+    pub html: bool = false
+    pub web_found: Option<bool> = .None
+}
+
+/// A match to select in the HTML page at `path`, by its place in the page from 0.
+@derive(Eq, Show)
+pub struct Reveal { pub pane: u64, pub path: str, pub query: str, pub ordinal: u64 }
+
+/// What a window wants of the HTML pages WebKit draws in it.
+pub struct Web {
+    /// The panes that have one.
+    pub shown: Vec<u64> = []
+    pub reload: Vec<u64> = []
+    /// Words to look for in a pane's page, and whether backwards.
+    pub find: Option<(u64, str, bool)> = .None
+    /// A folder-search hit, until its page is there to show it.
+    pub reveal: Option<Reveal> = .None
 }
 
 pub struct QuickOpen {
@@ -154,6 +173,10 @@ pub struct Shared {
     pub headless: bool = false
     /// The folder of Mdow's own fonts.
     pub fonts: str = ""
+    /// The Mac's voice is reading.
+    pub speaking: bool = false
+    /// The system has a menu bar with the app's shortcuts in it.
+    pub menu_bar: bool = false
 }
 
 /// What the windows share at launch: the settings as they were left, or, `headless`, as they come.
@@ -261,7 +284,9 @@ pub struct App {
     /// The page whose saved copy the reader was told is out of date.
     notion_told: Option<str> = .None
     pub watcher: data.watch.Watcher = data.watch.Watcher.new()
-    /// A Settings or Keyboard Shortcuts window that was closed. It comes back as it was.
+    pub web: Web = Web {}
+    /// A Settings or Keyboard Shortcuts window that was closed, which comes back as it was; or, on a
+    /// Mac, the main one, which comes back empty.
     pub hidden: bool = false
     /// How far that one was scrolled.
     pub stood: f32 = 0.0
@@ -447,6 +472,8 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         s.assets_dirty = true
     }
     if std.mem.replace(mut s.assets_dirty, false) { s.request_assets(g) }
+    // Another document in the pane, and nobody waits for the page any longer.
+    if s.web.reveal is .Some(r) && !(s.document(r.pane) is .Some(d) && d.html && d.path == r.path) { s.web.reveal = .None }
     let changes = s.watcher.changes()
     if !changes.is_empty() && s.handle_changes(changes, mut tx) { changed = true }
     if s.sync_notion(mut g, mut tx) { changed = true }
@@ -829,10 +856,30 @@ pub fn App.session(s: App) -> Vec<str> {
 }
 
 pub fn App.save_session(mut s: App, mut g: Shared) needs { std.sys.Fs } {
-    if s.key != mdow.windows.MAIN || g.headless { return }
+    // A closed window's tabs were saved as it closed.
+    if s.key != mdow.windows.MAIN || s.hidden || g.headless { return }
     let session = s.session()
     s.saved_session = session.clone()
     s.prefs = g.prefs.update { mut p => p.session = [session.clone()] }
+}
+
+/// Back to one empty tab, as a closed window comes back.
+pub fn App.reset(mut s: App) {
+    s.tabs = []
+    s.active = 0
+    let _ = s.add_tab()
+    s.find = .None
+    s.last_find = ""
+    s.quick_open = .None
+    s.sheet = .None
+    s.themes = .None
+    s.zoomed = .None
+    s.popup = .None
+    s.web.reveal = .None
+    s.companion.shutdown()
+    s.watch_dirty = true
+    // The tabs just saved stay the session: the empty window isn't one to restore.
+    s.saved_session = s.session()
 }
 
 /// A time in seconds, as the toolkit counts it.

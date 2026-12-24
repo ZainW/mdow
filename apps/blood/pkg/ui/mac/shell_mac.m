@@ -26,6 +26,8 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/CADisplayLink.h>
 #import <QuartzCore/CATransaction.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <objc/runtime.h>
 #include <crt_externs.h>
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
@@ -101,6 +103,10 @@ typedef struct MacShell {
     bool               is_panel;
     bool               is_overlay;
     bool               no_key;
+    // The left press the pointer is held down with, which a window move starts from.
+    NSEvent           *left_press;
+    // Files dropped on the window, as text/uri-list, until the app takes them.
+    NSMutableData     *dropped;
     bool               ignores_mouse;
     bool               activating;
     bool               tabbed;
@@ -708,6 +714,8 @@ static void post_wakeup_event(void) {
         if (wake) [NSApp postEvent:wake atStart:NO];
     });
 }
+
+void ui_shell_wake(void) { post_wakeup_event(); }
 
 static void sync_metal_view_layer(const MacShell *s, NSView *view) {
     if (!s || s->headless || !view) return;
@@ -1370,6 +1378,27 @@ static uint32_t translate_mods(NSEventModifierFlags flags);
 - (BOOL)wantsUpdateLayer { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
+    bool files = [drag.draggingPasteboard canReadObjectForClasses:@[NSURL.class]
+                                                         options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    return files ? NSDragOperationCopy : NSDragOperationNone;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)drag {
+    NSArray<NSURL *> *urls = [drag.draggingPasteboard readObjectsForClasses:@[NSURL.class]
+                                                                    options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    BORROW_SHELL(s, self.shellHandle);
+    if (!s || urls.count == 0) return NO;
+    if (!s->dropped) s->dropped = [NSMutableData data];
+    // By path: what Finder drags names a file by its number.
+    for (NSURL *url in urls) {
+        NSString *line = [url.filePathURL.absoluteString stringByAppendingString:@"\r\n"];
+        if (line) [s->dropped appendData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+    }
+    inbox_push(s, (HostEvent){ .kind = UI_EV_FILE_DROP, .t_ns = shell_now_ns(s) });
+    post_wakeup_event();
+    return YES;
+}
 #ifdef UI_METAL_TEST
 - (void)interpretKeyEvents:(NSArray<NSEvent *> *)eventArray {
     if (tl_test_ime_skip_interpret) {
@@ -1404,8 +1433,23 @@ static uint32_t translate_mods(NSEventModifierFlags flags);
             });
         }
     }
-    [super mouseDown:e];
+    // Not passed on: where the title bar is under the view, AppKit would move the window by any press.
 }
+
+// The Edit menu's items picked with the pointer: the field with the keyboard takes them as the keys
+// they stand for, which reach it without the menu (menu_bar_perform_key skips Edit).
+- (void)pressCommand:(int32_t)key shift:(bool)shift {
+    BORROW_SHELL(s, self.shellHandle);
+    if (!s) return;
+    inbox_push(s, (HostEvent){ .kind = 7u, .mods = 1u | (shift ? 2u : 0u), .a = key, .t_ns = shell_now_ns(s) });
+    if (!s->headless) post_wakeup_event();
+}
+- (void)undo:(id)sender { (void)sender; [self pressCommand:'z' shift:false]; }
+- (void)redo:(id)sender { (void)sender; [self pressCommand:'z' shift:true]; }
+- (void)cut:(id)sender { (void)sender; [self pressCommand:'x' shift:false]; }
+- (void)copy:(id)sender { (void)sender; [self pressCommand:'c' shift:false]; }
+- (void)paste:(id)sender { (void)sender; [self pressCommand:'v' shift:false]; }
+- (void)selectAll:(id)sender { (void)sender; [self pressCommand:'a' shift:false]; }
 
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
@@ -1543,6 +1587,15 @@ static uint32_t translate_mods(NSEventModifierFlags flags);
 // --- Accessibility container forwarding (reads cached UiMacA11y, never touches mut App) ---
 - (BOOL)isAccessibilityElement { return NO; }
 
+// VoiceOver, or whatever else reads the screen, looked inside a window for the first time: the app
+// builds the tree only from then on, and what it asks next finds it.
+static void looked_inside(void) {
+    static bool told = false;
+    if (told) return;
+    told = true;
+    ui_mac_happened('v', @[]);
+}
+
 - (void)resetCursorRects {
     [super resetCursorRects];
     apply_view_cursor_rects(self, self.shellHandle, true);
@@ -1554,6 +1607,7 @@ static uint32_t translate_mods(NSEventModifierFlags flags);
 }
 
 - (NSArray *)accessibilityChildren {
+    looked_inside();
     BORROW_SHELL(s, self.shellHandle);
     if (!s || !s->a11y) return @[];
     NSArray *kids = (__bridge NSArray *)ui_mac_a11y_root_children(s->a11y);
@@ -1561,6 +1615,7 @@ static uint32_t translate_mods(NSEventModifierFlags flags);
 }
 
 - (id)accessibilityFocusedUIElement {
+    looked_inside();
     {
         BORROW_SHELL(s, self.shellHandle);
         if (s && s->a11y) {
@@ -1572,6 +1627,7 @@ static uint32_t translate_mods(NSEventModifierFlags flags);
 }
 
 - (id)accessibilityHitTest:(NSPoint)point {
+    looked_inside();
     {
         BORROW_SHELL(s, self.shellHandle);
         if (s && s->a11y) {
@@ -1870,18 +1926,34 @@ static bool visit_pick_reopen_shell(void *ptr, void *ctx_ptr) {
 @implementation UiAppDelegate
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     (void)sender;
+    if (ui_mac_desk_running()) {
+        ui_mac_desk_quit();
+        return NSTerminateCancel;
+    }
     // shell_mac.m pumps AppKit with nextEventMatchingMask: rather than [NSApp run], so returning
     // NSTerminateLater would block inside AppKit's nested NSModalPanelRunLoopMode loop; returning
     // NSTerminateCancel returns immediately so Blood receives EV_QUIT(UI_QUIT_APP).
     uint32_t live = fan_out_quit_app();
     return live > 0u ? NSTerminateCancel : NSTerminateNow;
 }
+- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
+    (void)app;
+    ui_mac_desk_open(urls);
+}
 - (void)cmdQuit:(id)sender {
     (void)sender;
+    if (ui_mac_desk_running()) {
+        ui_mac_desk_quit();
+        return;
+    }
     (void)fan_out_quit_app();
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
     (void)sender;
+    if (ui_mac_desk_running()) {
+        ui_mac_desk_reopened();
+        return YES;
+    }
     PickReopenCtx ctx = { .handle = 0uLL, .prio = 0u };
     (void)ui_host_table_for_each(&g_shells, visit_pick_reopen_shell, &ctx);
     if (ctx.handle != 0uLL) {
@@ -2043,6 +2115,17 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
 }
 @end
 
+// AppKit doesn't always give the keyboard to the next window when the one that has it goes away here,
+// where the events that would tell it to are the toolkit's to pass on.
+static void pass_keyboard_on(void) {
+    if (!NSApp.active || NSApp.keyWindow) return;
+    for (NSWindow *win in NSApp.orderedWindows) {
+        if (!win.visible || win.miniaturized || !win.canBecomeKeyWindow) continue;
+        [win makeKeyWindow];
+        return;
+    }
+}
+
 // Unhooks every AppKit callback that names s and drops s's strong fields: ARC releases a field
 // only when it is assigned, and free(s) assigns nothing, so each one goes to nil here first.
 // Leaves the singleton NSApp delegate intact for any other open or future windows.
@@ -2065,6 +2148,7 @@ static void detach_appkit(MacShell *s) {
         s->window.delegate = nil;
         [s->window orderOut:nil];
         [s->window close];
+        pass_keyboard_on();
     }
     s->display_link = nil;
     s->delegate = nil;
@@ -2072,6 +2156,7 @@ static void detach_appkit(MacShell *s) {
     if (s->metal) ui_metal_set_overlay_layer(s->metal, NULL);
     s->overlay_metal_view = nil;
     s->left_drag_sibling = nil;
+    s->left_press = nil;
     s->pointer_on_sibling = false;
     s->metal_view = nil;
     s->vibrancy = nil;
@@ -2192,14 +2277,31 @@ static bool event_is_close_key(NSEvent *e) {
 static bool menu_bar_perform_key(NSEvent *e, bool skip_close_key) {
     NSMenu *bar = [NSApp mainMenu];
     if (!bar || !e || e.type != NSEventTypeKeyDown) return false;
+    if (ui_mac_desk_leaves_key(e)) return false;
     NSMenu *skip_menu = (skip_close_key && g_close_menu_item && event_is_close_key(e))
         ? g_close_menu_item.menu : nil;
     for (NSMenuItem *top in bar.itemArray) {
         NSMenu *sub = top.submenu;
-        if (!sub || sub == g_edit_menu || sub == skip_menu) continue;
+        if (!sub || sub == skip_menu) continue;
+        // Cut, Copy and the like are for the field with the keyboard; what the menus inside Edit
+        // hold, such as Find, isn't.
+        if (sub == g_edit_menu) {
+            for (NSMenuItem *item in sub.itemArray) if (item.submenu && [item.submenu performKeyEquivalent:e]) return true;
+            continue;
+        }
         if ([sub performKeyEquivalent:e]) return true;
     }
     return false;
+}
+
+static bool g_own_menus = false;
+
+// The app's own menu bar in place of the toolkit's, whose Close item it has none of the rules of.
+void ui_shell_own_menus(NSMenu *bar, NSMenu *edit) {
+    g_own_menus = true;
+    g_edit_menu = edit;
+    g_close_menu_item = nil;
+    NSApp.mainMenu = bar;
 }
 
 static void ensure_app_initialized(NSString *title) {
@@ -2209,8 +2311,9 @@ static void ensure_app_initialized(NSString *title) {
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     g_app_delegate = [[UiAppDelegate alloc] init];
     [NSApp setDelegate:g_app_delegate];
-    build_native_menus(g_app_delegate, title);
+    if (!g_own_menus) build_native_menus(g_app_delegate, title);
     [NSApp finishLaunching];
+    ui_mac_desk_launched();
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     pid_t self_pid = getpid();
     if (front && front.processIdentifier > 0 && front.processIdentifier != self_pid &&
@@ -2218,6 +2321,69 @@ static void ensure_app_initialized(NSString *title) {
         g_launch_prev_pid = (int32_t)front.processIdentifier;
     }
     g_app_inited = true;
+}
+
+void ui_shell_launch(void) { ensure_app_initialized(NSProcessInfo.processInfo.processName); }
+
+// MARK: The traffic lights, 16 points in from the left and 13 from the top
+
+// AppKit puts the buttons back at its own spot whenever it lays the titlebar out again, for a title,
+// an appearance or a zoom, so they are placed after each -layout of the views they sit in. The hook
+// goes on the views' own AppKit class: AppKit watches the titlebar with KVO, whose class stays on top.
+#define TRAFFIC_LIGHTS_X 16.0
+#define TRAFFIC_LIGHTS_AT 13.0
+
+static NSHashTable<NSWindow *> *g_lit;
+static NSMutableSet<Class> *g_layout_hooked;
+static bool g_placing_lights = false;
+
+static void place_traffic_lights(NSWindow *win) {
+    if (!win || g_placing_lights || (win.styleMask & NSWindowStyleMaskFullScreen) != 0) return;
+    NSButton *lights[3] = {
+        [win standardWindowButton:NSWindowCloseButton],
+        [win standardWindowButton:NSWindowMiniaturizeButton],
+        [win standardWindowButton:NSWindowZoomButton],
+    };
+    NSView *container = lights[0].superview.superview;
+    if (!lights[0] || !lights[1] || !lights[2] || !container) return;
+    g_placing_lights = true;
+    CGFloat pitch = fabs(lights[1].frame.origin.x - lights[0].frame.origin.x);
+    NSRect frame = container.frame;
+    frame.size.height = lights[0].frame.size.height + 2.0 * TRAFFIC_LIGHTS_AT;
+    frame.origin.y = win.frame.size.height - frame.size.height;
+    container.frame = frame;
+    for (int i = 0; i < 3; i++) {
+        [lights[i] setFrameOrigin:NSMakePoint(TRAFFIC_LIGHTS_X + (CGFloat)i * pitch, TRAFFIC_LIGHTS_AT)];
+    }
+    g_placing_lights = false;
+}
+
+static void hook_layout(NSView *view) {
+    Class cls = object_getClass(view);
+    while (cls && strncmp(class_getName(cls), "NSKVONotifying_", 15) == 0) cls = class_getSuperclass(cls);
+    if (!cls || [g_layout_hooked containsObject:cls]) return;
+    [g_layout_hooked addObject:cls];
+    SEL sel = @selector(layout);
+    Method method = class_getInstanceMethod(cls, sel);
+    if (!method) return;
+    void (*before)(id, SEL) = (void (*)(id, SEL))method_getImplementation(method);
+    IMP after = imp_implementationWithBlock(^(NSView *v) {
+        before(v, sel);
+        NSWindow *win = v.window;
+        if (win && [g_lit containsObject:win]) place_traffic_lights(win);
+    });
+    // A class that only inherits -layout gets one of its own, so nothing else that inherits it changes.
+    if (!class_addMethod(cls, sel, after, method_getTypeEncoding(method))) method_setImplementation(method, after);
+}
+
+static void light_window(NSWindow *win) {
+    if (!g_lit) g_lit = [NSHashTable weakObjectsHashTable];
+    if (!g_layout_hooked) g_layout_hooked = [NSMutableSet set];
+    [g_lit addObject:win];
+    NSView *parent = [win standardWindowButton:NSWindowCloseButton].superview;
+    if (parent) hook_layout(parent);
+    if (parent.superview) hook_layout(parent.superview);
+    place_traffic_lights(win);
 }
 
 static NSWindowLevel ns_window_level(uint64_t level) {
@@ -2399,6 +2565,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
         win.acceptsMouseMovedEvents = YES;
         // ARC owns the window through s->window; a close that also released it would free it twice.
         win.releasedWhenClosed = NO;
+        if (ui_mac_desk_running()) win.restorable = NO; // the app reopens what it had, AppKit can't
         win.title = tstr;
         if (s->is_panel) {
             // Borderless floating panels and overlay HUDs stay clear so rounded pills clip cleanly.
@@ -2452,6 +2619,10 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
         mv.wantsLayer = YES;
         mv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [root addSubview:mv];
+        [mv registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+
+        // The app's own title bar is where these sit, and only the app that brings its desk has one.
+        if (!s->is_panel && ui_mac_desk_running()) light_window(win);
 
         s->window = win;
         s->vibrancy = vev;
@@ -2516,6 +2687,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
             shell_clear_pointer_latch(s);
             set_display_link_active(s, false);
             [s->window orderOut:nil];
+            pass_keyboard_on();
         } else if (s->no_key) {
             [s->window orderFrontRegardless];
         } else if (s->is_panel && !s->activating) {
@@ -2556,6 +2728,10 @@ uint64_t blood_ui_set_theme(uint64_t host, uint64_t light) {
     if (!s || light > 1uLL) return 0;
     s->theme_light = (light != 0uLL);
     if (s->headless || !s->window) return 1;
+    // The menus of the menu bar and the open panel follow the app's appearance, not a window's.
+    if (ui_mac_desk_running()) {
+        NSApp.appearance = [NSAppearance appearanceNamed:light != 0uLL ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
+    }
     bool glass_active = clamp01(s->glass.glass_opacity) > 0.002 || clamp01(s->glass.frost_opacity) > 0.002;
     if (!glass_active) {
         @autoreleasepool {
@@ -2583,6 +2759,9 @@ static uint32_t translate_mods(NSEventModifierFlags flags) {
     if (flags & NSEventModifierFlagControl) m |= 8u;
     return m;
 }
+
+// A press's button in bits 16 and 17: 0 left, 1 right, 2 middle. The toolkit knows no others.
+static uint32_t other_button(NSInteger number) { return number == 2 ? 2u : UINT32_MAX; }
 
 static uint32_t encode_scroll_phase(NSEventPhase phase) {
     if (phase == NSEventPhaseNone)      return UI_WHEEL_PHASE_NONE;
@@ -2977,6 +3156,7 @@ static uint64_t blood_ui_poll_impl(
                             }
                         }
                     } else if (t == NSEventTypeLeftMouseDown) {
+                        dst->left_press = e;
                         NSView *hit_v = (overlay_active || has_sibling) ? shell_hit_view(dst, e.locationInWindow) : nil;
                         bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
                         if (over_overlay) {
@@ -3025,6 +3205,7 @@ static uint64_t blood_ui_poll_impl(
                     } else if (t == NSEventTypeLeftMouseUp) {
                         uint8_t drag_owner = dst->left_drag_owner;
                         dst->left_drag_owner = 0u;
+                        dst->left_press = nil;
                         dst->left_drag_sibling = nil;
                         bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
                         if (drag_owner == 2u) {
@@ -3080,8 +3261,26 @@ static uint64_t blood_ui_poll_impl(
                                 .t_ns = ts,
                             });
                         }
-                    } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
-                        bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
+                    } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged ||
+                               t == NSEventTypeOtherMouseDown || t == NSEventTypeOtherMouseUp || t == NSEventTypeOtherMouseDragged) {
+                        bool right = t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged;
+                        bool drag = t == NSEventTypeRightMouseDragged || t == NSEventTypeOtherMouseDragged;
+                        bool down = t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown;
+                        uint32_t button = right ? 1u : other_button(e.buttonNumber);
+                        NSView *hit_v = (overlay_active || has_sibling) ? shell_hit_view(dst, e.locationInWindow) : nil;
+                        bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
+                        bool on_sibling = has_sibling && hosted_sibling_for_view(dst, hit_v);
+                        // A press on the title bar AppKit draws is AppKit's: it isn't over the view.
+                        NSPoint pt = dst->metal_view ? [dst->metal_view convertPoint:e.locationInWindow fromView:nil] : NSZeroPoint;
+                        if (dst->metal_view && !on_sibling && button != UINT32_MAX && (drag || !down || NSPointInRect(pt, dst->metal_view.bounds))) {
+                            inbox_push(dst, (HostEvent){
+                                .kind = drag ? 3u : down ? 4u : 5u,
+                                .mods = drag ? 0u : translate_mods(e.modifierFlags) | (button << 16),
+                                .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                                .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                                .t_ns = ts,
+                            });
+                        }
                         if (!over_overlay) {
                             end_shell_borrow(dst);
                             dst = NULL;
@@ -3089,6 +3288,9 @@ static uint64_t blood_ui_poll_impl(
                             [NSApp sendEvent:e];
                             tl_live_poll.in_appkit_send = false;
                         }
+                    } else if (t == NSEventTypeMagnify) {
+                        int32_t by = (int32_t)lround(fmin(fmax(1.0 + e.magnification, 0.01), 100.0) * 65536.0);
+                        if (by != 65536) inbox_push(dst, (HostEvent){ .kind = UI_EV_PINCH, .a = by, .t_ns = ts });
                     } else if (t == NSEventTypeKeyDown && shell_key_goes_to_sibling(dst, has_sibling, overlay_active)) {
                         bool pass_close = dst->tabbed;
                         bool is_key = (e.window == [NSApp keyWindow]);
@@ -3505,6 +3707,81 @@ uint64_t blood_ui_toggle_fullscreen(uint64_t host) {
     return 1;
 }
 
+// The window, its view and how much larger than its points the interface is drawn, for what the app
+// asks of AppKit besides (desk_mac.m, web_mac.m). NULL headless.
+void *ui_shell_window(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s && !s->headless ? (__bridge void *)s->window : NULL;
+}
+
+void *ui_shell_view(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s && !s->headless ? (__bridge void *)s->metal_view : NULL;
+}
+
+double ui_shell_scale_of(void *view) {
+    NSView *v = (__bridge NSView *)view;
+    if (![v isKindOfClass:UiMetalView.class]) return 1.0;
+    BORROW_SHELL(s, ((UiMetalView *)v).shellHandle);
+    return s && s->ui_scale > 0.0f ? (double)s->ui_scale : 1.0;
+}
+
+// The paths dropped on the window, as text/uri-list: how many bytes with no room given, which the
+// next call then copies out and forgets.
+uint64_t blood_ui_take_drop(uint64_t host, uint8_t *out, uint64_t cap) {
+    BORROW_SHELL(s, host);
+    uint64_t len = s ? s->dropped.length : 0uLL;
+    if (len == 0uLL || !out || cap < len) return len;
+    memcpy(out, s->dropped.bytes, len);
+    s->dropped = nil;
+    return len;
+}
+
+void blood_ui_raise(uint64_t host, const uint8_t *token, uint64_t len) {
+    (void)token;
+    (void)len;
+    BORROW_SHELL(s, host);
+    if (!s || s->headless || !s->window) return;
+    @autoreleasepool {
+        NSWindow *win = s->window;
+        if (win.miniaturized) [win deminiaturize:nil];
+        [win makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+}
+
+// The pointer moves the window from the press it is held down with. A second press in the header does
+// what a double click on a title bar is set to do.
+void blood_ui_begin_move(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || s->headless || !s->window || !s->left_press) return;
+    @autoreleasepool {
+        NSWindow *win = s->window;
+        NSEvent *press = s->left_press;
+        s->left_press = nil;
+        s->left_drag_owner = 0u;
+        if (press.clickCount == 2) {
+            NSString *does = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+            if ([does isEqualToString:@"Minimize"]) [win performMiniaturize:nil];
+            else if (![does isEqualToString:@"None"]) [win performZoom:nil];
+        } else if ((win.styleMask & NSWindowStyleMaskFullScreen) == 0) {
+            [win performWindowDragWithEvent:press];
+        }
+        // AppKit may keep the release that ends the drag, so the press ends here.
+        if (s->metal_view) {
+            double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+            NSPoint pt = [s->metal_view convertPoint:win.mouseLocationOutsideOfEventStream fromView:nil];
+            inbox_push(s, (HostEvent){
+                .kind = 5u,
+                .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                .t_ns = shell_now_ns(s),
+            });
+            post_wakeup_event();
+        }
+    }
+}
+
 static uint64_t unregister_hotkey_shell(MacShell *s, uint32_t id) {
     int i = hotkey_slot(s, id);
     if (i < 0) return 0;
@@ -3609,9 +3886,52 @@ uint64_t blood_ui_clear_external_texture(uint64_t host, uint64_t slot) {
     return ui_metal_clear_external(s->metal, (uint32_t)slot) ? 1u : 0u;
 }
 
+// ICU's, which every Mac has in libicucore; its header isn't in the SDK, but its names and types are
+// the ones ICU promises to keep.
+typedef struct UBiDi UBiDi;
+extern UBiDi *ubidi_open(void);
+extern void ubidi_close(UBiDi *);
+extern void ubidi_setPara(UBiDi *, const UniChar *, int32_t, uint8_t, uint8_t *, int *);
+extern uint8_t ubidi_getParaLevel(const UBiDi *);
+extern const uint8_t *ubidi_getLevels(UBiDi *, int *);
+
+// The direction of every byte of `text`, as `View.bidi_levels` wants it: its level, and in the high
+// bit whether its line as a whole reads right to left.
+static bool levels_of(const uint8_t *text, uint64_t len, float *out) {
+    if (len > INT32_MAX) return false;
+    enum { TOP = 0xfe }; // UBIDI_DEFAULT_LTR: the first letter with a direction decides
+    UniChar *units = malloc(len * sizeof *units);
+    UBiDi *sorter = ubidi_open();
+    uint64_t at = 0;
+    while (units && sorter && at < len) {
+        const uint8_t *nl = memchr(text + at, '\n', len - at);
+        uint64_t end = nl ? (uint64_t)(nl - text) + 1 : len;
+        CFStringRef line = CFStringCreateWithBytesNoCopy(NULL, text + at, (CFIndex)(end - at), kCFStringEncodingUTF8, false, kCFAllocatorNull);
+        if (!line) break;
+        CFIndex n = CFStringGetLength(line);
+        CFStringGetCharacters(line, CFRangeMake(0, n), units);
+        CFRelease(line);
+        int err = 0;
+        ubidi_setPara(sorter, units, (int32_t)n, TOP, NULL, &err);
+        const uint8_t *levels = err > 0 ? NULL : ubidi_getLevels(sorter, &err);
+        if (!levels || err > 0) break;
+        uint8_t whole = ubidi_getParaLevel(sorter) & 1u ? 128u : 0u;
+        for (CFIndex i = 0; i < n && at < end;) {
+            float level = (float)(levels[i] | whole);
+            i += text[at] >= 0xf0 ? 2 : 1;
+            do { out[at++] = level; } while (at < end && (text[at] & 0xc0) == 0x80);
+        }
+        if (at != end) break;
+    }
+    if (sorter) ubidi_close(sorter);
+    free(units);
+    return at == len;
+}
+
 uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text, uint64_t len, float size,
                                 uint64_t face, const uint64_t *bytes, uint64_t count,
                                 float *out, uint64_t cap) {
+    if (face == UINT64_MAX && cap == len && len && text && out) return levels_of(text, len, out) ? len : 0;
     BORROW_SHELL(s, host);
     if (!s || !s->metal) return 0;
     @autoreleasepool {

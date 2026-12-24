@@ -219,7 +219,7 @@ priv fn page(said: [str], drawn: bool) -> bool needs { Tools } {
     let nowhere: f32 = std.f32.NAN
     // A measure that isn't a number is one `diagrams` refuses, so each diagram prints as its source.
     let made = media.export.html(document, said[2], "Charter", diagrams.Style.light(), { run =>
-        if drawn { diagrams.fixed(run) } else { diagrams.Size { width: nowhere, height: nowhere } }
-    }, { run => rows(run) })
+        media.export.Set { size: if drawn { diagrams.fixed(run) } else { diagrams.Size { width: nowhere, height: nowhere } }, lines: rows(run) }
+    })
     save(said[3], made)
 }

@@ -325,10 +325,9 @@ priv fn sources(all: [doc.Block], mut found: Vec<str>) {
 }
 
 /// The page for `document`, set in `body_family`. Its diagrams are drawn in `style` (the reader's
-/// `diagram.style(p, 16.0, 680.0)` for the light palette), their words measured by `measure` and
-/// broken into lines by `lines`, which only a window can do.
-pub fn html(document: doc.Doc, title: str, body_family: str, style: diagrams.Style, measure: diagrams.Run -> diagrams.Size,
-    lines: diagrams.Run -> Vec<Line>) -> str needs { std.sys.Fs, std.sys.Env } {
+/// `diagram.style(p, 16.0, 680.0)` for the light palette), their words set by `set`, which
+/// only a window can do.
+pub fn html(document: doc.Doc, title: str, body_family: str, style: diagrams.Style, set: diagrams.Run -> Set) -> str needs { std.sys.Fs, std.sys.Env } {
     let p = look.Palette.get(false)
     let text = hex(p.text)
     let secondary = hex(p.secondary)
@@ -341,7 +340,9 @@ pub fn html(document: doc.Doc, title: str, body_family: str, style: diagrams.Sty
     let drawn = Map.new<str, str>()
     for source in found {
         if drawn.contains(source) { continue }
-        if (try diagrams.diagram(source, still, measure)) is .Ok(scene) { drawn.insert(source.clone(), render(scene, false, lines)) }
+        if (try diagrams.diagram(source, still, { run => set(run).size })) is .Ok(scene) {
+            drawn.insert(source.clone(), render(scene, false, { run => set(run).lines }))
+        }
     }
     let out = Out { p: move p, font: media.math_font(), drawn: move drawn }
     blocks(mut out, document.blocks)
@@ -374,10 +375,9 @@ pub fn html(document: doc.Doc, title: str, body_family: str, style: diagrams.Sty
 }
 
 /// Writes the page for `document` to a temporary file and returns its path.
-pub fn write_temp(document: doc.Doc, source: str, body_family: str, style: diagrams.Style, measure: diagrams.Run -> diagrams.Size,
-    lines: diagrams.Run -> Vec<Line>) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+pub fn write_temp(document: doc.Doc, source: str, body_family: str, style: diagrams.Style, set: diagrams.Run -> Set) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let title = document.title ?? data.files.display_name(source)
-    let page = html(document, title, body_family, style, measure, lines)
+    let page = html(document, title, body_family, style, set)
     let dir = std.path.join(std.sys.temp_dir(), "mdow-print")
     if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { return .None }
     let path = std.path.join(dir, "${std.sys.Process.pid()}.html")

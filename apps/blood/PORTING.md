@@ -96,9 +96,21 @@ the Rust to something and running that isn't a port. What isn't Blood is listed 
 
 ## Platforms
 
-Linux x86-64 on Wayland. Keep the Rust source's macOS and Windows branches where pure code has them
-(paths, key labels, words), behind `std.os.target()`; build and test nothing for them. What the Rust
-app doesn't do on Linux (printing, PDF export, Share, Look Up, web views, speech) isn't done here.
+Linux x86-64 on Wayland, and macOS on Apple silicon. Keep the Rust source's Windows branches where pure
+code has them (paths, key labels, words), behind `std.os.target()`; build and test nothing for them.
+
+What Mdow needs of a Mac beyond a window is native code in `pkg/ui/mac`: `desk_mac.m` has the menu bar, the
+panels, Share, Look Up, speech and the watching of folders, `web_mac.m` HTML pages, printing and PDF.
+`app/mac.blood` binds both as the service `mdow.mac.Host`:
+
+- The Mac tells things through one queue, a line each, which `heard` reads and `Desk.hear_mac` acts on.
+- A handler asks with `Effect.Mac(Ask)`; `perform` in `app/run.blood` does it after the handler, so tests see
+  what was asked and nothing native runs in them.
+- `follow` keeps the menu bar, the recent documents and the watched folders as the windows have them.
+  With the menu bar up, `fallback_key` handles only the keys no menu item has.
+- Closing the last window hides it, and the app stays until Quit.
+
+Linux tests run all of `app/mac.blood` but `Host` itself. The native half has no tests: try it in a real window.
 
 ## Files and safety
 

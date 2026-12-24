@@ -4,13 +4,13 @@ namespace mdow
 
 pub const APP_ID: str = "com.zain.mdow-blood"
 
-/// Where the app's fonts are: beside the program, or in the source it was built from.
+/// Where the app's fonts are: beside the program, in a Mac app's bundle, or in the source it was built from.
 struct Fonts { priv dir: str, priv icons: str }
 
 fn find_fonts() -> Fonts needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
     let exe = data.paths.program()
     let bin = std.path.parent(exe) ?? "."
-    for assets in [std.path.join(bin, "assets"), std.path.join(bin, "../kit/assets"), "kit/assets", "apps/blood/kit/assets"] {
+    for assets in [std.path.join(bin, "assets"), std.path.join(bin, "../Resources/assets"), std.path.join(bin, "../kit/assets"), "kit/assets", "apps/blood/kit/assets"] {
         let icons = std.path.join(assets, "mdow-icons.ttf")
         if std.sys.Fs.exists(icons) ?? false { return Fonts { dir: std.path.join(assets, "fonts"), icons: move icons } }
     }
@@ -32,7 +32,7 @@ fn warm_up() needs { Wake } {
 
 fn start(args: Vec<str>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net
-            std.sys.Poll, std.sys.Unix, std.sys.Signals, std.tasks.Tasks, ui.WindowHost, Work, data.platform.Desktop, Wake, std.os.Libc, dbus.Dial } fails { Invalid, std.sys.IoError } {
+            std.sys.Poll, std.sys.Unix, std.sys.Signals, std.tasks.Tasks, ui.WindowHost, Work, data.platform.Desktop, Wake, mdow.mac.Host, std.os.Libc, dbus.Dial } fails { Invalid, std.sys.IoError } {
     if args.contains("--version") { std.sys.Stdio.write_out("mdow $VERSION\n")?; return 0 }
     if args.contains("--help") { std.sys.Stdio.write_out("$USAGE\n")?; return 0 }
     if args.contains("--list-scenes") {
@@ -77,7 +77,7 @@ fn start(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake, http.DnsLookup, dbus.Dial.Live, dbus.Kernel, std.os.Libc } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake, mdow.mac.Host, http.DnsLookup, dbus.Dial.Live, dbus.Kernel, std.os.Libc } {
         // `getenv` isn't safe on the workers' threads, so everything reads what was set at the start.
         provide { std.sys.Env.Snapshot, http.ClientFetch(http.ClientFetchConfig {}) } {
             provide { notion.api.Transport.Live, notion.ntn.Program.Live, data.platform.Desktop.Live(std.sys.Env.snapshot()), Work.Real } {

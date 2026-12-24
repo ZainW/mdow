@@ -151,7 +151,7 @@ typedef struct {
 
 // Render-thread only. A shaped CTLine can move, recolor, realign and clip every frame without
 // asking Core Text to lay the same label out again. 1024 sets x 4 ways (4096 lines), keyed by
-// (bytes, size, face) and verified byte-exactly; keys live out of line so labels up to
+// (bytes, size, face, direction) and verified byte-exactly; keys live out of line so labels up to
 // LABEL_MAX_BYTES cache too. Each slot also keeps its last ellipsis cut for one width, so a
 // static truncated label builds neither its token line nor its truncated line again.
 #define LABEL_SETS 1024
@@ -168,6 +168,7 @@ typedef struct {
     float trunc_w;
     uint16_t size;
     uint8_t face;
+    bool rtl;             // Drawn as a piece the app sorted right to left.
 } Label;
 
 static const char kExternalOwnerKey = 0;
@@ -994,6 +995,82 @@ static CFMutableDictionaryRef copy_text_attrs(CTFontRef font, double track) {
     return attrs;
 }
 
+// The keys' symbols that the system's own font draws. Rune takes them from it on a Mac even where
+// the app's font has them, so ⇧ and ⌘ look as they do in the menu bar. ↩ and ⇥ aren't in it.
+static bool key_symbol(uint32_t cp) {
+    switch (cp) {
+    case 0x21E7u: case 0x21EAu: case 0x2303u: case 0x2318u: case 0x2325u: case 0x2326u:
+    case 0x2327u: case 0x232Bu: case 0x238Bu: case 0x23CEu: case 0x23CFu: return true;
+    default: return false;
+    }
+}
+
+// The system's font at the size and weight of `like`, kept for the few that keys are written in.
+static CTFontRef copy_key_font(CTFontRef like) {
+    static os_unfair_lock mu = OS_UNFAIR_LOCK_INIT;
+    static struct { double pt, wght; CTFontRef font; } kept[16];
+    static uint32_t next;
+    CFNumberRef tag = CFNumberCreate(NULL, kCFNumberSInt32Type, &(int32_t){ 'wght' });
+    if (!tag) return NULL;
+    double pt = CTFontGetSize(like), wght = 0.0;
+    CFDictionaryRef at = CTFontCopyVariation(like);
+    CFNumberRef set = at ? (CFNumberRef)CFDictionaryGetValue(at, tag) : NULL;
+    if (!set || !CFNumberGetValue(set, kCFNumberDoubleType, &wght)) wght = 400.0;
+    if (at) CFRelease(at);
+    os_unfair_lock_lock(&mu);
+    CTFontRef out = NULL;
+    for (uint32_t i = 0; i < 16u && !out; i++) {
+        if (kept[i].font && kept[i].pt == pt && kept[i].wght == wght) out = (CTFontRef)CFRetain(kept[i].font);
+    }
+    if (!out) {
+        CTFontRef base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, pt, NULL);
+        CFNumberRef value = CFNumberCreate(NULL, kCFNumberDoubleType, &wght);
+        CFDictionaryRef axes = value ? CFDictionaryCreate(NULL, (const void *[]){ tag }, (const void *[]){ value }, 1,
+            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+        CFDictionaryRef attrs = axes ? CFDictionaryCreate(NULL, (const void *[]){ kCTFontVariationAttribute }, (const void *[]){ axes }, 1,
+            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+        CTFontDescriptorRef desc = attrs ? CTFontDescriptorCreateWithAttributes(attrs) : NULL;
+        out = base && desc ? CTFontCreateCopyWithAttributes(base, pt, NULL, desc) : NULL;
+        if (!out && base) out = (CTFontRef)CFRetain(base);
+        if (desc) CFRelease(desc);
+        if (attrs) CFRelease(attrs);
+        if (axes) CFRelease(axes);
+        if (value) CFRelease(value);
+        if (base) CFRelease(base);
+        if (out) {
+            uint32_t i = next++ % 16u;
+            if (kept[i].font) CFRelease(kept[i].font);
+            kept[i].pt = pt;
+            kept[i].wght = wght;
+            kept[i].font = (CTFontRef)CFRetain(out);
+        }
+    }
+    os_unfair_lock_unlock(&mu);
+    CFRelease(tag);
+    return out;
+}
+
+// `str` in `attrs`, with the keys' symbols in the system's font.
+static CFAttributedStringRef copy_styled(CFStringRef str, CFDictionaryRef attrs) {
+    CFIndex n = CFStringGetLength(str), at = 0;
+    CFStringInlineBuffer chars;
+    CFStringInitInlineBuffer(str, &chars, CFRangeMake(0, n));
+    while (at < n && !key_symbol(CFStringGetCharacterFromInlineBuffer(&chars, at))) at++;
+    CFAttributedStringRef plain = CFAttributedStringCreate(NULL, str, attrs);
+    CTFontRef font = (CTFontRef)CFDictionaryGetValue(attrs, kCTFontAttributeName);
+    if (at == n || !plain || !font) return plain;
+    CTFontRef keys = copy_key_font(font);
+    CFMutableAttributedStringRef out = keys ? CFAttributedStringCreateMutableCopy(NULL, 0, plain) : NULL;
+    for (; out && at < n; at++) {
+        if (key_symbol(CFStringGetCharacterFromInlineBuffer(&chars, at)))
+            CFAttributedStringSetAttribute(out, CFRangeMake(at, 1), kCTFontAttributeName, keys);
+    }
+    if (keys) CFRelease(keys);
+    if (!out) return plain;
+    CFRelease(plain);
+    return out;
+}
+
 static double face_track(UiMetal *m, uint8_t face) {
     os_unfair_lock_lock(&m->font_mu);
     double track = m->faces[face].track;
@@ -1169,6 +1246,14 @@ static void replace_face(UiMetal *m, uint8_t face, CTFontDescriptorRef desc, boo
 // A descriptor for the family (or PostScript name) `name` at system weight w, or NULL when no
 // installed font matches.
 static CTFontDescriptorRef family_desc(CFStringRef name, uint8_t w) {
+    // The machine's own: CoreText has no family by these names, or keeps it out of its lists.
+    bool mono = CFEqual(name, CFSTR("monospace")), serif = CFEqual(name, CFSTR("New York"));
+    if (mono || serif || CFEqual(name, CFSTR("system-ui"))) {
+        NSFont *own = mono ? [NSFont monospacedSystemFontOfSize:12.0 weight:weight_trait(w)] : [NSFont systemFontOfSize:12.0 weight:weight_trait(w)];
+        NSFontDescriptor *desc = own.fontDescriptor;
+        if (serif) desc = [desc fontDescriptorWithDesign:NSFontDescriptorSystemDesignSerif];
+        return desc ? (CTFontDescriptorRef)CFBridgingRetain(desc) : NULL;
+    }
     CTFontDescriptorRef found = NULL;
     CFStringRef keys[2] = { kCTFontFamilyNameAttribute, kCTFontNameAttribute };
     for (int k = 0; k < 2 && !found; k++) {
@@ -1610,7 +1695,7 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
     NSString *string = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
     if (!string) { CFRelease(font); return 0; }
     NSDictionary *style = CFBridgingRelease(copy_text_attrs(font, face_track(m, (uint8_t)face)));
-    NSAttributedString *attr = [[NSAttributedString alloc] initWithString:string attributes:style];
+    NSAttributedString *attr = CFBridgingRelease(copy_styled((__bridge CFStringRef)string, (__bridge CFDictionaryRef)style));
     CTLineRef line = attr ? CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr) : NULL;
     if (!line) { CFRelease(font); return 0; }
 
@@ -1817,7 +1902,7 @@ bool ui_metal_measure_probe(UiMetal *m, const uint8_t *text, uint64_t len, float
         NSString *string = [[NSString alloc] initWithBytes:bytes length:rest encoding:NSUTF8StringEncoding];
         NSString *head = [[NSString alloc] initWithBytes:bytes length:before encoding:NSUTF8StringEncoding];
         NSDictionary *style = font ? CFBridgingRelease(copy_text_attrs(font, face_track(m, (uint8_t)face))) : nil;
-        NSAttributedString *attr = string && style ? [[NSAttributedString alloc] initWithString:string attributes:style] : nil;
+        NSAttributedString *attr = string && style ? CFBridgingRelease(copy_styled((__bridge CFStringRef)string, (__bridge CFDictionaryRef)style)) : nil;
         CTLineRef line = attr ? CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr) : NULL;
         if (line && head) (void)letter_edge(line, string, (CFIndex)head.length, kind == 2u, &x);
         if (line) CFRelease(line);
@@ -2031,7 +2116,7 @@ float ui_metal_measure_text(
         return 0.0f;
     }
     CFDictionaryRef attrs = copy_text_attrs(font, custom_family ? 0.0 : face_track(m, face));
-    CFAttributedStringRef astr = attrs ? CFAttributedStringCreate(NULL, str, attrs) : NULL;
+    CFAttributedStringRef astr = attrs ? copy_styled(str, attrs) : NULL;
     CTLineRef line = astr ? CTLineCreateWithAttributedString(astr) : NULL;
     double tw = line ? CTLineGetTypographicBounds(line, NULL, NULL, NULL) : 0.0;
     if (line) CFRelease(line);
@@ -3278,7 +3363,7 @@ static bool cp_glyph_lookup(
         // non-zero-offset, RTL, or transformed runs) without bypassing cp_glyphs on steady frames.
         CFStringRef s = CFStringCreateWithCharactersNoCopy(NULL, u16, u16_n, kCFAllocatorNull);
         CFDictionaryRef attrs = s ? font_attrs_for_ctfont(m, base_font) : NULL;
-        CFAttributedStringRef astr = (s && attrs) ? CFAttributedStringCreate(NULL, s, attrs) : NULL;
+        CFAttributedStringRef astr = (s && attrs) ? copy_styled(s, attrs) : NULL;
         owned_line = astr ? CTLineCreateWithAttributedString(astr) : NULL;
         if (astr) CFRelease(astr);
         if (s) CFRelease(s);
@@ -3314,12 +3399,15 @@ static bool cp_glyph_lookup(
                 }
             }
         }
+    } else if (key_symbol(cp) && (owned_fb = copy_key_font(base_font)) && CTFontGetGlyphsForCharacters(owned_fb, u16, g, u16_n) && g[0] != 0) {
+        rf = owned_fb;
     } else if (CTFontGetGlyphsForCharacters(base_font, u16, g, u16_n) && g[0] != 0 && (u16_n == 1 || g[1] == 0)) {
         rf = base_font;
         same_base = true;
         rf_is_color = base_has_color;
     } else {
         CFStringRef s = CFStringCreateWithCharactersNoCopy(NULL, u16, u16_n, kCFAllocatorNull);
+        if (owned_fb) CFRelease(owned_fb);
         owned_fb = s ? CTFontCreateForString(base_font, s, CFRangeMake(0, u16_n)) : NULL;
         if (s) CFRelease(s);
         g[0] = 0; g[1] = 0;
@@ -3415,6 +3503,7 @@ static bool try_emit_fast_single_line(
 #endif
     if (tr->face == FACE_TABULAR_MONO) return false; // Preserve tnum/case feature substitutions via CTLine.
     uint8_t al = tr->align & 0x03u;
+    if (al == 3u) return false; // Already sorted right to left: only a line knows how to mirror it.
     if (trim_cap && al == 1u) return false; // Optical glyph-path centering stays on CTLine.
     if (font_id == 0u) return false;
     float sc = m->scale;
@@ -3537,6 +3626,8 @@ static bool emit_ct_line_glyphs(
 static CTLineRef copy_label(UiMetal *m, CTFontRef font, double track, const TextRun *run,
                             const uint8_t *text, double *width, Label **out_slot) {
     uint32_t len = run->byte_len;
+    // The app sorted this piece (`View.bidi_levels`): it reads right to left, signs and all.
+    bool rtl = (run->align & 0x03u) == 3u;
     Label *slot = NULL;
     *out_slot = NULL;
     if (len <= LABEL_MAX_BYTES) {
@@ -3546,7 +3637,7 @@ static CTLineRef copy_label(UiMetal *m, CTFontRef font, double track, const Text
         for (uint32_t i = 0; i < LABEL_WAYS; i++) {
             Label *item = &set[i];
             if (!item->line) { slot = item; break; }
-            if (item->face == run->face && item->size == run->size_milli &&
+            if (item->face == run->face && item->size == run->size_milli && item->rtl == rtl &&
                 item->len == len && memcmp(item->bytes, text, len) == 0) {
                 item->used = ++m->label_clock;
                 *width = item->width;
@@ -3571,8 +3662,26 @@ static CTLineRef copy_label(UiMetal *m, CTFontRef font, double track, const Text
     if (!str) return NULL;
     CFDictionaryRef spaced = track != 0.0 ? copy_text_attrs(font, track) : NULL;
     CFDictionaryRef attrs = spaced ? spaced : font_attrs_for_ctfont(m, font);
-    CFAttributedStringRef astr = attrs ? CFAttributedStringCreate(NULL, str, attrs) : NULL;
+    CFAttributedStringRef astr = attrs ? copy_styled(str, attrs) : NULL;
     if (spaced) CFRelease(spaced);
+    if (astr && rtl) {
+        CFMutableAttributedStringRef turned = CFAttributedStringCreateMutableCopy(NULL, 0, astr);
+        if (turned) {
+            CFRange all = CFRangeMake(0, CFAttributedStringGetLength(turned));
+            CFAttributedStringSetAttribute(turned, all, kCTWritingDirectionAttributeName,
+                                           (__bridge CFArrayRef)@[ @(kCTWritingDirectionRightToLeft | kCTWritingDirectionOverride) ]);
+            // Spaces at the end follow the line's own direction, so it has to be the same.
+            CTWritingDirection base = kCTWritingDirectionRightToLeft;
+            CTParagraphStyleSetting way = { kCTParagraphStyleSpecifierBaseWritingDirection, sizeof base, &base };
+            CTParagraphStyleRef style = CTParagraphStyleCreate(&way, 1);
+            if (style) {
+                CFAttributedStringSetAttribute(turned, all, kCTParagraphStyleAttributeName, style);
+                CFRelease(style);
+            }
+            CFRelease(astr);
+            astr = turned;
+        }
+    }
     CTLineRef line = astr ? CTLineCreateWithAttributedString(astr) : NULL;
     if (line && __builtin_expect(m->trace.enabled, 0)) m->trace.cur.line_builds++;
 #ifdef UI_METAL_TEST
@@ -3593,6 +3702,7 @@ static CTLineRef copy_label(UiMetal *m, CTFontRef font, double track, const Text
         slot->used = ++m->label_clock;
         slot->size = run->size_milli;
         slot->face = run->face;
+        slot->rtl = rtl;
         slot->len = len;
         memcpy(slot->bytes, text, len);
         *out_slot = slot;
@@ -3612,7 +3722,7 @@ static bool line_reads_left(CTLineRef line) {
 // before it: "deliveries…", never "deliveries …", which is what CoreText's own cut leaves.
 static CTLineRef copy_cut(const uint8_t *text, uint32_t len, CFDictionaryRef attrs, CTLineRef tok, float max_w) {
     CFStringRef str = CFStringCreateWithBytes(NULL, text, len, kCFStringEncodingUTF8, false);
-    CFAttributedStringRef whole = str ? CFAttributedStringCreate(NULL, str, attrs) : NULL;
+    CFAttributedStringRef whole = str ? copy_styled(str, attrs) : NULL;
     CTTypesetterRef ts = whole ? CTTypesetterCreateWithAttributedString(whole) : NULL;
     double room = (double)max_w - CTLineGetTypographicBounds(tok, NULL, NULL, NULL);
     CTLineRef out = NULL;
@@ -3622,7 +3732,7 @@ static CTLineRef copy_cut(const uint8_t *text, uint32_t len, CFDictionaryRef att
         CFStringRef kept = CFStringCreateWithSubstring(NULL, str, CFRangeMake(0, keep));
         CFMutableStringRef cut = kept ? CFStringCreateMutableCopy(NULL, 0, kept) : NULL;
         if (cut) CFStringAppendCString(cut, "\xE2\x80\xA6", kCFStringEncodingUTF8);
-        CFAttributedStringRef cas = cut ? CFAttributedStringCreate(NULL, cut, attrs) : NULL;
+        CFAttributedStringRef cas = cut ? copy_styled(cut, attrs) : NULL;
         out = cas ? CTLineCreateWithAttributedString(cas) : NULL;
         if (cas) CFRelease(cas);
         if (cut) CFRelease(cut);
@@ -3961,7 +4071,7 @@ static bool shape_runs_to_glyphs(
                 CTParagraphStyleRef pstyle = CTParagraphStyleCreate(psettings, 4);
                 CFMutableDictionaryRef attrs = pstyle ? copy_text_attrs(font, cur_meta.track) : NULL;
                 if (attrs) CFDictionarySetValue(attrs, kCTParagraphStyleAttributeName, pstyle);
-                CFAttributedStringRef astr = attrs ? CFAttributedStringCreate(NULL, str, attrs) : NULL;
+                CFAttributedStringRef astr = attrs ? copy_styled(str, attrs) : NULL;
                 if (attrs) CFRelease(attrs);
                 if (pstyle) CFRelease(pstyle);
                 CFRelease(str);
@@ -4024,6 +4134,8 @@ static bool shape_runs_to_glyphs(
                 uint8_t al = tr->align & 0x03u;
                 float ox = 0.0f, by = 0.0f;
                 single_line_origin(tr, trim_cap, al, tw, m->scale, cur_asc, cur_desc, cur_cap, &ox, &by);
+                // CoreText hangs a right-to-left line's last spaces out at the left, before its start.
+                if (al == 3u) ox += (float)CTLineGetTrailingWhitespaceWidth(draw_line);
                 if (al == 1u && tw < tr->rect[2] && trim_cap && draw_line == line && tr->byte_len <= 16u) {
                     CGRect gb = CTLineGetBoundsWithOptions(draw_line, kCTLineBoundsUseGlyphPathBounds);
                     if (gb.size.width > 0.0 && gb.size.width < tr->rect[2]) {

@@ -256,3 +256,31 @@ test "the_spinner_is_at_the_far_end_of_the_status" {
         assert (spin.x + spin.w - (line.x + line.w - 18.0)).abs() < 0.01
     }
 }
+
+test "an_html_hit_waits_for_its_page_and_another_document_cancels_it" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let page = temp.join("page.html")?
+        let other = temp.join("README.md")?
+        std.sys.write_text(page, "<p>One needle.</p><p>Two needles.</p>")?
+        std.sys.write_text(other, "# Readme\n")?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path().clone())
+        r.update { mut g, mut s, mut tx => s.open_in_front(mut g, page, false) }
+        r.frame(1.0 / 60.0)
+        let pane = r.state().here().id
+        r.update { mut g, mut s, mut tx =>
+            // Stands in for the Mac, which shows the page itself.
+            let _ = s.tabs[s.active].panes[0].doc_mut { mut d => d.html = true }
+            mdow.folder_search.open_hit(mut g, mut s, page, 1, false)
+        }
+        r.frame(1.0 / 60.0)
+        // It's kept until the page takes it.
+        assert r.state().web.reveal == .Some(Reveal { pane, path: page.clone(), query: "needle", ordinal: 1 })
+        r.update { mut g, mut s, mut tx => s.open_in_front(mut g, other, false) }
+        r.frame(1.0 / 60.0)
+        assert r.state().web.reveal.is_none()
+    }
+}

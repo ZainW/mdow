@@ -99,6 +99,17 @@ pub fn panel_id(kind: mdow.Sheet) -> u64 {
     }
 }
 
+/// The window the menu bar's commands go to: the focused one, else the one focused last.
+pub fn Table.target(t: Table) -> u64 {
+    let best = MAIN
+    let order: u64 = 0
+    for e in t.entries {
+        if e.focused { return e.id }
+        if e.order > order { best = e.id; order = e.order }
+    }
+    best
+}
+
 /// The document window commands from a Settings window go to: the last one focused.
 pub fn Table.document_target(t: Table) -> u64 {
     let best: Option<u64> = .None

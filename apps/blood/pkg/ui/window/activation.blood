@@ -5,7 +5,7 @@ pub const EV_ACTIVATION_TOKEN: u32 = 21u32
 
 namespace ui
 
-/// Requests Wayland activation for this window. An empty token uses the last press or key
+/// Brings this window forward: on Linux by Wayland activation, where an empty token uses the last press or key
 /// in the process. Must run on the UI thread. Returns without waiting for the compositor.
 pub fn Window.raise(mut sh: ui.Window, token: str) needs { ui.WindowHost } {
     raise_at(sh.host_handle(), token)
@@ -25,7 +25,7 @@ pub fn Window.take_activation_token(mut sh: ui.Window) -> Option<str> needs { ui
 
 /// `Window.raise` for the handle returned by `Runner.window_handle`.
 pub fn raise_at(host: u64, token: str) needs { ui.WindowHost } {
-    if std.os.target() is .Linux && host != 0u64 {
+    if !(std.os.target() is .Windows) && host != 0u64 {
         ui.WindowHost.raise(host, ui.engine.shell_bytes(token))
     }
 }

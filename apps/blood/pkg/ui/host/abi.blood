@@ -469,9 +469,7 @@ pub extern service WindowHost {
     fn field_offsets(host: u64, text: [u8], size_pt: f32, face: u64, bytes: [u64], mut out: [f32]) -> u64 = "blood_ui_field_offsets"
     fn clipboard_read(host: u64, mut out: [u8]) -> u64 = "blood_ui_clipboard_read"
     fn clipboard_write(host: u64, text: [u8]) -> u64 = "blood_ui_clipboard_write"
-    @target(os: "linux")
     fn take_drop(host: u64, mut out: [u8]) -> u64 = "blood_ui_take_drop"
-    @target(os: "linux")
     fn raise(host: u64, token: [u8]) = "blood_ui_raise"
     @target(os: "linux")
     fn request_activation_token(host: u64) -> u64 = "blood_ui_request_activation_token"

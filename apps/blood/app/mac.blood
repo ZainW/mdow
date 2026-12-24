@@ -1,0 +1,294 @@
+/// What only a Mac has: its menu bar, panels, Dock, voice and dictionary, and the pages WebKit draws.
+/// The host's part is in `pkg/ui/mac/desk_mac.m` and `web_mac.m`.
+///
+/// Every function that calls [[Host]] asks which system it's on: a build for another leaves out the
+/// branch a function takes, never the function.
+namespace mdow.mac
+
+/// Called on the windows' thread. What happens comes back through `next`, which the loop is woken for.
+@target(os: "macos")
+pub shareable extern service Host {
+    fn start() = "blood_mac_start"
+    /// The next thing that happened, as [[heard]] reads it: its length, 0 for nothing. One longer
+    /// than `out` stays where it is.
+    fn next(mut out: [u8]) -> u64 = "blood_mac_next"
+    fn menu(items: [u8]) = "blood_mac_menu"
+    fn pick(host: u64, window: u64, title: [u8], extensions: [u8]) = "blood_mac_pick"
+    fn save(host: u64, window: u64, title: [u8], folder: [u8], name: [u8]) = "blood_mac_save"
+    fn keeps_windows() -> u64 = "blood_mac_keeps_windows"
+    fn saved_size(name: [u8]) -> u64 = "blood_mac_saved_size"
+    fn remember(host: u64, name: [u8]) = "blood_mac_remember"
+    fn note_recent(path: [u8]) = "blood_mac_note_recent"
+    fn share(host: u64, what: [u8], x: f32, y: f32, w: f32, h: f32) = "blood_mac_share"
+    fn look_up(host: u64, text: [u8], x: f32, y: f32) = "blood_mac_look_up"
+    fn speak(text: [u8]) = "blood_mac_speak"
+    fn hush() = "blood_mac_hush"
+    fn watch(window: u64, folders: [u8]) = "blood_mac_watch"
+    fn begin_move(host: u64) = "blood_ui_begin_move"
+    fn full_screen(host: u64) -> u64 = "blood_ui_toggle_fullscreen"
+    fn web_show(host: u64, window: u64, pane: u64, path: [u8], dark: u64, zoom: f32, visible: u64, x: f32, y: f32, w: f32, h: f32, radius: f32, corners: u64) = "blood_mac_web_show"
+    fn web_keep(window: u64, panes: [u64]) = "blood_mac_web_keep"
+    fn web_reload(window: u64, pane: u64) = "blood_mac_web_reload"
+    fn web_find(window: u64, pane: u64, query: [u8], backwards: u64) = "blood_mac_web_find"
+    fn web_reveal(window: u64, pane: u64, path: [u8], query: [u8], at: u64) -> u64 = "blood_mac_web_reveal"
+    fn print(host: u64, window: u64, pane: u64, html: [u8], save: [u8], title: [u8]) = "blood_mac_print"
+    fn page_setup() = "blood_mac_page_setup"
+}
+
+/// What a handler asks of the Mac.
+@derive(Eq)
+pub enum Ask {
+    /// The press on the header moves the window.
+    Drag
+    FullScreen
+    /// Asks where to save the document as a PDF.
+    SavePdf { folder: str, name: str }
+    /// Prints the document in front, or writes it to a PDF.
+    Print(Option<str>)
+    PageSetup
+    Speak(str)
+    Hush
+    /// A file, or a link, and what the menu hangs from.
+    Share(str, ui.Rect)
+    LookUp(str, f32, f32)
+}
+
+/// What the Mac tells.
+@derive(Eq, Show)
+pub enum Heard {
+    Dark(bool)
+    /// It asks for less motion, or no longer.
+    Still(bool)
+    Speaking(bool)
+    /// The Dock icon was clicked.
+    Reopened
+    Quit
+    /// VoiceOver or the like looked inside a window.
+    Listener
+    /// An item of the menu bar, by its id.
+    Menu(str)
+    /// Files opened from Finder.
+    Files(Vec<str>)
+    /// What a panel for a window was left with.
+    Picked(u64, str)
+    Save(u64, str)
+    /// Paths that changed in the folders a window watches.
+    Changed(u64, Vec<str>)
+    /// Some of what changed there went untold.
+    Lost(u64)
+    /// A link pressed in a page, and whether for a new tab.
+    Link { window: u64, pane: u64, url: str, tab: bool }
+    /// Whether a page has the words find looks for.
+    Found { window: u64, pane: u64, found: bool }
+}
+
+/// One thing as the host writes it: a letter for its kind, then its words with a NUL between them.
+pub fn heard(bytes: [u8]) -> Option<Heard> {
+    if bytes.len == 0 { return .None }
+    let words = std.text.from_utf8_lossy(bytes[1..]).split("\u{0}")
+    let window = std.num.parse_u64(words[0]) ?? 0
+    match bytes[0] {
+        'd' => .Some(.Dark(words[0] == "1"))
+        'r' => .Some(.Still(words[0] == "1"))
+        'e' => .Some(.Speaking(words[0] == "1"))
+        'a' => .Some(.Reopened)
+        'q' => .Some(.Quit)
+        'v' => .Some(.Listener)
+        'm' => .Some(.Menu(words[0].clone()))
+        'p' => .Some(.Files(move words))
+        'f' | 'o' if words.len() == 2 => .Some(.Picked(window, words[1].clone()))
+        's' if words.len() == 2 => .Some(.Save(window, words[1].clone()))
+        'w' => .Some(.Changed(window, [w.clone() for w in words.view_of()[1..]]))
+        'l' => .Some(.Lost(window))
+        'u' if words.len() == 4 => .Some(.Link { window, pane: std.num.parse_u64(words[1]) ?? 0, url: words[2].clone(), tab: words[3] == "1" })
+        'n' if words.len() == 3 => .Some(.Found { window, pane: std.num.parse_u64(words[1]) ?? 0, found: words[2] == "1" })
+        _ => .None
+    }
+}
+
+priv const FIRST: u64 = 1024
+
+/// Everything that happened since the last call.
+fn news() -> Vec<Heard> needs { Host } {
+    let out: Vec<Heard> = []
+    if std.os.target() is .MacOs {
+        provide { std.mem.Arena } {
+            let room: [u8] = std.slice.new<u8>(FIRST, 0)
+            loop {
+                let n = Host.next(mut room)
+                if n == 0 { break }
+                if n > room.len { room = std.slice.new<u8>(n, 0); continue }
+                if heard(room[..n]) is .Some(e) { out.push(move e) }
+            }
+        }
+    }
+    out
+}
+
+/// The menu bar as [[Host]] takes it: a newline after each item, and in it the menu, the id (empty
+/// for a line), the title, the keys, and "1" for ticked and for greyed out, with a NUL between them.
+pub fn bar(items: [mdow.menu.Item]) -> str {
+    let out = ""
+    for i in items {
+        let ticked = if i.ticked { "1" } else { "0" }
+        let greyed = if i.greyed { "1" } else { "0" }
+        out.push("${i.menu}\u{0}${i.id()}\u{0}${i.title}\u{0}${i.keys}\u{0}$ticked\u{0}$greyed\n")
+    }
+    out
+}
+
+/// What a window is called where the system keeps its place on the screen.
+fn name_of(window: u64) -> str {
+    if window == mdow.windows.MAIN { "main" } else if window == mdow.windows.SETTINGS { "settings" }
+    else if window == mdow.windows.SHORTCUTS { "shortcuts" } else { "window-$window" }
+}
+
+/// The size the main window was left at.
+fn saved_size() -> Option<(f32, f32)> needs { Host } {
+    if std.os.target() is .MacOs {
+        let n = Host.saved_size("main")
+        if n != 0 { return .Some(((n >> 32).to_f32(), (n & 0xFFFF_FFFF).to_f32())) }
+    }
+    .None
+}
+
+/// Takes in what the Mac tells. Whether anything came.
+fn attend(mut d: mdow.Desk) -> bool needs { Host, std.sys.Fs } {
+    let all = news()
+    let any = !all.is_empty()
+    for h in move all { d.hear_mac(move h) }
+    any
+}
+
+/// Keeps the menu bar, the recent documents and the watched folders as the windows have them.
+fn follow(mut d: mdow.Desk) needs { Host } {
+    if std.os.target() is .MacOs {
+        let revision = d.shared.prefs.revision()
+        if d.menu_as_of != .Some(revision) {
+            d.menu_as_of = .Some(revision)
+            let prefs = d.shared.prefs.get()
+            let now = bar(mdow.menu.items(prefs.recents, prefs.reading_width, prefs.experimental_notion, d.shared.home))
+            if now != d.menu_bar { Host.menu(now); d.menu_bar = move now }
+            let newest: str = if prefs.recents.is_empty() { "" } else { prefs.recents[0].clone() }
+            if newest != d.noted && !newest.is_empty() && d.shared.notion.page_id(newest).is_none() { Host.note_recent(newest) }
+            d.noted = move newest
+        }
+        for s in mut d.windows {
+            if s.watcher.wanted() is .Some(folders) { Host.watch(s.key, std.text.join(folders, "\u{0}")) }
+            // A window that was closed draws no more frames, which is when `pages` lets go of them.
+            if s.hidden && !s.web.shown.is_empty() { Host.web_keep(s.key, []); s.web.shown = [] }
+        }
+    }
+}
+
+/// Lets go of what the Mac holds for a window that's gone.
+fn forget(window: u64) needs { Host } {
+    if std.os.target() is .MacOs {
+        Host.watch(window, "")
+        Host.web_keep(window, [])
+    }
+}
+
+/// Puts a window that just opened where it was left.
+fn settle(host: u64, window: u64) needs { Host } {
+    if std.os.target() is .MacOs { Host.remember(host, name_of(window)) }
+}
+
+/// An HTML page in a pane, and whether that's the first or the last on the card.
+struct Page { pane: u64, path: str, first: bool, last: bool }
+
+/// The room inside the card's line, out of a pane's, and the corners that are the card's own: 1 for
+/// the top left, 2 the top right, 4 the bottom left, 8 the bottom right.
+fn Page.inside(p: Page, at: ui.Rect, topmost: bool) -> (ui.Rect, u64) {
+    let left = if p.first { 1.0f32 } else { 0.0 }
+    let right = if p.last { 1.0f32 } else { 0.0 }
+    // Beside another it leaves room for the line over the pane in use.
+    let top = if !topmost { 0.0f32 } else if p.first && p.last { 1.0 } else { 3.0 }
+    let corners: u64 = 0
+    if p.first { corners += if topmost { 5 } else { 4 } }
+    if p.last { corners += if topmost { 10 } else { 8 } }
+    (ui.Rect.new(at.x + left, at.y + top, std.num.max(at.w - left - right, 0.0), std.num.max(at.h - top - 1.0, 0.0)), corners)
+}
+
+/// Shows the HTML pages in the panes of `s` where the frame just drawn has room for them, and
+/// tells WebKit what else is wanted of them.
+fn pages(g: mdow.Shared, mut s: mdow.App, w: ui.Scene<mdow.Event>, host: u64) needs { Host } {
+    if std.os.target() is .MacOs {
+        let open: Vec<Page> = []
+        for t in s.tabs {
+            for i in 0..t.panes.len() {
+                if t.panes[i].doc is .Some(d) && d.html && d.error.is_none() { open.push(Page { pane: t.panes[i].id, path: d.path.clone(), first: i == 0, last: i + 1 == t.panes.len() }) }
+            }
+        }
+        let ids = [p.pane for p in open]
+        if ids != s.web.shown {
+            Host.web_keep(s.key, ids.view_of())
+            s.web.shown = move ids
+        }
+        if open.is_empty() { return }
+        let dark = s.dark(g) && s.prefs.darken_html
+        // Nothing may lie over a page but what the window draws above everything, and a page has its
+        // own idea of the keyboard and the pointer: so it steps aside for whatever takes the window.
+        let covered = s.covered() || s.popup.is_some()
+        let radius = s.palette(g).radius
+        for page in open {
+            let id = page.pane
+            let at = ui.Rect.zero()
+            let seen = false
+            if w.surface(id.to_u32()) is .Some(p) { at = p.rect; seen = p.visible && !covered }
+            // The find bar has room of its own above the page.
+            let topmost = !(s.find is .Some(f) && f.pane == id)
+            let (rect, corners) = page.inside(at, topmost)
+            Host.web_show(host, s.key, id, page.path, if dark { 1 } else { 0 }, s.prefs.zoom, if seen { 1 } else { 0 }, rect.x, rect.y, rect.w, rect.h, std.num.max(radius - 1.0, 0.0), corners)
+        }
+        for id in std.mem.take(mut s.web.reload) { Host.web_reload(s.key, id) }
+        if s.web.find.take() is .Some((pane, query, backwards)) { Host.web_find(s.key, pane, query, if backwards { 1 } else { 0 }) }
+        if s.web.reveal.take() is .Some(r) {
+            if Host.web_reveal(s.key, r.pane, r.path, r.query, r.ordinal) == 0 { s.web.reveal = .Some(move r) }
+        }
+    }
+}
+
+/// Asks for a document, or for a folder.
+fn pick(host: u64, window: u64, folder: bool) needs { Host } {
+    if std.os.target() is .MacOs {
+        if folder { Host.pick(host, window, "Open Folder", "") } else {
+            let extensions = data.files.MD_EXTENSIONS.to_vec()
+            for e in data.files.HTML_EXTENSIONS { extensions.push(e.clone()) }
+            Host.pick(host, window, "Open", std.text.join(extensions, "\u{0}"))
+        }
+    }
+}
+
+/// Does what a handler asked. `w` is the window's scene, which printing measures words with.
+fn perform(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>, host: u64, ask: Ask)
+    needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if std.os.target() is .MacOs {
+        match ask {
+            .Drag => Host.begin_move(host)
+            .FullScreen => { let _ = Host.full_screen(host) }
+            .SavePdf { folder, name } => Host.save(host, s.key, "Export as PDF", folder, name)
+            .Print(save) => {
+                let .Some(d) = s.here().doc else { return }
+                if d.error.is_some() { return }
+                let to: str = save ?? ""
+                if d.html { Host.print(host, s.key, s.here().id, "", to, s.window_title()); return }
+                let family = s.prefs.body_font.family()
+                if print_page(d, family, mut w.draft) is .Some(page) { Host.print(host, s.key, s.here().id, page, to, s.window_title()) }
+                else { s.show_toast("Couldn’t prepare the document for printing.") }
+            }
+            .PageSetup => Host.page_setup()
+            .Speak(text) => { Host.speak(text); g.speaking = true }
+            .Hush => Host.hush()
+            .Share(what, at) => Host.share(host, what, at.x, at.y, at.w, at.h)
+            .LookUp(text, x, y) => Host.look_up(host, text, x, y)
+        }
+    }
+}
+
+/// Writes the document as a page for WebKit to print, its diagrams' words set by `v`.
+priv fn print_page(d: reader.LoadedDoc, family: str, mut v: ui.View<mdow.Event>) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let style = reader.diagram.style(look.Palette.get(false), 16.0, 680.0)
+    media.export.write_temp(d.doc, d.path, family, style) { run => reader.diagram.set(run, mut v) }
+}

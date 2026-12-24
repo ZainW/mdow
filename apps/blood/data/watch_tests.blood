@@ -22,6 +22,8 @@ priv fn hear(paths: [str], mut out: Vec<str>) {
 }
 
 test "reports a changed file" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
         let root = dir.path().clone()
@@ -44,6 +46,8 @@ test "reports a changed file" {
 }
 
 test "a file replaced by a rename, made and deleted is reported" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
         let root = dir.path().clone()
@@ -63,6 +67,8 @@ test "a file replaced by a rename, made and deleted is reported" {
 }
 
 test "only the folders asked for are watched" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
         let root = dir.path().clone()
@@ -88,6 +94,8 @@ test "only the folders asked for are watched" {
 }
 
 test "a folder deleted and made again is watched again" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
         let root = dir.path().clone()
@@ -109,6 +117,8 @@ test "a folder deleted and made again is watched again" {
 }
 
 test "a folder by two names is reported by both" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
         let root = dir.path().clone()

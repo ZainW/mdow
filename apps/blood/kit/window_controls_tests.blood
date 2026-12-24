@@ -67,7 +67,8 @@ test "a controlled search field takes program focus, paste, word moves and undo;
     w.clipboard = "tŵo\r\n"
     controls_input(mut w, mut s, .Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } })
     assert s.line.text == "one tŵo three"
-    controls_input(mut w, mut s, .Key { key: .Left, mods: ui.Mods { cmd: true } })
+    let word = if std.os.target() is .MacOs { ui.Mods { opt: true } } else { ui.Mods { cmd: true } }
+    controls_input(mut w, mut s, .Key { key: .Left, mods: word })
     assert s.line.caret == 4 && s.keys.is_empty()
     controls_input(mut w, mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
     assert s.line.text == "one three"

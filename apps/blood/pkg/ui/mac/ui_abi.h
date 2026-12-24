@@ -76,8 +76,8 @@ void       ui_mac_a11y_destroy(UiMacA11y *a);
 // One report for rune.log, or stderr without a listener: a code and a line (shell_mac.m).
 void ui_mac_diagnostic(const char *code, const char *format, ...) __attribute__((format(printf, 2, 3)));
 
-// What Mrow asks of the Mac beyond its windows (desk_mac.m). A program that never calls
-// blood_mac_desk_start keeps the toolkit's own menus, quit and reopen.
+// What Mdow asks of the Mac beyond its windows (desk_mac.m, web_mac.m). A program that never calls
+// blood_mac_start keeps the toolkit's own menus, quit and reopen.
 bool ui_mac_desk_running(void);
 void ui_mac_desk_reopened(void);
 void ui_mac_desk_quit(void);
@@ -86,9 +86,19 @@ void ui_mac_desk_launched(void);
 void ui_shell_wake(void);
 // Finishes launching the app, as opening the first window does.
 void ui_shell_launch(void);
+// The NSWindow, its NSView and how much larger than its points the interface is drawn (shell_mac.m).
+void *ui_shell_window(uint64_t host);
+void *ui_shell_view(uint64_t host);
+double ui_shell_scale_of(void *view);
 #ifdef __OBJC__
-@class NSMenu;
+@class NSMenu, NSEvent, NSURL, NSString;
 void ui_shell_own_menus(NSMenu *bar, NSMenu *edit);
+// Whether a key goes to the window before the menu bar.
+bool ui_mac_desk_leaves_key(NSEvent *e);
+void ui_mac_desk_open(NSArray<NSURL *> *urls);
+// Something for the app: a letter for its kind, and its words.
+void ui_mac_happened(char kind, NSArray<NSString *> *words);
+NSString *ui_mac_str(const uint8_t *bytes, uint64_t len);
 #endif
 
 // Metal renderer internal C interface (metal_mac.m -> shell_mac.m).

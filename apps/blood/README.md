@@ -1,8 +1,9 @@
 # Mdow, in Blood
 
 Mdow (`apps/rune`, written in Rust on Rune) written again in [Blood](https://github.com/anomalyco/blood).
-It has the same screens, words, keys, settings and files. It runs on Linux under Wayland, beside the Rust
-one: its settings are in `~/.config/mdow-blood`, its command is `mdow-blood`.
+It has the same screens, words, keys, settings and files. It runs on Linux under Wayland and on Macs with
+Apple silicon, beside the Rust one: its settings are in `~/.config/mdow-blood` or
+`~/Library/Application Support/Mdow Blood`, its command is `mdow-blood`, and on a Mac it is "Mdow (Blood)".
 
 ## Install
 
@@ -12,6 +13,14 @@ xcb (with xcb-randr), FreeType, HarfBuzz, FriBidi and Fontconfig. It draws with 
 ```sh
 tools/install.sh    # builds the release and installs it for you; --uninstall takes it away
 ```
+
+A Mac needs Blood 0.0.19 and Xcode's command line tools, and draws with Metal:
+
+```sh
+tools/package-mac.sh --install    # builds "Mdow (Blood).app" into ~/Applications
+```
+
+The app is signed for the Mac that built it only. Another Mac refuses to open a copy that was downloaded.
 
 ## Work on it
 
@@ -36,15 +45,16 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 
 **Missing**
 
-- Windows.
-- On a Mac it builds (`blood build mdow.main --release -o bin/mdow-release`), opens and reads documents, drawing with
-  Metal. It has no app bundle, no menu bar of its own, no dialogs for opening a file or a folder, and doesn't notice a file
-  that changed or the system going dark while it runs. Paragraphs in Arabic and Hebrew start at the left.
+- Windows, and Macs with an Intel processor.
+- On a Mac, a signature Apple knows.
 
 **Different**
 
 - When a link or a folder can't be opened, it says so. Rust says nothing.
 - Text can sit up to half a point from where Rust has it.
+- On a Mac, a file dropped on an HTML page opens. Rust does nothing with it.
+- On a Mac, a sign the document's font lacks, such as ⇧, comes from the Mac's fonts and keeps its own width in code.
+  Rust takes it from Inter and gives it whole cells in code.
 - A screen reader is told more in places: which buttons open a menu and whether it's open, where a link
   inside a document goes, a table's columns from each of its cells, formulas as they're shown. When a
   menu opens it hears the menu, and an item once the arrows are on one; Rust says the first item at once.

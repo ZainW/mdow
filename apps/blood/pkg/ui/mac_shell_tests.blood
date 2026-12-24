@@ -872,10 +872,10 @@ int main(void) {
         for a in [
             "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-DUI_METAL_TEST",
             "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
+            "-framework", "CoreVideo", "-framework", "IOSurface", "-framework", "CoreServices", "-o", bin.clone(),
         ] { std.sys.arg(mut cmd, a) }
         let built = std.sys.Process.run_status(cmd)?
         assert built.status is std.sys.Exit.Code { code: 0 }
@@ -1191,10 +1191,10 @@ int main(void) {
         for a in [
             "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
             "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
+            "-framework", "CoreVideo", "-framework", "IOSurface", "-framework", "CoreServices", "-o", bin.clone(),
         ] { std.sys.arg(mut cmd, a) }
         let built = std.sys.Process.run_status(cmd)?
         assert built.status is std.sys.Exit.Code { code: 0 }
@@ -1324,10 +1324,10 @@ int main(void) {
         for a in [
             "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-DUI_METAL_TEST",
             "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
+            "-framework", "CoreVideo", "-framework", "IOSurface", "-framework", "CoreServices", "-o", bin.clone(),
         ] { std.sys.arg(mut cmd, a) }
         let built = std.sys.Process.run_status(cmd)?
         assert built.status is std.sys.Exit.Code { code: 0 }
@@ -1399,10 +1399,10 @@ int main(int argc, char **argv) {
         for a in [
             "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-DUI_METAL_TEST",
             "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
+            "-framework", "CoreVideo", "-framework", "IOSurface", "-framework", "CoreServices", "-o", bin.clone(),
         ] { std.sys.arg(mut cmd, a) }
         let built = std.sys.Process.run_status(cmd)?
         assert built.status is std.sys.Exit.Code { code: 0 }
@@ -1646,10 +1646,10 @@ int main(void) {
         for a in [
             "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-DUI_METAL_TEST",
             "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
+            "-framework", "CoreVideo", "-framework", "IOSurface", "-framework", "CoreServices", "-o", bin.clone(),
         ] { std.sys.arg(mut cmd, a) }
         let built = std.sys.Process.run_status(cmd)?
         assert built.status is std.sys.Exit.Code { code: 0 }
@@ -1741,10 +1741,10 @@ int main(void) {
         for a in [
             "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-DUI_METAL_TEST",
             "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
+            "-framework", "CoreVideo", "-framework", "IOSurface", "-framework", "CoreServices", "-o", bin.clone(),
         ] { std.sys.arg(mut cmd, a) }
         let built = std.sys.Process.run_status(cmd)?
         assert built.status is std.sys.Exit.Code { code: 0 }
@@ -1954,10 +1954,10 @@ int main(void) {
         for a in [
             "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-DUI_METAL_TEST",
             "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
+            "-framework", "CoreVideo", "-framework", "IOSurface", "-framework", "CoreServices", "-o", bin.clone(),
         ] { std.sys.arg(mut cmd, a) }
         let built = std.sys.Process.run_status(cmd)?
         assert built.status is std.sys.Exit.Code { code: 0 }
@@ -2191,10 +2191,10 @@ int main(void) {
         for a in [
             "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-DUI_METAL_TEST",
             "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
+            "-framework", "CoreVideo", "-framework", "IOSurface", "-framework", "CoreServices", "-o", bin.clone(),
         ] { std.sys.arg(mut cmd, a) }
         let built = std.sys.Process.run_status(cmd)?
         assert built.status is std.sys.Exit.Code { code: 0 }

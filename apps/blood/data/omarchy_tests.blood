@@ -48,6 +48,7 @@ test "asks Hyprland itself for the rounding" {
 }
 
 test "a theme that's swapped is read again once it's quiet" {
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mdow-omarchy")?
         let current = dir.path().clone()
@@ -83,6 +84,7 @@ test "another theme bumps the revision and the same one doesn't" {
 }
 
 test "a headless run wears only the theme it's given" {
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mdow-omarchy")?
         let theme = dir.path().clone()

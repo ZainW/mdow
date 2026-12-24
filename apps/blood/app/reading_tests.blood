@@ -677,3 +677,23 @@ test "Copy shows while the pointer is over its code, and in a drag while that is
         r.pointer_up(code.x + 80.0, code.y - 40.0)
     }
 }
+
+test "the_copy_shortcut_copies_what_is_selected" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("README.md")?
+        std.sys.write_text(path, "# Readme\n\nUse the thing.\n")?
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [path])?
+        defer r.close()
+        r.frame(0.0)
+        r.press(.Char { ch: 'c' }, ui.Mods { cmd: true })
+        // Nothing is selected.
+        assert !r.asked.any({ e => e is .Copy(_) })
+        r.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        r.frame(0.1)
+        assert r.state().selection.text() == "Readme\nUse the thing."
+        r.press(.Char { ch: 'c' }, ui.Mods { cmd: true })
+        assert r.asked.any({ e => e is .Copy(t) && t == "Readme\nUse the thing." })
+    }
+}

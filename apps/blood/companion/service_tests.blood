@@ -124,7 +124,7 @@ test "a turn with OpenCode, from opening the panel to an accepted edit" {
             let _ = r.turn(2, mut other, { _ => true })
             let _ = r.turn(1, mut c, { _ => true })
             // The last window's end stops the server.
-            let pid = "$home/cache/mdow-blood/opencode-server.pid"
+            let pid = companion.testing.noted(home)
             let end = std.sys.Clock.now() + 5_000_000_000
             while (std.sys.Fs.exists(pid) ?? false) && std.sys.Clock.now() < end { std.sys.Clock.sleep(std.time.millis(20)) }
             steps.push(("server gone", !(std.sys.Fs.exists(pid) ?? true)))

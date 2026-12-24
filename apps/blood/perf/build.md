@@ -102,7 +102,7 @@ The formulas and documents were compared before the last merges, which touch nei
 functions moves these numbers by itself: an earlier End read the long document in 705.6 when built clean and 701.6
 when built on an older store, with `blood/port` at 703.6. Sorting names with the new tables wasn't measured by itself.
 
-The waits are still to be measured: `python3 -I tools/bench.py build --rounds 5`.
+[bgpu.md](bgpu.md) has the waits, one round of each beside Rust's; `python3 -I tools/bench.py build --rounds 5` measures more.
 
 ### What stands between this and the goals
 

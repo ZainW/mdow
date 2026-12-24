@@ -50,3 +50,47 @@ test "last session's tabs come back, but for files that are gone" {
         assert last_session(data.prefs.Prefs { session: [[here.clone(), temp.join("gone.md")?]] }) == [here]
     }
 }
+
+test "on a Mac the main window goes and the app stays" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("here.md")?
+        std.sys.write_text(path, "# Here\n")?
+        let d = Desk { shared: Shared.open(true, false), outlives: true }
+        d.open(mdow.windows.MAIN, [path.clone()])
+        d.close(mdow.windows.MAIN)
+        assert !d.quitting && d.windows[0].hidden
+        assert d.windows[0].tabs.len() == 1 && d.windows[0].here().doc.is_none()
+        // The Dock brings it back, empty; again it's left alone.
+        d.hear_mac(.Reopened)
+        assert !d.windows[0].hidden && d.raise.len() == 1
+        d.hear_mac(.Reopened)
+        assert d.raise.len() == 1
+
+        d.close(mdow.windows.MAIN)
+        d.hear_mac(.Files([path.clone()]))
+        assert !d.windows[0].hidden && d.shared.windows.take(mdow.windows.MAIN) == [Cmd.Open([path.clone()])]
+
+        // A command from the menu bar needs a window, but closing one doesn't.
+        d.close(mdow.windows.MAIN)
+        d.command(.CloseTab)
+        assert d.windows[0].hidden
+        d.command(.Find)
+        assert !d.windows[0].hidden
+
+        d.hear_mac(.Quit)
+        assert d.quitting
+    }
+}
+
+test "a theme named on the command line stays when the Mac goes dark" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        d.hear_mac(.Dark(true))
+        assert d.shared.system_dark
+        d.themed = true
+        d.hear_mac(.Dark(false))
+        assert d.shared.system_dark
+    }
+}

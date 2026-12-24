@@ -35,7 +35,7 @@ test "an agent's command is the one set, else its program where programs are" {
             assert Agent.Cursor.command(none, dirs)? == ["${dir.path()}/.local/bin/agent", "acp"]
 
             let .Err(gone) = try Agent.Claude.command(none, dirs) else { fail std.NotFound {} }
-            assert gone.message == "Couldn’t find Claude Code. Install it, or set its command under companionAgentCommands in ~/.config/mdow-blood/settings.json."
+            assert gone.message == "Couldn’t find Claude Code. Install it, or set its command under companionAgentCommands in ~/${if std.os.target() is .MacOs { "Library/Application Support/Mdow Blood" } else { ".config/mdow-blood" }}/settings.json."
             assert (try Agent.OpenCode.command(none, dirs)).is_err()
 
             let set = Map.new<str, str>()
@@ -43,7 +43,7 @@ test "an agent's command is the one set, else its program where programs are" {
             set.insert("claude", "/nowhere/claude")
             assert Agent.Codex.command(set, dirs)? == ["$bin/codex", "--profile", "docs"]
             let .Err(wrong) = try Agent.Claude.command(set, dirs) else { fail std.NotFound {} }
-            assert wrong.message == "Claude Code isn’t at /nowhere/claude. Fix its command under companionAgentCommands in ~/.config/mdow-blood/settings.json."
+            assert wrong.message == "Claude Code isn’t at /nowhere/claude. Fix its command under companionAgentCommands in ~/${if std.os.target() is .MacOs { "Library/Application Support/Mdow Blood" } else { ".config/mdow-blood" }}/settings.json."
         }
     }
 }

@@ -31,3 +31,32 @@ test "what a scope tells goes through its wrap to the app, once" {
     assert a.heard.len() == 3
     for n in [1u64, 20u64, 300u64] { assert a.heard.contains(n) }
 }
+
+struct Asked { clicked: bool = false, heard: u64 = 0 }
+
+fn asked_draw(a: Asked, mut v: ui.View<Msg>) {
+    v.rect("t", ui.Box { w: .Fixed(100.0), h: .Fixed(100.0) })
+    v.on_click(.Own(1))
+    if a.clicked && a.heard == 0 { v.tell(.Own(2)) }
+}
+
+fn asked_on(mut a: Asked, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if m is .Own(1) { a.clicked = true } else { a.heard += 1 }
+    move c
+}
+
+test "what a draw between two inputs tells isn't lost when the frame takes that draw" {
+    let w = ui.Scene.open<Msg>(64, 200.0, 200.0)
+    let a = Asked {}
+    let _ = w.step_with(a, mut ui.FakeShell {}, ui.OutlineText {}, asked_draw)
+    // All of it comes at once, as it does when the window was busy.
+    w.input_with(mut a, .Down { x: 50.0, y: 50.0 }, asked_draw, asked_on)
+    w.input_with(mut a, .Up { x: 50.0, y: 50.0 }, asked_draw, asked_on)
+    w.input_with(mut a, .Move { x: 60.0, y: 60.0 }, asked_draw, asked_on)
+    assert a.clicked
+    for i in 1u64..4u64 {
+        let _ = w.step_with(a, mut ui.FakeShell {}, ui.OutlineText {}, asked_draw)
+        w.input_with(mut a, .Tick { now_ns: i * 16_000_000 }, asked_draw, asked_on)
+    }
+    assert a.heard == 1
+}

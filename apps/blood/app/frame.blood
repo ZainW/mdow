@@ -13,6 +13,8 @@ pub enum Msg {
     FindEdit(kit.EditAct)
     FindStep(bool)
     FindClose
+    /// A press on the header itself.
+    Drag
 }
 
 const HEADER: f32 = 40.0
@@ -95,6 +97,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
         }
         .FindStep(forward) => s.find_step(forward)
         .FindClose => s.leave_find(mut tx)
+        .Drag => tx.push(.Mac(.Drag))
     }
 }
 
@@ -276,7 +279,15 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
             chrome_button(s.tips, p, "more", Button { glyph: kit.icons.MORE, label: "More Actions", menu: true, enabled: s.here().doc.is_some() }, .Frame(.More(ui.Rect.new(width - s.controls.end - GUTTER - 28.0, 6.0, 28.0, 28.0))), mut v)
         }
     }
+    if data.platform.MAC {
+        // The Mac's title bar is under the header: what isn't a button or a tab moves the window.
+        v.on_input { move e => if e.kind is .Down { button: .Left, .. } { ui.Reply.Send(mdow.Msg.Frame(.Drag)) } else { ui.Reply.Pass } }
+        v.input_pointer_only()
+    }
 }
+
+/// Where More Actions stands in the header.
+pub fn more_button(s: mdow.App) -> ui.Rect { ui.Rect.new(s.window_width - s.controls.end - GUTTER - 28.0, 6.0, 28.0, 28.0) }
 
 /// How the card moves over when what stands beside it comes or goes.
 priv const SLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.28, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.28, bounce: 0.0 } }
@@ -353,7 +364,13 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
     let here: view mdow.Pane = tab.panes[i]
     let id = here.id
     v.stack("pane-$id", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        if here.doc is .Some(d) {
+        if here.doc is .Some(d) && d.html && d.error.is_none() {
+            // WebKit draws the page, in a view of its own over this one.
+            let finding = s.find is .Some(f) && f.pane == id
+            v.col("web", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: if finding { 56.0 } else { 0.0 } } }) { mut v =>
+                v.surface("page", id.to_u32(), .Fill, .Fill)
+            }
+        } else if here.doc is .Some(d) {
             let none: Vec<reader.Match> = []
             let page = reader.Page {
                 pane: id, width: size.w, height: size.h, prefs: s.prefs, style: s.read_style()
@@ -391,7 +408,7 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
         v.row("bar", ui.Box { w: .Fixed(wide + kit.RING * 2.0), h: .Fixed(36.0 + kit.RING * 2.0), gap: 4.0, align: .Center, style: bar, pad: ui.Insets.xy(4.0 + kit.RING, 0.0) }) { mut v =>
             kit.say(mut v, "Find in document", 0u8, "")
             v.part(.Search)
-            let missing = f.matches.is_empty()
+            let missing = f.missing()
             let status = f.status()
             let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()
             let said = if status.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, status, ty)) + 8.0 }
