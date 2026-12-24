@@ -415,6 +415,29 @@ pub fn get() -> Prefs {
     with_prefs(|(p, _)| p.clone())
 }
 
+/// Writes the settings whole or not at all: overwritten in place, a crash or a full disk in the
+/// middle would leave half a file, which reads as no settings.
+fn save(path: &Path, json: &[u8]) -> std::io::Result<()> {
+    // Beside the file itself where the settings are a link to it.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut staged = path.as_os_str().to_owned();
+    staged.push(".new");
+    let staged = PathBuf::from(staged);
+    let done = std::fs::write(&staged, json).and_then(|()| {
+        if let Ok(old) = path.metadata() {
+            std::fs::set_permissions(&staged, old.permissions())?;
+        }
+        std::fs::rename(&staged, &path)
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    done
+}
+
 /// Changes the settings, saves them and bumps the revision every window watches.
 pub fn update(f: impl FnOnce(&mut Prefs)) -> Prefs {
     let (before, after) = with_prefs(|(prefs, revision)| {
@@ -428,12 +451,11 @@ pub fn update(f: impl FnOnce(&mut Prefs)) -> Prefs {
     if after != before {
         // Like `load`, tests and headless runs keep to memory and leave the real file alone.
         if !rune::is_headless() && !cfg!(test) {
-            let path = file();
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Ok(json) = serde_json::to_vec_pretty(&after) {
-                let _ = std::fs::write(path, json);
+            // One at a time, each of the settings as they are by then: the last is never an old one.
+            static SAVING: Mutex<()> = Mutex::new(());
+            let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(json) = serde_json::to_vec_pretty(&get()) {
+                let _ = save(&file(), &json);
             }
         }
         crate::windows::wake_all();
@@ -461,5 +483,30 @@ mod tests {
         let many = Prefs { recents, ..Prefs::default() };
         assert_eq!(many.clamped().recents.len(), MAX_RECENTS);
         assert_eq!(Prefs::default().clamped(), Prefs::default(), "the defaults are in range");
+    }
+
+    #[test]
+    fn settings_are_replaced_whole_through_a_link_and_as_open_as_they_were() {
+        let dir = crate::tests::TempDir::new("prefs");
+        let file = dir.join("settings.json");
+        save(&file, b"one").unwrap();
+        // What a reader had open stays as it was: nothing is written over it.
+        let mut open = std::fs::File::open(&file).unwrap();
+        save(&file, b"two").unwrap();
+        let mut old = String::new();
+        std::io::Read::read_to_string(&mut open, &mut old).unwrap();
+        assert_eq!((old.as_str(), std::fs::read(&file).unwrap().as_slice()), ("one", &b"two"[..]));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let link = dir.join("link.json");
+            symlink(&file, &link).unwrap();
+            save(&link, b"three").unwrap();
+            assert!(link.is_symlink(), "dotfiles are often links");
+            assert_eq!(std::fs::read(&file).unwrap(), b"three");
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), if cfg!(unix) { 2 } else { 1 });
     }
 }

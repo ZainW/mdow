@@ -388,8 +388,13 @@ pub enum Cmd {
         directory: String,
         epoch: u64,
     },
-    Stop,
-    NewChat,
+    /// Stop and NewChat carry the epoch the window is at from then on.
+    Stop {
+        epoch: u64,
+    },
+    NewChat {
+        epoch: u64,
+    },
     Review {
         permission_id: String,
         tool_call_id: String,
@@ -398,8 +403,11 @@ pub enum Cmd {
     SwitchModel(String),
     /// The effort for the current ACP model.
     SwitchEffort(String),
-    /// From the ACP agent of this window's session.
-    Acp(acp::Event),
+    /// From the ACP agent of this window's session, about the prompt with this number.
+    Acp {
+        turn: u64,
+        event: acp::Event,
+    },
     /// An ACP prompt finished: its stop reason, or why it failed.
     AcpDone {
         turn: u64,
@@ -456,7 +464,8 @@ impl SessionModel {
 pub struct Handle {
     pub id: u64,
     pub tx: Sender<Cmd>,
-    pub rx: Receiver<Msg>,
+    /// What the actor tells, with the epoch it's about.
+    pub rx: Receiver<(u64, Msg)>,
     /// Bumped by the window when the user stops or starts over, so a turn still starting
     /// knows nothing waits for it.
     pub epoch: Arc<AtomicU64>,
@@ -486,7 +495,7 @@ impl Drop for Handle {
 /// Starts a window's actor.
 pub fn spawn(waker: rune::Waker) -> Handle {
     let (tx, rx) = mpsc::channel::<Cmd>();
-    let (out, msgs) = mpsc::channel::<Msg>();
+    let (out, msgs) = mpsc::channel::<(u64, Msg)>();
     let id = NEXT_LISTENER.fetch_add(1, Ordering::Relaxed);
     let epoch = Arc::new(AtomicU64::new(0));
     runtime().listeners.push((id, tx.clone(), waker.clone()));
@@ -495,6 +504,7 @@ pub fn spawn(waker: rune::Waker) -> Handle {
         out,
         waker,
         epoch: epoch.clone(),
+        chat: 0,
         active: None,
         turn: None,
         pending: HashSet::new(),
@@ -529,9 +539,11 @@ struct Turn {
 
 struct Actor {
     me: Sender<Cmd>,
-    out: Sender<Msg>,
+    out: Sender<(u64, Msg)>,
     waker: rune::Waker,
     epoch: Arc<AtomicU64>,
+    /// The epoch of the last question, stop or new chat: what's told from then on is about it.
+    chat: u64,
     active: Option<ActiveSession>,
     turn: Option<Turn>,
     pending: HashSet<String>,
@@ -564,6 +576,9 @@ fn now_ms() -> f64 {
 impl Actor {
     fn run(mut self, rx: Receiver<Cmd>) {
         while let Ok(cmd) = rx.recv() {
+            if let Cmd::Send { epoch, .. } | Cmd::Stop { epoch } | Cmd::NewChat { epoch } = &cmd {
+                self.chat = *epoch;
+            }
             match cmd {
                 Cmd::Connect { agent, directory } if agent.is_acp() => {
                     self.acp_connect(agent, &directory)
@@ -577,9 +592,9 @@ impl Actor {
                 Cmd::Send { text, active_path, tags, directory, epoch, .. } => {
                     self.send(&text, active_path.as_deref(), &tags, &directory, epoch)
                 }
-                Cmd::Stop if self.acp.is_some() => self.acp_cancel(),
-                Cmd::Stop => self.cancel(),
-                Cmd::NewChat => {
+                Cmd::Stop { .. } if self.acp.is_some() => self.acp_cancel(),
+                Cmd::Stop { .. } => self.cancel(),
+                Cmd::NewChat { .. } => {
                     if self.turn.is_some() {
                         if self.acp.is_some() { self.acp_cancel() } else { self.cancel() }
                     }
@@ -606,7 +621,7 @@ impl Actor {
                 }
                 Cmd::SwitchModel(value) if self.acp.is_some() => self.acp_switch_model(&value),
                 Cmd::SwitchEffort(value) => self.acp_switch_effort(&value),
-                Cmd::Acp(event) => self.acp_event(event),
+                Cmd::Acp { turn, event } => self.acp_event(turn, event),
                 Cmd::AcpDone { turn, result } => self.acp_done(turn, result),
                 Cmd::SwitchModel(value) => {
                     if let (Some(active), Some(model)) = (&self.active, ModelRef::parse(&value))
@@ -627,9 +642,12 @@ impl Actor {
                     }
                 }
                 Cmd::StreamFailed { generation, error } => {
-                    if self.active.as_ref().map(|a| a.generation) == Some(generation)
-                        && self.turn.is_some()
-                    {
+                    if self.active.as_ref().map(|a| a.generation) != Some(generation) {
+                        continue;
+                    }
+                    // Nothing of this session arrives any more, so the next question starts another.
+                    self.close_session();
+                    if self.turn.is_some() {
                         self.emit(Msg::Update(Update::Error(error)));
                         self.set_turn(None);
                     }
@@ -658,7 +676,7 @@ impl Actor {
     }
 
     fn emit(&self, msg: Msg) {
-        if self.out.send(msg).is_ok() {
+        if self.out.send((self.chat, msg)).is_ok() {
             (self.waker)();
         }
     }
@@ -895,11 +913,9 @@ impl Actor {
         Ok(())
     }
 
+    /// Stops the turn. The window has ended it already, and may have asked something else since.
     fn cancel(&mut self) {
-        let turn = self.turn.take();
-        if turn.is_some() {
-            turn_count_changed(-1);
-        }
+        self.set_turn(None);
         if let (Some(active), Some(client)) = (&self.active, current_client()) {
             let _ = client.interrupt(&active.id);
             for id in self.pending.drain() {
@@ -912,9 +928,6 @@ impl Actor {
             }
         }
         self.pending.clear();
-        if let Some(turn) = turn {
-            self.emit(Msg::Update(Update::Cancelled(turn.message_id)));
-        }
     }
 }
 
@@ -1156,14 +1169,12 @@ impl Actor {
             );
         }
         self.acp_turns += 1;
-        let (turn, id, me, waker) =
-            (self.acp_turns, session.id.clone(), self.me.clone(), self.waker.clone());
+        let (turn, me, waker) = (self.acp_turns, self.me.clone(), self.waker.clone());
+        // Asked from here, so that a stop right after finds it; waited for on a thread of its own.
+        let asked = acp::client(agent).prompt(&session.id, turn, &prompt);
         std::thread::spawn(move || {
-            let result = acp::client(agent)
-                .request(
-                    "session/prompt",
-                    json!({"sessionId": id, "prompt": [{"type": "text", "text": prompt}]}),
-                )
+            let result = asked
+                .and_then(|end| end())
                 .map(|r| r.get("stopReason").and_then(Value::as_str).map(str::to_string));
             if me.send(Cmd::AcpDone { turn, result }).is_ok() {
                 waker();
@@ -1171,7 +1182,8 @@ impl Actor {
         });
     }
 
-    fn acp_event(&mut self, event: acp::Event) {
+    fn acp_event(&mut self, turn: u64, event: acp::Event) {
+        let live = self.turn.is_some() && turn == self.acp_turns;
         let Some(session) = &mut self.acp else { return };
         match event {
             acp::Event::Update(update) => {
@@ -1182,7 +1194,7 @@ impl Actor {
                     return;
                 }
                 let updates = session.translator.translate(&update);
-                if self.turn.is_some() {
+                if live {
                     for u in updates {
                         self.emit(Msg::Update(u));
                     }
@@ -1190,7 +1202,7 @@ impl Actor {
             }
             acp::Event::Permission { id, call, options } => {
                 // Nothing Mdow saved from Notion is edited.
-                if self.turn.is_none() || logic::about_notion(&session.directory) {
+                if !live || logic::about_notion(&session.directory) {
                     acp::client(session.agent).respond(id, &options, false);
                     return;
                 }
@@ -1254,12 +1266,10 @@ impl Actor {
         self.set_turn(None);
     }
 
+    /// The same for an ACP agent.
     fn acp_cancel(&mut self) {
-        let turn = self.turn.take();
-        if turn.is_some() {
-            turn_count_changed(-1);
-        }
-        // The prompt's reply ("cancelled") ends nothing now.
+        self.set_turn(None);
+        // What still comes for the prompt, its reply ("cancelled") last, is nothing's now.
         self.acp_turns += 1;
         if let Some(session) = &mut self.acp {
             let client = acp::client(session.agent);
@@ -1267,9 +1277,6 @@ impl Actor {
                 client.respond(id, &options, false);
             }
             client.notify("session/cancel", json!({"sessionId": session.id}));
-        }
-        if let Some(turn) = turn {
-            self.emit(Msg::Update(Update::Cancelled(turn.message_id)));
         }
     }
 
@@ -1351,7 +1358,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(180);
         let mut done = false;
         while !done {
-            let msg = handle
+            let (_, msg) = handle
                 .rx
                 .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                 .expect("turn timed out");
@@ -1431,7 +1438,7 @@ mod tests {
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(300);
         loop {
-            let msg = handle
+            let (_, msg) = handle
                 .rx
                 .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                 .expect("turn timed out");
@@ -1460,5 +1467,59 @@ mod tests {
         }
         drop(handle);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stops a real agent (`MDOW_LIVE_AGENT`, as above) at different moments and asks it something
+    /// else at once: only that is answered.
+    /// `cargo test live_acp_stop -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_acp_stop() {
+        let agent = std::env::var("MDOW_LIVE_AGENT")
+            .ok()
+            .and_then(|a| Agent::from_raw(&a))
+            .unwrap_or(Agent::Codex);
+        let dir = crate::tests::TempDir::new("acp-stop");
+        let directory = dir.to_string_lossy().into_owned();
+        let handle = spawn(Arc::new(|| {}));
+        handle.send(Cmd::Connect { agent, directory: directory.clone() });
+        let mut epoch = 0;
+        let ask = |text: &str, epoch: u64| {
+            handle.send(Cmd::Send {
+                agent,
+                text: text.into(),
+                active_path: None,
+                tags: Vec::new(),
+                directory: directory.clone(),
+                epoch,
+            });
+        };
+        let answer = |epoch: u64| {
+            let mut said = String::new();
+            loop {
+                let (about, msg) =
+                    handle.rx.recv_timeout(Duration::from_secs(90)).expect("turn timed out");
+                match msg {
+                    _ if about != epoch => {}
+                    Msg::Update(Update::Delta(text)) => said.push_str(&text),
+                    Msg::Update(Update::Done(_)) => return said,
+                    Msg::Update(Update::Error(e)) | Msg::Error(e) => panic!("turn failed: {e}"),
+                    _ => {}
+                }
+            }
+        };
+        ask("Reply with one word: apple.", epoch);
+        assert!(answer(epoch).to_lowercase().contains("apple"));
+        for wait in [0, 5, 30, 300, 3000] {
+            ask("Write a story of 400 words about a fox.", epoch);
+            std::thread::sleep(Duration::from_millis(wait));
+            epoch = handle.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            handle.send(Cmd::Stop { epoch });
+            ask("Forget the story. Reply with one word: pear.", epoch);
+            let began = std::time::Instant::now();
+            let said = answer(epoch);
+            eprintln!("stopped after {wait}ms: {said:?} in {}ms", began.elapsed().as_millis());
+            assert!(said.to_lowercase().contains("pear") && said.len() < 80, "{said}");
+        }
     }
 }
