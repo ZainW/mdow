@@ -10,7 +10,15 @@ function githubAnswers(status: number, location?: string) {
   })
 }
 
-afterEach(() => vi.unstubAllGlobals())
+const HOUR = 60 * 60 * 1000
+function hoursAfterNewest(hours: number) {
+  vi.useFakeTimers({ now: Date.parse(newest.date!) + hours * HOUR, toFake: ['Date'] })
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
 
 describe('latestRelease', () => {
   it('offers the version GitHub has published, while a newer one is still building', async () => {
@@ -37,10 +45,16 @@ describe('latestRelease', () => {
         }),
     ],
   ])('still offers the changelog’s newest version when GitHub %s', async (_, github) => {
+    hoursAfterNewest(24)
     github()
     expect(await latestRelease()).toEqual({
       release: { version: newest.version.slice(1), date: newest.date },
       confirmed: false,
     })
+  })
+  it('offers the version before when GitHub doesn’t answer and the newest may still be building', async () => {
+    hoursAfterNewest(0.25)
+    githubAnswers(429)
+    expect((await latestRelease()).release.version).toBe(previous.version.slice(1))
   })
 })

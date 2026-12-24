@@ -22,14 +22,18 @@ async function publishedVersion(): Promise<string | null> {
   }
 }
 
+/** A release's files are up within the hour after it's written in the changelog. */
+const BUILD_MS = 3 * 60 * 60 * 1000
+
 /**
- * The release to offer. The changelog names a version while its files are still building, so
- * GitHub decides, and the changelog is only asked when GitHub doesn't answer.
+ * The release to offer: the one GitHub has published or, when GitHub doesn't answer, the
+ * changelog's newest that has had time to build.
  */
 export async function latestRelease(): Promise<{ release: ReleaseInfo; confirmed: boolean }> {
   const releases = getReleases()
   const published = await publishedVersion()
-  const version = published ?? releases[0].version.replace(/^v/, '')
+  const built = releases.find((r) => r.date && Date.now() - Date.parse(r.date) > BUILD_MS)
+  const version = published ?? (built ?? releases[0]).version.replace(/^v/, '')
   const date = releases.find((r) => r.version === `v${version}`)?.date ?? null
   return { release: { version, date }, confirmed: published !== null }
 }
