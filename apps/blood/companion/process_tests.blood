@@ -30,6 +30,11 @@ test "a program is run with its input, and ended when it isn't wanted" {
         assert std.text.from_utf8_lossy(done.stderr) == "oops\n"
         let .Some(cut) = output(cat, .Some(long.to_vec()), 10, { => true })? else { fail std.NotFound {} }
         assert cut.stdout.len() == 10
+        // No input still closes stdin, so a reader ends.
+        let reader = std.sys.command("/bin/sh")
+        reader.args = ["-c", "cat"]
+        let .Some(empty) = output(reader, .Some([]), 10, { => true })? else { fail std.NotFound {} }
+        assert empty.stdout.is_empty() && empty.success
 
         let sleep = std.sys.command("/bin/sleep")
         sleep.args = ["30"]

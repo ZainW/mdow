@@ -191,7 +191,8 @@ pub fn parse_version(output: str) -> Option<str> {
 pub fn is_supported_version(version: str) -> bool {
     let major = version.split(".")
     if major.is_empty() { return false }
-    (std.num.parse_u64(major[0]) ?? 0) >= MINIMUM_MAJOR_VERSION
+    let n = std.num.parse_u64(major[0]) ?? 0
+    n <= 0xFFFF_FFFF && n >= MINIMUM_MAJOR_VERSION
 }
 
 /// The server's address in `opencode serve`'s "listening on http://…" line.

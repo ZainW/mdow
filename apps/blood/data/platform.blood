@@ -243,9 +243,10 @@ priv fn migrate_mac_settings(home: str) needs { std.sys.Fs } fails { std.sys.IoE
 
 /// Copies `src` to `dst`, whole or not at all, and never over a file that's there.
 priv fn publish_new(src: str, dst: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let staged = "$dst.staged"
+    let (pid, seed) = std.sys.Fs.temp_seed("staged")
+    let staged = "$dst.staged-$pid-$seed"
     defer { let _ = try std.sys.Fs.remove(staged) }
-    std.sys.Fs.write_atomic(staged, std.sys.Fs.read(src)?.view_of())?
+    let _ = std.sys.Fs.copy_file(src, staged)?
     std.sys.Fs.link_os(std.path.OsPath.from_str(staged), std.path.OsPath.from_str(dst))?
 }
 
@@ -274,65 +275,168 @@ pub fn keys_on(specs: str, platform: KeyPlatform) -> str {
 pub fn keycaps(spec: str) -> Vec<str> { keycaps_on(spec, KeyPlatform.current()) }
 
 /// A key that has a name: its names in a shortcut, and what it's called on macOS and elsewhere.
-priv const NAMED: [(str, str, str); 20] = [
-    ("enter", "↩", "Enter"), ("return", "↩", "Enter"), ("tab", "⇥", "Tab"), ("escape", "⎋", "Esc"), ("esc", "⎋", "Esc"),
-    ("backspace", "⌫", "Backspace"), ("delete", "⌦", "Delete"), ("home", "↖", "Home"), ("end", "↘", "End"),
-    ("pageup", "⇞", "Page Up"), ("pagedown", "⇟", "Page Down"), ("left", "←", "←"), ("right", "→", "→"),
-    ("up", "↑", "↑"), ("down", "↓", "↓"), ("space", "Space", "Space"), ("plus", "+", "+"), ("comma", ",", ","),
-    ("minus", "-", "-"), ("equal", "=", "="),
+priv const NAMED: [(str, str, str); 51] = [
+    ("enter", "↩", "Enter"), ("return", "↩", "Enter"), ("tab", "⇥", "Tab"),
+    ("escape", "⎋", "Esc"), ("esc", "⎋", "Esc"), ("backspace", "⌫", "Backspace"),
+    ("delete", "⌦", "Delete"), ("del", "⌦", "Delete"), ("insert", "Insert", "Insert"),
+    ("ins", "Insert", "Insert"), ("home", "↖", "Home"), ("end", "↘", "End"),
+    ("pageup", "⇞", "Page Up"), ("pgup", "⇞", "Page Up"), ("pagedown", "⇟", "Page Down"),
+    ("pgdn", "⇟", "Page Down"), ("left", "←", "←"), ("arrowleft", "←", "←"),
+    ("right", "→", "→"), ("arrowright", "→", "→"), ("up", "↑", "↑"), ("arrowup", "↑", "↑"),
+    ("down", "↓", "↓"), ("arrowdown", "↓", "↓"), ("contextmenu", "Menu", "Menu"),
+    ("menu", "Menu", "Menu"), ("printscreen", "Print Screen", "Print Screen"),
+    ("prtsc", "Print Screen", "Print Screen"), ("capslock", "⇪", "Caps Lock"),
+    ("numlock", "Num Lock", "Num Lock"), ("scrolllock", "Scroll Lock", "Scroll Lock"),
+    ("modechange", "Mode Change", "Mode Change"), ("groupnext", "Group Next", "Group Next"),
+    ("pause", "Pause", "Pause"), ("break", "Pause", "Pause"),
+    ("mediaplaypause", "⏯", "Play/Pause"), ("playpause", "⏯", "Play/Pause"),
+    ("mediaplay", "▶", "Play"), ("mediapause", "⏸", "Pause"),
+    ("mediatracknext", "⏭", "Next Track"), ("medianext", "⏭", "Next Track"),
+    ("mediatrackprevious", "⏮", "Previous Track"), ("mediaprevious", "⏮", "Previous Track"),
+    ("mediaprev", "⏮", "Previous Track"), ("mediastop", "⏹", "Stop"),
+    ("mediafastforward", "⏩", "Fast Forward"), ("fastforward", "⏩", "Fast Forward"),
+    ("mediarewind", "⏪", "Rewind"), ("rewind", "⏪", "Rewind"),
+    ("browserback", "Back", "Back"), ("browserforward", "Forward", "Forward"),
 ]
 
-priv fn keycaps_on(from: str, platform: KeyPlatform) -> Vec<str> {
+/// Characters a chord string can also name.
+priv const CHARS: [(str, str); 13] = [
+    ("space", "Space"), ("plus", "+"), ("comma", ","), ("minus", "-"), ("equal", "="),
+    ("period", "."), ("slash", "/"), ("backslash", "\\"), ("backquote", "`"),
+    ("semicolon", ";"), ("quote", "'"), ("bracketleft", "["), ("bracketright", "]"),
+]
+
+/// Which modifier a part names: 1 primary, 2 Control, 3 Alt, 4 Shift, 5 Super, 6 Hyper, 0 none.
+priv fn modifier(part: str) -> u8 {
+    match part {
+        "mod" | "primary" => 1
+        "ctrl" | "control" => 2
+        "alt" | "option" | "opt" => 3
+        "shift" => 4
+        "super" | "cmd" | "command" | "meta" | "win" | "logo" => 5
+        "hyper" => 6
+        _ => 0
+    }
+}
+
+priv fn capital_key(name: str) -> str {
+    let upper = std.text.upper(name)
+    if upper.char_count() != 1 { return name.clone() }
+    let lower = std.text.lower(upper)
+    if lower == name { upper } else { name.clone() }
+}
+
+/// The key's label on macOS and elsewhere, if `name` names one.
+priv fn key_labels(name: str) -> Option<(str, str)> {
+    for (word, mac, other) in NAMED {
+        if word == name { return .Some((mac.clone(), other.clone())) }
+    }
+    for (word, label) in CHARS {
+        if word == name { return .Some((label.clone(), label.clone())) }
+    }
+    if name.starts_with("f") && name.len() > 1 && !(name.byte(1) is '0' | '+') {
+        let n = std.num.parse_u64(name[1..]) ?? 0
+        if n >= 1 && n <= 24 { return .Some(("F$n", "F$n")) }
+    }
+    if name.char_count() == 1 {
+        let label = capital_key(name)
+        return .Some((label.clone(), label.clone()))
+    }
+    .None
+}
+
+/// One shortcut's keys, each as its keycap reads, or none if it isn't one.
+priv fn parse_chord(input: str, platform: KeyPlatform) -> Option<Vec<str>> {
     let mac = platform is .Mac
-    let spec = from.clone()
-    // ⌃⌘ has no counterpart where ⌘ is Ctrl: these are the Linux app's keys for them.
-    if !mac && spec.starts_with("mod+ctrl+") { spec = if spec == "mod+ctrl+s" { "mod+b" } else { "mod+alt+${spec[9..]}" } }
-    let mod = false
+    // Two empty parts at the end are the plus key: "mod++", "mod + +", "+".
+    let tail = data.space.trim_end(input)
+    let plus = false
+    let rest: Option<str> = .None
+    if tail.ends_with("+") {
+        let before_last = data.space.trim_end(tail[..tail.len() - 1].clone())
+        if before_last.is_empty() {
+            plus = true
+        } else if before_last.ends_with("+") {
+            let before_two = before_last[..before_last.len() - 1].clone()
+            plus = true
+            if !before_two.contains("+") && !data.space.trim(before_two).is_empty() {
+                rest = .Some(before_two)
+            }
+        } else {
+            rest = .Some(input.clone())
+        }
+    } else {
+        rest = .Some(input.clone())
+    }
+    let primary = false
     let ctrl = false
     let alt = false
     let shift = false
     let sup = false
-    let key = ""
-    for part in spec.split("+") {
-        match part {
-            "mod" => mod = true
-            "ctrl" => ctrl = true
-            "alt" => alt = true
-            "shift" => shift = true
-            "super" => sup = true
-            _ => {
-                if !key.is_empty() { return [] }
-                key = label(part, mac)
-                if key.is_empty() { return [] }
+    let hyper = false
+    let key: Option<(str, str)> = .None
+    if rest is .Some(content) {
+        for raw in content.split("+") {
+            let word = data.space.lowercase(data.space.trim(raw))
+            let m = modifier(word)
+            if m != 0 {
+                if key.is_some() { return .None }
+                let duplicate = match m {
+                    1 => { let was = primary; primary = true; was }
+                    2 => { let was = ctrl; ctrl = true; was }
+                    3 => { let was = alt; alt = true; was }
+                    4 => { let was = shift; shift = true; was }
+                    5 => { let was = sup; sup = true; was }
+                    _ => { let was = hyper; hyper = true; was }
+                }
+                if duplicate { return .None }
+                continue
             }
+            if key.is_some() || plus { return .None }
+            let Some(labels) = key_labels(word) else { return .None }
+            key = .Some(labels)
         }
     }
-    if key.is_empty() { return [] }
+    let labels: Option<(str, str)> = if plus { .Some(("+", "+")) } else { key }
+    let Some((key_mac, key_other)) = labels else { return .None }
+    if mac {
+        if sup { primary = true; sup = false }
+    } else if ctrl {
+        primary = true
+        ctrl = false
+    }
     let caps: Vec<str> = []
     if mac {
-        // Apple's order.
         if ctrl { caps.push("⌃") }
         if alt { caps.push("⌥") }
         if shift { caps.push("⇧") }
-        if mod || sup { caps.push("⌘") }
+        if primary { caps.push("⌘") }
+        if hyper { caps.push("Hyper") }
     } else {
-        if mod || ctrl { caps.push("Ctrl") }
+        if primary { caps.push("Ctrl") }
         if alt { caps.push("Alt") }
         if shift { caps.push("Shift") }
         if sup { caps.push(if platform is .Windows { "Win" } else { "Super" }) }
+        if hyper { caps.push("Hyper") }
     }
-    caps.push(key)
-    caps
+    caps.push(if mac { key_mac } else { key_other })
+    .Some(caps)
 }
 
-priv fn label(key: str, mac: bool) -> str {
-    for (name, on_mac, elsewhere) in NAMED {
-        if name == key { return if mac { on_mac.clone() } else { elsewhere.clone() } }
+pub fn keycaps_on(from: str, platform: KeyPlatform) -> Vec<str> {
+    let spec = data.space.trim(from)
+    if spec.is_empty() || data.space.lowercase(spec) == "none" { return [] }
+    // ⌃⌘ has no counterpart where ⌘ is Ctrl: these are the Linux app's keys for them.
+    let spec = if !(platform is .Mac) && spec.starts_with("mod+ctrl+") {
+        if spec == "mod+ctrl+s" { "mod+b" } else { "mod+alt+${spec[9..]}" }
+    } else { spec.clone() }
+    let first: Option<Vec<str>> = .None
+    for piece in spec.split(",") {
+        let Some(caps) = parse_chord(piece, platform) else { return [] }
+        if first is .None { first = .Some(caps) }
     }
-    let digits = if key.len() >= 2 && key.byte(0) == 'f' { key[1..].clone() } else { "" }
-    let n = std.num.parse_u64(digits) ?? 0
-    if n >= 1 && n <= 24 { return "F$n" }
-    if key.len() == 1 { key.ascii_upper_str() } else { "" }
+    let Some(caps) = first else { return [] }
+    caps
 }
 
 /// Whether the last session's windows come back. macOS has a setting for it; Linux and Windows

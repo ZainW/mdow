@@ -95,7 +95,9 @@ pub fn output(command: std.sys.Command, input: Option<Vec<u8>>, limit: u64, want
     options.detached = true
     let child = std.sys.spawn_io(command, options)?
     let left = std.bytes.Bytes.new()
+    let sent = input is .Some(_)
     if input is .Some(bytes) { left.push_bytes(bytes) }
+    if sent && left.len() == 0 { child.close_stdin() }
     let exit = loop {
         if left.len() > 0 {
             let wrote = try child.write_some(left.view_of())

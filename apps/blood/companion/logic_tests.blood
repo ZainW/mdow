@@ -81,6 +81,7 @@ test "requires OpenCode 2 or newer" {
     assert parse_version("none") == .None
     assert is_supported_version("2.0.16")
     assert !is_supported_version("1.18.34")
+    assert !is_supported_version("5000000000.0.0")
 }
 
 test "searches the install folder even when PATH is minimal" {

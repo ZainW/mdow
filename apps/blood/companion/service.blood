@@ -31,7 +31,7 @@ pub fn serve(orders: std.sync.Channel<Order>, pages: str)
         scope {
             let taking = fork { w.take_orders(orders) }
             let hearing = fork { w.hear_agents() }
-            let agents = fork { companion.acp.serve(w.asked, w.heard) }
+            let agents = fork { companion.acp.serve(w.asked, w.heard, w.alive) }
             // In a scope of its own, as cancelling a task cancels all of its scope.
             scope {
                 let keeper = fork { w.keep_server() }
@@ -108,6 +108,8 @@ priv struct World {
     priv pages: str
     priv mail: std.sync.Channel<Mail>
     priv runtime: std.sync.Mutex<Runtime>
+    /// The keys of chats whose agent process is running.
+    priv alive: std.sync.Mutex<Set<u64>>
     /// Starting the server is done by one actor at a time. Counts the servers.
     priv start: std.sync.Mutex<u64>
     priv wants: std.sync.Channel<Want>
@@ -126,6 +128,7 @@ pub fn World.new(pages: str) -> World {
         pages: pages.clone()
         mail: std.sync.Channel.unbounded<Mail>()
         runtime: std.sync.Mutex.new(Runtime {})
+        alive: std.sync.Mutex.new(Set.new<u64>())
         start: std.sync.Mutex.new(0u64)
         wants: std.sync.Channel.unbounded<Want>()
         started: std.sync.Channel.unbounded<Result<companion.process.Server, str>>()
@@ -138,9 +141,10 @@ pub fn World.new(pages: str) -> World {
 }
 
 pub fn World.release(move w: World) {
-    let World { mail, runtime, start, wants, started, running, dirs, doors, asked, heard, .. } = move w
+    let World { mail, runtime, alive, start, wants, started, running, dirs, doors, asked, heard, .. } = move w
     mail.release()
     let _ = std.sync.Mutex.into_inner(move runtime)
+    let _ = std.sync.Mutex.into_inner(move alive)
     let _ = std.sync.Mutex.into_inner(move start)
     wants.release()
     started.release()
@@ -421,9 +425,12 @@ priv fn World.order(w: World, mut chairs: Vec<Chair>, id: u64, move job: compani
         .Stop(epoch) | .NewChat(epoch) => w.set_epoch(id, epoch)
         .SwitchModel { agent, value, settings } => w.choose_model(agent, value, settings)
         .SwitchEffort { agent, value } => w.runtime.with { mut r =>
-            let a = r.lift(agent)
-            a.models.effort = .Some(value.clone())
-            w.put(mut r, agent, move a)
+            let known = if r.agents.get_view(agent) is .Some(a) { a.models.current.is_some() } else { false }
+            if known {
+                let a = r.lift(agent)
+                a.models.effort = .Some(value.clone())
+                w.put(mut r, agent, move a)
+            }
         }
         .DefaultModel(value) => {
             w.runtime.with { mut r =>
@@ -1042,8 +1049,9 @@ priv fn effort_of(e: companion.acp.Efforts) -> Option<str> { if e.current.is_emp
 priv fn Actor.chat(a: Actor) -> Option<u64> { if a.acp is .Some(s) { .Some(s.key) } else { .None } }
 
 /// Whether this window's chat is with `agent` in `directory`. One whose agent stopped is closed.
-priv fn Actor.has_session(a: Actor, agent: companion.agents.Agent, directory: str) -> bool {
-    a.acp is .Some(s) && s.agent == agent && s.directory == directory
+pub fn Actor.has_session(a: Actor, w: World, agent: companion.agents.Agent, directory: str) -> bool {
+    a.acp is .Some(s) && s.agent == agent && s.directory == directory &&
+        w.alive.with { mut live => live.contains(s.key) }
 }
 
 /// Asks the agent of chat `key` for something and waits for the answer.
@@ -1110,7 +1118,7 @@ priv fn Actor.acp_connect(mut a: Actor, w: World, ears: Ears, agent: companion.a
 
 priv fn Actor.acp_session(mut a: Actor, w: World, ears: Ears, agent: companion.agents.Agent, directory: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { companion.types.Failed } {
-    if a.has_session(agent, directory) { return }
+    if a.has_session(w, agent, directory) { return }
     a.close_acp(w)
     w.runtime.with { mut r =>
         let known = r.lift(agent)

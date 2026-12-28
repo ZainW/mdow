@@ -48,7 +48,7 @@ test "links to programs are shown and others opened" {
 }
 
 test "shortcuts read as the system writes them" {
-    let cases: [(str, str, str); 10] = [
+    let cases: [(str, str, str); 24] = [
         ("mod+o", "⌘O", "Ctrl+O"),
         ("mod+shift+o", "⇧⌘O", "Ctrl+Shift+O"),
         ("mod+shift+[ or ctrl+shift+tab", "⇧⌘[ or ⌃⇧⇥", "Ctrl+Shift+[ or Ctrl+Shift+Tab"),
@@ -59,6 +59,20 @@ test "shortcuts read as the system writes them" {
         ("mod+plus", "⌘+", "Ctrl++"),
         ("mod+alt+up", "⌥⌘↑", "Ctrl+Alt+↑"),
         ("mod+comma", "⌘,", "Ctrl+,"),
+        ("Mod+Shift+O", "⇧⌘O", "Ctrl+Shift+O"),
+        ("mod + k", "⌘K", "Ctrl+K"),
+        ("mod+del", "⌘⌦", "Ctrl+Delete"),
+        ("mod+pgup", "⌘⇞", "Ctrl+Page Up"),
+        ("mod+period", "⌘.", "Ctrl+."),
+        ("mod++", "⌘+", "Ctrl++"),
+        ("mod+mod+a", "", ""),
+        ("a+mod", "", ""),
+        ("f01", "", ""),
+        ("mod+ß", "⌘ß", "Ctrl+ß"),
+        ("none", "", ""),
+        ("mod+a,mod+b", "⌘A", "Ctrl+A"),
+        ("mod+ins", "⌘Insert", "Ctrl+Insert"),
+        ("mod+arrowleft", "⌘←", "Ctrl+←"),
     ]
     for (spec, mac, linux) in cases {
         assert keys_on(spec, .Mac) == mac

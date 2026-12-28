@@ -136,9 +136,11 @@ pub layer Program.Live: Program needs { std.sys.Fs, std.sys.Env, std.sys.Process
         let child = std.sys.spawn_io(cmd, options) catch {
             e => fail .Other("Couldn’t run ntn: $e"),
         }
-        if input is .Some(body) && (try child.write_all(body)).is_err() {
-            child.abort()
-            fail .Offline
+        if input is .Some(body) {
+            match (try child.write_all(body)) {
+                .Ok(_) => {}
+                .Err(_) => {}
+            }
         }
         child.close_stdin()
         let .Some(result) = capture(mut child, ntn.pending, deadline) else {

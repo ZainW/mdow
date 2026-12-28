@@ -64,6 +64,14 @@ session of its own, so it outlives an app that is just killed. The next one to s
 - Wording of connection and JSON errors is Blood's. A 204 with a `Content-Length` is refused by Blood's `http`.
 - Rust sleeps until something happens. Here a running server is looked at 4 times a second, `companion.acp.serve` looks 10
   times a second with no agent and up to 500 with one.
+- `process.output` drains all of a program's output and then keeps `limit` bytes; Rust stops reading at `limit`.
+  A server that takes longer than 20 seconds reports `Failed` and then still reports `Exited` when it ends.
+  `MDOW_COMPANION_DEMO` doesn't start the sample on its own: scenes and `Sample` do. `connect` doesn't check for a
+  headless run itself; the app doesn't call it there. A failure to make a password reports one sentence rather than
+  the OS entropy error.
+- `select_model` checks the model list this window displays (the same options the shared runtime has); a caller
+  passes `Context.name` for a Notion page; `shutdown` takes the saved agent from the last `follow_default`.
+- Message and turn ids count from one per conversation or actor, where Rust has one counter for the process.
 - Not on Windows: `process/windows.rs` and the Windows folders in `logic.rs` aren't ported.
 
 ## Tests

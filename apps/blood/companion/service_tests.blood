@@ -561,3 +561,19 @@ test "a lost OpenCode session is let go and ends only its own turn" {
         World.release(move w)
     }
 }
+
+test "a chat whose agent has stopped is started again" {
+    let w = World.new("/notion")
+    let a = Actor {
+        id: 1, window: 1, acp: .Some(AcpSession {
+            agent: .Claude, key: 7, id: "c", directory: "/d"
+            translator: companion.acp.Translator.new("/d"), instructed: true
+        })
+    }
+    assert !Actor.has_session(a, w, .Claude, "/d")
+    w.alive.with { mut live => let _ = live.insert(7) }
+    assert Actor.has_session(a, w, .Claude, "/d")
+    assert !Actor.has_session(a, w, .Claude, "/other")
+    assert !Actor.has_session(a, w, .Codex, "/d")
+    World.release(move w)
+}

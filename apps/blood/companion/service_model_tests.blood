@@ -62,6 +62,8 @@ priv struct S {
     /// The hub's: the window's epoch, the chats it knows, and the number of the last.
     epoch: u64 = 0
     chats: Vec<u64> = []
+    /// The keys whose agent process is running.
+    alive: Vec<u64> = []
     next: u64 = 0
     orders: Vec<companion.Job> = []
     inbox: Vec<Cmd> = []
@@ -196,6 +198,7 @@ priv fn S.act(mut s: S, move cmd: Cmd) needs { std.sys.Fs } {
             r.next = s.next
             for key in s.chats { r.chats.insert(key, 1) }
         }
+        w.alive.with { mut a => for key in s.alive { let _ = a.insert(key) } }
         let hello = companion.acp.obj([("sessionId", .Str("s${s.next + 1}"))])
         let _ = ears.inbox.send(.Agent(.Reply { key: s.next + 1, ticket: s.a.ticket + 1, result: .Ok(hello) }))
         if cmd is .Shutdown {
@@ -207,6 +210,7 @@ priv fn S.act(mut s: S, move cmd: Cmd) needs { std.sys.Fs } {
             s.chats = r.chats.keys()
             s.chats.sort()
         }
+        s.alive = w.alive.with { mut a => a.items() }
         let mail: Vec<Mail> = []
         let _ = w.mail.drain(mut mail)
         for m in move mail { if m is .Say(_, .Chat { epoch, reply }) { s.said.push(.Chat { epoch, reply: reply.clone() }) } }
@@ -231,6 +235,7 @@ priv fn S.take(mut s: S, mut client: companion.acp.Client, move out: companion.a
 
 /// The agent's process is over, and with it whatever it waited for.
 priv fn S.end(mut s: S, move client: companion.acp.Client) {
+    for key in client.sessions.keys() { s.alive.retain { k => k != key } }
     let companion.acp.Output { landed, .. } = client.exit("")
     s.heard.append_move(landed)
     s.runs.clear()
@@ -248,6 +253,7 @@ priv fn S.pipe(mut s: S, move job: companion.acp.Job, slip: Slip) {
         c.claude.directory = "/docs"
         c.sessions.insert(key, "s$key")
         s.client = .Some(c)
+        s.alive.push(key)
         return
     }
     let .Some(c) = client else {

@@ -388,7 +388,7 @@ pub fn Companion.shutdown(mut c: Companion) {
     c.open = false
     c.visible = false
     c.reset_chat()
-    if c.saved != c.agent { c.adopt(c.saved) }
+    if !c.sampling && c.saved != c.agent { c.adopt(c.saved) }
     c.picker = .None
     c.jobs.push(.Close)
 }
@@ -505,8 +505,12 @@ pub fn Companion.select_model(mut c: Companion, mut prefs: data.prefs.Prefs, val
         c.conversation.error = .Some("$value isn’t available any more. Choose another model.")
         return
     }
-    if c.agent.is_acp() { prefs.companion_agent_models.insert(c.agent.raw(), value.clone()) }
-    else { prefs.companion_model = .Some(value.clone()) }
+    if c.agent.is_acp() {
+        prefs.companion_agent_models.insert(c.agent.raw(), value.clone())
+        for i in 0..c.agents.len() {
+            if c.agents[i].agent == c.agent { c.agents[i].models.current = .Some(value.clone()) }
+        }
+    } else { prefs.companion_model = .Some(value.clone()) }
     c.settings = Settings.of(prefs)
     c.conversation.error = .None
     c.models.current = .Some(value.clone())
@@ -515,9 +519,15 @@ pub fn Companion.select_model(mut c: Companion, mut prefs: data.prefs.Prefs, val
 
 /// Runs the current model at `value`, here and in new chats.
 pub fn Companion.select_effort(mut c: Companion, mut prefs: data.prefs.Prefs, value: str) {
-    if c.models.current.clone() is .Some(model) {
-        prefs.companion_efforts.insert("${c.agent.raw()}/$model", value.clone())
-        c.settings = Settings.of(prefs)
+    if c.agent.is_acp() {
+        let shared: Option<str> = .None
+        for state in c.agents {
+            if state.agent == c.agent { shared = state.models.current.clone(); break }
+        }
+        if shared is .Some(model) {
+            prefs.companion_efforts.insert("${c.agent.raw()}/$model", value.clone())
+            c.settings = Settings.of(prefs)
+        }
     }
     c.models.effort = .Some(value.clone())
     c.jobs.push(.SwitchEffort { agent: c.agent, value: value.clone() })
@@ -531,14 +541,14 @@ pub fn Companion.set_default_model(mut c: Companion, mut prefs: data.prefs.Prefs
 }
 
 priv fn Companion.switch_to(mut c: Companion, agent: companion.agents.Agent) {
-    if c.sampling { return }
     c.adopt(agent)
-    if c.open { c.connect() }
+    if c.open && !c.sampling { c.connect() }
 }
 
 priv fn Companion.adopt(mut c: Companion, agent: companion.agents.Agent) {
     c.agent = agent
     c.session = .None
+    if c.sampling { return }
     let (status, models) = c.known()
     c.status = move status
     c.models = move models
