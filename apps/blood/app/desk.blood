@@ -198,7 +198,12 @@ fn Desk.greet(mut d: Desk) needs { std.sys.Net, std.sys.Fs } {
 /// Draws window `id`.
 fn draw(id: u64, d: Desk, mut v: ui.View<Event>) {
     let .Some(i) = d.find(id) else { return }
-    v.scope("w", |move msg: Msg| -> Event { Event { window: id, msg: move msg } }) { mut v => mdow.frame.view(d.shared, d.windows[i], mut v) }
+    let s = d.windows[i]
+    if !v.is_probe {
+        ui.scope_memo_advance<mdow.Msg>(s.window_memo)
+        ui.scope_memo_advance<reader.Msg>(s.doc_memo)
+    }
+    v.scope_memo("w", s.window_memo, |move msg: Msg| -> Event { Event { window: id, msg: move msg } }) { mut v => mdow.frame.view(d.shared, s, mut v) }
 }
 
 /// The arguments that name something that exists, as paths from `cwd`.

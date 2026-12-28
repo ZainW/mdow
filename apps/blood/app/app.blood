@@ -307,6 +307,9 @@ pub struct App {
     assets_font: f32 = 0.0
     actions_done: u64 = 0
     saved_session: Vec<str> = []
+    /// Memo books kept across frames for the window's scope and its document panes.
+    pub window_memo: u64 = 0u64
+    pub doc_memo: u64 = 0u64
 }
 
 priv const SQUEEZED_CARD: f32 = 280.0
@@ -315,6 +318,8 @@ pub fn App.new(mut g: Shared, key: u64, paths: [str]) -> App needs { std.sys.Fs 
     let prefs = g.prefs.get()
     let controls = Controls { start: if std.os.macos() { look.TRAFFIC_LIGHTS_WIDTH - 8.0 } else { 0.0 } }
     let s = App { key, controls, companion: companion.Companion.new(prefs), prefs, prefs_revision: g.prefs.revision() }
+    s.window_memo = ui.scope_memo_new<mdow.Msg>()
+    s.doc_memo = ui.scope_memo_new<reader.Msg>()
     let _ = s.add_tab()
     for path in paths { s.open_or_select(mut g, path) }
     s

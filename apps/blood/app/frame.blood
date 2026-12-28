@@ -380,7 +380,7 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
                 copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }
                 zoomed: if s.zoomed is .Some(z) && z.pane == id { .Some((z.row, z.index)) } else { .None }
             }
-            v.scope("doc", |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
+            v.scope_memo("doc", s.doc_memo, |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
                 if d.error is .Some(kind) { mdow.pages.unreadable(g, d, here.notion_title, kind, page, p, mut v) }
                 else { reader.document(d, page, p, mut v) }
             }
