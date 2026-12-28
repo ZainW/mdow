@@ -11,7 +11,7 @@
 
 Both draw with no screen on a clock of 60 frames a second. A frame shows what was done since the one
 before it, with the first step of whatever that started: that's Rune's rule, in a window as here, and
-app/snap.blood follows it. (Blood's window shows such a motion one frame later: parity/MOTION.md.)
+Mdow's in Blood too (`FEEL` in app/frame.blood).
 
 For each interaction, in points and fractions, from the trigger on:
   rest     when the last pixel changes, in ms after the trigger (Rust / Blood)
