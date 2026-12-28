@@ -854,13 +854,15 @@ priv fn paint_solid(mut canvas: Canvas, mut ctx: Context, tf: Transform, rule: F
 priv fn paint_shade(mut canvas: Canvas, mut ctx: Context, st: RenderState, s: Shade, gi: u64, is_fill: bool) {
     let path = if is_fill { std.mem.replace(mut ctx.path, path_buf_new(0)) } else { std.mem.replace(mut ctx.stroke_path, path_buf_new(0)) }
     let box = bbox_map(path_bbox(path), st.transform)
+    ctx.raster_sc.whole = st.crisp
     let cover = cover_of(path, st.transform, if is_fill { st.fill_rule } else { .NonZero }, canvas.width, canvas.height, mut ctx)
+    ctx.raster_sc.whole = false
     if is_fill { ctx.path = move path; ctx.stats.fills += 1 } else { ctx.stroke_path = move path; ctx.stats.strokes += 1 }
     let .Some((c, y0, y1)) = cover else { return }
     let (x0, x1) = pixel_range(box.min_x, box.max_x, canvas.width)
     if box.valid && x0 < x1 && y0 < y1 && spend(mut ctx, (x1 - x0) * (y1 - y0) * shade_cost(s)) {
-        if gi < ctx.gradients.len() { shade_cover(mut canvas, c, s, ctx.gradients[gi].lut, st.crisp, x0, y0, x1, y1) }
-        else { shade_cover(mut canvas, c, s, NO_COLORS, st.crisp, x0, y0, x1, y1) }
+        if gi < ctx.gradients.len() { shade_cover(mut canvas, c, s, ctx.gradients[gi].lut, x0, y0, x1, y1) }
+        else { shade_cover(mut canvas, c, s, NO_COLORS, x0, y0, x1, y1) }
     }
     give_canvas(move c, y0, y1, mut ctx)
 }
