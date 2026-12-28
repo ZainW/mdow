@@ -699,6 +699,7 @@ UI_LINUX_INTERNAL void shell_ensure_keyboard(LinuxShell *s) {
         if (map) {
             struct xkb_state *nst = xkb_state_new(map);
             if (nst) {
+                xkb_state_update_mask(nst, s->kbd_dep, s->kbd_lat, s->kbd_lock, 0u, 0u, s->kbd_grp);
                 compose_reset(s);
                 if (s->xkb_st) xkb_state_unref(s->xkb_st);
                 if (s->xkb_map) xkb_keymap_unref(s->xkb_map);

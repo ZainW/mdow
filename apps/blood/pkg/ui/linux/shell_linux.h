@@ -258,6 +258,8 @@ typedef struct LinuxShell {
     // A Wayland keymap gets compiled on the first key or modifier, not before the first frame.
     char                 *pending_keymap;
     size_t                pending_keymap_len;
+    // The last Wayland modifier masks, replayed onto a state built from a new keymap.
+    uint32_t              kbd_dep, kbd_lat, kbd_lock, kbd_grp;
     int32_t               rep_rate;
     int32_t               rep_delay_ms;
     bool                  rep_active;

@@ -802,6 +802,7 @@ static void kbd_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int32_t fd,
         free(s->pending_keymap);
         s->pending_keymap = NULL;
         s->pending_keymap_len = 0u;
+        s->kbd_dep = s->kbd_lat = s->kbd_lock = s->kbd_grp = 0u;
         if (s->xkb_st) { xkb_state_unref(s->xkb_st); s->xkb_st = NULL; }
         if (s->xkb_map) { xkb_keymap_unref(s->xkb_map); s->xkb_map = NULL; }
         if (fd >= 0) close(fd);
@@ -838,6 +839,7 @@ static void kbd_enter(void *d, struct wl_keyboard *k, uint32_t ser, struct wl_su
 // The pointer may stay over the surface after the keyboard stops reporting modifiers.
 static void reset_keyboard_state(LinuxShell *s) {
     s->rep_active = false;
+    s->kbd_dep = s->kbd_lat = s->kbd_lock = s->kbd_grp = 0u;
     compose_reset(s);
     if (s->xkb_st) xkb_state_update_mask(s->xkb_st, 0, 0, 0, 0, 0, 0);
 }
@@ -871,6 +873,10 @@ static void kbd_mods(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t dep,
     (void)k; (void)ser;
     LinuxShell *s = d;
     if (s->no_key) return;
+    s->kbd_dep = dep;
+    s->kbd_lat = lat;
+    s->kbd_lock = lock;
+    s->kbd_grp = grp;
     if (!(s->pending_keymap && (dep | lat | lock | grp) == 0u)) shell_ensure_keyboard(s);
     if (s->xkb_st) {
         xkb_state_update_mask(s->xkb_st, dep, lat, lock, 0, 0, grp);
