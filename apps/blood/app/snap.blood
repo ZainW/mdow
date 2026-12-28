@@ -46,7 +46,7 @@ priv fn role_of(role: ui.engine.Role) -> str {
 /// The role `v.part` gave, for the kinds the toolkit has no role for. Those Rust's tree doesn't
 /// tell apart keep the toolkit's.
 priv fn said_role(part: ui.Part) -> Option<str> {
-    if part is .Plain | .Alert | .Complementary | .Log | .Progress | .Search | .Status | .Textbox { return .None }
+    if part is .Plain | .Alert | .Log | .Progress | .Textbox { return .None }
     .Some(part.name().clone())
 }
 
@@ -114,6 +114,9 @@ fn tree(r: Rig, scale: f64) -> Tree {
         } else if role == "text" && !description.is_empty() {
             // The whole of a line that's drawn cut.
             text = description.clone()
+        } else if role == "textbox" {
+            // What is typed in it is its value.
+            text = std.mem.replace(mut description, "")
         } else if role == "group" && label.is_empty() && !description.is_empty() {
             // A paragraph is painted, not a node of text: its words are its description.
             role = "text"
