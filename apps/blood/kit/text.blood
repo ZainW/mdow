@@ -28,9 +28,9 @@ pub fn line<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: 
     v.text_box(key, text, w, .Fixed(ty.line_height()), st)
 }
 
-/// One line set to the middle or the end of a box: `.align(Align::Center)`.
-pub fn line_aligned<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, w: ui.Sizing, align: ui.TextAlign) {
-    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(ty.size, ty.face(), align), offset_y: drop_of(mut v, ty) })
+/// One line set to the middle or the end of a box: `.align(Align::Center)`. It is drawn `down` from there.
+pub fn line_aligned<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, w: ui.Sizing, align: ui.TextAlign, down: f32 = 0.0) {
+    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(ty.size, ty.face(), align), offset_y: drop_of(mut v, ty) + down })
     v.text_box(key, text, w, .Fixed(ty.line_height()), st)
 }
 

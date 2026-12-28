@@ -233,7 +233,7 @@ pub fn paragraph(mut v: ui.View<mdow.Msg>, key: str, text: str, ty: kit.Type, in
         v.describe(0u8, text)
         for i in 0..lines.rows.len() {
             let row = lines.rows[i]
-            kit.line_aligned(mut v, "line-$i", text[row.from..row.to], ty, ink, .Fill, align)
+            kit.line_aligned(mut v, "line-$i", text[row.from..row.to], ty, ink, .Fill, align, row.top - i.to_f32() * ty.line_height())
             v.decorative()
         }
     }
