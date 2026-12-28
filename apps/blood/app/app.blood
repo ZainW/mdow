@@ -324,8 +324,8 @@ pub struct App {
     /// The picture ← or → went to, while it loads.
     pub zoom_next: Option<reader.Zoomed> = .None
     pub picture_zoom: kit.ImageZoom = kit.ImageZoom.new()
-    /// With less motion the picture that opened fades out of its page as the large one fades in.
-    pub picture_wanes: Wane = Wane {}
+    /// Until when the picture that opened stays in its page with less motion: the preview fades in over it.
+    pub picture_stays: Option<f64> = .None
     pub companion: companion.Companion = companion.Companion {}
     /// What its panel keeps between frames.
     pub companion_panel: mdow.companion_view.Panel = mdow.companion_view.Panel {}
@@ -563,8 +563,9 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     s.aside_was = aside
     s.cut_was = s.cut
     if g.reduced_motion {
-        for busy in [s.split_wanes.step(now), s.aside_wanes.step(now), s.fold_wanes.step(now), s.picture_wanes.step(now)] { changed = changed || busy }
+        for busy in [s.split_wanes.step(now), s.aside_wanes.step(now), s.fold_wanes.step(now)] { changed = changed || busy }
     }
+    if s.picture_stays is .Some(at) { changed = true; if at <= now { s.picture_stays = .None } }
     let split_until: Option<f64> = if s.gone_split is .Some(h) { .Some(h.until) } else { .None }
     if split_until is .Some(at) { if at <= now { s.gone_split = .None } else { tx.wake_at(at) } }
     if std.mem.replace(mut s.reveal_find, false) { s.reveal_match() }

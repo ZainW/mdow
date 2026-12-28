@@ -500,7 +500,7 @@ priv fn page(g: mdow.Shared, s: mdow.App, here: mdow.Pane, list: kit.Rows, id: u
         folding: if g.reduced_motion && s.folded is .Some((at, fold)) && at == id && s.fold_wanes.seen > 0.0 { .Some((fold, s.fold_wanes.seen)) } else { .None }
         copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }
         zoomed: if s.zoomed is .Some(z) && z.pane == id { .Some((z.row, z.index)) } else { .None }
-        waning: if g.reduced_motion { s.picture_wanes.seen } else { 0.0 }
+        waning: if g.reduced_motion { s.picture_left() } else { 0.0 }
     }
     v.scope("doc", |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
         if d.error is .Some(kind) { mdow.pages.unreadable(g, d, here.notion_title, kind, shown, p, mut v) }
