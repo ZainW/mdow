@@ -15,22 +15,42 @@ fn drop_of<Msg>(mut v: ui.View<Msg>, ty: kit.Type) -> f32 {
     box_around(f, lh).0 - lh / 2.0 - f.middle
 }
 
+/// `drop_of` for a line that says `text`. An emoji's line reaches further than the font's own, and
+/// Rune puts the middle of the line it makes where the plain one's would be.
+priv fn drop_for<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type) -> f32 {
+    let drop = drop_of(mut v, ty)
+    if !may_route(text, 0, text.len()) { return drop }
+    let f = v.font_box(ty.font())
+    let lh = ty.line_height()
+    let (over, under) = box_around(f, lh)
+    let (a, d) = (over, under)
+    let route = v.font_routes(text, ty.font())
+    for bit in 0u32..2u32 {
+        if (route >> bit) & 1u32 == 0u32 { continue }
+        let .Some((up, down)) = v.route_box(bit + 1u32, ty.font()) else { continue }
+        let own = box_around(ui.FontBox { ascent: up, descent: down, ..f }, lh)
+        a = std.num.max<f32>(a, own.0)
+        d = std.num.max<f32>(d, own.1)
+    }
+    drop + ((a - over) - (d - under)) / 2.0
+}
+
 /// One line that hugs its words: Rune's `text(s).font(f).color(c)`. The node is the type's line
 /// height tall and the words sit in its middle, as CSS's half-leading puts them.
 pub fn label<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color) {
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_of(mut v, ty) })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_for(mut v, text, ty) })
     v.text_box(key, text, .Hug, .Fixed(ty.line_height()), st)
 }
 
 /// One line in a box `w` wide, cut with "…" at its end when it doesn't fit: `.truncate()`.
 pub fn line<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, w: ui.Sizing) {
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_of(mut v, ty) })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_for(mut v, text, ty) })
     v.text_box(key, text, w, .Fixed(ty.line_height()), st)
 }
 
 /// One line set to the middle or the end of a box: `.align(Align::Center)`. It is drawn `down` from there.
 pub fn line_aligned<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, w: ui.Sizing, align: ui.TextAlign, down: f32 = 0.0) {
-    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(ty.size, ty.face(), align), offset_y: drop_of(mut v, ty) + down })
+    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(ty.size, ty.face(), align), offset_y: drop_for(mut v, text, ty) + down })
     v.text_box(key, text, w, .Fixed(ty.line_height()), st)
 }
 
@@ -136,7 +156,7 @@ pub fn fit_middle<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) 
 /// One line cut at its start: `.truncate_head()`. Needs its width in points.
 pub fn line_head<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32) {
     let shown = fit_head(mut v, text, ty, width)
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_of(mut v, ty) })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_for(mut v, text, ty) })
     v.text_box(key, shown, .Fixed(width), .Fixed(ty.line_height()), st)
     v.describe(0u8, text)
 }
@@ -144,7 +164,7 @@ pub fn line_head<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, co
 /// One line cut in its middle: `.truncate_middle()`. Needs its width in points.
 pub fn line_middle<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32) {
     let shown = fit_middle(mut v, text, ty, width)
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_of(mut v, ty) })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_for(mut v, text, ty) })
     v.text_box(key, shown, .Fixed(width), .Fixed(ty.line_height()), st)
     v.describe(0u8, text)
 }
