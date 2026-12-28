@@ -8,10 +8,12 @@ import json
 from math import ceil, dist
 import os
 from pathlib import Path
+import re
 import shutil
 from statistics import median
 import subprocess
 import sys
+import tempfile
 
 
 CACHE = Path.home() / ".cache/mdow-blood-parity"
@@ -22,30 +24,93 @@ MAGICK = shutil.which("magick") or shutil.which("convert")
 
 
 def scenes():
-    """parity/scenes.txt: each name's document and flags, as tools/refs.sh reads them."""
+    """parity/scenes.txt: each name's document, environment and flags."""
     out = {}
     for line in (HERE / "parity/scenes.txt").read_text().splitlines():
         if line and not line.startswith("#"):
             name, doc, flags = line.split("|")
-            out[name] = doc, flags.split()
+            flags = flags.split()
+            env = dict(f.split("=", 1) for f in flags if re.match("[A-Z_]+=", f))
+            out[name] = doc, env, [f for f in flags if not re.match("[A-Z_]+=|only=", f)]
     return out
 
 
-def command(scene):
-    doc, flags = scenes()[scene]
-    if "--script" in flags:
-        i = flags.index("--script") + 1
-        by = flags[i].removeprefix("scroll-")
-        flags[i] = CACHE / f"scroll-{by}.json"
-        flags += ["--at", f"{2 + int(by) / 3000:g}"]
-    return [*flags, "--settle", *([doc] if doc else [])]
+def shows(name, theme):
+    """Whether a scene is worth drawing in light or in dark: `only=dark` in its flags says it isn't in both."""
+    line = next(l for l in (HERE / "parity/scenes.txt").read_text().splitlines() if l.startswith(name + "|"))
+    only = re.search(r"\bonly=(\w+)", line)
+    return not only or only[1] == theme
 
 
-def environment():
-    """The app's own folders, never the user's."""
-    home = CACHE / "home"
-    return dict(os.environ, XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"),
-                XDG_CACHE_HOME=str(home / "cache"))
+def script(name, folder):
+    """A script's path, and when what it does is over."""
+    if by := re.fullmatch(r"scroll-(\d+)", name):
+        # In steps, as a hand would: one jump stops at the height the list has guessed so far.
+        steps = ceil(int(by[1]) / 300)
+        events = [dict(t=round(0.2 + i * 0.1, 2), type="wheel", x=700, y=500, dx=0, dy=-300) for i in range(steps)]
+        path = folder / f"{name}.json"
+        path.write_text(json.dumps(events))
+        return path, 2 + int(by[1]) / 3000
+    if by := re.fullmatch(r"theme-(.+)", name):
+        # Rune starts from its defaults with no window, so a theme is picked as a person would pick it.
+        words = by[1].replace("-", " ")
+        path = folder / f"{name}.json"
+        path.write_text(json.dumps([dict(t=0.3, type="type", text=words, every=0.02), dict(t=1.5, type="key", name="Enter")]))
+        return path, 4
+    path = HERE / f"parity/scripts/{name}.json"
+    return path, max(e.get("t", 0) for e in json.loads(path.read_text())) + 2
+
+
+def draw(binary, scene, theme, scale, png, tree, size=None, more=()):
+    """Draws a scene with either app, from settings nobody has used before."""
+    doc, env, flags = scenes()[scene]
+    with tempfile.TemporaryDirectory(prefix="mdow-parity-") as home:
+        home = Path(home)
+        if "--script" in flags:
+            i = flags.index("--script") + 1
+            flags[i], at = script(flags[i], home)
+            flags += ["--at", f"{at:g}"]
+        if size and "--size" not in flags:
+            flags += ["--size", size]
+        env = dict(os.environ, **env)
+        for kind in ("config", "data", "cache"):
+            (home / kind).mkdir()
+            env[f"XDG_{kind.upper()}_HOME"] = str(home / kind)
+        return subprocess.run([binary, "--snap", png, "--tree", tree, "--theme", theme, "--scale", f"{scale:g}",
+                               "--settle", *more, *flags, *([doc] if doc else [])],
+                              capture_output=True, timeout=120, cwd=DOCS, env=env)
+
+
+def reference(args, scene, theme):
+    """Draws a scene with the Rust app until two pictures and their trees are the same."""
+    out = args.ref / theme
+    out.mkdir(parents=True, exist_ok=True)
+    png, tree = out / f"{scene}.png", out / f"{scene}.json"
+    # On a virtual clock a script outruns the pictures it scrolls to: with their turn to arrive missed,
+    # they're absent from about half of the draws, so two could agree on it.
+    paced = ["--realtime"] if {"--script", "--at"} & set(scenes()[scene][2]) else []
+    seen = {}
+    try:
+        for attempt in range(1, args.tries + 1):
+            result = draw(args.rust, scene, theme, args.scale, png, tree, more=paced)
+            result.check_returncode()
+            drawn = json.loads(tree.read_bytes())
+            # How long the app waited is in the tree, and never the same twice.
+            settled = drawn.pop("settle", {}).get("ready", True)
+            # A Notion page's copy is in a folder named after the process.
+            got = png.read_bytes(), re.sub(r"mdow-notion-\d+", "mdow-notion", json.dumps(drawn))
+            if settled and got in seen:
+                return f"{theme:5} {scene:32} the same in draws {seen[got]} and {attempt}", True
+            seen[got] = attempt
+    except (OSError, subprocess.SubprocessError) as exc:
+        said = (getattr(exc, "stderr", None) or b"").decode(errors="replace").strip()
+        png.unlink(missing_ok=True)
+        tree.unlink(missing_ok=True)
+        return f"{theme:5} {scene:32} failed: {exc} {said[-500:]}", False
+    # A reference that never settles would be scored as if it had.
+    png.unlink(missing_ok=True)
+    tree.unlink(missing_ok=True)
+    return f"{theme:5} {scene:32} no two of {args.tries} draws are the same", False
 
 
 def counts(ref, got):
@@ -53,6 +118,13 @@ def counts(ref, got):
     total = a.total() + b.total()
     return dict(missing=sorted((a - b).elements()), extra=sorted((b - a).elements()),
                 similarity=2 * (a & b).total() / total if total else 1)
+
+
+def in_view(nodes, viewport):
+    """The nodes with any of themselves in the window: the apps keep different numbers of rows ready beyond it."""
+    w, h = viewport
+    return [n for n in nodes if n["rect"][0] < w and n["rect"][1] < h
+            and n["rect"][0] + n["rect"][2] > 0 and n["rect"][1] + n["rect"][3] > 0]
 
 
 def words(nodes):
@@ -123,17 +195,14 @@ def compare(args, scene, theme):
             path.unlink(missing_ok=True)
         ref = json.loads((root / tree.name).read_bytes())
         w, h = ref["viewport"]
-        cmd = [args.binary, *command(args.draw_as or scene), "--theme", theme, "--scale", f"{ref['scale']:g}",
-               "--tree", tree, "--snap", png]
-        if "--size" not in cmd:
-            cmd.extend(["--size", f"{w:g}x{h:g}"])
-        result = subprocess.run(cmd, capture_output=True, timeout=120, cwd=DOCS, env=environment())
+        result = draw(args.binary, args.draw_as or scene, theme, ref["scale"], png, tree, f"{w:g}x{h:g}")
         if result.returncode == 3:
             return dict(row, status="unported", score=0)
         result.check_returncode()
         a, b = ref["elements"], json.loads(tree.read_bytes())["elements"]
         row["words"] = counts(words(a), words(b))
         row["roles"] = counts(roles(a), roles(b))
+        row["seen"] = counts(words(in_view(a, (w, h))), words(in_view(b, (w, h))))
         rects = row["rects"] = geometry(a, b)
         rgb = row["pixels"] = pixels(root / png.name, png, triptych, args.threshold)
         scores = [row[k]["similarity"] for k in ("words", "roles")]
@@ -160,7 +229,7 @@ def report(row):
         return f"{n:.2f}" if n is not None else "-"
     r, p = row["rects"], row["pixels"]
     image = f"{p['mean']:7.3f} {p['off']:8.3%}" if p else "      -        -"
-    print(f"{prefix} {delta('words'):>11} {delta('roles'):>11} "
+    print(f"{prefix} {delta('words'):>11} {delta('seen'):>8} {delta('roles'):>11} "
           f"{r['matched']:6} {number(r['median']):>7} {number(r['p95']):>7} {image} {row['score']:6.2f}", flush=True)
 
 
@@ -170,7 +239,7 @@ def main():
         "100 minus p95 rect distance in points, pixel agreement, and normalized RGB similarity. "
         "Without ImageMagick only trees are scored. Unported scenes score 0."))
     parser.add_argument("scenes", nargs="*")
-    parser.add_argument("--all", action="store_true", help="all scenes with reference captures")
+    parser.add_argument("--all", action="store_true", help="every scene in parity/scenes.txt")
     parser.add_argument("--binary", type=Path, default=BINARY)
     parser.add_argument("--ref", type=Path, default=CACHE / "ref")
     parser.add_argument("--out", type=Path, default=CACHE / "out")
@@ -179,6 +248,10 @@ def main():
     parser.add_argument("--threshold", type=int, default=8)
     parser.add_argument("--fail-under", type=float, default=0, help="require this score for every capture")
     parser.add_argument("--draw-as", help="negative control: render another scene against the named reference")
+    parser.add_argument("--draw-refs", action="store_true", help="draw the references with the Rust app into --ref (tools/refs.sh)")
+    parser.add_argument("--rust", type=Path, default=Path(os.environ.get("MDOW_RUST", CACHE / "rust-target/release/mdow")))
+    parser.add_argument("--scale", type=float, default=2, help="pixels per point of the references drawn")
+    parser.add_argument("--tries", type=int, default=6, help="draws of a reference before it's called unstable")
     args = parser.parse_args()
     if args.jobs < 1 or not 0 <= args.threshold <= 255 or not 0 <= args.fail_under <= 100:
         parser.error("expected jobs >= 1, threshold 0..255 and fail-under 0..100")
@@ -189,11 +262,17 @@ def main():
     names = list(known) if args.all else args.scenes
     if not names or any(n not in known for n in names):
         parser.error("give scene names from parity/scenes.txt, or --all")
+    args.ref, args.out = args.ref.resolve(), args.out.resolve()
+    if args.draw_refs:
+        with ThreadPoolExecutor(args.jobs) as pool:
+            drawn = list(pool.map(lambda c: reference(args, *c), [(s, t) for s in names for t in themes if shows(s, t)]))
+        print("\n".join(said for said, _ in drawn))
+        return int(not all(ok for _, ok in drawn))
     if not MAGICK:
         print("ImageMagick unavailable; skipping pixel scores and triptychs", file=sys.stderr)
-    print(f"{'theme scene':38}       words       roles  pairs  median     p95    mean      off  score")
+    print(f"{'theme scene':38}       words  in view       roles  pairs  median     p95    mean      off  score")
     with ThreadPoolExecutor(args.jobs) as pool:
-        work = [pool.submit(compare, args, s, t) for s in names for t in themes]
+        work = [pool.submit(compare, args, s, t) for s in names for t in themes if shows(s, t)]
         rows = []
         for task in work:
             rows.append(task.result())

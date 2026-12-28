@@ -1,5 +1,5 @@
 // The frames a window shows before its graphics card is ready, painted on the processor: what
-// shaders.wgsl.inc draws, function for function, and blended as the card blends into an sRGB target,
+// shaders.wgsl.inc draws, function for function, and blended as the card blends into a plain 8-bit target,
 // so that nothing on the screen changes when the card takes over. Included by wgpu_linux.c, which
 // sorts and shapes a frame the same way for both.
 //
@@ -9,7 +9,7 @@
 
 #include <pthread.h>
 
-// A colour, premultiplied and linear, as the shaders write it.
+// A colour, premultiplied: linear as an instance brings it, and encoded as sRGB once paint_shown has it.
 typedef float PaintInk __attribute__((vector_size(16)));
 
 typedef struct {
@@ -29,77 +29,40 @@ typedef struct {
     uint32_t         w, h;
 } Paint;
 
-// ---- The sRGB target ----------------------------------------------------------------------------
+// ---- The target ----------------------------------------------------------------------------------
 
-// What a card does with a colour it blends into an 8-bit sRGB target isn't the sRGB formula to the
-// last digit: colours reach it as half floats, rounded toward zero, and it goes over to each next
-// byte at a half float near the exact place. These are the places, as the bits of half floats,
-// measured on an AMD card (RADV, Strix Halo); another maker's may be a step of one byte away here
-// and there, which nobody sees.
-static const uint16_t PAINT_STEPS[255] = {
-#include "paint_steps.inc"
-};
-
-static struct {
-    // Half floats from 0 to 1, by their bits: the byte each is stored as.
-    uint8_t enc[0x3C01];
-    // Each byte's light, as the card reads it back from what it drew, rounded to a half float, and
-    // as it reads it from a texture, rounded to eight digits (measured on the same card).
-    float   dec[256], light[256];
-} g_paint;
+// Each byte as a card reads it back from what it drew to blend over it, to twelve digits (measured
+// on an AMD card: RADV, Strix Halo). Another maker's may be a step of one byte away here and there.
+static float          g_paint_back[256];
 static pthread_once_t g_paint_once = PTHREAD_ONCE_INIT;
 
 static void paint_init(void) {
-    uint32_t bits = 0u;
-    for (uint32_t b = 1u; b < 256u; b++) {
-        for (; bits < PAINT_STEPS[b - 1u]; bits++) g_paint.enc[bits] = (uint8_t)(b - 1u);
-    }
-    for (; bits <= 0x3C00u; bits++) g_paint.enc[bits] = 255u;
-    for (uint32_t b = 0u; b < 256u; b++) {
-        double s = (double)b / 255.0;
-        // Rounded to eleven digits: none of these is small enough to be a subnormal half.
-        double v = s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4);
+    for (int b = 0; b < 256; b++) {
         int e = 0;
-        double m = frexp(v, &e);
-        g_paint.light[b] = (float)ldexp(nearbyint(m * 256.0) / 256.0, e);
-        g_paint.dec[b] = (float)ldexp(nearbyint(m * 2048.0) / 2048.0, e);
+        double m = frexp((double)b / 255.0, &e);
+        g_paint_back[b] = (float)ldexp(nearbyint(m * 4096.0) / 4096.0, e);
     }
 }
 
 #define PAINT_IN static inline __attribute__((always_inline))
 
-PAINT_IN uint32_t paint_bits(float v) {
-    uint32_t b;
-    memcpy(&b, &v, sizeof(b));
-    return b;
-}
+PAINT_IN float paint_clamp(float v, float lo, float hi) { return fminf(fmaxf(v, lo), hi); }
 
-// The byte a channel of light is stored as.
-PAINT_IN uint32_t paint_enc(float v) {
-    if (!(v > 0.0f)) return 0u;
-    if (v >= 1.0f) return 255u;
-    // A half float's bits, rounded toward zero. One under 2^-14 is well short of the first step.
-    int32_t h = (int32_t)(paint_bits(v) >> 13u) - (112 << 10);
-    return h > 0 ? g_paint.enc[h] : 0u;
-}
-
-// A colour as it leaves a shader: half floats, rounded toward zero.
-PAINT_IN float paint_half(float v) {
-    if (!(v > 0.0f)) return 0.0f;
-    uint32_t b = paint_bits(v);
-    if (v < 6.103515625e-5f) {
-        // A subnormal half, a multiple of 2^-24.
-        return (float)(int32_t)(v * 16777216.0f) * 5.9604644775390625e-8f;
-    }
-    b &= ~0x1FFFu;
-    float out;
-    memcpy(&out, &b, sizeof(out));
-    return out;
-}
-
+// A colour as it leaves a shader: `stepped`, then a half float, rounded toward zero as a card
+// (RADV, Strix Halo) hands it on to be blended. None of these is small enough to be a subnormal half.
 PAINT_IN PaintInk paint_out(PaintInk c) {
-    return (PaintInk){ paint_half(c[0]), paint_half(c[1]), paint_half(c[2]), paint_half(c[3]) };
+    for (int i = 0; i < 4; i++) {
+        float v = (float)(int32_t)(paint_clamp(c[i], 0.0f, 1.0f) * 255.0f + 0.5f) / 255.0f;
+        uint32_t b;
+        memcpy(&b, &v, sizeof(b));
+        b &= ~0x1FFFu;
+        memcpy(&v, &b, sizeof(v));
+        c[i] = v;
+    }
+    return c;
 }
+
+PAINT_IN uint32_t paint_enc(float v) { return (uint32_t)(paint_clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); }
 
 PAINT_IN uint32_t paint_solid(PaintInk c) {
     return 0xFF000000u | paint_enc(c[0]) << 16u | paint_enc(c[1]) << 8u | paint_enc(c[2]);
@@ -110,9 +73,9 @@ PAINT_IN uint32_t paint_solid(PaintInk c) {
 PAINT_IN uint32_t paint_over(PaintInk c, uint32_t dst) {
     float k = 1.0f - c[3];
     return 0xFF000000u
-        | paint_enc(__builtin_fmaf(g_paint.dec[dst >> 16u & 255u], k, c[0])) << 16u
-        | paint_enc(__builtin_fmaf(g_paint.dec[dst >> 8u & 255u], k, c[1])) << 8u
-        | paint_enc(__builtin_fmaf(g_paint.dec[dst & 255u], k, c[2]));
+        | paint_enc(g_paint_back[dst >> 16u & 255u] * k + c[0]) << 16u
+        | paint_enc(g_paint_back[dst >> 8u & 255u] * k + c[1]) << 8u
+        | paint_enc(g_paint_back[dst & 255u] * k + c[2]);
 }
 
 PAINT_IN PaintInk paint_ink(blood_f16x4 v) {
@@ -126,7 +89,6 @@ PAINT_IN float paint_pow(float x, float y) { return exp2f(y * log2f(x)); }
 PAINT_IN float paint_exp(float x) { return exp2f(x * 1.44269504f); }
 PAINT_IN float paint_div(float a, float b) { return a * (1.0f / b); }
 
-PAINT_IN float paint_clamp(float v, float lo, float hi) { return fminf(fmaxf(v, lo), hi); }
 PAINT_IN float paint_mix(float a, float b, float t) { return a * (1.0f - t) + b * t; }
 PAINT_IN float paint_length(float x, float y) { return sqrtf(x * x + y * y); }
 PAINT_IN float paint_smoothstep(float a, float b, float x) {
@@ -155,31 +117,36 @@ PAINT_IN float paint_clip_coverage(const ClipRect *cr, float x, float y, float a
 
 PAINT_IN float paint_erf(float x) {
     float a = fabsf(x);
-    float t = 1.0f / (1.0f + 0.3275911f * a);
-    float y = 1.0f - (((((1.061405429f * t - 1.453152027f) * t) + 1.421413741f) * t - 0.284496736f) * t + 0.254829592f) * t * paint_exp(-a * a);
+    float r = 1.0f + (0.278393f + (0.230389f + 0.078108f * (a * a)) * a) * a;
+    r = r * r;
+    float y = 1.0f - 1.0f / (r * r);
     return x < 0.0f ? -y : (x > 0.0f ? y : 0.0f);
 }
 
-PAINT_IN float paint_shadow_box(float px, float py, float hx, float hy, float r, float sigma, bool sharp) {
-    float s = fmaxf(sigma * 0.5f, 0.5f);
-    float inv_s = 1.0f / (1.41421356f * s);
-    float qax = fabsf(px), qay = fabsf(py);
-    if (sharp) {
-        float gx = 0.5f * (paint_erf((hx - qax) * inv_s) + paint_erf((hx + qax) * inv_s));
-        float gy = 0.5f * (paint_erf((hy - qay) * inv_s) + paint_erf((hy + qay) * inv_s));
-        return paint_clamp(gx * gy, 0.0f, 1.0f);
+PAINT_IN float paint_shadow_side(float corner, float hx, float hy, float y) {
+    float delta = fminf(hy - corner - fabsf(y), 0.0f);
+    return hx - corner + sqrtf(fmaxf(corner * corner - delta * delta, 0.0f));
+}
+
+PAINT_IN float paint_shadow_row(float x, float y, float sigma, PaintInk radii, float hx, float hy) {
+    float left = paint_shadow_side(y > 0.0f ? radii[3] : radii[0], hx, hy, y);
+    float right = paint_shadow_side(y > 0.0f ? radii[2] : radii[1], hx, hy, y);
+    float k = 0.70710678f / sigma;
+    return (0.5f + 0.5f * paint_erf((x + left) * k)) - (0.5f + 0.5f * paint_erf((x - right) * k));
+}
+
+PAINT_IN float paint_shadow_box(float px, float py, float hx, float hy, float sigma, PaintInk radii) {
+    float corner = fmaxf(fmaxf(radii[0], radii[1]), fmaxf(radii[2], radii[3]));
+    if (fabsf(px) <= hx - 6.0f * sigma && fabsf(py) <= hy - corner - 6.0f * sigma) return 0.99863125f;
+    float lo = py - hy, hi = py + hy;
+    float start = paint_clamp(-3.0f * sigma, lo, hi);
+    float step = (paint_clamp(3.0f * sigma, lo, hi) - start) * 0.25f;
+    float sum = 0.0f;
+    for (int i = 0; i < 4; i++) {
+        float y = start + step * ((float)i + 0.5f);
+        sum += paint_shadow_row(px, py - y, sigma, radii, hx, hy) * paint_exp(-(y * y) / (2.0f * sigma * sigma)) * step;
     }
-    float rad = paint_clamp(r, 0.0f, fminf(hx, hy));
-    float qx = qax - (hx - rad), qy = qay - (hy - rad);
-    float d = paint_length(fmaxf(qx, 0.0f), fmaxf(qy, 0.0f)) + fminf(fmaxf(qx, qy), 0.0f) - rad;
-    float base = 0.5f * (1.0f - paint_erf(d * inv_s));
-    float delta = paint_div(3.0f * s * s, 2.0f * fmaxf(rad, 1e-3f));
-    float arc = 0.6666667f * base + 0.3333333f * (0.5f * (1.0f - paint_erf((d + delta) * inv_s)));
-    float corner_w = 0.0f;
-    if (qx > 0.0f && qy > 0.0f) corner_w = 1.0f;
-    else if (qy > 0.0f) corner_w = paint_clamp(0.5f + qx * (0.5f / s), 0.0f, 1.0f);
-    else if (qx > 0.0f) corner_w = paint_clamp(0.5f + qy * (0.5f / s), 0.0f, 1.0f);
-    return paint_clamp(paint_mix(base, arc, corner_w), 0.0f, 1.0f);
+    return sum * (0.39894228f / sigma);
 }
 
 PAINT_IN float paint_sdf_rrect(float px, float py, float hx, float hy, float r, bool squircle) {
@@ -203,90 +170,50 @@ PAINT_IN float paint_corner(float px, float py, PaintInk r) {
     return fmaxf(px > 0.0f ? (py > 0.0f ? r[2] : r[1]) : (py > 0.0f ? r[3] : r[0]), 0.0f);
 }
 
-PAINT_IN float paint_shadow_corner(float px, float py, PaintInk r, float sigma) {
-    float s = fmaxf(sigma * 0.5f, 0.5f);
-    float tx = paint_smoothstep(-s, s, px), ty = paint_smoothstep(-s, s, py);
-    float top = paint_mix(fmaxf(r[0], 0.0f), fmaxf(r[1], 0.0f), tx);
-    float bot = paint_mix(fmaxf(r[3], 0.0f), fmaxf(r[2], 0.0f), tx);
-    return paint_mix(top, bot, ty);
+PAINT_IN float paint_srgb_encode(float l) {
+    return l <= 0.0031308f ? l * 12.92f : 1.055f * paint_pow(l, 1.0f / 2.4f) - 0.055f;
 }
 
-PAINT_IN float paint_fract(float v) { return v - floorf(v); }
-
-// 'x' and 'y' are the pixel's centre, in pixels.
-PAINT_IN PaintInk paint_dither(float x, float y, PaintInk c) {
-    float n = paint_fract(52.9829189f * paint_fract(__builtin_fmaf(y, 0.00583715f, x * 0.06711056f)));
-    float d = paint_div(n - 0.5f, 255.0f);
-    float a = fmaxf(c[3], 1e-6f);
-    for (int i = 0; i < 3; i++) {
-        float slope = paint_clamp(2.27488f * paint_pow(fmaxf(paint_div(c[i], a), 0.0031308f), 7.0f / 12.0f), 1.0f / 12.92f, 1.0f);
-        c[i] = fmaxf(__builtin_fmaf(d * slope, c[3], c[i]), 0.0f);
-    }
+// A premultiplied linear colour as it's mixed: sRGB, premultiplied.
+PAINT_IN PaintInk paint_shown(PaintInk c) {
+    if (c[3] <= 0.0f) return (PaintInk){ 0 };
+    for (int i = 0; i < 3; i++) c[i] = paint_srgb_encode(paint_clamp(c[i] / c[3], 0.0f, 1.0f)) * c[3];
     return c;
 }
 
-// A plain quad, with what its fragments share worked out once.
+// A plain quad in pixels, with what its fragments share worked out once.
 typedef struct {
-    const ClipRect *clip;
-    PaintInk fill, ink, r4;
+    PaintInk fill, ink, r4, sh_ink, sh_r4;
     float    cx, cy, hx, hy;
-    float    aa, max_rad, bw;
+    // The border's thickness, and how far the fill is pulled in under it.
+    float    bw, tuck;
     float    sh_sigma, sh_y, sh_a;
     bool     squircle, bordered, shadowed;
 } PaintQuad;
 
-// quad_fs for kind 0 at the pixel whose centre is (x, y) points and (fx, fy) pixels. False where it
-// draws nothing. 'clip_cov' is the clip's coverage there.
-PAINT_IN bool paint_quad_at(const PaintQuad *q, float x, float y, float fx, float fy, float clip_cov, PaintInk *out) {
+// plain_quad at the pixel whose centre is (x, y). False where it draws nothing. 'clip_cov' is the
+// clip's coverage there.
+PAINT_IN bool paint_quad_at(const PaintQuad *q, float x, float y, float clip_cov, PaintInk *out) {
     float px = x - q->cx, py = y - q->cy;
     float d = paint_sdf_rrect(px, py, q->hx, q->hy, paint_corner(px, py, q->r4), q->squircle);
-    float fill_cov;
-    if (q->max_rad <= 0.01f) {
-        float q0x = px - 0.002f, q0y = py - 0.002f;
-        fill_cov = q0x >= -q->hx && q0y >= -q->hy && q0x < q->hx && q0y < q->hy ? 1.0f : 0.0f;
-    } else {
-        fill_cov = paint_clamp(0.5f - paint_div(d, 2.0f * q->aa), 0.0f, 1.0f);
-    }
-    PaintInk col = { 0 };
-    if (q->shadowed) {
-        float sy = py - q->sh_y;
-        col[3] = paint_shadow_box(px, sy, q->hx, q->hy, paint_shadow_corner(px, sy, q->r4, q->sh_sigma), q->sh_sigma, q->max_rad <= 0.01f) * q->sh_a;
-    }
-    PaintInk bc = { 0 };
+    float cov = paint_clamp(0.5f - d, 0.0f, 1.0f);
+    PaintInk col;
     if (q->bordered) {
-        float inner = paint_clamp(0.5f - paint_div(d + q->bw, 2.0f * q->aa), 0.0f, 1.0f);
-        bc = q->ink * paint_clamp(fill_cov - inner, 0.0f, 1.0f);
+        float ring = fmaxf(cov - paint_clamp(0.5f - (d + q->bw), 0.0f, 1.0f), 0.0f);
+        float under = paint_clamp(0.5f - (d + q->tuck), 0.0f, 1.0f);
+        col = q->ink * ring + q->fill * (under * (1.0f - q->ink[3] * ring));
+    } else {
+        col = q->fill * cov;
     }
-    PaintInk quad = bc + q->fill * fmaxf(fill_cov - bc[3], 0.0f);
-    col = quad + col * (1.0f - paint_clamp(quad[3], 0.0f, 1.0f));
+    // It falls only around a box that lets light through, as one that fades does.
+    float hid = q->fill[3] < 1.0f ? cov : col[3];
+    if (q->shadowed && hid < 1.0f) {
+        col += q->sh_ink * (paint_shadow_box(px, py - q->sh_y, q->hx, q->hy, q->sh_sigma, q->sh_r4) * q->sh_a * (1.0f - hid));
+    }
     col = col * clip_cov;
     if (col[3] <= 0.0005f) return false;
-    if (q->shadowed && quad[3] < 1.0f) col = paint_dither(fx, fy, col);
     *out = paint_out(col);
     return true;
-}
-
-PAINT_IN float paint_srgb_encode(float l) {
-    return l <= 0.0031308f ? l * 12.92f : 1.055f * paint_pow(fmaxf(l, 0.0031308f), 1.0f / 2.4f) - 0.055f;
-}
-PAINT_IN float paint_srgb_decode(float c) {
-    return c <= 0.04045f ? paint_div(c, 12.92f) : paint_pow(paint_div(fmaxf(c + 0.055f, 0.09545f), 1.055f), 2.4f);
-}
-PAINT_IN float paint_srgb_cov(float a, float ink_lin, float ink_srgb, float bg_srgb) {
-    float bg_lin = paint_srgb_decode(bg_srgb);
-    float denom = ink_lin - bg_lin;
-    if (fabsf(denom) < 0.02f) return a;
-    return paint_clamp(paint_div(paint_srgb_decode(paint_mix(bg_srgb, ink_srgb, a)) - bg_lin, denom), 0.0f, 1.0f);
-}
-PAINT_IN float paint_text_coverage(float cov, float luminance, uint32_t pol) {
-    float a = paint_clamp(cov, 0.0f, 1.0f);
-    if (a >= 1.0f) return 1.0f;
-    float ink_lin = paint_clamp(luminance, 0.0f, 1.0f);
-    float ink_srgb = paint_srgb_encode(ink_lin);
-    if (pol == 1u) return paint_srgb_cov(a, ink_lin, ink_srgb, 0.94f);
-    if (pol == 2u) return paint_srgb_cov(a, ink_lin, ink_srgb, 0.06f);
-    float t = paint_smoothstep(0.35f, 0.65f, ink_srgb);
-    return paint_mix(paint_srgb_cov(a, ink_lin, ink_srgb, 0.94f), paint_srgb_cov(a, ink_lin, ink_srgb, 0.06f), t);
 }
 
 // ---- Rows ---------------------------------------------------------------------------------------
@@ -345,22 +272,36 @@ PAINT_IN bool paint_clip_none(const ClipRect *c) {
 PAINT_IN void paint_quad(const PaintBand *b, const QuadInst *qi) {
     const Paint *p = b->p;
     float scale = p->scale, inv = 1.0f / scale;
-    PaintInk sh = paint_ink(qi->shadow);
+    PaintInk sh = paint_ink(qi->shadow), edge4 = paint_ink(qi->border);
+    // `steady`: what's lost from points to pixels and back.
+    float bx0 = nearbyintf(qi->rect[0] * scale * 64.0f) / 64.0f, by0 = nearbyintf(qi->rect[1] * scale * 64.0f) / 64.0f;
+    float bx1 = nearbyintf((qi->rect[0] + qi->rect[2]) * scale * 64.0f) / 64.0f, by1 = nearbyintf((qi->rect[1] + qi->rect[3]) * scale * 64.0f) / 64.0f;
     PaintQuad q = {
-        .fill = paint_ink(qi->fill), .ink = paint_ink(qi->second_ink), .r4 = paint_ink(qi->radii),
-        .hx = qi->rect[2] * 0.5f, .hy = qi->rect[3] * 0.5f,
-        .aa = 0.5f / fmaxf(scale, 1.0f), .bw = (float)qi->border[0],
-        .sh_sigma = sh[0], .sh_y = sh[1], .sh_a = sh[3],
+        .fill = paint_shown(paint_ink(qi->fill)), .ink = paint_shown(paint_ink(qi->second_ink)),
+        .cx = (bx0 + bx1) * 0.5f, .cy = (by0 + by1) * 0.5f, .hx = (bx1 - bx0) * 0.5f, .hy = (by1 - by0) * 0.5f,
         .squircle = (qi->flags & 1u) != 0u,
     };
-    q.cx = qi->rect[0] + q.hx;
-    q.cy = qi->rect[1] + q.hy;
-    q.max_rad = fmaxf(fmaxf(q.r4[0], q.r4[1]), fmaxf(q.r4[2], q.r4[3]));
-    q.bordered = q.bw > 0.01f && q.ink[3] > 0.001f;
-    q.shadowed = q.sh_sigma > 0.01f && q.sh_a > 0.001f;
+    float max_rad = 0.0f, half = fminf(q.hx, q.hy);
+    for (int i = 0; i < 4; i++) {
+        q.r4[i] = fmaxf((float)qi->radii[i], 0.0f) * scale;
+        q.sh_r4[i] = fminf(q.r4[i], half);
+        max_rad = fmaxf(max_rad, q.r4[i]);
+    }
+    q.bordered = edge4[0] != 0.0f && q.ink[3] > 0.0f;
+    if (q.bordered) {
+        q.bw = edge4[0] > 0.0f ? fmaxf(floorf(edge4[0] * scale + 0.015625f), 1.0f) : -edge4[0] * scale;
+        q.tuck = max_rad > 0.01f && q.ink[3] > 0.999f ? q.bw * 0.5f : 0.0f;
+    }
+    q.shadowed = sh[0] > 0.01f && sh[3] > 0.001f;
+    if (q.shadowed) {
+        q.sh_sigma = fmaxf(sh[0] * 0.5f * scale, 0.5f);
+        q.sh_y = sh[1] * scale;
+        q.sh_a = sh[3];
+        q.sh_ink = paint_shown((PaintInk){ edge4[1], edge4[2], edge4[3], 1.0f });
+    }
 
     // The pixels that can be reached: the quad with its shadow or a feather, inside its clip.
-    float pad = q.shadowed ? q.sh_sigma * 2.4f + fabsf(q.sh_y) + 2.0f : 1.5f;
+    float pad = q.shadowed ? sh[0] * 2.4f + fabsf(sh[1]) + 2.0f : 1.5f;
     int32_t x0 = 0, x1 = (int32_t)p->w, y0 = (int32_t)b->y0, y1 = (int32_t)b->y1;
     float left = qi->rect[0] - pad, top = qi->rect[1] - pad;
     float right = qi->rect[0] + qi->rect[2] + pad, bottom = qi->rect[1] + qi->rect[3] + pad;
@@ -383,8 +324,8 @@ PAINT_IN void paint_quad(const PaintBand *b, const QuadInst *qi) {
 
     // How far from the clip's sides its corners reach.
     float clip_r = plain ? 0.0f : fmaxf(fmaxf(clip->radii[0], clip->radii[1]), fmaxf(clip->radii[2], clip->radii[3]));
-    // Inside the quad by this much there's only its fill: no border, no softened edge.
-    float edge = (q.bordered ? q.bw : 0.0f) + 1.5f * inv;
+    // Inside the quad by this many pixels there's only its fill: no border, no softened edge.
+    float edge = q.bw + 1.5f, aa = 0.5f / fmaxf(scale, 1.0f);
     PaintInk fill = paint_out(q.fill);
     bool fills = q.fill[3] > 0.0005f;
     // Behind a fill that lets it through, the shadow is different at every pixel.
@@ -393,30 +334,19 @@ PAINT_IN void paint_quad(const PaintBand *b, const QuadInst *qi) {
     for (int32_t y = y0; y < y1; y++) {
         uint32_t *row = p->px + (size_t)y * p->w;
         float cy = paint_at(y, inv);
-        float in_y = q.hy - fabsf(cy - q.cy);
+        float mid_y = (float)y + 0.5f, in_y = q.hy - fabsf(mid_y - q.cy);
         // Where the row is one colour.
         int32_t c0 = x0, c1 = x1;
         PaintInk mid = fill;
         bool draws = fills;
-        if (!even) {
-            c1 = c0;
-        } else if (q.max_rad <= 0.01f && !q.bordered) {
-            // A sharp quad's edge is hard, and the row is all of it or none.
-            float qy = cy - q.cy - 0.002f;
-            if (!(qy >= -q.hy && qy < q.hy)) {
-                if (!q.shadowed) continue;
-                c1 = c0;
-            } else {
-                paint_between(q.cx - q.hx + 1.5f * inv, q.cx + q.hx - 1.5f * inv, scale, &c0, &c1);
-            }
-        } else if (in_y >= edge) {
-            float in_x = fmaxf(edge, in_y < q.max_rad + inv ? q.max_rad + inv : 0.0f);
-            paint_between(q.cx - q.hx + in_x, q.cx + q.hx - in_x, scale, &c0, &c1);
+        if (even && in_y >= edge) {
+            float in_x = fmaxf(edge, in_y < max_rad + 1.0f ? max_rad + 1.0f : 0.0f);
+            paint_between(q.cx - q.hx + in_x, q.cx + q.hx - in_x, 1.0f, &c0, &c1);
         } else if (!q.shadowed) {
             // Along the top and bottom, between the corners, only the row matters.
-            float in_x = fmaxf(edge, q.max_rad + inv);
-            paint_between(q.cx - q.hx + in_x, q.cx + q.hx - in_x, scale, &c0, &c1);
-            if (c0 < c1) draws = paint_quad_at(&q, paint_at(c0, inv), cy, 0.0f, 0.0f, 1.0f, &mid);
+            float in_x = fmaxf(edge, max_rad + 1.0f);
+            paint_between(q.cx - q.hx + in_x, q.cx + q.hx - in_x, 1.0f, &c0, &c1);
+            if (c0 < c1) draws = paint_quad_at(&q, (float)c0 + 0.5f, mid_y, 1.0f, &mid);
         } else {
             c1 = c0;
         }
@@ -437,10 +367,10 @@ PAINT_IN void paint_quad(const PaintBand *b, const QuadInst *qi) {
                 if (x >= x1) break;
             }
             float cx = paint_at(x, inv);
-            float cov = plain ? 1.0f : paint_clip_coverage(clip, cx, cy, q.aa);
+            float cov = plain ? 1.0f : paint_clip_coverage(clip, cx, cy, aa);
             if (cov <= 0.0005f) continue;
             PaintInk c;
-            if (paint_quad_at(&q, cx, cy, (float)x + 0.5f, (float)y + 0.5f, cov, &c)) row[x] = c[3] >= 1.0f ? paint_solid(c) : paint_over(c, row[x]);
+            if (paint_quad_at(&q, (float)x + 0.5f, mid_y, cov, &c)) row[x] = c[3] >= 1.0f ? paint_solid(c) : paint_over(c, row[x]);
         }
     }
 }
@@ -451,8 +381,9 @@ typedef struct {
     uint64_t color;
     uint32_t pol;
     bool     used;
-    PaintInk lin;
-    float    luminance;
+    // The ink as `shown` has it, and what a coverage of it is raised to.
+    PaintInk shown;
+    float    weight;
     uint8_t  known[256];
     PaintInk ink[256];
     uint32_t back;
@@ -476,17 +407,16 @@ PAINT_IN PaintTone *paint_tone(PaintTone *tones, uint32_t *next, const GlyphInst
     t->color = color;
     t->pol = pol;
     t->back = 0u;
-    t->lin = paint_ink(g->color);
-    float a = fmaxf(t->lin[3], 1e-6f);
-    t->luminance = paint_clamp(t->lin[0] / a * 0.2126f + t->lin[1] / a * 0.7152f + t->lin[2] / a * 0.0722f, 0.0f, 1.0f);
+    t->shown = paint_shown(paint_ink(g->color));
+    float a = fmaxf(t->shown[3], 1e-6f), luma = (t->shown[0] * 0.2126f + t->shown[1] * 0.7152f + t->shown[2] * 0.0722f) / a;
+    t->weight = pol == 1u ? 1.0f : 1.02f - 0.19f * paint_clamp(luma, 0.0f, 1.0f);
     return t;
 }
 
 PAINT_IN PaintInk paint_tone_ink(PaintTone *t, float cov, float scale) {
     PaintInk none = { 0 };
     if (cov <= 0.002f) return none;
-    float boosted = paint_text_coverage(cov, t->luminance, t->pol) * scale;
-    return boosted <= 0.002f ? none : paint_out(t->lin * boosted);
+    return paint_out(t->shown * (paint_pow(cov, t->weight) * scale));
 }
 
 // The coverage of a glyph that moves, 'fx' and 'fy' of a pixel right of and below the grid: 'at' is
@@ -538,9 +468,8 @@ PAINT_IN void paint_glyph(const PaintBand *b, const GlyphInst *g, PaintTone *ton
                     float u = (float)i + 0.5f - fx, v = (float)j + 0.5f - fy;
                     if (u < 0.0f || v < 0.0f || u > (float)iw || v > (float)ih) continue;
                     const uint8_t *at = p->color + ((size_t)(ty + (int32_t)v) * UI_COLOR_ATLAS_DIM + (size_t)(tx + (int32_t)u)) * 4u;
-                    // Colour is kept in finer steps near none than alpha: there can be some without it.
-                    if ((at[0] | at[1] | at[2] | at[3]) == 0u) continue;
-                    ink = (PaintInk){ g_paint.light[at[0]], g_paint.light[at[1]], g_paint.light[at[2]], (float)at[3] / 255.0f };
+                    if (at[3] == 0u) continue;
+                    ink = (PaintInk){ (float)at[0], (float)at[1], (float)at[2], (float)at[3] } / 255.0f;
                 } else {
                     const uint8_t *at = p->atlas + (size_t)(ty + j) * UI_ATLAS_DIM + tx + i;
                     c = moves ? paint_moved(at, i, j, iw, ih, fx, fy) : (float)at[0] / 255.0f;

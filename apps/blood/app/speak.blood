@@ -97,7 +97,7 @@ fn role_of(s: ui.engine.Sem) -> Option<u32> {
         .Code => .Some(atspi.STATIC)
         .Columnheader => .Some(atspi.COLUMN_HEADER)
         .Combobox => .Some(atspi.COMBO_BOX)
-        .Complementary | .Search => .Some(atspi.LANDMARK)
+        .Complementary | .Region | .Search => .Some(atspi.LANDMARK)
         .Document => .Some(atspi.DOCUMENT_FRAME)
         .Heading => .Some(atspi.HEADING)
         .Img => .Some(atspi.IMAGE)

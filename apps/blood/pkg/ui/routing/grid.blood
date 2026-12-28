@@ -1,0 +1,167 @@
+/// Where boxes meet the pixels, as Rune has it. Layout stays fractional; only where a row's paint
+/// lands is moved. Each edge goes to its nearest whole pixel, so two rows that share one meet with
+/// no seam, and what is scrolled moves as a whole. A row centred in one that paints something keeps
+/// equal gaps to its edges. A row that moves keeps its exact place and comes to the grid over the
+/// last pixel, so that a spring ends without a jump.
+namespace ui.engine
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn whole(v: f32) -> f32 { std.f32.floor(v + 0.5) }
+
+/// Layout sums carry noise far under a pixel, and an edge in the middle of one must not flicker.
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn steady(v: f32) -> f32 { whole(v * 64.0) / 64.0 }
+
+/// The pixels a stretch from `a` to `b` is drawn on: at least one, unless it is thinner than half
+/// a pixel, which keeps its own edges.
+@budget(max_heap_allocs: 0)
+fn stretch(a: f32, b: f32) -> (f32, f32) {
+    if b - a < 0.5 { return (a, b) }
+    let lo = whole(a)
+    (lo, std.num.max<f32>(whole(b), lo + 1.0))
+}
+
+/// `stretch` for one centred between `pa` and `pb`, which are drawn at `qa` and `qb`.
+@budget(max_heap_allocs: 0)
+priv fn centred(pa: f32, pb: f32, qa: f32, qb: f32, a: f32, b: f32) -> Option<(f32, f32)> {
+    if b - a < 0.5 || pb - pa < 0.5 || ((a - pa) - (pb - b)).abs() >= 0.0625 { return .None }
+    let gap = whole((qb - qa - (b - a)) / 2.0)
+    if qb - qa - 2.0 * gap >= 1.0 { .Some((qa + gap, qb - gap)) } else { .None }
+}
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn seen(c: Option<ui.Color>) -> bool { if c is .Some(k) { k.a > 0.0 } else { false } }
+
+/// Whether a row paints something its children's gaps show against.
+@budget(max_heap_allocs: 0)
+priv fn paints(st: ui.Style) -> bool {
+    seen(st.bg) || seen(st.hover_bg) || seen(st.pressed_bg) || !(st.gradient is .None) || (st.border_w > 0.0 && seen(st.border))
+}
+
+/// Whether a row has marks painted on it. They are kept in the order of their rows.
+@budget(max_heap_allocs: 0)
+priv fn marked(decl: ui.engine.Decl, node: u32) -> bool {
+    let lo: u64 = 0
+    let hi = decl.paints.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if decl.paints[mid].node < node { lo = mid + 1 } else { hi = mid }
+    }
+    lo < decl.paints.len() && decl.paints[lo].node == node
+}
+
+/// A mark's stretch: one that keeps equal gaps to its row's edges, or stands out from them equally,
+/// goes with the edges the row is drawn at.
+@budget(max_heap_allocs: 0)
+priv fn marks(pa: f32, pb: f32, qa: f32, qb: f32, a: f32, b: f32) -> (f32, f32) {
+    if centred(pa, pb, qa, qb, a, b) is .Some(at) { at } else { stretch(a, b) }
+}
+
+/// Fills `shown.drawn` from what is presented. `prev` tells which rows moved.
+@budget(max_heap_allocs: 0)
+fn stand_on_grid(decl: ui.engine.Decl, eph: ui.engine.Ephemera, prev: ui.engine.Shown, t_ns: u64, mut shown: ui.engine.Shown) {
+    let px = shown.grid
+    shown.drawn.clear()
+    shown.rests.clear()
+    if !(px > 0.0) || !std.f32.is_finite(px) { return }
+    let moving = (shown.moving || shown.gliding) && prev.grid == px && prev.rests.len() == prev.id.len()
+    let n = decl.len()
+    for i in 0..shown.presented.len() {
+        let r = shown.presented[i]
+        let p = if i < n { decl.parent[i] } else { ui.NO_NODE }
+        let scrolled: f32 = 0.0
+        let in_scroll = false
+        if p != ui.NO_NODE {
+            scrolled = shown.rests[p.to_u64()][4]
+            if decl.kind[p.to_u64()] is ui.engine.Kind.Scroll {
+                in_scroll = true
+                scrolled = scrolled - eph.scroll_at(decl.id[p.to_u64()], t_ns).x * px
+            }
+        }
+        let a = steady(r.x * px)
+        let c = steady((r.x + r.w) * px)
+        let b = steady(r.y * px - scrolled)
+        let d = steady((r.y + r.h) * px - scrolled)
+        let (x0, x1) = stretch(a, c)
+        let (y0, y1) = stretch(b, d)
+        if p != ui.NO_NODE && !in_scroll && (paints(shown.style[p.to_u64()]) || marked(decl, p)) {
+            let q = shown.presented[p.to_u64()]
+            let g = shown.rests[p.to_u64()]
+            if centred(steady(q.x * px), steady((q.x + q.w) * px), g[0], g[2], a, c) is .Some((lo, hi)) { x0 = lo; x1 = hi }
+            if centred(steady(q.y * px - scrolled), steady((q.y + q.h) * px - scrolled), g[1], g[3], b, d) is .Some((lo, hi)) { y0 = lo; y1 = hi }
+        }
+        shown.rests.push([x0, y0, x1, y1, scrolled])
+        // A letter that isn't measured is a picture from an icon font, and an image so marked stands
+        // in a line of text: their corner goes to the grid and their size stays.
+        if shown.style[i].skip_text_measure {
+            shown.drawn.push(ui.Rect { x: whole(a) / px, y: (whole(b) + whole(scrolled)) / px, w: r.w, h: r.h })
+            continue
+        }
+        if shown.kind[i] is ui.engine.Kind.Text { shown.drawn.push(shown.words_at(i)); continue }
+        let down = whole(scrolled)
+        let e0 = x0 / px
+        let e1 = (y0 + down) / px
+        let e2 = x1 / px
+        let e3 = (y1 + down) / px
+        if moving && i < prev.id.len() && prev.id[i] == shown.id[i] {
+            // How far it came since the last frame, less what is scrolled: none of the grid's pull is
+            // left a pixel away, and all of it at rest.
+            let was = prev.presented[i]
+            let by = scrolled - prev.rests[i][4]
+            let far = std.num.max<f32>(std.num.max<f32>((r.x - was.x).abs(), (r.x + r.w - was.x - was.w).abs()) * px,
+                std.num.max<f32>(((r.y - was.y) * px - by).abs(), ((r.y + r.h - was.y - was.h) * px - by).abs()))
+            let k = std.num.max<f32>(1.0 - far, 0.0)
+            if k < 1.0 {
+                e0 = a / px + (e0 - a / px) * k
+                e2 = c / px + (e2 - c / px) * k
+                e1 = (b + down) / px + (e1 - (b + down) / px) * k
+                e3 = (d + down) / px + (e3 - (d + down) / px) * k
+            }
+        }
+        shown.drawn.push(ui.Rect { x: e0, y: e1, w: e2 - e0, h: e3 - e1 })
+    }
+}
+
+/// Where row `i`'s words are set out from: its own corner, wherever between pixels that is, with
+/// whole pixels scrolled. The baselines go to the grid by themselves.
+@budget(max_heap_allocs: 0)
+fn Shown.words_at(s: ui.engine.Shown, i: u64) -> ui.Rect {
+    let r = s.presented[i]
+    if i >= s.rests.len() { return r }
+    let scrolled = s.rests[i][4]
+    ui.Rect { y: r.y + (whole(scrolled) - scrolled) / s.grid, ..r }
+}
+
+/// `r`, a mark on row `i`, on whole pixels when the row is.
+@budget(max_heap_allocs: 0)
+fn Shown.mark_at(s: ui.engine.Shown, i: u64, r: ui.Rect, edges: ui.Edges) -> ui.Rect {
+    if i >= s.drawn.len() || i >= s.rests.len() { return r }
+    let px = s.grid
+    let top = s.drawn[i].y * px
+    let left = s.drawn[i].x * px
+    if (top - whole(top)).abs() > 0.01 || (left - whole(left)).abs() > 0.01 { return r }
+    let own = s.words_at(i)
+    let d = s.drawn[i]
+    let (x0, x1) = marks(steady(own.x * px), steady((own.x + own.w) * px), left, (d.x + d.w) * px, steady(r.x * px), steady((r.x + r.w) * px))
+    let (y0, y1) = marks(steady(own.y * px), steady((own.y + own.h) * px), top, (d.y + d.h) * px, steady(r.y * px), steady((r.y + r.h) * px))
+    match edges {
+        .Whole | .Around => {}
+        .SoftSides => return ui.Rect { x: r.x, y: y0 / px, w: r.w, h: (y1 - y0) / px }
+        .Foot => {
+            let low = steady((r.y + r.h) * px)
+            let foot = if (low - steady((own.y + own.h) * px)).abs() < 0.0625 { (d.y + d.h) * px } else { whole(low) }
+            y0 = foot - std.num.max<f32>(std.f32.floor(r.h * px + 0.015625), 1.0)
+            y1 = foot
+        }
+        // It is four fifths of its line, in the middle, and the line starts on a whole pixel.
+        .Caret => return ui.Rect { x: x0 / px, y: r.y + (whole(steady((r.y - r.h * 0.125) * px)) - steady((r.y - r.h * 0.125) * px)) / px, w: std.num.max<f32>(whole(r.w * px), 1.0) / px, h: r.h }
+        .Underline => {
+            y0 = whole(steady(r.y * px))
+            y1 = y0 + std.num.max<f32>(r.h * px, 1.0)
+        }
+    }
+    ui.Rect { x: x0 / px, y: y0 / px, w: (x1 - x0) / px, h: (y1 - y0) / px }
+}

@@ -14,6 +14,11 @@ what the Rust app's Rune draws.
 - `gradient.blood`, `raster.blood`: two lint findings of `v0.0.19` fixed. `gradient.blood` caches a
   baked LUT (`bake_for`) for the renderer; `raster.blood` measures each fill's cost (`cost`/`room`)
   so the work budget bounds it.
+- `raster.blood`: shapes are filled by tiny-skia's rules, which the Rust app draws pictures and diagrams with. A pixel is
+  looked at along four lines, their ends on quarters of a pixel. Curves are cut where they turn between up and down, then
+  into as many equal steps as they stray from their chord for (`cubic_edges`, `quad_edges`). A curve too far away for its
+  whole numbers, or past upstream's limits on steps and edges, goes upstream's way. `shape-rendering: crispEdges` fills
+  whole pixels by their middles (`RasterScratch.whole`), where upstream's coverage was cut at a half.
 - `svg.blood`, `props.blood`: `<switch>` draws one child, and an element that isn't known draws
   nothing. A paint may say what to fall back to. `paint-order`, `shape-rendering` and
   `vector-effect: non-scaling-stroke`. `<image>` reads `href` as well as `xlink:href` by SVG 2

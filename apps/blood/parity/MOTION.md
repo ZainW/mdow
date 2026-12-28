@@ -32,7 +32,7 @@ Springs are seconds, in / out, with no bounce unless one is named. Rust paths ar
 | Companion | `app.rs:1951` | .3 / .24; by keys at once | `app/frame.blood:366` | yes |
 | Page on a tab or link | `ui.rs:391` | fades in .3, the old one gone at once | `app/frame.blood:302` | one frame late |
 | Split View | `ui.rs:391` | .3 / .24 | `app/frame.blood:419` | yes; the closed half is one frame late |
-| Settings, Shortcuts, connect | `sheets.rs:69` | .3 / .24 | `app/frame.blood:319` | one frame late; dimming differs, below |
+| Settings, Shortcuts, connect | `sheets.rs:69` | .3 / .24 | `app/frame.blood:319` | one frame late |
 | Menus | `kit-core overlays/popover.rs:32` | there at once, out .25 | `kit/menus.blood:352` | out one frame late |
 | Submenus | `kit-core overlays/menu/wiring.rs:15`, `headless menu_aim.rs` | open after 200 ms, take over after 100 ms, wait for a pointer on its way | `kit/menus.blood`, `SUB_OPENS_NS`, `MenuAim` | same rules, by tests; not filmed |
 | Tooltips | `ui.rs:25`, `runtime init.rs:91` | after .5 s, at once within .3 s of another | `kit/floats.blood:212` | yes |
@@ -57,7 +57,7 @@ Springs are seconds, in / out, with no bounce unless one is named. Rust paths ar
 | Text size | `app.rs` | at once | `app/commands.blood` | yes |
 | Wheel, Page Down, arrows, overscroll | Rune's scroll | see `page-down`, `line-held`, `wheel-end` | `kit/rows.blood` | yes, except `page-end` |
 | Scroll bar | `kit-core scroll_bar/style.rs:29` | .14 / .28 | `kit/page.blood:336` | yes |
-| Caret | Rune | .5 s, starts again at any key | `app/frame.blood:114` | yes; it stands taller |
+| Caret | Rune | .5 s, starts again at any key | `app/frame.blood:114` | yes |
 | A reply being written | `companion/view.rs:1306`, `runtime motion/reveal_phase.rs:182` | a word .18 s, 5.5 to 20 ms apart | `kit/reveal.blood:7` | same numbers, by tests; not filmed |
 | Spinner | `kit-core feedback/radar.rs:17` | a turn 1.8 s, 30 steps a second | `kit/controls.blood:258` | same turn, drawn at every frame; not filmed |
 | Less motion | `motion props.rs:42` | everything stays put and fades, .18 s ease-in-out | `app/app.blood`, `Wane` | what goes, yes; what comes takes .3 s |
@@ -79,18 +79,21 @@ played on a clock without calling one, so those rows compare the source and rest
 | Pixels, summed | 1126 | 351 | 302 | 193 |
 | At 1.0 or less | 33 | 56 | 58 | 84 |
 
+The numbers above and below are from before the toolkit mixed colours and drew shadows as Rust does (`PIXELS.md`), which is
+what `ui-1-paint` was for. Without either patch the same 119 plays now sum to 291, 59 of them at 1.0 or less, and what a
+play rests on differs by 0.12 on average, where it was 0.93.
+
 What's left, by how much it shows:
 
 - `press-hold`, `hover-*`, `over-*`, `tooltip-brief`: Rust eases a hover out and a press in over .1 s, and the toolkit
   switches at once. `ui-2-timing.patch`.
 - `split-close`, `menu-close`, `tab-*`, `*-still`: the toolkit's fades start a frame late, and those with less motion take
-  .3 s, not .18. The card's shadow shows through as it fades. Both patches.
-- `settings-*`, `shortcuts-open`: Rust dims the window by blending in sRGB, and Blood in linear light.
+  .3 s, not .18. `ui-2-timing.patch`.
 - `page-end`: Rust guesses the height of pictures it hasn't loaded, and lands elsewhere.
 - `tab-new`: Rust's new tab also grows from .95.
 - `picture-close` and `picture-reverse` say 111 and 76 pt moved: while it flies, Rust's tree moves the page's own picture,
   and Blood's has the flight as another. What's drawn agrees.
-- `caret`: Blood's is taller in a field. It turns on the same frames.
+- `caret`: Rust draws it over the letter beside it, Blood under it. It turns on the same frames.
 - `picture-*`, `settings-stepper`, `zoom-text`: Rust leaves the picture or a formula out of one frame. Not copied.
 
 | Interaction | Before | Now | Patched | Rest, Rust / Blood (ms) | Moved (pt) | Faded | One app only (frames) |

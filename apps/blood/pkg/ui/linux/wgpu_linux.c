@@ -138,7 +138,8 @@ struct UiGpu {
     WGPUTextureView     target_view;
     WGPUBuffer          readback_buf;
     uint64_t            readback_cap;
-    // The swapchain's own format, and the sRGB format the pipelines draw through views of it.
+    // The swapchain's own format, and the plain 8-bit format the pipelines draw through views of it:
+    // the shaders encode their colours, and mix them encoded.
     WGPUTextureFormat   surface_fmt;
     WGPUTextureFormat   view_fmt;
     WGPUCompositeAlphaMode alpha_mode;
@@ -178,15 +179,6 @@ static uint64_t now_ns(void) {
 static float srgb_to_lin(uint8_t c) {
     float s = (float)c / 255.0f;
     return s <= 0.04045f ? s / 12.92f : powf((s + 0.055f) / 1.055f, 2.4f);
-}
-
-static uint8_t lin_to_srgb_u8(float c) {
-    if (!(c > 0.0f)) return 0u;
-    if (c >= 1.0f) return 255u;
-    float s = c <= 0.0031308f ? c * 12.92f : 1.055f * powf(c, 1.0f / 2.4f) - 0.055f;
-    if (!(s > 0.0f)) return 0u;
-    if (s >= 1.0f) return 255u;
-    return (uint8_t)roundf(s * 255.0f);
 }
 
 // Heap-allocated 2-owner wait states (refs = 2: caller + callback) for AllowSpontaneous callbacks.
@@ -344,28 +336,28 @@ static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
     return wgpuDeviceCreateBuffer(g->device, &bd);
 }
 
-static WGPUTextureFormat srgb_of(WGPUTextureFormat f) {
-    if (f == WGPUTextureFormat_BGRA8Unorm) return WGPUTextureFormat_BGRA8UnormSrgb;
-    if (f == WGPUTextureFormat_RGBA8Unorm) return WGPUTextureFormat_RGBA8UnormSrgb;
+static WGPUTextureFormat plain_of(WGPUTextureFormat f) {
+    if (f == WGPUTextureFormat_BGRA8UnormSrgb) return WGPUTextureFormat_BGRA8Unorm;
+    if (f == WGPUTextureFormat_RGBA8UnormSrgb) return WGPUTextureFormat_RGBA8Unorm;
     return f;
 }
 
-// Picks the swapchain format (an sRGB one, or an 8-bit one drawn through an sRGB view of it) and
+// Picks the swapchain format (a plain 8-bit one, or an sRGB one drawn through a plain view of it) and
 // an opaque alpha mode, before any pipeline is made for that format.
 static void choose_surface_format(UiGpu *g, UiSurfaceKind kind) {
     WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
     if (wgpuSurfaceGetCapabilities(g->surface, g->adapter, &caps) != WGPUStatus_Success) return;
     WGPUTextureFormat pick = WGPUTextureFormat_Undefined;
     for (size_t i = 0; i < caps.formatCount && pick == WGPUTextureFormat_Undefined; i++) {
-        if (caps.formats[i] == WGPUTextureFormat_BGRA8UnormSrgb || caps.formats[i] == WGPUTextureFormat_RGBA8UnormSrgb) pick = caps.formats[i];
+        if (caps.formats[i] == WGPUTextureFormat_BGRA8Unorm || caps.formats[i] == WGPUTextureFormat_RGBA8Unorm) pick = caps.formats[i];
     }
     for (size_t i = 0; i < caps.formatCount && pick == WGPUTextureFormat_Undefined; i++) {
-        if (srgb_of(caps.formats[i]) != caps.formats[i]) pick = caps.formats[i];
+        if (plain_of(caps.formats[i]) != caps.formats[i]) pick = caps.formats[i];
     }
     if (pick == WGPUTextureFormat_Undefined && caps.formatCount > 0) pick = caps.formats[0];
     if (pick != WGPUTextureFormat_Undefined) {
         g->surface_fmt = pick;
-        g->view_fmt = srgb_of(pick);
+        g->view_fmt = plain_of(pick);
     }
     g->alpha_mode = WGPUCompositeAlphaMode_Auto;
     g->panel_alpha_mode = WGPUCompositeAlphaMode_Auto;
@@ -517,7 +509,7 @@ static bool make_resources(UiGpu *g) {
     g->atlas_view = g->atlas_tex ? wgpuTextureCreateView(g->atlas_tex, NULL) : NULL;
 
     ad.size = (WGPUExtent3D){ UI_COLOR_ATLAS_DIM, UI_COLOR_ATLAS_DIM, 1 };
-    ad.format = WGPUTextureFormat_RGBA8UnormSrgb;
+    ad.format = WGPUTextureFormat_RGBA8Unorm;
     g->color_tex = wgpuDeviceCreateTexture(g->device, &ad);
     g->color_view = g->color_tex ? wgpuTextureCreateView(g->color_tex, NULL) : NULL;
 
@@ -843,8 +835,8 @@ static void *warm_main(void *arg) {
 static UiGpu *new_gpu(void) {
     UiGpu *g = calloc(1, sizeof(UiGpu));
     if (!g) return NULL;
-    g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
-    g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
+    g->surface_fmt = WGPUTextureFormat_BGRA8Unorm;
+    g->view_fmt = WGPUTextureFormat_BGRA8Unorm;
     g->scale = 1.0f;
     g->quad_cap = INITIAL_QUADS;
     g->tri_cap = INITIAL_TRIS;
@@ -1057,7 +1049,7 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
     td.size = (WGPUExtent3D){ w, h, 1 };
-    td.format = WGPUTextureFormat_RGBA8UnormSrgb;
+    td.format = WGPUTextureFormat_RGBA8Unorm;
     Image im = { .tex = wgpuDeviceCreateTexture(g->device, &td) };
     if (!im.tex) return 0;
     WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -1265,7 +1257,7 @@ static void encode_draws(UiGpu *g, WGPURenderPassEncoder rp) {
         WGPURenderPipeline pso = pipeline(g, d->kind);
         if (!pso) continue;
         wgpuRenderPassEncoderSetPipeline(rp, pso);
-        wgpuRenderPassEncoderDraw(rp, d->kind == DRAW_TRIS ? 3 : 6, d->count, 0, d->first);
+        wgpuRenderPassEncoderDraw(rp, 6, d->count, 0, d->first);
     }
 }
 
@@ -1557,8 +1549,8 @@ static uint64_t draw_frame(UiGpu *g, const Frame *frame) {
     WGPUColor clear_col = (transparent || g->post_next || (g->headless && !g->backed))
         ? (WGPUColor){0}
         : g->theme_light
-            ? (WGPUColor){ srgb_to_lin(236), srgb_to_lin(236), srgb_to_lin(236), 1.0 }
-            : (WGPUColor){ srgb_to_lin(22), srgb_to_lin(22), srgb_to_lin(24), 1.0 };
+            ? (WGPUColor){ 236.0 / 255.0, 236.0 / 255.0, 236.0 / 255.0, 1.0 }
+            : (WGPUColor){ 22.0 / 255.0, 22.0 / 255.0, 24.0 / 255.0, 1.0 };
     WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     ca.view = view;
     ca.loadOp = WGPULoadOp_Clear;
@@ -2062,7 +2054,7 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
         return 0uLL;
     }
 
-    bool bgra = g->view_fmt == WGPUTextureFormat_BGRA8UnormSrgb || g->view_fmt == WGPUTextureFormat_BGRA8Unorm;
+    bool bgra = g->view_fmt == WGPUTextureFormat_BGRA8Unorm;
     if (bgra && (uint64_t)bpr == tight_bpr) {
         memcpy(dst, mapped, (size_t)tight_total);
     } else if (bgra) {
@@ -2087,6 +2079,8 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
 uint64_t ui_gpu_paint_apart(UiGpu *g) {
     uint64_t len = g ? (uint64_t)g->px_w * g->px_h * 4uLL : 0uLL;
     Paint p = len ? painting(g, &g->last) : (Paint){ 0 };
+    // The frames drawn from here on stand on the backing the painter paints on.
+    if (g) g->backed = true;
     if (!len || !paint_can(&p)) return UINT64_MAX;
     uint8_t *drawn = malloc(len);
     p.px = malloc(len);
@@ -2105,6 +2099,11 @@ uint64_t ui_gpu_paint_apart(UiGpu *g) {
     return ok ? most << 32 | off : UINT64_MAX - 1u;
 }
 
+static uint8_t straight_u8(uint8_t c, uint8_t a) {
+    uint32_t v = ((uint32_t)c * 255u + a / 2u) / a;
+    return v > 255u ? 255u : (uint8_t)v;
+}
+
 bool ui_gpu_save_png(UiGpu *g, const char *path) {
     if (!g || !g->headless || !g->target_tex || !path || g->px_w == 0 || g->px_h == 0) return false;
     uint64_t tight_bpr = (uint64_t)g->px_w * 4uLL;
@@ -2117,14 +2116,10 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
         free(px);
         return false;
     }
-    // ui_gpu_read_pixels returns tight BGRA linear-premultiplied texels (sRGB-encoded when view_fmt
-    // is *_sRGB, or raw linear when unorm). Un-premultiply in linear space and encode to straight
-    // gamma-sRGB RGBA8 so translucent pixels are neither darkened nor blown out.
-    bool is_srgb = g->view_fmt == WGPUTextureFormat_BGRA8UnormSrgb ||
-                   g->view_fmt == WGPUTextureFormat_RGBA8UnormSrgb;
+    // ui_gpu_read_pixels returns tight BGRA texels, premultiplied as they are encoded: divide them back.
     for (size_t i = 0; i < (size_t)total; i += 4u) {
         // Nearly every pixel of a window is opaque, and only has its colours the other way round.
-        for (; is_srgb && i + 64u <= (size_t)total; i += 64u) {
+        for (; i + 64u <= (size_t)total; i += 64u) {
             uint8_t *q = px + i, solid = 255u;
             for (uint32_t k = 3u; k < 64u; k += 4u) solid &= q[k];
             if (solid != 255u) break;
@@ -2137,16 +2132,12 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
         uint8_t al = px[i + 3u];
         if (al == 0u) {
             px[i + 0u] = 0u; px[i + 1u] = 0u; px[i + 2u] = 0u; px[i + 3u] = 0u;
-        } else if (al == 255u && is_srgb) {
+        } else if (al == 255u) {
             px[i + 0u] = r; px[i + 1u] = gr; px[i + 2u] = bl; px[i + 3u] = 255u;
         } else {
-            float af = (float)al / 255.0f;
-            float rl = is_srgb ? srgb_to_lin(r)  : ((float)r  / 255.0f);
-            float gl = is_srgb ? srgb_to_lin(gr) : ((float)gr / 255.0f);
-            float bll = is_srgb ? srgb_to_lin(bl) : ((float)bl / 255.0f);
-            px[i + 0u] = lin_to_srgb_u8(rl / af);
-            px[i + 1u] = lin_to_srgb_u8(gl / af);
-            px[i + 2u] = lin_to_srgb_u8(bll / af);
+            px[i + 0u] = straight_u8(r, al);
+            px[i + 1u] = straight_u8(gr, al);
+            px[i + 2u] = straight_u8(bl, al);
             px[i + 3u] = al;
         }
     }
@@ -2283,6 +2274,8 @@ bool ui_gpu_settle(UiGpu *g) { (void)g; return true; }
 #include <string.h>
 
 // Matches ui.engine.size_pt_to_milli (pkg/ui/gpu/abi.blood) for finite sizes and ft_size_milli (text_linux.c); invalid/non-finite sizes return 0.
+uint32_t blood_linux_bidi(const uint8_t *s, size_t len, uint8_t *out, size_t cap);
+
 static uint16_t ui_linux_size_milli(float size_pt) {
     if (!(size_pt > 0.0f) || !isfinite(size_pt)) return 0u;
     if (size_pt >= 4095.9375f) return 65535u;
@@ -2291,12 +2284,12 @@ static uint16_t ui_linux_size_milli(float size_pt) {
     return (uint16_t)sm;
 }
 
-// Matches get_font (text_linux.c) quarter-pixel sizing from size_milli.
-static uint32_t ui_linux_px_q4(uint16_t size_milli, float sc) {
+// Matches get_font (text_linux.c) sizing in 64ths of a pixel from size_milli.
+static uint32_t ui_linux_px_q6(uint16_t size_milli, float sc) {
     float pt = (float)size_milli / 16.0f;
     if (pt < 6.0f) pt = 6.0f;
-    float q4 = roundf(pt * sc * 4.0f);
-    return q4 < 24.0f ? 24u : (q4 > 65535.0f ? 65535u : (uint32_t)q4);
+    float q6 = roundf(pt * sc * 64.0f);
+    return q6 < 384.0f ? 384u : (q6 > 1048575.0f ? 1048575u : (uint32_t)q6);
 }
 
 static uint64_t ui_measure_fnv1a(const uint8_t *bytes, size_t len) {
@@ -2315,7 +2308,7 @@ typedef struct {
     uint64_t owner_id;
     uint64_t hash;
     float    width_pt;
-    uint32_t px_q4;
+    uint32_t px_q6;
     uint32_t scale_bits;
     uint16_t size_milli;
     uint8_t  face;
@@ -2334,7 +2327,7 @@ static uint32_t ui_measure_scale_bits(float sc) {
 
 static uint64_t ui_measure_width_hash(
     uint64_t owner_id, const uint8_t *text, size_t text_len,
-    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint8_t face
+    uint32_t px_q6, uint32_t scale_bits, uint16_t size_milli, uint8_t face
 ) {
     uint64_t wh = ui_measure_fnv1a(text, text_len);
     wh = (wh ^ (uint64_t)text_len) * 1099511628211uLL;
@@ -2342,7 +2335,7 @@ static uint64_t ui_measure_width_hash(
         wh = (wh ^ ((owner_id >> (b * 8u)) & 0xFFuLL)) * 1099511628211uLL;
     }
     for (uint32_t b = 0u; b < 4u; b++) {
-        wh = (wh ^ (((uint64_t)px_q4 >> (b * 8u)) & 0xFFuLL)) * 1099511628211uLL;
+        wh = (wh ^ (((uint64_t)px_q6 >> (b * 8u)) & 0xFFuLL)) * 1099511628211uLL;
     }
     for (uint32_t b = 0u; b < 4u; b++) {
         wh = (wh ^ (((uint64_t)scale_bits >> (b * 8u)) & 0xFFuLL)) * 1099511628211uLL;
@@ -2362,12 +2355,12 @@ static uint32_t ui_measure_width_slot(uint64_t wh) {
 
 static bool ui_measure_width_matches(
     const MeasureWidthEntry *we, uint64_t owner_id, uint64_t wh,
-    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint8_t face,
+    uint32_t px_q6, uint32_t scale_bits, uint16_t size_milli, uint8_t face,
     const uint8_t *text, size_t text_len
 ) {
     if (text_len > MEASURE_WIDTH_MAX_BYTES || (!text && text_len > 0u)) return false;
     return we->used && we->owner_id == owner_id && we->hash == wh &&
-           we->px_q4 == px_q4 && we->scale_bits == scale_bits &&
+           we->px_q6 == px_q6 && we->scale_bits == scale_bits &&
            we->size_milli == size_milli && we->face == face &&
            we->len == (uint8_t)text_len &&
            (text_len == 0u || memcmp(we->bytes, text, text_len) == 0);
@@ -2375,14 +2368,14 @@ static bool ui_measure_width_matches(
 
 static void ui_measure_width_store(
     MeasureWidthEntry *we, uint64_t owner_id, uint64_t wh, float width_pt,
-    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint8_t face,
+    uint32_t px_q6, uint32_t scale_bits, uint16_t size_milli, uint8_t face,
     const uint8_t *text, size_t text_len
 ) {
     if (text_len > MEASURE_WIDTH_MAX_BYTES || (!text && text_len > 0u)) return;
     we->owner_id = owner_id;
     we->hash = wh;
     we->width_pt = width_pt;
-    we->px_q4 = px_q4;
+    we->px_q6 = px_q6;
     we->scale_bits = scale_bits;
     we->size_milli = size_milli;
     we->face = face;
@@ -2433,7 +2426,7 @@ typedef struct {
     char       path[MEASURE_PATH_CAP];
     uint64_t   path_hash;
     int        face_ix;
-    uint32_t   px_q4;
+    uint32_t   px_q6;
     // ui_face_style_key of the slot it was made for: one file is many faces once it is variable.
     uint64_t   style_key;
     UiSizedFace face;
@@ -2555,14 +2548,14 @@ static const MeasureFaceFile *ui_measure_system_locked(uint32_t slot) {
     return ff;
 }
 
-static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, uint32_t px_q4, const UiFaceStyle *st, float size_pt) {
+static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, uint32_t px_q6, const UiFaceStyle *st, float size_pt) {
     if (!ff || !ff->set) return NULL;
     uint64_t style_key = ui_face_style_key(st);
     uint32_t free_ix = MEASURE_FONT_CAP;
     uint32_t cold = MEASURE_FONT_CAP;
     for (uint32_t i = 0; i < MEASURE_FONT_CAP; i++) {
         MeasureSizedFont *e = &g_measure.fonts[i];
-        if (e->used && e->px_q4 == px_q4 && e->face_ix == ff->face_ix && e->style_key == style_key &&
+        if (e->used && e->px_q6 == px_q6 && e->face_ix == ff->face_ix && e->style_key == style_key &&
             e->path_hash == ff->path_hash && strcmp(e->path, ff->path) == 0) {
             e->last_use = ++g_measure.clock;
             return e;
@@ -2578,12 +2571,12 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, 
         ui_face_drop(&slot->face);
         memset(slot, 0, sizeof(*slot));
     }
-    if (!ui_face_sized(&g_measure.files, ff->path, ff->face_ix, px_q4, st, size_pt, &slot->face)) return NULL;
+    if (!ui_face_sized(&g_measure.files, ff->path, ff->face_ix, px_q6, st, size_pt, &slot->face)) return NULL;
     slot->style_key = style_key;
     memcpy(slot->path, ff->path, sizeof(slot->path));
     slot->path_hash = ff->path_hash;
     slot->face_ix = ff->face_ix;
-    slot->px_q4 = px_q4;
+    slot->px_q6 = px_q6;
     slot->last_use = ++g_measure.clock;
     slot->used = true;
     return slot;
@@ -2703,11 +2696,11 @@ static bool ui_measure_slot_file(const UiText *t, uint32_t slot, MeasureFaceFile
 
 // How far a face's lines reach over or under the baseline, from its tables: a font of bitmaps has
 // no scaled metrics of its own.
-static float ui_measure_line_px(FT_Face face, uint32_t px_q4, bool under) {
+static float ui_measure_line_px(FT_Face face, uint32_t px_q6, bool under) {
     const TT_Header *head = (const TT_Header *)FT_Get_Sfnt_Table(face, FT_SFNT_HEAD);
     const TT_HoriHeader *hhea = (const TT_HoriHeader *)FT_Get_Sfnt_Table(face, FT_SFNT_HHEA);
     if (!head || !hhea || head->Units_Per_EM == 0) return 0.0f;
-    return (float)(under ? -hhea->Descender : hhea->Ascender) / (float)head->Units_Per_EM * (float)px_q4 * 0.25f;
+    return (float)(under ? -hhea->Descender : hhea->Ascender) / (float)head->Units_Per_EM * (float)px_q6 / 64.0f;
 }
 
 // Single-pass non-rasterizing HarfBuzz width measurement: never calls ui_text_shape or
@@ -2722,7 +2715,7 @@ float ui_text_measure(
     float sc = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
     uint16_t size_milli = ui_linux_size_milli(size_pt);
     if (size_milli == 0u) return 0.0f;
-    uint32_t px_q4 = ui_linux_px_q4(size_milli, sc);
+    uint32_t px_q6 = ui_linux_px_q6(size_milli, sc);
     uint8_t face = (uint8_t)(weight < UI_FACE_SLOTS ? weight : 0u);
     bool custom_family = family != NULL && family_len > 0 && family_len < MEASURE_PATH_CAP &&
                          memchr(family, 0, (size_t)family_len) == NULL;
@@ -2738,10 +2731,10 @@ float ui_text_measure(
         ? ui_measure_find_reg_locked(t, face) : NULL;
     if (cacheable) {
         owner_id = reg ? reg->id : 0uLL;
-        wh = ui_measure_width_hash(owner_id, text, (size_t)text_len, px_q4, scale_bits, size_milli, face);
+        wh = ui_measure_width_hash(owner_id, text, (size_t)text_len, px_q6, scale_bits, size_milli, face);
         wslot = ui_measure_width_slot(wh);
         const MeasureWidthEntry *we = &g_measure.widths[wslot];
-        if (ui_measure_width_matches(we, owner_id, wh, px_q4, scale_bits, size_milli, face, text, (size_t)text_len)) {
+        if (ui_measure_width_matches(we, owner_id, wh, px_q6, scale_bits, size_milli, face, text, (size_t)text_len)) {
             float cached = we->width_pt;
             pthread_mutex_unlock(&g_measure_mu);
             return cached;
@@ -2779,7 +2772,7 @@ float ui_text_measure(
     const UiFaceStyle *st = (!custom_family && face >= UI_FACE_USER) ? ui_text_face_style(t, face) : NULL;
     float real_pt = (float)size_milli / 16.0f;
     if (real_pt < 6.0f) real_pt = 6.0f;
-    MeasureSizedFont *f = ui_measure_get_sized_locked(ff, px_q4, st, real_pt);
+    MeasureSizedFont *f = ui_measure_get_sized_locked(ff, px_q6, st, real_pt);
     if (!f) {
         pthread_mutex_unlock(&g_measure_mu);
         return 0.0f;
@@ -2796,8 +2789,8 @@ float ui_text_measure(
             uint32_t slot = ui_text_route_slot(t, route);
             MeasureFaceFile other;
             if (slot != UI_NO_FALLBACK && ui_measure_slot_file(t, slot, &other)) {
-                MeasureSizedFont *with = ui_measure_get_sized_locked(&other, px_q4, NULL, real_pt);
-                if (with) m = ui_measure_line_px(with->face.ft, px_q4, metric == 'D' || metric == 'E') / sc;
+                MeasureSizedFont *with = ui_measure_get_sized_locked(&other, px_q6, NULL, real_pt);
+                if (with) m = ui_measure_line_px(with->face.ft, px_q6, metric == 'D' || metric == 'E') / sc;
             }
         }
         pthread_mutex_unlock(&g_measure_mu);
@@ -2807,9 +2800,11 @@ float ui_text_measure(
     uint32_t routes = 0u;
     double w_px = 0.0;
     uint32_t len = (uint32_t)text_len;
+    bool crowds = metric != 'r' && ui_has_guarded(text, len) && !blood_linux_bidi(text, len, NULL, 0);
+    UiInkBefore ink = { 0 };
     for (uint32_t at = 0; at < len;) {
         // f is asked for again: making another face may have taken its place.
-        f = ui_measure_get_sized_locked(ff, px_q4, st, real_pt);
+        f = ui_measure_get_sized_locked(ff, px_q6, st, real_pt);
         if (!f) break;
         UiStretch part = ui_text_stretch(t, face, f->face.hb, text, len, at);
         if (metric == 'r') {
@@ -2827,9 +2822,9 @@ float ui_text_measure(
             int ix = 0;
             ui_text_slot_file(t, part.slot, &ix, &with_st);
             ui_measure_slot_file(t, part.slot, &other);
-            with = ui_measure_get_sized_locked(&other, px_q4, with_st, real_pt);
+            with = ui_measure_get_sized_locked(&other, px_q6, with_st, real_pt);
             if (!with) {
-                with = ui_measure_get_sized_locked(ff, px_q4, st, real_pt);
+                with = ui_measure_get_sized_locked(ff, px_q6, st, real_pt);
                 with_st = st;
                 if (!with) break;
             }
@@ -2843,8 +2838,12 @@ float ui_text_measure(
         const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
         const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
         float cell = part.slot == face || with == f ? 0.0f : own_cell;
-        for (unsigned int i = 0; i < count; i++) {
-            float adv = (float)pos[i].x_advance / 64.0f * with->face.fix;
+        for (uint32_t i = 0, next = 0; i < count; i++) {
+            if (crowds && i == next) {
+                uint32_t stop = ui_sign_end(info, count, i, part.end, &next);
+                w_px += (double)ui_face_apart(&ink, &with->face, (float)px_q6 / 64.0f, (float)w_px, text, len, info, pos, i, next, stop);
+            }
+            float adv = (float)pos[i].x_advance * with->face.unit;
             w_px += (double)(cell > 0.0f ? ui_face_celled(adv, cell, ui_utf8_scalar_at(text, len, info[i].cluster)) : adv);
         }
         at = part.end;
@@ -2857,7 +2856,7 @@ float ui_text_measure(
     if (cacheable) {
         ui_measure_width_store(
             &g_measure.widths[wslot], owner_id, wh, out_pt,
-            px_q4, scale_bits, size_milli, face, text, (size_t)text_len
+            px_q6, scale_bits, size_milli, face, text, (size_t)text_len
         );
         g_measure.widths[wslot].owner = reg ? (const void *)t : NULL;
     }
@@ -2966,17 +2965,17 @@ float ui_text_measure(
     if (family && family_len == 9u && memcmp(family, "monospace", 9u) == 0) {
         face = UI_FACE_MONO;
     }
-    uint32_t px_q4 = ui_linux_px_q4(size_milli, sc);
+    uint32_t px_q6 = ui_linux_px_q6(size_milli, sc);
     uint32_t scale_bits = ui_measure_scale_bits(sc);
     uint64_t owner_id = 0uLL;
     uint64_t wh = 0uLL;
     uint32_t wslot = 0u;
     if (text_len <= MEASURE_WIDTH_MAX_BYTES) {
         owner_id = ui_measure_mock_owner_id(&g_mock_owners, t);
-        wh = ui_measure_width_hash(owner_id, text, (size_t)text_len, px_q4, scale_bits, size_milli, face);
+        wh = ui_measure_width_hash(owner_id, text, (size_t)text_len, px_q6, scale_bits, size_milli, face);
         wslot = ui_measure_width_slot(wh);
         const MeasureWidthEntry *we = &g_mock_widths[wslot];
-        if (ui_measure_width_matches(we, owner_id, wh, px_q4, scale_bits, size_milli, face, text, (size_t)text_len)) {
+        if (ui_measure_width_matches(we, owner_id, wh, px_q6, scale_bits, size_milli, face, text, (size_t)text_len)) {
             return we->width_pt;
         }
     }
@@ -3003,7 +3002,7 @@ float ui_text_measure(
     if (text_len <= MEASURE_WIDTH_MAX_BYTES) {
         ui_measure_width_store(
             &g_mock_widths[wslot], owner_id, wh, out_pt,
-            px_q4, scale_bits, size_milli, face, text, (size_t)text_len
+            px_q6, scale_bits, size_milli, face, text, (size_t)text_len
         );
     }
     return out_pt;

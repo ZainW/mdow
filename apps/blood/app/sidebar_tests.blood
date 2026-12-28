@@ -589,7 +589,7 @@ fn Rig.side_fill(r: Rig, at: ui.Rect) -> Option<[f32; 4]> {
     for q in r.sh.core.fb.quads {
         let b = std.simd.f32x4.to_array(q.rect)
         let c = std.simd.f16x4.to_array(q.fill)
-        if (b[0] - at.x).abs() < 0.1 && (b[1] - at.y).abs() < 0.1 && (b[2] - at.w).abs() < 0.1 && (b[3] - at.h).abs() < 0.1 && c[3].to_f32() > 0.0 {
+        if stands_at(b, at) && c[3].to_f32() > 0.0 {
             found = .Some([c[0].to_f32(), c[1].to_f32(), c[2].to_f32(), c[3].to_f32()])
         }
     }

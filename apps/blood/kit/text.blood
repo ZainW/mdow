@@ -15,22 +15,42 @@ fn drop_of<Msg>(mut v: ui.View<Msg>, ty: kit.Type) -> f32 {
     box_around(f, lh).0 - lh / 2.0 - f.middle
 }
 
+/// `drop_of` for a line that says `text`. An emoji's line reaches further than the font's own, and
+/// Rune puts the middle of the line it makes where the plain one's would be.
+priv fn drop_for<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type) -> f32 {
+    let drop = drop_of(mut v, ty)
+    if !may_route(text, 0, text.len()) { return drop }
+    let f = v.font_box(ty.font())
+    let lh = ty.line_height()
+    let (over, under) = box_around(f, lh)
+    let (a, d) = (over, under)
+    let route = v.font_routes(text, ty.font())
+    for bit in 0u32..2u32 {
+        if (route >> bit) & 1u32 == 0u32 { continue }
+        let .Some((up, down)) = v.route_box(bit + 1u32, ty.font()) else { continue }
+        let own = box_around(ui.FontBox { ascent: up, descent: down, ..f }, lh)
+        a = std.num.max<f32>(a, own.0)
+        d = std.num.max<f32>(d, own.1)
+    }
+    drop + ((a - over) - (d - under)) / 2.0
+}
+
 /// One line that hugs its words: Rune's `text(s).font(f).color(c)`. The node is the type's line
 /// height tall and the words sit in its middle, as CSS's half-leading puts them.
 pub fn label<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color) {
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_of(mut v, ty) })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_for(mut v, text, ty) })
     v.text_box(key, text, .Hug, .Fixed(ty.line_height()), st)
 }
 
 /// One line in a box `w` wide, cut with "…" at its end when it doesn't fit: `.truncate()`.
 pub fn line<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, w: ui.Sizing) {
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_of(mut v, ty) })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_for(mut v, text, ty) })
     v.text_box(key, text, w, .Fixed(ty.line_height()), st)
 }
 
-/// One line set to the middle or the end of a box: `.align(Align::Center)`.
-pub fn line_aligned<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, w: ui.Sizing, align: ui.TextAlign) {
-    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(ty.size, ty.face(), align), offset_y: drop_of(mut v, ty) })
+/// One line set to the middle or the end of a box: `.align(Align::Center)`. It is drawn `down` from there.
+pub fn line_aligned<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, w: ui.Sizing, align: ui.TextAlign, down: f32 = 0.0) {
+    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(ty.size, ty.face(), align), offset_y: drop_for(mut v, text, ty) + down })
     v.text_box(key, text, w, .Fixed(ty.line_height()), st)
 }
 
@@ -74,8 +94,10 @@ pub fn prev_boundary(text: str, at: u64) -> u64 {
     text.floor_char_boundary(at - 1)
 }
 
-/// `text` cut at its end to fit `room`, with "…": what `line` shows, as a string.
-pub fn fit_end<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> str {
+/// `text` cut at its end to fit `room`, give or take half a pixel, with "…": what `line` shows, as
+/// a string.
+pub fn fit_end<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, width: f32) -> str {
+    let room = width + 0.5 / v.font_box(ty.font()).scale
     if v.measure_text(text, ty.font()) <= room { return text.clone() }
     let ell = v.measure_text("…", ty.font())
     let keep = fit_prefix(mut v, text, ty, room - ell)
@@ -134,7 +156,7 @@ pub fn fit_middle<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) 
 /// One line cut at its start: `.truncate_head()`. Needs its width in points.
 pub fn line_head<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32) {
     let shown = fit_head(mut v, text, ty, width)
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font() })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_for(mut v, text, ty) })
     v.text_box(key, shown, .Fixed(width), .Fixed(ty.line_height()), st)
     v.describe(0u8, text)
 }
@@ -142,7 +164,7 @@ pub fn line_head<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, co
 /// One line cut in its middle: `.truncate_middle()`. Needs its width in points.
 pub fn line_middle<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32) {
     let shown = fit_middle(mut v, text, ty, width)
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font() })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_for(mut v, text, ty) })
     v.text_box(key, shown, .Fixed(width), .Fixed(ty.line_height()), st)
     v.describe(0u8, text)
 }
@@ -344,9 +366,9 @@ pub fn hover_line<Msg>(mut v: ui.View<Msg>, key: str, ty: kit.Type, color: ui.Co
 priv struct Bit { from: u64, to: u64, w: f32, span: u32, route: u32 = 0u32 }
 
 /// What a line can't break inside: bits `lo..hi`, `w` wide with the spaces that end it and `ink`
-/// without.
+/// without. `thin` is how much of that is spaces a line may also break before.
 @derive(Copy)
-priv struct Word { from: u64, to: u64, lo: u64, hi: u64, w: f32, ink: f32, ends: bool, part: bool = false }
+priv struct Word { from: u64, to: u64, lo: u64, hi: u64, w: f32, ink: f32, ends: bool, part: bool = false, thin: f32 = 0.0 }
 
 /// Whether bytes `from..to` may hold emoji or a formula's letters, which the host is then asked
 /// about: symbols from U+2100, a variation selector or anything past the first plane.
@@ -419,9 +441,13 @@ priv fn words_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: k
             if sp != NO_SPAN {
                 let s = spans[sp.to_u64()]
                 if s.object is .Some(o) {
-                    w = w + o.w
+                    // Rune keeps the words it stands for in the line, a thousandth of a pixel tall, and
+                    // what little they take can move the letters after it a quarter pixel.
+                    let hidden: view str = text[at..stop]
+                    let wide = o.w + advance(mut v, hidden, ty) / ty.size * 0.001 / v.font_box(ty.font()).scale
+                    w = w + wide
                     ink = w
-                    bits.push(Bit { from: at, to: stop, w: o.w, span: sp })
+                    bits.push(Bit { from: at, to: stop, w: wide, span: sp })
                     at = stop
                     continue
                 }
@@ -455,7 +481,7 @@ priv fn words_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: k
         if ink == 0.0 && was > 0 && !words[was - 1].ends && !single {
             // Spaces by themselves (the thin one before a code chip) hang after the word before.
             let q = words[was - 1]
-            words[was - 1] = Word { to, hi: bits.len(), w: q.w + w, ends: hard, ..q }
+            words[was - 1] = Word { to, hi: bits.len(), w: q.w + w, ends: hard, thin: q.thin + w, ..q }
         } else { words.push(Word { from: i, to, lo, hi: bits.len(), w, ink, ends: hard }) }
         i = end
     }
@@ -527,6 +553,13 @@ priv fn prettier(words: [kit.Word], mut rows: Vec<kit.Row>, lo: u64, hi: u64, si
     let x: f32 = 0.0
     let ink: f32 = 0.0
     for i in rows[first].lo..last.hi {
+        // Breaking before the thin space of a code chip leaves the same lines, and to Chromium the
+        // chip isn't a word alone on its line then.
+        if i > rows[first].lo && words[i - 1].thin > 0.0 {
+            starts.push(i)
+            begin.push(x - words[i - 1].thin)
+            ends.push(ink)
+        }
         starts.push(i)
         begin.push(x)
         ends.push(ink)
@@ -582,6 +615,8 @@ priv fn prettier(words: [kit.Word], mut rows: Vec<kit.Row>, lo: u64, hi: u64, si
     if lines[n - 1] != count { return }
     let i = n - 1
     let r = hi
+    while i > 0 { if starts[from[i]] == starts[i] { return }; i = from[i] }
+    i = n - 1
     while i > 0 {
         r = r - 1
         let (a, z) = (starts[from[i]], starts[i])
@@ -853,6 +888,8 @@ pub struct Over {
     pub current_ink: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
     /// How round chips and matches are.
     pub radius: f32 = 4.0
+    /// How far a match's fill goes past its words at either end.
+    pub hit_pad: f32 = 1.0
     /// Where the paragraph is from somewhere on a whole pixel: the selection's edges are on them.
     pub x: f32 = 0.0
     pub y: f32 = 0.0
@@ -968,7 +1005,10 @@ fn selected_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit
 /// From where to where a selection of each line reaches down the paragraph: the line's height, or
 /// its letters' where they're taller, as far as the next line.
 fn selected_lines<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], base: kit.Type, l: kit.Laid) -> Vec<(f32, f32)> {
-    let out = [(r.top, r.top + r.h) for r in l.rows]
+    // Lines end on whole pixels of the paragraph.
+    let sc = v.font_box(base.font()).scale
+    let out = [(r.top, std.f32.round((r.top + r.h) * sc) / sc) for r in l.rows]
+    for k in 1..out.len() { if out[k - 1].1 > out[k].0 { out[k - 1].1 = out[k].0 } }
     for s in l.segs {
         let k = s.line.to_u64()
         let f = v.font_box(type_of(spans, s.span, base).font())
@@ -1022,11 +1062,11 @@ fn paint_coming<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
         let fill = if h.current { over.current_color } else { over.hit_color }
         for (line, a, b, up, down) in boxes_of(mut v, text, spans, base, l, h.from, h.to) {
             let row = l.rows[line.to_u64()]
-            // A point more than the words all round.
-            let top = std.f32.round((row.base - up - 1.0) * sc) / sc
-            let bottom = std.f32.round((row.base + down + 1.0) * sc) / sc
-            let at = ui.Rect.new(x + a - 1.0, y + top, b - a + 2.0, bottom - top)
-            let _ = v.paint_rect(ui.PaintRect { at, fill, radius: over.radius })
+            // A point more than the words above and below.
+            let top = row.base - up - 1.0
+            let bottom = row.base + down + 1.0
+            let at = ui.Rect.new(x + a - over.hit_pad, y + top, b - a + over.hit_pad * 2.0, bottom - top)
+            let _ = v.paint_rect(ui.PaintRect { at, fill, radius: over.radius, edges: .SoftSides })
             if exact { under.push((at, kit.over(fill, beneath(under, at, over.ground)))) }
         }
     }
@@ -1036,6 +1076,8 @@ fn paint_coming<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
             let (top, bottom) = lines[line.to_u64()]
             let at = on_pixels(ui.Rect.new(x + a, y + top, b - a, bottom - top), over.x, over.y, sc)
             let _ = v.paint_rect(ui.PaintRect { at, fill: if exact { for_blend(over.sel_written, over.ground) } else { over.sel_color }, radius: SEL_RADIUS })
+            // A picture has it over itself: `shade_objects`.
+            if exact { for hole in pictured(spans, l, line, at, x, over.x, sc) { let _ = v.paint_rect(ui.PaintRect { at: hole, fill: over.ground }) } }
             for (r, shown) in under {
                 let left = std.num.max<f32>(r.x, at.x)
                 let right = std.num.min<f32>(r.x + r.w, at.x + at.w)
@@ -1077,8 +1119,7 @@ fn paint_coming<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, y + row.base - raise - f.strike, w, h), fill: faded(ink, part_shown(coming, s.from)) })
             }
             if k.underline && !whole {
-                let line_y = std.f32.round((y + row.base - raise + 2.0) * sc) / sc
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, line_y, w, std.num.max<f32>(1.0, 1.0 / sc)), fill: faded(if k.under.a > 0.0 { k.under } else { ink }, part_shown(coming, s.from)) })
+                let _ = v.paint_rect(ui.PaintRect { edges: .Underline, at: ui.Rect.new(x + s.x, y + row.base - raise + 2.0, w, 1.0), fill: faded(if k.under.a > 0.0 { k.under } else { ink }, part_shown(coming, s.from)) })
             }
         }
         if l.cut && s.line + 1u32 == l.lines && (if row.rtl { i == 0 || l.segs[i - 1].line != s.line } else { i + 1 == n }) {
@@ -1101,9 +1142,46 @@ pub fn objects_of<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], l: kit.Laid) {
         let at = v.style(ui.Style {
             offset_x: s.x + lead_of(spans, s) + (o.w - w) / 2.0
             offset_y: l.rows[s.line.to_u64()].base - spans[s.span.to_u64()].raise - o.up + (tall - h) / 2.0
+            skip_text_measure: true
         })
         v.image_styled("o$i", ui.Size { w, h }, o.image, at)
         v.decorative()
+    }
+}
+
+/// The parts of `at`, a selection of line `line`, that pictures stand on, short of its round ends.
+priv fn pictured(spans: [kit.Span], l: kit.Laid, line: u32, at: ui.Rect, x: f32, from: f32, sc: f32) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for s in l.segs {
+        if s.line != line || s.span == NO_SPAN { continue }
+        let .Some(o) = spans[s.span.to_u64()].object else { continue }
+        if o.image.is_none() { continue }
+        let left = std.num.max<f32>(at.x + SEL_RADIUS, std.f32.round((from + x + s.x + lead_of(spans, s)) * sc) / sc - from)
+        let right = std.num.min<f32>(at.x + at.w - SEL_RADIUS, std.f32.round((from + x + s.x + lead_of(spans, s) + o.w) * sc) / sc - from)
+        if right > left { out.push(ui.Rect.new(left, at.y, right - left, at.h)) }
+    }
+    out
+}
+
+/// The selection over the pictures of a laid-out paragraph's objects, once they are drawn: it tints
+/// them, as Rune's does, where words stand on it in their own ink.
+fn shade_objects<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, l: kit.Laid, over: kit.Over) {
+    if over.sel.is_empty() || !(over.ground.a > 0.0) || !(over.sel_written.a > 0.0) { return }
+    let some = false
+    for s in l.segs { if s.span != NO_SPAN && spans[s.span.to_u64()].object is .Some(o) && !o.image.is_none() { some = true } }
+    if !some { return }
+    let sc = v.font_box(base.font()).scale
+    let lines = selected_lines(mut v, spans, base, l)
+    let i: u64 = 0
+    for (line, a, b) in selected_of(mut v, text, spans, base, l, over.sel) {
+        let (top, bottom) = lines[line.to_u64()]
+        let at = on_pixels(ui.Rect.new(a, top, b - a, bottom - top), over.x, over.y, sc)
+        for h in pictured(spans, l, line, at, 0.0, over.x, sc) {
+            let look = v.style(ui.Style { bg: .Some(for_blend(over.sel_written, over.ground)), offset_x: h.x, offset_y: h.y })
+            v.rect("s$i", ui.Box { w: .Fixed(h.w), h: .Fixed(h.h), style: look })
+            v.decorative()
+            i += 1
+        }
     }
 }
 
@@ -1143,14 +1221,14 @@ priv fn words_at<Msg>(mut v: ui.View<Msg>, text: str, from: u64, to: u64, ty: ki
     let top = base_y - h / 2.0 - f.middle
     if ty.track != 0.0 {
         let at = from
-        let pen = left
         while at < to {
             let next = std.num.min<u64>(text.next_grapheme(at), to)
             let letter: view str = text[at..next]
-            let w = v.measure_text(letter, ty.font())
-            let _ = v.paint_text(letter, ui.PaintText { at: ui.Rect.new(pen, top, w + ty.size, h), color: ink, font: ty.font() })
             let set: view str = text[from..next]
-            pen = left + advance(mut v, set, ty)
+            let w = v.measure_text(letter, ty.font())
+            // Where the words so far end, less itself: it stands as close to the one before as they are kerned.
+            let pen = left + advance(mut v, set, ty) - ty.track - w
+            let _ = v.paint_text(letter, ui.PaintText { at: ui.Rect.new(pen, top, w + ty.size, h), color: ink, font: ty.font() })
             at = next
         }
         return

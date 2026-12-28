@@ -301,8 +301,8 @@ storage still grows only as it is used. Two tests that spelled out the old numbe
 `Style.offset_x` and `offset_y` move a box and its descendants without moving its siblings.
 Mdow uses them to scroll and reorder tabs in a clipped strip, and to pan a zoomed picture
 past the top or leading edge. Layout, pointer hit testing and accessibility all see the shift.
-The four tests that pin the size of `Style` say 464 bytes (upstream v0.0.25's 456 plus the two
-signed offsets).
+The four tests that pin the size of `Style` say 480 bytes: upstream v0.0.25's 456, the two signed
+offsets, `border_exact` and `shadow_tint`.
 
 ## Unhandled window keys (`view.blood`, `slab/slab.blood`, `step.blood`)
 
@@ -332,10 +332,35 @@ as in Rune: Tab passes it by, and has it shown, when that is so of the whole tex
 another link of the same text scrolls nothing. When the row that had the keyboard is scrolled so far that
 it's no longer built, the next Tab goes on from the end of the list that row was past.
 
-## Hairlines one pixel thick (`linux/shaders.wgsl.inc`)
+## Pixels as Rune draws them (Linux)
 
-A square quad covered both pixels whose centres its edges fell on, so a half-point rule that starts
-between two pixels was drawn two pixels thick. The test is half open now: each edge goes to one side.
+Mdow's screens are compared with the Rust app's pixel by pixel (`parity/PIXELS.md`). These rules make them agree.
+
+- **Colours are mixed as the bytes on the screen are** (`shaders.wgsl.inc`, `wgpu_linux.c`, `paint_linux.c`), as Rune,
+  Skia and browsers mix them, and not in linear light: the target is a plain 8-bit one and `shown` encodes each
+  colour. A letter's coverage gets Rune's own correction. Metal and HLSL still mix linear light, and
+  `build-shaders.sh --check` knows the difference.
+- **Boxes meet the pixels** (`routing/grid.blood`, `slab/slab.blood`, `gpu/`). Layout stays fractional. What a row
+  paints goes to the nearest whole pixels, one centred in a box that paints keeps equal gaps, and one that moves
+  comes to the grid over its last pixel. `Shown.at` is where a row is drawn, `Shown.grid` the pixels to a point.
+- `ui.PaintRect.edges` says how a mark meets them: `.Foot` lies over its row's last pixels, `.Around` stands outside
+  its rect. `ui.PaintText.on_pixel` puts a line's baseline on a whole pixel.
+- **A border is whole pixels thick**, at least one, and lies over the fill. `Style.border_exact` keeps `border_w`.
+- **A shadow** is Rune's: exact across and four samples down, in the colour `Style.shadow_tint` (the Mac ignores it).
+  It falls only around its box, so a card that fades doesn't show it through itself.
+- **Text sizes are held in 64ths of a pixel**, not quarters (`px_q6`), so 13 points at 1.25 is 16.25 pixels.
+- **A letter's coverage is its exact area** (`Ink` in `text_linux.c`), where FreeType cuts curves into so few lines that
+  a pixel is up to a twelfth out. A pen goes to the nearest quarter of a pixel, and to whole ones for large Han and kana.
+- **A font that has its own programs runs them** (`runs_programs`, `fit_small`), below 21 pixels with the heights of
+  FreeType's version 35 and the widths of its 40, as Rune's do. Others are drawn as designed.
+- **A font of private characters alone is one of icons**: above 18 pixels its lines end on quarters of a row, as Skia's
+  do. Rune draws thinner strokes by yet another rule, which isn't followed.
+- **Signs keep clear of their neighbours** (`ui_face_apart`): 0.08 em between an arrow or a keycap and what it touches.
+- **A box round a text is a whole number of 64ths of a pixel wide** (`UI_MEASURE_BOX`): layout asks for that width, and
+  `View.measure_text` for the text's own.
+
+Tests of the shaders' and the host's source say what is there now (`frame_buffers_phase1_tests`,
+`linux_shell_tests`, `window_host_tests`), and `host_text_tests` asks the host for the width layout asks for.
 
 ## A window before its graphics card (`linux/paint_linux.c`, `wgpu_linux.c`, `wayland_linux.c`, `shell_linux.c`)
 
@@ -345,7 +370,7 @@ Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the fi
   that makes the instance, then waits for the window and makes the rest. `ui_gpu_create` takes that
   thread over; an app that never calls it gets its card the old way, before the window's first frame.
 - Until the card is ready, frames are painted on the processor into `wl_shm` pages by
-  `paint_linux.c`: the shaders' own arithmetic, blended as the card blends into an sRGB target.
+  `paint_linux.c`: the shaders' own arithmetic, blended as the card blends into a plain 8-bit target.
   `ui_gpu_render_scene` is in two halves for it, so both follow one list of draws.
 - `paint_can` says which frames it paints: plain rectangles with their corners, borders and shadows,
   and letters, those on the move and those of their own colours too. Strokes, pictures, triangles,
@@ -467,7 +492,7 @@ An enlarged picture zooms under a pinch, and the host didn't pass one on.
 Blood's `ui` knows ten roles and a label. Mdow's screens have trees, tabs, menus, documents and
 tables, and a reader asks for a field's words, its caret and where each letter stands.
 
-- `View.part` says what the node declared last is (`.Tree`, `.Menuitem`, `.Heading` with a level),
+- `View.part` says what the node declared last is (`.Tree`, `.Menuitem`, `.Region`, `.Heading` with a level),
   `View.traits` how it behaves (`OPENS`, `FOLDS`, `MODAL`), and `View.fact` the rest: a shortcut, a
   link's address, a number's range, a caret, letters' places. All are marks beside `View.describe`'s.
   A host that has no word for a part gets it in the node's value.
@@ -482,6 +507,12 @@ tables, and a reader asks for a field's words, its caret and where each letter s
   Mdow has no memo with a name in it: found while reading.
 - `linux/a11y_linux.c`, a stub for AT-SPI that was compiled and never switched on, is gone with its
   hooks in `shell_linux.c` and its libdbus. `pkg/atspi` does this in Blood, over `pkg/dbus`.
+
+## A focus asked for without its ring (`step.blood`)
+
+What fades in can't have the keyboard in its first, clear frame, so the request waits. It came with the ring then,
+whatever was asked: `Ephemera.pointer_focus` now holds while it waits. Mdow's opened picture gives its Close button
+the keyboard so.
 
 ## What an overlay covered has the keyboard again (`step.blood`, `routing/`)
 
@@ -524,7 +555,7 @@ and says so where it was changed:
 | `mac_shell_tests`, "macOS shell syncs NSWindow appearance" | **Test.** It asserts `set_glass` succeeds; glass behind a window is the Mac's (`CAP_GLASS`). | The test expects `set_glass` to answer what `CAP_GLASS` says. |
 
 Other fork-shaped expectations in the v0.0.25 tests: the two Style-size pins in `overscroll_tests` and
-`scale_xy_tests` say 464 bytes (the four pins match); `window_host_tests` expects the runner's
+`scale_xy_tests` say 480 bytes (the four pins match); `window_host_tests` expects the runner's
 `vec_lift_opt` in close/prune; `linux_shell_tests` expects the horizontal wheel on X11 buttons 6/7
 and omits the absent `a11y_linux.c` probes.
 

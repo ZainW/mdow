@@ -269,7 +269,7 @@ priv fn field(g: mdow.Shared, q: mdow.QuickOpen, p: look.Palette, n: u64, select
         plain: true, pad: ui.Insets { left: 8.0, right: 8.0 + trailing }, icon: .Some(kit.icons.SEARCH), width: 580.0, height: 30.75, ty: kit.sans(15.0, kit.REGULAR)
     }
     v.stack("query", ui.Box { pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 42.25, 600.0, 0.5), fill: p.line })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 42.25, 600.0, 0.5), edges: .Foot, fill: p.line })
         kit.text_edit_with(mut v, p.kit(), "quick-open-field", f, q.query, |move a| -> mdow.Msg { .QuickOpen(.Edit(move a)) }) { mut v =>
             v.describe(0, mdow.folder_search.spoken(q.query.text, chosen))
             v.on_key(.Escape, ui.Mods {}, .QuickOpen(.Close))
@@ -337,7 +337,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, q: mdow.QuickOpen, p: look.Palette, hei
         v.pointer_only()
         v.decorative()
         v.col("mid", ui.Box { h: .Fill, pad: ui.Insets { top: 72.0 }, align: .Center }) { mut v =>
-            let st = v.style(ui.Style { bg: .Some(p.elevated), radius, shadow_dy: 18.0, shadow_blur: 48.0, shadow_alpha: p.shadow.a })
+            let st = v.style(ui.Style { bg: .Some(p.elevated), radius, shadow_dy: 18.0, shadow_blur: 48.0, shadow_alpha: p.shadow.a, shadow_tint: p.shadow })
             v.col("quick-open", ui.Box { w: .Fixed(600.0), style: st }) { mut v =>
                 v.describe_dialog()
                 v.traits(ui.MODAL)

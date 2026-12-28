@@ -85,14 +85,16 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
     v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             node = v.scope_id()
+            // Scrolled by whole pixels: a row's own parts of a pixel are the same wherever it is, so
+            // nothing in it moves against the rest.
+            let gone = pt(l.heights.top(top) + within)
+            let nudge = v.style(ui.Style { offset_y: gone - to_pixel(gone, scale) })
             if !look.label.is_empty() { v.name(look.label) }
             if look.document { v.part(.Document) }
             for i in first..end {
-                let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under, zone, fresh, top: 0.0, view, scale }
-                // Drawn from a whole pixel, as the letters are, so a line under them stays one pixel.
+                let pen = kit.Pen { name: l.names[i], row: i, ink: look.ink, span, under: l.under, ringed: l.ringed, zone, fresh, top: 0.0, stands: (l.corner.x, l.corner.y + pt(l.heights.top(i))), view, scale }
                 let y = pt(l.heights.top(i) - l.heights.top(top) - within)
                 pen.top = y
-                let nudge = v.style(ui.Style { offset_y: to_pixel(y, scale) - y })
                 v.col_ix(l.names[i].to_u64(), ui.Box { w: .Fill, h: .Hug, style: nudge }) { mut v => row(mut v, mut pen, kept, i) }
                 for t in move pen.texts { texts.push(move t) }
                 for a in pen.across { across.push(a) }

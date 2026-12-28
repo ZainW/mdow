@@ -365,7 +365,7 @@ pub fn App.on_key(mut s: App, mut g: Shared, key: ui.KeyIn, mut tx: Tx) -> bool 
         return true
     }
     if key is .Escape {
-        if std.mem.take(mut s.zoomed) is .Some(z) { tx.focus_when_shown(z.id(), tx.focus_visible) }
+        if s.zoomed.is_some() { s.close_picture(mut tx) }
         else if s.sheet.is_some() { s.sheet = .None }
         else if s.quick_open.is_some() { s.quick_open = .None }
         else if s.themes.is_some() { s.close_themes(mut tx) }

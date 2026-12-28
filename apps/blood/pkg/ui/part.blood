@@ -38,6 +38,8 @@ pub enum Part {
     Progress
     Radio
     Radiogroup
+    /// A named part of what is read, like what a disclosure opened.
+    Region
     Row
     Search
     Separator

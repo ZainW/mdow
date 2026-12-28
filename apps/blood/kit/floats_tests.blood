@@ -44,7 +44,7 @@ fn deck_draw(s: Deck, mut v: ui.View<DeckMsg>) {
         let items = deck_items()
         kit.menu(mut v, p, "menu", "Diff layout", s.menu, items, 0.0) { a => DeckMsg.Menu(a) }
         kit.toasts(mut v, p, s.toasts)
-        if v.now_ns >= s.tips.show_ns { kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.line, radius: 5.0, shadow: 0.1 }, s.tips) }
+        if v.now_ns >= s.tips.show_ns { kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.line, radius: 5.0, shadow: p.shadow }, s.tips) }
     }
 }
 

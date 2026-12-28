@@ -52,7 +52,7 @@ priv fn role_of(role: ui.engine.Role) -> str {
 /// The role `v.part` gave, for the kinds the toolkit has no role for. Those Rust's tree doesn't
 /// tell apart keep the toolkit's.
 priv fn said_role(part: ui.Part) -> Option<str> {
-    if part is .Plain | .Alert | .Complementary | .Log | .Progress | .Search | .Status | .Textbox { return .None }
+    if part is .Plain | .Alert | .Log | .Progress | .Textbox { return .None }
     .Some(part.name().clone())
 }
 
@@ -121,6 +121,9 @@ fn tree(r: Rig, scale: f64) -> Tree {
         } else if role == "text" && !description.is_empty() {
             // The whole of a line that's drawn cut.
             text = description.clone()
+        } else if role == "textbox" {
+            // What is typed in it is its value.
+            text = std.mem.replace(mut description, "")
         } else if role == "group" && label.is_empty() && !description.is_empty() {
             // A paragraph is painted, not a node of text: its words are its description.
             role = "text"
@@ -146,6 +149,13 @@ fn tree(r: Rig, scale: f64) -> Tree {
         })
     }
     out
+}
+
+/// Sets the scale of a window with no screen, which only opens at 1 or 2.
+@target(os: "linux")
+pub shareable extern service Offscreen {
+    /// Draws at `next_milli` thousandths from the next frame on. What it answers is the painter's tests'.
+    fn scale(host: u64, next_milli: u64) -> u64 = "blood_ui_paint_apart"
 }
 
 /// How many frames a capture waits for pictures and formulas: each runs the work the last asked for.
@@ -175,9 +185,12 @@ priv fn play_due(mut r: Rig, events: [Timed], mut next: u64, now: u64) needs { u
 
 /// Draws the window as `opt` asks, playing its script, and writes what it asks for.
 fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, Work } fails { Invalid, std.sys.IoError } {
-    let scale: ui.BackingScale = if opt.scale == 1.0 { .Scale1x } else if opt.scale == 2.0 { .Retina2x }
-        else { fail Invalid { message: "A capture is drawn at --scale 1 or 2." } }
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, Work, Offscreen } fails { Invalid, std.sys.IoError } {
+    let between = opt.scale != 1.0 && opt.scale != 2.0
+    if between && (!(std.os.target() is .Linux) || !(opt.scale >= 1.0 && opt.scale <= 3.0)) {
+        fail Invalid { message: if std.os.target() is .Linux { "A capture is drawn at a --scale from 1 to 3." } else { "A capture is drawn at --scale 1 or 2." } }
+    }
+    let scale: ui.BackingScale = if opt.scale == 1.0 { .Scale1x } else { .Retina2x }
     let (w, h) = opt.size ?? WINDOW
     if w.to_f64() * h.to_f64() * opt.scale * opt.scale > 67_108_864.0 {
         fail Invalid { message: "The capture is too large: use a smaller --size or --scale." }
@@ -195,6 +208,7 @@ fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
     defer r.close()
     if opt.still { r.keep_still() }
     if !r.sh.is_open() { fail Invalid { message: "Couldn’t open an offscreen window." } }
+    if std.os.target() is .Linux { if between { let _ = Offscreen.scale(r.sh.core.host_handle(), std.f64.round(opt.scale * 1000.0).to_u64()) } }
     if !opt.scene.is_empty() {
         let sample = companion.Sample.from_env()
         let known = r.update { mut g, mut s, mut tx =>
