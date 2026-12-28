@@ -253,10 +253,10 @@ fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: ki
                 let it = items[ix]
                 if it.rule {
                     v.col_ix(ix, ui.Box { h: .Fixed(MENU_RULE), justify: .Center }) { mut v =>
-                        v.decorative()
                         // From edge to edge of the card, past its padding.
                         let line = v.style(ui.Style { bg: .Some(on(p.text, 0.08, p.elevated)), offset_x: -MENU_PAD })
                         v.rect("l", ui.Box { w: .Fixed(w), h: .Fixed(1.0), style: line })
+                        v.part(.Separator)
                     }
                     continue
                 }

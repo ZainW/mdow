@@ -305,6 +305,8 @@ priv fn model_button(s: mdow.App, m: Model, width: f32, p: look.Palette, mut v: 
         v.part(.Combobox)
         v.traits(ui.OPENS | ui.FOLDS)
         kit.line(mut v, "t", kit.fit_end(mut v, m.label, named, left), named, ink, .Fixed(std.num.max<f32>(left, 0.0)))
+        // The whole of it, where it's cut.
+        v.describe(0u8, m.label)
         if m.effort is .Some(e) {
             v.spacer("gap", .Fixed(5.0), .Fixed(1.0))
             kit.label(mut v, "effort", e, quiet, p.tertiary)
