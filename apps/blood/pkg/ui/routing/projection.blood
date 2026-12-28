@@ -415,10 +415,10 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
     let restoring = motion.morph.pending && !(motion.pref is .Instant)
     // Read each property global and the few styled ids once so a frame
     // with only colour transitions does not probe every node for every lane.
-    let has_x = false
-    let has_y = false
-    let has_scale = false
-    let has_alpha = false
+    let has_x = restoring
+    let has_y = restoring
+    let has_scale = restoring
+    let has_alpha = restoring
     let has_surface = false
     let surface_overflow = false
     let surface_n = 0u64
@@ -721,8 +721,8 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
         let goes_with: ui.Transition = if motion.feel.together && p_node != ui.NO_NODE { shown.style[p_node.to_u64()].transition } else { .Inherit }
         let has_pad = decl.pad[i].specified
         let styled = false
-        if motion.styling && has_surface {
-            if surface_overflow { styled = true } else {
+        if motion.styling && (restoring || has_surface) {
+            if restoring || surface_overflow { styled = true } else {
                 for k in 0..surface_n { if surface_ids[k] == id { styled = true; break } }
             }
         }

@@ -316,7 +316,7 @@ fn Tracks.style_change(mut t: Tracks, id: ui.Id, old: ui.Style, next: ui.Style, 
     if returning || old.opacity != next.opacity || (has_any && slot(t, id, .Alpha) < t.items.len()) {
         t.toward(id, .Alpha, ui.clamp01(old.opacity), 0.0, ui.clamp01(next.opacity), now, next.transition)
     }
-    if old.radius != next.radius || old.border_w != next.border_w || old.bg != next.bg {
+    if t.styling || old.radius != next.radius || old.border_w != next.border_w || old.bg != next.bg {
         let still = ui.handoff.StyleTarget { alpha: 0.0 }
         t.surface_to(id, style_target(old), still, next, now)
     }
