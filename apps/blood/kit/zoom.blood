@@ -1,6 +1,8 @@
 namespace kit
 
 pub const IMAGE_ZOOM_KEY: str = "image-preview"
+/// Its Close button, which takes the keyboard when it opens.
+pub const IMAGE_ZOOM_CLOSE: str = "image-preview-close"
 
 @derive(Copy, Eq)
 pub struct ZoomView { pub scale: f32 = 1.0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
@@ -200,8 +202,8 @@ priv fn zoom_input(e: ui.InputEvent, vp: ui.Size, b: ZoomBounds) -> Option<ZoomK
     }
 }
 
-/// Draws the full-window overlay. Install it last in the root stack and focus its stable key
-/// when opening; the app handles `Close`, `Previous`, and `Next`.
+/// Draws the full-window overlay. Install it last in the root stack and focus
+/// `IMAGE_ZOOM_CLOSE` when opening; the app handles `Close`, `Previous`, and `Next`.
 pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key: str, label: str, image: ui.ImageId,
     natural: ui.Size, z: ImageZoom, reduced: bool, tips: kit.Tips, tell: |move kit.TipAct| -> Msg, wrap: ZoomAct -> Msg) {
     let vp = ui.Size { w: v.width(), h: v.height() }
@@ -280,7 +282,7 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
                     v.decorative()
                     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0, 0.0, 1.0, 16.0), fill: p.line })
                 }
-                bar_button(mut v, p, "image-preview-close", "Close", kit.glyphs.CLOSE, wrap(act))
+                bar_button(mut v, p, IMAGE_ZOOM_CLOSE, "Close", kit.glyphs.CLOSE, wrap(act))
             }
             v.on_input { move ev => if ev.kind is .Down { .. } { .Take } else { .Pass } }
         }

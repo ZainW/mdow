@@ -93,12 +93,13 @@ priv const STAYS: f64 = 0.15
 pub fn App.open_picture(mut s: App, z: reader.Zoomed, mut tx: Tx) {
     s.picture_stays = .Some(tx.now + STAYS)
     mdow.zoom.show(mut s, z)
-    tx.focus(kit.IMAGE_ZOOM_KEY, tx.focus_visible)
+    s.picture_ringed = tx.focus_visible
+    tx.focus(kit.IMAGE_ZOOM_CLOSE, s.picture_ringed)
 }
 
 /// Puts the open picture back in its page, and the keyboard on it there.
 pub fn App.close_picture(mut s: App, mut tx: Tx) {
-    if std.mem.take(mut s.zoomed) is .Some(z) { tx.focus_when_shown(z.id(), tx.focus_visible) }
+    if std.mem.take(mut s.zoomed) is .Some(z) { tx.focus_when_shown(z.id(), s.picture_ringed) }
 }
 
 /// Closes the picture whose document went away or changed under it, and shows the one ← or → went

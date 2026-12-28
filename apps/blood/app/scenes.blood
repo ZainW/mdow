@@ -107,7 +107,10 @@ pub fn apply(name: str, theme: str, mut g: mdow.Shared, mut s: mdow.App, mut tx:
         }
         "companion" => s.companion.open = true
         "companion-demo" => s.companion.demo()
-        "image-zoom" => s.zoomed = mdow.zoom.first(s, s.here().id)
+        "image-zoom" => {
+            s.zoomed = mdow.zoom.first(s, s.here().id)
+            tx.focus(kit.IMAGE_ZOOM_CLOSE, false)
+        }
         _ => return false
     }
     true
