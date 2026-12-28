@@ -272,6 +272,8 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
                 if c.folding is .Some((at, left)) && at == id { seen = left }
                 if shown {
                     v.col("body", folds) { mut v => blocks(c, mut pen, mut n, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v) }
+                    v.part(.Region)
+                    v.name(reader.inline.plain(summary))
                 } else if seen > 0.0 {
                     v.stack("gone", ui.Box { w: .Fixed(width), h: .Fixed(0.0) }) { mut v =>
                         // The page no longer has these texts, so what's drawn here counts for nothing.

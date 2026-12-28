@@ -350,7 +350,7 @@ priv fn swatches(mut v: ui.View<mdow.Msg>, s: mdow.App, p: look.Palette, dark: b
     let shifted = v.style(ui.Style { offset_x: -4.0 })
     v.col("${side(dark)}-themes", ui.Box { gap: 4.0, style: shifted }) { mut v =>
         kit.say(mut v, if dark { "Dark themes" } else { "Light themes" }, 0, "")
-        v.part(.Radiogroup)
+        v.part(.Region)
         for row in 0..((n + cols - 1) / cols) {
             v.row_ix(row, ui.Box { gap: 4.0 }) { mut v =>
                 for i in (row * cols)..std.num.min(n, (row + 1) * cols) {
