@@ -2,6 +2,8 @@ namespace kit
 
 pub struct Toasts {
     pub text: str = ""
+    /// What it said last, to go out with.
+    priv said: str = ""
     priv until: u64 = 0
     priv hidden: Option<u64> = .None
 }
@@ -14,6 +16,7 @@ pub enum ToastAct { Page { visible: bool, now: u64 }, Dismiss }
 /// A new message replaces the old one. If the window is hidden, its timer starts on return.
 pub fn Toasts.show(mut t: Toasts, text: str, seconds: f64, now: u64) {
     t.text = text.clone()
+    t.said = text.clone()
     t.until = now.saturating_add((seconds * 1_000_000_000.0).to_u64())
     if t.hidden.is_some() { t.hidden = .Some(now) }
 }
@@ -37,18 +40,21 @@ pub fn Toasts.apply(mut t: Toasts, act: ToastAct) {
     }
 }
 
+/// How the toast rises into place and sinks out of it.
+priv const TOAST_RISE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.25, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.18, bounce: 0.0 } }
+
 /// The toast is inert, centred 28 points from the bottom of the window.
 pub fn toasts<Msg>(mut v: ui.View<Msg>, p: Pal, t: Toasts) {
-    if t.text.is_empty() { return }
-    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let up = v.spring("toast-up", if t.text.is_empty() { 0.0 } else { 1.0 }, TOAST_RISE)
+    if t.text.is_empty() && !(up > 0.0) { return }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, opacity: up, offset_y: 8.0 * (1.0 - up) })
     v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 28.0 }, style: layer }) { mut v =>
         let st = v.style(ui.Style {
             bg: .Some(p.elevated), border: .Some(p.line), border_w: 1.0, radius: 8.0,
-            shadow_dy: 6.0, shadow_blur: 20.0, shadow_alpha: if p.dark { 0.40 } else { 0.14 },
-            fade_enter: true, fade_exit: true, enter_dy: 8.0, animate: true
+            shadow_dy: 6.0, shadow_blur: 20.0, shadow_alpha: if p.dark { 0.40 } else { 0.14 }
         })
         v.row("toast-text", ui.Box { w: .Hug, pad: ui.Insets.xy(14.0, 8.0), style: st }) { mut v =>
-            kit.label(mut v, "words", t.text, kit.sans(12.5, kit.MEDIUM), p.text)
+            kit.label(mut v, "words", if t.text.is_empty() { t.said } else { t.text }, kit.sans(12.5, kit.MEDIUM), p.text)
         }
     }
 }

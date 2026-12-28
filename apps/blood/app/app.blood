@@ -52,6 +52,14 @@ pub struct Tab {
     pub split: f32 = 0.5
 }
 
+/// A closed tab, still fading out of the strip.
+pub struct GoneTab {
+    pub item: kit.TabItem
+    /// How many tabs are before it.
+    pub at: u64
+    until: f64
+}
+
 /// The index of the pane with the keyboard.
 fn Tab.focused(t: Tab) -> u64 { std.num.min(t.focus, t.panes.len() - 1) }
 pub fn Tab.pane(t: Tab) -> view Pane from { t } { t.panes[t.focused()] }
@@ -219,6 +227,8 @@ pub struct App {
     pub tabs: Vec<Tab> = []
     pub active: u64 = 0
     pub tab_drag: kit.TabDrag = kit.TabDrag.new()
+    /// Tabs that have just closed, by where they were.
+    pub gone_tabs: Vec<GoneTab> = []
     pub prefs: data.prefs.Prefs
     prefs_revision: u64
     /// The fonts for reading the window has been given, which start as the kit starts them.
@@ -261,6 +271,10 @@ pub struct App {
     /// Someone looks at it: it has the focus, or it's drawn for a test or a capture.
     pub watched: bool = false
     pub popup: Option<mdow.popups.Popup> = .None
+    /// Which of what floats the last frame had.
+    pub fading: mdow.frame.Fading = mdow.frame.Fading {}
+    /// Turned over when the keys bring or send what stands beside the card, which then doesn't glide.
+    pub cut: bool = false
     /// The picture open large, and how far it's zoomed and panned.
     pub zoomed: Option<reader.Zoomed> = .None
     /// The picture ← or → went to, while it loads.
@@ -490,6 +504,8 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     s.toasts.apply(.Page { visible: s.watched, now: nanoseconds(now) })
     if s.toasts.poll(nanoseconds(now)) { changed = true }
     if s.toasts.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
+    s.gone_tabs.retain { t => t.until > now }
+    for t in s.gone_tabs { tx.wake_at(t.until) }
     if std.mem.replace(mut s.reveal_find, false) { s.reveal_match() }
     if s.sync_derived(g, mut tx) { changed = true }
     // The main window's tabs come back at the next launch.

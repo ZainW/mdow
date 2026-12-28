@@ -41,6 +41,9 @@ priv fn App.close_themes(mut s: App, mut tx: Tx) {
     if s.themes.is_some() { s.themes = .None; tx.blur() }
 }
 
+/// What the keys ask for beside the card is there at once: only a press has it glide.
+priv fn App.cut_for_keys(mut s: App, tx: Tx) { if !tx.pressed || tx.focus_visible { s.cut = !s.cut } }
+
 pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std.sys.Fs } {
     if s.panel.is_some() {
         match move cmd {
@@ -86,7 +89,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             else if s.sheet.is_some() { s.sheet = .None }
             else if s.quick_open.is_some() { s.quick_open = .None }
             else if s.themes.is_some() { s.close_themes(mut tx) }
-            else { s.close_tab(s.active, mut tx) }
+            else { s.close_tab(g, s.active, mut tx) }
         }
         .CloseWindow => tx.close_window()
         .Quit => {
@@ -131,6 +134,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             let selected = data.space.trim(s.selection.text())
             if !selected.is_empty() && !selected.contains("\n") { s.search_query.replace_text(selected) }
             s.focus_folder_search()
+            s.cut_for_keys(tx)
         }
         .FindNext => {
             if s.find.is_none() { s.start_find(mut tx) }
@@ -148,9 +152,12 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
                 s.find_changed()
             }
         }
-        .ToggleSidebar => if !s.make_room_for_sidebar() {
-            s.prefs = g.prefs.update { mut p => p.sidebar_open = !p.sidebar_open }
-            let _ = s.make_room_for_sidebar()
+        .ToggleSidebar => {
+            if !s.make_room_for_sidebar() {
+                s.prefs = g.prefs.update { mut p => p.sidebar_open = !p.sidebar_open }
+                let _ = s.make_room_for_sidebar()
+            }
+            s.cut_for_keys(tx)
         }
         .Sidebar(mode) => {
             let shown = s.sidebar_shown()
@@ -163,11 +170,13 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             }
             let _ = s.make_room_for_sidebar()
             if mode == .Search && s.prefs.sidebar_open { s.focus_folder_search() }
+            s.cut_for_keys(tx)
         }
         .ToggleCompanion => {
             let path: Option<str> = if s.here().path() is .Some(p) { .Some(p.to_owned()) } else { .None }
             let folder = s.tab().folder.clone()
             s.companion.toggle(s.prefs, path, folder)
+            s.cut_for_keys(tx)
         }
         .ToggleSplit => {
             let id = s.id()
@@ -327,6 +336,7 @@ pub fn App.leave_find(mut s: App, mut tx: Tx) {
 pub fn App.on_key(mut s: App, mut g: Shared, key: ui.KeyIn, mut tx: Tx) -> bool needs { std.sys.Fs } {
     let mods = mdow.menu.chord_mods(tx.mods)
     let plain = !mods.shift && !mods.opt && !mods.ctrl
+    s.caret.since = tx.now
     if key is .Char { ch: 'a' } && mods.cmd && plain && !s.covered() { return mdow.companion_view.select_all(mut s) || s.select_all() }
     // A field with the keyboard has copied what's selected in it already.
     if key is .Char { ch: 'c' | 'x' } && mods.cmd && plain && !s.covered() && !s.selection.text().is_empty() {

@@ -248,7 +248,8 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
     v.on_input { move e =>
         match e.kind {
             .Down { button, clicks } => {
-                if button is .Right { return if l.menu_at(e) is .Some(menu) { ui.Reply.Send(send(menu)) } else { ui.Reply.Pass } }
+                // Its menu opens as the button comes up, as Rune's do.
+                if button is .Right { return if l.menu_at(e).is_some() { ui.Reply.Take } else { ui.Reply.Pass } }
                 if !(button is .Left) { return ui.Reply.Pass }
                 let grain = if clicks == 0u32 { 1u32 } else { (clicks - 1u32) % 3u32 + 1u32 }
                 if !l.starts_at(e.x, e.y, grain, look.from_gaps) { return ui.Reply.Send(send(.Selection(.Clear))) }
@@ -266,6 +267,7 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 let zone = l.zone_named(e.x, e.y)
                 if what == l.under && row == l.over && zone == l.zone { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what, row, zone, at: l.link_box(what, e) }))) }
             }
+            .Up { button: .Right } => if l.menu_at(e) is .Some(menu) { ui.Reply.Send(send(menu)) } else { ui.Reply.Pass }
             .Up { button: _ } => ui.Reply.Send(send(.Selection(.Release)))
             .Cancel => ui.Reply.Send(send(.Selection(.Release)))
             .Leave => {
@@ -322,9 +324,9 @@ pub fn key_act(key: ui.KeyIn, mods: ui.Mods, now: u64) -> Option<kit.RowsAct> {
     match key {
         .Down => .Some(.Key { views: 0.0, points: LINE, now })
         .Up => .Some(.Key { views: 0.0, points: -LINE, now })
-        .PageDown => .Some(.Key { views: PAGE, points: 0.0, now })
-        .PageUp => .Some(.Key { views: -PAGE, points: 0.0, now })
-        .Space => .Some(.Key { views: if mods.shift { -PAGE } else { PAGE }, points: 0.0, now })
+        .PageDown => .Some(.Key { views: KEY_PAGE, points: 0.0, now })
+        .PageUp => .Some(.Key { views: -KEY_PAGE, points: 0.0, now })
+        .Space => .Some(.Key { views: if mods.shift { -KEY_PAGE } else { KEY_PAGE }, points: 0.0, now })
         .Home => .Some(.Top)
         .End => .Some(.End)
         _ => .None
@@ -358,9 +360,10 @@ fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move ki
         v.on_input { move e =>
             match e.kind {
                 .Down { button, clicks: _ } => if button is .Left { ui.Reply.Send(send(.Rows(.Bar { y: e.y, press: true, now: e.time_ns }))) }
-                    else if button is .Right && l.menu_at(e) is .Some(menu) { ui.Reply.Send(send(menu)) } else { ui.Reply.Pass }
+                    else if button is .Right && l.menu_at(e).is_some() { ui.Reply.Take } else { ui.Reply.Pass }
                 .Move => if l.bar.held || l.bar.paging != 0.0 { ui.Reply.Send(send(.Rows(.Bar { y: e.y, press: false, now: e.time_ns }))) }
                     else if !l.bar.over { ui.Reply.Send(send(.Rows(.BarOver { over: true }))) } else { ui.Reply.Pass }
+                .Up { button: .Right } => if l.menu_at(e) is .Some(menu) { ui.Reply.Send(send(menu)) } else { ui.Reply.Pass }
                 .Up { button: _ } => ui.Reply.Send(send(.Rows(.BarRelease)))
                 .Cancel => ui.Reply.Send(send(.Rows(.BarRelease)))
                 .Leave => ui.Reply.Send(send(.Rows(.BarOver { over: false })))

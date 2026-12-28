@@ -177,8 +177,10 @@ pub enum RowsAct {
 
 /// Where rows that only touch the view's top edge stop counting as read.
 priv const TOUCHING: f32 = 2.0
-/// How much of the view a Page Down moves.
+/// How much of the view a press on the bar's track moves.
 priv const PAGE: f32 = 0.875
+/// How much of it a Page Down does.
+priv const KEY_PAGE: f32 = 0.9
 priv const LINE: f32 = 40.0
 /// Rune's notch of a wheel on Linux is 120 points; the host's is 36.
 priv const NOTCH: f32 = 120.0 / 36.0
@@ -269,7 +271,12 @@ fn Rows.put(mut l: kit.Rows, y: i64) {
 /// Holds the page where `a` says.
 pub fn Rows.scroll_to_anchor(mut l: kit.Rows, a: kit.Anchor) { l.want(.To(a)) }
 /// Puts row `name`'s top `offset` points under the top of the view.
-pub fn Rows.scroll_to(mut l: kit.Rows, name: u32, offset: f64) { l.want(.To(kit.Anchor { name, offset })) }
+pub fn Rows.scroll_to(mut l: kit.Rows, name: u32, offset: f64) {
+    l.want(.To(kit.Anchor { name, offset }))
+    // Going somewhere shows the bar, as the wheel does.
+    let to = l.spot(l.view)
+    if l.heights.top(to.0) + to.1 != l.at() { l.bar.stirred = true }
+}
 /// Glides to where row `name` is in the middle of the view.
 pub fn Rows.scroll_center(mut l: kit.Rows, name: u32) { l.glide_to(.Center(name)) }
 /// Glides to where the current find match in row `name` is in the middle of the view.
@@ -302,7 +309,7 @@ pub fn Rows.reset(mut l: kit.Rows) {
     l = kit.Rows { view, node, epoch }
 }
 
-/// Eases the page `points` down (up below zero), as a key or a notch of the wheel does. Another
+/// Eases the page `points` down (up below zero), as a notch of the wheel does. Another
 /// before it's done adds to it. False when the page is at that end. `now` is the window's clock in
 /// seconds.
 pub fn Rows.scroll_by(mut l: kit.Rows, points: f32, now: f64) -> bool {
@@ -332,7 +339,9 @@ pub fn Rows.step_by(mut l: kit.Rows, points: f32) -> bool {
     let was = l.at()
     l.want(.None)
     l.put(was + units(points))
-    l.at() != was
+    if l.at() == was { return false }
+    l.bar.stirred = true
+    true
 }
 
 /// Scrolls `distance` points at an even speed over `seconds`: how a script times the frames of a
@@ -507,7 +516,8 @@ fn Rows.highlight_in(l: kit.Rows, name: u32) -> Option<(f32, f32)> {
 /// Carries out what the pointer, a key or a frame sent.
 pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
     if act is .Bar { .. } || act is .BarOver { .. } || act is .BarRelease { l.bar.stirred = true }
-    let scrolls = act is .Wheel { .. } || act is .Key { .. } || act is .Top || act is .End
+    // An arrow key shows it as the wheel does, and the keys that go further don't: that's Rune's way.
+    let scrolls = match act { .Wheel { .. } => true, .Key { views, .. } => views == 0.0, _ => false }
     let was = l.at()
     l.carry_out(move act)
     // At an end of the page there was nowhere to go.
@@ -522,7 +532,13 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
             l.ease = .None
             l.put(l.at() + units(dy))
         } else { let _ = l.scroll_by(dy * NOTCH, now.to_f64() / 1.0e9) }
-        .Key { views, points, now } => { let _ = l.scroll_by(views * l.view + points, now.to_f64() / 1.0e9) }
+        // The keys go there at once: only a notch of the wheel glides.
+        .Key { views, points, now: _ } => {
+            l.ask = .None
+            l.moves += 1
+            l.ease = .None
+            l.put(l.at() + units(views * l.view + points))
+        }
         .Top => l.scroll_top()
         .End => l.scroll_end()
         .Drawn { epoch, rows, node, texts, across, zones, grids, current } => {
@@ -638,7 +654,7 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
             if l.move_across(a.name, a.index, into_view(at.x - part.x, at.w, part.w)) { again = true }
         }
     }
-    if w.preference() is .Instant {
+    if !(w.preference() is .Full) {
         l.arrive()
         if l.ease is .Some(e) { l.ease = .Some(kit.Ease { secs: 0.001, ..e }) }
     }

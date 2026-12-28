@@ -182,7 +182,7 @@ priv fn Desk.obey(mut d: Desk, window: u64, move m: Msg, mut r: ui.app.Runner<u6
 }
 
 /// The fields a window can have, and what its edges are called.
-priv fn typed() -> Vec<str> { ["find-bar/bar/query/edit/f", "companion-input", "files-filter/f", "search-field/f", "quick-open-field/f", "themes-field/f", "companion-pick-search/f", "notion-token/f"].to_vec() }
+priv fn typed() -> Vec<str> { [mdow.frame.FIND_FIELD, "companion-input", "files-filter/f", "search-field/f", "quick-open-field/f", "themes-field/f", "companion-pick-search/f", "notion-token/f"].to_vec() }
 priv fn edges() -> Vec<str> { ["sidebar-resize", "companion-resize", "split-handle"].to_vec() }
 
 /// Which of `keys` the element `node` is.
@@ -197,7 +197,7 @@ priv fn key_of(mut r: ui.app.Runner<u64, Event>, window: u64, node: u64, keys: [
 
 /// The message that does `kind` to the words of the field called `key`.
 priv fn edit(s: App, key: str, kind: |str| -> kit.EditKind) -> Option<Msg> {
-    if key == "find-bar/bar/query/edit/f" && s.find is .Some(f) { return .Some(.Frame(.FindEdit(kit.EditAct.of(f.query, kind(f.query.text))))) }
+    if key == mdow.frame.FIND_FIELD && s.find is .Some(f) { return .Some(.Frame(.FindEdit(kit.EditAct.of(f.query, kind(f.query.text))))) }
     if key == "companion-input" { let e: view kit.TextEdit = s.companion_panel.input; return .Some(.Companion(.Compose(.Edit(kit.EditAct.of(e, kind(e.text)))))) }
     if key == "files-filter/f" { return .Some(.Sidebar(.Edit(kit.EditAct.of(s.files_filter, kind(s.files_filter.text))))) }
     if key == "search-field/f" { return .Some(.Search(.Edit(kit.EditAct.of(s.search_query, kind(s.search_query.text))))) }

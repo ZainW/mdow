@@ -143,7 +143,7 @@ priv fn title(sheet: mdow.Sheet) -> str { if sheet == .Settings { "Settings" } e
 pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {
     let h = std.num.clamp(height - 160.0, 240.0, 600.0) + 48.0
     let dim = p.scrim(if p.dark { 0.35 } else { 0.12 })
-    let layer = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(dim) })
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(dim), ..mdow.frame.fading(s.fading.sheet) })
     v.stack("sheet-layer", ui.Box { h: .Fill, style: layer }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Sheets(.Close))
         v.rect("scrim", ui.Box { h: .Fill })

@@ -231,7 +231,7 @@ pub fn App.select_tab(mut s: App, i: u64) {
     }
 }
 
-pub fn App.close_tab(mut s: App, i: u64, mut tx: Tx) {
+pub fn App.close_tab(mut s: App, g: Shared, i: u64, mut tx: Tx) {
     if i >= s.tabs.len() { return }
     if s.tabs.len() == 1 {
         if s.tabs[0].pane().doc.is_none() { tx.close_window(); return }
@@ -239,6 +239,12 @@ pub fn App.close_tab(mut s: App, i: u64, mut tx: Tx) {
         s.tabs = []
         let _ = s.add_tab()
     } else {
+        let face: kit.TabFace = if i == s.active { .Front } else if s.tab_drag.width_lock.is_some() { .Under } else { .Plain }
+        let item = kit.TabItem { gone: .Some(face), ..mdow.frame.tab_item(g, s.tabs[i]) }
+        for g in mut s.gone_tabs { if g.at > i { g.at -= 1 } }
+        // Drawn in the order they stood.
+        let place = s.gone_tabs.find_index({ g => g.at >= i }) ?? s.gone_tabs.len()
+        let _ = try s.gone_tabs.insert(place, GoneTab { item: move item, at: i, until: s.clock + 0.6 })
         let _ = try s.tabs.remove(i)
         if s.active > i || s.active >= s.tabs.len() { s.active = if s.active > 0 { s.active - 1 } else { 0 } }
     }

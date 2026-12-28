@@ -94,6 +94,7 @@ pub fn drawn(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -
         if rows is .Some(r) && s.rows_visible(g, id, r) { again = true }
     }
     if mdow.companion_view.drawn(mut s, mut w) { again = true }
+    if mdow.frame.drawn(mut s) { again = true }
     again
 }
 
