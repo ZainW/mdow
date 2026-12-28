@@ -333,6 +333,8 @@ pub fn drawn(g: mdow.Shared, mut s: mdow.App) -> bool {
     let now = Fading { sheet: s.sheet.is_some(), wears: .Some(s.palette(g).id) }
     let again = now != s.fading
     s.fading = now
+    let open = s.zoomed.is_some()
+    if std.mem.replace(mut s.picture_zoom.came, open) != open { again = true }
     again
 }
 
@@ -412,8 +414,13 @@ priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
         // The clip is on a box inside: on the card itself it would cut the card's shadow off.
         v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true, radius: p.radius }) }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
             let tab: view mdow.Tab = s.tab()
-            let halves = appears(g, mut v, "halves", tab.panes.len() > 1)
-            if tab.panes.len() < 2 { pane(g, s, 0, size, p, pal, mut v) } else {
+            let two = tab.panes.len() > 1
+            let seen = v.spring("halves", if two { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+            let halves = if g.reduced_motion { v.style(ENTERS) } else { v.style(ui.Style { opacity: std.num.max<f32>(seen, 0.01) }) }
+            if !two {
+                if s.gone_split is .Some(h) && h.stayed == tab.panes[0].id && seen > 0.0 { gone_halves(g, s, h, size, p, halves, mut v) }
+                pane(g, s, 0, size, p, pal, mut v)
+            } else {
                 let limits = kit.split_limits(size.w, PANE_MIN, PANE_MIN)
                 let at = std.num.clamp(tab.split, limits.min, limits.max)
                 // Less the 1 point divider between them.
@@ -424,6 +431,57 @@ priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
                 }
             }
         } }
+    }
+}
+
+/// The two halves of a Split View that has closed, under the page that takes their place. They fade
+/// out as they were, and take no more presses.
+priv fn gone_halves(g: mdow.Shared, s: mdow.App, h: mdow.GoneSplit, size: ui.Size, p: look.Palette, style: ui.StyleId, mut v: ui.View<mdow.Msg>) {
+    let limits = kit.split_limits(size.w, PANE_MIN, PANE_MIN)
+    let first = (size.w - 1.0) * std.num.clamp(h.split, limits.min, limits.max)
+    v.row("gone-halves", ui.Box { w: .Fill, h: .Fill, style }) { mut v =>
+        for i in 0u64..2u64 {
+            if i == 1 { v.rect("between", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(p.line) }) }) }
+            let here: view mdow.Pane = if i == 0 { s.tab().panes[0] } else { h.other }
+            let half = ui.Size { w: if i == 0 { first } else { size.w - 1.0 - first }, h: size.h }
+            v.stack_ix(i, ui.Box { w: .Fixed(half.w), h: .Fill }) { mut v =>
+                if here.doc is .Some(d) && !d.html { page(g, s, here, if i == 0 { h.list } else { here.list }, GONE + i, half, p, mut v) }
+                if i == h.focus { focused_line(p, mut v) }
+            }
+        }
+    }
+    v.decorative()
+    v.rect("gone-cover", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: true }) })
+    v.decorative()
+}
+
+/// The panes of a closed Split View: no pane has their numbers, so what they say goes nowhere.
+priv const GONE: u64 = 1u64 << 62
+
+/// The line over the pane with the keyboard.
+priv fn focused_line(p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let line = v.style(ui.Style { bg: .Some(p.accent) })
+    v.col("focused", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: p.radius, right: p.radius, top: 1.0 } }) { mut v =>
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed(2.0), style: line })
+        v.decorative()
+    }
+}
+
+/// The document in `here` as pane `id` shows it, scrolled as `list` is.
+priv fn page(g: mdow.Shared, s: mdow.App, here: mdow.Pane, list: kit.Rows, id: u64, size: ui.Size, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let .Some(d) = here.doc else { return }
+    let none: Vec<reader.Match> = []
+    let shown = reader.Page {
+        pane: id, width: size.w, height: size.h, prefs: s.prefs, style: s.read_style()
+        list, selection: s.selection, media: s.media, tips: s.tips
+        matches: matches(s, id, none)
+        current: if s.find is .Some(f) && f.pane == id { f.current } else { .None }
+        copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }
+        zoomed: if s.zoomed is .Some(z) && z.pane == id && !(g.reduced_motion && s.picture_stays.is_some()) { .Some((z.row, z.index)) } else { .None }
+    }
+    v.scope("doc", |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
+        if d.error is .Some(kind) { mdow.pages.unreadable(g, d, here.notion_title, kind, shown, p, mut v) }
+        else { reader.document(d, shown, p, mut v) }
     }
 }
 
@@ -447,28 +505,10 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
             v.col("web", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: if finding { 56.0 } else { 0.0 } } }) { mut v =>
                 v.surface("page", id.to_u32(), .Fill, .Fill)
             }
-        } else if here.doc is .Some(d) {
-            let none: Vec<reader.Match> = []
-            let page = reader.Page {
-                pane: id, width: size.w, height: size.h, prefs: s.prefs, style: s.read_style()
-                list: here.list, selection: s.selection, media: s.media, tips: s.tips
-                matches: matches(s, id, none)
-                current: if s.find is .Some(f) && f.pane == id { f.current } else { .None }
-                copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }
-                zoomed: if s.zoomed is .Some(z) && z.pane == id { .Some((z.row, z.index)) } else { .None }
-            }
-            v.scope("doc", |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
-                if d.error is .Some(kind) { mdow.pages.unreadable(g, d, here.notion_title, kind, page, p, mut v) }
-                else { reader.document(d, page, p, mut v) }
-            }
+        } else if here.doc.is_some() {
+            page(g, s, here, here.list, id, size, p, mut v)
         } else { mdow.welcome.view(g, s, p, size.h, mut v) }
-        if tab.panes.len() > 1 && i == tab.focused() {
-            let line = v.style(ui.Style { bg: .Some(p.accent) })
-            v.col("focused", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: p.radius, right: p.radius, top: 1.0 } }) { mut v =>
-                v.rect("line", ui.Box { w: .Fill, h: .Fixed(2.0), style: line })
-                v.decorative()
-            }
-        }
+        if tab.panes.len() > 1 && i == tab.focused() { focused_line(p, mut v) }
         let finding = s.find is .Some(f) && f.pane == id
         let words = appears(g, mut v, "finds", finding)
         if s.find is .Some(f) && finding { find_bar(f, size.w, s.tips, p, pal, words, mut v) }

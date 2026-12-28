@@ -60,6 +60,18 @@ pub struct GoneTab {
     until: f64
 }
 
+/// The two halves of a Split View that has closed, still fading out under the page.
+pub struct GoneSplit {
+    /// The pane that stayed, how its half was scrolled, and the one that went.
+    pub stayed: u64
+    pub list: kit.Rows
+    pub other: Pane
+    pub split: f32
+    /// Which of them had the keyboard.
+    pub focus: u64
+    until: f64
+}
+
 /// The index of the pane with the keyboard.
 fn Tab.focused(t: Tab) -> u64 { std.num.min(t.focus, t.panes.len() - 1) }
 pub fn Tab.pane(t: Tab) -> view Pane from { t } { t.panes[t.focused()] }
@@ -229,6 +241,7 @@ pub struct App {
     pub tab_drag: kit.TabDrag = kit.TabDrag.new()
     /// Tabs that have just closed, by where they were.
     pub gone_tabs: Vec<GoneTab> = []
+    pub gone_split: Option<GoneSplit> = .None
     pub prefs: data.prefs.Prefs
     prefs_revision: u64
     /// The fonts for reading the window has been given, which start as the kit starts them.
@@ -280,6 +293,8 @@ pub struct App {
     /// The picture ← or → went to, while it loads.
     pub zoom_next: Option<reader.Zoomed> = .None
     pub picture_zoom: kit.ImageZoom = kit.ImageZoom.new()
+    /// Until when the picture that opened stays in its page with less motion: the preview fades in over it.
+    pub picture_stays: Option<f64> = .None
     pub companion: companion.Companion = companion.Companion {}
     /// What its panel keeps between frames.
     pub companion_panel: mdow.companion_view.Panel = mdow.companion_view.Panel {}
@@ -506,6 +521,9 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     if s.toasts.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
     s.gone_tabs.retain { t => t.until > now }
     for t in s.gone_tabs { tx.wake_at(t.until) }
+    if s.picture_stays is .Some(at) { if at <= now { s.picture_stays = .None; changed = true } else { tx.wake_at(at) } }
+    let split_until: Option<f64> = if s.gone_split is .Some(h) { .Some(h.until) } else { .None }
+    if split_until is .Some(at) { if at <= now { s.gone_split = .None } else { tx.wake_at(at) } }
     if std.mem.replace(mut s.reveal_find, false) { s.reveal_match() }
     if s.sync_derived(g, mut tx) { changed = true }
     // The main window's tabs come back at the next launch.
