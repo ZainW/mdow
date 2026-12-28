@@ -17,6 +17,11 @@ priv fn change(id: str, permission: Option<str>, status: companion.types.ChangeS
 
 priv fn json(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
 
+test "tool names are capitalized as Rust does" {
+    assert tool_title("ß", .None) == "SS"
+    assert tool_title("éclair", .None) == "Éclair"
+}
+
 test "names and paths from an agent" {
     assert basename("/docs/a.md") == "a.md" && basename("..") == ".."
     assert resolve("../../../../etc/hosts", "/docs/x") == "/etc/hosts"

@@ -9,6 +9,8 @@ pub struct State {
     pub key: u64 = 0
     pub directory: str = ""
     pub turn: Option<companion.acp.Waiter> = .None
+    /// The last prompt asked, which what the agent says now is about.
+    pub number: u64 = 0
     pub cancelled: bool = false
     pub stale: u64 = 0
     pub asked: Map<str, (std.json.Value, bool)> = Map.new<str, (std.json.Value, bool)>()
@@ -85,6 +87,7 @@ pub fn request(mut c: companion.acp.Client, move req: companion.acp.Request, mut
             out.reply(old, .Err("Claude Code stopped."))
         }
         c.claude.turn = .Some(req.to)
+        c.claude.number = req.to.ticket
         c.claude.cancelled = false
         let text = std.json.encode(companion.acp.joined(req.params, "prompt", "\n\n"))
         out.lines.push("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":$text},\"parent_tool_use_id\":null,\"session_id\":${std.json.encode(c.claude.id)}}")
@@ -159,7 +162,7 @@ priv fn stream(mut s: State, event: std.json.Value, mut out: companion.acp.Outpu
             }
             if !text.is_empty() {
                 let _ = s.streamed.insert(s.message.clone())
-                out.chunk(s.key, kind == "thinking_delta", move text)
+                out.chunk(s.key, s.number, kind == "thinking_delta", move text)
             }
         }
         _ => {}
@@ -174,13 +177,13 @@ priv fn assistant(s: State, message: std.json.Value, mut out: companion.acp.Outp
             "tool_use" => {
                 let input = b.get("input") ?? companion.json.object([])
                 let (tool, title) = describe(companion.json.word(b, "name"), input)
-                out.update(s.key, companion.json.object([("sessionUpdate", .Str("tool_call")),
+                out.update(s.key, s.number, companion.json.object([("sessionUpdate", .Str("tool_call")),
                     ("toolCallId", .Str(companion.json.word(b, "id"))), ("title", .Str(title)),
                     ("kind", .Str(tool)), ("status", .Str("pending")), ("rawInput", input)]))
             }
             "text" | "thinking" if !streamed => {
                 let value = companion.json.word(b, kind)
-                if !value.is_empty() { out.chunk(s.key, kind == "thinking", move value) }
+                if !value.is_empty() { out.chunk(s.key, s.number, kind == "thinking", move value) }
             }
             _ => {}
         }
@@ -191,7 +194,7 @@ priv fn tool_results(s: State, message: std.json.Value, mut out: companion.acp.O
     for block in companion.acp.array(message, "content") {
         if companion.json.word(block, "type") != "tool_result" { continue }
         let text = companion.json.text(block, "content") ?? companion.acp.joined(block, "content", "\n")
-        out.tool_result(s.key, companion.json.word(block, "tool_use_id"), companion.acp.flag(block, "is_error"), .Some(text))
+        out.tool_result(s.key, s.number, companion.json.word(block, "tool_use_id"), companion.acp.flag(block, "is_error"), .Some(text))
     }
 }
 
@@ -296,12 +299,12 @@ pub fn permission(mut c: companion.acp.Client, message: std.json.Value, mut out:
         companion.json.object([("optionId", .Str("reject")), ("kind", .Str("reject_once")), ("name", .Str("Reject"))])]
     let session = c.claude.id.clone()
     let id = companion.json.object([("session", .Str(session.clone())), ("request", .Str(rid))])
-    if c.claude.stale > 0 && !companion.agents.allows(kind) {
-        // Asked for a question the reader has stopped, after the next one was sent.
+    if c.claude.stale > 0 {
+        // A stopped turn's: it would stand under the question that came after.
         respond(mut c.claude, id, false, mut out)
         return
     }
-    c.decide(session, move id, companion.json.object(move call), move choices, mut out)
+    c.decide(session, c.claude.number, move id, companion.json.object(move call), move choices, mut out)
 }
 
 pub fn respond(mut s: State, id: std.json.Value, allow: bool, mut out: companion.acp.Output) {

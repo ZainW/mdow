@@ -530,3 +530,50 @@ test "quitting ends at any moment, however many windows were at something, and e
         assert ran > 0
     }
 }
+
+
+test "a lost OpenCode session is let go and ends only its own turn" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let w = World.new("/notion")
+        let ears = Ears { inbox: std.sync.Channel.unbounded<Cmd>(), listen: std.sync.Channel.unbounded<Listen>() }
+        let a = with_session(w)
+        a.turn = .Some(Turn { message_id: "m", prompted_at: 0.0, started: true })
+        Actor.lose_session(mut a, w, ears, "Gone.")
+        assert a.active.is_none() && a.turn.is_none()
+        let told: Vec<Mail> = []
+        let _ = w.mail.drain(mut told)
+        assert told.len() == 1 && told[0] is .Say(1, .Chat { epoch: 0, .. })
+        let why = match told[0] { .Say(_, .Chat { reply: .Update(.Error(e)), .. }) => e.clone(), _ => "" }
+        assert why == "Gone."
+        a.acp = .Some(AcpSession {
+            agent: .Claude, key: 1, id: "c", directory: "/d"
+            translator: companion.acp.Translator.new("/d"), instructed: true
+        })
+        a.turn = .Some(Turn { message_id: "m", prompted_at: 0.0, started: true })
+        Actor.lose_session(mut a, w, ears, "Gone.")
+        assert a.turn.is_some()
+        let more: Vec<Mail> = []
+        let _ = w.mail.drain(mut more)
+        assert more.is_empty()
+        let Ears { inbox, listen } = move ears
+        inbox.release()
+        listen.release()
+        World.release(move w)
+    }
+}
+
+test "a chat whose agent has stopped is started again" {
+    let w = World.new("/notion")
+    let a = Actor {
+        id: 1, window: 1, acp: .Some(AcpSession {
+            agent: .Claude, key: 7, id: "c", directory: "/d"
+            translator: companion.acp.Translator.new("/d"), instructed: true
+        })
+    }
+    assert !Actor.has_session(a, w, .Claude, "/d")
+    w.alive.with { mut live => let _ = live.insert(7) }
+    assert Actor.has_session(a, w, .Claude, "/d")
+    assert !Actor.has_session(a, w, .Claude, "/other")
+    assert !Actor.has_session(a, w, .Codex, "/d")
+    World.release(move w)
+}

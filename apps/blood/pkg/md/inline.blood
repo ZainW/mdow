@@ -394,7 +394,7 @@ priv fn inl_parse_rest_ex(sb: [u8], from: u64, first_hit: u64, initial: AutoHit,
                 let end = std.bytes.find_byte2(sb, i + 2, stop_at, ']', '[')
                 if end < stop_at && end > i + 2 && sb[end] == ']'
                     && !(end + 1 < slen && sb[end + 1] == '(' && inline_target_spans(sb, end + 1, true).is_some())
-                    && sc.notes.contains(std.text.from_utf8_lossy(sb[i + 2..end]).lower()) {
+                    && sc.notes.contains(casefold(std.text.from_utf8_lossy(sb[i + 2..end]))) {
                     tr_flush(mut tr, mut sc.toks)
                     sc.toks.push(.Html { st: i, en: end + 1 })
                     i = end + 1

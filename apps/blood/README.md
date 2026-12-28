@@ -62,12 +62,8 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 
 **Right here, and wrong in the Rust app when this was written**
 
-- Settings survive the power going while they're saved: they're written beside the old ones, then
-  swapped in.
-- What an agent still says after you press Stop, or start a new chat, is left out of the next one.
-- Stop works on Codex and OpenCode at any moment.
-- The companion reaches OpenCode when `OPENCODE_PASSWORD` is already set where Mdow was started.
-- Headings called "a", "a" and "a-1" each have a link of their own.
+- Settings survive the power going while they're saved: they're flushed to disk before and after
+  they're swapped in. Rust writes them beside the old ones and swaps them in without flushing.
 
 The last group was found by the checks in `*_model*.blood`, which try every order in which things can
 happen, and by random tests. Rust's side was read, not run.

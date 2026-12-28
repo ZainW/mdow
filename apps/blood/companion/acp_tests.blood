@@ -15,8 +15,9 @@ pub fn scripted(agent: companion.agents.Agent, script: str, directory: str, page
     let output = std.sync.Channel.unbounded<Landed>()
     let env = std.sys.Env.snapshot()
     let events: Vec<Landed> = []
+    let alive = std.sync.Mutex.new(Set.new<u64>())
     scope {
-        let worker = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(input, output) } }
+        let worker = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(input, output, alive) } }
         let _ = input.send(fixture(agent, script, directory, page))
         if output.recv_timeout(4_000_000_000) is .Ok(first) {
             events.push(first)
@@ -29,6 +30,7 @@ pub fn scripted(agent: companion.agents.Agent, script: str, directory: str, page
         input.close()
         std.tasks.Task.join_ok(move worker)
     }
+    let _ = std.sync.Mutex.into_inner(move alive)
     input.release()
     output.release()
     events
@@ -185,6 +187,17 @@ test "one handshake routes out of order replies and enforces Cursor permissions"
     assert c.line(r#"{"id":7,"method":"fs/read_text_file"}"#).lines[0].contains("-32601")
     c.cancel(1, true, mut out)
     assert c.route("a").is_none() && c.route("b") == .Some(2)
+}
+
+test "what an agent says of a prompt carries its ticket" {
+    let c = Client { agent: .Cursor, ready: true }
+    c.sessions.insert(1, "a")
+    let out = Output {}
+    c.request(.{ to: .{ key: 1, ticket: 9 }, method: "session/prompt", params: .Null }, mut out)
+    let said = c.line(r#"{"method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"hi"}}}}"#)
+    assert said.landed.len() == 1 && said.landed[0] is .Event { key: 1, turn: 9, event: .Update(v), .. } && string(field(v, "content"), "text") == "hi"
+    let ask = c.line(r#"{"id":5,"method":"session/request_permission","params":{"sessionId":"a","toolCall":{"kind":"edit"},"options":[{"kind":"reject_once","optionId":"no"}]}}"#)
+    assert ask.landed.len() == 1 && ask.landed[0] is .Event { key: 1, turn: 9, event: .Update(_), .. }
 }
 
 test "controls time out after a minute and prompts wait for a result" {
