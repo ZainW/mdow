@@ -170,7 +170,8 @@ def compare(play, name, args):
     moved, faded, alone = [], [], defaultdict(list)
     for said in {k for f in a + b for k in f}:
         tracks = defaultdict(dict)
-        counts = [[sum(map(shows, f.get(said, []))) for f in side] for side in (a, b)]
+        # One that's there at all counts for the other's: a disabled button is fainter in one, and passes .02 later.
+        counts = [[sum(e[2] > 0.005 and inside(e[1], size) for e in f.get(said, [])) for f in side] for side in (a, b)]
         # What's leaving can't be pressed any more: all there is to see of it is its words.
         live = [[sum(shows(e) and not e[3] for e in f.get(said, [])) for f in side] for side in (a, b)]
         for i in range(n):
