@@ -205,8 +205,10 @@ PAINT_IN bool paint_quad_at(const PaintQuad *q, float x, float y, float clip_cov
     } else {
         col = q->fill * cov;
     }
-    if (q->shadowed && col[3] < 1.0f) {
-        col += q->sh_ink * (paint_shadow_box(px, py - q->sh_y, q->hx, q->hy, q->sh_sigma, q->sh_r4) * q->sh_a * (1.0f - col[3]));
+    // It falls only around a box that lets light through, as one that fades does.
+    float hid = q->fill[3] < 1.0f ? cov : col[3];
+    if (q->shadowed && hid < 1.0f) {
+        col += q->sh_ink * (paint_shadow_box(px, py - q->sh_y, q->hx, q->hy, q->sh_sigma, q->sh_r4) * q->sh_a * (1.0f - hid));
     }
     col = col * clip_cov;
     if (col[3] <= 0.0005f) return false;

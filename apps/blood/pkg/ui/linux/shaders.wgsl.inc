@@ -290,11 +290,13 @@ fn plain_quad(q: QuadInst, box: vec4<f32>, px: vec2<f32>, fill: vec4<f32>, ink: 
         col = fill * cov;
     }
     let shadow = f16x4(q.shadow);
-    if (shadow.x > 0.01 && shadow.w > 0.001 && col.a < 1.0) {
+    // It falls only around a box that lets light through, as one that fades does.
+    let hid = select(col.a, cov, fill.a < 1.0);
+    if (shadow.x > 0.01 && shadow.w > 0.001 && hid < 1.0) {
         let sigma = max(shadow.x * 0.5 * u.frame.scale, 0.5);
         let sp = p - vec2<f32>(0.0, shadow.y * u.frame.scale);
         let radii = min(r4, vec4<f32>(min(half_sz.x, half_sz.y)));
-        let fall = shadow_box(sp, half_sz, sigma, radii) * shadow.w * (1.0 - col.a);
+        let fall = shadow_box(sp, half_sz, sigma, radii) * shadow.w * (1.0 - hid);
         col = col + shown(vec4<f32>(f16x4(q.border).yzw, 1.0)) * fall;
     }
     return col;
