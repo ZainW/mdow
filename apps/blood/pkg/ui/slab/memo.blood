@@ -455,25 +455,38 @@ priv fn append_nodes_with(src: Decl, a: MemoStart, parent: u32, msgs: u64, style
     }
     let n_nodes = src.len() - a.nodes
     if n_nodes > 0u64 {
-        dst.parent.reserve(n_nodes)
-        dst.end.reserve(n_nodes)
-        dst.text_at.reserve(n_nodes)
-        dst.msg.reserve(n_nodes)
-        dst.style.reserve(n_nodes)
-    }
-    for i in a.nodes..src.len() {
-        let p = src.parent[i]
-        dst.parent.push(if p == ui.NO_NODE || p.to_u64() < a.nodes { parent } else { shifted_index(p, a.nodes, base) })
-        dst.end.push(shifted_index(src.end[i], a.nodes, base))
-        dst.text_at.push(shifted_index(src.text_at[i], a.bytes, bytes))
-        let msg = src.msg[i]
-        if msg is .Some(k) { dst.msg.push(.Some(shifted_index(k, a.msgs, msgs))) }
-        else { dst.msg.push(.None) }
-        let old = src.style[i].to_u64()
-        let slot = if old == 0 { 0u32 }
-            else if styles.len() > 0 { styles[old] }
-            else { dst.intern_style((base + i - a.nodes).to_u32(), src.styles[old]) }
-        dst.style.push(slot)
+        append_tail(src.parent, a.nodes, mut dst.parent)
+        append_tail(src.end, a.nodes, mut dst.end)
+        append_tail(src.text_at, a.nodes, mut dst.text_at)
+        append_tail(src.msg, a.nodes, mut dst.msg)
+        let ps = dst.parent.slice_mut(base, base + n_nodes)
+        let es = dst.end.slice_mut(base, base + n_nodes)
+        let ts = dst.text_at.slice_mut(base, base + n_nodes)
+        let ms = dst.msg.slice_mut(base, base + n_nodes)
+        for j in 0..n_nodes {
+            let p = ps[j]
+            if p != ui.NO_NODE && p.to_u64() >= a.nodes { ps[j] = shifted_index(p, a.nodes, base) }
+            else { ps[j] = parent }
+            es[j] = shifted_index(es[j], a.nodes, base)
+            ts[j] = shifted_index(ts[j], a.bytes, bytes)
+            let msg = ms[j]
+            if msg is .Some(k) { ms[j] = .Some(shifted_index(k, a.msgs, msgs)) }
+        }
+        if styles.len() > 0u64 {
+            append_tail(src.style, a.nodes, mut dst.style)
+            let ss = dst.style.slice_mut(base, base + n_nodes)
+            for j in 0..n_nodes {
+                let old = ss[j].to_u64()
+                if old != 0 { ss[j] = styles[old] }
+            }
+        } else {
+            dst.style.reserve(n_nodes)
+            for j in 0..n_nodes {
+                let old = src.style[a.nodes + j].to_u64()
+                let slot = if old == 0 { 0u32 } else { dst.intern_style((base + j).to_u32(), src.styles[old]) }
+                dst.style.push(slot)
+            }
+        }
     }
     indexed
 }
