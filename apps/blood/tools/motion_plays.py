@@ -131,7 +131,7 @@ PLAYS = {
     "page-other": play("another document in the same tab", click("sidebar-files", 0.1, hold=0), dict(t=0.5, type="click", x=100, y=145, hold=0), secs=0.6),
     # A document of its own, for what opens in one
     "details-open": play("a disclosure opens", at_point(450, 148), docs=PAGE),
-    "details-close": play("a disclosure closes", at_point(450, 148, 0.1), at_point(450, 148), docs=PAGE),
+    "details-close": play("a disclosure closes", at_point(450, 148, 0.1), at_point(450, 148, 1.0), at=1.0, docs=PAGE),
     "details-reverse": play("a disclosure is closed as it opens", at_point(450, 148), at_point(450, 148, 0.6), docs=PAGE),
     # Pictures
     "picture-open": play("a picture opens", at_point(700, 400), docs=PICTURE, without=BLANK),

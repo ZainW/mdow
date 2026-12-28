@@ -18,6 +18,7 @@ For each interaction, in points and fractions, from the trigger on:
   moved    the largest difference in an element's place or size at the same frame, less what differs at rest
   faded    the largest difference in an element's opacity
   pixels   the worst frame's mean difference over the part that changes (0..255, averaged over 4 pt), less that at rest
+  resting  that difference at rest, which is not motion, but which a wrong end would show in
   alone    frames in which one app shows an element that the other doesn't
 A contact sheet per interaction has Rust above, Blood below, and their difference.
 """
@@ -140,11 +141,24 @@ def name_of(key):
     return f"{role} “{(label or text)[:32]}”"
 
 
+def start_alike(rust, blood, width):
+    """Whether the last frame before the trigger is the same picture, but for how letters are drawn."""
+    a, b = pixels([rust], width)[0], pixels([blood], width)[0]
+    h, w = min(a.shape[0], b.shape[0]), min(a.shape[1], b.shape[1])
+    return float((np.abs(a[:h, :w] - b[:h, :w]).max(axis=2) > 40).mean()) < 0.02
+
+
 def compare(play, name, args):
     out = args.out / name
-    r_trees, r_png = capture(args.rust, play, out / "rust", args)
-    b_trees, b_png = capture(args.binary, play, out / "blood", args)
     size = [float(x) for x in play.get("size", "1180x800").split("x")]
+    # Files load by the real clock, not by the frames': on a busy machine a picture can come too late to be clicked.
+    for _ in range(4):
+        r_trees, r_png = capture(args.rust, play, out / "rust", args)
+        b_trees, b_png = capture(args.binary, play, out / "blood", args)
+        if start_alike(r_png[0], b_png[0], size[0]):
+            break
+    else:
+        raise RuntimeError("the two apps don't start alike")
     a, b = elements(r_trees, False), elements(b_trees, True)
     n = len(a)
     ms = [round((k - 1) * 1000 / FPS) for k in range(n)]
@@ -263,7 +277,7 @@ def line(r):
         return f"{r['name']:<26} failed: {r['error']}"
     m, f, p = r["moved"], r["faded"], r["pixels"]
     return (f"{r['name']:<26} rest {r['rest'][0]:>4}/{r['rest'][1]:<4} moved {m[0]:6.2f} @{m[1]:<4} faded {f[0]:.3f} @{f[1]:<4} "
-            f"pixels {p[0]:5.2f} @{p[1]:<4} alone {r['alone_frames']}")
+            f"pixels {p[0]:5.2f} @{p[1]:<4} resting {r['still']:5.2f} alone {r['alone_frames']}")
 
 
 def main():
@@ -309,12 +323,12 @@ def main():
     with ThreadPoolExecutor(args.jobs) as pool:
         rows = list(pool.map(one, names))
     if args.markdown:
-        out = ["| Interaction | Rest, Rust / Blood (ms) | Moved (pt) | Faded | Pixels | One app only (frames) |", "|---|---|---|---|---|---|"]
+        out = ["| Interaction | Rest, Rust / Blood (ms) | Moved (pt) | Faded | Pixels | Resting | One app only (frames) |", "|---|---|---|---|---|---|---|"]
         for r in rows:
             if "error" in r:
-                out.append(f"| `{r['name']}` | {r['error']} | | | | |")
+                out.append(f"| `{r['name']}` | {r['error']} | | | | | |")
             else:
-                out.append(f"| `{r['name']}` | {r['rest'][0]} / {r['rest'][1]} | {r['moved'][0]:.2f} | {r['faded'][0]:.3f} | {r['pixels'][0]:.2f} | {r['alone_frames']} |")
+                out.append(f"| `{r['name']}` | {r['rest'][0]} / {r['rest'][1]} | {r['moved'][0]:.2f} | {r['faded'][0]:.3f} | {r['pixels'][0]:.2f} | {r['still']:.2f} | {r['alone_frames']} |")
         args.markdown.write_text("\n".join(out) + "\n")
     return 1 if any("error" in r for r in rows) else 0
 
