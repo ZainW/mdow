@@ -2043,16 +2043,23 @@ uint64_t blood_ui_present_frame(
 uint64_t blood_ui_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
     return blood_linux_font(host, face, spec, spec_len, weight);
 }
+// Set in the face `blood_ui_measure_text` is asked about: see host_measure_span.
+#define UI_MEASURE_BOX ((uint64_t)1 << 32)
 float blood_ui_measure_text(
     uint64_t host, const uint8_t *text, uint64_t text_len, float size_pt, uint64_t weight,
     const uint8_t *family, uint64_t family_len
 ) {
     BORROW_SHELL(s, host);
     if (!s || !s->gpu) return 0.0f;
-    return ui_text_measure(
-        ui_gpu_text(s->gpu), effective_scale(s), text, text_len, size_pt,
+    // A box round a text is a whole number of 64ths of a pixel wide, as Rune lays one out.
+    bool boxed = (weight & UI_MEASURE_BOX) != 0u;
+    weight &= ~UI_MEASURE_BOX;
+    float scale = effective_scale(s);
+    float w = ui_text_measure(
+        ui_gpu_text(s->gpu), scale, text, text_len, size_pt,
         (uint32_t)(weight < UI_FACE_SLOTS ? weight : 0u), family, family_len
     );
+    return boxed && scale > 0.0f ? ceilf(w * scale * 64.0f - 0.001f) / 64.0f / scale : w;
 }
 uint64_t blood_ui_font_metrics(uint64_t host, float size_pt, uint64_t face, float *out, uint64_t out_cap) {
     BORROW_SHELL(s, host);

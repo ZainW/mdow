@@ -16,6 +16,7 @@
 #include FT_SIZES_H
 #include <hb.h>
 #include <hb-ft.h>
+#include <hb-ot.h>
 #include "../ui_ime.h"
 
 #define UI_FACE_FEATS 8u
@@ -130,11 +131,11 @@ static inline void ui_face_apply_axes(FT_Library lib, FT_Face face, const UiFace
     FT_Done_MM_Var(lib, mm);
 }
 
-// Sets a face to px_q4 quarter pixels and answers what its glyphs are scaled by after: 1, or for
+// Sets a face to px_q6 sixty-fourths of a pixel and answers what its glyphs are scaled by after: 1, or for
 // a font of bitmaps (colour emoji) the size asked over the nearest one it has. 0 when it can't.
-static inline float ui_face_set_size(FT_Face face, uint32_t px_q4) {
-    if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) == 0) return 1.0f;
-    float want = (float)px_q4 * 0.25f;
+static inline float ui_face_set_size(FT_Face face, uint32_t px_q6) {
+    if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)px_q6, 72, 72) == 0) return 1.0f;
+    float want = (float)px_q6 / 64.0f;
     int best = -1;
     for (int i = 0; i < face->num_fixed_sizes; i++) {
         float ppem = (float)face->available_sizes[i].y_ppem / 64.0f;
@@ -173,6 +174,8 @@ typedef struct {
     FT_Size     size;
     // What the face's glyphs are scaled by: 1, except a colour font's one size of bitmaps.
     float       fix;
+    // Pixels to one of the units the font is shaped in.
+    float       unit;
 } UiSizedFace;
 
 static inline void ui_face_close(UiOpenFace *o) {
@@ -240,8 +243,8 @@ static inline void ui_face_drop(UiSizedFace *f) {
     memset(f, 0, sizeof(*f));
 }
 
-// The file at 'px_q4' quarter pixels in slot style 'st', which is 'size_pt' points.
-static inline bool ui_face_sized(UiOpenFaces *all, const char *path, int index, uint32_t px_q4, const UiFaceStyle *st, float size_pt, UiSizedFace *f) {
+// The file at 'px_q6' sixty-fourths of a pixel in slot style 'st', which is 'size_pt' points.
+static inline bool ui_face_sized(UiOpenFaces *all, const char *path, int index, uint32_t px_q6, const UiFaceStyle *st, float size_pt, UiSizedFace *f) {
     bool own = false;
     memset(f, 0, sizeof(*f));
     f->open = ui_face_open(all, path, index, &own);
@@ -255,12 +258,21 @@ static inline bool ui_face_sized(UiOpenFaces *all, const char *path, int index, 
         f->open->users++;
         FT_Activate_Size(f->size);
     }
-    f->fix = ui_face_set_size(f->ft, px_q4);
+    f->fix = ui_face_set_size(f->ft, px_q6);
     if (f->fix > 0.0f) {
         ui_face_apply_axes(all->ft, f->ft, st, size_pt);
         if (f->open->hb) hb_ft_font_changed(f->open->hb);
         else f->open->hb = hb_ft_font_create_referenced(f->ft);
         f->hb = f->open->hb;
+        f->unit = f->fix / 64.0f;
+        // An outline font is shaped in its own units, whatever its size: FreeType's advances are
+        // whole 64ths of a pixel, and what they round off adds up along a line.
+        if (f->hb && FT_IS_SCALABLE(f->ft) && f->ft->units_per_EM > 0u) {
+            hb_ot_font_set_funcs(f->hb);
+            hb_font_set_scale(f->hb, f->ft->units_per_EM, f->ft->units_per_EM);
+            hb_font_set_ppem(f->hb, 0, 0);
+            f->unit = (float)px_q6 / 64.0f / (float)f->ft->units_per_EM;
+        }
     }
     if (f->hb) return true;
     ui_face_drop(f);
@@ -276,13 +288,18 @@ static inline void ui_faces_close(UiOpenFaces *all) {
 
 static inline bool ui_is_rtl(uint32_t c) { return (c >= 0x0590u && c <= 0x08FFu) || (c >= 0xFB1Du && c <= 0xFDFFu) || (c >= 0xFE70u && c <= 0xFEFCu); }
 
+// The advance of the glyph the face loaded last, in pixels: an outline's before it's rounded.
+static inline float ui_face_advance(FT_Face face) {
+    return FT_IS_SCALABLE(face) ? (float)face->glyph->linearHoriAdvance / 65536.0f : (float)face->glyph->advance.x / 64.0f;
+}
+
 // A monospaced face's cell in pixels, for a character at 'at' that another face draws: 0 when the
 // face isn't monospaced, or the letter joins its neighbours.
 static inline float ui_face_cell(FT_Face own, const uint8_t *s, uint32_t len, uint32_t at) {
     if (!FT_IS_FIXED_WIDTH(own) || ui_is_rtl(ui_utf8_scalar_at(s, len, at))) return 0.0f;
     FT_UInt space = FT_Get_Char_Index(own, ' ');
     if (!space || FT_Load_Glyph(own, space, FT_LOAD_NO_HINTING) != 0) return 0.0f;
-    return (float)own->glyph->advance.x / 64.0f;
+    return ui_face_advance(own);
 }
 
 // An advance brought to whole cells: two for an ideograph, a syllable or an emoji, which all but
@@ -292,6 +309,63 @@ static inline float ui_face_celled(float adv, float cell, uint32_t cp) {
     bool wide = (cp >= 0x1100u && cp <= 0x115Fu) || (cp >= 0x2E80u && cp <= 0xA4CFu) || (cp >= 0xAC00u && cp <= 0xD7A3u) ||
                 (cp >= 0xF900u && cp <= 0xFAFFu) || (cp >= 0xFE30u && cp <= 0xFE6Fu) || (cp >= 0xFF00u && cp <= 0xFF60u) || cp >= 0x20000u;
     return wide || adv >= cell * 1.9f ? cell * 2.0f : cell;
+}
+
+// A sign Rune keeps clear of what it touches (is_collision_guarded_symbol): a keycap, an arrow, a
+// mathematical or technical sign, a dingbat.
+static inline bool ui_is_guarded(uint32_t c) {
+    return c == 0x20E3u || (c >= 0x2190u && c <= 0x23FFu) || (c >= 0x2600u && c <= 0x27FFu) || (c >= 0x2900u && c <= 0x2AFFu);
+}
+
+// Whether the text has such a sign.
+static inline bool ui_has_guarded(const uint8_t *s, uint32_t len) {
+    for (const uint8_t *at = s; (at = memchr(at, 0xE2, (size_t)(s + len - at))) != NULL; at++) {
+        if (ui_is_guarded(ui_utf8_scalar_at(s, len, (uint32_t)(at - s)))) return true;
+    }
+    return false;
+}
+
+// The last sign's ink along a line drawn left to right.
+typedef struct {
+    float right;
+    bool  any, guarded;
+} UiInkBefore;
+
+// How much further right the sign of glyphs i up to j starts, which is at 'pen' pixels: Rune leaves
+// 0.08 em, and a pixel at least, between a guarded sign's ink and its neighbour's
+// (symbol_spacing.rs). 'stop' is where the sign's text ends.
+static inline float ui_face_apart(UiInkBefore *was, const UiSizedFace *f, float px, float pen, const uint8_t *s, uint32_t len,
+                                  const hb_glyph_info_t *info, const hb_glyph_position_t *pos, uint32_t i, uint32_t j, uint32_t stop) {
+    uint32_t at = info[i].cluster, first = ui_utf8_scalar_at(s, len, at);
+    bool guarded = false;
+    for (uint32_t b = at; b < stop && !guarded; b++) guarded = s[b] == 0xE2 && ui_is_guarded(ui_utf8_scalar_at(s, len, b));
+    float left = INFINITY, right = -INFINITY, x = pen;
+    for (; i < j; i++) {
+        hb_glyph_extents_t e;
+        if (hb_font_get_glyph_extents(f->hb, info[i].codepoint, &e) && e.width != 0) {
+            float a = x + (float)(pos[i].x_offset + e.x_bearing) * f->unit;
+            left = fminf(left, a);
+            right = fmaxf(right, a + (float)e.width * f->unit);
+        }
+        x += (float)pos[i].x_advance * f->unit;
+    }
+    if (first == ' ' || first == '\t' || first == '\n' || first == '\r' || first == 0xA0u || (first >= 0x2000u && first <= 0x200Au) || first == 0x3000u) {
+        was->any = false;
+        return 0.0f;
+    }
+    if (!(left < right)) return 0.0f;
+    float over = was->any && (was->guarded || guarded) ? was->right + fmaxf(0.08f * px, 1.0f) - left : 0.0f;
+    if (over <= 0.25f) over = 0.0f;
+    *was = (UiInkBefore){ .right = right + over, .any = true, .guarded = guarded };
+    return over;
+}
+
+// Where the text of the sign at glyph i ends, and through 'j' its last glyph's end.
+static inline uint32_t ui_sign_end(const hb_glyph_info_t *info, uint32_t count, uint32_t i, uint32_t end, uint32_t *j) {
+    uint32_t k = i + 1u;
+    while (k < count && info[k].cluster == info[i].cluster) k++;
+    *j = k;
+    return k < count ? info[k].cluster : end;
 }
 
 // Which font a stretch of a run is shaped with.

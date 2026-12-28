@@ -47,6 +47,11 @@ need "$wgsl" "var<storage, read> clips: array<ClipRect>;"
 need "$hlsl" "struct ClipRect {"
 need "$hlsl" "StructuredBuffer<ClipRect>"
 
+# Metal and HLSL blend linear light and correct a glyph's coverage for it. WGSL blends encoded colours.
+for f in "$msl" "$hlsl"; do need "$f" "txb_srgb_cov("; done
+need "$wgsl" "fn shown(c: vec4<f32>) -> vec4<f32> {"
+need "$wgsl" "return stepped(in.color * pow(cov, in.weight) * coverage_scale);"
+
 # 2. Shared rounded-rect SDF clip_coverage helper + sharp AABB fast path (max_r <= 0.01).
 for f in "$msl" "$wgsl" "$hlsl"; do
     need "$f" "clip_coverage("
@@ -54,7 +59,6 @@ for f in "$msl" "$wgsl" "$hlsl"; do
     need "$f" "qbox"
     need "$f" "1e9"
     need "$f" "quad_corner_radius("
-    need "$f" "txb_srgb_cov("
     need "$f" "0x3FFFu"
     need "$f" "& 32u) != 0u"
     need "$f" ">> 16u"

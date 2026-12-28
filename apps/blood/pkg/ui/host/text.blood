@@ -241,6 +241,9 @@ fn host_fallback_width(fallback_adv: f32, sc: f32, text: [u8]) -> f32 {
     ui.nonneg_f32(fallback_adv) * sc * scalars.to_f32()
 }
 
+/// Asks Linux for how wide a box round the text is, not the text (`UI_MEASURE_BOX`).
+priv const MEASURE_BOX: u64 = 0x1_0000_0000u64
+
 @budget(max_heap_allocs: 0)
 priv fn host_measure_span(
     t: ui.engine.HostText,
@@ -260,7 +263,7 @@ priv fn host_measure_span(
             let all: [u8] = bytes.view_of()
             let sub: [u8] = all[lo..hi]
             let empty: [u8] = all[0u64..0u64]
-            ui.WindowHost.measure_text(t.handle, sub, size_pt, face.to_u64(), empty)
+            ui.WindowHost.measure_text(t.handle, sub, size_pt, face.to_u64() | (if std.os.target() is .Linux { MEASURE_BOX } else { 0u64 }), empty)
         }
         if std.f32.is_finite(measured) && measured > 0.0 { return measured }
     }

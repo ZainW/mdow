@@ -183,7 +183,8 @@ pub struct QuadInst {
     /// Corner radii top-left, top-right, bottom-right, bottom-left in points.
     radii: simd<f16, 4>
     /// The border (a glass quad's rim) width in points, a glass quad's glow spread in points and
-    /// glow strength, and the frosted backdrop's opacity under `QUAD_FROST`.
+    /// glow strength, and the frosted backdrop's opacity under `QUAD_FROST`. A plain rect has its
+    /// shadow's linear colour after its border's width.
     border: simd<f16, 4>
     /// Linear-premultiplied sRGB rgba.
     fill: simd<f16, 4>
@@ -922,6 +923,21 @@ pub fn quad(
         second_ink: premul(border_col, alpha_mul)
         shadow: half4(shadow_blur, shadow_dy, 0.0, shadow_alpha * alpha_mul)
     }
+}
+
+/// `q` with its border as thick as it says: Linux's shader makes one whole pixels, but not one below zero.
+@budget(max_heap_allocs: 0)
+pub fn QuadInst.with_exact_border(q: ui.engine.QuadInst) -> ui.engine.QuadInst {
+    if !(std.os.target() is .Linux) { return q }
+    let b = std.simd.f16x4.to_array(q.border)
+    ui.engine.QuadInst { border: half4(-b[0u64].to_f32(), b[1u64].to_f32(), b[2u64].to_f32(), b[3u64].to_f32()), ..q }
+}
+
+/// `q` with its shadow in `tint`'s colour: a plain rect keeps it, linear, after its border's width.
+@budget(max_heap_allocs: 0)
+pub fn QuadInst.with_shadow_tint(q: ui.engine.QuadInst, tint: ui.Color) -> ui.engine.QuadInst {
+    if tint.r == 0.0 && tint.g == 0.0 && tint.b == 0.0 { return q }
+    ui.engine.QuadInst { border: half4(std.simd.f16x4.to_array(q.border)[0u64].to_f32(), tint.r, tint.g, tint.b), ..q }
 }
 
 /// A glass quad (`QUAD_GLASS` or `QUAD_GLASS_PILL`): `fill`, the rim's ink, and the additive rim

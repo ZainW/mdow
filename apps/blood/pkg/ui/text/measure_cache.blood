@@ -82,6 +82,8 @@ struct TextMeasureCache {
     priv bidi: Vec<(str, Vec<u8>)> = []
     priv waiting: Vec<str> = []
     handle: u64 = 0u64
+    /// Pixels to a point, as the last font box had it; 0 before any.
+    px: f32 = 0.0
     fontset_rev: u64 = 0u64
     fallback_adv: f32 = DEFAULT_MEASURE_FALLBACK
     font_epoch: u64 = 0u64
@@ -246,6 +248,7 @@ fn TextMeasureCache.font_box(c: TextMeasureCache, size_pt: f32, face: u8) -> Opt
 /// Keeps a box whose every measure came from the host, until the host's faces change.
 fn TextMeasureCache.keep_font_box(mut c: TextMeasureCache, size_pt: f32, face: u8, box: ui.FontBox) {
     if c.boxes.len() >= MAX_FONT_BOXES { c.boxes.clear() }
+    c.px = box.scale
     c.boxes.push(BoxEntry { size_bits: size_pt.to_bits(), face, box })
 }
 

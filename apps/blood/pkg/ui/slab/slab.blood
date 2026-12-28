@@ -353,6 +353,8 @@ pub struct Style {
     /// `vibrancy`, opacity fades, or `Spacer`-backed `View.canvas` nodes) so clipping and scroll
     /// bounds never jump with paint state.
     border_w: f32 = 0.0
+    /// The border is exactly as thick as `border_w` says, where Linux otherwise draws it whole pixels.
+    border_exact: bool = false
     /// Optional direct fill color (e.g. translucent Liquid Glass tint); `.None` leaves containers clear and uses `ui.Theme` steps on buttons.
     bg: Option<ui.Color> = Option.None
     /// Optional explicit fill color used on the Paint-only path while hovered (and while pressed/focused when `pressed_bg` is `.None`).
@@ -385,6 +387,8 @@ pub struct Style {
     shadow_blur: f32 = 0.0
     shadow_dy: f32 = 0.0
     shadow_alpha: f32 = 0.0
+    /// The shadow's colour; `shadow_alpha` says how much of it. Black unless set (Linux only).
+    shadow_tint: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
     /// Opacity of the subtree, multiplied through its ancestors.
     opacity: f32 = 1.0
     /// Optional explicit opacity (`0..=1`) used on the Paint-only path while hovered (and while
@@ -1286,6 +1290,16 @@ pub struct Shown {
     bounds_settled: bool = false
     /// True when the committed layout used cell-based (terminal) metrics.
     priv cell_medium: bool = false
+    /// Pixels to a point where the frame is drawn, kept across frames; 0 until a font has told it.
+    grid: f32 = 0.0
+    /// Another frame is coming because a spring of the app's is still under way.
+    gliding: bool = false
+    /// Where each row is drawn: its presented rect with its edges on whole pixels, or on their way
+    /// there while it moves. Empty while `grid` is 0.
+    drawn: Vec<ui.Rect> = []
+    /// Each row's edges on the grid in pixels (left, top, right, bottom), less what is scrolled
+    /// above it, and that scroll.
+    rests: Vec<[f32; 5]> = []
     /// Reserved simultaneous ghost capacity (`cap` live + `cap` ghosts = `2 * cap` rows).
     ghost_cap: u64
 }
@@ -1293,6 +1307,7 @@ pub struct Shown {
 /// Takes the look of the focus ring, and whether carets are out, from the frame before, since the two are used in turn.
 @budget(max_heap_allocs: 0)
 fn Shown.keep_ring(mut s: ui.engine.Shown, before: ui.engine.Shown) {
+    s.grid = before.grid
     s.caret_out = before.caret_out
     s.ring_set = before.ring_set
     s.ring_color = before.ring_color
@@ -1306,6 +1321,11 @@ fn Shown.keep_ring(mut s: ui.engine.Shown, before: ui.engine.Shown) {
 @budget(max_heap_allocs: 0)
 fn Shown.focus_fills(s: ui.engine.Shown) -> bool { s.focus_visible && !s.ring_set }
 
+/// Where row `i` is drawn.
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn Shown.at(s: ui.engine.Shown, i: u64) -> ui.Rect { if i < s.drawn.len() { s.drawn[i] } else { s.presented[i] } }
+
 pub fn Shown.new(cap: u64) -> ui.engine.Shown {
     let rows_cap: u64 = cap * 2u64
     ui.engine.Shown {
@@ -1313,6 +1333,8 @@ pub fn Shown.new(cap: u64) -> ui.engine.Shown {
         kind: Vec.with_capacity<ui.engine.Kind>(rows_cap)
         laid: Vec.with_capacity<ui.Rect>(rows_cap)
         presented: Vec.with_capacity<ui.Rect>(rows_cap)
+        drawn: Vec.with_capacity<ui.Rect>(rows_cap)
+        rests: Vec.with_capacity<[f32; 5]>(rows_cap)
         clip: Vec.with_capacity<ui.Rect>(rows_cap)
         clip_radii: Vec.with_capacity<[f32; 4]>(rows_cap)
         alpha: Vec.with_capacity<f32>(rows_cap)
@@ -1340,6 +1362,8 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
     s.kind.clear()
     s.laid.clear()
     s.presented.clear()
+    s.drawn.clear()
+    s.rests.clear()
     s.clip.clear()
     s.clip_radii.clear()
     s.alpha.clear()
