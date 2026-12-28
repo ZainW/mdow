@@ -399,7 +399,6 @@ pub fn rest_bars(mut s: mdow.App, now: f64, mut tx: mdow.Tx) -> bool {
 priv fn send(move m: Msg) -> mdow.Msg { mdow.Msg.Companion(move m) }
 
 pub fn panel(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
-    let c: view companion.Companion = s.companion
     let width = mdow.frame.companion_width(s)
     let ground = v.style(ui.Style { bg: .Some(p.chrome) })
     v.stack("companion", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
