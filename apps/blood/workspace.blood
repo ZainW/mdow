@@ -21,6 +21,7 @@ Workspace {
         "pkg/highlights",
         "pkg/svg",
         "pkg/dbus",
+        "pkg/secrets",
         "pkg/atspi",
         "pkg/desktop",
         "companion",
