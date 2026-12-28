@@ -16,7 +16,8 @@ Package {
         Dep { name: "kit", allow_ffi: true }
         Dep { name: "look", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }
         Dep { name: "media", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
-        Dep { name: "notion", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "notion", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "secrets", allow_ffi: true, caps: [.Clock, .Env, .Net] }
         Dep { name: "reader", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
