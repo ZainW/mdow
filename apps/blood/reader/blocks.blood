@@ -264,10 +264,19 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
                     }
                     v.col("summary", ui.Box {}) { mut v => paragraph(c, mut pen, summary, 400.0, ink, width - indent, mut v) }
                 }
+                let folds = ui.Box { w: .Fixed(width), pad: ui.Insets { left: indent, top: st.block_spacing() } }
+                // It opens at once, and fades out over what comes up in its place.
+                let seen = v.spring("open", if shown { 1.0 } else { 0.0 }, FOLDS)
                 if shown {
-                    v.col("body", ui.Box { pad: ui.Insets { left: indent, top: st.block_spacing() } }) { mut v =>
-                        blocks(c, mut pen, mut n, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v)
+                    v.col("body", folds) { mut v => blocks(c, mut pen, mut n, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v) }
+                } else if seen > 0.0 {
+                    v.stack("gone", ui.Box { w: .Fixed(width), h: .Fixed(0.0) }) { mut v =>
+                        // The page no longer has these texts, so what's drawn here counts for nothing.
+                        let (spare, pictures) = (pen.clone(), n)
+                        let style = v.style(ui.Style { opacity: seen })
+                        v.col("body", ui.Box { style, ..folds }) { mut v => blocks(c, mut spare, mut pictures, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v) }
                     }
+                    v.decorative()
                 }
             }
             if !shown {
@@ -546,6 +555,9 @@ pub fn inline_size(size: (f32, f32), line: f32, width: f32) -> (f32, f32) {
     let (w, h) = size
     fit(if h > line && h <= line * 2.0 { (w * line / h, line) } else { size }, width)
 }
+
+/// How what a `<details>` holds comes and goes.
+priv const FOLDS: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.01, bounce: 0.0 }, exit: ui.motion.SETTLE.exit }
 
 /// How a picture that was opened large goes back to its place.
 priv const RETURNS: ui.motion.Spring = ui.motion.Spring { duration: 0.24, bounce: 0.0 }
