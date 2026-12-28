@@ -1602,11 +1602,6 @@ priv fn scope_restore_abort<Msg, Child>(
 ///
 /// An outer `View.col_rev` or `View.row_rev` wrapping `View.scope` caches across frames unless
 /// `body` edits an earlier node or invokes an editor or inner memo. Inner `View.begin_memo`,
-/// `View.col_rev`, and `View.row_rev` calls inside `View.scope` run uncached.
-///
-/// Messages emitted in `body` (buttons, key bindings, and any matched field-edit, drag, or input reply) are
-/// mapped through `wrap` in order. Pass a named wrapper `fn` or a typed closure for `wrap`
-/// so `Child` is fixed before `body` is checked (e.g. `|move m: ChildMsg| -> Msg { .Child(move m) }`).
 @inline
 pub fn View.scope<Msg, Child>(
     mut v: ui.View<Msg>,
@@ -1710,6 +1705,141 @@ pub fn View.scope<Msg, Child>(
         v.last_closed = child_last_closed
     }
     committed = true
+}
+
+/// A scope whose child `MemoBook` lives across frames in `memo_box` (see [[scope_memo_new]]),
+/// so `View.row_rev`/`View.col_rev` inside `body` replay instead of rebuilding. Advance the
+/// book once per frame with [[scope_memo_advance]] before its scopes draw.
+@inline
+pub fn View.scope_memo<Msg, Child: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    memo_box: u64,
+    wrap: |move Child| -> Msg,
+    body: |mut ui.View<Child>| -> (),
+) {
+    let start_nodes = v.decl.len()
+    let start_keys = v.decl.keys.len()
+    let start_marks = v.decl.marks.len()
+    let start_shares = v.decl.shares.len()
+    let start_sprung = v.decl.sprung.len()
+    let start_fields = v.fields.len()
+    let start_stops = v.field_stops.len()
+    let start_open = v.open.len()
+    let start_scopes = v.scopes.len()
+    let saved_ord = v.next_ord[start_open]
+    let had_reply = v.reply is .Some(_) || v.request_consumed
+    let entry_probe = had_reply || v.request is .Some(_) || v.drag_request is .Some(_) || v.input_request is .Some(_) || v.is_probe
+    let saved_consumed = v.request_consumed
+    let saved_request: Option<ui.engine.FieldRequest> = if had_reply { .None } else { clone_field_request(v.request) }
+    let saved_drag_request: Option<ui.engine.DragRequest> = if had_reply { .None } else { v.drag_request }
+    let saved_input_request: Option<ui.engine.InputRequest> = if had_reply { .None } else { clone_input_request(v.input_request) }
+    let saved_input_reply = v.input_reply
+    let saved_last_closed = v.last_closed
+    let sf_snap = scope_sf_enter(mut v)
+    let sp_snap = scope_sp_enter(mut v)
+    let msg_base = v.msgs.len()
+    let child = scope_enter<Msg, Child>(mut v, key, start_open, had_reply)
+    let cached = memo_box != 0u64
+    if cached {
+        child.memo = std.hot.box_take<ui.engine.MemoBook<Child>>(memo_box)
+        child.memo_uncached = false
+    }
+    let restored = false
+    let committed = false
+    let was_probe = entry_probe
+    defer {
+        if cached && !committed { child.abort_open_memo() }
+        if !committed {
+            let restore_request = std.mem.replace(mut saved_request, .None)
+            let restore_input = std.mem.replace(mut saved_input_request, .None)
+            if !restored {
+                scope_restore_abort<Msg, Child>(mut v, mut child, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, start_open, start_scopes, saved_ord, msg_base, sf_snap, sp_snap, had_reply, entry_probe, saved_consumed, move restore_request, saved_drag_request, move restore_input, saved_input_reply, saved_last_closed)
+            } else {
+                scope_rollback<Msg>(mut v, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, msg_base, sf_snap, sp_snap, had_reply, was_probe, saved_consumed, move restore_request, saved_drag_request, move restore_input, saved_input_reply, saved_last_closed)
+            }
+        }
+        if cached {
+            let book = std.mem.replace(mut child.memo, ui.engine.MemoBook.new<Child>())
+            std.hot.box_put<ui.engine.MemoBook<Child>>(memo_box, book)
+        }
+    }
+    body(mut child)
+    require_scope_closed(child.open.len(), start_open, child.memo.stack.len(), child.scopes.len(), start_scopes + 1)
+    let child_msgs = move child.msgs
+    child.msgs = []
+    let child_reply = move child.reply
+    child.reply = .None
+    let child_told = move child.told
+    child.told = []
+    let child_consumed = child.request_consumed
+    let child_input_reply = child.input_reply
+    let child_last_closed = child.last_closed
+    let child_probe_target_seen = child.probe_target_seen
+    was_probe = entry_probe || child_consumed || child.request is .Some(_) || v.request is .Some(_) || child.drag_request is .Some(_) || v.drag_request is .Some(_)
+        || child.input_request is .Some(_) || v.input_request is .Some(_)
+    scope_restore_buffers<Msg, Child>(mut v, mut child, start_nodes, start_open, start_scopes, saved_ord, had_reply, false)
+    restored = true
+    let has_reply = false
+    if !had_reply {
+        if child_reply is .Some(cr) {
+            child_msgs.push(move cr)
+            has_reply = true
+        }
+    }
+    let msg_count = if has_reply { child_msgs.len() - 1 } else { child_msgs.len() }
+    // What the body told goes last, through the one call of `wrap` an inlined callback may have.
+    let told_from = child_msgs.len()
+    for told in move child_told { child_msgs.push(move told) }
+    if !child_msgs.is_empty() {
+        if msg_count > 0 {
+            require_msg_count(msg_base, msg_count)
+            let base_u32 = msg_base.to_u32()
+            if base_u32 != 0u32 {
+                shift_scope_msgs(mut v.decl, start_nodes, start_keys, base_u32)
+            }
+            v.msgs.reserve(msg_count)
+        }
+        let i: u64 = 0
+        for cm in move child_msgs {
+            let wrapped = wrap(move cm)
+            if i >= told_from {
+                v.told.push(move wrapped)
+            } else if has_reply && i == msg_count {
+                v.reply = .Some(move wrapped)
+            } else {
+                v.msgs.push(move wrapped)
+            }
+            i += 1
+        }
+    }
+    scope_sf_commit(mut v, sf_snap)
+    scope_sp_commit(mut v)
+    if !had_reply {
+        v.request_consumed = saved_consumed || child_consumed
+        v.input_reply = child_input_reply
+    }
+    if !had_reply && child_probe_target_seen { v.probe_target_seen = true }
+    if child_last_closed != ui.NO_NODE && child_last_closed.to_u64() >= start_nodes {
+        v.last_closed = child_last_closed
+    }
+    committed = true
+}
+
+
+/// A hot box for one persistent scope memo book of `Child` messages; 0 is none.
+pub fn scope_memo_new<Child: std.Storable>() -> u64 {
+    std.hot.box_new<ui.engine.MemoBook<Child>>(ui.engine.MemoBook.new<Child>())
+}
+
+pub fn scope_memo_drop<Child: std.Storable>(memo_box: u64) {
+    if memo_box != 0u64 { std.hot.box_drop<ui.engine.MemoBook<Child>>(memo_box) }
+}
+
+/// Advances a persistent scope book once per frame, before the scopes that use it draw.
+pub fn scope_memo_advance<Child: std.Storable>(memo_box: u64) {
+    if memo_box == 0u64 { return }
+    std.hot.with_box_mut<ui.engine.MemoBook<Child>, ()>(memo_box, |mut m| { m.advance() })
 }
 
 /// Attempts to close `g` in strict LIFO order. Returns `Option.None` when closed, or hands

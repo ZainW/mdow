@@ -25,6 +25,11 @@ order.
 - `linux/wayland_linux.c`: the pointer's place is told as it enters, so a window that opens under a
   resting pointer scrolls and lights without a motion first; and a touchpad's deltas get the gain of
   12 that Chromium and Rune give them on Wayland.
+- `view.blood`, `slab/memo.blood`, `scope_tests.blood`: `View.scope_memo` keeps a child `MemoBook` in a
+  `std.hot` box across frames (`scope_memo_new`/`advance`/`drop`, `MemoBook.new`), so `View.begin_memo`
+  and memoised rows replay inside app scopes; `View.scope` still marks child memos uncached. A test covers
+  a replay and a rebuild when the stamp changes. Row memoisation took scroll Minstr/s from 709 to 566
+  (long), 234 to 216 (features) and 58 to 48 (hover) against r25-start.
 - `step.blood`: `Scene.preference` reads what `Scene.prefer` set, so a list that eases by itself can stop.
 - `pump.blood`: let Mdow's offscreen window route secondary clicks through the same input driver as the host.
 - `step.blood`: apply a focus request between frames, after the target has been drawn and the input pump has finished.

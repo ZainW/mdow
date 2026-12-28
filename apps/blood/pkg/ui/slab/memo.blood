@@ -71,7 +71,7 @@ struct Recording { slot: u64, start: MemoStart }
 
 /// Allocated only when an app opts in. The active count includes each
 /// requested key once, even when its producer has to run again.
-struct MemoBook<Msg> {
+pub struct MemoBook<Msg> {
     entries: Vec<MemoEntry<Msg>>
     buckets: Vec<u32> = []
     draw: u64 = 1
@@ -97,6 +97,11 @@ struct OpenMemo {
     read_measure_before: bool = false
     miss_measure_before: bool = false
 }
+
+namespace ui.engine
+
+/// A fresh memo book for one persistent scope.
+pub fn MemoBook.new<Msg>() -> MemoBook<Msg> { MemoBook { entries: [] } }
 
 namespace ui
 
