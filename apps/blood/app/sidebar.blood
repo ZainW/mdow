@@ -385,7 +385,7 @@ pub fn row_style(p: look.Palette, selected: bool) -> ui.Style {
         bg: .Some(if selected { g.selected } else { ui.Color.clear() }), radius: p.r(6.0), inherit_hover: true
         hover_bg: .Some(if selected { g.lit } else { g.hover }), pressed_bg: .Some(if selected { g.held } else { g.pressed })
         // One that's no longer the chosen one fades back.
-        transition: .Curve(ui.motion.SETTLE.enter)
+        transition: if p.settled { .Curve(ui.motion.SETTLE.enter) } else { .Snap }
     }
 }
 

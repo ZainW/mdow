@@ -170,6 +170,7 @@ pub fn cursor(w: ui.Scene<mdow.Event>, s: mdow.App) -> ui.PointerCursor {
 /// Everything in the window `s`: its panel, or its header, sidebar, card and what floats over them.
 pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
     let p = s.palette(g)
+    p.settled = s.fading.wears == .Some(p.id)
     let pal = p.kit()
     let size = v.vp()
     let ground = v.style(ui.Style { bg: .Some(p.chrome) })
@@ -272,7 +273,7 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
         v.row("tabs", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
             let look = kit.TabLook {
                 ground: p.chrome, hover: p.on_chrome.hover, selected: p.on_chrome.selected, lit: p.on_chrome.lit
-                ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0), still: g.reduced_motion
+                ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0), still: g.reduced_motion, eases: p.settled
                 separator: kit.Pal { paper: p.elevated, ..pal }.layer(if p.dark { 2 } else { 3 })
             }
             kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(s, width), true, s.tips, { move act => mdow.Msg.Tip(move act) }) { act => mdow.Msg.Frame(.Tab(act)) }
@@ -323,11 +324,13 @@ pub fn fading(was: bool) -> ui.Style {
 @derive(Eq, Copy)
 pub struct Fading {
     pub sheet: bool = false
+    /// The palette it was in.
+    pub wears: Option<u32> = .None
 }
 
 /// Notes what the last frame had. Whether that takes another one, to give what's new its way out.
-pub fn drawn(mut s: mdow.App) -> bool {
-    let now = Fading { sheet: s.sheet.is_some() }
+pub fn drawn(g: mdow.Shared, mut s: mdow.App) -> bool {
+    let now = Fading { sheet: s.sheet.is_some(), wears: .Some(s.palette(g).id) }
     let again = now != s.fading
     s.fading = now
     again
@@ -482,40 +485,40 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
         let wide = std.num.clamp(width - 28.0, 160.0, 380.0)
         let bar = v.style(kit.floating(pal, 6.0))
         v.col("bar", ui.Box { w: .Fixed(wide + kit.RING * 2.0), h: .Fixed(36.0 + kit.RING * 2.0), style: bar }) { mut v =>
-        // The bar is there at once, and what's in it fades in.
-        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, style: words, pad: ui.Insets.xy(4.0 + kit.RING, 0.0) }) { mut v =>
-            kit.say(mut v, "Find in document", 0u8, "")
-            v.part(.Search)
-            let missing = f.missing()
-            let status = f.status()
-            let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()
-            let said = if status.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, status, ty)) + 8.0 }
-            // What the divider, the three buttons and the gaps between them leave.
-            let room = wide - 8.0 - 3.0 * 28.0 - 5.0 - 4.0 * 4.0 - (if status.is_empty() { 0.0 } else { said + 4.0 })
-            v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0) }) { mut v =>
-                let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true, pad: ui.Insets { left: 8.0 } }
-                kit.text_edit_with(mut v, pal, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
-                    v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
-                    v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))
+            // The bar is there at once, and what's in it fades in.
+            v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, style: words, pad: ui.Insets.xy(4.0 + kit.RING, 0.0) }) { mut v =>
+                kit.say(mut v, "Find in document", 0u8, "")
+                v.part(.Search)
+                let missing = f.missing()
+                let status = f.status()
+                let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()
+                let said = if status.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, status, ty)) + 8.0 }
+                // What the divider, the three buttons and the gaps between them leave.
+                let room = wide - 8.0 - 3.0 * 28.0 - 5.0 - 4.0 * 4.0 - (if status.is_empty() { 0.0 } else { said + 4.0 })
+                v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0) }) { mut v =>
+                    let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true, pad: ui.Insets { left: 8.0 } }
+                    kit.text_edit_with(mut v, pal, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
+                        v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
+                        v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))
+                    }
                 }
-            }
-            if !status.is_empty() {
-                v.row("status", ui.Box { w: .Fixed(said), h: .Fixed(12.0), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                    v.name(status)
-                    v.part(.Status)
-                    kit.label(mut v, "label", status, ty, if missing { p.removed } else { p.secondary })
+                if !status.is_empty() {
+                    v.row("status", ui.Box { w: .Fixed(said), h: .Fixed(12.0), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                        v.name(status)
+                        v.part(.Status)
+                        kit.label(mut v, "label", status, ty, if missing { p.removed } else { p.secondary })
+                        v.decorative()
+                    }
+                }
+                v.row("divider", ui.Box { w: .Fixed(5.0), h: .Fixed(20.0), justify: .Center }) { mut v =>
+                    let line = v.style(ui.Style { bg: .Some(p.float_line()) })
+                    v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: line })
                     v.decorative()
                 }
+                chrome_button(tips, p, "prev", Button { glyph: kit.glyphs.CHEVRON_UP, label: "Previous match", keys: "mod+shift+g", enabled: !missing, floats: true }, .Frame(.FindStep(false)), mut v)
+                chrome_button(tips, p, "next", Button { glyph: kit.glyphs.CHEVRON_DOWN, label: "Next match", keys: "mod+g", enabled: !missing, floats: true }, .Frame(.FindStep(true)), mut v)
+                chrome_button(tips, p, "close", Button { glyph: kit.glyphs.CLOSE, label: "Close", keys: "escape", floats: true }, .Frame(.FindClose), mut v)
             }
-            v.row("divider", ui.Box { w: .Fixed(5.0), h: .Fixed(20.0), justify: .Center }) { mut v =>
-                let line = v.style(ui.Style { bg: .Some(p.float_line()) })
-                v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: line })
-                v.decorative()
-            }
-            chrome_button(tips, p, "prev", Button { glyph: kit.glyphs.CHEVRON_UP, label: "Previous match", keys: "mod+shift+g", enabled: !missing, floats: true }, .Frame(.FindStep(false)), mut v)
-            chrome_button(tips, p, "next", Button { glyph: kit.glyphs.CHEVRON_DOWN, label: "Next match", keys: "mod+g", enabled: !missing, floats: true }, .Frame(.FindStep(true)), mut v)
-            chrome_button(tips, p, "close", Button { glyph: kit.glyphs.CLOSE, label: "Close", keys: "escape", floats: true }, .Frame(.FindClose), mut v)
-        }
         }
     }
 }

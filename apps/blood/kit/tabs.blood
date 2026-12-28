@@ -138,6 +138,8 @@ pub struct TabLook {
     pub radius: f32
     /// Less motion is wanted.
     pub still: bool = false
+    /// The colours are those of the last frame, so the front tab's may ease.
+    pub eases: bool = true
 }
 
 /// Mdow's horizontal `TabStrip`: tabs shrink to 112 points, then the strip scrolls. `available` is
@@ -283,7 +285,7 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, item: TabItem, before:
     })
     // The pointer lights it at once, and the front tab's colour comes and goes over that.
     let ground = v.style(ui.Style { bg: .Some(if hover { look.hover } else { look.ground }), radius: look.radius })
-    let front = v.style(ui.Style { bg: .Some(look.selected), radius: look.radius, opacity: if on || held { 1.0 } else { 0.0 }, transition: .Curve(ui.motion.SETTLE.enter) })
+    let front = v.style(ui.Style { bg: .Some(look.selected), radius: look.radius, opacity: if on || held { 1.0 } else { 0.0 }, transition: if look.eases { .Curve(ui.motion.SETTLE.enter) } else { .Snap } })
     let key = item.id.clone()
     let start = TITLE_AT
     let ty = title_type()

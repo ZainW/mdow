@@ -524,7 +524,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     let front = s.front()
     for p in mut s.tabs[front].panes { if rest_bar(mut p.list, now, mut tx) { changed = true } }
     if mdow.companion_view.rest_bars(mut s, now, mut tx) { changed = true }
-    if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(now)) { changed = true }
+    if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(tx.now)) { changed = true }
     changed
 }
 

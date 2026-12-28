@@ -143,7 +143,10 @@ priv fn title(sheet: mdow.Sheet) -> str { if sheet == .Settings { "Settings" } e
 pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {
     let h = std.num.clamp(height - 160.0, 240.0, 600.0) + 48.0
     let dim = p.scrim(if p.dark { 0.35 } else { 0.12 })
-    let layer = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(dim), ..mdow.frame.fading(s.fading.sheet) })
+    let fades = mdow.frame.fading(s.fading.sheet)
+    // The dimming is another colour in another theme, which comes on at once.
+    if s.fading.sheet && !p.settled { fades.transition = .Snap }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(dim), ..fades })
     v.stack("sheet-layer", ui.Box { h: .Fill, style: layer }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Sheets(.Close))
         v.rect("scrim", ui.Box { h: .Fill })
@@ -250,6 +253,9 @@ pub fn setting(mut v: ui.View<mdow.Msg>, p: look.Palette, label: str, detail: st
     }
 }
 
+/// How a switch goes over, and the segment chosen.
+priv const CONTROL: ui.motion.Token = kit.both(0.25)
+
 pub fn switch(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, key: str, label: str, detail: str, enabled: bool, toggle: Toggle) {
     let c = p.controls()
     v.row("$key-row", row_box()) { mut v =>
@@ -258,11 +264,12 @@ pub fn switch(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, key: str, l
         setting(mut v, p, label, detail, width - 80.0)
         // On, a theme's border is its accent, which the track is filled with.
         let edge: Option<ui.Color> = if enabled { .None } else { c.switch_border }
+        let way = v.spring("way", if enabled { 1.0 } else { 0.0 }, CONTROL)
         let st = v.style(ui.Style {
-            bg: .Some(if enabled { p.accent } else { c.switch_off }), radius: 8.0
+            bg: .Some(kit.over(kit.alpha(p.accent, way), c.switch_off)), radius: 8.0
             border: edge, border_w: if edge.is_some() { 1.0 } else { 0.0 }
         })
-        v.row(key, ui.Box { w: .Fixed(36.0), h: .Fixed(16.0), align: .Center, justify: if enabled { .End } else { .Start }, pad: ui.Insets.all(1.0), style: st }) { mut v =>
+        v.row(key, ui.Box { w: .Fixed(36.0), h: .Fixed(16.0), align: .Center, pad: ui.Insets { left: 1.0 + 13.0 * way, top: 1.0, right: 1.0, bottom: 1.0 }, style: st }) { mut v =>
             kit.press(mut v, .Sheets(.Flip(toggle)), label, 0, "")
             v.describe_switch(enabled)
             let thumb = v.style(ui.Style { bg: .Some(c.knob), radius: 7.0 })
@@ -338,7 +345,8 @@ priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: 
             kit.say(mut v, label, 0, "")
             v.part(.Radiogroup)
             look.ringed(mut v, ui.Rect.new(0.0, 0.0, cell * n.to_f32(), 28.0), p.r(6.0), c.track, 0.5, p.line)
-            look.ringed(mut v, ui.Rect.new(cell * selected.to_f32(), 0.0, cell, 28.0), p.r(6.0), c.segment, 0.5, kit.on(p.text, 0.2, p.paper))
+            let at = v.spring("chosen", cell * selected.to_f32(), CONTROL)
+            look.ringed(mut v, ui.Rect.new(at, 0.0, cell, 28.0), p.r(6.0), c.segment, 0.5, kit.on(p.text, 0.2, p.paper))
             let whole = v.scope_id()
             for i in 0..n {
                 let here = i == selected
