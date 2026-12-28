@@ -35,6 +35,8 @@ priv struct ZoomGlide { priv to: ZoomView, priv sought: ZoomView, priv speed: Zo
 @derive(Copy)
 pub struct ImageZoom {
     pub shown: ZoomView = ZoomView {}
+    /// Whether a frame has shown the preview: the next one gives its controls their way out.
+    pub came: bool = false
     priv glide: Option<ZoomGlide> = .None
     /// How far the drag under way has come.
     priv grab: Option<(f32, f32)> = .None
@@ -43,7 +45,8 @@ pub struct ImageZoom {
 }
 
 pub fn ImageZoom.new() -> ImageZoom { ImageZoom {} }
-pub fn ImageZoom.reset(mut z: ImageZoom) { z = ImageZoom.new() }
+/// Back to fit at once, as another picture opens.
+pub fn ImageZoom.reset(mut z: ImageZoom) { z = ImageZoom { came: z.came } }
 pub fn ImageZoom.gliding(z: ImageZoom) -> bool { z.glide.is_some() }
 
 /// Advances the preview's glide; true if the picture changed. Schedule another frame while
@@ -167,14 +170,14 @@ pub fn ImageZoom.apply(mut z: ImageZoom, act: ZoomAct) -> ZoomDone {
 
 /// How a picture flies into the preview, and how the page and the controls fade.
 priv const FLIGHT: ui.motion.Spring = ui.motion.Spring { duration: 0.3, bounce: 0.0 }
-priv const FADE: ui.motion.Spring = ui.motion.Spring { duration: 0.3, bounce: 0.0 }
+priv const FADE: ui.motion.Token = ui.motion.SETTLE
 
 /// What the page fades behind while `image_preview` is `open`. Install it first in the root stack
 /// and leave it there: a picture flying back to its place in the page is drawn over it, where the
 /// preview's own box would fade out over the picture.
 pub fn image_backdrop<Msg>(mut v: ui.View<Msg>, p: kit.Pal, open: bool) {
     let opacity: f32 = if open { 1.0 } else { 0.0 }
-    let scrim = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(kit.on(p.paper, 0.96, p.text)), opacity, transition: .Curve(FADE) })
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(kit.on(p.paper, 0.96, p.text)), opacity, transition: .Curve(if open { FADE.enter } else { FADE.exit }) })
     v.rect("image-backdrop", ui.Box { w: .Fill, h: .Fill, style: scrim })
     v.decorative()
 }
@@ -230,7 +233,9 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
         // What flies out of the page is the picture itself and the line round it (tagged
         // `photo_key` and `"$photo_key-edge"` there): each takes the other's size on the way.
         let round = 6.0 * p.round * shown.scale
-        let fly = v.style(ui.Style { radius: round, transition: .Curve(FLIGHT) })
+        // With less motion it stays where it is and fades in over the page, once.
+        let still = ui.Style { fade_enter: !z.came, fade_exit: true, transition: .Curve(if z.came { ui.motion.SNAP.exit } else { ui.motion.SNAP.enter }) }
+        let fly = v.style(if reduced { ui.Style { radius: round, ..still } } else { ui.Style { radius: round, transition: .Curve(FLIGHT) } })
         let zoomed = shown.scale > 1.0
         let body = v.style(ui.Style { offset_x: (vp.w - b.viewport.w) / 2.0, offset_y: BAND, clip_children: zoomed })
         v.stack("image-preview-body", ui.Box { w: .Fixed(b.viewport.w), h: .Fixed(b.viewport.h), style: body }) { mut v =>
@@ -245,10 +250,10 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
                     .Some(wrap(ZoomAct { kind, ..act }))
                 }
                 v.image_styled("photo", ui.Size { w, h }, image, fly)
-                v.shared_above(photo_key)
-                let edge = v.style(ui.Style { radius: round, border_w: 1.0, border: .Some(kit.picture_edge(p.dark, p.paper)), transition: .Curve(FLIGHT) })
+                if !reduced { v.shared_above(photo_key) }
+                let edge = v.style(ui.Style { radius: round, border_w: 1.0, border: .Some(kit.picture_edge(p.dark, p.paper)), ..if reduced { still } else { ui.Style { transition: .Curve(FLIGHT) } } })
                 v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
-                v.shared_above("$photo_key-edge")
+                if !reduced { v.shared_above("$photo_key-edge") }
                 v.decorative()
             }
             v.on_input { move e => if zoom_input(e, vp, b) is .Some(kind) { .Send(wrap(ZoomAct { kind, ..act })) } else { .Pass } }
@@ -256,7 +261,7 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
         }
         v.col("controls-slot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { bottom: PAD - RING } }) { mut v =>
             // The ring lies round the bar, so the bar is that much larger.
-            let bar = v.style(ui.Style { bg: .Some(p.well), overlay: false, fade_enter: true, fade_exit: true, transition: .Curve(FADE), ..kit.floating(p, 8.0) })
+            let bar = v.style(ui.Style { bg: .Some(p.well), overlay: false, fade_enter: true, fade_exit: true, transition: .Curve(if z.came { FADE.exit } else { FADE.enter }), ..kit.floating(p, 8.0) })
             v.row("image-preview-controls", ui.Box { w: .Hug, h: .Fixed(32.0 + 2.0 * RING), pad: ui.Insets.all(2.0 + RING), gap: 2.0, align: .Center, style: bar }) { mut v =>
                 bar_button(mut v, p, "image-preview-zoom-out", "Zoom out", kit.glyphs.DASH, wrap(ZoomAct { kind: .Out, ..act }))
                 let pc = std.f32.round(shown.scale * b.ratio * 100.0).to_u32()
