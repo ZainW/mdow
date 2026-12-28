@@ -222,21 +222,25 @@ priv fn foot(s: mdow.App, about: companion.Context, p: look.Palette, room: f32, 
         if model.effort is .Some(e) { model_w += kit.width_of(mut v, e, kit.sans(12.0, 400.0)) + 5.0 }
         let doc_w: f32 = if about.name is .Some(n) { kit.width_of(mut v, n, named) + 33.0 } else { 0.0 }
         let free = room - 16.0 - 28.0 - 32.0 - 6.0 - (if about.name.is_some() { 8.0 } else { 6.0 })
-        let fit = std.num.min<f32>(free / (doc_w + model_w), 1.0)
+        // Each gives up a share of what is inside its padding.
+        let inner = model_w - 16.0 + (if about.name.is_some() { doc_w - 16.0 } else { 0.0 })
+        let lost = std.num.clamp<f32>((doc_w + model_w - free) / std.num.max<f32>(inner, 1.0), 0.0, 1.0)
+        doc_w -= (doc_w - 16.0) * lost
+        model_w -= (model_w - 16.0) * lost
         if about.name is .Some(name) {
             let reach = if c.agent.edits() { "and suggest edits" } else { "but can’t edit it" }
             let help = "${c.agent.name()} can read ${about.path.clone() ?? ""} $reach."
-            v.row("companion-chip-doc", ui.Box { w: .Fixed(doc_w * fit), h: .Fixed(28.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.row("companion-chip-doc", ui.Box { w: .Fixed(doc_w), h: .Fixed(28.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 kit.say(mut v, name, 0u8, help)
                 kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.secondary)
-                let w = doc_w * fit - 33.0
-                kit.line(mut v, "t", kit.fit_end(mut v, name, named, w + 0.5), named, p.secondary, .Fixed(w))
+                let w = doc_w - 33.0
+                kit.line(mut v, "t", kit.fit_end(mut v, name, named, w), named, p.secondary, .Fixed(w))
             }
             mdow.companion_messages.tip(s, help, mut v)
             v.input_pointer_only()
         }
         v.spacer("room", .Fill, .Fixed(1.0))
-        model_button(s, model, model_w * fit, p, mut v)
+        model_button(s, model, model_w, p, mut v)
         send_button(s, streaming, p, mut v)
     }
 }
@@ -300,7 +304,7 @@ priv fn model_button(s: mdow.App, m: Model, width: f32, p: look.Palette, mut v: 
         kit.press(mut v, send(.Model(ui.Rect.new(s.window_width - 160.0, s.window_height - 42.0, width, 24.0))), "Model: ${m.label}", flags, m.help)
         v.part(.Combobox)
         v.traits(ui.OPENS | ui.FOLDS)
-        kit.line(mut v, "t", kit.fit_end(mut v, m.label, named, left + 0.5), named, ink, .Fixed(std.num.max<f32>(left, 0.0)))
+        kit.line(mut v, "t", kit.fit_end(mut v, m.label, named, left), named, ink, .Fixed(std.num.max<f32>(left, 0.0)))
         if m.effort is .Some(e) {
             v.spacer("gap", .Fixed(5.0), .Fixed(1.0))
             kit.label(mut v, "effort", e, quiet, p.tertiary)
@@ -397,7 +401,7 @@ priv fn mentions(s: mdow.App, results: [str], folder: Option<str>, p: look.Palet
                     v.part(.Option)
                     v.traits(if i == lit { ui.LIT } else { 0u16 })
                     kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.tertiary)
-                    kit.line(mut v, "t", kit.fit_end(mut v, name, ty, a * fit + 0.5), ty, p.text, .Fixed(a * fit))
+                    kit.line(mut v, "t", kit.fit_end(mut v, name, ty, a * fit), ty, p.text, .Fixed(a * fit))
                     v.spacer("room", .Fill, .Fixed(1.0))
                     if !from.is_empty() { kit.line_head(mut v, "from", from, small, p.tertiary, b * fit + 0.5) }
                 }

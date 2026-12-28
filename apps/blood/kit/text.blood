@@ -74,8 +74,10 @@ pub fn prev_boundary(text: str, at: u64) -> u64 {
     text.floor_char_boundary(at - 1)
 }
 
-/// `text` cut at its end to fit `room`, with "…": what `line` shows, as a string.
-pub fn fit_end<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> str {
+/// `text` cut at its end to fit `room`, give or take half a pixel, with "…": what `line` shows, as
+/// a string.
+pub fn fit_end<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, width: f32) -> str {
+    let room = width + 0.5 / v.font_box(ty.font()).scale
     if v.measure_text(text, ty.font()) <= room { return text.clone() }
     let ell = v.measure_text("…", ty.font())
     let keep = fit_prefix(mut v, text, ty, room - ell)
@@ -866,6 +868,8 @@ pub struct Over {
     pub current_ink: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
     /// How round chips and matches are.
     pub radius: f32 = 4.0
+    /// How far a match's fill goes past its words at either end.
+    pub hit_pad: f32 = 1.0
     /// Where the paragraph is from somewhere on a whole pixel: the selection's edges are on them.
     pub x: f32 = 0.0
     pub y: f32 = 0.0
@@ -1038,7 +1042,7 @@ fn paint_coming<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
             // A point more than the words all round.
             let top = std.f32.round((row.base - up - 1.0) * sc) / sc
             let bottom = std.f32.round((row.base + down + 1.0) * sc) / sc
-            let at = ui.Rect.new(x + a - 1.0, y + top, b - a + 2.0, bottom - top)
+            let at = ui.Rect.new(x + a - over.hit_pad, y + top, b - a + over.hit_pad * 2.0, bottom - top)
             let _ = v.paint_rect(ui.PaintRect { at, fill, radius: over.radius })
             if exact { under.push((at, kit.over(fill, beneath(under, at, over.ground)))) }
         }
