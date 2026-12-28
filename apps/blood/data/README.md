@@ -34,7 +34,7 @@ folder search. No views. Paths are `str`; anything that reads or starts somethin
 - A failed read is `Unread { kind }`. Its `kind` has Rust's `title` and `body`.
 - Names that aren't UTF-8 are left out of a scan. Rust lists them with replacement characters.
 - `shows_in_automatic`, `pick_theme` and `wear_theme` take `omarchy: bool`, whether there's an Omarchy theme to follow.
-- A save goes to a temporary file and is renamed, through a link if the settings are one. Rust writes in place.
+- A save is flushed to disk before and after it is renamed. Rust writes beside the old settings and renames without flushing.
 - Settings that are a JSON array are unreadable (the defaults); serde takes the fields in order. Half a surrogate pair in a
   string is read as U+FFFD; serde refuses the file.
 - Names sort in the root order of ICU 78, whatever the language. Rune does too, except that some languages change it

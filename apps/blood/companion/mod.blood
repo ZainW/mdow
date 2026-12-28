@@ -257,10 +257,7 @@ pub fn Companion.poll(mut c: Companion, now: f64) -> bool {
     for l in move landed {
         match move l {
             .State(state) => if c.learn(move state) { changed = true }
-            other => {
-                changed = true
-                c.take(move other)
-            }
+            other => if c.take(move other) { changed = true }
         }
     }
     if c.open != c.visible && !c.sampling {
@@ -287,15 +284,19 @@ pub fn Companion.working_for(c: Companion, now: f64) -> Option<u64> {
     .Some(ms(now).saturating_sub(since) / 1000)
 }
 
-priv fn Companion.take(mut c: Companion, move l: Landed) {
+priv fn Companion.take(mut c: Companion, move l: Landed) -> bool {
     match move l {
-        .Chat { epoch, reply } => if epoch == c.epoch { c.hear(move reply) }
+        .Chat { epoch, reply } => {
+            if epoch != c.epoch { return false }
+            c.hear(move reply)
+        }
         .Session(shown) => {
             shown.apply(c.agent, mut c.models)
             c.session = .Some(shown)
         }
-        .State(_) => {}
+        .State(_) => return false
     }
+    true
 }
 
 priv fn Companion.hear(mut c: Companion, move r: Reply) {

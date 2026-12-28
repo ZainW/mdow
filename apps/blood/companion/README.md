@@ -57,7 +57,6 @@ session of its own, so it outlives an app that is just killed. The next one to s
 - `poll` returns only whether to draw; Rust's also announced and asked for wake-ups (`said`, `due`).
 - Conversation times are the window's clock in ms, not the time of day.
 - The pid file and settings are in `mdow-blood` folders, so this app and the Rust one leave each other's servers alone.
-- If OpenCode's server ends, a reply from another agent goes on. Rust shows it an error.
 - A signal ends the app by an ordinary quit with code 128 + its number. Rust stops the server in the signal handler and
   lets the signal kill it, which works even if the window hangs.
 - `companion.client` only talks to `127.*` and `[::1]`, and refuses even the name `localhost`. Rust trusts the address

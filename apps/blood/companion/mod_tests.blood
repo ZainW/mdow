@@ -149,3 +149,36 @@ test "the sample is the same whenever the clock starts" {
     let _ = ready.poll(9.0)
     assert ready.open && ready.conversation.messages.is_empty() && ready.is_available()
 }
+
+
+priv fn ask_hello(mut c: Companion) -> u64 {
+    c.conversation.append_user_message("Hello")
+    c.conversation.begin_request(c.clock)
+    c.epoch
+}
+
+test "what was on its way isn't the new chat's" {
+    let prefs = named(.Claude)
+    let c = Companion.new(prefs)
+    let first = ask_hello(mut c)
+    c.land(.Chat { epoch: first, reply: .Update(.Delta("One")) })
+    assert c.poll(1.0)
+    c.stop()
+    let second = ask_hello(mut c)
+    c.land(.Chat { epoch: first, reply: .Update(.Delta(" late")) })
+    assert !c.poll(1.0)
+    c.land(.Chat { epoch: first, reply: .Update(.Cancelled("x")) })
+    assert !c.poll(1.0)
+    c.land(.Chat { epoch: first, reply: .Error("Late") })
+    assert !c.poll(1.0)
+    assert c.conversation.streaming && c.conversation.error.is_none()
+    c.land(.Chat { epoch: second, reply: .Update(.Delta("Two")) })
+    let _ = c.poll(1.0)
+    let said: Vec<str> = []
+    for m in c.conversation.messages { said.push(m.content.clone()) }
+    assert said == ["Hello", "One", "Hello", "Two"]
+    c.new_chat(prefs)
+    c.land(.Chat { epoch: second, reply: .Update(.Delta(" late")) })
+    assert !c.poll(1.0)
+    assert c.conversation.messages.is_empty()
+}
