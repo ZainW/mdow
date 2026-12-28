@@ -161,41 +161,25 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
 // MARK: Drawing
 
 /// What the empty field says.
-fn placeholder(chat: companion.conversation.Conversation, c: companion.Companion, page: bool) -> str {
-    if chat.pending_change().is_some() { return "Accept or decline the edit to continue…" }
-    if chat.streaming { return "Write your next message…" }
-    if chat.messages.any({ m => m.role == .User }) { return "Reply…" }
+fn placeholder(c: companion.Companion, page: bool) -> str {
+    if c.conversation.pending_change().is_some() { return "Accept or decline the edit to continue…" }
+    if c.conversation.streaming { return "Write your next message…" }
+    if c.conversation.messages.any({ m => m.role == .User }) { return "Reply…" }
     if c.agent.edits() && !page { "Ask a question or request an edit…" } else { "Ask a question…" }
 }
 
-/// What was in the field of a screen that fades out: the greeting's holds the question it was sent with, a
-/// dropped chat's what was being written.
-priv fn kept(panel: mdow.companion_view.Panel, greeting: bool, gone: bool) -> Option<view mdow.companion_view.Asked> from { panel } {
-    if gone { if panel.left is .Some(l) { .Some(l.written) } else { .None } }
-    else if greeting && panel.asked is .Some(a) { .Some(a) } else { .None }
-}
-
-priv fn chat_in(s: mdow.App, gone: bool) -> view companion.conversation.Conversation from { s } {
-    if gone && s.companion_panel.left is .Some(l) { l.chat.conversation } else { s.companion.conversation }
-}
-
-/// `gone`: that of a chat that was dropped.
-pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, centered: bool, mut v: ui.View<mdow.Msg>, gone: bool = false) {
-    let c: view companion.Companion = s.companion
+pub fn view(g: mdow.Shared, s: mdow.App, o: mdow.companion_view.Seen, p: look.Palette, width: f32, centered: bool, mut v: ui.View<mdow.Msg>) {
+    let c: view companion.Companion = o.c
     let panel: view mdow.companion_view.Panel = s.companion_panel
-    let kept = kept(panel, centered, gone)
-    let input: view kit.TextEdit = if kept is .Some(a) { a.input } else { panel.input }
-    let lit = if kept is .Some(a) { a.lit } else { input.focused }
-    let chat: view companion.conversation.Conversation = chat_in(s, gone)
     let about = mdow.companion_view.context(g, s)
     let room = width - mdow.companion_view.LEADING - mdow.companion_view.TRAILING
-    let results = mention_results(s, about)
-    let unmatched = results.is_empty() && panel.mention is .Some(q) && !q.is_empty()
+    let results: Vec<str> = if o.gone { [] } else { mention_results(s, about) }
+    let unmatched = !o.gone && results.is_empty() && panel.mention is .Some(q) && !q.is_empty()
     let pad = ui.Insets { left: mdow.companion_view.LEADING, right: mdow.companion_view.TRAILING, top: if centered { 0.0 } else { 8.0 }, bottom: if centered { 0.0 } else { kit.GUTTER } }
     v.col("companion-composer", ui.Box { w: .Fixed(width), pad }) { mut v =>
         if unmatched || !results.is_empty() { mentions(s, results, about.folder, p, room, mut v) }
         let card = v.style(ui.Style {
-            bg: .Some(p.paper), radius: p.r(16.0), border_w: 1.0, border: .Some(if lit { mdow.companion_messages.over(p.accent, 0.45, p.paper) } else { p.strong_line })
+            bg: .Some(p.paper), radius: p.r(16.0), border_w: 1.0, border: .Some(if o.lit { mdow.companion_messages.over(p.accent, 0.45, p.paper) } else { p.strong_line })
             shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: kit.on(p.shadow, p.shadow.a * 0.5, p.chrome).a, shadow_tint: p.shadow
         })
         v.col("card", ui.Box { w: .Fixed(room), style: card }) { mut v =>
@@ -205,10 +189,10 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, centered: 
             // doesn't clip the caret.
             v.col("companion-field", ui.Box { w: .Fill, pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0, bottom: 4.0 } }) { mut v =>
                 let look = kit.EditorLook {
-                    label: "Message the companion", placeholder: placeholder(chat, c, about.page), width: room - 24.0
+                    label: "Message the companion", placeholder: placeholder(c, about.page), width: room - 24.0
                     min_rows: 1u32, max_rows: 10u32, ty: kit.sans(13.5, 400.0).lh_pt(19.0), plain: true, pad: 2.0
                 }
-                kit.editor(mut v, p.kit(), INPUT, input, look) { move a => send(.Edit(move a)) }
+                kit.editor(mut v, p.kit(), INPUT, o.input, look) { move a => send(.Edit(move a)) }
                 let bare = ui.Mods {}
                 if !results.is_empty() {
                     v.on_key(.Down, bare, send(.Step(true)))
@@ -219,7 +203,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, centered: 
                 if unmatched || !results.is_empty() { v.on_key(.Escape, bare, send(.Dismiss)) }
                 else if c.escape_stops() { v.on_key(.Escape, bare, send(.Stop)) }
             }
-            foot(s, about, input, chat.streaming && !centered, p, room, mut v)
+            foot(s, o, about, c.conversation.streaming && !centered, p, room, mut v)
         }
         // A press on what isn't a control of its own puts the caret in the message.
         v.on_input { move e => if e.kind is .Down { button: .Left, .. } { ui.Reply.Send(send(.Focus)) } else { ui.Reply.Pass } }
@@ -227,8 +211,8 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, centered: 
     }
 }
 
-priv fn foot(s: mdow.App, about: companion.Context, input: kit.TextEdit, streaming: bool, p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
-    let c: view companion.Companion = s.companion
+priv fn foot(s: mdow.App, o: mdow.companion_view.Seen, about: companion.Context, streaming: bool, p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
+    let c: view companion.Companion = o.c
     let documents = s.tab().scan is .Some(scan) && !scan.tree.is_empty()
     v.row("foot", ui.Box { w: .Fixed(room), gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
         mdow.companion_view.icon_button("companion-mention", kit.companion.icons.AT, if documents { "Add a Document" } else { "Open a folder to add its documents" }, if documents { "Add a Document" } else { "Open a folder to add its documents" }, documents, p.paper, s, p, send(.Mention), mut v)
@@ -258,15 +242,15 @@ priv fn foot(s: mdow.App, about: companion.Context, input: kit.TextEdit, streami
         }
         v.spacer("room", .Fill, .Fixed(1.0))
         model_button(s, model, model_w, p, mut v)
-        send_button(s, input, streaming, p, mut v)
+        send_button(s, o, streaming, p, mut v)
     }
 }
 
-priv fn send_button(s: mdow.App, input: kit.TextEdit, streaming: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+priv fn send_button(s: mdow.App, o: mdow.companion_view.Seen, streaming: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     let look = p.controls()
-    let active = streaming || !data.space.trim(input.text).is_empty()
+    let active = streaming || !data.space.trim(o.input.text).is_empty()
     let help = if !streaming { if data.platform.MAC { "Send (↩)" } else { "Send (Enter)" } }
-        else if s.companion.conversation.pending_change().is_some() { "Stop and decline the edit" } else { "Stop (Esc)" }
+        else if o.c.conversation.pending_change().is_some() { "Stop and decline the edit" } else { "Stop (Esc)" }
     // With nothing to send it is at 0.4.
     let shown = if active { 1.0 } else { 0.4 }
     let ink = mdow.companion_messages.over(look.on_submit, shown, p.paper)
@@ -363,7 +347,7 @@ priv fn chip(s: mdow.App, t: companion.types.ContextTag, w: f32, p: look.Palette
         kit.say(mut v, title, 0u8, "")
         kit.icon(mut v, "icon", kit.companion.icons.AT, 11.0, p.tertiary)
         v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
-        kit.line_middle(mut v, "t", title, chip_type(), p.text, w - 51.0 + 0.5)
+        kit.line_middle(mut v, "t", title, chip_type(), p.text, w - 51.0)
         v.spacer("room", .Fill, .Fixed(1.0))
         let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
         let st = v.style(skin.style(p.r(12.0), true))
@@ -422,7 +406,7 @@ priv fn mentions(s: mdow.App, results: [str], folder: Option<str>, p: look.Palet
                     kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.tertiary)
                     kit.line(mut v, "t", kit.fit_end(mut v, name, ty, a * fit), ty, p.text, .Fixed(a * fit))
                     v.spacer("room", .Fill, .Fixed(1.0))
-                    if !from.is_empty() { kit.line_head(mut v, "from", from, small, p.tertiary, b * fit + 0.5) }
+                    if !from.is_empty() { kit.line_head(mut v, "from", from, small, p.tertiary, b * fit) }
                 }
                 if a + b > free { cut_tip(s, v.scope_id().child("companion-mention-$i"), name, from, room - 16.0 - b * fit, mut v) }
             }
