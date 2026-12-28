@@ -491,6 +491,17 @@ static void tell_map(Instance *i) {
     i->on_map.callback(how == 1u ? WGPUMapAsyncStatus_Success : WGPUMapAsyncStatus_Error, view_of_text(NULL, 0), i->on_map.userdata1, i->on_map.userdata2);
 }
 
+API WGPUStatus wgpuDeviceGetLimits(WGPUDevice d, WGPULimits *limits) {
+    (void)d;
+    if (!limits) return WGPUStatus_Error;
+    *limits = (WGPULimits)WGPU_LIMITS_INIT;
+    // bgpu's default device limits (vendor/bgpu/bgpu-types/limits/limits.blood).
+    limits->maxTextureDimension2D = 8192u;
+    limits->maxBufferSize = 268435456ull;
+    limits->maxStorageBufferBindingSize = 134217728ull;
+    return WGPUStatus_Success;
+}
+
 API WGPUBool wgpuDevicePoll(WGPUDevice d, WGPUBool wait, const WGPUSubmissionIndex *at) {
     (void)at;
     enter();
