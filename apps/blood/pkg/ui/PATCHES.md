@@ -531,7 +531,8 @@ back once it's uncovered, unless something else has had the focus since.
 ## A caret that blinks (`gpu/paint_rect.blood`, `gpu/encode.blood`, `slab/slab.blood`, `slab/same_decl.blood`, `app/runner.blood`)
 
 `View.paint_caret` marks a rectangle as a caret, and `Scene.hide_caret` takes such marks away and
-brings them back with a paint: nothing is drawn or laid out again. Whether carets are out goes from
+brings them back with a paint: nothing is drawn or laid out again. It's drawn over the texts painted on its
+row, where other marks lie under them. Whether carets are out goes from
 frame to frame with the focus ring's look. `Runner.pass_on` goes on from `.On` without a draw, for a
 message nothing was done for. Every message drew the page anew, and so did the timer of each blink.
 

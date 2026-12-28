@@ -1838,9 +1838,12 @@ priv fn encode_gpu_traced(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
                 mut cur, mut bands, mut fb, mut trace)
         }
         emit_sidecars_before(decl, shown, theme, gctx, target, mut bands, mut fb, mut trace)
+        let from = pi
+        let carets = false
         while pi < decl.paints.len() && decl.paints[pi].node.to_u64() == target {
             let q0 = fb.quads.len()
-            if !(shown.caret_out && decl.paints[pi].blinks) { emit_paint_rect(decl.paints[pi].mark, target, shown, false, mut bands, mut fb) }
+            // A caret goes over the letter it stands at, so it waits for them.
+            if decl.paints[pi].blinks { carets = true } else { emit_paint_rect(decl.paints[pi].mark, target, shown, false, mut bands, mut fb) }
             if ui.trace_active(trace) {
                 let cur_b = band_current(bands, shown.style[target].overlay)
                 ui.trace_paint_from(mut trace, pi, fb.quads, q0, cur_b)
@@ -1864,6 +1867,14 @@ priv fn encode_gpu_traced(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
         }
         if ti < decl.paint_texts.len() && decl.paint_texts[ti].node.to_u64() == target {
             ti = emit_paint_texts_at(decl, shown, theme, target, ti, mut bands, mut fb)
+        }
+        if carets && !shown.caret_out {
+            for at in from..pi {
+                if !decl.paints[at].blinks { continue }
+                let q0 = fb.quads.len()
+                emit_paint_rect(decl.paints[at].mark, target, shown, false, mut bands, mut fb)
+                if ui.trace_active(trace) { ui.trace_paint_from(mut trace, at, fb.quads, q0, band_current(bands, shown.style[target].overlay)) }
+            }
         }
     }
     encode_through(decl, shown, theme, gctx, shown.id.len(), mut cur, mut bands, mut fb, mut trace)
