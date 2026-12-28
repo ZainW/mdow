@@ -63,6 +63,24 @@ pub fn Selection.start(s: kit.Selection) -> Option<(u64, u32)> {
 /// Whether the pointer is selecting now.
 pub fn Selection.dragging(s: kit.Selection) -> bool { s.held && s.dragged }
 
+priv fn caret_mix(h: u64, c: kit.Caret, tag: u64) -> u64 {
+    let h = ui.stamp_mix(h, (c.name.to_u64() << 32u64) | c.text.to_u64())
+    let h = ui.stamp_mix(h, (c.at.to_u64() << 32u64) | c.group.to_u64())
+    ui.stamp_mix(h, tag)
+}
+
+/// Stamp of what the selection marks in list `pane`, or 0 when it isn't in that list. Changes
+/// whenever any edit or drag would change which letters are marked.
+pub fn Selection.rev(s: kit.Selection, pane: u64) -> u64 {
+    if s.pane != .Some(pane) { return 0u64 }
+    let h = ui.stamp_mix(1u64, if s.all { 1u64 } else { 2u64 })
+    let h = ui.stamp_mix(h, s.grain.to_u64())
+    let h = caret_mix(h, s.a0, 3u64)
+    let h = caret_mix(h, s.a1, 4u64)
+    let h = caret_mix(h, s.b0, 5u64)
+    caret_mix(h, s.b1, 6u64)
+}
+
 /// Selects every text of the list `pane`, drawn or not.
 pub fn Selection.select_all(mut s: kit.Selection, pane: u64) { s = kit.Selection { pane: .Some(pane), all: true, serial: s.serial + 1, read: s.read, text: std.mem.take(mut s.text) } }
 /// Selects all of the group the selection is in, or a click was: the whole list, where its texts

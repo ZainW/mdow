@@ -149,6 +149,36 @@ pub struct Rows {
     pulled: u64 = 0
     /// Counts the documents shown. What a draw of an earlier one says comes too late.
     epoch: u64 = 0
+    /// Rows that were in the draw range last frame, whose sidecars the list still holds.
+    drawn: Vec<u32> = []
+}
+
+/// Whether row `name` was built in the last frame, so a replay of it can keep its texts and zones.
+pub fn Rows.drawn_row(l: kit.Rows, name: u32) -> bool { l.drawn.any({ n => n == name }) }
+
+/// Stamp of the pointer on a link in row `name`, for a memo of that row.
+pub fn Rows.under_rev(l: kit.Rows, name: u32) -> u64 {
+    match l.under {
+        .Link(n, text, link) if n == name => ui.stamp_mix(1u64, (text.to_u64() << 32u64) | link.to_u64()),
+        _ => 0u64,
+    }
+}
+
+/// Stamp of the zone the pointer is over in row `name`, for a memo of that row.
+pub fn Rows.zone_rev(l: kit.Rows, name: u32) -> u64 {
+    match l.zone {
+        .Some((n, i)) if n == name => i.to_u64() + 1u64,
+        _ => 0u64,
+    }
+}
+
+/// Stamp of the sideways positions of row `name`'s parts.
+pub fn Rows.across_rev(l: kit.Rows, name: u32) -> u64 {
+    let h = 0u64
+    for a in l.across {
+        if a.name == name { h = ui.stamp_mix(h, (a.index.to_u64() << 32u64) | a.x.to_bits().to_u64()) }
+    }
+    h
 }
 
 /// What the pointer is over: a link by its row, its text there and its place among its links.
@@ -412,6 +442,7 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
         version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, moves: l.moves, bar: l.bar
         node: l.node, texts: l.texts.clone(), across: l.across.clone(), zones: l.zones.clone(), current: l.current, part: l.part
         under: l.under, over: l.over, zone: l.zone, pull: l.pull, pull_in: l.pull_in, pulled: l.pulled, epoch: l.epoch
+        drawn: l.drawn.clone()
     }
     if l.len() == 0 { return out }
     // Zoom changes heights but leaves the anchor in the same slot.
@@ -592,6 +623,8 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
         let _ = l.heights.set(i, ui.engine.height_units(at.h))
         tops.push((l.names[i], at.y))
     }
+    l.drawn.clear()
+    for t in tops { l.drawn.push(t.0) }
     if l.texts.len() > 0 { l.place_texts(w, box, tops) }
     l.row = drawn.0
     l.within = drawn.1
