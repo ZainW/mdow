@@ -220,3 +220,30 @@ test "code scrolls sideways under the pointer over its padding too" {
     r.send(.Wheel { x, y, dx: 30.0, dy: 0.0, precise: true })
     assert r.s.list.across[0].x == 30.0
 }
+
+test "a moved memoised row lands on the same whole pixels as a fresh draw" {
+    let lines: Vec<str> = []
+    for i in 0..30 { lines.push("Paragraph $i") }
+    lines[2] = "AlphaBravo"
+    lines[5] = "CharlieDelta"
+    let doc = ""
+    for i in 0..lines.len() {
+        if i > 0 { doc.push("\n\n") }
+        doc.push(lines[i])
+    }
+    let r = reading(doc)
+    r.s.list.step_by(37.25)
+    r.settle()
+    let got = r.find("CharlieDelta") ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0)
+    let offset = r.s.list.offset()
+    assert offset > 37.0
+
+    let fresh = Rig {
+        w: ui.Scene.open<reader.Msg>(65536, 816.0, 748.0)
+        s: reader.gallery.State { d: reader.of_text(doc), prefs: data.prefs.Prefs {}, media: media.Media {}, w: 816.0, h: 748.0 }
+    }
+    fresh.s.list.scroll_to(fresh.s.d.rows[0], -offset.to_f64())
+    fresh.settle()
+    let want = fresh.find("CharlieDelta") ?? ui.Rect.new(-2.0, -2.0, 0.0, 0.0)
+    assert got.x == want.x && got.y == want.y && got.w == want.w && got.h == want.h
+}
