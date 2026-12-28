@@ -1,6 +1,5 @@
 Workspace {
     members: [
-        "pkg/abi",
         "pkg/md",
         "pkg/bgpu-native",
         "pkg/shaders",
