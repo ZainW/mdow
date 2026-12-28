@@ -27,8 +27,12 @@ library; `titles()` returns a snapshot. `markdown.Context.title_of` borrows a
 library in place of a Rust closure.
 
 On Linux the root is `$XDG_DATA_HOME/mdow-blood/notion` (default
-`~/.local/share/mdow-blood/notion`), mode `0700`. A pasted token is a `0600`
-file. The `ntn` path keeps no token. `api.Transport.Live` gives `/usr/bin/curl`
+`~/.local/share/mdow-blood/notion`), mode `0700`. A pasted token is kept in the
+system keychain (`pkg/secrets`) under `com.zain.mdow-blood.notion`, with the
+workspace name as its account, and never in a file. At start an old `token` file
+is moved into the keychain and deleted once it reads back; if it can't be kept
+there, it is used for this run and deleted too, and Settings says so. The `ntn`
+path keeps no token. `api.Transport.Live` gives `/usr/bin/curl`
 the authenticated request on stdin; pictures use `http.Client` without credentials.
 `ntn.Program.Live` runs the CLI. Tests use isolated files, fake services and a
 loopback server for curl. From `apps/blood` run `tools/test.sh notion` and
