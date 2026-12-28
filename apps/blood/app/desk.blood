@@ -68,8 +68,9 @@ pub fn Desk.open(mut d: Desk, id: u64, paths: [str]) needs { std.sys.Fs } {
 /// Handles one message.
 pub fn Desk.on(mut d: Desk, move e: Event, mut tx: Tx) needs { std.sys.Fs } {
     if d.find(e.window) is .Some(i) {
-        // The caret stays lit while something's done at it.
-        if tx.pressed { d.windows[i].caret.since = tx.now }
+        // A caret this brings is lit from here on. One that's there is lit again by a key, and not by the pointer.
+        if tx.pressed { d.windows[i].caret.brought = tx.now }
+        if tx.focus_visible && !e.msg.passes() { d.windows[i].caret.since = tx.now }
         // The clock stood still while nothing happened, and what starts now is timed by it.
         d.windows[i].clock = std.num.max(d.windows[i].clock, tx.now)
         let had = d.windows[i].holds_keys()

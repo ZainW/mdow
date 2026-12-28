@@ -108,6 +108,8 @@ pub struct Caret {
     /// The field, and where in it the caret stands.
     at: Option<(ui.Id, ui.Rect)> = .None
     since: f64 = 0.0
+    /// When something was last done, which may have brought the field.
+    brought: f64 = 0.0
     pub out: bool = false
 }
 
@@ -124,7 +126,10 @@ pub fn blink<M>(mut s: mdow.App, mut w: ui.Scene<M>, still: bool, now: f64) -> O
         if m.edit_rect is .Some(place) && w.slab.v.decl.id[m.node.to_u64()] == field { at = .Some((field, place)) }
     }
     // One that has just come has been lit since what brought it.
-    if at != s.caret.at { s.caret = Caret { at, since: if s.caret.at.is_none() && now - s.caret.since < 0.1 { s.caret.since } else { now } } }
+    if at != s.caret.at {
+        let brought = s.caret.brought
+        s.caret = Caret { at, since: if s.caret.at.is_none() && now - brought < 0.1 { brought } else { now }, brought }
+    }
     let gone = now - s.caret.since
     let next: Option<f64> = .None
     if at.is_none() || still || !s.watched || gone >= BLINK_REST { s.caret.out = false } else {
