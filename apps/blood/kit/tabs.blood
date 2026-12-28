@@ -42,7 +42,8 @@ pub enum TabAct {
     Close { index: u64, width: Option<f32> }
     Scroll(f32)
     Leave
-    Drag { index: u64, event: ui.DragEvent, pitch: f32, count: u64 }
+    /// `front` is whether the tab was in front before the press.
+    Drag { index: u64, event: ui.DragEvent, pitch: f32, count: u64, front: bool = false }
 }
 
 @derive(Copy, Eq)
@@ -62,9 +63,9 @@ pub fn TabDrag.apply(mut d: TabDrag, act: TabAct) -> TabDone {
         .Close { index, width } => { d.width_lock = width; .Close(index) }
         .Leave => { d.width_lock = .None; .Nothing }
         .Scroll(to) => { d.scroll = std.num.max<f32>(0.0, to); .Nothing }
-        .Drag { index, event, pitch, count } => {
+        .Drag { index, event, pitch, count, front } => {
             match event.kind {
-                .Start => { d.grab = .Some(TabGrab { from: index, to: index, scroll: d.scroll }); .Nothing }
+                .Start => { d.grab = .Some(TabGrab { from: index, to: index, scroll: d.scroll }); if front { .Nothing } else { .Select(index) } }
                 .Cancel => { d.cancel(); .Nothing }
                 .Move | .End => {
                     let g = d.grab ?? return .Nothing
@@ -224,7 +225,7 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
         v.position(i + 1, n)
         // One Tab stop for the row, the tab in front; the arrows go on from it.
         if !on { v.pointer_only() }
-        v.on_drag { event => .Some(wrap(.Drag { index: i, event, pitch, count: n })) }
+        v.on_drag { event => .Some(wrap(.Drag { index: i, event, pitch, count: n, front: on })) }
         let ink = if on { look.ink } else { look.title }
         // A mark or the close button at the end has the title fade out before it.
         let closing = hover || drag.ringed == here
