@@ -1,0 +1,2 @@
+change	why	measure	before	after	kept
+Lazy Compose table and Wayland keymap	The update cost +15.5 Minstr at launch; 14.0 was parsing the Compose table at startup (not the keymap, which measured 0.1) and 1.5 other toolkit changes. Both now wait for the first key or non-zero modifier; early keys compile them first (tests added)	launch Minstr (r25-start to blood, 15 rounds)	255.6	241.7	yes

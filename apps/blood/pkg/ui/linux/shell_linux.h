@@ -254,6 +254,10 @@ typedef struct LinuxShell {
     struct xkb_state     *xkb_st;
     struct xkb_compose_state *compose; // NULL without a Compose table: keys then type as they are
     bool                  compose_held; // the last key went into a sequence, so its repeats type nothing
+    bool                  compose_tried; // the Compose table was looked for once
+    // A Wayland keymap gets compiled on the first key or modifier, not before the first frame.
+    char                 *pending_keymap;
+    size_t                pending_keymap_len;
     int32_t               rep_rate;
     int32_t               rep_delay_ms;
     bool                  rep_active;

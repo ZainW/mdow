@@ -4274,7 +4274,9 @@ static void types(int32_t ch) {
 static void accepted(const char *bytes, size_t len, int32_t ch) {
     struct xkb_state *before = s.xkb_st;
     send_keymap(bytes, len, (uint32_t)len);
-    assert(s.xkb_map && s.xkb_st && s.xkb_st != before);
+    assert(s.pending_keymap && s.pending_keymap_len > 0u && s.xkb_st == before);
+    shell_ensure_keyboard(&s);
+    assert(!s.pending_keymap && s.xkb_map && s.xkb_st && s.xkb_st != before);
     types(ch);
 }
 
@@ -4282,8 +4284,32 @@ static void refused(const char *bytes, size_t len, uint32_t size) {
     struct xkb_keymap *map = s.xkb_map;
     struct xkb_state *st = s.xkb_st;
     send_keymap(bytes, len, size);
-    assert(s.xkb_map == map && s.xkb_st == st);
+    shell_ensure_keyboard(&s);
+    assert(!s.pending_keymap && s.xkb_map == map && s.xkb_st == st);
     types('a');
+}
+
+// A key or modifier right after a keymap compiles it before it is read.
+static void early(const char *bytes, size_t len, int32_t ch) {
+    send_keymap(bytes, len, (uint32_t)len);
+    assert(s.pending_keymap && s.pending_keymap_len > 0u);
+    types(ch);
+    assert(!s.pending_keymap);
+}
+
+static void early_shifted(const char *bytes, size_t len, int32_t ch) {
+    send_keymap(bytes, len, (uint32_t)len);
+    assert(s.pending_keymap);
+    xkb_mod_index_t shift = xkb_keymap_mod_get_index(s.xkb_map, XKB_MOD_NAME_SHIFT);
+    assert(shift != XKB_MOD_INVALID);
+    kbd_mods(&s, NULL, 0, 1u << shift, 0, 0, 0);
+    assert(!s.pending_keymap);
+    assert(s.tail - s.head == 1u && s.inbox[s.head].kind == EV_MODS && s.inbox[s.head].mods == MOD_SHIFT);
+    s.head = (s.head + 1u) % INBOX_CAP;
+    types(ch);
+    kbd_mods(&s, NULL, 0, 0, 0, 0, 0);
+    assert(s.tail - s.head == 1u && s.inbox[s.head].kind == EV_MODS && s.inbox[s.head].mods == 0u);
+    s.head = (s.head + 1u) % INBOX_CAP;
 }
 
 static char *layout(const char *name) {
@@ -4305,6 +4331,8 @@ int main(void) {
 
     accepted(us, un, 'q');
     accepted(fr, fn + 1u, 'a');
+    early(us, un, 'q');
+    early_shifted(fr, fn, 'A');
     // The last byte counts when the text ends at its closing semicolon.
     assert(us[un - 2u] == ';' && us[un - 1u] == '\n');
     accepted(us, un - 1u, 'q');
@@ -4562,6 +4590,23 @@ int main(void) {
         press(APOSTROPHE); press(E); typed(0xE9);
         compose_close(&s);
     }
+    // Without an explicit open, the first key opens the table (X11 path).
+    setenv("LC_ALL", "C", 1);
+    compose_close(&s);
+    s.compose_tried = false;
+    load("intl");
+    press(APOSTROPHE); press(E); typed(0xE9);
+    assert(s.compose);
+    compose_close(&s);
+    // And on Wayland, where the key also compiles the keymap first.
+    x11 = false;
+    s.compose_tried = false;
+    load("intl");
+    assert(s.pending_keymap);
+    press(APOSTROPHE); press(E); typed(0xE9);
+    assert(!s.pending_keymap && s.compose);
+    compose_close(&s);
+    x11 = true;
     unlink(path);
 
     xkb_state_unref(s.xkb_st);

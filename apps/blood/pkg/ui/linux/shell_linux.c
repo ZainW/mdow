@@ -668,6 +668,7 @@ static void push_text(LinuxShell *s, uint32_t ch, uint32_t mods, uint64_t ts);
 // locale, so C and POSIX, like a locale with no table, use the en_US.UTF-8 one.
 static void compose_open(LinuxShell *s) {
     if (!s->xkb_ctx || s->compose) return;
+    s->compose_tried = true;
     const char *loc = getenv("LC_ALL");
     if (!loc || !loc[0]) loc = getenv("LC_CTYPE");
     if (!loc || !loc[0]) loc = getenv("LANG");
@@ -679,6 +680,36 @@ static void compose_open(LinuxShell *s) {
     if (!table) return;
     s->compose = xkb_compose_state_new(table, XKB_COMPOSE_STATE_NO_FLAGS);
     xkb_compose_table_unref(table);
+}
+
+// The Compose table is parsed on the first key that needs it rather than at startup.
+static void ensure_compose(LinuxShell *s) {
+    if (!s->compose && !s->compose_tried) compose_open(s);
+}
+
+// Compiles the keymap Wayland sent, before the first key or modifier it would decide.
+UI_LINUX_INTERNAL void shell_ensure_keyboard(LinuxShell *s) {
+    if (!s->pending_keymap) return;
+    char *text = s->pending_keymap;
+    size_t len = s->pending_keymap_len;
+    s->pending_keymap = NULL;
+    s->pending_keymap_len = 0u;
+    if (s->xkb_ctx && len > 0u) {
+        struct xkb_keymap *map = xkb_keymap_new_from_buffer(s->xkb_ctx, text, len, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+        if (map) {
+            struct xkb_state *nst = xkb_state_new(map);
+            if (nst) {
+                compose_reset(s);
+                if (s->xkb_st) xkb_state_unref(s->xkb_st);
+                if (s->xkb_map) xkb_keymap_unref(s->xkb_map);
+                s->xkb_map = map;
+                s->xkb_st = nst;
+            } else {
+                xkb_keymap_unref(map);
+            }
+        }
+    }
+    free(text);
 }
 
 static void compose_close(LinuxShell *s) {
@@ -929,7 +960,6 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
         s->gpu = ui_gpu_create(NULL, s->w_pt, s->h_pt, s->scale);
         ok = s->gpu != NULL;
     } else {
-        if (!s->no_key) compose_open(s);
         const char *wl = getenv("WAYLAND_DISPLAY");
         const char *x = getenv("DISPLAY");
         ok = (wl && wl[0] && open_wayland(s)) || (x && x[0] && open_x11(s));

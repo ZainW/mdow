@@ -18,6 +18,9 @@ order.
 
 - `linux/shell_linux.c`: `blood_ui_interface_setting` reads the two GNOME theme
   keys through optional libgio, checking the schema before opening settings.
+- `linux/shell_linux.c`, `shell_linux.h`, `wayland_linux.c`, `x11_linux.c`: the Compose
+  table is opened and a Wayland keymap is compiled on the first key or modifier, not before
+  the first frame; an early key compiles both before it is read. Launch 255.6 to 241.7 Minstr.
 
 - `linux/wayland_linux.c`: the pointer's place is told as it enters, so a window that opens under a
   resting pointer scrolls and lights without a motion first; and a touchpad's deltas get the gain of
