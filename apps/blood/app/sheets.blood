@@ -277,18 +277,16 @@ pub fn switch(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, key: str, l
         })
         // The track stands in a box that paints nothing: it keeps its height on the pixels, where
         // one centred straight in the row would give some up for equal gaps.
-        let ring = v.style(ui.Style { radius: 8.0 })
-        v.row(key, ui.Box { w: .Fixed(36.0), h: .Fixed(16.0), style: ring }) { mut v =>
-            kit.press(mut v, .Sheets(.Flip(toggle)), label, 0, "")
-            v.describe_switch(enabled)
-            v.row("track", ui.Box { w: .Fixed(36.0), h: .Fixed(16.0), align: .Center, pad: ui.Insets { left: 1.0 + 13.0 * way, top: 1.0, right: 1.0, bottom: 1.0 }, style: st }) { mut v =>
+        v.row("$key-place", ui.Box { w: .Fixed(36.0), h: .Fixed(16.0) }) { mut v =>
+            v.row(key, ui.Box { w: .Fixed(36.0), h: .Fixed(16.0), align: .Center, pad: ui.Insets { left: 1.0 + 13.0 * way, top: 1.0, right: 1.0, bottom: 1.0 }, style: st }) { mut v =>
+                kit.press(mut v, .Sheets(.Flip(toggle)), label, 0, "")
+                v.describe_switch(enabled)
                 let thumb = v.style(ui.Style {
                     bg: .Some(c.knob), radius: 7.0, shadow_dy: 0.5, shadow_blur: 0.5
                     shadow_alpha: kit.on(kit.shade(1.0), if p.dark { 0.3 } else { 0.12 }, if enabled { p.accent } else { c.switch_off }).a
                 })
                 v.rect("thumb", ui.Box { w: .Fixed(21.0), h: .Fixed(14.0), style: thumb })
             }
-            v.decorative()
         }
     }
 }
