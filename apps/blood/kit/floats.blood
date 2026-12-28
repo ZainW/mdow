@@ -151,8 +151,7 @@ fn modal<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, tint: ui.Color, close: M
 
 /// The identity of the node closed last: the one `on_input` hangs on.
 fn closed_id<Msg>(v: ui.View<Msg>) -> ui.Id {
-    if v.last_closed == ui.NO_NODE || v.last_closed.to_u64() >= v.decl.len() { return ui.NO_KEY }
-    v.decl.id[v.last_closed.to_u64()]
+    v.target_id()
 }
 
 /// Makes the control declared just before this one that opens something: a left press on it,

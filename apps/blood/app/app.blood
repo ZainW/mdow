@@ -52,6 +52,48 @@ pub struct Tab {
     pub split: f32 = 0.5
 }
 
+/// A closed tab, still fading out of the strip.
+pub struct GoneTab {
+    pub item: kit.TabItem
+    /// How many tabs are before it.
+    pub at: u64
+    until: f64
+}
+
+/// Something fading out with less motion, where the toolkit's springs stand still: Rune's `REDUCED_FADE`.
+@derive(Copy)
+pub struct Wane {
+    /// How much of it still shows.
+    pub seen: f32 = 0.0
+    on: bool = false
+    since: Option<f64> = .None
+}
+
+fn Wane.begin(mut w: Wane) { w = Wane { seen: 1.0, on: true } }
+
+/// As it stands at `now`, its first frame a step on already. Whether that's another look.
+fn Wane.step(mut w: Wane, now: f64) -> bool {
+    if !w.on { return false }
+    let since = w.since ?? now - 1.0 / 60.0
+    w.since = .Some(since)
+    let x = (now - since) / 0.18
+    w.seen = (1.0 - kit.ease_in_out(x)).to_f32()
+    w.on = x < 1.0
+    true
+}
+
+/// The two halves of a Split View that has closed, still fading out under the page.
+pub struct GoneSplit {
+    /// The pane that stayed, how its half was scrolled, and the one that went.
+    pub stayed: u64
+    pub list: kit.Rows
+    pub other: Pane
+    pub split: f32
+    /// Which of them had the keyboard.
+    pub focus: u64
+    until: f64
+}
+
 /// The index of the pane with the keyboard.
 fn Tab.focused(t: Tab) -> u64 { std.num.min(t.focus, t.panes.len() - 1) }
 pub fn Tab.pane(t: Tab) -> view Pane from { t } { t.panes[t.focused()] }
@@ -219,6 +261,18 @@ pub struct App {
     pub tabs: Vec<Tab> = []
     pub active: u64 = 0
     pub tab_drag: kit.TabDrag = kit.TabDrag.new()
+    /// Tabs that have just closed, by where they were.
+    pub gone_tabs: Vec<GoneTab> = []
+    pub gone_split: Option<GoneSplit> = .None
+    /// With less motion: a closed Split View, the companion as it goes, and the `<details>` closed last.
+    pub split_wanes: Wane = Wane {}
+    pub aside_wanes: Wane = Wane {}
+    pub fold_wanes: Wane = Wane {}
+    pub folded: Option<(u64, u64)> = .None
+    aside_was: bool = false
+    cut_was: bool = false
+    /// What had the keyboard before the menu or sheet that's open.
+    held: Held = Held {}
     pub prefs: data.prefs.Prefs
     prefs_revision: u64
     /// The fonts for reading the window has been given, which start as the kit starts them.
@@ -261,11 +315,17 @@ pub struct App {
     /// Someone looks at it: it has the focus, or it's drawn for a test or a capture.
     pub watched: bool = false
     pub popup: Option<mdow.popups.Popup> = .None
+    /// Which of what floats the last frame had.
+    pub fading: mdow.frame.Fading = mdow.frame.Fading {}
+    /// Turned over when the keys bring or send what stands beside the card, which then doesn't glide.
+    pub cut: bool = false
     /// The picture open large, and how far it's zoomed and panned.
     pub zoomed: Option<reader.Zoomed> = .None
     /// The picture ← or → went to, while it loads.
     pub zoom_next: Option<reader.Zoomed> = .None
     pub picture_zoom: kit.ImageZoom = kit.ImageZoom.new()
+    /// Until when the picture that opened stays in its page with less motion: the preview fades in over it.
+    pub picture_stays: Option<f64> = .None
     pub companion: companion.Companion = companion.Companion {}
     /// What its panel keeps between frames.
     pub companion_panel: mdow.companion_view.Panel = mdow.companion_view.Panel {}
@@ -485,11 +545,29 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     if s.tip_due is .Some(at) {
         if now >= at { s.tip_due = .None; changed = true } else { tx.wake_at(at) }
     }
+    if s.popup.take() is .Some(popup) {
+        if popup.menu.turn(nanoseconds(now)) { changed = true }
+        if popup.menu.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
+        s.popup = .Some(move popup)
+    }
     // A message waits for the window to be looked at.
     s.watched = s.focused || g.headless
     s.toasts.apply(.Page { visible: s.watched, now: nanoseconds(now) })
     if s.toasts.poll(nanoseconds(now)) { changed = true }
     if s.toasts.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
+    s.gone_tabs.retain { t => t.until > now }
+    for t in s.gone_tabs { tx.wake_at(t.until) }
+    let aside = mdow.frame.companion_shown(s)
+    // What the keys do is done at once.
+    if s.aside_was && !aside && s.cut == s.cut_was { s.aside_wanes.begin() }
+    s.aside_was = aside
+    s.cut_was = s.cut
+    if g.reduced_motion {
+        for busy in [s.split_wanes.step(now), s.aside_wanes.step(now), s.fold_wanes.step(now)] { changed = changed || busy }
+    }
+    if s.picture_stays is .Some(at) { if at <= now { s.picture_stays = .None; changed = true } else { tx.wake_at(at) } }
+    let split_until: Option<f64> = if s.gone_split is .Some(h) { .Some(h.until) } else { .None }
+    if split_until is .Some(at) { if at <= now { s.gone_split = .None } else { tx.wake_at(at) } }
     if std.mem.replace(mut s.reveal_find, false) { s.reveal_match() }
     if s.sync_derived(g, mut tx) { changed = true }
     // The main window's tabs come back at the next launch.
@@ -508,7 +586,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     let front = s.front()
     for p in mut s.tabs[front].panes { if rest_bar(mut p.list, now, mut tx) { changed = true } }
     if mdow.companion_view.rest_bars(mut s, now, mut tx) { changed = true }
-    if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(now)) { changed = true }
+    if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(tx.now)) { changed = true }
     changed
 }
 

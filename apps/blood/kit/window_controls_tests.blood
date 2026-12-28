@@ -146,9 +146,14 @@ test "image zoom steps, clamps a pan, and Escape fits before closing" {
     let z = kit.ImageZoom.new()
     let b = kit.ZoomBounds.measure(ui.Size { w: 1180.0, h: 800.0 }, ui.Size { w: 640.0, h: 360.0 })
     assert b.ratio == 1.0 && z.shown.scale == 1.0
-    let act = kit.ZoomAct { kind: .In, bounds: b, now: 100, reduced: false }
+    let act = kit.ZoomAct { kind: .In, bounds: b, reduced: false }
     assert z.apply(act) is .Nothing && z.gliding()
-    assert z.poll(300_000_100) && !z.gliding() && z.shown.scale > 1.4
+    // A spring of 0.3 s, a frame at a time: a quarter of the way after 50 ms, there within half a second.
+    assert !z.poll(100) && z.shown.scale == 1.0
+    for i in 1..4 { assert z.poll(100 + i * 16_666_667) }
+    assert z.gliding() && std.f32.abs(z.shown.scale - 1.1167) < 0.001
+    for i in 4..31 { let _ = z.poll(100 + i * 16_666_667) }
+    assert !z.gliding() && z.shown.scale > 1.414
     assert z.apply(kit.ZoomAct { kind: .Pan { dx: 10000.0, dy: 10000.0 }, ..act }) is .Nothing
     assert z.shown.x == 0.0 && z.shown.y == 0.0
     assert z.apply(kit.ZoomAct { kind: .Escape, reduced: true, ..act }) is .Nothing

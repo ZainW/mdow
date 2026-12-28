@@ -1,21 +1,26 @@
 # Local SVG changes
 
-A copy of `pkg/svg` from Blood `v0.0.19` (`2d107f1`), changed to draw what the Rust app's Rune
-draws.
+A copy of `pkg/svg` from Blood v0.0.25 (`427981f4d5a53da52eaa1f70b75170bd23c2de46`), changed to draw
+what the Rust app's Rune draws.
 
-- `package.blood`: `color` and `xml` come from the toolchain.
+- `package.blood`: `color`, `image` and `xml` come from the toolchain.
 - `css.blood`, `props.blood`: `<style>` stylesheets, with the selectors and the limits Rune has. An
   element's properties are resolved to one value each before any is applied, where Blood's applied
-  each as it was read. Attributes are decoded (`&quot;`) before they're read, and lengths take `em`,
-  `rem` and `ex`.
-- `color.blood`: `hsl()`, `hsla()`, `color(srgb …)` and `color(display-p3 …)`.
-- `gradient.blood`, `raster.blood`: two lint findings of `v0.0.19` fixed, nothing else changed by them.
-- `svg.blood`, `props.blood`: `<use>` gives a `<symbol>` or `<svg>` its size and fits its `viewBox`,
-  nested `<svg>`s are cut off at their edges, `<switch>` draws one child, and an element that isn't
-  known draws nothing. A paint may say what to fall back to. `paint-order`, `shape-rendering` and
-  `vector-effect: non-scaling-stroke`.
+  each as it was read. Inline declarations use upstream's comment, quoting and `!important` parser;
+  attributes are decoded (`&quot;`) before they're read, and lengths take `em`, `rem` and `ex`
+  (`parse.blood` `parse_length_em`). Explicit `inherit`/`initial`, `currentColor` in colours, and
+  `stop-color`/`stop-opacity` inheritance over the gradient ancestor chain follow the CSS/SVG rules.
+- `color.blood`: `hsl()`, `hsla()`, `color(srgb …)` and `color(display-p3 …)`, plus paint fallbacks.
+- `gradient.blood`, `raster.blood`: two lint findings of `v0.0.19` fixed. `gradient.blood` caches a
+  baked LUT (`bake_for`) for the renderer; `raster.blood` measures each fill's cost (`cost`/`room`)
+  so the work budget bounds it.
+- `svg.blood`, `props.blood`: `<switch>` draws one child, and an element that isn't known draws
+  nothing. A paint may say what to fall back to. `paint-order`, `shape-rendering` and
+  `vector-effect: non-scaling-stroke`. `<image>` reads `href` as well as `xlink:href` by SVG 2
+  precedence.
 - `dash.blood`: `stroke-dasharray` and `stroke-dashoffset`.
-- `layer.blood`: what a layer does when it closes, and the work a drawing may spend.
+- `layer.blood`: what a layer does when it closes, and the work a drawing may spend (`MAX_WORK`),
+  counted a pixel or path command at a time.
 - `clip.blood`, `mask.blood`: `clip-path` and `mask`, of each other too.
 - `shade.blood`, `gradient.blood`: `<radialGradient>`, with a focus and its radius.
 - `marker.blood`: `marker-start`, `-mid`, `-end` and `marker`.
@@ -28,11 +33,13 @@ draws.
 - `svg.blood`: `probe_svg_sized` gives the viewport of a drawing at a scale of its own size, for a
   caller that sizes drawings its own way (`media` sizes them as resvg does, in fractions of a pixel).
 - `blend.blood`: `mix-blend-mode`, without the four that work on hue and lightness, as in Rune.
+- `parse.blood`, `path.blood`, `svg.blood`: a few helpers are marked `@inline(never)`.
 
 ## Limits
 
 A picture may come from a stranger's comment, so all of it has an end, and what's been drawn when
-one is reached stays:
+one is reached stays. Upstream counts element visits, path-command units and derived segments; the
+local additions add:
 
 - Work: about two seconds of a desktop's time (`MAX_WORK`), counted a pixel or a path command at a
   time. `spend` before anything whose cost a file can choose.

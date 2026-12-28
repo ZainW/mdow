@@ -34,9 +34,9 @@ fn Rig.told(r: Rig, name: str) -> Option<(u8, str, ui.Rect)> {
     let sem = r.scene.a11y.curr
     for id in r.scene.slab.v.decl.id {
         let .Some(j) = sem.find(id) else { continue }
-        let n = sem.nodes[j]
+        let n = sem.nodes()[j]
         let at = n.label_at.to_u64()
-        if std.text.from_utf8_lossy(sem.bytes[at..at + n.label_len.to_u64()]) != name || n.part is .Plain { continue }
+        if std.text.from_utf8_lossy(sem.bytes()[at..at + n.label_len.to_u64()]) != name || n.part is .Plain { continue }
         return .Some((n.flags, n.kind(), r.scene.rect_of(id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)))
     }
     .None

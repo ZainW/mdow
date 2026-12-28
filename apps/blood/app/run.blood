@@ -31,7 +31,7 @@ fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
         sh.window_with(key, s.window_title(), ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(ui.app.Size.new(min_w, min_h)), visible: !s.hidden }
             theme: if s.dark(d.shared) { .Dark } else { .Light }
-            motion: if d.shared.reduced_motion { .Instant } else { .Full }
+            motion: if d.shared.reduced_motion { .Reduced } else { .Full }
             capacity: 1024
         })
         sh.on_close(Event { window: key, msg: .Close })
@@ -47,9 +47,9 @@ fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
 }
 
 /// Handles a message as the loop hands it over.
-fn update(mut d: Desk, move e: Event, now: u64, mods: ui.Mods, focus_visible: bool) needs { std.sys.Fs } {
+fn update(mut d: Desk, move e: Event, now: u64, mods: ui.Mods, focus_visible: bool, focused: ui.Id) needs { std.sys.Fs } {
     let window = e.window
-    let tx = Tx { now: now.to_f64() / 1.0e9, mods, pressed: true, focus_visible }
+    let tx = Tx { now: now.to_f64() / 1.0e9, mods, pressed: true, focus_visible, focused }
     d.on(move e, mut tx)
     d.keep(window, move tx)
 }

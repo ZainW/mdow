@@ -24,7 +24,7 @@ pub enum Event {
 
 pub enum Landed {
     Reply { key: u64, ticket: u64, result: Result<std.json.Value, str> }
-    Event { key: u64, event: Event }
+    Event { key: u64, turn: u64, event: Event }
     Exited(u64)
 }
 
@@ -699,23 +699,23 @@ pub fn Output.finish(mut out: Output, to: Waiter, reason: str) {
     out.reply(to, .Ok(obj([("stopReason", .Str(reason.clone()))])))
 }
 
-pub fn Output.update(mut out: Output, key: u64, move update: std.json.Value) {
-    out.landed.push(.Event { key, event: .Update(update) })
+pub fn Output.update(mut out: Output, key: u64, turn: u64, move update: std.json.Value) {
+    out.landed.push(.Event { key, turn, event: .Update(update) })
 }
 
-pub fn Output.chunk(mut out: Output, key: u64, thought: bool, move value: str) {
+pub fn Output.chunk(mut out: Output, key: u64, turn: u64, thought: bool, move value: str) {
     let kind = if thought { "agent_thought_chunk" } else { "agent_message_chunk" }
-    out.update(key, obj([("sessionUpdate", .Str(kind)), ("content", obj([("type", .Str("text")), ("text", .Str(value))]))]))
+    out.update(key, turn, obj([("sessionUpdate", .Str(kind)), ("content", obj([("type", .Str("text")), ("text", .Str(value))]))]))
 }
 
-pub fn Output.tool_result(mut out: Output, key: u64, id: str, failed: bool, move value: Option<str>) {
+pub fn Output.tool_result(mut out: Output, key: u64, turn: u64, id: str, failed: bool, move value: Option<str>) {
     let fields: Vec<(str, std.json.Value)> = [("sessionUpdate", .Str("tool_call_update")), ("toolCallId", .Str(id.clone())),
         ("status", .Str(if failed { "failed" } else { "completed" }))]
     if value is .Some(s) {
         let content = obj([("type", .Str("text")), ("text", .Str(s))])
         fields.push(("content", list([obj([("type", .Str("content")), ("content", content)])])))
     }
-    out.update(key, obj(move fields))
+    out.update(key, turn, obj(move fields))
 }
 
 pub fn extended(v: std.json.Value, move extra: Vec<(str, std.json.Value)>) -> std.json.Value {
@@ -746,6 +746,8 @@ pub struct Client {
     pub ready: bool = false
     pub stopping: bool = false
     pub sessions: Map<u64, str> = Map.new<u64, str>()
+    /// The prompt each chat's events belong to: what each ACP agent says of a turn carries it.
+    pub turns: Map<u64, u64> = Map.new<u64, u64>()
     pub queued: Vec<Request> = []
     pub waiting: Map<str, Pending> = Map.new<str, Pending>()
     pub asks: Vec<Ask> = []
@@ -795,6 +797,7 @@ pub fn Client.request(mut c: Client, move req: Request, mut out: Output) {
     } else if c.agent == .Codex { companion.codex.request(mut c, move req, mut out) }
     else {
         let method = req.method.clone()
+        if method == "session/prompt" { c.turns.insert(req.to.key, req.to.ticket) }
         let params = std.mem.replace(mut req.params, .Null)
         c.send(method, params, move req, mut out)
     }
@@ -863,7 +866,7 @@ pub fn Client.settle(mut c: Client, id: std.json.Value, allow: bool, mut out: Ou
 }
 
 // Only the kind counts. A delete, move or outside edit may carry a diff too.
-pub fn Client.decide(mut c: Client, session: str, move id: std.json.Value, move call: std.json.Value,
+pub fn Client.decide(mut c: Client, session: str, turn: u64, move id: std.json.Value, move call: std.json.Value,
     move choices: Vec<std.json.Value>, mut out: Output) {
     let kind = string(call, "kind")
     if companion.agents.allows(kind) {
@@ -874,13 +877,13 @@ pub fn Client.decide(mut c: Client, session: str, move id: std.json.Value, move 
     if route is .Some(key) {
         if c.agent.edits() && kind == "edit" {
             c.asks.push(.{ key, id: id.clone(), options: choices.clone() })
-            out.landed.push(.Event { key, event: .Permission { id, call, options: choices } })
+            out.landed.push(.Event { key, turn, event: .Permission { id, call, options: choices } })
             return
         }
     }
     c.respond(id, choices, false, mut out)
     if route is .Some(key) {
-        out.update(key, obj([("sessionUpdate", .Str("mdow_declined")), ("toolCall", call)]))
+        out.update(key, turn, obj([("sessionUpdate", .Str("mdow_declined")), ("toolCall", call)]))
     }
 }
 
@@ -913,7 +916,9 @@ pub fn Client.line(mut c: Client, bytes: [u8]) -> Output {
             if c.agent == .Codex { out.checks.push(.Codex { id: .Some(id.clone()), method: m.clone(), params }) }
             else if m != "session/request_permission" { out.lines.push(unsupported(id, m, true)) }
             else {
-                c.decide(string(params, "sessionId"), id.clone(), params.get("toolCall") ?? obj([]), array(params, "options"), mut out)
+                let session = string(params, "sessionId")
+                let turn = if c.route(session) is .Some(key) { c.turns.get_cloned(key) ?? 0 } else { 0 }
+                c.decide(session, turn, id.clone(), params.get("toolCall") ?? obj([]), array(params, "options"), mut out)
             }
         } else if id.as_i64() is .Some(n) {
             let result: Result<std.json.Value, str> = if v.get_view("error") is .Some(e) {
@@ -927,7 +932,8 @@ pub fn Client.line(mut c: Client, bytes: [u8]) -> Output {
         if c.agent == .Codex { companion.codex.notification(mut c, m, params, mut out) }
         else if m == "session/update" && text(params, "sessionId") is .Some(s) &&
             c.route(s) is .Some(key) && params.get_view("update") is .Some(update) {
-            out.update(key, update.to_owned())
+            let turn = c.turns.get_cloned(key) ?? 0
+            out.update(key, turn, update.to_owned())
         }
     }
     out
@@ -1157,7 +1163,7 @@ priv fn start(move launch: Launch, params: std.json.Value, next: u64) -> Running
 }
 
 priv fn handle(move job: Job, mut live: Vec<Running>, ids: Map<companion.agents.Agent, u64>, log: Trace,
-    output: std.sync.Channel<Landed>) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, Wake } {
+    output: std.sync.Channel<Landed>, alive: std.sync.Mutex<Set<u64>>) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, Wake } {
     let now = std.sys.Clock.now()
     let out = Output {}
     match move job {
@@ -1177,6 +1183,7 @@ priv fn handle(move job: Job, mut live: Vec<Running>, ids: Map<companion.agents.
                 live.len() - 1
             }
             let _ = live[index].keys.insert(key)
+            alive.with { mut a => let _ = a.insert(key) }
             live[index].client.now = now
             live[index].client.request(.{ to: .{ key, ticket }, method: "session/new", params, page }, mut out)
             live[index].accept(move out, log, output)
@@ -1189,6 +1196,7 @@ priv fn handle(move job: Job, mut live: Vec<Running>, ids: Map<companion.agents.
                 r.accept(move out, log, output)
                 return
             }
+            alive.with { mut a => let _ = a.remove(key) }
             emit(output, .Reply { key, ticket, result: .Err("The agent stopped.") })
         }
         .Respond { key, id, allow, .. } => {
@@ -1200,7 +1208,10 @@ priv fn handle(move job: Job, mut live: Vec<Running>, ids: Map<companion.agents.
             }
         }
         .Cancel(key) => cancel(mut live, key, false, log, output)
-        .Close(key) => cancel(mut live, key, true, log, output)
+        .Close(key) => {
+            cancel(mut live, key, true, log, output)
+            alive.with { mut a => let _ = a.remove(key) }
+        }
         .StopAll => for r in mut live { r.client.stopping = true }
     }
 }
@@ -1216,27 +1227,36 @@ priv fn cancel(mut live: Vec<Running>, key: u64, close: bool, log: Trace, output
     }
 }
 
+priv fn noting(alive: std.sync.Mutex<Set<u64>>, r: Running) {
+    for key in r.keys.items() { alive.with { mut a => let _ = a.remove(key) } }
+}
+
+priv fn ended(move r: Running, output: std.sync.Channel<Landed>, alive: std.sync.Mutex<Set<u64>>) needs { std.sys.Process, Wake } {
+    noting(alive, r)
+    finish(move r, output)
+}
+
 /// Run on a worker with unbounded channels and an environment snapshot. Close input
 /// before joining; StopAll stops the children while keeping the worker available.
-pub fn serve(input: std.sync.Channel<Job>, output: std.sync.Channel<Landed>)
+pub fn serve(input: std.sync.Channel<Job>, output: std.sync.Channel<Landed>, alive: std.sync.Mutex<Set<u64>>)
     needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Wake } {
     let live: Vec<Running> = []
     let ids: Map<companion.agents.Agent, u64> = []
     let log = trace()
     while !input.is_closed() {
         if input.recv_timeout(if live.is_empty() { 100_000_000 } else { 2_000_000 }) is .Ok(job) {
-            handle(move job, mut live, ids, log, output)
+            handle(move job, mut live, ids, log, output, alive)
         }
         let i: u64 = 0
         while i < live.len() {
             if live[i].tick(log, output) { i += 1 }
             else if (try live.swap_remove(i)) is .Ok(r) {
                 if r.client.agent != .Claude { ids.insert(r.client.agent, r.client.next) }
-                finish(move r, output)
+                ended(move r, output, alive)
             }
         }
     }
-    for r in move live { finish(move r, output) }
+    for r in move live { ended(move r, output, alive) }
     let Trace { file } = move log
     if (move file) is .Some(fd) { std.sys.close_quiet(move fd) }
 }

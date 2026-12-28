@@ -42,6 +42,7 @@ priv struct S {
     ntn: str = "A"
     did: u8 = 0
     key: str = ""
+    vault: str = ""
 }
 
 priv layer Shown(reader: str, says: str): api.Transport, ntn.Program {
@@ -52,6 +53,99 @@ priv layer Shown(reader: str, says: str): api.Transport, ntn.Program {
     fn run(_program: ntn.Ntn, args: Vec<str>, _input: Option<str>, _timeout: u64) -> ntn.Output fails { api.Error } {
         let reply = shown(reader, says, args[1])?
         ntn.Output { code: .Some(0), stdout: reply.json.encode() }
+    }
+}
+
+priv struct VaultState {
+    priv text: str = ""
+}
+
+priv fn release_vault(move cell: std.sync.Shared<std.sync.Mutex<VaultState>>) {
+    std.sync.Shared.release_mutex(move cell)
+}
+
+priv fn vault_lines(text: str) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        if parts.len() == 3 { out.push((parts[0].clone(), parts[1].clone(), parts[2].clone())) }
+    }
+    out
+}
+
+priv fn vault_text(entries: Vec<(str, str, str)>) -> str {
+    let text = ""
+    for e in entries { text.push("${e.0}\t${e.1}\t${e.2}\n") }
+    text
+}
+
+priv layer Vault(move state: std.sync.Shared<std.sync.Mutex<VaultState>>): secrets.Store {
+    fn read(service: str) -> Option<secrets.Credential> fails { secrets.Error } {
+        std.sync.Shared.with_mutex<VaultState, Option<secrets.Credential>>(state, |mut v: VaultState| {
+            let text = v.text.clone()
+            for e in vault_lines(text) {
+                if e.0 == service { return .Some(secrets.Credential { account: e.1.clone(), secret: std.bytes.of_str(e.2) }) }
+            }
+            .None
+        })
+    }
+    fn write(service: str, account: str, secret: [u8]) fails { secrets.Error } {
+        std.sync.Shared.with_mutex<VaultState, ()>(state, |mut v: VaultState| {
+            let text = v.text.clone()
+            let kept: Vec<(str, str, str)> = []
+            for e in vault_lines(text) { if e.0 != service { kept.push(e.clone()) } }
+            kept.push((service.clone(), account.clone(), std.text.from_utf8_lossy(secret)))
+            v.text = vault_text(kept)
+        })
+    }
+    fn delete(service: str) -> bool fails { secrets.Error } {
+        std.sync.Shared.with_mutex<VaultState, bool>(state, |mut v: VaultState| -> bool {
+            let text = v.text.clone()
+            let kept: Vec<(str, str, str)> = []
+            let removed = false
+            for e in vault_lines(text) {
+                if e.0 == service { removed = true } else { kept.push(e.clone()) }
+            }
+            v.text = vault_text(kept)
+            removed
+        })
+    }
+    fn read_account(service: str, account: str) -> Option<secrets.Credential> fails { secrets.Error } {
+        std.sync.Shared.with_mutex<VaultState, Option<secrets.Credential>>(state, |mut v: VaultState| {
+            let text = v.text.clone()
+            for e in vault_lines(text) {
+                if e.0 == service && e.1 == account { return .Some(secrets.Credential { account: e.1.clone(), secret: std.bytes.of_str(e.2) }) }
+            }
+            .None
+        })
+    }
+    fn write_account(service: str, account: str, secret: [u8]) fails { secrets.Error } {
+        std.sync.Shared.with_mutex<VaultState, ()>(state, |mut v: VaultState| {
+            let text = v.text.clone()
+            let kept: Vec<(str, str, str)> = []
+            let replaced = false
+            for e in vault_lines(text) {
+                if e.0 == service && e.1 == account {
+                    kept.push((service.clone(), account.clone(), std.text.from_utf8_lossy(secret)))
+                    replaced = true
+                } else { kept.push(e.clone()) }
+            }
+            if !replaced { kept.push((service.clone(), account.clone(), std.text.from_utf8_lossy(secret))) }
+            v.text = vault_text(kept)
+        })
+    }
+    fn delete_account(service: str, account: str) -> bool fails { secrets.Error } {
+        std.sync.Shared.with_mutex<VaultState, bool>(state, |mut v: VaultState| -> bool {
+            let text = v.text.clone()
+            let kept: Vec<(str, str, str)> = []
+            let removed = false
+            for e in vault_lines(text) {
+                if e.0 == service && e.1 == account { removed = true } else { kept.push(e.clone()) }
+            }
+            v.text = vault_text(kept)
+            removed
+        })
     }
 }
 
@@ -99,6 +193,11 @@ priv fn job_key(j: Job) -> str {
         .Search(way, q) => "search ${way_key(way)} $q"
         .Read(way, _) => "read ${way_key(way)}"
         .Picture(_, name, url) => "picture $name $url"
+        .Key(op) => match op {
+            .Read(_, account) => "key read $account"
+            .Write(id, account, token) => "key write $id $account $token"
+            .Delete(id) => "key delete $id"
+        }
     }
     "${j.epoch} ${j.owner} $what"
 }
@@ -110,7 +209,10 @@ priv fn titles(lib: library.Library) -> Vec<str> { [e.title.clone() for e in lib
 priv fn landed_key(l: Landed) -> str {
     let what = match l.answer {
         .Loaded(lib) => if lib is .Some(b) { "loaded ${b.owner} ${titles(b)}" } else { "nothing" }
-        .Resumed(way) => if way is .Some(w) { "resumed ${way_key(w)}" } else { "resumed" }
+        .Resumed(way, kept) => if way is .Some(w) { "resumed ${way_key(w)} $kept" } else { "resumed $kept" }
+        .KeyRead(way, kept) => if way is .Some(w) { "key read ${way_key(w)} $kept" } else { "key read $kept" }
+        .KeyWrote(id, kept) => "key wrote $id $kept"
+        .KeyDeleted(id) => "key deleted $id"
         .Looked(b) => "looked $b"
         .Login(_, _) => "login"
         .Connected(r) => if r is .Ok(p) { "connected ${way_key(p.0)} ${p.1.owner}" } else { "connected !" }
@@ -128,6 +230,8 @@ priv fn S.write_key(mut s: S) {
     k.push(" ${st.on} ${st.status} ${st.before} ${st.kept} ${st.problem} ${st.trying_ntn} ${st.listing} ${st.listed.is_some()} ${s.n.pending.is_some()} ${s.n.forget}")
     if st.way is .Some(w) { k.push(" way ${way_key(w)}") }
     if st.resting is .Some(w) { k.push(" rest ${way_key(w)}") }
+    if s.n.adoption is .Some(a) { k.push(" adopt ${way_key(a.way)} ${a.who.owner}") }
+    k.push(" keys ${s.n.key_busy} ${[match q.op { .Read(_, a) => "r $a", .Write(id, a, t) => "w $id $a $t", .Delete(id) => "d $id" } for q in s.n.key_queue]} vault ${s.vault}")
     if st.pages.get_view(PAGE) is .Some(p) { k.push(" page ${p.busy} ${p.done.is_some()} ${p.error.is_some()} ${p.fetching} ${p.missing.len()}") }
     // Workers take what they like, so the order of what's asked and of what's answered is nothing.
     let asked = [job_key(j) for j in s.n.jobs]
@@ -171,36 +275,51 @@ priv fn Two.go(m: Two, mut s: S, a: Act) {
     let reader = s.ntn.clone()
     let says = reader.clone()
     if m.slip == .Trusting && a is .Work(i) && !(s.n.jobs[i.to_u64()].work is .Connect(_) | .ConnectNtn(_) | .Approve(_)) { says = s.n.jobs[i.to_u64()].owner.clone() }
-    provide { std.sys.MemFs(), Shown(reader, says) } {
+    let cell = std.sync.Shared.new_mutex<VaultState>(VaultState { text: s.vault.clone() })
+    defer release_vault(move cell)
+    provide { std.sys.MemFs() } {
         fill(s.disk)
-        match a {
-            .TokenA => s.n.connect("A")
-            .TokenB => s.n.connect("B")
-            .ByNtn => s.n.connect_ntn()
-            .Hands => s.ntn = if s.ntn == "A" { "B" } else { "A" }
-            .Read => s.n.read(PAGE, true)
-            .Cancel => s.n.cancel()
-            .Disconnect => s.n.disconnect()
-            .Toggle => { let _ = s.n.follow(!s.n.st.on) }
-            .Restart => { s.n = fresh(); s.landed.clear() }
-            .Work(i) => { if (try s.n.jobs.remove(i.to_u64())) is .Ok(job) {
-                let login = job.work is .Connect(_)
-                run(move job, mut s.landed)
-                if login && m.slip == .Lost { let _ = try s.landed.pop() }
-            } }
-            .Land(i) => {
-                if (try s.landed.remove(i.to_u64())) is .Ok(l) {
-                    if m.slip == .AnyEpoch { l.epoch = s.n.epoch }
-                    s.n.land(move l)
+        provide { Shown(reader, says), Vault(cell.share()) } {
+            match a {
+                .TokenA => s.n.connect("A")
+                .TokenB => s.n.connect("B")
+                .ByNtn => s.n.connect_ntn()
+                .Hands => s.ntn = if s.ntn == "A" { "B" } else { "A" }
+                .Read => s.n.read(PAGE, true)
+                .Cancel => s.n.cancel()
+                .Disconnect => s.n.disconnect()
+                .Toggle => { let _ = s.n.follow(!s.n.st.on) }
+                .Restart => { s.n = fresh(); s.landed.clear() }
+                .Work(i) => { if (try s.n.jobs.remove(i.to_u64())) is .Ok(job) {
+                    let login = job.work is .Connect(_)
+                    run(move job, mut s.landed)
+                    if login && m.slip == .Lost { let _ = try s.landed.pop() }
+                } }
+                .Land(i) => {
+                    if (try s.landed.remove(i.to_u64())) is .Ok(l) {
+                        if m.slip == .AnyEpoch { l.epoch = s.n.epoch }
+                        s.n.land(move l)
+                    }
                 }
+                .Rest => {}
             }
-            .Rest => {}
         }
         if m.slip == .Keeps && !owner.is_empty() && s.n.library.owner != owner && !(a is .Disconnect | .Restart) {
             for f in before { if f.0.contains(PAGE) { fill([f.clone()]) } }
         }
         s.keep()
     }
+    s.vault = std.sync.Shared.with_mutex<VaultState, str>(cell, |mut v: VaultState| v.text.clone())
+}
+
+priv fn vault_load_text(text: str) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        if parts.len() == 3 { out.push((parts[0].clone(), parts[1].clone(), parts[2].clone())) }
+    }
+    out
 }
 
 impl verify.Model<S, Act> for Two {
@@ -231,6 +350,16 @@ impl verify.Model<S, Act> for Two {
             if titles(lib).any({ t => t != kept }) { broken.push(verify.FailureId.invariant("titles", .Custom("another's on disk"))) }
         } }
         if !owner.is_empty() && kept != owner { broken.push(verify.FailureId.invariant("disk", .Custom("whose"))) }
+        let vault_secret = ""
+        for e in vault_load_text(s.vault) { if e.0 == "com.zain.mdow-blood.notion" { vault_secret = e.2.clone() } }
+        let known = if !kept.is_empty() { kept.clone() } else { owner.clone() }
+        let idle = !s.n.key_busy && s.n.key_queue.is_empty() && s.n.adoption.is_none()
+        if !vault_secret.is_empty() && !known.is_empty() && vault_secret != known {
+            broken.push(verify.FailureId.invariant("vault", .Custom("another's")))
+        }
+        if idle && !vault_secret.is_empty() && s.n.library.ntn {
+            broken.push(verify.FailureId.invariant("vault", .Custom("ntn keeps one")))
+        }
         for f in s.disk {
             let theirs = if f.0.ends_with("page.md") { f.1.starts_with("# $kept\n") && f.1.contains("![$kept]") }
                 else if f.0.contains("image-") || f.0.ends_with("/token") { f.1 == kept }

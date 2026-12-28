@@ -202,7 +202,7 @@ test "a turn stopped before Codex names it stays out of the next, edits and end 
         c.cancel(4, false, mut out)
         c.request(asked(2), mut out)
         let named = c.line(r#"{"id":1,"result":{"turn":{"id":"one"}}}"#)
-        assert named.lines.len() == 1 && named.lines[0].contains("turn/interrupt")
+        assert named.lines.len() == 2 && named.lines[0].contains("turn/interrupt") && named.lines[1].contains("turn/start")
         assert c.line(r#"{"method":"turn/started","params":{"threadId":"mdow-test-thread","turn":{"id":"one"}}}"#).landed.is_empty()
         assert c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-thread","turnId":"one","delta":"late"}}"#).landed.is_empty()
         let edit = c.line(r#"{"id":12,"method":"item/fileChange/requestApproval","params":{"threadId":"mdow-test-thread","turnId":"one","itemId":"p"}}"#)
@@ -210,7 +210,7 @@ test "a turn stopped before Codex names it stays out of the next, edits and end 
         c.inspect(edit.checks[0], mut said)
         assert said.landed.is_empty() && said.lines == [r#"{"id":12,"result":{"decision":"decline"}}"#]
         assert c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-thread","turn":{"id":"one","status":"completed"}}}"#).landed.is_empty()
-        let _ = c.line(r#"{"id":2,"result":{"turn":{"id":"two"}}}"#)
+        let _ = c.line(r#"{"id":3,"result":{"turn":{"id":"two"}}}"#)
         let end = c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-thread","turn":{"id":"two","status":"completed"}}}"#)
         assert end.landed[0] is .Reply { ticket: 2, result: .Ok(_), .. }
     }
@@ -302,5 +302,46 @@ test "only commands that read the folder run" {
             r#"cat "\\/etc/hosts\n""#, "rm notes.md", "python3 -c 'print(1)'", "cat 'unterminated"] {
             assert !reads_only(no, d)
         }
+    }
+}
+
+
+priv fn nameless(ticket: u64, text: str) -> companion.acp.Request {
+    .{ to: .{ key: 4, ticket }, method: "session/prompt",
+        params: companion.json.object([("sessionId", .Str("mdow-test-nameless")),
+            ("prompt", companion.acp.list([companion.json.object([("text", .Str(text.clone()))])]))]) }
+}
+
+test "a turn stopped before it has a name is stopped once it does" {
+    provide { std.sys.Host } {
+    let c = companion.acp.Client { agent: .Codex, ready: true }
+    c.sessions.insert(4, "mdow-test-nameless")
+    c.codex.threads.insert(4, .{ directory: "/d" })
+    let out = companion.acp.Output {}
+    c.request(nameless(1, "one"), mut out)
+    assert out.lines.len() == 1 && out.lines[0].contains("turn/start")
+    c.cancel(4, false, mut out)
+    assert out.lines.len() == 1
+    // The next question waits: asked now, it would join the turn being stopped.
+    c.request(nameless(2, "two"), mut out)
+    assert out.landed.len() == 1 && out.landed[0] is .Reply { ticket: 1, result: .Err(_), .. }
+    assert out.lines.len() == 1
+    let said = c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-nameless","turnId":"first","itemId":"first","delta":"first"}}"#)
+    assert said.landed.is_empty()
+    let edit = c.line(r#"{"id":70,"method":"item/fileChange/requestApproval","params":{"threadId":"mdow-test-nameless","turnId":"first","itemId":"e"}}"#)
+    let declined = companion.acp.Output {}
+    c.inspect(edit.checks[0], mut declined)
+    assert declined.landed.is_empty() && declined.lines == [r#"{"id":70,"result":{"decision":"decline"}}"#]
+    let named = c.line(r#"{"id":1,"result":{"turn":{"id":"first"}}}"#)
+    assert named.lines.len() == 2 && named.lines[0].contains("turn/interrupt") && named.lines[0].contains("\"first\"")
+    assert named.lines[1].contains("turn/start") && named.lines[1].contains("\"two\"")
+    let started = c.line(r#"{"id":3,"result":{"turn":{"id":"second"}}}"#)
+    assert started.lines.is_empty()
+    assert c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-nameless","turnId":"first","itemId":"first","delta":"first"}}"#).landed.is_empty()
+    let word = c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-nameless","turnId":"second","itemId":"second","delta":"second"}}"#)
+    assert word.landed.len() == 1 && word.landed[0] is .Event { key: 4, turn: 2, event: .Update(u), .. } && companion.acp.string(companion.acp.field(u, "content"), "text").contains("second")
+    let _ = c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-nameless","turn":{"id":"first","status":"interrupted"}}}"#)
+    let done = c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-nameless","turn":{"id":"second","status":"completed"}}}"#)
+    assert done.landed.len() == 1 && done.landed[0] is .Reply { ticket: 2, result: .Ok(r), .. } && companion.json.word(r, "stopReason") == "end_turn"
     }
 }

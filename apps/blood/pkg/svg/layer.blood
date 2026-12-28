@@ -8,7 +8,7 @@ priv const MAX_WORK: u64 = 2_147_483_648
 priv const NO_EVENT: u64 = 18446744073709551615
 
 /// A rectangle in the space `tf` maps to the device.
-priv struct ClipRect {
+priv struct LayerRect {
     on: bool
     x: f64
     y: f64
@@ -17,14 +17,16 @@ priv struct ClipRect {
     tf: Transform
 }
 
-priv fn no_rect() -> ClipRect { ClipRect { on: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0, tf: tf_identity() } }
+priv fn no_rect() -> LayerRect { LayerRect { on: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0, tf: tf_identity() } }
 
 /// A layer's owner and its effects, with the box of what's been drawn in it: `dev` on the device,
 /// `owner.box` in the owner's own space.
 priv struct LayerFx {
     /// A canvas of its own (a tile, a mask), whose boxes don't reach the layers under it.
     apart: bool
-    rect: ClipRect
+    rect: LayerRect
+    /// The viewport clip of the element this layer belongs to.
+    view_clip: ClipRect
     /// The open event of its `<clipPath>`, or `NO_EVENT`.
     clip: u64
     /// The same of its `<mask>`.
@@ -41,7 +43,7 @@ priv fn owner_of(st: RenderState) -> Owner {
 }
 
 priv fn layer_fx(st: RenderState) -> LayerFx {
-    LayerFx { apart: false, rect: no_rect(), clip: NO_EVENT, mask: NO_EVENT, filter: span_empty(), blend: .Normal, owner: owner_of(st), inv: st.transform.invert(), dev: bbox_empty() }
+    LayerFx { apart: false, rect: no_rect(), view_clip: st.view_clip, clip: NO_EVENT, mask: NO_EVENT, filter: span_empty(), blend: .Normal, owner: owner_of(st), inv: st.transform.invert(), dev: bbox_empty() }
 }
 
 /// A layer that does nothing to what's in it.
@@ -104,8 +106,7 @@ priv fn take_canvas(w: u64, h: u64, mut ctx: Context) -> Option<Canvas> {
     }
     if bytes > MAX_RENDER_LAYER_ALLOC_BYTES - ctx.layer_alloc_bytes { return .None }
     let c = try { canvas_try_new(w, h)? } catch {
-        Error.CanvasTooLarge { width: _, height: _ } => return .None
-        Error.InvalidDimension => return .None
+        Error.CanvasTooLarge { .. } | Error.InvalidDimension | Error.LimitExceeded => return .None
     }
     ctx.layer_alloc_bytes += bytes
     ctx.layer_bytes += bytes
@@ -184,10 +185,10 @@ priv fn multiply_alpha(mut layer: Canvas, cover: Canvas, y0: u64, y1: u64) {
 }
 
 /// Fills `path` in white on a clear canvas and returns it with the rows it's in.
-priv fn cover_of(path: PathBuf, tf: Transform, rule: FillRule, w: u64, h: u64, mut ctx: Context) -> Option<(Canvas, u64, u64)> {
+priv fn cover_of(path: PathBuf, tf: Transform, rule: FillRule, w: u64, h: u64, clip: ClipRect, mut ctx: Context) -> Option<(Canvas, u64, u64)> {
     let c = take_canvas(w, h, mut ctx)?
     ctx.raster_sc.room = MAX_WORK - ctx.work
-    raster_fill_solid(mut c, path, tf, rule, 0xFFFF_FFFFu32, mut ctx.raster_sc)
+    raster_fill_solid_clipped(mut c, path, tf, rule, 0xFFFF_FFFFu32, clip, mut ctx.raster_sc)
     let _ = spend(mut ctx, std.mem.replace(mut ctx.raster_sc.cost, 0))
     let y0 = ctx.raster_sc.min_y
     let y1 = ctx.raster_sc.max_y
@@ -196,24 +197,54 @@ priv fn cover_of(path: PathBuf, tf: Transform, rule: FillRule, w: u64, h: u64, m
 }
 
 /// Whether a rectangle covers the whole of a canvas, so that clipping to it does nothing.
-priv fn rect_covers(r: ClipRect, w: u64, h: u64) -> bool {
+priv fn rect_covers(r: LayerRect, w: u64, h: u64) -> bool {
     if !((r.tf.b == 0.0 && r.tf.c == 0.0) || (r.tf.a == 0.0 && r.tf.d == 0.0)) { return false }
     let b = bbox_map(BBox { valid: true, min_x: r.x, min_y: r.y, max_x: r.x + r.w, max_y: r.y + r.h }, r.tf)
     b.valid && b.min_x <= 0.0 && b.min_y <= 0.0 && b.max_x >= w.to_f64() && b.max_y >= h.to_f64()
 }
 
 /// Clips rows `y0..y1` of `layer` to `r`. False when it can't, and the layer isn't to be drawn.
-priv fn clip_to_rect(mut layer: Canvas, r: ClipRect, y0: u64, y1: u64, mut ctx: Context) -> bool {
+priv fn clip_to_rect(mut layer: Canvas, r: LayerRect, y0: u64, y1: u64, mut ctx: Context) -> bool {
     let path = path_buf_new(5)
     path.move_to(r.x, r.y)
     path.line_to(r.x + r.w, r.y)
     path.line_to(r.x + r.w, r.y + r.h)
     path.line_to(r.x, r.y + r.h)
     path.close()
-    let .Some((cover, c0, c1)) = cover_of(path, r.tf, .NonZero, layer.width, layer.height, mut ctx) else { return false }
+    let .Some((cover, c0, c1)) = cover_of(path, r.tf, .NonZero, layer.width, layer.height, full_clip(), mut ctx) else { return false }
     multiply_alpha(mut layer, cover, y0, y1)
     give_canvas(move cover, c0, c1, mut ctx)
     true
+}
+
+/// Clears pixels of rows `y0..y1` of `c` that lie outside the pixel `clip`.
+priv fn clip_canvas_to(mut c: Canvas, clip: ClipRect, y0: u64, y1: u64) {
+    let w = c.width
+    let h = c.height
+    if w == 0 || h == 0 || clip_covers(clip, w, h) { return }
+    let x0 = std.num.min(clip.x0, w)
+    let x1 = std.num.min(clip.x1, w)
+    let cy0 = std.num.min(clip.y0, h)
+    let cy1 = std.num.min(clip.y1, h)
+    if x0 >= x1 || cy0 >= cy1 {
+        let n = std.num.min(y1, h) * w
+        let from = std.num.min(y0, h) * w
+        if from < n && n * 4 <= c.pixels.len() { fill_u32_slice(mut c.pixels, from * 4, n * 4, 0u32) }
+        return
+    }
+    let ya = std.num.min(y0, h)
+    let yb = std.num.min(y1, h)
+    let row_len = w * 4
+    for y in ya..yb {
+        let row = y * row_len
+        if row + row_len > c.pixels.len() { return }
+        if y < cy0 || y >= cy1 {
+            fill_u32_slice(mut c.pixels, row, row + row_len, 0u32)
+        } else {
+            if x0 > 0 { fill_u32_slice(mut c.pixels, row, row + x0 * 4, 0u32) }
+            if x1 < w { fill_u32_slice(mut c.pixels, row + x1 * 4, row + row_len, 0u32) }
+        }
+    }
 }
 
 /// Does to rows `y0..y1` of a layer what closes it, which a filter may make others. False when it
@@ -222,10 +253,17 @@ priv fn apply_fx(
     data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], fx: LayerFx,
     mut layer: Canvas, mut y0: u64, mut y1: u64, mut ctx: Context,
 ) -> bool {
+    if !clip_covers(fx.view_clip, layer.width, layer.height) {
+        clip_canvas_to(mut layer, fx.view_clip, y0, y1)
+    }
     if fx.rect.on && !clip_to_rect(mut layer, fx.rect, y0, y1, mut ctx) { return false }
     if !fx.filter.is_empty() && !apply_filter(data, events, event_attrs, fx.filter, fx.owner, fx.dev, mut layer, mut y0, mut y1, mut ctx) { return false }
     if fx.clip != NO_EVENT && !apply_clip(data, events, event_attrs, fx.clip, fx.owner, mut layer, y0, y1, mut ctx) { return false }
-    fx.mask == NO_EVENT || apply_mask(data, events, event_attrs, fx.mask, fx.owner, mut layer, y0, y1, mut ctx)
+    if !(fx.mask == NO_EVENT || apply_mask(data, events, event_attrs, fx.mask, fx.owner, mut layer, y0, y1, mut ctx)) { return false }
+    if !clip_covers(fx.view_clip, layer.width, layer.height) {
+        clip_canvas_to(mut layer, fx.view_clip, 0, layer.height)
+    }
+    true
 }
 
 /// Closes the layer on top and draws it on the one under it.
@@ -237,8 +275,13 @@ priv fn close_layer(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], mut 
     let (layer, y0, y1) = end_canvas(mut canvas, mut ctx)
     if y0 < y1 || !fx.filter.is_empty() {
         if apply_fx(data, events, event_attrs, fx, mut layer, mut y0, mut y1, mut ctx) && y0 < y1 && spend(mut ctx, (y1 - y0) * layer.width * (if fx.blend is .Normal { 8 } else { BLEND_COST })) {
-            if fx.blend is .Normal { composite_layer_rows(mut canvas, layer, op, y0, y1) } else { blend_rows(mut canvas, layer, op, fx.blend, y0, y1) }
-            mark_dirty(mut ctx, y0, y1)
+            let clipped = !clip_covers(fx.view_clip, layer.width, layer.height)
+            let cy0 = if clipped { std.num.max(y0, fx.view_clip.y0) } else { y0 }
+            let cy1 = if clipped { std.num.min(y1, fx.view_clip.y1) } else { y1 }
+            if cy0 < cy1 {
+                if fx.blend is .Normal { composite_layer_rows(mut canvas, layer, op, cy0, cy1) } else { blend_rows(mut canvas, layer, op, fx.blend, cy0, cy1) }
+                mark_dirty(mut ctx, cy0, cy1)
+            }
         }
     }
     give_canvas(move layer, y0, y1, mut ctx)

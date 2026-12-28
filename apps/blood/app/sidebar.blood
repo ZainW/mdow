@@ -384,6 +384,8 @@ pub fn row_style(p: look.Palette, selected: bool) -> ui.Style {
     ui.Style {
         bg: .Some(if selected { g.selected } else { ui.Color.clear() }), radius: p.r(6.0), inherit_hover: true
         hover_bg: .Some(if selected { g.lit } else { g.hover }), pressed_bg: .Some(if selected { g.held } else { g.pressed })
+        // One that's no longer the chosen one fades back.
+        transition: if p.settled { .Curve(motion.SETTLE.enter) } else { .Snap }
     }
 }
 
@@ -562,7 +564,9 @@ priv fn row_input(s: mdow.App, i: u64, help: str, target: str, mut v: ui.View<md
     let id = v.scope_id().child(if s.prefs.sidebar_mode == .Outline { "outline-$i" } else { "recent-$i" })
     v.on_input { move e =>
         match e.kind {
-            .Down { button: .Right, .. } => {
+            // Its menu opens as the button comes up, as Rune's do.
+            .Down { button: .Right, .. } => ui.Reply.Take
+            .Up { button: .Right } => {
                 let at = ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0)
                 if s.prefs.sidebar_mode == .Outline { ui.Reply.Send(mdow.Msg.Sidebar(.Link(target.clone(), at))) }
                 else { ui.Reply.Send(mdow.Msg.Sidebar(.Menu(target.clone(), true, at))) }
@@ -736,7 +740,8 @@ priv fn tree(s: mdow.App, p: look.Palette, m: TreeModel, mut v: ui.View<mdow.Msg
                 }
                 v.on_input { move e =>
                     match e.kind {
-                        .Down { button: .Right, .. } => ui.Reply.Send(mdow.Msg.Sidebar(.Menu(node.entry.path.clone(), false,
+                        .Down { button: .Right, .. } => ui.Reply.Take
+                        .Up { button: .Right } => ui.Reply.Send(mdow.Msg.Sidebar(.Menu(node.entry.path.clone(), false,
                             ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0))))
                         .Key { key, .. } if row_key(key, e.mods) || key is .Left | .Right => ui.Reply.Send(mdow.Msg.Sidebar(.TreeKey(key)))
                         _ => if cut { tip(s, id, node.entry.name, e) } else { ui.Reply.Pass }

@@ -71,6 +71,7 @@ priv struct Element {
     priv number: u64 = 1
     priv header: bool = false
     priv code: bool = false
+    priv link: bool = false
 }
 
 priv fn newline(mut out: str, double: bool) {
@@ -89,6 +90,29 @@ priv fn backticks(s: str, minimum: u64) -> str {
         } else { run = 0 }
     }
     "`".repeat(width)
+}
+
+/// A Markdown link or picture destination, in angle brackets, with its own punctuation escaped.
+priv fn destination(target: str) -> str {
+    target.replace("\\", "\\\\").replace("<", "\\<").replace(">", "\\>")
+}
+
+/// An image's alt text, with what Markdown would read as formatting escaped.
+priv fn escape_alt(raw: str) -> str {
+    let out = ""
+    for c in raw.chars() {
+        if c is '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '~' | '$' | '|' | '&' | '!' { out.push("\\") }
+        out.push_char(c)
+    }
+    out
+}
+
+/// The language in a `class` attribute: the first token that says `language-…`.
+priv fn language(class: str) -> Option<str> {
+    for token in class.split_whitespace() {
+        if token.starts_with("language-") { return .Some(token[9..].clone()) }
+    }
+    .None
 }
 
 priv fn adjacent_marker(tag: str, rest: str) -> u64 {
@@ -119,9 +143,8 @@ priv fn close(mut stack: Vec<Element>) {
         return
     }
     match el.tag {
-        "a" if !el.target.is_empty() => {
-            let target = el.target.replace("\\", "\\\\")
-            stack[i].content.push("[${el.content}](<$target>)")
+        "a" if el.link => {
+            stack[i].content.push("[${el.content}](<${destination(el.target)}>)")
         }
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             newline(mut stack[i].content, true)
@@ -149,7 +172,8 @@ priv fn close(mut stack: Vec<Element>) {
         "td" | "th" if stack[i].tag == "tr" && (el.tag == "th" || stack[i].header) => {
             stack[i].header = true
             stack[i].number += 1
-            stack[i].content.push("| ${s.replace("|", "\\|")} ")
+            let cell = s.replace("\r", "").replace("\n", " ")
+            stack[i].content.push("| ${cell.replace("|", "\\|")} ")
         }
         "tr" if el.header => {
             stack[i].header = true
@@ -181,9 +205,9 @@ priv fn add_text(mut out: str, text: str, literal: bool, anchor: bool) {
         if c == ' ' || (c >= 9 && c <= 13) {
             if (anchor || !out.is_empty()) && !out.ends_with(" ") && !out.ends_with("\n") { out.push(" ") }
         } else {
-            if c is '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '~' | '$' | '|' ||
+            if c is '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '~' | '$' | '|' | '&' ||
                 (c is '#' | '-' | '+' && (out.is_empty() || out.ends_with("\n"))) ||
-                (c == '.' && out.len() <= 9 && (std.num.parse_u64(out) ?? std.u64.MAX) != std.u64.MAX) {
+                (c is '.' | ')' && out.len() <= 9 && (std.num.parse_u64(out) ?? std.u64.MAX) != std.u64.MAX) {
                 out.push("\\")
             }
             out.push_char(c)
@@ -239,15 +263,21 @@ pub fn html_to_markdown(html: str) -> str {
             "script" | "style" | "noscript" | "template" | "head" | "iframe" | "svg" | "title" => {
                 if !tag.ends_with("/>") {
                     let close = "</$name>"
-                    i = (lower.find_from(close, i) ?? lower.len()) + close.len()
+                    if name == "head" {
+                        let end = lower.find_from(close, i) ?? lower.len()
+                        let body = lower.find_from("<body", i) ?? lower.len()
+                        if body < end { i = body } else { i = std.num.min(lower.len(), end + close.len()) }
+                    } else {
+                        i = (lower.find_from(close, i) ?? lower.len()) + close.len()
+                    }
                 }
             }
             "br" => stack[top].content.push("  \n")
             "hr" => stack[top].content.push("\n\n---\n\n")
             "img" => {
-                let alt = attr(tag, "alt") ?? ""
+                let alt = escape_alt(attr(tag, "alt") ?? "")
                 let src = attr(tag, "src") ?? ""
-                stack[top].content.push("![$alt](<$src>)")
+                stack[top].content.push("![$alt](<${destination(src)}>)")
             }
             "meta" | "base" | "input" | "link" | "area" | "wbr" | "source" | "col" | "embed"
             | "param" | "track" | "thead" | "tbody" | "tfoot" => ()
@@ -260,16 +290,14 @@ pub fn html_to_markdown(html: str) -> str {
                 if stack.len() > 128 { ignored += 1; continue }
                 if name == "code" && stack[top].tag == "pre" {
                     stack[top].code = true
-                    let class = attr(tag, "class") ?? ""
-                    if class.starts_with("language-") {
-                        let lang: view str = class[9..]
-                        stack[top].target = lang.to_owned()
-                    }
+                    if language(attr(tag, "class") ?? "") is .Some(lang) { stack[top].target = lang }
                 }
-                let target = if name == "a" { md.unescape((attr(tag, "href") ?? "").replace("\\", "\\\\")) } else { "" }
-                let number: u64 = if name == "ol" { std.num.parse_u64(attr(tag, "start") ?? "") ?? 1 } else { 1 }
+                let href = if name == "a" { attr(tag, "href") } else { Option<str>.None }
+                let target = if name == "a" { md.unescape(href ?? "") } else if name == "pre" { language(attr(tag, "class") ?? "") ?? "" } else { "" }
+                let start = std.num.parse_i64(attr(tag, "start") ?? "") ?? 1
+                let number: u64 = if name == "ol" && start >= 1 && start <= 2_147_483_647 { start.to_u64() } else { 1 }
                 let header = name == "tr" && stack[top].header
-                stack.push(Element { tag: name, target, number, header })
+                stack.push(Element { tag: name, target, number, header, link: href is .Some(_) })
             }
         }
     }

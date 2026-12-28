@@ -133,6 +133,7 @@ priv fn why_unread(path: str) -> Option<ErrorKind> needs { std.sys.Fs } {
 
 test "names sort digit runs by value" {
     assert compare_names("file2.md", "file10.md") == .Less
+    assert compare_names("file\u{0F22}.md", "file\u{0F21}\u{0F20}.md") == .Less
     assert compare_names("alpha.md", "Zed.md") == .Less
 }
 

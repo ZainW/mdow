@@ -77,9 +77,9 @@ fn start(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake, mdow.mac.Host, Offscreen, http.DnsLookup, dbus.Dial.Live, dbus.Kernel, std.os.Libc } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake, mdow.mac.Host, Offscreen, http.DnsLookup, dbus.Dial.Live, dbus.Kernel, std.os.Libc, secrets.Keychain } {
         // `getenv` isn't safe on the workers' threads, so everything reads what was set at the start.
-        provide { std.sys.Env.Snapshot, http.ClientFetch(http.ClientFetchConfig {}) } {
+        provide { std.sys.Env.Snapshot, http.ClientFetch(http.ClientFetchConfig {}), secrets.Store.System } {
             provide { notion.api.Transport.Live, notion.ntn.Program.Live, data.platform.Desktop.Live(std.sys.Env.snapshot()), Work.Real } {
                 try { start(std.os.args())? } catch {
                     Invalid { message } => { std.sys.Stdio.eprintln(message); 2 }

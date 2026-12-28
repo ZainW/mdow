@@ -8,3 +8,4 @@ links_name_drives_and_servers_as_windows_does only Windows
 # Ignored in Rust too: they talk to a real agent that's signed in.
 live_turn needs a real OpenCode; the same turn runs against a fake one
 live_acp_turn needs a real agent; the same turn runs against a fake one
+live_acp_stop needs a real agent; the same stop runs against a fake one

@@ -68,11 +68,11 @@ fn Rig.side_shown(r: Rig) -> Vec<(u64, str, f32)> {
         let id = r.scene.slab.v.decl.id[i]
         let label = ""
         if sem.find(id) is .Some(j) {
-            let node = sem.nodes[j]
+            let node = sem.nodes()[j]
             let at = node.label_at.to_u64()
-            label = std.text.from_utf8_lossy(sem.bytes[at..at + node.label_len.to_u64()])
+            label = std.text.from_utf8_lossy(sem.bytes()[at..at + node.label_len.to_u64()])
             let value = node.value_at.to_u64()
-            label.push(std.text.from_utf8_lossy(sem.bytes[value..value + node.value_len.to_u64()]))
+            label.push(std.text.from_utf8_lossy(sem.bytes()[value..value + node.value_len.to_u64()]))
         }
         out.push((id.bits, move label, r.scene.slab.shown.alpha[i]))
     }

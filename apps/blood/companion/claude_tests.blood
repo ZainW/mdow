@@ -121,6 +121,17 @@ test "an edit a stopped turn asks for late is declined, not shown in the next" {
         let said = companion.acp.Output {}
         c.inspect(ask.checks[0], mut said)
         assert said.landed.is_empty() && said.lines.len() == 1 && said.lines[0].contains("deny")
+        // A read it asks for late is declined too while it's the stopped turn's.
+        let read = c.line(r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file_path":"/docs/a.md"}}}"#)
+        let denied = companion.acp.Output {}
+        c.inspect(read.checks[0], mut denied)
+        assert denied.landed.is_empty() && denied.lines.len() == 1 && denied.lines[0].contains("deny")
+        // Once the stopped turn's result is in, the next turn's edit is shown under it.
+        assert c.line(r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#).landed.is_empty()
+        let again = c.line(r#"{"type":"control_request","request_id":"w2","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"/docs/a.md","content":"new"}}}"#)
+        let shown = companion.acp.Output {}
+        c.inspect(again.checks[0], mut shown)
+        assert shown.lines.is_empty() && shown.landed.len() == 1 && shown.landed[0] is .Event { key: 8, turn: 2, event: .Permission { .. }, .. }
     }
 }
 

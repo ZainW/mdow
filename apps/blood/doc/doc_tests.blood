@@ -31,7 +31,7 @@ test "headings_get_unique_slugs_and_rows" {
     assert d.anchors.get("usage")? == 3
 }
 
-test "a heading that looks like another's numbered link gets its own" {
+test "a heading named like a numbered one keeps its own link" {
     let d = parse_markdown("# a\n# a\n# a-1\n# a\n", "/d/a.md")
     assert [h.slug.clone() for h in d.headings] == ["a", "a-1", "a-1-1", "a-2"]
     for h in d.headings { assert d.anchors.get_cloned(h.slug) == .Some(h.row) }
@@ -117,6 +117,38 @@ test "html_blocks_render_as_markdown" {
     assert d.blocks[0] is .Images(imgs) && imgs[0].src == .File("/docs/a b.png")
 }
 
+test "html keeps its text and links as written" {
+    let d = parse_html("<p>&amp;amp; and &amp;lt; and 1) item</p>", "/a/x.html")
+    assert d.blocks[0] is .Paragraph(xs) && inline_text(xs) == "&amp; and &lt; and 1) item"
+    let empty = parse_html("<p><a href=\"\">x</a> <a href=\"a>b\">y</a></p>", "/a/x.html")
+    assert empty.blocks[0] is .Paragraph(xs) && xs.len() == 3 && xs[0] is .Link { url, .. } && url == "" &&
+        xs[2] is .Link { url, .. } && url == "a>b"
+    let image = parse_html("<p>before <img src=\"a.png\" alt=\"*x*\"> after</p>", "/a/x.html")
+    assert image.blocks[0] is .Paragraph(xs) && xs.len() == 3 && xs[1] is .Image { alt, .. } && alt == "*x*"
+}
+
+test "html code blocks know their language and cells stay on one line" {
+    for tag in ["<pre class=\"language-rust\"><code>x()</code></pre>",
+        "<pre><code class=\"hljs language-rust\">x()</code></pre>"] {
+        let d = parse_html(tag, "/a/x.html")
+        let found = false
+        for b in d.blocks { if b is .Code(c) { found = true; d.code_source(c) { src => assert src.lang == "rust" } } }
+        assert found
+    }
+    let d = parse_html("<table><tr><th>a<br>b</th></tr><tr><td>c</td></tr></table>", "/a/x.html")
+    assert d.blocks[0] is .Table(t) && t.head.len() == 1 && t.rows.len() == 1 && t.rows[0].len() == 1
+    for b in d.blocks {
+        if b is .Table(t) {
+            let cell = inline_text(t.head[0])
+            assert !cell.contains("\n") && cell.contains("a") && cell.contains("b") && inline_text(t.rows[0][0]) == "c"
+        }
+    }
+    let list = parse_html("<ol start=\"0\"><li>a</li></ol>", "/a/x.html")
+    assert list.blocks[0] is .List(l) && l.start == 1
+    let head = parse_html("<head><title>T</title><body><p>Hello</p>", "/a/x.html")
+    assert head.blocks[0] is .Paragraph(xs) && inline_text(xs) == "Hello"
+}
+
 test "inline_html_formats" {
     let d = read("press <kbd>Ctrl</kbd> and <b>go</b><br>now\n")
     assert d.blocks[0] is .Paragraph(xs) && xs.contains(.Code("Ctrl")) && xs.contains(.Strong([.Text("go")])) && xs.contains(.Break)
@@ -175,6 +207,10 @@ test "frontmatter_title_is_read" {
 test "footnotes_collect_at_the_end" {
     let d = read("A note[^n].\n\n[^n]: The note.\n")
     assert d.blocks[d.blocks.len() - 1] is .Footnotes(notes) && notes.len() == 1
+    // Labels fold as Unicode case folding does, not just lowercasing.
+    let folded = read("A note[^ß].\n\n[^SS]: The note.\n")
+    assert folded.blocks[0] is .Paragraph(xs) && xs.contains(.FootnoteRef("1"))
+    assert folded.blocks[folded.blocks.len() - 1] is .Footnotes(notes) && notes.len() == 1
 }
 
 test "margins_collapse" {

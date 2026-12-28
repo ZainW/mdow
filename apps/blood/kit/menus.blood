@@ -32,6 +32,68 @@ pub struct MenuState {
     pub anchor: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     /// The lit row of each open level, or `NO_ROW`.
     pub lit: Vec<u64> = []
+    /// The row the pointer waits on, to open its submenu or close another's.
+    pub waits: Option<MenuWait> = .None
+    aim: MenuAim = MenuAim {}
+}
+
+/// A row that acts at `at_ns` if the pointer is still on it.
+@derive(Copy, Eq)
+pub struct MenuWait { pub level: u64, pub ix: u64, pub at_ns: u64 }
+
+/// How long the pointer rests on a row before its submenu opens, and before it takes over from
+/// another that's open (`SUBMENU_HOVER_DELAY` and `SUBMENU_SWITCH_DELAY` in rune-kit).
+const SUB_OPENS_NS: u64 = 200_000_000
+const SUB_SWITCHES_NS: u64 = 100_000_000
+
+/// The pointer on its way to an open submenu crosses other rows, and the submenu waits for it:
+/// `rune_headless::menu_aim`. It is given 100 ms from its last move towards it, and a second in all.
+@derive(Copy)
+struct MenuAim { x: f32 = 0.0, y: f32 = 0.0, seen: bool = false, since_ns: Option<u64> = .None, until_ns: u64 = 0 }
+
+const AIM_RESTS_NS: u64 = 100_000_000
+const AIM_LASTS_NS: u64 = 1_000_000_000
+const AIM_LEAST_NS: u64 = 10_000_000
+
+/// The pointer moved to `(x, y)`, with a submenu open at `sub` or none.
+fn MenuAim.step(mut a: kit.MenuAim, x: f32, y: f32, now: u64, sub: Option<ui.Rect>) {
+    let (px, py, seen) = (a.x, a.y, a.seen)
+    a.x = x
+    a.y = y
+    a.seen = true
+    let .Some(r) = sub else { a.since_ns = .None; a.until_ns = 0; return }
+    if !seen { a.since_ns = .None; a.until_ns = 0; return }
+    if px == x && py == y { return }
+    match towards(px, py, x, y, r) {
+        .Towards => {
+            let since = a.since_ns ?? now
+            a.since_ns = .Some(since)
+            a.until_ns = std.num.min<u64>(now + AIM_RESTS_NS, since + AIM_LASTS_NS)
+        }
+        .Beside => {}
+        .Away => a.until_ns = 0
+    }
+}
+
+@derive(Copy, Eq)
+enum Heading { Towards, Beside, Away }
+
+/// Which side of the line from `a` to `b` a point is on.
+fn side(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 { (x - bx) * (ay - by) - (ax - bx) * (y - by) }
+
+/// Whether a move goes to the near edge of `r`: inside the triangle from a little behind where it
+/// began to a little past the edge's two ends.
+fn towards(px: f32, py: f32, x: f32, y: f32, r: ui.Rect) -> kit.Heading {
+    if x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h { return .Towards }
+    let right = r.x + r.w * 0.5 >= px
+    let edge = if right { r.x } else { r.x + r.w }
+    let nearer = if right { x - px } else { px - x }
+    let before = if right { px <= edge + 2.0 } else { px >= edge - 2.0 }
+    let tip = if right { std.num.min<f32>(px - 4.0, edge - 1.0) } else { std.num.max<f32>(px + 4.0, edge + 1.0) }
+    let (top, bottom) = (r.y - 8.0, r.y + r.h + 8.0)
+    let (one, two, three) = (side(x, y, tip, py, edge, top), side(x, y, edge, top, edge, bottom), side(x, y, edge, bottom, tip, py))
+    let inside = !((one < 0.0 || two < 0.0 || three < 0.0) && (one > 0.0 || two > 0.0 || three > 0.0))
+    if !before || nearer < 0.0 || !inside { .Away } else if nearer > 0.0 { .Towards } else { .Beside }
 }
 
 /// What happened in a menu. Hand it to `MenuState.apply`.
@@ -39,8 +101,10 @@ pub struct MenuState {
 pub enum MenuAct {
     Open { anchor: ui.Rect }
     Close
-    /// The pointer is on row `ix` of level `level`.
-    Point { level: u64, ix: u64 }
+    /// The pointer moved on row `ix` of level `level`. `sub` is where the submenu of that level is.
+    Point { level: u64, ix: u64, x: f32, y: f32, at_ns: u64, sub: Option<ui.Rect> }
+    /// It left that row.
+    Leave { level: u64, ix: u64 }
     /// Row `ix` of level `level` was pressed.
     Press { level: u64, ix: u64 }
     Key { key: ui.KeyIn }
@@ -53,13 +117,33 @@ pub enum MenuDone { Nothing, Picked(u32), Closed }
 pub fn MenuState.show(mut s: kit.MenuState, anchor: ui.Rect) {
     s.open = true
     s.anchor = anchor
+    s.waits = .None
+    s.aim = MenuAim {}
     s.lit.clear()
     s.lit.push(NO_ROW)
 }
 
 pub fn MenuState.hide(mut s: kit.MenuState) {
     s.open = false
+    s.waits = .None
     s.lit.clear()
+}
+
+/// When the row the pointer waits on acts.
+pub fn MenuState.due(s: kit.MenuState) -> Option<u64> { if s.waits is .Some(w) { .Some(w.at_ns) } else { .None } }
+
+/// Lets the row the pointer waits on act once it's time: opens its submenu, and closes the one open
+/// under another. Whether that changed anything.
+pub fn MenuState.turn(mut s: kit.MenuState, now: u64, items: [kit.MenuItem]) -> bool {
+    let .Some(w) = s.waits else { return false }
+    if now < w.at_ns { return false }
+    if s.lit.len() > w.level + 1 && s.aim.until_ns > now {
+        s.waits = .Some(MenuWait { at_ns: std.num.max<u64>(s.aim.until_ns, now + AIM_LEAST_NS), ..w })
+        return false
+    }
+    s.waits = .None
+    s.act_at(items, 0, w.level, .Press { level: w.level, ix: w.ix }, false)
+    true
 }
 
 fn step(items: [kit.MenuItem], from: u64, forward: bool) -> u64 {
@@ -120,25 +204,37 @@ fn MenuState.key_in(mut s: kit.MenuState, items: [kit.MenuItem], key: ui.KeyIn) 
 }
 
 /// Follows the lit rows down to level `level` and runs `f` on that level's rows.
-fn MenuState.act_at(mut s: kit.MenuState, items: [kit.MenuItem], depth: u64, level: u64, act: kit.MenuAct) -> kit.MenuDone {
+fn MenuState.act_at(mut s: kit.MenuState, items: [kit.MenuItem], depth: u64, level: u64, act: kit.MenuAct, picks: bool = true) -> kit.MenuDone {
     if depth < level {
         let at = s.lit[depth]
         if at == NO_ROW || at >= items.len() { return kit.MenuDone.Nothing }
-        return s.act_at(items[at].sub, depth + 1, level, act)
+        return s.act_at(items[at].sub, depth + 1, level, act, picks)
     }
     match act {
         .Key { key } => s.key_in(items, key)
-        .Point { level: _, ix } => {
-            if ix < items.len() && items[ix].takes() {
-                // The pointer on a row closes any submenu open under another, and opens this row's.
-                if s.lit[level] != ix || s.lit.len() > level + 1 + (if items[ix].sub.len() > 0 { 1 } else { 0 }) {
-                    s.lit.truncate(level + 1)
-                    s.lit[level] = ix
-                    if items[ix].sub.len() > 0 { s.lit.push(NO_ROW) }
-                } else if items[ix].sub.len() > 0 && s.lit.len() == level + 1 {
-                    s.lit.push(NO_ROW)
-                }
+        .Point { level: _, ix, x, y, at_ns, sub } => {
+            let under = s.lit.len() > level + 1
+            s.aim.step(x, y, at_ns, if under { sub } else { .None })
+            if ix >= items.len() || items[ix].rule { return kit.MenuDone.Nothing }
+            let takes = items[ix].takes()
+            // A submenu stays open under its row while the pointer is on another, and both are lit.
+            let own = under && s.lit[level] == ix
+            if !under && takes { s.lit[level] = ix }
+            let acts = !own && (under || (takes && items[ix].sub.len() > 0))
+            if !acts { s.waits = .None }
+            else if !(s.waits is .Some(w) && w.level == level && w.ix == ix) {
+                s.waits = .Some(MenuWait { level, ix, at_ns: at_ns + (if under { SUB_SWITCHES_NS } else { SUB_OPENS_NS }) })
             }
+            kit.MenuDone.Nothing
+        }
+        // The pointer's time on a row is up: a row with nothing to open only closes the others'.
+        .Press { level: _, ix } if !picks => {
+            s.lit.truncate(level + 1)
+            let takes = ix < items.len() && items[ix].takes()
+            s.lit[level] = if takes { ix } else { NO_ROW }
+            if takes && items[ix].sub.len() > 0 { s.lit.push(NO_ROW) }
+            s.aim.since_ns = .None
+            s.aim.until_ns = 0
             kit.MenuDone.Nothing
         }
         .Press { level: _, ix } => {
@@ -174,15 +270,23 @@ pub fn MenuState.apply(mut s: kit.MenuState, act: kit.MenuAct, items: [kit.MenuI
         }
         .Key { key } => {
             if !s.open || s.lit.len() == 0 { return kit.MenuDone.Nothing }
+            s.waits = .None
             let level = s.lit.len() - 1
             s.act_at(items, 0, level, act)
         }
-        .Point { level, ix } => {
+        .Leave { level, ix } => {
+            if s.waits is .Some(w) && w.level == level && w.ix == ix { s.waits = .None }
+            // The light goes with the pointer, except from the row whose submenu is open.
+            if s.lit.len() == level + 1 && s.lit[level] == ix { s.lit[level] = NO_ROW }
+            kit.MenuDone.Nothing
+        }
+        .Point { level, .. } => {
             if !s.open || level >= s.lit.len() { return kit.MenuDone.Nothing }
             s.act_at(items, 0, level, act)
         }
-        .Press { level, ix } => {
+        .Press { level, .. } => {
             if !s.open || level >= s.lit.len() { return kit.MenuDone.Nothing }
+            s.waits = .None
             s.act_at(items, 0, level, act)
         }
     }
@@ -229,7 +333,7 @@ fn menu_width<Msg>(mut v: ui.View<Msg>, items: [kit.MenuItem], least: f32) -> f3
 
 /// One level of a menu at `at`, and then the level its lit row opens.
 fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: kit.MenuState, items: [kit.MenuItem], level: u64, at: kit.Placed, w: f32,
-    wrap: |kit.MenuAct| -> Msg) {
+    sub: Option<ui.Rect>, wrap: |kit.MenuAct| -> Msg) {
     let lit = if level < s.lit.len() { s.lit[level] } else { NO_ROW }
     let icons = false
     let ticks = false
@@ -243,7 +347,8 @@ fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: ki
         subs = subs || i.sub.len() > 0
     }
     kit.stand(mut v, "at", at) { mut v =>
-        let st = v.style(ui.Style { fade_enter: true, ..kit.floating(p, 6.0) })
+        // There at once, and gone over a quarter of a second.
+        let st = v.style(ui.Style { fade_exit: true, transition: .Curve(motion.SNAP.enter), ..kit.floating(p, 6.0) })
         v.col("menu", ui.Box { w: .Fixed(w), h: .Hug, style: st, pad: ui.Insets.all(MENU_PAD) }) { mut v =>
             floating_ring(mut v, p, w, row_top(items, items.len()) + MENU_PAD, 6.0)
             v.part(.Menu)
@@ -261,17 +366,18 @@ fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: ki
                     continue
                 }
                 place += 1
-                let here = lit == ix
+                let waits = s.waits is .Some(w) && w.level == level && w.ix == ix
+                let here = lit == ix || (waits && it.enabled)
                 let ink = if !it.enabled { p.tertiary } else if it.danger { p.red } else { p.text }
                 let row = v.style(ui.Style { bg: if here { .Some(on(p.text, if p.dark { 0.055 } else { 0.045 }, p.elevated)) } else { .None }, radius: 4.0 * p.round })
                 v.row_ix(ix, ui.Box { h: .Fixed(MENU_ROW), style: row, gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
                     if it.enabled { v.on_click(wrap(kit.MenuAct.Press { level, ix })) }
                     v.name(it.title)
                     let flags = (if it.ticked { ui.CHECKED } else { 0u8 }) | (if !it.enabled { ui.DISABLED } else { 0u8 })
-                        | (if it.sub.len() > 0 && here && s.lit.len() > level + 1 { ui.EXPANDED } else { 0u8 })
+                        | (if it.sub.len() > 0 && lit == ix && s.lit.len() > level + 1 { ui.EXPANDED } else { 0u8 })
                     v.describe(flags, "")
                     v.part(.Menuitem)
-                    v.traits((if it.sub.len() > 0 { ui.OPENS | ui.FOLDS } else { 0u16 }) | (if here && level + 1 == s.lit.len() { ui.LIT } else { 0u16 }))
+                    v.traits((if it.sub.len() > 0 { ui.OPENS | ui.FOLDS } else { 0u16 }) | (if lit == ix && level + 1 == s.lit.len() { ui.LIT } else { 0u16 }))
                     if !it.keys.is_empty() { v.fact(.Keys, it.keys) }
                     v.position(place, count)
                     if icons {
@@ -290,10 +396,13 @@ fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: ki
                         }
                     }
                 }
-                if it.enabled && !here {
-                    let point = wrap(kit.MenuAct.Point { level, ix })
-                    v.on_input { move e => match e.kind { .Move => ui.Reply.Send(point.clone()), _ => ui.Reply.Pass } }
-                }
+                // Every move counts while a submenu is open; without one, the first on a row does.
+                let watched = s.lit.len() > level + 1 || (it.enabled && !here)
+                v.on_input { move e => match e.kind {
+                    .Move if watched => ui.Reply.Send(wrap(kit.MenuAct.Point { level, ix, x: e.x, y: e.y, at_ns: e.time_ns, sub }))
+                    .Leave if here || waits => ui.Reply.Send(wrap(kit.MenuAct.Leave { level, ix }))
+                    _ => ui.Reply.Pass
+                } }
             }
         }
     }
@@ -315,23 +424,26 @@ pub fn menu<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: st
         // It opens right at a point that was pressed, and a little under a button.
         let gap: f32 = if s.anchor.w == 0.0 && s.anchor.h == 0.0 { 0.0 } else { 4.0 }
         let at0 = kit.Spot { anchor: s.anchor, gap }.place(vp, w0, menu_height(items))
-        kit.menu_level(mut v, p, label, s, items, 0, at0, w0, wrap)
-        if s.lit.len() > 1 && s.lit[0] != NO_ROW && s.lit[0] < items.len() {
+        if !(s.lit.len() > 1 && s.lit[0] != NO_ROW && s.lit[0] < items.len()) {
+            kit.menu_level(mut v, p, label, s, items, 0, at0, w0, .None, wrap)
+        } else {
             let top0 = if at0.above { at0.y - menu_height(items) } else { at0.y }
             let from = items[s.lit[0]]
             let w1 = menu_width(mut v, from.sub, 160.0)
             let row = ui.Rect.new(at0.x, top0 + row_top(items, s.lit[0]) - MENU_PAD, w0, MENU_ROW)
             let at1 = kit.Spot { anchor: row, side: kit.Side.Right, gap: 2.0 }.place(vp, w1, menu_height(from.sub))
+            kit.menu_level(mut v, p, label, s, items, 0, at0, w0, .Some(ui.Rect.new(at1.x, at1.y, w1, menu_height(from.sub))), wrap)
+            let deeper = s.lit.len() > 2 && s.lit[1] != NO_ROW && s.lit[1] < from.sub.len()
+            let next: [kit.MenuItem] = if deeper { from.sub[s.lit[1]].sub } else { [] }
+            let w2 = if deeper { menu_width(mut v, next, 160.0) } else { 0.0 }
+            let row2 = ui.Rect.new(at1.x, at1.y + (if deeper { row_top(from.sub, s.lit[1]) } else { 0.0 }) - MENU_PAD, w1, MENU_ROW)
+            let at2 = kit.Spot { anchor: row2, side: kit.Side.Right, gap: 2.0 }.place(vp, w2, menu_height(next))
             v.stack("sub1", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                kit.menu_level(mut v, p, from.title, s, from.sub, 1, at1, w1, wrap)
+                kit.menu_level(mut v, p, from.title, s, from.sub, 1, at1, w1, if deeper { .Some(ui.Rect.new(at2.x, at2.y, w2, menu_height(next))) } else { .None }, wrap)
             }
-            if s.lit.len() > 2 && s.lit[1] != NO_ROW && s.lit[1] < from.sub.len() {
-                let next = from.sub[s.lit[1]]
-                let w2 = menu_width(mut v, next.sub, 160.0)
-                let row2 = ui.Rect.new(at1.x, at1.y + row_top(from.sub, s.lit[1]) - MENU_PAD, w1, MENU_ROW)
-                let at2 = kit.Spot { anchor: row2, side: kit.Side.Right, gap: 2.0 }.place(vp, w2, menu_height(next.sub))
+            if deeper {
                 v.stack("sub2", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    kit.menu_level(mut v, p, next.title, s, next.sub, 2, at2, w2, wrap)
+                    kit.menu_level(mut v, p, from.sub[s.lit[1]].title, s, next, 2, at2, w2, .None, wrap)
                 }
             }
         }

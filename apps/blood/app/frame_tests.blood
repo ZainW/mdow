@@ -1110,3 +1110,73 @@ test "the_caret_of_a_field_blinks_until_something_is_typed" {
         assert !r.state().caret.out
     }
 }
+
+/// What has the keyboard, by its name, and whether it's ringed.
+priv fn Rig.keyboard_at(r: Rig) -> (str, bool) {
+    for e in tree(r, 1.0).elements { if e.focused { return (e.label.clone(), r.scene.focus_visible()) } }
+    ("", false)
+}
+
+test "what a menu or a sheet took the keyboard from gets it back, ringed only if it was" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        for (key, name) in [("more", "More Actions"), ("quick-open", "Quick Open"), ("settings", "Settings")] {
+            let at = r.presented(key) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+            let (x, y) = (at.x + at.w * 0.5, at.y + at.h * 0.5)
+            r.pointer_move(x, y)
+            r.pointer_down(x, y)
+            r.pointer_up(x, y)
+            r.settle_down(3)
+            assert r.state().holds_keys()
+            r.press(.Escape)
+            r.settle_down(3)
+            assert !r.state().holds_keys()
+            assert r.keyboard_at() == (name.clone(), false)
+            // The same, opened by the keyboard.
+            r.update { mut _, mut _, mut tx => tx.focus(key, true) }
+            r.frame(TURN)
+            r.press(.Enter)
+            r.settle_down(3)
+            assert r.state().holds_keys()
+            r.press(.Escape)
+            r.settle_down(3)
+            assert r.keyboard_at() == (name.clone(), true)
+        }
+    }
+}
+
+test "a Split View closed after a long rest fades out all the same" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        let split = ui.Mods { cmd: true }
+        r.press(.Char { ch: '\\' }, split)
+        r.settle_down(3)
+        assert r.state().tab().panes.len() == 2
+        // Nothing happens for ten seconds, and nothing's drawn.
+        r.now = r.now + 10_000_000_000
+        r.press(.Char { ch: '\\' }, split)
+        r.frame(TURN)
+        assert r.state().tab().panes.len() == 1 && r.state().gone_split.is_some()
+        r.frame(1.0)
+        r.frame(TURN)
+        assert r.state().gone_split.is_none()
+    }
+}
+
+test "with less motion what goes fades for 180 ms where it is" {
+    let w = Wane {}
+    assert !w.step(5.0) && w.seen == 0.0
+    w.begin()
+    assert w.step(5.0) && w.seen > 0.95 && w.seen < 1.0
+    assert w.step(5.0 + 0.09 - 1.0 / 60.0) && (w.seen - 0.5).abs() < 0.01
+    assert w.step(5.2) && w.seen == 0.0
+    assert !w.step(5.3)
+}

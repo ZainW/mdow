@@ -112,5 +112,7 @@ namespace data.collate
 ''', file=out)
     print(f'/// The weight every digit has before its value.\npriv const DIGIT: u32 = 0x{elements("0")[0][0]:08X}', file=out)
     print(f'/// The secondary weights, by the low byte of `WEIGHTS`.\npriv const ACCENTS: [u16; {len(accents)}] = [' + ', '.join(map(str, accents)) + ']', file=out)
+    zeros = [cp for cp in range(0x110000) if chr(cp) != '0' and unicodedata.category(chr(cp)) == 'Nd' and unicodedata.digit(chr(cp)) == 0]
+    print(f'/// The zeros of every other script that counts in tens.\npriv const ZEROS: [u32; {len(zeros)}] = [' + ', '.join(f'0x{x:X}' for x in zeros) + ']', file=out)
     for name, raw in [('SINGLES', rows), ('PAIRS', joined), ('WEIGHTS', values)]:
         print(f'priv const {name}: [u8; {len(raw)}] = b"' + ''.join('\\x%02x' % x for x in raw) + '"', file=out)

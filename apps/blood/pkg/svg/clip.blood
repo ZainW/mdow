@@ -186,10 +186,7 @@ priv fn clip_child(
         apply_element(data, node, attrs, mut st, mut ctx)
         if st.display_none || !st.transform.is_finite() { return true }
         if kind is .Use {
-            let .Some(raw) = find_attr(data, attrs, "href") else { return true }
-            let href = trim_span(data, raw)
-            if href.is_empty() || data[href.start] != '#' { return true }
-            let id = Span { start: href.start + 1, end: href.end }
+            let .Some(id) = parse_local_href(data, attrs) else { return true }
             let .Some(target) = find_id_start(data, ctx.ids.view_of(), ctx.id_index.view_of(), id) else { return true }
             if !enter_use(data, events, event_attrs, attrs, target, mut st) { return true }
             node = target
@@ -200,7 +197,7 @@ priv fn clip_child(
         let inner = find_ref(data, events, st.clip, "clipPath", ctx)
         let box = path_bbox(ctx.path)
         let path = std.mem.replace(mut ctx.path, path_buf_new(0))
-        let drawn = cover_of(path, st.transform, st.clip_rule, cover.width, cover.height, mut ctx)
+        let drawn = cover_of(path, st.transform, st.clip_rule, cover.width, cover.height, st.view_clip, mut ctx)
         ctx.path = move path
         let .Some((one, y0, y1)) = drawn else { return false }
         let ok = true

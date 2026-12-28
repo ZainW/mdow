@@ -31,6 +31,7 @@ The app is signed for the Mac that built it only. Another Mac refuses to open a 
 | `tools/test.sh PACKAGE` | runs a package's tests (`mdow`, `reader`, `companion`, …); takes `blood test`'s flags |
 | `bin/mdow --snap out.png --scene NAME FILE` | draws a scene with no window; `--list-scenes` and `--help` list the rest |
 | `tools/refs.sh`, then `python3 -I tools/parity.py --all` | compares every scene with Rust's, in pixels and in what a screen reader is told |
+| `uv run tools/motion.py --all` | plays every interaction in both apps and compares them frame by frame; `parity/MOTION.md` has the results |
 | `python3 -I tools/tests_ported.py` | lists Rust's tests with none of the same name here, and why; `--all` shows every pair |
 | `python3 -I tools/speak.py --compare` | starts this app and Rust's on an accessibility bus of their own, and compares what a screen reader gets |
 | `tools/live.sh SCRIPT` | runs a script against the real app in a compositor of its own, which your desktop doesn't show |
@@ -62,12 +63,8 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 
 **Right here, and wrong in the Rust app when this was written**
 
-- Settings survive the power going while they're saved: they're written beside the old ones, then
-  swapped in.
-- What an agent still says after you press Stop, or start a new chat, is left out of the next one.
-- Stop works on Codex and OpenCode at any moment.
-- The companion reaches OpenCode when `OPENCODE_PASSWORD` is already set where Mdow was started.
-- Headings called "a", "a" and "a-1" each have a link of their own.
+- Settings survive the power going while they're saved: they're flushed to disk before and after
+  they're swapped in. Rust writes them beside the old ones and swaps them in without flushing.
 
 The last group was found by the checks in `*_model*.blood`, which try every order in which things can
 happen, and by random tests. Rust's side was read, not run.

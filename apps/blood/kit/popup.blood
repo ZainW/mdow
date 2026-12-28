@@ -57,6 +57,15 @@ pub fn PopupMenu.apply(mut menu_: PopupMenu, act: PopupAct) -> PopupDone {
     }
 }
 
+/// When the row the pointer waits on acts, and that: see `MenuState.turn`.
+pub fn PopupMenu.due(menu_: PopupMenu) -> Option<u64> { menu_.state.due() }
+
+pub fn PopupMenu.turn(mut menu_: PopupMenu, now: u64) -> bool {
+    if menu_.state.due() is .None { return false }
+    let rows = popup_rows(menu_)
+    menu_.state.turn(now, rows)
+}
+
 /// Rows are numbered as they are read, each one's own menu straight after it.
 priv fn popup_size(items: [PopupItem]) -> u64 {
     let n: u64 = 0

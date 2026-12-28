@@ -20,12 +20,13 @@ agents: read them, never write to them.
 | `data` | `data.files`, `data.prefs`, `data.search`, `data.watch`, `data.platform`, `data.omarchy`, `data.rex`, and small ones for text (`data.texts`, `data.paths`, `data.collate`, `data.fold`, `data.space`) | `files.rs`, `prefs.rs`, the engine half of `folder_search.rs`, `watch.rs`, `platform.rs`, `omarchy.rs`, `rex_themes.rs` | `doc`, `desktop` |
 | `look` | `look` | `theme.rs`, `highlight.rs` | `data`, `doc`, `kit`, `highlights`, `ui` |
 | `companion` | `companion`, `companion.<module>` | `companion/*` less `view`, `picker`, `settings`, `icons` | `data`, `http` |
-| `notion` | `notion`, `notion.<module>` | `notion/*` less `settings` | `data`, `doc`, `md`, `http` |
+| `notion` | `notion`, `notion.<module>` | `notion/*` less `settings` | `data`, `doc`, `md`, `secrets`, `http` |
 | `media` | `media`, `media.export`, `media.tex`, `media.sheet` | `media.rs`, `export.rs`, and the `latex-rust` crate in `tex/` | `look`, `data`, `doc`, `svg`, `diagrams`, `image`, `rational`, `http`, `ui` |
 | `kit` | `kit` | what Mdow uses of rune-kit and Rune | `ui` |
 | `reader` | `reader`, `reader.<module>` | `reader/*`, `LoadedDoc` from `app.rs`, `zoom.rs`'s walk over pictures | `kit`, `look`, `media`, `data`, `doc`, `highlights`, `diagrams`, `ui` |
 | `mdow` (in `app/`) | `mdow`, `mdow.<module>` | everything else | all of them |
-| `pkg/*` | their own | Blood's packages with patches (`ui`, `md`, `svg`, `abi`), those copied from Mrow (`desktop`, `dbus`, `diagrams`, `highlights`), and `atspi`, for screen readers | each other |
+| `secrets` (in `pkg/secrets`) | `secrets`, `secrets.linux` | Rune's `credentials` store (`secret_service.rs`, `secret_service/dbus.rs`, `apple.rs`) | `dbus` |
+| `pkg/*` | their own | Blood's packages with patches (`ui`, `md`, `svg`, `abi`), those copied from Mrow (`desktop`, `dbus`, `diagrams`, `highlights`), `secrets` for the keychain, and `atspi`, for screen readers | each other |
 
 - Blood has no imports: other namespaces are written in full. One Rust file is one Blood file of the
   same name, or several where it was long (`app.rs` is `app`, `desk`, `frame`, `pages`, …); tests sit beside it in `<name>_tests.blood`. Split a file past about 1,500 lines.
@@ -93,6 +94,11 @@ the Rust to something and running that isn't a port. What isn't Blood is listed 
 - `curl`, for HTTPS that carries a token (Notion). Blood's TLS says it is unaudited and not for
   production. Give it the token on stdin (`--config -`), never in its arguments. Pictures and the local
   companion server carry no secret of the user's and go through `pkg/http`.
+- The macOS Keychain calls in `pkg/secrets/mac/keychain_mac.m`: the Security framework's C API, as
+  Rust's `credentials/apple.rs` uses it, adapted from Blood v0.0.25 `ui.desktop`. Untested on a Mac
+  from this Linux worktree.
+
+The Notion token is kept in the system keychain (`pkg/secrets`), never in a file.
 
 ## Platforms
 

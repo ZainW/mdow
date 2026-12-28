@@ -9,7 +9,7 @@ const PICTURE: ui.ImageId = ui.ImageId { raw: 1u32 }
 fn draw(a: App, mut v: ui.View<u64>) {
     v.stack("root", ui.Box { w: .Fixed(200.0), h: .Fixed(200.0) }) { mut v =>
         let card = v.style(ui.Style { clip_children: true, radius: 8.0, offset_y: 40.0 })
-        let own = v.style(ui.Style { radius: 2.0, transition: .Curve(ui.motion.Spring { duration: 0.3, bounce: 0.0 }) })
+        let own = v.style(ui.Style { radius: 2.0, transition: .Curve(motion.Spring { duration: 0.3, bounce: 0.0 }) })
         v.stack("card", ui.Box { w: .Fixed(200.0), h: .Fixed(160.0), style: card }) { mut v =>
             if !a.open {
                 v.col("page", ui.Box { pad: ui.Insets.all(20.0) }) { mut v =>

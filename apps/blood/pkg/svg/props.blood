@@ -160,8 +160,36 @@ priv fn decl_holds(data: [u8], id: u64, v: Span) -> bool {
     match id {
         P_FILL | P_STROKE => parse_paint(data, v) is .Some(_)
         P_COLOR => span_eq_ascii_lower(data, v, "currentcolor") || parse_color(data, v) is .Some(_)
-        P_OPACITY => parse_opacity(data, v, -1.0) >= 0.0
+        P_OPACITY | P_FILL_OPACITY | P_STROKE_OPACITY | P_STOP_OPACITY | P_FLOOD_OPACITY => {
+            parse_opacity(data, v, -1.0) >= 0.0
+        }
         P_DISPLAY => span_eq_ascii_lower(data, v, "none") || is_display_visible(data, v)
+        P_OVERFLOW => {
+            span_eq_ascii_lower(data, v, "visible") || span_eq_ascii_lower(data, v, "auto") ||
+                span_eq_ascii_lower(data, v, "hidden") || span_eq_ascii_lower(data, v, "scroll")
+        }
+        P_FILL_RULE | P_CLIP_RULE => span_eq_ascii_lower(data, v, "evenodd") || span_eq_ascii_lower(data, v, "nonzero")
+        P_VISIBILITY => {
+            span_eq_ascii_lower(data, v, "visible") || span_eq_ascii_lower(data, v, "hidden") ||
+                span_eq_ascii_lower(data, v, "collapse")
+        }
+        P_STROKE_WIDTH => {
+            if !v.is_empty() && data[v.end - 1] == '%' {
+                parse_length_em(data, v, 1.0, 12.0, std.f64.NAN) >= 0.0
+            } else {
+                parse_length_em(data, v, 0.0, 12.0, std.f64.NAN) >= 0.0
+            }
+        }
+        P_FONT_SIZE => parse_length_em(data, v, 12.0, 12.0, std.f64.NAN) > 0.0
+        P_STROKE_LINECAP => {
+            span_eq_ascii_lower(data, v, "butt") || span_eq_ascii_lower(data, v, "round") ||
+                span_eq_ascii_lower(data, v, "square")
+        }
+        P_STROKE_LINEJOIN => {
+            span_eq_ascii_lower(data, v, "miter") || span_eq_ascii_lower(data, v, "round") ||
+                span_eq_ascii_lower(data, v, "bevel") || span_eq_ascii_lower(data, v, "miter-clip")
+        }
+        P_STROKE_MITERLIMIT => parse_f64_span(data, v, -1.0) >= 1.0
         _ => true
     }
 }
@@ -241,82 +269,172 @@ priv fn strokes_first(data: [u8], v: Span) -> bool {
     false
 }
 
-/// Applies resolved properties to `st`, whose inherited ones are the parent's.
-priv fn apply_props(data: [u8], p: Props, mut st: RenderState) {
+/// The raw value of property `id`, including `inherit` and `initial`.
+priv fn raw_prop(data: [u8], p: Props, id: u64) -> Option<Span> {
+    let v = trim_span(data, prop_get(p, id)?)
+    if v.is_empty() { .None } else { .Some(v) }
+}
+
+/// Applies resolved properties to `st`, whose inherited ones start as `parent`'s.
+priv fn apply_props(data: [u8], p: Props, parent: RenderState, default_ov: OverflowMode, mut st: RenderState) {
     st.group_opacity = 1.0
-    st.overflow = false
+    st.overflow_mode = default_ov
     st.clip = span_empty()
     st.mask = span_empty()
     st.filter = span_empty()
     st.blend = .Normal
     st.fixed_stroke = false
     if p.set == 0 { return }
-    if prop_value(data, p, P_FONT_SIZE) is .Some(v) {
-        let size = if is_initial(data, v) { 12.0 } else { parse_length_em(data, v, st.font_size, st.font_size, st.font_size) }
+    if raw_prop(data, p, P_FONT_SIZE) is .Some(v) {
+        let size = if is_word(data, v, "inherit") { parent.font_size }
+            else if is_initial(data, v) { 12.0 }
+            else { parse_length_em(data, v, st.font_size, st.font_size, st.font_size) }
         if size > 0.0 { st.font_size = size }
     }
-    if prop_value(data, p, P_COLOR) is .Some(v) {
-        if is_initial(data, v) { st.color = rgba_black() }
+    if raw_prop(data, p, P_COLOR) is .Some(v) {
+        if is_word(data, v, "inherit") || is_word(data, v, "currentcolor") { st.color = parent.color }
+        else if is_initial(data, v) { st.color = rgba_black() }
         else if parse_color(data, v) is .Some(c) { st.color = c }
     }
-    if prop_value(data, p, P_FILL) is .Some(v) {
-        if is_initial(data, v) { st.fill = .Color(rgba_black()) }
+    if raw_prop(data, p, P_FILL) is .Some(v) {
+        if is_word(data, v, "inherit") { st.fill = parent.fill; st.fill_alt = parent.fill_alt }
+        else if is_initial(data, v) { st.fill = .Color(rgba_black()); st.fill_alt = span_empty() }
         else if parse_paint(data, v) is .Some(paint) { st.fill = paint; st.fill_alt = paint_fallback(data, v) }
     }
-    if prop_value(data, p, P_STROKE) is .Some(v) {
-        if is_initial(data, v) { st.stroke = .None }
+    if raw_prop(data, p, P_STROKE) is .Some(v) {
+        if is_word(data, v, "inherit") { st.stroke = parent.stroke; st.stroke_alt = parent.stroke_alt }
+        else if is_initial(data, v) { st.stroke = .None; st.stroke_alt = span_empty() }
         else if parse_paint(data, v) is .Some(paint) { st.stroke = paint; st.stroke_alt = paint_fallback(data, v) }
     }
-    if prop_value(data, p, P_OPACITY) is .Some(v) { st.group_opacity = parse_opacity(data, v, 1.0) }
-    if prop_value(data, p, P_FILL_OPACITY) is .Some(v) {
-        st.fill_opacity = if is_initial(data, v) { 1.0 } else { parse_opacity(data, v, st.fill_opacity) }
+    if raw_prop(data, p, P_OPACITY) is .Some(v) {
+        if is_word(data, v, "inherit") { st.group_opacity = parent.group_opacity }
+        else if is_initial(data, v) { st.group_opacity = 1.0 }
+        else { st.group_opacity = parse_opacity(data, v, 1.0) }
     }
-    if prop_value(data, p, P_STROKE_OPACITY) is .Some(v) {
-        st.stroke_opacity = if is_initial(data, v) { 1.0 } else { parse_opacity(data, v, st.stroke_opacity) }
+    if raw_prop(data, p, P_FILL_OPACITY) is .Some(v) {
+        if is_word(data, v, "inherit") { st.fill_opacity = parent.fill_opacity }
+        else if is_initial(data, v) { st.fill_opacity = 1.0 }
+        else { st.fill_opacity = parse_opacity(data, v, st.fill_opacity) }
     }
-    if (prop_value(data, p, P_DISPLAY) is .Some(v)) && is_word(data, v, "none") { st.display_none = true }
-    if prop_value(data, p, P_OVERFLOW) is .Some(v) { st.overflow = is_word(data, v, "visible") }
-    if prop_value(data, p, P_VISIBILITY) is .Some(v) {
-        if is_word(data, v, "hidden") || is_word(data, v, "collapse") { st.visible = false }
+    if raw_prop(data, p, P_STROKE_OPACITY) is .Some(v) {
+        if is_word(data, v, "inherit") { st.stroke_opacity = parent.stroke_opacity }
+        else if is_initial(data, v) { st.stroke_opacity = 1.0 }
+        else { st.stroke_opacity = parse_opacity(data, v, st.stroke_opacity) }
+    }
+    if raw_prop(data, p, P_DISPLAY) is .Some(v) {
+        if is_word(data, v, "inherit") { st.display_none = parent.display_none }
+        else if is_initial(data, v) { st.display_none = false }
+        else if is_word(data, v, "none") { st.display_none = true }
+        else if is_display_visible(data, v) { st.display_none = false }
+    }
+    if parent.display_none { st.display_none = true }
+    if raw_prop(data, p, P_OVERFLOW) is .Some(v) {
+        if is_word(data, v, "inherit") { st.overflow_mode = parent.overflow_mode }
+        else if is_initial(data, v) { st.overflow_mode = .Visible }
+        else if parse_overflow_val(data, v, parent.overflow_mode) is .Some(m) { st.overflow_mode = m }
+    }
+    if raw_prop(data, p, P_VISIBILITY) is .Some(v) {
+        if is_word(data, v, "inherit") { st.visible = parent.visible }
+        else if is_word(data, v, "hidden") || is_word(data, v, "collapse") { st.visible = false }
         else if is_word(data, v, "visible") || is_initial(data, v) { st.visible = true }
     }
-    if prop_value(data, p, P_FILL_RULE) is .Some(v) {
-        if is_word(data, v, "evenodd") { st.fill_rule = .EvenOdd }
+    if raw_prop(data, p, P_FILL_RULE) is .Some(v) {
+        if is_word(data, v, "inherit") { st.fill_rule = parent.fill_rule }
+        else if is_word(data, v, "evenodd") { st.fill_rule = .EvenOdd }
         else if is_word(data, v, "nonzero") || is_initial(data, v) { st.fill_rule = .NonZero }
     }
-    if prop_value(data, p, P_CLIP_PATH) is .Some(v) { st.clip = url_id(data, v) }
-    if prop_value(data, p, P_MASK) is .Some(v) { st.mask = url_id(data, v) }
-    if prop_value(data, p, P_FILTER) is .Some(v) { st.filter = v }
-    if prop_value(data, p, P_BLEND) is .Some(v) { st.blend = parse_blend(data, v) }
-    if prop_value(data, p, P_CLIP_RULE) is .Some(v) { st.clip_rule = if is_word(data, v, "evenodd") { .EvenOdd } else { .NonZero } }
+    if raw_prop(data, p, P_CLIP_PATH) is .Some(v) {
+        if is_word(data, v, "inherit") { st.clip = parent.clip }
+        else if is_initial(data, v) { st.clip = span_empty() }
+        else { st.clip = url_id(data, v) }
+    }
+    if raw_prop(data, p, P_MASK) is .Some(v) {
+        if is_word(data, v, "inherit") { st.mask = parent.mask }
+        else if is_initial(data, v) { st.mask = span_empty() }
+        else { st.mask = url_id(data, v) }
+    }
+    if raw_prop(data, p, P_FILTER) is .Some(v) {
+        if is_word(data, v, "inherit") { st.filter = parent.filter }
+        else if is_initial(data, v) { st.filter = span_empty() }
+        else { st.filter = v }
+    }
+    if raw_prop(data, p, P_BLEND) is .Some(v) {
+        if is_word(data, v, "inherit") { st.blend = parent.blend }
+        else if is_initial(data, v) { st.blend = .Normal }
+        else { st.blend = parse_blend(data, v) }
+    }
+    if raw_prop(data, p, P_CLIP_RULE) is .Some(v) {
+        if is_word(data, v, "inherit") { st.clip_rule = parent.clip_rule }
+        else if is_word(data, v, "evenodd") { st.clip_rule = .EvenOdd }
+        else if is_word(data, v, "nonzero") || is_initial(data, v) { st.clip_rule = .NonZero }
+    }
     for id in P_MARKER..P_MARKER_END + 1 {
-        let .Some(v) = prop_value(data, p, id) else { continue }
-        let at = url_id(data, v)
+        let .Some(v) = raw_prop(data, p, id) else { continue }
+        if is_word(data, v, "inherit") { continue }
+        let at = if is_initial(data, v) { span_empty() } else { url_id(data, v) }
         if id == P_MARKER { st.markers = [at; 3] } else { st.markers[id - P_MARKER_START] = at }
     }
-    if prop_value(data, p, P_SHAPE_RENDERING) is .Some(v) { st.crisp = is_word(data, v, "crispedges") || is_word(data, v, "optimizespeed") }
-    if prop_value(data, p, P_PAINT_ORDER) is .Some(v) { st.stroke_first = strokes_first(data, v) }
-    if prop_value(data, p, P_VECTOR_EFFECT) is .Some(v) { st.fixed_stroke = is_word(data, v, "non-scaling-stroke") }
-    if prop_value(data, p, P_STROKE_WIDTH) is .Some(v) {
-        let w = if is_initial(data, v) { 1.0 } else { parse_length_em(data, v, safe_diag(st.ref_w, st.ref_h), st.font_size, st.stroke_width) }
-        if w >= 0.0 { st.stroke_width = w }
+    if raw_prop(data, p, P_SHAPE_RENDERING) is .Some(v) {
+        if is_word(data, v, "inherit") { st.crisp = parent.crisp }
+        else if is_initial(data, v) { st.crisp = false }
+        else { st.crisp = is_word(data, v, "crispedges") || is_word(data, v, "optimizespeed") }
     }
-    if prop_value(data, p, P_DASHARRAY) is .Some(v) { st.dashes = if is_initial(data, v) { span_empty() } else { v } }
-    if prop_value(data, p, P_DASHOFFSET) is .Some(v) {
-        st.dash_offset = if is_initial(data, v) { 0.0 } else { parse_length_em(data, v, safe_diag(st.ref_w, st.ref_h), st.font_size, st.dash_offset) }
+    if raw_prop(data, p, P_PAINT_ORDER) is .Some(v) {
+        if is_word(data, v, "inherit") { st.stroke_first = parent.stroke_first }
+        else if is_initial(data, v) { st.stroke_first = false }
+        else { st.stroke_first = strokes_first(data, v) }
     }
-    if prop_value(data, p, P_STROKE_LINECAP) is .Some(v) {
-        if is_word(data, v, "round") { st.stroke_cap = .Round }
+    if raw_prop(data, p, P_VECTOR_EFFECT) is .Some(v) {
+        if is_word(data, v, "inherit") { st.fixed_stroke = parent.fixed_stroke }
+        else if is_initial(data, v) { st.fixed_stroke = false }
+        else { st.fixed_stroke = is_word(data, v, "non-scaling-stroke") }
+    }
+    if raw_prop(data, p, P_STROKE_WIDTH) is .Some(v) {
+        if is_word(data, v, "inherit") {
+            st.stroke_width = parent.stroke_width
+            st.stroke_width_pct = parent.stroke_width_pct
+        } else if is_initial(data, v) {
+            st.stroke_width = 1.0
+            st.stroke_width_pct = .None
+        } else if data[v.end - 1] == '%' {
+            let fraction = parse_length_em(data, v, 1.0, st.font_size, std.f64.NAN)
+            if fraction >= 0.0 { st.stroke_width_pct = .Some(fraction) }
+        } else {
+            let width = parse_length_em(data, v, 0.0, st.font_size, std.f64.NAN)
+            if width >= 0.0 {
+                st.stroke_width = width
+                st.stroke_width_pct = .None
+            }
+        }
+    }
+    if raw_prop(data, p, P_DASHARRAY) is .Some(v) {
+        if is_word(data, v, "inherit") { st.dashes = parent.dashes }
+        else if is_initial(data, v) { st.dashes = span_empty() }
+        else { st.dashes = v }
+    }
+    if raw_prop(data, p, P_DASHOFFSET) is .Some(v) {
+        if is_word(data, v, "inherit") { st.dash_offset = parent.dash_offset }
+        else if is_initial(data, v) { st.dash_offset = 0.0 }
+        else { st.dash_offset = parse_length_em(data, v, safe_diag(st.ref_w, st.ref_h), st.font_size, st.dash_offset) }
+    }
+    if raw_prop(data, p, P_STROKE_LINECAP) is .Some(v) {
+        if is_word(data, v, "inherit") { st.stroke_cap = parent.stroke_cap }
+        else if is_word(data, v, "round") { st.stroke_cap = .Round }
         else if is_word(data, v, "square") { st.stroke_cap = .Square }
         else if is_word(data, v, "butt") || is_initial(data, v) { st.stroke_cap = .Butt }
     }
-    if prop_value(data, p, P_STROKE_LINEJOIN) is .Some(v) {
-        if is_word(data, v, "round") { st.stroke_join = .Round }
+    if raw_prop(data, p, P_STROKE_LINEJOIN) is .Some(v) {
+        if is_word(data, v, "inherit") { st.stroke_join = parent.stroke_join }
+        else if is_word(data, v, "round") { st.stroke_join = .Round }
         else if is_word(data, v, "bevel") { st.stroke_join = .Bevel }
         else if is_word(data, v, "miter") || is_word(data, v, "miter-clip") || is_initial(data, v) { st.stroke_join = .Miter }
     }
-    if prop_value(data, p, P_STROKE_MITERLIMIT) is .Some(v) {
-        let m = if is_initial(data, v) { 4.0 } else { parse_f64_span(data, v, st.stroke_miter) }
-        if m >= 1.0 { st.stroke_miter = m }
+    if raw_prop(data, p, P_STROKE_MITERLIMIT) is .Some(v) {
+        if is_word(data, v, "inherit") { st.stroke_miter = parent.stroke_miter }
+        else if is_initial(data, v) { st.stroke_miter = 4.0 }
+        else {
+            let m = parse_f64_span(data, v, std.f64.NAN)
+            if m >= 1.0 { st.stroke_miter = m }
+        }
     }
 }

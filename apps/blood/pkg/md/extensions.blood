@@ -50,7 +50,7 @@ pub fn Inlines.math_dollars(mut sc: Inlines, enabled: bool) {
 pub fn Inlines.index_notes(mut sc: Inlines, batch: Batch) {
     for i in 0..batch.events.len() {
         if batch.events[i] is .Note { label, end } {
-            let name = std.text.from_utf8_lossy(label.slice(batch.text)).lower()
+            let name = casefold(std.text.from_utf8_lossy(label.slice(batch.text)))
             if !sc.inl.notes.contains(name) {
                 sc.inl.notes.insert(move name, Span { start: i + 1, end })
             }

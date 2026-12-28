@@ -30,6 +30,14 @@ fn Rig.companion_key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { ui.Window
 
 fn Rig.edit_waits(r: Rig) -> bool { r.state().companion.conversation.pending_change().is_some() }
 
+/// When something wants the next frame.
+fn Rig.due(r: Rig) -> Option<u64> {
+    let due = r.scene.next_deadline_ns()
+    if r.scene.wants_frame_now() { due = .Some(r.now + FRAME) }
+    if r.wake is .Some(at) && (due.is_none() || at < (due ?? 0)) { due = .Some(at) }
+    due
+}
+
 test "finds_the_mention_being_typed" {
     assert mdow.companion_composer.mention_query("@") == .Some("")
     assert mdow.companion_composer.mention_query("look at @no") == .Some("no")
@@ -619,5 +627,35 @@ test "tab_brings_an_attached_document_into_view" {
         assert r.has_focus(key)
         let at = r.presented(key) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
         assert at.x >= line.x && at.x + at.w <= line.x + line.w + 0.5
+    }
+}
+
+test "a maker's models open once the pointer has rested on it, and the window wakes for that" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ =>
+            for i in 0..20 {
+                let maker = if i % 2 == 0 { "Mill" } else { "Weir" }
+                s.companion.models.options.push(companion.types.ModelOption {
+                    value: "m$i", name: "Model $i", provider_id: maker.clone(), provider_name: maker.clone()
+                })
+            }
+            mdow.companion_view.model_menu(mut s, ui.Rect.new(400.0, 200.0, 0.0, 0.0))
+        }
+        r.frame(0.1)
+        r.pointer_move(430.0, 216.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().popup is .Some(p) && p.menu.state.lit.len() == 1 && p.menu.state.lit[0] == 0
+        let .Some(due) = r.due() else { assert false; return }
+        assert due <= r.now + 200_000_000
+        r.frame(0.1)
+        assert r.state().popup is .Some(p) && p.menu.state.lit.len() == 1
+        r.frame(0.12)
+        assert r.state().popup is .Some(p) && p.menu.state.lit.len() == 2
+        // Leaving the menu leaves the submenu open; its row stays lit.
+        r.pointer_move(430.0, 700.0)
+        r.frame(0.5)
+        assert r.state().popup is .Some(p) && p.menu.state.lit.len() == 2 && p.menu.state.lit[0] == 0
     }
 }

@@ -32,6 +32,12 @@ pub enum Msg {
 /// A message and the window it came from.
 pub struct Event { pub window: u64, pub msg: Msg }
 
+/// Whether it says only that the pointer passes, or that something's due.
+fn Msg.passes(m: Msg) -> bool {
+    m is .Tip(_) | .Changed(_) | .Woken | .Blinked | .Frame(.Tab(.Leave)) | .Themes(.Leave(_) | .Hover(_)) | .QuickOpen(.Hover(_))
+        | .Popup(.Menu(.Point { .. } | .Leave { .. })) | .Reader(_, .Tip(_) | .Diagram(_) | .Rows(.Under { .. } | .Drawn { .. }))
+}
+
 fn handle(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs } {
     // Anything done takes the tip down, until the pointer comes back.
     if !(m is .Tip(_) | .Changed(_) | .Woken | .Blinked | .Frame(.Tab(.Leave)) | .Themes(.Leave(_)) | .Reader(_, .Tip(_) | .Diagram(_) | .Rows(.Under { .. } | .Drawn { .. }))) { s.tips.dismiss() }

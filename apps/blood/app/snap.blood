@@ -14,6 +14,10 @@ priv struct Element {
     priv checked: bool
     priv selected: bool
     priv expanded: bool
+    /// As drawn, with its ancestors' fades in it.
+    priv opacity: f64
+    /// It has left, and is still fading.
+    priv exiting: bool = false
 }
 
 @derive(std.Json)
@@ -40,6 +44,8 @@ priv fn role_of(role: ui.engine.Role) -> str {
         .Embed => "embed"
         .Heading => "heading"
         .Dialog => "dialog"
+        .RadioButton => "radio"
+        .Image => "image"
     }
 }
 
@@ -55,7 +61,7 @@ priv fn is_glyph(text: str) -> bool {
     text.len() == 3 && text.byte(0) == 0xEE
 }
 
-priv fn span(bytes: Vec<u8>, at: u32, len: u32) -> str {
+priv fn span(bytes: [u8], at: u32, len: u32) -> str {
     std.text.from_utf8_lossy(bytes[at.to_u64()..at.to_u64() + len.to_u64()])
 }
 
@@ -84,6 +90,7 @@ fn tree(r: Rig, scale: f64) -> Tree {
     for i in 0..d.id.len() {
         let id = d.id[i]
         let rect = w.slab.shown.presented[i]
+        let opacity = w.slab.shown.alpha[i].to_f64()
         let p = d.parent[i].to_u64()
         let path = if p < i { "${out.elements[p].path}/#${id.bits}" } else { "root" }
         let role = match d.kind[i] { .Icon => "icon", .Text => "text", .Button => "button", _ => "group" }
@@ -92,11 +99,11 @@ fn tree(r: Rig, scale: f64) -> Tree {
         let description = span(d.bytes, said, said_len)
         let text = span(d.bytes, d.text_at[i], d.text_len[i])
         if sem.find(id) is .Some(ix) {
-            let node = sem.nodes[ix]
+            let node = sem.nodes()[ix]
             role = role_of(node.role)
             flags = node.flags
-            if !(node.role is .Label) { label = span(sem.bytes, node.label_at, node.label_len) }
-            description = span(sem.bytes, node.value_at, node.value_len)
+            if !(node.role is .Label) { label = span(sem.bytes(), node.label_at, node.label_len) }
+            description = span(sem.bytes(), node.value_at, node.value_len)
         } else if d.msg[i] is .Some(_) { role = "button" }
         if role == "scrollview" { role = "group" }
         if role == "group" && !label.is_empty() && (flags & ui.DISABLED) != 0 { role = "button" }
@@ -129,7 +136,16 @@ fn tree(r: Rig, scale: f64) -> Tree {
         out.elements.push(Element {
             path, role, label, text, description, focusable, focused: id == w.focused()
             rect: [rect.x.to_f64(), rect.y.to_f64(), rect.w.to_f64(), rect.h.to_f64()]
-            checked: (flags & ui.CHECKED) != 0, selected: (flags & ui.SELECTED) != 0, expanded: (flags & ui.EXPANDED) != 0
+            checked: (flags & ui.CHECKED) != 0, selected: (flags & ui.SELECTED) != 0, expanded: (flags & ui.EXPANDED) != 0, opacity
+        })
+    }
+    let shown: view ui.engine.Shown = w.slab.shown
+    for i in shown.exiting_from.to_u64()..shown.id.len() {
+        let rect = shown.presented[i]
+        out.elements.push(Element {
+            path: "exiting/#${shown.id[i].bits}", role: "group", label: "", text: "", description: "", focusable: false, focused: false
+            rect: [rect.x.to_f64(), rect.y.to_f64(), rect.w.to_f64(), rect.h.to_f64()]
+            checked: false, selected: false, expanded: false, opacity: shown.alpha[i].to_f64(), exiting: true
         })
     }
     out
@@ -144,6 +160,28 @@ pub shareable extern service Offscreen {
 
 /// How many frames a capture waits for pictures and formulas: each runs the work the last asked for.
 priv const SETTLE: u64 = 64
+
+@derive(Copy)
+priv enum Stop { Picture(u64), Tree(u64) }
+
+/// Goes on to frame `to`, playing what comes on the way. A frame shows what happened since the one before
+/// it, and the first step of the motion that started, as Rune's do.
+priv fn play_to(mut r: Rig, events: [Timed], mut next: u64, mut frame: u64, to: u64, fps: f64) needs { ui.WindowHost, std.sys.Fs, Work } fails { Invalid } {
+    r.timers_behind = true
+    while frame < to {
+        frame += 1
+        let now = (frame.to_f64() / fps * 1.0e9 + 0.5).to_u64()
+        play_due(mut r, events, mut next, now)?
+        r.frame_at(now)
+    }
+}
+
+priv fn play_due(mut r: Rig, events: [Timed], mut next: u64, now: u64) needs { ui.WindowHost, std.sys.Fs, Work } fails { Invalid } {
+    while next < events.len() && events[next].at <= now + 1000 {
+        r.play(events[next])?
+        next += 1
+    }
+}
 
 /// Draws the window as `opt` asks, playing its script, and writes what it asks for.
 fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
@@ -168,6 +206,7 @@ fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
     let dark = desk.shared.system_dark
     let r = Rig.open(move desk, mdow.windows.MAIN, w, h, dark, scale, fonts)?
     defer r.close()
+    if opt.still { r.keep_still() }
     if !r.sh.is_open() { fail Invalid { message: "Couldn’t open an offscreen window." } }
     if std.os.target() is .Linux { if between { let _ = Offscreen.scale(r.sh.core.host_handle(), std.f64.round(opt.scale * 1000.0).to_u64()) } }
     if !opt.scene.is_empty() {
@@ -179,26 +218,33 @@ fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
         if !known { fail Invalid { message: "Unknown scene: ${opt.scene} (see --list-scenes)" } }
     }
     r.frame(0.0)
-    let end = (opt.at ?? 0.0) * 1.0e9
-    let stop = if opt.at.is_some() || events.is_empty() { end.to_u64() } else { events[events.len() - 1].at }
     let next: u64 = 0
-    let fresh: u64 = 0
-    loop {
-        let played = next
-        while next < events.len() && events[next].at <= r.now {
-            r.play(events[next])?
-            next += 1
+    let frame: u64 = 0
+    play_due(mut r, events, mut next, 0)?
+    // The frames and trees asked for along the way, in the order they come.
+    let stops: Vec<(f64, Stop)> = []
+    if !opt.out.is_empty() { for k in 0..opt.frames { stops.push((opt.start + k.to_f64() / opt.fps, Stop.Picture(k))) } }
+    for i in 0..opt.tree_at.len() { stops.push((opt.tree_at[i], Stop.Tree(i))) }
+    let order = data.order.places(stops.len()) { a, b => if stops[a].0 < stops[b].0 { .Less } else if stops[a].0 > stops[b].0 { .Greater } else { a.cmp(b) } }
+    for i in order {
+        let (at, stop) = stops[i]
+        play_to(mut r, events, mut next, mut frame, (at * opt.fps + 0.5).to_u64(), opt.fps)?
+        r.frame(0.0)
+        match stop {
+            .Picture(k) => {
+                let number = "$k"
+                while number.len() < 4 { number = "0$number" }
+                let path = "${opt.out}/frame_$number.png"
+                if !r.sh.screenshot(path) { fail Invalid { message: "Couldn’t save $path" } }
+            }
+            .Tree(n) => {
+                let base = opt.tree.strip_suffix(".json") ?? opt.tree
+                std.sys.write_text("$base.$n.json", std.json.encode(tree(r, opt.scale)))?
+            }
         }
-        if r.now >= stop { break }
-        // What was played is drawn at once, as in a window, whether or not anything asks for it. The
-        // window is asked when it wants to wake before a frame is drawn, so it takes another frame to
-        // hear of what that one began, like the time a scroll bar stays.
-        if next > played { fresh = 2 }
-        let to = if fresh > 0 { r.now } else { std.num.min(r.due() ?? stop, stop) }
-        if fresh > 0 { fresh -= 1 }
-        if next < events.len() { to = std.num.min(to, events[next].at) }
-        r.frame_at(std.num.max(to, r.now + 1))
     }
+    let last = if opt.at is .Some(at) { at } else if events.is_empty() { 0.0 } else { events[events.len() - 1].at.to_f64() / 1.0e9 }
+    play_to(mut r, events, mut next, mut frame, (last * opt.fps + 0.5).to_u64(), opt.fps)?
     r.frame(0.0)
     if opt.settle {
         let still = false

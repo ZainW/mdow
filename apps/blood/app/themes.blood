@@ -255,7 +255,7 @@ priv fn option(mut v: ui.View<mdow.Msg>, g: mdow.Shared, s: mdow.App, t: ThemePi
     } }
 }
 
-pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {
+pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height: f32, comes: ui.StyleId, mut v: ui.View<mdow.Msg>) {
     let width = s.sidebar_width() - look.GUTTER
     let current = saved(g, s.prefs, g.system_dark)
     let choices = t.choices()
@@ -268,49 +268,52 @@ pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height
         v.col("themes", ui.Box { h: .Fixed(std.num.max(height - look.HEADER_HEIGHT - look.GUTTER, 0.0)), style: st }) { mut v =>
             v.describe_dialog()
             v.name("Change Theme")
-            v.row("search", ui.Box { pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
-                mdow.sheets.under(mut v, p, width)
-                let field = kit.Field { label: "Search themes", icon: .Some(kit.icons.SEARCH), width: width - 16.0, height: 28.875, plain: true, pad: ui.Insets.xy(8.0, 0.0), ty: kit.sans(13.5, kit.REGULAR) }
-                kit.text_edit_with(mut v, p.kit(), "themes-field", field, t.query, |move act| .Themes(.Edit(move act))) { mut v =>
-                    for (key, by) in [(ui.KeyIn.Down, 1i64), (ui.KeyIn.Up, -1i64), (ui.KeyIn.PageDown, PAGE), (ui.KeyIn.PageUp, -PAGE)] {
-                        kit.on_key_held(mut v, key) { _ => mdow.Msg.Themes(.Step(by)) }
+            // The panel is there at once, and what's on it fades in.
+            v.col("in", ui.Box { h: .Fill, style: comes }) { mut v =>
+                v.row("search", ui.Box { pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                    mdow.sheets.under(mut v, p, width)
+                    let field = kit.Field { label: "Search themes", icon: .Some(kit.icons.SEARCH), width: width - 16.0, height: 28.875, plain: true, pad: ui.Insets.xy(8.0, 0.0), ty: kit.sans(13.5, kit.REGULAR) }
+                    kit.text_edit_with(mut v, p.kit(), "themes-field", field, t.query, |move act| .Themes(.Edit(move act))) { mut v =>
+                        for (key, by) in [(ui.KeyIn.Down, 1i64), (ui.KeyIn.Up, -1i64), (ui.KeyIn.PageDown, PAGE), (ui.KeyIn.PageUp, -PAGE)] {
+                            kit.on_key_held(mut v, key) { _ => mdow.Msg.Themes(.Step(by)) }
+                        }
+                        kit.on_key_held(mut v, .Enter) { _ => mdow.Msg.Themes(.Keep) }
+                        v.on_key(.Escape, ui.Mods {}, .Themes(.Close))
                     }
-                    kit.on_key_held(mut v, .Enter) { _ => mdow.Msg.Themes(.Keep) }
-                    v.on_key(.Escape, ui.Mods {}, .Themes(.Close))
                 }
-            }
-            v.scroll("themes-list", ui.Box { h: .Fill }) { mut v =>
-                v.col("list", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
-                    kit.say(mut v, "Themes", 0, "")
-                    v.part(.Listbox)
-                    v.traits(ui.VERTICAL)
-                    let above: Option<bool> = .None
-                    for i in 0..choices.len() {
-                        let c = choices[i]
-                        if c is .Theme(dark, _) && above != .Some(dark) {
-                            above = .Some(dark)
-                            let top: f32 = if i == 0 { 4.0 } else { 12.0 }
-                            v.row(side(dark), ui.Box { pad: ui.Insets { left: 8.0, top, bottom: 4.0 } }) { mut v =>
-                                kit.label(mut v, "title", if dark { "Dark" } else { "Light" }, kit.sans(11.5, kit.MEDIUM), p.tertiary)
+                v.scroll("themes-list", ui.Box { h: .Fill }) { mut v =>
+                    v.col("list", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
+                        kit.say(mut v, "Themes", 0, "")
+                        v.part(.Listbox)
+                        v.traits(ui.VERTICAL)
+                        let above: Option<bool> = .None
+                        for i in 0..choices.len() {
+                            let c = choices[i]
+                            if c is .Theme(dark, _) && above != .Some(dark) {
+                                above = .Some(dark)
+                                let top: f32 = if i == 0 { 4.0 } else { 12.0 }
+                                v.row(side(dark), ui.Box { pad: ui.Insets { left: 8.0, top, bottom: 4.0 } }) { mut v =>
+                                    kit.label(mut v, "title", if dark { "Dark" } else { "Light" }, kit.sans(11.5, kit.MEDIUM), p.tertiary)
+                                }
+                            }
+                            option(mut v, g, s, t, p, c, c == current, width)
+                        }
+                        if choices.is_empty() {
+                            v.row("empty", ui.Box { pad: ui.Insets.xy(8.0, 10.0) }) { mut v =>
+                                kit.label(mut v, "label", "No themes by that name", kit.sans(13.0, kit.REGULAR), p.tertiary)
                             }
                         }
-                        option(mut v, g, s, t, p, c, c == current, width)
-                    }
-                    if choices.is_empty() {
-                        v.row("empty", ui.Box { pad: ui.Insets.xy(8.0, 10.0) }) { mut v =>
-                            kit.label(mut v, "label", "No themes by that name", kit.sans(13.0, kit.REGULAR), p.tertiary)
-                        }
                     }
                 }
-            }
-            v.col("footer", ui.Box { gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, width, 0.5), fill: p.line })
-                v.row("hint", ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                    kit.line(mut v, "text", if lit { consequence(g, s, t.highlighted) } else { "" }, kit.sans(11.5, kit.REGULAR).lh_pt(16.0), p.tertiary, .Fill)
-                }
-                v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
-                    look.button(mut v, p, "themes-cancel", if changes { "Go Back" } else { "Close" }, .Ghost, true, .Themes(.Close))
-                    look.button(mut v, p, "themes-keep", "Keep", .Submit, changes, .Themes(.Keep))
+                v.col("footer", ui.Box { gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, width, 0.5), fill: p.line })
+                    v.row("hint", ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                        kit.line(mut v, "text", if lit { consequence(g, s, t.highlighted) } else { "" }, kit.sans(11.5, kit.REGULAR).lh_pt(16.0), p.tertiary, .Fill)
+                    }
+                    v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
+                        look.button(mut v, p, "themes-cancel", if changes { "Go Back" } else { "Close" }, .Ghost, true, .Themes(.Close))
+                        look.button(mut v, p, "themes-keep", "Keep", .Submit, changes, .Themes(.Keep))
+                    }
                 }
             }
         }

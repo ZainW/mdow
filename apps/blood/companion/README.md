@@ -57,7 +57,6 @@ session of its own, so it outlives an app that is just killed. The next one to s
 - `poll` returns only whether to draw; Rust's also announced and asked for wake-ups (`said`, `due`).
 - Conversation times are the window's clock in ms, not the time of day.
 - The pid file and settings are in `mdow-blood` folders, so this app and the Rust one leave each other's servers alone.
-- If OpenCode's server ends, a reply from another agent goes on. Rust shows it an error.
 - A signal ends the app by an ordinary quit with code 128 + its number. Rust stops the server in the signal handler and
   lets the signal kill it, which works even if the window hangs.
 - `companion.client` only talks to `127.*` and `[::1]`, and refuses even the name `localhost`. Rust trusts the address
@@ -65,6 +64,14 @@ session of its own, so it outlives an app that is just killed. The next one to s
 - Wording of connection and JSON errors is Blood's. A 204 with a `Content-Length` is refused by Blood's `http`.
 - Rust sleeps until something happens. Here a running server is looked at 4 times a second, `companion.acp.serve` looks 10
   times a second with no agent and up to 500 with one.
+- `process.output` drains all of a program's output and then keeps `limit` bytes; Rust stops reading at `limit`.
+  A server that takes longer than 20 seconds reports `Failed` and then still reports `Exited` when it ends.
+  `MDOW_COMPANION_DEMO` doesn't start the sample on its own: scenes and `Sample` do. `connect` doesn't check for a
+  headless run itself; the app doesn't call it there. A failure to make a password reports one sentence rather than
+  the OS entropy error.
+- `select_model` checks the model list this window displays (the same options the shared runtime has); a caller
+  passes `Context.name` for a Notion page; `shutdown` takes the saved agent from the last `follow_default`.
+- Message and turn ids count from one per conversation or actor, where Rust has one counter for the process.
 - Not on Windows: `process/windows.rs` and the Windows folders in `logic.rs` aren't ported.
 
 ## Tests

@@ -140,8 +140,8 @@ test "a formula stands in for its text, at its size" {
 fn Rig.says(r: Rig, label: str) -> str {
     let says = ""
     let sem = r.w.a11y.curr
-    for node in sem.nodes {
-        if std.text.from_utf8_lossy(sem.bytes[node.label_at.to_u64()..(node.label_at + node.label_len).to_u64()]) == label {
+    for node in sem.nodes() {
+        if std.text.from_utf8_lossy(sem.bytes()[node.label_at.to_u64()..(node.label_at + node.label_len).to_u64()]) == label {
             says = node.kind()
         }
     }
@@ -156,7 +156,7 @@ test "each part says what it is" {
     assert r.says("Done") == "img"
     let kinds: Vec<str> = []
     let sem = r.w.a11y.curr
-    for node in sem.nodes { kinds.push(node.kind()) }
+    for node in sem.nodes() { kinds.push(node.kind()) }
     for kind in ["document", "list", "listitem", "table", "row", "columnheader", "cell"] { assert kinds.contains(kind) }
 }
 

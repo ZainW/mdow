@@ -106,3 +106,93 @@ test "the column grows with the text" {
     p.reading_width = .Full
     assert p.column_width(5000.0) == 5000.0
 }
+
+test "settings are replaced whole through a link and as open as they were" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-prefs-save")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = data.paths.join(dir.path().clone(), "settings.json")
+        save(file, "one")?
+        // What a reader had open stays as it was: nothing is written over it.
+        let open = std.sys.Fs.open(file, .Read)?
+        defer std.sys.close_quiet(move open)
+        save(file, "two")?
+        let old = std.sys.Fs.read_exact_at(open, 0, 3)?
+        assert std.text.from_utf8_lossy(old) == "one" && std.sys.Fs.read_text(file)? == "two"
+        if !(std.os.target() is .Windows) {
+            let fd = std.sys.Fs.open(file, .Read)?
+            defer std.sys.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 0o600)?
+            let link = data.paths.join(dir.path().clone(), "link.json")
+            std.sys.Fs.symlink(file, link)?
+            save(link, "three")?
+            assert std.sys.Fs.lstat(link)?.kind is .Symlink
+            assert std.sys.Fs.read_text(file)? == "three"
+            assert (data.paths.metadata(file)?.mode.to_u32() & 0o777) == 0o600
+        }
+        let entries = std.sys.Fs.list(dir.path().clone())?
+        assert entries.len() == if std.os.target() is .Windows { 1 } else { 2 }
+    }
+}
+
+test "a settings file of Rust's is read here and one written here is Rust's" {
+    let rust = """
+        {
+          "appearance": "dark",
+          "lightTheme": "light-x",
+          "darkTheme": "dark-y",
+          "bodyFont": "newYork",
+          "codeFont": "sfMono",
+          "lineSpacing": "relaxed",
+          "readingWidth": "wide",
+          "textSize": 18.0,
+          "zoom": 1.25,
+          "openInTabs": false,
+          "reloadOnChange": false,
+          "darkenHtml": false,
+          "experimentalNotion": true,
+          "companionWidth": 420.0,
+          "sidebarMode": "search",
+          "sidebarOpen": false,
+          "sidebarWidth": 300.0,
+          "companionModel": "fictional/model-1",
+          "companionAgent": "codex",
+          "companionAgentCommands": {
+            "codex": "/opt/fictional-codex"
+          },
+          "companionAgentModels": {
+            "claude": "model-2"
+          },
+          "companionEfforts": {
+            "claude/model-2": "high"
+          },
+          "recents": [
+            "/documents/one.md",
+            "/documents/two.md"
+          ],
+          "session": [
+            [
+              "/documents/one.md"
+            ],
+            []
+          ]
+        }
+        """
+    let p = parse(rust)?
+    assert p.appearance == .Dark && p.light_theme == "light-x" && p.dark_theme == "dark-y"
+    assert p.body_font == .NewYork && p.code_font == .SfMono && p.line_spacing == .Relaxed && p.reading_width == .Wide
+    assert p.text_size == 18.0 && p.zoom == 1.25 && !p.open_in_tabs && !p.reload_on_change && !p.darken_html
+    assert p.experimental_notion && p.companion_width == 420.0 && p.sidebar_mode == .Search
+    assert !p.sidebar_open && p.sidebar_width == 300.0 && p.companion_model == .Some("fictional/model-1")
+    assert p.companion_agent == "codex" && p.companion_agent_commands.get_cloned("codex") == .Some("/opt/fictional-codex")
+    assert p.companion_agent_models.get_cloned("claude") == .Some("model-2") && p.companion_efforts.get_cloned("claude/model-2") == .Some("high")
+    assert p.recents == ["/documents/one.md", "/documents/two.md"] && p.session == [["/documents/one.md"], []]
+    let written = write(p)
+    let expected = std.json.Value.parse(rust)?
+    let actual = std.json.Value.parse(written)?
+    assert actual.encode() == expected.encode()
+    assert parse(written)? == p
+    // A Rust file can leave the model out.
+    let bare = parse("{\"companionModel\": null, \"companionEfforts\": {}}")?
+    assert bare.companion_model.is_none() && bare.companion_agent == "opencode" && bare.companion_efforts.is_empty()
+}

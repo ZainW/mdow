@@ -69,7 +69,7 @@ fn on(mut s: State, move msg: reader.Msg, move cmds: ui.Cmds<reader.Msg>) -> ui.
     cmds
 }
 
-priv fn bytes(b: Vec<u8>, at: u32, len: u32) -> str { std.text.from_utf8_lossy(b[at.to_u64()..at.to_u64() + len.to_u64()]) }
+priv fn bytes(b: [u8], at: u32, len: u32) -> str { std.text.from_utf8_lossy(b[at.to_u64()..at.to_u64() + len.to_u64()]) }
 
 fn tree(s: State, w: ui.Scene<reader.Msg>) -> Tree {
     let out = Tree {}
@@ -85,9 +85,9 @@ fn tree(s: State, w: ui.Scene<reader.Msg>) -> Tree {
         let r = w.slab.shown.presented[i]
         let rect: Vec<f64> = [r.x.to_f64(), r.y.to_f64(), r.w.to_f64(), r.h.to_f64()]
         let .Some(ix) = sem.find(id) else { continue }
-        let node = sem.nodes[ix]
-        let label = bytes(sem.bytes, node.label_at, node.label_len)
-        let value = bytes(sem.bytes, node.value_at, node.value_len)
+        let node = sem.nodes()[ix]
+        let label = bytes(sem.bytes(), node.label_at, node.label_len)
+        let value = bytes(sem.bytes(), node.value_at, node.value_len)
         if label.is_empty() && value.is_empty() { continue }
         out.elements.push(Element { role: if node.role is .Button { "button" } else { "text" }, text: if value.is_empty() { label.clone() } else { value.clone() }, label, rect })
     }

@@ -57,7 +57,7 @@ priv struct NotionWindow {
 }
 
 priv fn NotionWindow.open(dir: str, connect: bool) -> NotionWindow
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, notion.api.Transport, notion.ntn.Program } fails { Malformed } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, notion.api.Transport, notion.ntn.Program, secrets.Store } fails { Malformed } {
     let env = std.sys.EnvMap.from([("TMPDIR", dir.clone()), ("HOME", dir.clone())])?
     let g = provide { std.sys.Env.Fixed(env) } { Shared.open(true, false) }
     assert data.paths.starts_with(g.notion.root(), dir)
@@ -73,7 +73,7 @@ priv fn NotionWindow.open(dir: str, connect: bool) -> NotionWindow
     w
 }
 
-priv fn NotionWindow.work(mut w: NotionWindow) needs { std.sys.Fs, notion.api.Transport, notion.ntn.Program } {
+priv fn NotionWindow.work(mut w: NotionWindow) needs { std.sys.Fs, notion.api.Transport, notion.ntn.Program, secrets.Store } {
     while !w.g.notion.jobs.is_empty() {
         let jobs = std.mem.take(mut w.g.notion.jobs)
         for j in move jobs {
@@ -90,7 +90,7 @@ priv fn NotionWindow.poll(mut w: NotionWindow) needs { std.sys.Fs } {
     let _ = w.s.poll(mut w.g, w.now, mut w.tx)
 }
 
-priv fn NotionWindow.read(mut w: NotionWindow) needs { std.sys.Fs, notion.api.Transport, notion.ntn.Program } {
+priv fn NotionWindow.read(mut w: NotionWindow) needs { std.sys.Fs, notion.api.Transport, notion.ntn.Program, secrets.Store } {
     w.poll()
     w.work()
     w.poll()
@@ -111,7 +111,7 @@ priv fn NotionWindow.enable(mut w: NotionWindow, on: bool) needs { std.sys.Fs } 
 }
 
 test "settings_connect_with_it_and_say_which_way_failed" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()), Work.Real } {
@@ -146,7 +146,7 @@ test "settings_connect_with_it_and_say_which_way_failed" {
             r.desk.shared.notion.land(replies.remove(0)?)
             let _approval = r.desk.shared.notion.jobs.remove(0)?
             r.frame(0.1)
-            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes).contains("PE7-XCD")
+            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes()).contains("PE7-XCD")
             assert r.presented("notion-token").is_none()
             assert r.asked.any({ e => e is .OpenUrl(url) && url.contains("PE7-XCD") })
             assert r.desk.shared.notion.login_to_open(false).is_none()
@@ -157,14 +157,14 @@ test "settings_connect_with_it_and_say_which_way_failed" {
             r.frame(0.1)
             r.frame(0.1)
             assert r.desk.shared.notion.account().listed
-            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes).contains("Connected to Acme")
+            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes()).contains("Connected to Acme")
             r.desk.windows[0].watcher.close()
         }
     }
 }
 
 test "a_page_is_found_by_title_read_and_brought_up_to_date" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -203,7 +203,7 @@ test "a_page_is_found_by_title_read_and_brought_up_to_date" {
 }
 
 test "a_link_to_a_page_opens_here_once_connected" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -225,7 +225,7 @@ test "a_link_to_a_page_opens_here_once_connected" {
 }
 
 test "a_page_that_cannot_be_read_says_why" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()), Work.Real } {
@@ -242,7 +242,7 @@ test "a_page_that_cannot_be_read_says_why" {
             r.frame(0.05)
             assert r.desk.shared.notion.reading(HIDDEN) == .Failed("Notion couldn’t find that page.")
             assert r.state().prefs.recents.is_empty()
-            let words = std.text.from_utf8_lossy(r.scene.a11y.curr.bytes)
+            let words = std.text.from_utf8_lossy(r.scene.a11y.curr.bytes())
             assert words.contains("couldn’t find that page") && !words.contains("page.md")
             assert r.click("open-in-notion")
             assert r.asked.any({ e => e is .OpenUrl(u) && u == url })
@@ -250,7 +250,7 @@ test "a_page_that_cannot_be_read_says_why" {
             assert r.desk.shared.notion.reading(HIDDEN) == .Loading
             r.desk.shared.notion.disconnect()
             r.frame(0.05)
-            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes).contains("Connect Notion")
+            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes()).contains("Connect Notion")
             assert r.click("error-retry")
             assert r.desk.shared.notion_wanted
             r.desk.windows[0].watcher.close()
@@ -259,7 +259,7 @@ test "a_page_that_cannot_be_read_says_why" {
 }
 
 test "a_page_links_out_to_what_only_notion_shows_of_it" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -284,7 +284,7 @@ priv fn retry_images(mut images: media.Media, n: notion.Notion) needs { std.sys.
 }
 
 test "a_picture_that_comes_late_replaces_the_one_that_failed" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -309,7 +309,7 @@ test "a_picture_that_comes_late_replaces_the_one_that_failed" {
 }
 
 test "attached_documents_stay_out_of_a_pages_chat" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -327,7 +327,7 @@ test "attached_documents_stay_out_of_a_pages_chat" {
 }
 
 test "what_notion_finds_comes_last_and_moves_nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -355,7 +355,7 @@ test "what_notion_finds_comes_last_and_moves_nothing" {
 }
 
 test "quick_open_tells_notion_nothing_until_it_is_asked_to" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -385,7 +385,7 @@ test "quick_open_tells_notion_nothing_until_it_is_asked_to" {
 }
 
 test "it_is_off_and_out_of_sight_until_turned_on" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -407,7 +407,7 @@ test "it_is_off_and_out_of_sight_until_turned_on" {
 }
 
 test "turned_off_it_asks_nothing_and_turned_on_again_it_is_still_connected" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -435,7 +435,7 @@ test "turned_off_it_asks_nothing_and_turned_on_again_it_is_still_connected" {
 }
 
 test "turned_off_in_settings_it_leaves_a_quick_open_that_was_open" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -456,7 +456,7 @@ test "turned_off_in_settings_it_leaves_a_quick_open_that_was_open" {
 }
 
 test "without_a_connection_quick_open_leads_to_one" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -475,7 +475,7 @@ test "without_a_connection_quick_open_leads_to_one" {
 }
 
 test "bench_notion_titles" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -508,7 +508,7 @@ test "bench_notion_titles" {
     }
 }
 
-priv fn Rig.words(r: Rig) -> str { std.text.from_utf8_lossy(r.scene.a11y.curr.bytes) }
+priv fn Rig.words(r: Rig) -> str { std.text.from_utf8_lossy(r.scene.a11y.curr.bytes()) }
 
 priv fn Rig.settled(mut r: Rig) needs { ui.WindowHost, std.sys.Fs, Work } { for _ in 0..4 { r.frame(0.5) } }
 
@@ -518,7 +518,7 @@ priv fn Rig.reads(r: Rig, text: str) -> bool {
 }
 
 test "a page is connected to, found, read, brought up to date and kept past an expired token" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()), Work.Real } {
@@ -577,7 +577,7 @@ test "a page is connected to, found, read, brought up to date and kept past an e
 }
 
 test "quitting while a page is on its way leaves the saved one whole" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()) } {
@@ -601,7 +601,7 @@ test "quitting while a page is on its way leaves the saved one whole" {
 }
 
 test "a page with no name in the library that can't be read goes by the title of its saved copy" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Workspace(temp.path()), Work.Real } {
