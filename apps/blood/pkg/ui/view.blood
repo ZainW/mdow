@@ -20,6 +20,13 @@ enum ProbePrune {
 
 namespace ui
 
+/// What a hover query read, so a hover change rebuilds only when a result changes.
+@derive(Copy)
+pub enum HoverReadKind { Any, Exact, Within }
+
+@derive(Copy)
+pub struct HoverRead { pub kind: HoverReadKind, pub id: ui.Id, pub hit: bool }
+
 /// Phase 1's writer. Only this draw's declaration and message slots are published.
 pub struct View<Msg> {
     window: u64 = 1
@@ -78,6 +85,8 @@ pub struct View<Msg> {
     reads_viewport: bool
     /// Set when `draw` queried hover state, so hover changes rebuild instead of painting in place.
     reads_hover: bool = false
+    /// What each hover query returned, so only changes to those results rebuild.
+    hover_reads: Vec<HoverRead> = []
     /// Set when `draw` called `View.measure_bytes` or `View.measure_text` on non-empty text.
     reads_measure: bool = false
     /// Set when a `View.measure_*` call during this draw missed the live host cache and fell back.
@@ -163,6 +172,7 @@ pub fn View.new<Msg>(cap: u64, vw: f32, vh: f32) -> ui.View<Msg> {
         hovered: ui.Id.none()
         reads_viewport: false
         reads_hover: false
+        hover_reads: Vec.with_capacity<HoverRead>(16)
         group_gen: next_group_gen()
     }
 }
@@ -204,6 +214,7 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.placed_next = 0
     v.reads_viewport = false
     v.reads_hover = false
+    v.hover_reads.clear()
     v.reads_measure = false
     v.measure_miss = false
     v.measure.clear_pending()
@@ -247,31 +258,69 @@ pub fn View.height<Msg>(mut v: ui.View<Msg>) -> f32 {
 /// The control `Id` currently under the pointer (`ui.Id.none()` when none); marks the frame
 /// hover-dependent so hover changes rebuild `draw` instead of taking the paint-only fast path.
 /// Tracks enabled interactive controls from the last published frame, not plain containers.
-@budget(max_heap_allocs: 0)
 pub fn View.hovered<Msg>(mut v: ui.View<Msg>) -> ui.Id {
     v.reads_hover = true
+    v.hover_reads.push(ui.HoverRead { kind: .Any, id: ui.Id.none(), hit: false })
     v.hovered
 }
 
 /// Whether `id` is the exact control currently under the pointer (`false` for `ui.Id.none()`);
 /// marks the frame hover-dependent so hover changes rebuild `draw`.
-@budget(max_heap_allocs: 0)
 pub fn View.is_hovered<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> bool {
     v.reads_hover = true
-    !id.is_none() && v.hovered == id
+    let hit = !id.is_none() && v.hovered == id
+    if !id.is_none() { v.hover_reads.push(ui.HoverRead { kind: .Exact, id, hit }) }
+    hit
 }
 
 /// Whether `id` is the hovered control or an ancestor container of it in the previously committed
 /// declaration (`false` for `ui.Id.none()`); marks the frame hover-dependent so hover changes
 /// rebuild `draw`. Plain containers without an underlying control leave `hovered()` at
 /// `ui.Id.none()`, and virtual `View.scope` prefixes do not emit a layout node.
-@budget(max_heap_allocs: 0)
 pub fn View.hover_within<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> bool {
     v.reads_hover = true
     if id.is_none() { return false }
-    if v.hovered == id { return true }
-    for i in 0u64..v.hover_trail.len() {
-        if v.hover_trail[i] == id { return true }
+    let hit = {
+        let found = v.hovered == id
+        if !found {
+            for i in 0u64..v.hover_trail.len() {
+                if v.hover_trail[i] == id { found = true; break }
+            }
+        }
+        found
+    }
+    v.hover_reads.push(ui.HoverRead { kind: .Within, id, hit })
+    hit
+}
+
+priv fn hover_within_decl(d: ui.engine.Decl, hover: ui.Id, id: ui.Id) -> bool {
+    if hover.is_none() || id.is_none() || d.len() == 0u64 { return false }
+    if hover == id { return true }
+    let .Some(node) = d.find(hover) else { return false }
+    let cur = node.to_u64()
+    if cur >= d.len() { return false }
+    loop (at: u64 = cur) {
+        let p = d.parent[at]
+        if p == ui.NO_NODE { break false }
+        let pi = p.to_u64()
+        if pi >= at { break false }
+        if d.id[pi] == id { break true }
+        continue(pi)
+    }
+}
+
+/// Whether moving hover from the view's last draw to `new_hover` changes any hover query result.
+pub fn View.hover_change_rebuilds<Msg>(v: ui.View<Msg>, new_hover: ui.Id, d: ui.engine.Decl) -> bool {
+    if !v.reads_hover && v.hover_reads.len() == 0u64 { return false }
+    if v.hover_reads.len() == 0u64 { return new_hover != v.hovered }
+    if new_hover == v.hovered { return false }
+    for r in v.hover_reads {
+        let changed = match r.kind {
+            .Any => true
+            .Exact => (new_hover == r.id) != r.hit
+            .Within => hover_within_decl(d, new_hover, r.id) != r.hit
+        }
+        if changed { return true }
     }
     false
 }
@@ -1451,6 +1500,7 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, 
         hovered: v.hovered
         reads_viewport: false
         reads_hover: false
+        hover_reads: std.mem.replace(mut v.hover_reads, [])
         listened: v.listened
         reads_measure: false
         measure_miss: false
@@ -1505,6 +1555,7 @@ priv fn scope_restore_buffers<Msg, Child>(
     v.measure = std.mem.replace(mut child.measure, ui.engine.TextMeasureCache.empty())
     v.reads_viewport = v.reads_viewport || child.reads_viewport
     v.reads_hover = v.reads_hover || child.reads_hover
+    v.hover_reads = std.mem.replace(mut child.hover_reads, [])
     v.reads_measure = v.reads_measure || child.reads_measure
     v.measure_miss = v.measure_miss || child.measure_miss
     v.edit_gen = child.edit_gen

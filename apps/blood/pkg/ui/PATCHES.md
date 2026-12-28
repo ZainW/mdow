@@ -25,6 +25,10 @@ order.
 - `linux/wayland_linux.c`: the pointer's place is told as it enters, so a window that opens under a
   resting pointer scrolls and lights without a motion first; and a touchpad's deltas get the gain of
   12 that Chromium and Rune give them on Wayland.
+- `view.blood`, `step.blood`, `slab/memo.blood`: hover queries record their result so a hover change
+  rebuilds only when `hovered`, `is_hovered` or `hover_within` would answer differently. Fast
+  hover-only Paint also handles `inherit_hover`, `hover_opacity` and `pressed_opacity` through
+  `sync_hover_effects`. Tests cover unrelated hover moves staying Paint and inherited hover styles.
 - `view.blood`, `slab/memo.blood`, `scope_tests.blood`: `View.scope_memo` keeps a child `MemoBook` in a
   `std.hot` box across frames (`scope_memo_new`/`advance`/`drop`, `MemoBook.new`), so `View.begin_memo`
   and memoised rows replay inside app scopes; `View.scope` still marks child memos uncached. A test covers

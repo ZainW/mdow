@@ -702,7 +702,10 @@ priv fn View.begin_memo_slot<Msg: std.Clone>(mut v: View<Msg>, parent: u32, i: u
             v.next_ord[top] = v.next_ord[top].wrapping_add(ord_delta)
         }
         if v.memo.entries[i].reads_viewport { v.reads_viewport = true }
-        if v.memo.entries[i].reads_hover { v.reads_hover = true }
+        if v.memo.entries[i].reads_hover {
+            v.reads_hover = true
+            v.hover_reads.push(ui.HoverRead { kind: .Any, id: ui.Id.none(), hit: false })
+        }
         if v.memo.entries[i].reads_measure { v.reads_measure = true }
         if v.memo.entries[i].measure_miss { v.measure_miss = true }
         let first = v.decl.len()
