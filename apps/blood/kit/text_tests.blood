@@ -318,3 +318,29 @@ test "a line's letters are whole however close its lines are" {
         }
     }
 }
+
+test "a line may stick out of its room by half a pixel before it's cut, wherever it's cut" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let sh = ui.Window.open(400.0, 300.0, "text", .Light, .Headless {})
+        defer sh.close()
+        assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+        let out: Vec<(str, bool)> = []
+        let scene = ui.Scene.open<Msg>(256, 400.0, 300.0)
+        let (text, ty) = ("~/Documents/harbour notes/2026", kit.sans(11.5, kit.REGULAR))
+        let _ = scene.step_host_with(0u8, mut sh, { _, mut v =>
+            out.clear()
+            let pixel = 1.0 / v.font_box(ty.font()).scale
+            let wide = kit.width_of(mut v, text, ty)
+            for short in [0.4 * pixel, 0.6 * pixel] {
+                let room = wide - short
+                let cut = kit.is_cut(mut v, text, ty, room)
+                out.push((kit.fit_end(mut v, text, ty, room), cut))
+                out.push((kit.fit_head(mut v, text, ty, room), cut))
+                out.push((kit.fit_middle(mut v, text, ty, room), cut))
+            }
+        })
+        assert out.len() == 6
+        for i in 0..6 { assert out[i].1 == (i > 2) && (out[i].0 != text) == (i > 2) }
+    }
+}

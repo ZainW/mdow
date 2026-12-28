@@ -300,9 +300,9 @@ priv fn result(s: mdow.App, p: look.Palette, item: Item, i: u64, on: bool, mut v
     let rest = room - title
     let id = v.scope_id().child("qo-$i")
     // Beside a cut title there's no room left for the detail, so only one of them is ever cut in view.
-    let (at, help) = if name > room { (ui.Rect.new(35.0, (36.0 - ty.line_height()) / 2.0, title, ty.line_height()), item.title.clone()) }
+    let (at, help) = if kit.is_cut(mut v, item.title, ty, room) { (ui.Rect.new(35.0, (36.0 - ty.line_height()) / 2.0, title, ty.line_height()), item.title.clone()) }
         else {
-            let cut = kit.width_of(mut v, item.detail, detail) > rest
+            let cut = kit.is_cut(mut v, item.detail, detail, rest)
             (ui.Rect.new(45.0 + title, (36.0 - detail.line_height()) / 2.0, rest, detail.line_height()), if cut { item.detail.clone() } else { "" })
         }
     v.row("qo-$i", ui.Box { style: st, h: .Fixed(36.0), gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>

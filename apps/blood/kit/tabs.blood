@@ -291,7 +291,7 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, item: TabItem, before:
     let ty = title_type()
     let wide = std.f32.ceil(kit.width_of(mut v, item.title, ty)) + 1.0
     // Its title is cut with the close button there, as it is under the pointer.
-    let cut = drag.grab.is_none() && wide - 1.0 > layout.width - start - (if item.closable || item.attention { CLOSE_SIDE + 6.0 } else { 10.0 })
+    let cut = drag.grab.is_none() && kit.is_cut(mut v, item.title, ty, layout.width - start - (if item.closable || item.attention { CLOSE_SIDE + 6.0 } else { 10.0 }))
     let slot = v.scope_id().child(key).bits
     v.stack(key, ui.Box { w: .Fixed(wide_now), h: .Fixed(TAB_H), style: place }) { mut v =>
         kit.press(mut v, wrap(.Select(i)), item.title, if on { ui.SELECTED } else { 0u8 }, if item.attention { "Needs attention" } else { "" })
@@ -318,7 +318,7 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, item: TabItem, before:
                 v.stack("title", ui.Box { w: .Fixed(room), h: .Fixed(16.0), style: clip }) { mut v =>
                     kit.line(mut v, "label", item.title, ty, ink, .Fixed(wide))
                     v.decorative()
-                    if wide - 1.0 > room { tab_fade(mut v, "fade", fill, room - TITLE_FADE, TITLE_FADE, 16.0, true) }
+                    if kit.is_cut(mut v, item.title, ty, room) { tab_fade(mut v, "fade", fill, room - TITLE_FADE, TITLE_FADE, 16.0, true) }
                 }
             }
             if item.closable {
