@@ -57,6 +57,14 @@ test "headings shrink to a narrow column but not under the text" {
     assert st(60.0).fitted_heading_size(1) == 16.0
 }
 
+test "a row whose height can't be guessed counts as an average one, with no room added" {
+    let d = of_text("One\n\n```mermaid\ngraph TD; A-->B\n```\n\nTwo")
+    assert d.doc.blocks.len() == 3 && d.doc.blocks[1] is .Mermaid(_)
+    let st = st(640.0)
+    assert row_estimate(d, 1, st) == average_height(d, st)
+    assert row_estimate(d, 0, st) > TOP
+}
+
 test "find reaches into closed details" {
     let d = doc.parse_markdown("<details>\n<summary>Outer</summary>\n\nfirst\n\n<details open><summary>Inner</summary>needle</details>\n\n</details>\n", "/a.md")
     let found: Vec<str> = []

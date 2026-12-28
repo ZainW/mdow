@@ -543,7 +543,12 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
             l.put(l.at() + units(views * l.view + points))
         }
         .Top => l.scroll_top()
-        .End => l.scroll_end()
+        // Once, and as far as the rows' heights are known, as Rune does. A picture there that turns out taller
+        // than its guess leaves the last rows below the view.
+        .End => {
+            l.want(.None)
+            l.put(l.heights.total())
+        }
         .Drawn { epoch, rows, node, texts, across, zones, grids, current } => {
             if epoch != l.epoch { return }
             if move rows is .Some(named) {
