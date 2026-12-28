@@ -93,6 +93,10 @@ PLAYS = {
     "sheet-still": play("Settings comes, with less motion", press("mod+comma"), still=True),
     "menu-open": play("More Actions opens", click("more", hold=0)),
     "menu-close": play("More Actions closes, by Escape", click("more", 0.1, hold=0), press("escape", 0.9), at=0.9),
+    # What had the keyboard gets it back, with its ring only if the keyboard was in use before.
+    "menu-close-keys": play("More Actions closes, that the keyboard opened", click("more", 0.1, hold=0), press("escape", 0.3), press("tab", 0.5), press("shift+tab", 0.6), press("enter", 0.8), press("escape", 1.2), at=1.2),
+    "quick-open-click-close": play("Quick Open goes, that a click opened", click("quick-open", 0.1, hold=0), press("escape", 0.9), at=0.9),
+    "settings-click-close": play("Settings goes, that a click opened", click("settings", 0.1, hold=0), press("escape", 0.9), at=0.9),
     "menu-reverse": play("Escape while a menu opens", click("more", hold=0), press("escape", 0.56)),
     "menu-hover": play("the pointer goes down a menu", click("more", 0.1, hold=0), move(1050, 60, 0.9), move(1050, 90, 0.95), move(1050, 150, 1.0), at=0.9),
     "menu-context": play("a menu at the pointer", dict(t=AT, type="click", button="secondary", x=700, y=330)),

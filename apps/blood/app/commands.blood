@@ -1,6 +1,19 @@
 /// Every command the menus and keys run, and the document's and files' own menus.
 namespace mdow
 
+/// Whether a menu, a sheet or Quick Open has the keyboard to itself.
+fn App.holds_keys(s: App) -> bool { s.popup.is_some() || s.sheet.is_some() || s.quick_open.is_some() }
+
+/// Remembers what had the keyboard as one of those opened, and gives it back once none is there,
+/// unless the handler gave it to something else. `had` is whether one was there before.
+fn App.give_back(mut s: App, had: bool, mut tx: Tx) {
+    if s.popup.is_none() && (s.sheet.is_some() || s.quick_open.is_some()) { s.held.repoint = true }
+    if s.holds_keys() == had { return }
+    if !had { s.held = Held { id: tx.focused, ring: tx.focus_visible, repoint: s.popup.is_none() }; return }
+    for e in tx.effects { if e is .Focus(_, _) | .FocusWhenShown(_, _) | .Blur { return } }
+    if s.zoomed.is_none() { tx.push(.GiveBack(s.held)) }
+}
+
 /// Whether something over the document has the keys.
 pub fn App.covered(s: App) -> bool { s.quick_open.is_some() || s.sheet.is_some() || s.zoomed.is_some() }
 

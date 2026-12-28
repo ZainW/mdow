@@ -57,7 +57,7 @@ pub fn Rig.close(mut r: Rig) needs { ui.WindowHost } {
 pub fn Rig.state(r: Rig) -> view App from { r } { r.desk.windows[r.desk.find(r.id) ?? 0] }
 
 fn Rig.tx(r: Rig) -> Tx {
-    Tx { now: r.now.to_f64() / 1.0e9, mods: r.mods, focus_visible: r.scene.focus_visible() }
+    Tx { now: r.now.to_f64() / 1.0e9, mods: r.mods, focus_visible: r.scene.focus_visible(), focused: r.scene.focused() }
 }
 
 /// Does what a handler asked of this window, and keeps the rest for `asked`.
@@ -71,6 +71,7 @@ fn Rig.settle(mut r: Rig, move tx: Tx) {
             .Focus(key, ring) => r.later.push(.Focus(move key, ring))
             .FocusWhenShown(key, ring) => r.later.push(.FocusWhenShown(move key, ring))
             .Blur => r.later.push(.Blur)
+            .GiveBack(held) => r.later.push(.GiveBack(held))
             .ScrollIntoView(key) => r.later.push(.ScrollIntoView(move key))
             .ScrollIntoViewIn(view_key, key) => r.later.push(.ScrollIntoViewIn(move view_key, move key))
             .ScrollTo(key, y) => r.later.push(.ScrollTo(move key, y))
@@ -241,6 +242,14 @@ fn reach<M: std.Clone>(mut w: ui.Scene<M>, e: Effect) {
             w.eph.pointer_focus = !ring
         }
         .Blur => w.focus_now(ui.Id.none())
+        .GiveBack(held) => {
+            if w.rect_of(held.id).is_some() {
+                w.focus_now(held.id)
+                w.eph.pointer_focus = !held.ring
+            }
+            // The next frame looks again for what's under a pointer that hasn't moved.
+            if held.repoint { w.scroll_moved = true }
+        }
         .ScrollIntoView(key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
         .ScrollIntoViewIn(_, key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
         .ScrollTo(key, y) => if element(w, key) is .Some(id) && w.scroll_range_for(id.bits) is .Some(range) {

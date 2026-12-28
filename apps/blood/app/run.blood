@@ -47,9 +47,9 @@ fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
 }
 
 /// Handles a message as the loop hands it over.
-fn update(mut d: Desk, move e: Event, now: u64, mods: ui.Mods, focus_visible: bool) needs { std.sys.Fs } {
+fn update(mut d: Desk, move e: Event, now: u64, mods: ui.Mods, focus_visible: bool, focused: ui.Id) needs { std.sys.Fs } {
     let window = e.window
-    let tx = Tx { now: now.to_f64() / 1.0e9, mods, pressed: true, focus_visible }
+    let tx = Tx { now: now.to_f64() / 1.0e9, mods, pressed: true, focus_visible, focused }
     d.on(move e, mut tx)
     d.keep(window, move tx)
 }

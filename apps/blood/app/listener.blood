@@ -177,7 +177,7 @@ priv fn post(host: u64, what: u64, node: u64) needs { Wake } {
 }
 
 priv fn Desk.obey(mut d: Desk, window: u64, move m: Msg, mut r: ui.app.Runner<u64, Event>) needs { std.sys.Fs } {
-    update(mut d, Event { window, msg: move m }, r.now_ns(), ui.Mods {}, true)
+    update(mut d, Event { window, msg: move m }, r.now_ns(), ui.Mods {}, true, ui.Id.none())
     r.invalidate(window)
 }
 

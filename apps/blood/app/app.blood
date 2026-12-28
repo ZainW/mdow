@@ -242,6 +242,8 @@ pub struct App {
     /// Tabs that have just closed, by where they were.
     pub gone_tabs: Vec<GoneTab> = []
     pub gone_split: Option<GoneSplit> = .None
+    /// What had the keyboard before the menu or sheet that's open.
+    held: Held = Held {}
     pub prefs: data.prefs.Prefs
     prefs_revision: u64
     /// The fonts for reading the window has been given, which start as the kit starts them.
