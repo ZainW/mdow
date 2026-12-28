@@ -167,10 +167,10 @@ pub fn blocks(c: Ctx, mut pen: kit.Pen, mut n: u64, list: [doc.Block], width: f3
 }
 
 /// A diagram, or its source when `diagrams` doesn't draw it.
-priv fn diagram(c: Ctx, mut pen: kit.Pen, src: str, scene: Option<diagrams.Scene>, width: f32, mut v: ui.View<reader.Msg>) {
-    if scene is .Some(s) {
+priv fn diagram(c: Ctx, mut pen: kit.Pen, src: str, drawing: Option<reader.diagram.Drawing>, width: f32, mut v: ui.View<reader.Msg>) {
+    if drawing is .Some(d) {
         pen.skip(1)
-        reader.diagram.draw(c, s, width, mut v)
+        reader.diagram.draw(c, d, width, mut v)
     } else { code(c, mut pen, src, "mermaid", .Whole, .None, src, width, mut v) }
 }
 
@@ -194,11 +194,11 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
         .Mermaid(src) => {
             let of = reader.diagram.setting(c, width, mut v)
             if c.diagrams.find_index({ l => l.of == of && l.src == src }) is .Some(i) {
-                diagram(c, mut pen, src, c.diagrams[i].scene, width, mut v)
+                diagram(c, mut pen, src, c.diagrams[i].drawing, width, mut v)
             } else {
-                let scene = reader.diagram.scene(c, src, width, mut v)
-                diagram(c, mut pen, src, scene, width, mut v)
-                v.tell(.Diagram(reader.diagram.Laid { src: src.clone(), of, scene: move scene }))
+                let drawing = reader.diagram.scene(c, src, width, mut v)
+                diagram(c, mut pen, src, drawing, width, mut v)
+                v.tell(.Diagram(reader.diagram.Laid { src: src.clone(), of, drawing: move drawing }))
             }
         }
         .Math(tex) => {

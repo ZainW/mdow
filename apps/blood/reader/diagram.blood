@@ -56,16 +56,57 @@ pub fn setting(c: reader.blocks.Ctx, width: f32, mut v: ui.View<reader.Msg>) -> 
 }
 
 /// `src` as it was laid out: no scene for one `diagrams` doesn't draw.
-pub struct Laid { pub src: str, pub of: Setting, pub scene: Option<diagrams.Scene> }
+pub struct Laid { pub src: str, pub of: Setting, pub drawing: Option<Drawing> }
+
+/// A scene, and what in it hangs between two nodes: which parts are such edges, and how far each
+/// label stands beside the middle of its edge's nodes.
+pub struct Drawing { pub scene: diagrams.Scene, priv joins: Vec<bool>, priv lanes: Vec<diagrams.Point> }
+
+/// The nodes that the edge named `key` joins, among `parts`. Parallel edges end in `~2` and on, and
+/// so may a node's own name.
+priv fn ends_of(parts: [diagrams.Part], nodes: Map<str, u64>, key: str) -> Option<(diagrams.Part, diagrams.Part)> {
+    let rest = key.strip_prefix("e:") ?? return .None
+    let ends = rest.split_once(">") ?? return .None
+    let a = nodes.lookup(ends.before)?
+    let name: str = ends.after
+    loop {
+        if nodes.lookup(name) is .Some(b) { return .Some((parts[a].clone(), parts[b].clone())) }
+        let cut = name.rsplit_once("~") ?? return .None
+        let nth: Option<u64> = try std.num.parse_u64(cut.after)
+        if nth is .None { return .None }
+        name = cut.before
+    }
+}
+
+priv fn drawing(move scene: diagrams.Scene) -> Drawing {
+    let nodes: Map<str, u64> = []
+    for i in 0..scene.parts.len() { if (try scene.parts[i].key.strip_prefix("n:")) is .Ok(id) { nodes.insert(id, i) } }
+    let joins = [ends_of(scene.parts, nodes, q.key).is_some() for q in scene.parts]
+    let lanes: Vec<diagrams.Point> = Vec.with_capacity(scene.labels.len())
+    for l in scene.labels {
+        let lane = diagrams.Point { x: 0.0, y: 0.0 }
+        if (try l.key.strip_suffix(".t0")) is .Ok(key) {
+            if ends_of(scene.parts, nodes, key) is .Some((a, b)) {
+                if scene.turned {
+                    lane.x = l.at.x + l.size.width * 0.5 - (a.at.x + a.size.width * 0.5 + b.at.x + b.size.width * 0.5) * 0.5
+                } else {
+                    lane.y = l.at.y + l.size.height * 0.5 - (a.at.y + a.size.height * 0.5 + b.at.y + b.size.height * 0.5) * 0.5
+                }
+            }
+        }
+        lanes.push(lane)
+    }
+    Drawing { scene: move scene, joins: move joins, lanes: move lanes }
+}
 
 /// `src` laid out for a column `width` wide; none for one `diagrams` doesn't draw.
-pub fn scene(c: reader.blocks.Ctx, src: str, width: f32, mut v: ui.View<reader.Msg>) -> Option<diagrams.Scene> {
+pub fn scene(c: reader.blocks.Ctx, src: str, width: f32, mut v: ui.View<reader.Msg>) -> Option<Drawing> {
     let made = try diagrams.diagram(src, style(c.p, c.st.size, width), |run| {
         let looks = code_of(run.code, 1.0, c.p.text)
         let laid = kit.lay(mut v, run.text, looks, type_of(run.font, 1.0), kit.Wrap { width: run.max_width ?? 1.0e9 })
         diagrams.Size { width: laid.width, height: laid.height() }
     })
-    if made is .Ok(s) { .Some(s) } else { .None }
+    match move made { .Ok(s) => .Some(drawing(move s)), .Err(_) => .None }
 }
 
 /// The words of a diagram on a page to print: how much room they take, and their lines.
@@ -87,61 +128,116 @@ priv fn marks(path: diagrams.Path) -> u64 {
     if n < 2 { 0 } else if path.fill { n - 2 } else if path.closed { n } else { n - 1 }
 }
 
+/// Where some paths land on the card: a point `p` at `to + (p - from) * by`, and lines `width`
+/// times as wide as the layout has them.
+@derive(Copy)
+priv struct Place { priv end: u64, priv from: diagrams.Point, priv to: ui.canvas.Pt, priv by_x: f32, priv by_y: f32, priv width: f32 }
+
+/// The whole pixel nearest `x`, `px` of them to a point, whatever noise under a 64th of one is in it.
+priv fn whole(x: f32, px: f32) -> f32 { std.f32.floor(std.f32.round(x * px * 64.0) / 64.0 + 0.5) / px }
+
+/// Where each part of `s` lands, with the first path after it. A part stands whole pixels from the
+/// drawing's corner and is stretched to the pixels it covers, by less than one, but for an edge
+/// between two nodes, which stands where the layout has it. Lines keep their width however small
+/// the drawing.
+priv fn places(d: Drawing, x: f32, y: f32, px: f32) -> Vec<Place> {
+    let s: view diagrams.Scene = d.scene
+    let out: Vec<Place> = Vec.with_capacity(s.parts.len())
+    for i in 0..s.parts.len() {
+        let q: view diagrams.Part = s.parts[i]
+        if d.joins[i] {
+            let to = ui.canvas.Pt.new(x + q.at.x * s.scale, y + q.at.y * s.scale)
+            out.push(Place { end: q.first + q.count, from: q.at, to, by_x: s.scale, by_y: s.scale, width: 1.0 })
+            continue
+        }
+        let left = x + whole(q.at.x * s.scale, px)
+        let top = y + whole(q.at.y * s.scale, px)
+        let to = ui.canvas.Pt.new(whole(left, px), whole(top, px))
+        let w = std.num.max<f32>(whole(left + q.size.width * s.scale, px) - to.x, 1.0 / px)
+        let h = std.num.max<f32>(whole(top + q.size.height * s.scale, px) - to.y, 1.0 / px)
+        out.push(Place { end: q.first + q.count, from: q.at, to, by_x: w / q.size.width, by_y: h / q.size.height, width: 1.0 })
+    }
+    out
+}
+
 /// Draws `paths` in canvases named after `key`, as many as they need.
-priv fn trace(mut v: ui.View<reader.Msg>, key: str, size: ui.Size, paths: [diagrams.Path], x: f32, y: f32, scale: f32, under: ui.Color) {
+priv fn trace(mut v: ui.View<reader.Msg>, key: str, size: ui.Size, paths: [diagrams.Path], at: [Place], under: ui.Color) {
     let all: u64 = 0
     for path in paths { all += marks(path) }
     for k in 0..(all + MARKS - 1) / MARKS {
-        v.canvas_static("$key-$k", size) { mut canvas => some(mut canvas, paths, k * MARKS, x, y, scale, under) }
+        v.canvas_static("$key-$k", size) { mut canvas => some(mut canvas, paths, k * MARKS, at, under) }
         v.decorative()
     }
 }
 
+/// The edges of a triangle that the next one in a fan shares: they're cut, and the rest softened.
+priv const CUT_FIRST: u32 = 8u32
+priv const CUT_LAST: u32 = 32u32
+
 /// Draws marks `from` and on, `MARKS` of them.
-priv fn some(mut canvas: ui.canvas.Ctx, paths: [diagrams.Path], from: u64, x: f32, y: f32, scale: f32, under: ui.Color) {
+priv fn some(mut canvas: ui.canvas.Ctx, paths: [diagrams.Path], from: u64, places: [Place], under: ui.Color) {
     let before: u64 = 0
-    for path in paths {
+    let part: u64 = 0
+    for k in 0..paths.len() {
+        let path: view diagrams.Path = paths[k]
+        while part + 1 < places.len() && k >= places[part].end { part += 1 }
+        let at = places[part]
         let n = marks(path)
         let first = std.num.max(from, before) - before
         let end = std.num.min(std.num.max(from + MARKS, before) - before, n)
         before += n
         if first >= end { continue }
         let ink = shown(path.color, under)
-        let st = ui.canvas.StrokeStyle { ink, width: path.width * scale, caps: if path.cap == .Round { ui.CAP_ROUND } else { 0u32 } }
+        let st = ui.canvas.StrokeStyle { ink, width: path.width * at.width, caps: if path.cap == .Round { ui.CAP_ROUND } else { 0u32 } }
         for i in first..end {
-            let a = place(path, if path.fill { 0 } else { i }, x, y, scale)
-            let b = place(path, i + 1, x, y, scale)
-            if path.fill { canvas.tri_solid(a, b, place(path, i + 2, x, y, scale), ink, 0u32) } else { canvas.line(a, b, st) }
+            let a = place(path, if path.fill { 0 } else { i }, at)
+            let b = place(path, i + 1, at)
+            if !path.fill { canvas.line(a, b, st); continue }
+            let cut = (if i > 0 { CUT_FIRST } else { 0u32 }) | (if i + 1 < n { CUT_LAST } else { 0u32 })
+            canvas.tri_solid(a, b, place(path, i + 2, at), ink, cut)
         }
     }
 }
 
 /// Point `i` of `path` on the card. One past the last is the first again.
-priv fn place(path: diagrams.Path, i: u64, x: f32, y: f32, scale: f32) -> ui.canvas.Pt {
+priv fn place(path: diagrams.Path, i: u64, at: Place) -> ui.canvas.Pt {
     let p = path.points[if i == path.points.len() { 0 } else { i }]
-    ui.canvas.Pt.new(x + p.x * scale, y + p.y * scale)
+    ui.canvas.Pt.new(at.to.x + (p.x - at.from.x) * at.by_x, at.to.y + (p.y - at.from.y) * at.by_y)
 }
 
-priv fn label(mut v: ui.View<reader.Msg>, l: diagrams.Label, ink: ui.Color, x: f32, y: f32, scale: f32) {
+/// The box of `l` in a drawing with its corner at `(x, y)`, whole pixels from that and its `lane`:
+/// a point to spare on each side, so that no measured line breaks.
+priv fn box_of(l: diagrams.Label, lane: diagrams.Point, x: f32, y: f32, scale: f32, px: f32) -> ui.Rect {
+    let left = x + lane.x * scale + whole((l.at.x - 1.0 - lane.x) * scale, px)
+    ui.Rect.new(left, y + lane.y * scale + whole((l.at.y - lane.y) * scale, px), (l.size.width + 2.0) * scale, l.size.height * scale)
+}
+
+/// The words of `l` in its box `at`, set out from `(x, y)`: they start from its own corner and are
+/// centred in as many whole pixels as it covers.
+priv fn label(mut v: ui.View<reader.Msg>, l: diagrams.Label, ink: ui.Color, at: ui.Rect, x: f32, y: f32, scale: f32) {
+    let px = v.font_box(kit.sans(13.0, kit.REGULAR).font()).scale
+    let width = whole(at.x + at.w, px) - whole(at.x, px)
     let ty = type_of(l.font, scale)
     let looks = code_of(l.code, scale, ink)
-    let laid = kit.lay(mut v, l.text, looks, ty, kit.Wrap { width: l.size.width * scale + 0.5, single: !l.wrap })
+    let align: ui.TextAlign = match l.anchor { .Start => .Left, .Center => .Center, .End => .Right }
+    let laid = kit.lay(mut v, l.text, looks, ty, kit.Wrap { width, single: !l.wrap, align })
     kit.paint_laid(mut v, l.text, looks, ty, ink, laid, x, y, kit.Range {}, ui.Color.clear())
 }
 
 /// A label a screen reader finds, by its place among the diagram's.
-priv fn words(mut v: ui.View<reader.Msg>, i: u64, l: diagrams.Label, ink: ui.Color, x: f32, y: f32, scale: f32) {
-    let at = v.style(ui.Style { offset_x: x, offset_y: y })
-    v.col_ix(i, ui.Box { w: .Fixed(l.size.width * scale), h: .Fixed(l.size.height * scale), style: at }) { mut v =>
+priv fn words(mut v: ui.View<reader.Msg>, i: u64, l: diagrams.Label, ink: ui.Color, at: ui.Rect, scale: f32) {
+    let st = v.style(ui.Style { offset_x: at.x, offset_y: at.y })
+    v.col_ix(i, ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: st }) { mut v =>
         v.name(l.text)
         v.part(.Text)
-        label(mut v, l, ink, 0.0, 0.0, scale)
+        label(mut v, l, ink, at, 0.0, 0.0, scale)
     }
 }
 
-/// Draws `s` on a card `width` wide. An edge under the pointer lights up with its label, and a
+/// Draws `d` on a card `width` wide. An edge under the pointer lights up with its label, and a
 /// node with its edges.
-pub fn draw(c: reader.blocks.Ctx, s: diagrams.Scene, width: f32, mut v: ui.View<reader.Msg>) {
+pub fn draw(c: reader.blocks.Ctx, d: Drawing, width: f32, mut v: ui.View<reader.Msg>) {
+    let s: view diagrams.Scene = d.scene
     let p = c.p
     let scale = s.scale
     let height = s.size().height + 2.0 * PAD
@@ -150,12 +246,13 @@ pub fn draw(c: reader.blocks.Ctx, s: diagrams.Scene, width: f32, mut v: ui.View<
     let size = ui.Size { w: width, h: height }
     let card = v.style(ui.Style { bg: .Some(p.paper), radius: 6.0, border: .Some(p.line), border_w: 0.5, clip_children: true })
     v.stack("diagram", ui.Box { w: .Fixed(width), h: .Fixed(height), style: card }) { mut v =>
-        trace(mut v, "paths", size, s.paths, x, y, scale, p.paper)
+        let px = v.font_box(kit.sans(13.0, kit.REGULAR).font()).scale
+        if !s.parts.is_empty() { trace(mut v, "paths", size, s.paths, places(d, x, y, px), p.paper) }
         v.stack("labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if s.title is .Some(t) { words(mut v, 0, t, shown(t.color, p.paper), (width - t.size.width) * 0.5, PAD, 1.0) }
+            if s.title is .Some(t) { words(mut v, 0, t, shown(t.color, p.paper), box_of(t, diagrams.Point { x: 0.0, y: 0.0 }, (width - t.size.width) * 0.5, PAD, 1.0, px), 1.0) }
             for i in 0..s.labels.len() {
                 let l: view diagrams.Label = s.labels[i]
-                words(mut v, i + 1, l, shown(l.color, p.paper), x + l.at.x * scale, y + l.at.y * scale, scale)
+                words(mut v, i + 1, l, shown(l.color, p.paper), box_of(l, d.lanes[i], x, y, scale, px), scale)
             }
         }
         let lit: Option<u64> = .None
@@ -172,11 +269,19 @@ pub fn draw(c: reader.blocks.Ctx, s: diagrams.Scene, width: f32, mut v: ui.View<
             }
         }
         if lit is .Some(i) {
-            trace(mut v, "lit", size, s.hovers[i].paths, x, y, scale, p.paper)
+            // What lights up stands as far from its place as the spot under the pointer from its own.
+            let corner: diagrams.Point = s.hovers[i].at
+            let (left, top) = (x + whole(corner.x * scale, px) - corner.x * scale, y + whole(corner.y * scale, px) - corner.y * scale)
+            let at = Place {
+                end: s.hovers[i].paths.len(), from: diagrams.Point { x: 0.0, y: 0.0 }
+                to: ui.canvas.Pt.new(whole(left, px), whole(top, px)), by_x: scale, by_y: scale, width: scale
+            }
+            trace(mut v, "lit", size, s.hovers[i].paths, [at], p.paper)
             v.stack("lit-labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 for k in s.hovers[i].labels {
                     let l: view diagrams.Label = s.labels[k]
-                    label(mut v, l, p.accent, x + l.at.x * scale, y + l.at.y * scale, scale)
+                    let r = ui.Rect.new(left + (l.at.x - 1.0) * scale, top + l.at.y * scale, (l.size.width + 2.0) * scale, l.size.height * scale)
+                    label(mut v, l, p.accent, r, r.x, r.y, scale)
                 }
             }
         }
