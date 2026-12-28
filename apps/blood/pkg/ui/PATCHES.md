@@ -273,7 +273,9 @@ Blood:
 - `View.input_pointer_only` (`view.blood`, `routing/routes.blood`): a node with an `on_input` that the pointer
   alone uses, left out of the Tab order. A tip on plain words made them a stop.
 - `Drift.Breathe.behind_ns` and `Drift.Radar` (`canvas.blood`): strokes that breathe one after another,
-  and the dots of rune-kit's spinner.
+  and the dots of rune-kit's spinner, which step 30 times a second.
+- `View.spring_from(name, from, …)` (`view.blood`, `motion/book.blood`): a number for something that comes into an
+  open window, which starts at `from`. A tab grows with it.
 
 `View.scope` hands all four to its body's view and back, wrapping what the body tells.
 

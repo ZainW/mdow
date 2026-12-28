@@ -275,9 +275,9 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, item: TabItem, before:
     let hover = resting && v.hover_within(here)
     let fill = if on || held { look.selected } else if hover { look.hover } else { look.ground }
     let wide_now = v.spring("w-${item.id}", layout.width, PLACE)
-    // What it fades out from once it has closed.
-    let _ = v.spring("seen-${item.id}", 1.0, motion.SNAP)
-    let place = v.style(ui.Style { offset_x: if held { to } else { glide } })
+    // It grows as it comes, and has this to shrink from once it has closed.
+    let seen = v.spring_from("seen-${item.id}", 0.0, 1.0, motion.SNAP)
+    let place = v.style(ui.Style { offset_x: if held { to } else { glide }, scale: 0.95 + 0.05 * seen })
     // Its way out is `tab_gone`'s, except with less motion, when the springs go straight there.
     let face = v.style(ui.Style {
         radius: look.radius, fade_enter: true, fade_exit: look.still
