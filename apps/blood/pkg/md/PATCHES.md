@@ -1,7 +1,9 @@
-Copied from Blood 0.0.19, `pkg/md` (see LICENSE). Mdow uses the event stream.
+Copied from Blood v0.0.25 (`427981f4d5a53da52eaa1f70b75170bd23c2de46`), `pkg/md` (see LICENSE). Mdow uses
+the event stream.
 
 - The terminal renderer is gone (`render_ansi.blood`, `Renderer.ansi`, `to_ansi`, `RenderMode.Ansi`),
   and `ansi` with it. The output was chosen as it ran, so every parse kept both renderers in the program.
+  `package.blood` keeps upstream's `html` dependency for named character references, from the toolchain.
 - `Inlines.math_dollars(true)` makes `$` and `$$` delimit opaque `Inline.Math`
   events with comrak's whitespace, backslash and digit rules. Off by default.
 - Expose the parser's entity and punctuation unescaper for fence info strings.
@@ -19,3 +21,4 @@ Copied from Blood 0.0.19, `pkg/md` (see LICENSE). Mdow uses the event stream.
   Link titles, final reference definitions and line breaks follow comrak.
 - An alert marker after a new quote emits `Alert` before scanning the
   next line, keeping the title out of tables and setext headings.
+- `md.blood` marks `out_repeat` `@inline(never)` to keep the generated code small.

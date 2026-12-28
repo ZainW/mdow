@@ -147,7 +147,13 @@ priv fn collect_css(data: [u8], mut out: std.bytes.Bytes, mut blocks: Vec<Span>)
 
 priv fn is_css(data: [u8], token: xml.Token) -> bool {
     let attrs: Vec<XmlAttr> = []
-    collect_token_attrs(token, data, mut attrs)
+    let ok: bool = try {
+        collect_token_attrs(token, data, mut attrs)?
+        true
+    } catch {
+        Error.CanvasTooLarge { .. } | Error.InvalidDimension | Error.LimitExceeded => false
+    }
+    if !ok { return false }
     let .Some(kind) = find_attr(data, attrs, "type") else { return true }
     let k = trim_span(data, kind)
     k.is_empty() || span_eq_ascii_lower(data, k, "text/css")
@@ -289,22 +295,16 @@ priv fn parse_css(data: [u8], s: Span, mut sheet: Sheet) {
 priv fn parse_declarations(data: [u8], s: Span, most: u64, mut out: Vec<Decl>) {
     let i = s.start
     while i < s.end && out.len() < most {
-        let semi = find_top_level(data, i, s.end, ';')
-        let colon = std.bytes.find_byte(data, i, semi, ':')
-        if colon < semi {
-            let name = trim_span(data, Span { start: i, end: colon })
-            if !name.is_empty() && data[name.start] == '*' { name = Span { start: name.start + 1, end: name.end } }
-            let val = trim_span(data, Span { start: colon + 1, end: semi })
-            let important = false
-            let bang = val.end
-            while bang > val.start && data[bang - 1] != '!' { bang -= 1 }
-            if bang > val.start && span_eq_ascii_lower(data, trim_span(data, Span { start: bang, end: val.end }), "important") {
-                important = true
-                val = trim_span(data, Span { start: val.start, end: bang - 1 })
-            }
-            if !name.is_empty() && !val.is_empty() { out.push(Decl { name, val, important }) }
+        let semi = find_style_semi(data, i, s.end)
+        let .Some(d) = parse_style_decl(data, i, semi) else {
+            i = if semi < s.end { semi + 1 } else { s.end }
+            continue
         }
-        i = semi + 1
+        let name = if data[d.name.start] == '*' { Span { start: d.name.start + 1, end: d.name.end } } else { d.name }
+        if !name.is_empty() && !d.val.is_empty() {
+            out.push(Decl { name, val: d.val, important: d.priority is .Important })
+        }
+        i = if semi < s.end { semi + 1 } else { s.end }
     }
 }
 
