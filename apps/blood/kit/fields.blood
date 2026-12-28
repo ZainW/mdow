@@ -400,12 +400,12 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
         let y = pad - scroll
         v.edit_cursor(ui.Rect.new(pad + cx, y + cline.to_f32() * lh + 1.0, 1.5, lh - 2.0))
         if shown.is_empty() {
-            let _ = v.paint_text(look.placeholder, ui.PaintText { at: ui.Rect.new(pad, pad, inner, lh), color: p.tertiary, font: ty.font() })
+            let _ = v.paint_text(look.placeholder, ui.PaintText { at: ui.Rect.new(pad, pad + drop_of(mut v, ty), inner, lh), color: p.tertiary, font: ty.font() })
         } else {
             kit.paint_laid(mut v, shown, spans, ty, p.text, l, pad, y, if composing { kit.Range {} } else { sel }, p.selection())
         }
         if e.focused && (composing || sel.is_empty()) {
-            let _ = v.paint_caret(ui.PaintRect { at: ui.Rect.new(pad + cx - 0.5, y + cline.to_f32() * lh + 1.0, 1.5, lh - 2.0), fill: p.text })
+            let _ = v.paint_caret(ui.PaintRect { at: caret_box(pad + cx, y + cline.to_f32() * lh, lh), fill: p.text })
         }
     }
     let text_len = e.text.len()

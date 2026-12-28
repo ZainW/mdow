@@ -188,14 +188,16 @@ priv fn paint_line<Msg>(mut v: ui.View<Msg>, p: Pal, l: EditLine, x: f32, laid: 
     } else if l.selected {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + l.from, l.y, l.to - l.from, lh), fill: p.selection(), radius: SEL_RADIUS })
     }
-    if l.caret is .Some(at) {
-        let _ = v.paint_caret(ui.PaintRect { at: ui.Rect.new(x + at, l.y, 1.5, std.f32.round(lh)), fill: p.text })
+    if laid.rows.is_empty() {
+        let _ = v.paint_text(l.text, ui.PaintText {
+            at: ui.Rect.new(x, l.y + drop_of(mut v, l.ty), l.wide, lh), shift_x: -l.scroll, color: if l.empty { p.tertiary } else { p.text }, font: l.ty.font()
+        })
     }
-    if !laid.rows.is_empty() { return }
-    let _ = v.paint_text(l.text, ui.PaintText {
-        at: ui.Rect.new(x, l.y, l.wide, lh), shift_x: -l.scroll, color: if l.empty { p.tertiary } else { p.text }, font: l.ty.font()
-    })
+    if l.caret is .Some(at) { let _ = v.paint_caret(ui.PaintRect { at: caret_box(x + at, l.y, lh), fill: p.text }) }
 }
+
+/// A caret at `x` in a line `lh` tall from `y`: four fifths of it, in the middle, as Rune draws one.
+fn caret_box(x: f32, y: f32, lh: f32) -> ui.Rect { ui.Rect.new(x, y + lh * 0.1, 1.5, lh * 0.8) }
 
 priv fn bullets(words: str) -> str {
     let out: str = ""
