@@ -9,16 +9,22 @@ const ALL: ui.Feel = ui.Feel { leads: true, together: true, still_secs: 0.18, li
 enum Msg { Toggle, Click }
 
 @derive(Copy)
-struct App { open: bool = false, clicks: u64 = 0u64 }
+struct App { open: bool = false, clicks: u64 = 0u64, curved: bool = false }
 
 priv fn idle() -> ui.Color { ui.Color.srgb(40u8, 40u8, 40u8, 1.0) }
 priv fn lit() -> ui.Color { ui.Color.srgb(120u8, 120u8, 120u8, 1.0) }
 priv fn down() -> ui.Color { ui.Color.srgb(220u8, 220u8, 220u8, 1.0) }
 
+/// The button's style, or the same one with a curve its fill changes along.
+priv fn s_curve(s: App, st: ui.StyleId, mut v: ui.View<Msg>) -> ui.StyleId {
+    if !s.curved { return st }
+    v.style(ui.Style { bg: .Some(idle()), hover_bg: .Some(lit()), pressed_bg: .Some(down()), transition: .Curve(motion.Spring { duration: 0.5, bounce: 0.0 }) })
+}
+
 priv fn draw(s: App, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { gap: 4.0 }, |mut v| {
         let st = v.style(ui.Style { bg: .Some(idle()), hover_bg: .Some(lit()), pressed_bg: .Some(down()) })
-        v.button_box("go", "Go", .Fixed(100.0), .Fixed(40.0), st, .Click)
+        v.button_box("go", "Go", .Fixed(100.0), .Fixed(40.0), s_curve(s, st, mut v), .Click)
         if s.open {
             let card = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(motion.Spring { duration: 0.5, bounce: 0.0 }), bg: .Some(idle()) })
             v.col("card", ui.Box { style: card, w: .Fixed(80.0), h: .Fixed(40.0) }, |mut v| { v.text("in", "Inside", ui.StyleId.none()) })
@@ -184,6 +190,19 @@ test "a hover comes at once, goes over .1 s, and is whole again when the pointer
     r.pass(FRAME)
     assert !r.w.wants_frame()
     r.rests()
+}
+
+test "a control with a curve of its own lets go over the same .1 s, also while the window is drawn again" {
+    let r = Rig.new(ALL, .Full)
+    r.app.curved = true
+    r.toggle()
+    r.over()
+    for _ in 0..60 { r.pass(FRAME) }
+    r.off()
+    for _ in 0..3 { r.toggle(); r.pass(FRAME) }
+    assert r.fill() > 41.0 && r.fill() < 100.0
+    for _ in 0..4 { r.toggle(); r.pass(FRAME) }
+    assert near(r.fill(), 40.0, 0.5)
 }
 
 test "a press eases in, and one let go halfway goes back from where it was" {

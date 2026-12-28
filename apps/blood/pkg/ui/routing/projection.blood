@@ -400,12 +400,12 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
     let animate = !instant && kind == ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
     // Viewport rebuilds do not call start_tracks; dropping live tracks for `.Snap` nodes there is a follow-up.
     let from_ns = motion.leaves(t_ns)
-    motion.lift_frame(t_ns)
     if animate { ui.engine.start_tracks(decl, laid, prev, mut motion, from_ns) }
     else {
         motion.revive_returning(decl, prev)
         motion.follow_opacity(decl, prev, from_ns)
     }
+    motion.lift_frame(t_ns)
     shown.clear()
     shown.cell_medium = laid.is_cell_medium()
     let show_focus = focus_is_visible(decl, eph)

@@ -28,8 +28,9 @@ const LIT_CAP: u64 = 32u64
 priv const LIGHT: u8 = 3u8
 
 /// What a control showed under the pointer at `at_ns`, in the `HOVER` and `PRESS` bits of `state`.
+/// `under` is the fill of its own that it's going back to, as the last frame had it.
 @derive(Copy)
-pub struct Lit { id: ui.Id, fill: Option<ui.Color>, ink: Option<ui.Color>, edge: Option<ui.Color>, state: u8, at_ns: u64 }
+pub struct Lit { id: ui.Id, fill: Option<ui.Color>, ink: Option<ui.Color>, edge: Option<ui.Color>, under: Option<ui.Color> = .None, state: u8, at_ns: u64 }
 
 /// The controls lit in the last frame and in this one, and those on their way to another look.
 pub struct Lights { was: Vec<ui.engine.Lit> = [], now: Vec<ui.engine.Lit> = [], going: Vec<ui.engine.Lit> = [] }
@@ -82,6 +83,14 @@ fn Tracks.lifting(t: ui.engine.Tracks, t_ns: u64) -> bool {
     false
 }
 
+/// The style a node was last shown in, with its own fill if it was still letting go of the pointer:
+/// what that adds isn't a change of colour for the node's curve to follow.
+@budget(max_heap_allocs: 0)
+fn Tracks.unlit(t: ui.engine.Tracks, id: ui.Id, shown: ui.Style) -> ui.Style {
+    for l in t.lights.going { if l.id == id && l.under is .Some(_) { return ui.Style { bg: l.under, ..shown } } }
+    shown
+}
+
 /// Begins the frame at `t_ns` for `lift`.
 @budget(max_heap_allocs: 0)
 fn Tracks.lift_frame(mut t: ui.engine.Tracks, t_ns: u64) {
@@ -114,13 +123,15 @@ fn Tracks.lift(mut t: ui.engine.Tracks, id: ui.Id, is_button: bool, state: u8, t
     let fill: Option<ui.Color> = if fills { .Some(ui.engine.resolve_quad_fill(style, false, state, .Dark)) } else { .None }
     let ink: Option<ui.Color> = if inks { ui.engine.resolve_ink_color(style, state) } else { .None }
     let edge: Option<ui.Color> = if edges { ui.engine.resolve_quad_border(style, state) } else { .None }
-    for l in t.lights.going {
+    for i in 0..t.lights.going.len() {
+        let l = t.lights.going[i]
         if l.id != id { continue }
         let done = (t_ns - std.num.min<u64>(l.at_ns, t_ns)).to_f32() / NS_PER_S / t.feel.lift_secs
         let p = motion.ease_at(.Bezier { x1: 0.0, y1: 0.0, x2: 0.58, y2: 1.0 }, ui.clamp01(done))
         fill = between(l.fill, fill, p)
         ink = between(l.ink, ink, p)
         edge = between(l.edge, edge, p)
+        t.lights.going[i].under = if state == 0u8 && fills { style.bg } else { .None }
         if state == 0u8 {
             if fills { style.bg = fill }
             if inks { style.color = ink }

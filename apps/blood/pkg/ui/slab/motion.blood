@@ -877,12 +877,12 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
                 // Compare in local points so ancestor zoom cannot start a border or radius spring.
                 let old_scale = prev.scale_at(value)
                 if old_scale != 1.0 {
-                    let old = prev.style[value]
+                    let old = t.unlit(id, prev.style[value])
                     old.radius = unscale_style_metric(old.radius, old_scale, style.radius)
                     old.border_w = unscale_style_metric(old.border_w, old_scale, style.border_w)
                     t.style_change(id, old, style, returning, t_ns)
                 } else {
-                    t.style_change(id, prev.style[value], style, returning, t_ns)
+                    t.style_change(id, t.unlit(id, prev.style[value]), style, returning, t_ns)
                 }
             }
             .None => {
