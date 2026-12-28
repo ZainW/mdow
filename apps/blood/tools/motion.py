@@ -37,6 +37,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from motion_agent import REPLY  # noqa: E402
 from motion_plays import PLAYS  # noqa: E402
 
 CACHE = Path.home() / ".cache/mdow-blood-parity"
@@ -54,11 +55,37 @@ def environment(home):
                 XDG_CACHE_HOME=str(home / "cache"), XDG_STATE_HOME=str(home / "state"))
 
 
-def capture(binary, play, out, args):
+def sandboxed(cmd, home):
+    """The Rust app with no network, no real agent in reach, and motion_agent.py where it looks for Cursor's."""
+    agent = home / ".local/bin/agent"
+    agent.parent.mkdir(parents=True)
+    shutil.copy(HERE / "tools/motion_agent.py", agent)
+    box = ["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--setenv", "SHELL", "/bin/sh", "--setenv", "HOME", str(home)]
+    for name in ("opencode", "claude", "codex", "cursor-agent", "agent"):
+        for folder in ("/usr/bin", "/usr/local/bin", Path.home() / ".local/bin", Path.home() / ".opencode/bin"):
+            real = Path(folder, name).resolve()
+            if real.is_file():
+                box += ["--ro-bind", "/dev/null", str(real)]
+    return box + cmd
+
+
+def first_said(trees, text):
+    """The frame that first shows `text`: an agent answers by the real clock, so on another one each time."""
+    for k, t in enumerate(trees):
+        if any(text in (e.get("text") or e.get("label") or "") for e in t["elements"]):
+            return k
+    raise RuntimeError(f"“{text}” never showed")
+
+
+def capture(binary, play, out, args, says=None):
     shutil.rmtree(out, ignore_errors=True)
     (out / "f").mkdir(parents=True)
     script = out / "script.json"
-    script.write_text(json.dumps(play["script"]))
+    # The Rust app hears from an agent in a capture too. Blood starts none there: its script has the words,
+    # for the frame the Rust app showed them in.
+    asks = play.get("agent") and says is None
+    said = [dict(t=says - 0.5 / FPS, type="agent-says", text=REPLY)] if says is not None else []
+    script.write_text(json.dumps(play["script"] + said))
     first = round(play["at"] * FPS) - 1
     n = round(play["for"] * FPS) + 2
     times = [(first + k) / FPS for k in range(n)]
@@ -70,13 +97,23 @@ def capture(binary, play, out, args):
     if play.get("still"):
         cmd += ["--prefer", "reduce-motion"]
     cmd += play.get("docs", ["README.md"])
-    got = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, timeout=300, cwd=DOCS,
-                         env=environment(out / "home"))
+    env = environment(out / "home") | play.get("env", {})
+    if asks:
+        cmd = sandboxed(cmd, out / "home")
+    got = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, timeout=300, cwd=DOCS, env=env)
     if got.returncode:
         raise RuntimeError(f"{Path(binary).name}: {(got.stderr or got.stdout).strip()[-400:]}")
     shutil.rmtree(out / "home", ignore_errors=True)
     trees = [json.loads((out / f"tree.{k}.json").read_text()) for k in range(n)]
-    return trees, [out / "f" / f"frame_{k:04d}.png" for k in range(n)]
+    frames = [out / "f" / f"frame_{k:04d}.png" for k in range(n)]
+    if play.get("since"):
+        text, secs = play["since"]
+        k = max(first_said(trees, text) - 1, 0)
+        n = round(secs * FPS) + 2
+        if k + n > len(trees):
+            raise RuntimeError(f"“{text}” came too late, at frame {k + 1}")
+        return trees[k:k + n], frames[k:k + n], times[k + 1]
+    return trees, frames, None
 
 
 def pixels(paths, width):
@@ -153,8 +190,8 @@ def compare(play, name, args):
     size = [float(x) for x in play.get("size", "1180x800").split("x")]
     # Files load by the real clock, not by the frames': on a busy machine a picture can come too late to be clicked.
     for _ in range(4):
-        r_trees, r_png = capture(args.rust, play, out / "rust", args)
-        b_trees, b_png = capture(args.binary, play, out / "blood", args)
+        r_trees, r_png, came = capture(args.rust, play, out / "rust", args)
+        b_trees, b_png, _ = capture(args.binary, play, out / "blood", args, came)
         if start_alike(r_png[0], b_png[0], size[0]):
             break
     else:

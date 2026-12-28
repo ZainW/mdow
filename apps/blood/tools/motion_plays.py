@@ -60,6 +60,10 @@ def hover(x, y, *before, t=AT, secs=0.5, **more):
 # Turns the settings to their last rows.
 DOWN = [wheel(590, 500, -120, round(0.02 * i + 0.02, 3)) for i in range(4)]
 
+# Sends a question from the companion.
+ASKS = [click("companion-input", 0.1, hold=0), dict(t=0.2, paste="When does the harbour open?"), press("enter", 0.3)]
+CURSOR = {"MDOW_COMPANION_AGENT": "cursor", "MDOW_COMPANION_STATE": "empty"}
+
 # The Rust app drops a picture from the one frame in which something is first done to it.
 BLANK = (0, "Rust draws no picture in that frame")
 
@@ -83,6 +87,12 @@ PLAYS = {
     "companion-close": play("the companion goes", click("companion", hold=0), scene="companion-demo"),
     "companion-reverse": play("the companion is sent away halfway in", click("companion", hold=0), click("companion", 0.6, hold=0)),
     "companion-key": play("the companion comes, by its keys", press("mod+alt+0")),
+    # An answer: a made-up agent's, in one piece, from the frame it's first in.
+    "spinner": play("the agent is at work", move(600, 400), scene="companion-demo", env={"MDOW_COMPANION_STATE": "working"}, secs=1.2),
+    "ask": play("a first question is asked", *[dict(e, t=e["t"] + 0.2) for e in ASKS], scene="companion-demo", env=CURSOR, agent=True),
+    "ask-still": play("a first question is asked, with less motion", *[dict(e, t=e["t"] + 0.2) for e in ASKS], scene="companion-demo", env=CURSOR, agent=True, still=True),
+    "answer": play("an answer comes", *ASKS, scene="companion-demo", env=CURSOR, agent=True, since=("harbour opens", 1.0), secs=6),
+    "answer-still": play("an answer comes, with less motion", *ASKS, scene="companion-demo", env=CURSOR, agent=True, since=("harbour opens", 1.0), secs=6, still=True),
     "sidebar-drag": play("the sidebar's edge is dragged", *drag(243, 400, 330, 400)),
     # Tabs
     "tab-new": play("a new tab", press("mod+t")),
@@ -141,7 +151,7 @@ PLAYS = {
     "page-down": play("Page Down", click("card", 0.1, hold=0), press("pagedown"), secs=0.9),
     "line-down": play("Down, three times, with the keys on nothing", press("down"), press("down", 0.6), press("down", 0.7), secs=0.8),
     "line-held": play("Down in a clicked page", dict(t=0.1, type="click", x=700, y=330, hold=0), press("down"), press("down", 0.6), secs=0.8),
-    "page-end": play("End, and Home on its way", click("card", 0.1, hold=0), press("end"), press("home", 0.65), secs=1.4),
+    "page-end": play("End, and Home on its way", click("card", 0.1, hold=0), press("end"), press("home", 0.65), secs=1.4, without=BLANK),
     "scroll-bar": play("the scroll bar comes and goes", wheel(700, 400, -60), secs=2.0, crop=[1140, 40, 1180, 800]),
     "scroll-bar-hover": play("the pointer comes to the scroll bar", wheel(1168, 400, -60, 0.4), move(1167, 500, 0.6), at=0.6, secs=0.6, crop=[1140, 40, 1180, 800]),
     "caret": play("the caret blinks", press("mod+f", 0.1), at=0.5, secs=2.2),

@@ -700,5 +700,8 @@ pub fn Companion.bench_transcript(mut c: Companion, turns: u64) {
     c.conversation.begin_request(c.clock)
 }
 
+/// Takes `words` as the next of the reply that's awaited.
+pub fn Companion.hears(mut c: Companion, words: str) { c.land(.Chat { epoch: c.epoch, reply: .Update(.Delta(words.clone())) }) }
+
 /// One more word of the reply streaming in.
 pub fn Companion.bench_word(mut c: Companion) { c.conversation.apply(.Delta("word "), c.clock) }
