@@ -178,7 +178,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, centered: 
         if unmatched || !results.is_empty() { mentions(s, results, about.folder, p, room, mut v) }
         let card = v.style(ui.Style {
             bg: .Some(p.paper), radius: p.r(16.0), border_w: 1.0, border: .Some(if panel.input.focused { mdow.companion_messages.over(p.accent, 0.45, p.paper) } else { p.strong_line })
-            shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: kit.on(p.shadow, p.shadow.a * 0.5, p.chrome).a
+            shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: kit.on(p.shadow, p.shadow.a * 0.5, p.chrome).a, shadow_tint: p.shadow
         })
         v.col("card", ui.Box { w: .Fixed(room), style: card }) { mut v =>
             let tags = c.tags(about.page)
@@ -377,7 +377,7 @@ priv fn cut_tip(s: mdow.App, id: ui.Id, name: str, folder: str, folder_x: f32, m
 }
 
 priv fn mentions(s: mdow.App, results: [str], folder: Option<str>, p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
-    let float = v.style(ui.Style { bg: .Some(p.elevated), radius: p.r(10.0), border_w: 1.0, border: .Some(p.float_line()), shadow_dy: 3.0, shadow_blur: 20.0, shadow_alpha: p.shadow.a })
+    let float = v.style(ui.Style { bg: .Some(p.elevated), radius: p.r(10.0), border_w: 1.0, border: .Some(p.float_line()), shadow_dy: 3.0, shadow_blur: 20.0, shadow_alpha: p.shadow.a, shadow_tint: p.shadow })
     let ty = kit.sans(12.5, 400.0)
     let small = kit.mono(10.5, 400.0)
     let lit = if results.is_empty() { 0 } else { std.num.min(s.companion_panel.mention_index, results.len() - 1) }

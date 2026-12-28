@@ -98,21 +98,29 @@ pub fn surface(p: kit.Pal, raise: kit.Raise) -> ui.Style {
     }
 }
 
-/// How wide the ring round a floating card is.
-pub const RING: f32 = 0.5
+/// A filled box with a ring round the outside of it, `at` in the open group, which layout knows
+/// nothing of. Call it before the group's first child.
+pub fn ringed<Msg>(mut v: ui.View<Msg>, at: ui.Rect, radius: f32, fill: ui.Color, ring: f32, color: ui.Color) {
+    // The fill stops at the box: what is under the ring shows through it.
+    let _ = v.paint_rect(ui.PaintRect { at, fill, radius })
+    let _ = v.paint_rect(ui.PaintRect {
+        at, edges: .Around
+        fill: ui.Color.clear(), radius: if radius > 0.0 { radius + ring } else { 0.0 }, border_w: ring, border_color: color
+    })
+}
 
-/// The surface of a menu and of find: rune-kit's `elevation.floating`, a hairline ring over a
-/// short shadow, the same in every theme. Rune's ring lies outside its card and a border here
-/// inside its box, so give it a box `RING` larger on every side.
+/// The surface of a menu and of find, rune-kit's `elevation.floating`: a short shadow, which a
+/// theme with square corners does without. Call `floating_ring` first in it.
 pub fn floating(p: kit.Pal, radius: f32) -> ui.Style {
-    // The ring lies round the card, on what's under it and the shadow there.
-    let ring = if p.dark { on(hex(0xFFFFFF), 0.055, p.paper) } else { on(hex(0x000000), 0.145, p.paper) }
     ui.Style {
-        overlay: true, blocks_input: true
-        bg: .Some(p.elevated), border_w: RING, border: .Some(over(ring, p.paper)), radius: if p.round > 0.0 { radius * p.round + RING } else { 0.0 }
-        // Rune's blur of 8 and what it darkens, as Blood must be given them: its blur spreads wider.
-        shadow_blur: 5.8, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.40 } else { 0.215 }
+        overlay: true, blocks_input: true, bg: .Some(p.elevated), radius: radius * p.round
+        shadow_blur: 8.0, shadow_dy: 4.0, shadow_alpha: if p.round <= 0.0 { 0.0 } else { on(shade(1.0), if p.dark { 0.3 } else { 0.12 }, p.paper).a }
     }
+}
+
+/// The hairline round the outside of a `floating` card `w` by `h`.
+pub fn floating_ring<Msg>(mut v: ui.View<Msg>, p: kit.Pal, w: f32, h: f32, radius: f32) {
+    ringed(mut v, ui.Rect.new(0.0, 0.0, w, h), radius * p.round, ui.Color.clear(), 0.5, p.line)
 }
 
 /// A window-sized layer that takes no input, padded so what `body` declares lands at `at`.
@@ -307,13 +315,12 @@ fn caps_of(keys: [str]) -> Vec<str> {
 }
 
 /// How Mdow draws a tip: one line of plain words, its keys after them.
-@derive(Copy)
 pub struct HelpLook {
     pub fill: ui.Color
     pub ink: ui.Color
     pub ring: ui.Color
     pub radius: f32
-    pub shadow: f32
+    pub shadow: ui.Color
 }
 
 /// Draws the window's tip in `look`, as one element. Call it last in the window's root stack. When it
@@ -336,11 +343,12 @@ pub fn help_tip<Msg>(mut v: ui.View<Msg>, look: kit.HelpLook, t: kit.Tips) {
     let under = kit.Spot { anchor: t.anchor, side: .Below, align: .Center, gap: 6.0, margin: 4.0 }
     let at = under.place(v.vp(), w, h)
     if at.above { at = kit.Spot { side: .Above, ..under }.place(v.vp(), w, h) }
+    let dots = v.font_box(ty.font()).scale
     // The ring goes round the card.
     let st = v.style(ui.Style {
         overlay: true, blocks_input: false, bg: .Some(look.fill), radius: look.radius, border_w: 1.0, border: .Some(look.ring)
-        shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: look.shadow
-        offset_x: at.x, offset_y: if at.above { at.y - h } else { at.y }
+        shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: look.shadow.a, shadow_tint: look.shadow
+        offset_x: to_pixel(at.x, dots), offset_y: to_pixel(if at.above { at.y - h } else { at.y }, dots)
     })
     // A fresh node for each control, so one tip's wait is never another's.
     v.stack("kit-tip-${t.target}", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>

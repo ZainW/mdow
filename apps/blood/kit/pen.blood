@@ -179,14 +179,6 @@ pub fn Pen.near(pen: kit.Pen, g: kit.Grid, r: u64) -> bool {
     top + pt(g.tops[r + 1]) > -beyond(pen.view) && top + pt(g.tops[r]) < pen.view + beyond(pen.view)
 }
 
-/// The rule along the foot of line `r` of a table, `h` thick, on whole pixels and never less than
-/// one: its thickness, and how far to move it from the foot.
-pub fn Pen.rule(pen: kit.Pen, g: kit.Grid, r: u64, h: f32) -> (f32, f32) {
-    let foot = ((g.y ?? g.pad) - g.pad + pt(g.tops[r + 1])) * pen.scale
-    let thick = std.num.max<f32>(std.f32.round(h * pen.scale), 1.0)
-    (thick / pen.scale, (std.f32.round(foot) - foot) / pen.scale)
-}
-
 /// How high line `r` of a table is.
 pub fn Grid.height(g: kit.Grid, r: u64) -> f32 { pt(g.tops[r + 1] - g.tops[r]) }
 

@@ -405,6 +405,7 @@ priv fn painted(p: Palette) -> Palette {
 /// words on it as Rune does in sRGB, so this is the grey and the opacity that get both right.
 pub fn Palette.scrim(p: Palette, a: f32) -> ui.Color {
     let veil = kit.shade(a)
+    if kit.MIXES_ENCODED { return veil }
     let (low, high) = (kit.luminance(p.chrome), kit.luminance(p.text))
     let (under, above) = (kit.luminance(over(veil, p.chrome)), kit.luminance(over(veil, p.text)))
     let kept = (above - under) / (high - low)
@@ -456,7 +457,7 @@ pub fn Palette.token(p: Palette, tok: Tok) -> Option<ui.Color> {
 /// The palette the kit's controls draw with.
 pub fn Palette.kit(p: Palette) -> kit.Pal {
     kit.Pal {
-        dark: p.dark, round: p.r(1.0)
+        dark: p.dark, round: p.r(1.0), float_line: p.float_line(), shadow: p.shadow
         chrome: p.chrome, paper: p.paper, elevated: p.elevated, well: p.well
         text: p.text, secondary: p.secondary, tertiary: p.tertiary
         line: p.line, strong_line: p.strong_line, hover: p.hover, selected: p.selected

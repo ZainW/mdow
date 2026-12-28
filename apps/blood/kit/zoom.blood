@@ -223,10 +223,10 @@ pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key:
             v.on_input { move e => if zoom_input(e, vp, b) is .Some(kind) { .Send(wrap(ZoomAct { kind, now: e.time_ns, ..act })) } else { .Pass } }
             if zoomed { cut_softly(mut v, p.paper, ui.Rect.new(x, y, w, h), b.viewport) }
         }
-        v.col("controls-slot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { bottom: PAD - RING } }) { mut v =>
-            // The ring lies round the bar, so the bar is that much larger.
+        v.col("controls-slot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { bottom: PAD } }) { mut v =>
             let bar = v.style(ui.Style { bg: .Some(p.well), overlay: false, fade_enter: true, fade_exit: true, transition: .Curve(FADE), ..kit.floating(p, 8.0) })
-            v.row("image-preview-controls", ui.Box { w: .Hug, h: .Fixed(32.0 + 2.0 * RING), pad: ui.Insets.all(2.0 + RING), gap: 2.0, align: .Center, style: bar }) { mut v =>
+            v.row("image-preview-controls", ui.Box { w: .Fixed(BAR), h: .Fixed(32.0), pad: ui.Insets.all(2.0), gap: 2.0, align: .Center, style: bar }) { mut v =>
+                kit.floating_ring(mut v, p, BAR, 32.0, 8.0)
                 bar_button(mut v, p, "image-preview-zoom-out", "Zoom out", kit.glyphs.DASH, wrap(ZoomAct { kind: .Out, ..act }))
                 let pc = std.f32.round(shown.scale * b.ratio * 100.0).to_u32()
                 let level = v.style(kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }.style(4.0 * p.round, true))
@@ -273,6 +273,9 @@ priv fn soft_side<Msg>(mut v: ui.View<Msg>, key: str, paper: ui.Color, r: ui.Rec
 }
 
 /// A button of the bar: rune-kit's ghost `IconButton`.
+/// The bar's width: three buttons, the level, the divider, four gaps and the padding.
+priv const BAR: f32 = 3.0 * 28.0 + 68.0 + 5.0 + 4.0 * 2.0 + 4.0
+
 priv fn bar_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, glyph: kit.Icon, move msg: Msg) {
     let st = v.style(kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.text }.style(6.0 * p.round, true))
     v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>

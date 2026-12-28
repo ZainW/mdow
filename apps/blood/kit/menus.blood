@@ -242,10 +242,10 @@ fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: ki
         ticks = ticks || i.tickable
         subs = subs || i.sub.len() > 0
     }
-    let ringed = kit.Placed { x: at.x - RING, y: if at.above { at.y + RING } else { at.y - RING }, ..at }
-    kit.stand(mut v, "at", ringed) { mut v =>
+    kit.stand(mut v, "at", at) { mut v =>
         let st = v.style(ui.Style { fade_enter: true, ..kit.floating(p, 6.0) })
-        v.col("menu", ui.Box { w: .Fixed(w + RING * 2.0), h: .Hug, style: st, pad: ui.Insets.all(MENU_PAD + RING) }) { mut v =>
+        v.col("menu", ui.Box { w: .Fixed(w), h: .Hug, style: st, pad: ui.Insets.all(MENU_PAD) }) { mut v =>
+            floating_ring(mut v, p, w, row_top(items, items.len()) + MENU_PAD, 6.0)
             v.part(.Menu)
             v.name(label)
             let place: u64 = 0

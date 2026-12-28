@@ -1042,11 +1042,11 @@ fn paint_coming<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
         let fill = if h.current { over.current_color } else { over.hit_color }
         for (line, a, b, up, down) in boxes_of(mut v, text, spans, base, l, h.from, h.to) {
             let row = l.rows[line.to_u64()]
-            // A point more than the words all round.
-            let top = std.f32.round((row.base - up - 1.0) * sc) / sc
-            let bottom = std.f32.round((row.base + down + 1.0) * sc) / sc
+            // A point more than the words above and below.
+            let top = row.base - up - 1.0
+            let bottom = row.base + down + 1.0
             let at = ui.Rect.new(x + a - over.hit_pad, y + top, b - a + over.hit_pad * 2.0, bottom - top)
-            let _ = v.paint_rect(ui.PaintRect { at, fill, radius: over.radius })
+            let _ = v.paint_rect(ui.PaintRect { at, fill, radius: over.radius, edges: .SoftSides })
             if exact { under.push((at, kit.over(fill, beneath(under, at, over.ground)))) }
         }
     }
@@ -1099,8 +1099,7 @@ fn paint_coming<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, y + row.base - raise - f.strike, w, h), fill: faded(ink, part_shown(coming, s.from)) })
             }
             if k.underline && !whole {
-                let line_y = std.f32.round((y + row.base - raise + 2.0) * sc) / sc
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + s.x, line_y, w, std.num.max<f32>(1.0, 1.0 / sc)), fill: faded(if k.under.a > 0.0 { k.under } else { ink }, part_shown(coming, s.from)) })
+                let _ = v.paint_rect(ui.PaintRect { edges: .Underline, at: ui.Rect.new(x + s.x, y + row.base - raise + 2.0, w, 1.0), fill: faded(if k.under.a > 0.0 { k.under } else { ink }, part_shown(coming, s.from)) })
             }
         }
         if l.cut && s.line + 1u32 == l.lines && (if row.rtl { i == 0 || l.segs[i - 1].line != s.line } else { i + 1 == n }) {

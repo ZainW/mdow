@@ -88,7 +88,7 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
     let st = v.style(frame)
     v.row(key, ui.Box { w: if f.width > 0.0 { .Fixed(full) } else { .Fill }, h: .Fixed(f.height), style: st, align: .Center }) { mut v =>
         if !f.plain && !focused && !f.invalid {
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-0.5, -0.5, full + 1.0, f.height + 1.0), fill: ui.Color.clear(), radius: if p.round > 0.0 { 6.0 * p.round + 0.5 } else { 0.0 }, border_w: 0.5, border_color: p.line })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, full, f.height), edges: .Around, fill: ui.Color.clear(), radius: if p.round > 0.0 { 6.0 * p.round + 0.5 } else { 0.0 }, border_w: 0.5, border_color: p.line })
         }
         // All of the box but its ×, as in Rune: a press on the icon or beside it reaches the words.
         v.row("f", ui.Box { w: .Fill, h: .Fixed(f.height), pad: ui.Insets { left: pad.left, right: if has_clear { 0.0 } else { pad.right } }, gap: 6.0, align: .Center }) { mut v =>
@@ -190,10 +190,12 @@ priv fn paint_line<Msg>(mut v: ui.View<Msg>, p: Pal, l: EditLine, x: f32, laid: 
     }
     if laid.rows.is_empty() {
         let _ = v.paint_text(l.text, ui.PaintText {
-            at: ui.Rect.new(x, l.y + drop_of(mut v, l.ty), l.wide, lh), shift_x: -l.scroll, color: if l.empty { p.tertiary } else { p.text }, font: l.ty.font()
+            at: ui.Rect.new(x, l.y + drop_of(mut v, l.ty), l.wide, lh), on_pixel: true, shift_x: -l.scroll, color: if l.empty { p.tertiary } else { p.text }, font: l.ty.font()
         })
     }
-    if l.caret is .Some(at) { let _ = v.paint_caret(ui.PaintRect { at: caret_box(x + at, l.y, lh), fill: p.text }) }
+    if l.caret is .Some(at) {
+        let _ = v.paint_caret(ui.PaintRect { at: caret_box(x + at, l.y, lh), edges: .Caret, fill: p.text })
+    }
 }
 
 /// A caret at `x` in a line `lh` tall from `y`: four fifths of it, in the middle, as Rune draws one.

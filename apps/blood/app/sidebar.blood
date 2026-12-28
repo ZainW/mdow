@@ -469,7 +469,7 @@ pub fn empty(label: str, open: str, s: mdow.App, p: look.Palette, mut v: ui.View
     v.col("empty", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 18.0, right: 18.0, top: 14.0 } }) { mut v =>
         let _ = kit.para(mut v, "reason", label, kit.sans(12.0, kit.REGULAR).lh_pt(17.0), p.tertiary, s.sidebar_width() - 36.0)
         if !open.is_empty() {
-            look.wide_button(mut v, p, s.sidebar_width() - 36.0, p.on_chrome.line, open, "Open Folder…", .Default, true, .Run(.OpenFolderDialog))
+            look.wide_button(mut v, p, s.sidebar_width() - 36.0, p.chrome, open, "Open Folder…", .Default, true, .Run(.OpenFolderDialog))
         }
     }
 }
@@ -657,13 +657,13 @@ pub fn field(s: mdow.App, p: look.Palette, search: bool, mut v: ui.View<mdow.Msg
     let over = !edit.focused && v.hover_within(v.scope_id().child("field").child("shell"))
     let st = v.style(ui.Style {
         bg: .Some(if over { p.on_elevated.hover } else { p.elevated }), radius: p.r(6.0), border_w: if edit.focused { 1.0 } else { 0.0 }
-        shadow_dy: 1.0, shadow_blur: 2.0, shadow_alpha: if edit.focused { 0.0 } else { 0.24 }
+        shadow_dy: 1.0, shadow_blur: 1.5, shadow_alpha: if edit.focused { 0.0 } else { kit.on(kit.shade(1.0), if p.dark { 0.3 } else { 0.12 }, p.chrome).a }
         border: .Some(p.controls().focus)
     })
     v.col("field", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v =>
         if !edit.focused {
             // The hairline is outside the field, half a point wide.
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(7.5, -0.5, s.sidebar_width() - 15.0, 29.0), fill: p.on_chrome.line, radius: p.r(6.0) + 0.5 })
+            kit.ringed(mut v, ui.Rect.new(8.0, 0.0, s.sidebar_width() - 16.0, 28.0), p.r(6.0), ui.Color.clear(), 0.5, p.line)
         }
         v.row("shell", ui.Box { style: st, align: .Center }) { mut v =>
             let width = s.sidebar_width() - 16.0 - (if clear { 28.0 } else { 0.0 })

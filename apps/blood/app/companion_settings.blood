@@ -24,12 +24,13 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Ms
     }
     mdow.sheets.group(mut v, p, width, "companion-settings", "Companion", note) { mut v =>
         v.row("agent", mdow.sheets.row_box()) { mut v =>
+            mdow.sheets.under(mut v, p, width)
             let room = width - 82.0 - kit.width_of(mut v, agent.name(), kit.sans(12.5, kit.MEDIUM))
             mdow.sheets.setting(mut v, p, "Agent", "New chats use this agent.", room)
             mdow.sheets.dropdown(mut v, p, "companion-settings-agent", "Agent", agent.name(), .Agent, false)
         }
-        mdow.sheets.rule(mut v, "after-agent", p, width)
         v.row("status", mdow.sheets.row_box()) { mut v =>
+            if !agent.is_acp() { mdow.sheets.under(mut v, p, width) }
             mdow.sheets.setting(mut v, p, "Status", "", width)
             let ty = kit.sans(12.5, kit.REGULAR)
             let text = status(c)
@@ -41,7 +42,6 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Ms
             }
         }
         if !agent.is_acp() {
-            mdow.sheets.rule(mut v, "after-status", p, width)
             v.row("model", mdow.sheets.row_box()) { mut v =>
                 let name = model_name(c, s.prefs)
                 let fixed = c.models.options.is_empty()

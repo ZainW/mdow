@@ -140,18 +140,20 @@ priv fn whole(x: f32, px: f32) -> f32 { std.f32.floor(std.f32.round(x * px * 64.
 /// drawing's corner and is stretched to the pixels it covers, by less than one, but for an edge
 /// between two nodes, which stands where the layout has it. Lines keep their width however small
 /// the drawing.
-priv fn places(d: Drawing, x: f32, y: f32, px: f32) -> Vec<Place> {
+///
+/// `off` is how far the card is from the whole pixel it is drawn from.
+priv fn places(d: Drawing, x: f32, y: f32, px: f32, off: diagrams.Point) -> Vec<Place> {
     let s: view diagrams.Scene = d.scene
     let out: Vec<Place> = Vec.with_capacity(s.parts.len())
     for i in 0..s.parts.len() {
         let q: view diagrams.Part = s.parts[i]
         if d.joins[i] {
-            let to = ui.canvas.Pt.new(x + q.at.x * s.scale, y + q.at.y * s.scale)
+            let to = ui.canvas.Pt.new(x + off.x + q.at.x * s.scale, y + off.y + q.at.y * s.scale)
             out.push(Place { end: q.first + q.count, from: q.at, to, by_x: s.scale, by_y: s.scale, width: 1.0 })
             continue
         }
-        let left = x + whole(q.at.x * s.scale, px)
-        let top = y + whole(q.at.y * s.scale, px)
+        let left = x + off.x + whole(q.at.x * s.scale, px)
+        let top = y + off.y + whole(q.at.y * s.scale, px)
         let to = ui.canvas.Pt.new(whole(left, px), whole(top, px))
         let w = std.num.max<f32>(whole(left + q.size.width * s.scale, px) - to.x, 1.0 / px)
         let h = std.num.max<f32>(whole(top + q.size.height * s.scale, px) - to.y, 1.0 / px)
@@ -262,9 +264,9 @@ priv fn box_of(l: diagrams.Label, lane: diagrams.Point, x: f32, y: f32, scale: f
 
 /// The words of `l` in its box `at`, set out from `(x, y)`: they start from its own corner and are
 /// centred in as many whole pixels as it covers.
-priv fn label(mut v: ui.View<reader.Msg>, l: diagrams.Label, ink: ui.Color, at: ui.Rect, x: f32, y: f32, scale: f32) {
+priv fn label(mut v: ui.View<reader.Msg>, l: diagrams.Label, ink: ui.Color, at: ui.Rect, x: f32, y: f32, scale: f32, off: diagrams.Point) {
     let px = v.font_box(kit.sans(13.0, kit.REGULAR).font()).scale
-    let width = whole(at.x + at.w, px) - whole(at.x, px)
+    let width = whole(at.x + off.x + at.w, px) - whole(at.x + off.x, px)
     let ty = type_of(l.font, scale)
     let looks = code_of(l.code, scale, ink)
     let align: ui.TextAlign = match l.anchor { .Start => .Left, .Center => .Center, .End => .Right }
@@ -273,12 +275,12 @@ priv fn label(mut v: ui.View<reader.Msg>, l: diagrams.Label, ink: ui.Color, at: 
 }
 
 /// A label a screen reader finds, by its place among the diagram's.
-priv fn words(mut v: ui.View<reader.Msg>, i: u64, l: diagrams.Label, ink: ui.Color, at: ui.Rect, scale: f32) {
+priv fn words(mut v: ui.View<reader.Msg>, i: u64, l: diagrams.Label, ink: ui.Color, at: ui.Rect, scale: f32, off: diagrams.Point) {
     let st = v.style(ui.Style { offset_x: at.x, offset_y: at.y })
     v.col_ix(i, ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: st }) { mut v =>
         v.name(l.text)
         v.part(.Text)
-        label(mut v, l, ink, at, 0.0, 0.0, scale)
+        label(mut v, l, ink, at, 0.0, 0.0, scale, off)
     }
 }
 
@@ -295,12 +297,20 @@ pub fn draw(c: reader.blocks.Ctx, d: Drawing, width: f32, mut v: ui.View<reader.
     let card = v.style(ui.Style { bg: .Some(p.paper), radius: 6.0, border: .Some(p.line), border_w: 0.5, clip_children: true })
     v.stack("diagram", ui.Box { w: .Fixed(width), h: .Fixed(height), style: card }) { mut v =>
         let px = v.font_box(kit.sans(13.0, kit.REGULAR).font()).scale
-        if !s.parts.is_empty() { trace(mut v, "paths", size, s.paths, places(d, x, y, px), p.paper) }
+        // Asked for once: a page that scrolls moves by whole pixels, and needn't draw again for it.
+        let card = v.scope_id()
+        let stood = v.last_rect(card)
+        if stood is .None { stood = v.rect_of(card) }
+        let off = match stood {
+            .Some(r) => diagrams.Point { x: r.x - whole(r.x, px), y: r.y - whole(r.y, px) }
+            .None => diagrams.Point { x: 0.0, y: 0.0 }
+        }
+        if !s.parts.is_empty() { trace(mut v, "paths", size, s.paths, places(d, x, y, px, off), p.paper) }
         v.stack("labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if s.title is .Some(t) { words(mut v, 0, t, shown(t.color, p.paper), box_of(t, diagrams.Point { x: 0.0, y: 0.0 }, (width - t.size.width) * 0.5, PAD, 1.0, px), 1.0) }
+            if s.title is .Some(t) { words(mut v, 0, t, shown(t.color, p.paper), box_of(t, diagrams.Point { x: 0.0, y: 0.0 }, (width - t.size.width) * 0.5, PAD, 1.0, px), 1.0, off) }
             for i in 0..s.labels.len() {
                 let l: view diagrams.Label = s.labels[i]
-                words(mut v, i + 1, l, shown(l.color, p.paper), box_of(l, d.lanes[i], x, y, scale, px), scale)
+                words(mut v, i + 1, l, shown(l.color, p.paper), box_of(l, d.lanes[i], x, y, scale, px), scale, off)
             }
         }
         let lit: Option<u64> = .None
@@ -322,14 +332,14 @@ pub fn draw(c: reader.blocks.Ctx, d: Drawing, width: f32, mut v: ui.View<reader.
             let (left, top) = (x + whole(corner.x * scale, px) - corner.x * scale, y + whole(corner.y * scale, px) - corner.y * scale)
             let at = Place {
                 end: s.hovers[i].paths.len(), from: diagrams.Point { x: 0.0, y: 0.0 }
-                to: ui.canvas.Pt.new(whole(left, px), whole(top, px)), by_x: scale, by_y: scale, width: scale
+                to: ui.canvas.Pt.new(whole(left + off.x, px), whole(top + off.y, px)), by_x: scale, by_y: scale, width: scale
             }
             trace(mut v, "lit", size, s.hovers[i].paths, [at], p.paper)
             v.stack("lit-labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 for k in s.hovers[i].labels {
                     let l: view diagrams.Label = s.labels[k]
                     let r = ui.Rect.new(left + (l.at.x - 1.0) * scale, top + l.at.y * scale, (l.size.width + 2.0) * scale, l.size.height * scale)
-                    label(mut v, l, p.accent, r, r.x, r.y, scale)
+                    label(mut v, l, p.accent, r, r.x, r.y, scale, off)
                 }
             }
         }
