@@ -105,6 +105,8 @@ files-typed|README.md|--scene files --script files-typed
 files-none|README.md|--scene files --script files-none
 settings-focus|README.md|--scene settings --script tab-6
 companion-typed|README.md|--scene companion --script type-memo
+companion-picker|README.md|--scene companion --script open-picker
+toast|../more/gone.md|--script open-gone
 themes-typed|README.md|--scene themes --script type-memo
 split-dragged|README.md|--scene split --script sidebar-wide
 # Each of the other themes, picked from the list. Only its own appearance shows it.
