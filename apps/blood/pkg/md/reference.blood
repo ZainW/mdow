@@ -297,6 +297,18 @@ priv const EXPANSIONS: [Fold; 104] = [
     Fold { key: 0xfb17, value: "\u{574}\u{56d}" },
 ]
 
+/// The folded form of `s`, for labels that are matched as references are.
+pub fn casefold(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = std.text.decode_char(s, i)
+        push_fold(mut out, ch.c)
+        i += ch.len
+    }
+    std.text.from_utf8_lossy(out)
+}
+
 priv fn push_fold(mut out: std.bytes.Bytes, cp: u32) {
     let lo: u64 = 0
     let hi: u64 = EXPANSIONS.len()

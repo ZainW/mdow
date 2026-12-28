@@ -22,3 +22,4 @@ the event stream.
 - An alert marker after a new quote emits `Alert` before scanning the
   next line, keeping the title out of tables and setext headings.
 - `md.blood` marks `out_repeat` `@inline(never)` to keep the generated code small.
+- `casefold` (`reference.blood`) lets footnote labels match with the folding references already have.
