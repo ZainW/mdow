@@ -79,7 +79,7 @@ priv fn scenario(dir: str) -> Notion {
     n
 }
 
-priv fn work_one(mut n: Notion) -> Landed needs { std.sys.Fs, api.Transport, ntn.Program } fails { NotFound } {
+priv fn work_one(mut n: Notion) -> Landed needs { std.sys.Fs, api.Transport, ntn.Program, secrets.Store } fails { NotFound } {
     assert !n.jobs.is_empty()
     let out: Vec<Landed> = []
     let job = n.jobs.remove(0)?
@@ -88,14 +88,14 @@ priv fn work_one(mut n: Notion) -> Landed needs { std.sys.Fs, api.Transport, ntn
     out.remove(0)?
 }
 
-priv fn settle(mut n: Notion) needs { std.sys.Fs, api.Transport, ntn.Program } fails { NotFound } {
+priv fn settle(mut n: Notion) needs { std.sys.Fs, api.Transport, ntn.Program, secrets.Store } fails { NotFound } {
     while !n.jobs.is_empty() {
         let result = work_one(mut n)?
         n.land(move result)
     }
 }
 
-priv fn connected(dir: str) -> Notion needs { std.sys.Fs, api.Transport, ntn.Program } fails { NotFound } {
+priv fn connected(dir: str) -> Notion needs { std.sys.Fs, api.Transport, ntn.Program, secrets.Store } fails { NotFound } {
     let n = scenario(dir)
     n.connect(TOKEN)
     settle(mut n)?
@@ -103,7 +103,7 @@ priv fn connected(dir: str) -> Notion needs { std.sys.Fs, api.Transport, ntn.Pro
     n
 }
 
-priv fn read_now(mut n: Notion) needs { std.sys.Fs, api.Transport, ntn.Program } fails { NotFound } {
+priv fn read_now(mut n: Notion) needs { std.sys.Fs, api.Transport, ntn.Program, secrets.Store } fails { NotFound } {
     n.read(PROPOSAL, true)
     settle(mut n)?
 }
@@ -127,7 +127,7 @@ test "page_addresses_are_known_and_others_left_alone" {
 }
 
 test "a saved page names its tab before the library loads" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let n = scenario(temp.path())
@@ -145,7 +145,7 @@ test "a saved page names its tab before the library loads" {
 }
 
 test "a_page_is_saved_as_a_document_and_kept_current" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         provide { Server(dir.path()), Script(dir.path()) } {
@@ -171,7 +171,7 @@ test "a_page_is_saved_as_a_document_and_kept_current" {
 }
 
 test "a_wrong_token_says_so_and_saves_nothing" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         provide { Server(dir.path()), Script(dir.path()) } {
@@ -188,7 +188,7 @@ test "a_wrong_token_says_so_and_saves_nothing" {
 }
 
 test "connecting_again_starts_over_what_was_under_way" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         provide { Server(dir.path()), Script(dir.path()) } {
@@ -208,7 +208,7 @@ test "connecting_again_starts_over_what_was_under_way" {
 }
 
 test "saved_pages_are_only_for_the_member_who_saved_them" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         provide { Server(dir.path()), Script(dir.path()) } {
@@ -231,7 +231,7 @@ test "saved_pages_are_only_for_the_member_who_saved_them" {
 }
 
 test "another_member_connecting_waits_for_a_save_under_way" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         provide { Server(dir.path()), Script(dir.path()) } {
@@ -254,7 +254,7 @@ test "another_member_connecting_waits_for_a_save_under_way" {
 }
 
 test "no work can use the old login during a new connection" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Server(temp.path()), Script(temp.path()) } {
@@ -278,39 +278,34 @@ test "no work can use the old login during a new connection" {
 }
 
 test "a_connection_outlives_the_app_until_it_is_ended" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
+        let key = "com.zain.mdow-blood.notion"
         provide { Server(dir.path()), Script(dir.path()) } {
             let n = connected(dir.path())?
             n.opened(PROPOSAL)
             read_now(mut n)?
-            let token = "${n.root}/token"
             assert std.sys.Fs.stat(n.root)?.mode & 0o777 == 0o700
-            assert std.sys.Fs.stat(token)?.mode & 0o777 == 0o600
+            assert !data.paths.exists("${n.root}/token")
             let saved = std.sys.Fs.read_text("${n.root}/library.json")?
             assert !saved.contains(TOKEN)
             assert library.Library.decode(saved)?.get(PROPOSAL) is .Some(e) && e.opened > 0
+            let stored = secrets.Store.read(key)?
+            assert stored is .Some(c) && c.account == "Acme" && c.secret.view_of().eq(std.bytes.of_str(TOKEN).view_of())
             let next = scenario(dir.path())
             assert next.status() == .Off
             next.start(true)
             settle(mut next)?
-            assert next.status() == .On
+            assert next.status() == .On && next.account().kept
             assert next.library().get(PROPOSAL) is .Some(e) && e.title == "Move ingest to queues"
-            let fd = std.sys.Fs.open(token, .Read)?
-            let mode = try std.sys.set_file_mode(fd, 0o644)
-            std.sys.close_quiet(move fd)
-            assert mode.is_ok()
-            let unsafe = scenario(dir.path())
-            unsafe.start(true)
-            settle(mut unsafe)?
-            assert unsafe.status() == .Expired
-            std.sys.Fs.remove(token)?
+            assert secrets.Store.delete(key)?
             let expired = scenario(dir.path())
             expired.start(true)
             settle(mut expired)?
             assert expired.status() == .Expired && expired.reading(PROPOSAL) == .Disconnected
             expired.disconnect()
+            settle(mut expired)?
             assert expired.status() == .Off && expired.account().pages == 0
             assert !data.paths.exists(expired.root)
             let recents: Vec<str> = [expired.page_path(PROPOSAL), "/notes"]
@@ -320,8 +315,117 @@ test "a_connection_outlives_the_app_until_it_is_ended" {
     }
 }
 
+priv fn write_old_token(root: str, token: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(std.path.join(root, "token"), mode)?
+    file.write_all(token) catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            fail e
+        },
+    }
+    std.sys.AtomicFile.commit(move file)?
+}
+
+test "an old token file moves into the keychain and is deleted" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let key = "com.zain.mdow-blood.notion"
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            assert secrets.Store.delete(key)?
+            let old = "${n.root}/token"
+            write_old_token(n.root, TOKEN, 384)?
+            let next = scenario(dir.path())
+            next.start(true)
+            settle(mut next)?
+            assert next.status() == .On && next.account().kept
+            assert !data.paths.exists(old)
+            let stored = secrets.Store.read(key)?
+            assert stored is .Some(c) && c.secret.view_of().eq(std.bytes.of_str(TOKEN).view_of())
+            let again = scenario(dir.path())
+            again.start(true)
+            settle(mut again)?
+            assert again.status() == .On && again.account().kept
+            again.disconnect()
+            settle(mut again)?
+            assert secrets.Store.read(key)? == .None
+        }
+    }
+}
+
+test "an old token file lasts for the run when the keychain cannot keep it" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let key = "com.zain.mdow-blood.notion"
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            assert secrets.Store.delete(key)?
+            let old = "${n.root}/token"
+            write_old_token(n.root, TOKEN, 384)?
+            secrets.MemoryControl.fail_next(.Write, .Failed("no keychain"))
+            let next = scenario(dir.path())
+            next.start(true)
+            settle(mut next)?
+            assert next.status() == .On && !next.account().kept
+            assert !data.paths.exists(old)
+            assert secrets.Store.read(key)? == .None
+            read_now(mut next)?
+            assert next.reading(PROPOSAL) == .Done
+            let again = scenario(dir.path())
+            again.start(true)
+            settle(mut again)?
+            assert again.status() == .Expired
+        }
+    }
+}
+
+test "an old token file is deleted when the keychain cannot read it back" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let key = "com.zain.mdow-blood.notion"
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            assert secrets.Store.delete(key)?
+            let old = "${n.root}/token"
+            write_old_token(n.root, TOKEN, 384)?
+            secrets.MemoryControl.fail_next(.Read, .Failed("keychain read failed"))
+            let next = scenario(dir.path())
+            next.start(true)
+            settle(mut next)?
+            assert next.status() == .On && !next.account().kept
+            assert !data.paths.exists(old)
+            assert secrets.Store.read(key)? == .None
+            read_now(mut next)?
+            assert next.reading(PROPOSAL) == .Done
+        }
+    }
+}
+
+test "an old token file that is not private is not used and is deleted" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let key = "com.zain.mdow-blood.notion"
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            assert secrets.Store.delete(key)?
+            let old = "${n.root}/token"
+            write_old_token(n.root, TOKEN, 420)?
+            let next = scenario(dir.path())
+            next.start(true)
+            settle(mut next)?
+            assert next.status() == .Expired && !next.account().kept
+            assert !data.paths.exists(old)
+            assert secrets.Store.read(key)? == .None
+        }
+    }
+}
+
 test "notion_is_asked_for_what_the_list_lacks" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         provide { Server(dir.path()), Script(dir.path()) } {
@@ -337,7 +441,7 @@ test "notion_is_asked_for_what_the_list_lacks" {
 }
 
 test "a_search_that_failed_is_no_answer_the_next_time" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         provide { Server(dir.path()), Script(dir.path()) } {
@@ -359,7 +463,7 @@ test "a_search_that_failed_is_no_answer_the_next_time" {
 }
 
 test "a_read_under_way_when_notion_is_turned_off_leaves_the_saved_page_alone" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         provide { Server(dir.path()), Script(dir.path()) } {
@@ -386,13 +490,15 @@ test "a_read_under_way_when_notion_is_turned_off_leaves_the_saved_page_alone" {
 }
 
 test "a_token_the_keychain_could_not_keep_lasts_while_notion_is_off" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         provide { Server(dir.path()), Script(dir.path()) } {
-            let n = connected(dir.path())?
-            std.sys.Fs.remove("${n.root}/token")?
-            n.st.kept = false
+            let n = scenario(dir.path())
+            secrets.MemoryControl.fail_next(.Write, .Failed("no keychain"))
+            n.connect(TOKEN)
+            settle(mut n)?
+            assert n.status() == .On && !n.account().kept
             for _ in 0..2 {
                 assert n.follow(false) && n.st.way.is_none()
                 assert n.follow(true) && n.follow(false) && n.follow(true)
@@ -448,7 +554,7 @@ priv fn fake(dir: str) -> std.sys.EnvMap needs { std.sys.Fs } fails { std.sys.Io
         ("NOTION_API_TOKEN", "stray"), ("NOTION_WORKSPACE_ID", "stray")])?
 }
 
-priv fn logged_in(dir: str) -> Notion needs { std.sys.Fs, api.Transport, ntn.Program } fails { std.sys.IoError, NotFound } {
+priv fn logged_in(dir: str) -> Notion needs { std.sys.Fs, api.Transport, ntn.Program, secrets.Store } fails { std.sys.IoError, NotFound } {
     let n = scenario(dir)
     std.sys.write_text("$dir/me", member("u1"))?
     n.connect_ntn()
@@ -458,7 +564,7 @@ priv fn logged_in(dir: str) -> Notion needs { std.sys.Fs, api.Transport, ntn.Pro
 }
 
 test "its_login_reads_everything_and_mdow_keeps_no_token" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let dir = temp.path()
@@ -476,6 +582,7 @@ test "its_login_reads_everything_and_mdow_keeps_no_token" {
             assert asked.contains("w-1 /v1/pages/$PROPOSAL/markdown")
             assert !asked.contains("stray")
             assert !data.paths.exists("${n.root}/token")
+            assert secrets.Store.read("com.zain.mdow-blood.notion")? == .None
             n.read(HIDDEN, true)
             settle(mut n)?
             assert n.reading(HIDDEN) == .Failed(api.Error.Missing.to_string())
@@ -493,7 +600,7 @@ test "its_login_reads_everything_and_mdow_keeps_no_token" {
 
 // Exercise the live process layer with a test-owned CLI. Never run an installed ntn.
 test "live_ntn" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let dir = temp.path()
@@ -519,7 +626,7 @@ test "live_ntn" {
 }
 
 test "logging_in_waits_for_the_browser_and_can_be_given_up" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let dir = temp.path()
@@ -553,7 +660,7 @@ test "logging_in_waits_for_the_browser_and_can_be_given_up" {
 }
 
 test "someone_else_logged_in_does_not_read_into_these_pages" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let dir = temp.path()
@@ -581,7 +688,7 @@ test "someone_else_logged_in_does_not_read_into_these_pages" {
 }
 
 test "nothing_someone_else_is_shown_is_kept" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         for action in ["search", "list", "read"] {
             let temp = std.r#test.TempDir.new()?
             defer std.r#test.TempDir.close_quiet(move temp)
@@ -609,7 +716,7 @@ test "nothing_someone_else_is_shown_is_kept" {
 }
 
 test "a_page_is_not_missing_because_its_reader_is_unknown" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let dir = temp.path()
@@ -633,7 +740,7 @@ test "a_page_is_not_missing_because_its_reader_is_unknown" {
 }
 
 test "the_workspace_is_asked_for_by_name_unless_ntn_does_not_know_it" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let dir = temp.path()
@@ -657,7 +764,7 @@ test "the_workspace_is_asked_for_by_name_unless_ntn_does_not_know_it" {
 }
 
 test "it_is_offered_where_it_is_installed" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let dir = temp.path()
@@ -675,6 +782,7 @@ test "it_is_offered_where_it_is_installed" {
             settle(mut n)?
             assert n.account().has_ntn
             n.disconnect()
+            settle(mut n)?
             assert n.account().has_ntn
             n.look_for_ntn()
             assert n.jobs.is_empty()
@@ -686,7 +794,7 @@ test "it_is_offered_where_it_is_installed" {
 }
 
 test "settings_connect_with_it_and_say_which_way_failed" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let dir = temp.path()
@@ -719,7 +827,7 @@ test "settings_connect_with_it_and_say_which_way_failed" {
 }
 
 test "a superseded search adds titles without displacing the new answer" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Server(temp.path()), Script(temp.path()) } {
@@ -740,7 +848,7 @@ test "a superseded search adds titles without displacing the new answer" {
 }
 
 test "listing stops at old edits and prunes only after a complete daily refresh" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Server(temp.path()), Script(temp.path()) } {
@@ -773,7 +881,7 @@ test "listing stops at old edits and prunes only after a complete daily refresh"
 }
 
 test "pictures arrive six at a time after the text and cannot revive a disconnected page" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Server(temp.path()), Script(temp.path()) } {
@@ -803,13 +911,14 @@ test "pictures arrive six at a time after the text and cannot revive a disconnec
             let late = work_one(mut n)?
             n.disconnect()
             n.land(move late)
+            settle(mut n)?
             assert !data.paths.exists(n.root) && n.jobs.is_empty()
         }
     }
 }
 
 test "headless demos use isolated storage and never resume or discover a CLI" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let dir = temp.path()
@@ -838,7 +947,7 @@ test "headless demos use isolated storage and never resume or discover a CLI" {
 
 // What is on the disk after each step of a save is all that the next launch has.
 test "a launch after quitting between a page and its pictures fetches the rest" {
-    provide { std.sys.Host, ntn.Program.Live } {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { Server(temp.path()), Script(temp.path()) } {

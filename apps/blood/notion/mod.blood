@@ -46,6 +46,8 @@ pub fn page_url(id: str) -> str { "https://www.notion.so/$id" }
 
 priv const TURNED_DOWN: str = "Notion didn’t accept ntn’s login. If connecting again doesn’t help, your workspace may not let it read pages: ask its admin."
 priv const NO_NTN: str = "ntn isn’t on this computer any more."
+/// The keychain's name for the token.
+priv const SERVICE: str = "com.zain.mdow-blood.notion"
 priv const FRESH: f64 = 30.0
 priv const LOOKED: f64 = 10.0
 priv const RELIST: i64 = 86_400
@@ -123,6 +125,27 @@ pub struct Notion {
     priv library: library.Library = library.Library.new()
     priv forget: bool = false
     priv pending: Option<str> = .None
+    priv key_busy: bool = false
+    priv key_queue: Vec<PendingKey> = []
+    priv adoption: Option<Adoption> = .None
+    priv adopt_serial: u64 = 0
+}
+
+priv enum KeyOp {
+    Read(str, str)
+    Write(u64, str, str)
+    Delete(u64)
+}
+
+priv struct PendingKey {
+    priv epoch: u64
+    priv op: KeyOp
+}
+
+priv struct Adoption {
+    priv id: u64
+    priv way: api.Way
+    priv who: api.Identity
 }
 
 priv enum Work {
@@ -136,6 +159,7 @@ priv enum Work {
     Search(api.Way, str)
     Read(api.Way, str)
     Picture(str, str, str)
+    Key(KeyOp)
 }
 
 pub struct Job {
@@ -147,7 +171,10 @@ pub struct Job {
 
 priv enum Answer {
     Loaded(Option<library.Library>)
-    Resumed(Option<api.Way>)
+    Resumed(Option<api.Way>, bool)
+    KeyRead(Option<api.Way>, bool)
+    KeyWrote(u64, bool)
+    KeyDeleted(u64)
     Looked(bool)
     Login(ntn.Ntn, ntn.Login)
     Connected(Result<(api.Way, api.Identity), api.Error>)
@@ -179,6 +206,28 @@ priv fn Notion.push(mut n: Notion, move work: Work) {
     n.jobs.push(Job { epoch: n.epoch, work, workspace: n.library.workspace.clone(), owner: n.library.owner.clone() })
 }
 
+@inline(never)
+priv fn Notion.push_key_job(mut n: Notion, epoch: u64, move op: KeyOp) {
+    n.key_busy = true
+    n.jobs.push(Job { epoch, work: .Key(move op), workspace: n.library.workspace.clone(), owner: n.library.owner.clone() })
+}
+
+@inline(never)
+priv fn Notion.push_key(mut n: Notion, move op: KeyOp) {
+    let epoch = n.epoch
+    if n.key_busy {
+        n.key_queue.push(PendingKey { epoch, op: move op })
+        return
+    }
+    n.push_key_job(epoch, move op)
+}
+
+priv fn Notion.next_key(mut n: Notion) {
+    if n.key_busy || n.key_queue.is_empty() { return }
+    let PendingKey { epoch, op } = n.key_queue.remove(0) catch { std.NotFound {} => return }
+    n.push_key_job(epoch, move op)
+}
+
 pub fn Notion.start(mut n: Notion, on: bool) {
     if n.epoch > 0 || n.headless { return }
     n.epoch = 1
@@ -204,8 +253,13 @@ priv fn Notion.resume(mut n: Notion) {
         return
     }
     n.st.status = .Connecting
-    let pin: Option<str> = if n.library.pinned { .Some(n.library.workspace.clone()) } else { .None }
-    n.push(.Resume(n.root.clone(), n.library.ntn, pin))
+    if n.library.ntn {
+        n.push_key(.Delete(0))
+        let pin: Option<str> = if n.library.pinned { .Some(n.library.workspace.clone()) } else { .None }
+        n.push(.Resume(n.root.clone(), true, pin))
+    } else {
+        n.push_key(.Read(n.root.clone(), n.library.name.clone()))
+    }
 }
 
 priv fn Notion.end_login(mut n: Notion) needs { std.sys.Fs } {
@@ -218,7 +272,8 @@ priv fn Notion.advance(mut n: Notion) needs { std.sys.Fs } {
     n.end_login()
     n.epoch += 1
     n.revision += 1
-    n.jobs.retain { j => j.work is .Look }
+    n.adoption = .None
+    n.jobs.retain { j => j.work is .Look || j.work is .Key(_) }
 }
 
 pub fn Notion.follow(mut n: Notion, on: bool) -> bool needs { std.sys.Fs } {
@@ -447,6 +502,7 @@ pub fn Notion.disconnect(mut n: Notion) needs { std.sys.Fs } {
     n.library = library.Library.new()
     n.forget = true
     std.sys.Fs.remove_tree(n.root) ?? ()
+    n.push_key(.Delete(0))
 }
 
 pub fn Notion.forget_recents(mut n: Notion, mut recents: Vec<str>) {
@@ -566,27 +622,93 @@ priv fn load(path: str) -> Option<library.Library> needs { std.sys.Fs } {
 }
 
 priv fn resume_way(root: str, by_ntn: bool, pin: Option<str>) -> Option<api.Way>
-    needs { std.sys.Fs, ntn.Program } {
-    if by_ntn {
-        let program = ntn.Program.find()?
-        program.workspace = pin.clone()
-        return .Some(.Ntn(program))
-    }
+    needs { ntn.Program } {
+    let _ = root
+    if !by_ntn { return .None }
+    let program = ntn.Program.find()?
+    program.workspace = pin.clone()
+    .Some(.Ntn(program))
+}
+
+priv fn read_old_token(root: str) -> Option<str> needs { std.sys.Fs } {
     let path = std.path.join(root, "token")
     let fd = (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)).ok()?
     defer std.sys.close_quiet(move fd)
     let stat = (try std.sys.Fs.stat_fd(fd)).ok()?
     if !(stat.kind is .File) || stat.mode & 63 != 0 { return .None }
     let bytes = (try std.sys.Fs.read_exact_at(fd, 0, stat.len)).ok()?
-    .Some(.Token((try std.text.from_utf8(bytes)).ok()?))
+    .Some((try std.text.from_utf8(bytes)).ok()?)
 }
 
-pub fn run(move job: Job, mut out: Vec<Landed>) needs { std.sys.Fs, api.Transport, ntn.Program } {
+priv fn drop_old_token(root: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(std.path.join(root, "token")) ?? ()
+}
+
+priv fn key_read(root: str, account: str) -> (Option<api.Way>, bool)
+    needs { std.sys.Fs, secrets.Store } {
+    if std.sys.Fs.exists(std.path.join(root, "token")) ?? false {
+        if read_old_token(root) is .Some(token) {
+            let bytes = std.bytes.of_str(token)
+            let wrote = (try secrets.Store.write(SERVICE, account, bytes.view_of())).is_ok()
+            let kept = if wrote {
+                match (try secrets.Store.read(SERVICE)) {
+                    .Ok(.Some(found)) => found.secret.view_of().eq(bytes.view_of()),
+                    _ => false,
+                }
+            } else { false }
+            if !kept { forget_key() }
+            drop_old_token(root)
+            return (.Some(.Token(token)), kept)
+        }
+        drop_old_token(root)
+    }
+    let way: Option<api.Way> = .None
+    match (try secrets.Store.read(SERVICE)) {
+        .Ok(.Some(found)) => match (try std.text.from_utf8(found.secret)) {
+            .Ok(token) => way = .Some(.Token(token)),
+            .Err(std.Malformed { .. }) => {}
+        }
+        .Err(_) => {}
+        .Ok(.None) => {}
+    }
+    let kept = way.is_some()
+    (way, kept)
+}
+
+priv fn key_write(account: str, token: str) -> bool needs { secrets.Store } {
+    let bytes = std.bytes.of_str(token)
+    (try secrets.Store.write(SERVICE, account, bytes.view_of())).is_ok()
+}
+
+priv fn forget_key() needs { secrets.Store } {
+    match (try secrets.Store.delete(SERVICE)) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+}
+
+priv fn key_delete() needs { secrets.Store } {
+    forget_key()
+}
+
+pub fn run(move job: Job, mut out: Vec<Landed>) needs { std.sys.Fs, api.Transport, ntn.Program, secrets.Store } {
     let Job { epoch, work, workspace, owner } = move job
     let client = api.Api.new()
     let answer: Answer = match move work {
         .Load(path) => .Loaded(load(path)),
-        .Resume(root, by_ntn, workspace) => .Resumed(resume_way(root, by_ntn, workspace)),
+        .Resume(root, by_ntn, workspace) => {
+            let way = resume_way(root, by_ntn, workspace)
+            let kept = way.is_some()
+            .Resumed(way, kept)
+        },
+        .Key(op) => match move op {
+            .Read(root, account) => {
+                let (way, kept) = key_read(root, account)
+                .KeyRead(way, kept)
+            }
+            .Write(id, account, token) => .KeyWrote(id, key_write(account, token)),
+            .Delete(id) => { key_delete(); .KeyDeleted(id) }
+        },
         .Look => .Looked(ntn.find().is_some()),
         .Connect(token) => {
             let way = api.Way.Token(token)
@@ -634,18 +756,6 @@ priv fn make_private(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-priv fn keep(root: str, token: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    make_private(root)?
-    let file = std.sys.AtomicFile.create(std.path.join(root, "token"), 384)?
-    file.write_all(token) catch {
-        e => {
-            std.sys.AtomicFile.abort(move file)
-            fail e
-        },
-    }
-    std.sys.AtomicFile.commit(move file)?
-}
-
 priv fn save_library(n: Notion) needs { std.sys.Fs } {
     if n.library.workspace.is_empty() { return }
     if (try make_private(n.root)).is_ok() {
@@ -653,7 +763,7 @@ priv fn save_library(n: Notion) needs { std.sys.Fs } {
     }
 }
 
-priv fn Notion.adopt(mut n: Notion, move way: api.Way, move who: api.Identity)
+priv fn Notion.accept(mut n: Notion, move way: api.Way, move who: api.Identity)
     needs { std.sys.Fs } fails { api.Error } {
     if !n.library.belongs_to(who) {
         n.revision += 1
@@ -666,19 +776,28 @@ priv fn Notion.adopt(mut n: Notion, move way: api.Way, move who: api.Identity)
         }
         n.forget = true
     }
-    n.st.kept = match way {
-        .Token(token) => (try keep(n.root, token)).is_ok(),
+    n.adopt_serial += 1
+    let id = n.adopt_serial
+    match way {
+        .Token(token) => n.push_key(.Write(id, who.name.clone(), token.clone())),
         .Ntn(_) => {
+            n.push_key(.Delete(id))
             std.sys.Fs.remove(std.path.join(n.root, "token")) ?? ()
-            true
-        },
+        }
     }
+    n.adoption = .Some(Adoption { id, way, who })
+}
+
+priv fn Notion.commit_adopt(mut n: Notion, kept_token: bool) needs { std.sys.Fs } {
+    let .Some(adoption) = std.mem.take(mut n.adoption) else { return }
+    let Adoption { way, who } = adoption
     n.library.workspace = who.workspace
     n.library.name = who.name
     n.library.owner = who.owner
     n.library.ntn = way is .Ntn(_)
     n.library.pinned = way is .Ntn(program) && program.workspace.is_some()
     n.st.status = .On
+    n.st.kept = if way is .Token(_) { kept_token } else { true }
     if way is .Ntn(program) {
         let connected = program.clone()
         connected.pending = .None
@@ -809,25 +928,68 @@ priv fn Notion.downloaded(mut n: Notion, id: str, move entry: library.Entry, tex
 }
 
 pub fn Notion.land(mut n: Notion, move landed: Landed) needs { std.sys.Fs } {
-    if landed.answer is .Looked(has) {
+    let Landed { epoch, answer } = move landed
+    if answer is .Looked(has) {
         if n.has_ntn != has { n.revision += 1 }
         n.has_ntn = has
         return
     }
+    if answer is .KeyRead(_, _) | .KeyWrote(_, _) | .KeyDeleted(_) {
+        match move answer {
+            .KeyRead(way, kept) => {
+                n.key_busy = false
+                if epoch == n.epoch {
+                    n.revision += 1
+                    n.st.status = if way.is_some() { .On } else { .Expired }
+                    if way.is_none() && n.library.ntn { n.st.problem = .Some(NO_NTN) }
+                    n.st.trying_ntn = n.library.ntn
+                    n.st.kept = kept
+                    n.st.way = way
+                    n.list()
+                }
+                n.next_key()
+            }
+            .KeyWrote(id, kept) => {
+                n.key_busy = false
+                if epoch == n.epoch {
+                    if n.adoption is .Some(adoption) && adoption.id == id && adoption.way is .Token(_) {
+                        n.revision += 1
+                        n.commit_adopt(kept)
+                    }
+                } else if n.adoption.is_none() && n.key_queue.is_empty() && n.library.ntn {
+                    n.push_key(.Delete(0))
+                }
+                n.next_key()
+            }
+            .KeyDeleted(id) => {
+                n.key_busy = false
+                if epoch == n.epoch {
+                    if n.adoption is .Some(adoption) && adoption.id == id && adoption.way is .Ntn(_) {
+                        n.revision += 1
+                        n.commit_adopt(true)
+                    }
+                }
+                n.next_key()
+            }
+            _ => {}
+        }
+        return
+    }
     // The loop is the sole writer. Validate before changing either the files or the library.
-    if landed.epoch != n.epoch || landed.answer is .Loaded(.None) { return }
+    if epoch != n.epoch || answer is .Loaded(.None) { return }
     n.revision += 1
-    match move landed.answer {
+    match move answer {
         .Looked(_) | .Loaded(.None) => (),
+        .KeyRead(_, _) | .KeyWrote(_, _) | .KeyDeleted(_) => (),
         .Loaded(.Some(lib)) => {
             n.library = lib
             n.resume()
         },
-        .Resumed(way) => {
+        .Resumed(way, kept) => {
             n.st.status = if way.is_some() { .On } else { .Expired }
             if way.is_none() && n.library.ntn { n.st.problem = .Some(NO_NTN) }
             n.st.trying_ntn = n.library.ntn
-            n.st.kept = way.is_some()
+            n.st.kept = kept
             n.st.way = way
             n.list()
         },
@@ -841,7 +1003,7 @@ pub fn Notion.land(mut n: Notion, move landed: Landed) needs { std.sys.Fs } {
             if n.st.login.is_some() { n.revision += 1 }
             n.st.login = .None
             let done: Result<(), api.Error> = match move result {
-                .Ok(pair) => try n.adopt(move pair.0, move pair.1),
+                .Ok(pair) => try n.accept(move pair.0, move pair.1),
                 .Err(e) => .Err(e),
             }
             if done is .Err(e) {
