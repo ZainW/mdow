@@ -16,6 +16,8 @@ pub struct Ctx {
     pub copied: Option<u64>
     /// The `<details>` the reader opened or closed.
     pub toggled: view Set<u64>
+    /// The one that's closing with less motion, and how much of what it held still shows.
+    pub folding: Option<(u64, f32)>
     pub diagrams: view Vec<reader.diagram.Laid>
     /// The picture in this row that's open large.
     pub zoomed: Option<u64>
@@ -267,6 +269,7 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
                 let folds = ui.Box { w: .Fixed(width), pad: ui.Insets { left: indent, top: st.block_spacing() } }
                 // It opens at once, and fades out over what comes up in its place.
                 let seen = v.spring("open", if shown { 1.0 } else { 0.0 }, FOLDS)
+                if c.folding is .Some((at, left)) && at == id { seen = left }
                 if shown {
                     v.col("body", folds) { mut v => blocks(c, mut pen, mut n, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v) }
                 } else if seen > 0.0 {

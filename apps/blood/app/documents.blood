@@ -330,6 +330,8 @@ pub fn App.open_split_of(mut s: App, path: str) needs { std.sys.Fs } {
 
 /// Opens or closes the `<details>` numbered `id` in pane `pane`'s document.
 pub fn App.toggle_details(mut s: App, pane: u64, id: u64) {
+    s.folded = .Some((pane, id))
+    s.fold_wanes.begin()
     let version = s.id()
     let _ = s.pane_mut(pane) { mut p =>
         let _ = p.doc_mut { mut d =>

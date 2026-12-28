@@ -358,6 +358,9 @@ priv fn nanos(secs: f64) -> u64 { if secs > 0.0 { (secs * 1.0e9).to_u64() } else
 pub fn Rows.moving(l: kit.Rows) -> bool { l.ease is .Some(_) }
 
 /// How much of a cubic Bezier from (0, 0) to (1, 1) is done at `x` of its time.
+/// `x` of the way through, eased in and out: CSS's `ease-in-out`.
+pub fn ease_in_out(x: f64) -> f64 { if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { bezier(x, 0.42, 0.0, 0.58, 1.0) } }
+
 fn bezier(x: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
     let lo: f64 = 0.0
     let hi: f64 = 1.0

@@ -44,6 +44,8 @@ pub struct Page {
     /// Find's matches in this pane, none while it's closed or on another, and the current one.
     pub matches: view Vec<Match>
     pub current: Option<u64> = .None
+    /// With less motion: the `<details>` that's closing, and how much of what it held still shows.
+    pub folding: Option<(u64, f32)> = .None
     /// The code block whose Copy button says it was copied.
     pub copied: Option<u64> = .None
     /// The picture open large, by row and index: its place in the page stays empty.

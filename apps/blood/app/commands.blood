@@ -199,13 +199,14 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             let place = s.tabs[ti].panes[0].list.anchors(1)
             for a in place { s.tabs[ti].panes[0].list.scroll_to_anchor(a) }
             s.gone_split = .None
+            s.split_wanes = Wane {}
             if s.tabs[ti].panes.len() > 1 {
                 let focus = s.tabs[ti].focus
                 let split = s.tabs[ti].split
                 let stayed = s.tabs[ti].panes[0].id
                 s.tabs[ti].panes.truncate(2)
                 let other = s.tabs[ti].panes.pop() ?? Pane { id }
-                if was is .Some(list) { s.gone_split = .Some(GoneSplit { stayed, list: move list, other: move other, split, focus, until: s.clock + 0.6 }) }
+                if was is .Some(list) { s.split_wanes.begin(); s.gone_split = .Some(GoneSplit { stayed, list: move list, other: move other, split, focus, until: s.clock + 0.6 }) }
                 s.tabs[ti].focus = 0
             } else {
                 let pane = Pane { id, notion_title: s.here().notion_title.clone() }

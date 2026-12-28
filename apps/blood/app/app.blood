@@ -60,6 +60,28 @@ pub struct GoneTab {
     until: f64
 }
 
+/// Something fading out with less motion, where the toolkit's springs stand still: Rune's `REDUCED_FADE`.
+@derive(Copy)
+pub struct Wane {
+    /// How much of it still shows.
+    pub seen: f32 = 0.0
+    on: bool = false
+    since: Option<f64> = .None
+}
+
+fn Wane.begin(mut w: Wane) { w = Wane { seen: 1.0, on: true } }
+
+/// As it stands at `now`, its first frame a step on already. Whether that's another look.
+fn Wane.step(mut w: Wane, now: f64) -> bool {
+    if !w.on { return false }
+    let since = w.since ?? now - 1.0 / 60.0
+    w.since = .Some(since)
+    let x = (now - since) / 0.18
+    w.seen = (1.0 - kit.ease_in_out(x)).to_f32()
+    w.on = x < 1.0
+    true
+}
+
 /// The two halves of a Split View that has closed, still fading out under the page.
 pub struct GoneSplit {
     /// The pane that stayed, how its half was scrolled, and the one that went.
@@ -242,6 +264,13 @@ pub struct App {
     /// Tabs that have just closed, by where they were.
     pub gone_tabs: Vec<GoneTab> = []
     pub gone_split: Option<GoneSplit> = .None
+    /// With less motion: a closed Split View, the companion as it goes, and the `<details>` closed last.
+    pub split_wanes: Wane = Wane {}
+    pub aside_wanes: Wane = Wane {}
+    pub fold_wanes: Wane = Wane {}
+    pub folded: Option<(u64, u64)> = .None
+    aside_was: bool = false
+    cut_was: bool = false
     /// What had the keyboard before the menu or sheet that's open.
     held: Held = Held {}
     pub prefs: data.prefs.Prefs
@@ -523,6 +552,14 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     if s.toasts.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
     s.gone_tabs.retain { t => t.until > now }
     for t in s.gone_tabs { tx.wake_at(t.until) }
+    let aside = mdow.frame.companion_shown(s)
+    // What the keys do is done at once.
+    if s.aside_was && !aside && s.cut == s.cut_was { s.aside_wanes.begin() }
+    s.aside_was = aside
+    s.cut_was = s.cut
+    if g.reduced_motion {
+        for busy in [s.split_wanes.step(now), s.aside_wanes.step(now), s.fold_wanes.step(now)] { changed = changed || busy }
+    }
     if s.picture_stays is .Some(at) { if at <= now { s.picture_stays = .None; changed = true } else { tx.wake_at(at) } }
     let split_until: Option<f64> = if s.gone_split is .Some(h) { .Some(h.until) } else { .None }
     if split_until is .Some(at) { if at <= now { s.gone_split = .None } else { tx.wake_at(at) } }

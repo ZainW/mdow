@@ -42,7 +42,7 @@ pub fn companion_max_width(s: mdow.App) -> f32 {
     std.f32.round(std.num.clamp(s.window_width - sidebar - companion.MIN_CARD, companion.MIN_WIDTH, companion.MAX_WIDTH))
 }
 
-priv fn companion_shown(s: mdow.App) -> bool { s.companion.open && !(s.themes.is_some() && s.companion_hides_sidebar()) }
+fn companion_shown(s: mdow.App) -> bool { s.companion.open && !(s.themes.is_some() && s.companion_hides_sidebar()) }
 
 /// The card's width in a window `w` wide.
 fn card_width(s: mdow.App, w: f32) -> f32 {
@@ -340,9 +340,9 @@ pub fn drawn(g: mdow.Shared, mut s: mdow.App) -> bool {
 
 /// The look of what is `open` of the way in. Never wholly clear while it's wanted: the toolkit
 /// gives nothing unseen the keyboard, and a field is typed in from its first frame. With less
-/// motion the number is there at once, and the toolkit fades it by itself.
+/// motion the number is there at once, and the toolkit fades it in by itself.
 priv fn coming(g: mdow.Shared, mut v: ui.View<mdow.Msg>, open: f32) -> ui.StyleId {
-    if g.reduced_motion { return v.style(fading(false)) }
+    if g.reduced_motion { return v.style(ENTERS) }
     v.style(ui.Style { opacity: std.num.max<f32>(open, 0.01) })
 }
 
@@ -388,8 +388,9 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
             card(g, s, p, pal, ui.Size { w: width, h: std.num.max(size.h - HEADER - GUTTER, 0.0) }, mut v)
         }
     }
-    if (with || aside > 0.0) && !v.unasked("aside") {
-        let fade = coming(g, mut v, aside)
+    let wanes = g.reduced_motion && !with && s.aside_wanes.seen > 0.0
+    if (with || aside > 0.0 || wanes) && !v.unasked("aside") {
+        let fade = if wanes { v.style(ui.Style { opacity: s.aside_wanes.seen }) } else { coming(g, mut v, aside) }
         v.row("aside", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
             v.stack("companion-slot", ui.Box { w: .Fixed(companion_width(s)), h: .Fill, style: fade }) { mut v =>
                 mdow.companion_view.panel(g, s, p, mut v)
@@ -418,7 +419,10 @@ priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
             let seen = v.spring("halves", if two { 1.0 } else { 0.0 }, ui.motion.SETTLE)
             let halves = if g.reduced_motion { v.style(ENTERS) } else { v.style(ui.Style { opacity: std.num.max<f32>(seen, 0.01) }) }
             if !two {
-                if s.gone_split is .Some(h) && h.stayed == tab.panes[0].id && seen > 0.0 { gone_halves(g, s, h, size, p, halves, mut v) }
+                let left = if g.reduced_motion { s.split_wanes.seen } else { seen }
+                if s.gone_split is .Some(h) && h.stayed == tab.panes[0].id && left > 0.0 {
+                    gone_halves(g, s, h, size, p, v.style(ui.Style { opacity: left }), mut v)
+                }
                 pane(g, s, 0, size, p, pal, mut v)
             } else {
                 let limits = kit.split_limits(size.w, PANE_MIN, PANE_MIN)
@@ -476,6 +480,7 @@ priv fn page(g: mdow.Shared, s: mdow.App, here: mdow.Pane, list: kit.Rows, id: u
         list, selection: s.selection, media: s.media, tips: s.tips
         matches: matches(s, id, none)
         current: if s.find is .Some(f) && f.pane == id { f.current } else { .None }
+        folding: if g.reduced_motion && s.folded is .Some((at, fold)) && at == id && s.fold_wanes.seen > 0.0 { .Some((fold, s.fold_wanes.seen)) } else { .None }
         copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }
         zoomed: if s.zoomed is .Some(z) && z.pane == id && !(g.reduced_motion && s.picture_stays.is_some()) { .Some((z.row, z.index)) } else { .None }
     }
