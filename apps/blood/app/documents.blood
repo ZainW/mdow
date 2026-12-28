@@ -241,7 +241,7 @@ pub fn App.close_tab(mut s: App, g: Shared, i: u64, mut tx: Tx) {
     } else {
         let face: kit.TabFace = if i == s.active { .Front } else if s.tab_drag.width_lock.is_some() { .Under } else { .Plain }
         let item = kit.TabItem { gone: .Some(face), ..mdow.frame.tab_item(g, s.tabs[i]) }
-        for g in mut s.gone_tabs { if g.at > i { g.at -= 1 } }
+        for t in mut s.gone_tabs { if t.at > i { t.at -= 1 } }
         // Drawn in the order they stood.
         let place = s.gone_tabs.find_index({ g => g.at >= i }) ?? s.gone_tabs.len()
         let _ = try s.gone_tabs.insert(place, GoneTab { item: move item, at: i, until: s.clock + 0.6 })

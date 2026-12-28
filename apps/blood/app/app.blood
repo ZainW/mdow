@@ -545,6 +545,11 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     if s.tip_due is .Some(at) {
         if now >= at { s.tip_due = .None; changed = true } else { tx.wake_at(at) }
     }
+    if s.popup.take() is .Some(popup) {
+        if popup.menu.turn(nanoseconds(now)) { changed = true }
+        if popup.menu.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
+        s.popup = .Some(move popup)
+    }
     // A message waits for the window to be looked at.
     s.watched = s.focused || g.headless
     s.toasts.apply(.Page { visible: s.watched, now: nanoseconds(now) })

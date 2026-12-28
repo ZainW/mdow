@@ -133,14 +133,6 @@ pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Wor
     }
 }
 
-/// When something wants the next frame.
-pub fn Rig.due(r: Rig) -> Option<u64> {
-    let due = r.scene.next_deadline_ns()
-    if r.scene.wants_frame_now() { due = .Some(r.now + FRAME) }
-    if r.wake is .Some(at) && (due.is_none() || at < (due ?? 0)) { due = .Some(at) }
-    due
-}
-
 /// Routes one input through the window.
 pub fn Rig.input(mut r: Rig, move ev: ui.Input, button: ui.Button = ui.Button.Left, repeat: bool = false) needs { std.sys.Fs } {
     let (router, next) = r.scene.begin_routing(ev, button, repeat)
