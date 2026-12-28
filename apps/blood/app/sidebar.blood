@@ -438,15 +438,9 @@ priv fn tabs(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
                 .Search => kit.icons.SEARCH
             }
             let on = mode == s.prefs.sidebar_mode
-            // Under the pointer it eases from one look to the other too, and so does its icon. Only then are
-            // there springs: with one the sidebar is declared anew on every frame.
-            let to: f32 = if on { 1.0 } else { 0.0 }
-            let (lit, inked) = (to, to)
-            if s.mode_left is .Some((was, _)) {
-                let from: f32 = if was == mode { 1.0 } else { 0.0 }
-                lit = v.spring_from("lit-${tab_key(mode)}", from, to, TAB_LIT)
-                inked = v.spring_from("ink-${tab_key(mode)}", from, to, TAB_INK)
-            }
+            // Under the pointer it eases from one look to the other too, and so does its icon.
+            let lit = v.spring("lit-${tab_key(mode)}", if on { 1.0 } else { 0.0 }, TAB_LIT)
+            let inked = v.spring("ink-${tab_key(mode)}", if on { 1.0 } else { 0.0 }, TAB_INK)
             let g = p.on_chrome
             let st = v.style(ui.Style { hover_bg: .Some(kit.ease_colour(g.hover, g.lit, lit)), ..row_style(p, on) })
             let keys: Vec<RowKey> = [

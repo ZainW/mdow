@@ -271,9 +271,6 @@ pub struct App {
     pub folded: Option<(u64, u64)> = .None
     aside_was: bool = false
     cut_was: bool = false
-    /// The sidebar's tab as last seen, and the one before it until the change has been eased.
-    mode_was: Option<data.prefs.SidebarMode> = .None
-    pub mode_left: Option<(data.prefs.SidebarMode, f64)> = .None
     /// What had the keyboard before the menu or sheet that's open.
     held: Held = Held {}
     pub prefs: data.prefs.Prefs
@@ -567,9 +564,6 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     if s.aside_was && !aside && s.cut == s.cut_was { s.aside_wanes.begin() }
     s.aside_was = aside
     s.cut_was = s.cut
-    let mode = s.prefs.sidebar_mode
-    if std.mem.replace(mut s.mode_was, .Some(mode)) is .Some(was) && was != mode { s.mode_left = .Some((was, now + 0.6)) }
-    if s.mode_left is .Some((_, until)) { if until <= now { s.mode_left = .None } else { tx.wake_at(until) } }
     if g.reduced_motion {
         for busy in [s.split_wanes.step(now), s.aside_wanes.step(now), s.fold_wanes.step(now), s.companion_panel.wanes.step(now)] { changed = changed || busy }
     }
