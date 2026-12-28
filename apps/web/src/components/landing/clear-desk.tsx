@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import { SYSTEMS } from '~/lib/download-links'
-import type { ReleaseInfo } from '~/lib/github-releases'
+import type { ReleaseInfo } from '~/lib/latest-release'
 import { Download } from './download'
 
 const STAMPS = ['Read', 'Noted', 'Filed', 'Read twice', 'Understood', 'No']
 const MOST_STAMPS = 12
 
 /** Clicking anywhere on it leaves a stamp. */
-export function ClearDesk({ release }: { release: ReleaseInfo | null }) {
+export function ClearDesk({ release }: { release: ReleaseInfo }) {
   const [stamps, setStamps] = useState([{ n: 0, x: 62, y: 20, r: -12 }])
   return (
     <section

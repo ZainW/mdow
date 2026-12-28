@@ -16,7 +16,7 @@ use super::events::basename;
 use super::logic::display_path;
 use super::types::*;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Stdio};
@@ -49,11 +49,15 @@ pub fn unroute(session: &str) {
     ROUTES.lock().unwrap_or_else(|e| e.into_inner()).remove(session);
 }
 
-/// Sends `event` to the session's window; false when no window owns it.
-pub(super) fn deliver(session: &str, event: Event) -> bool {
+/// What waits for a prompt's end, on a thread of its own.
+pub type End = Box<dyn FnOnce() -> Result<Value, String> + Send>;
+
+/// Sends `event`, about the prompt numbered `turn`, to the session's window; false when no window
+/// owns it.
+pub(super) fn deliver(session: &str, turn: u64, event: Event) -> bool {
     let route = ROUTES.lock().unwrap_or_else(|e| e.into_inner()).get(session).cloned();
     let Some((tx, waker)) = route else { return false };
-    let sent = tx.send(super::service::Cmd::Acp(event)).is_ok();
+    let sent = tx.send(super::service::Cmd::Acp { turn, event }).is_ok();
     if sent {
         waker();
     }
@@ -152,8 +156,9 @@ struct State {
     errors: String,
     /// Bumped per launch, so a stale reader's exit doesn't end a newer process's requests.
     generation: u64,
-    /// The sessions this process started: a relaunched agent knows none of the old ones.
-    sessions: HashSet<String>,
+    /// The sessions this process started, each with its last prompt's number: a relaunched agent
+    /// knows none of the old ones.
+    sessions: HashMap<String, u64>,
 }
 
 pub struct Client {
@@ -223,15 +228,36 @@ impl Client {
         if method == "session/new"
             && let Some(id) = reply.get("sessionId").and_then(Value::as_str)
         {
-            self.lock().sessions.insert(id.to_string());
+            self.lock().sessions.insert(id.to_string(), 0);
         }
         Ok(reply)
+    }
+
+    /// Asks a session something, as its prompt numbered `turn`: what the agent says of it comes
+    /// with that number. Returns once it's asked.
+    pub fn prompt(&self, session: &str, turn: u64, text: &str) -> Result<End, String> {
+        match self.agent {
+            Agent::Claude => return super::claude::prompt(session, turn, text),
+            Agent::Codex => return super::codex::prompt(session, turn, text),
+            _ => {}
+        }
+        if let Some(last) = self.lock().sessions.get_mut(session) {
+            *last = turn;
+        }
+        let params = json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]});
+        let (rx, agent) = (self.post("session/prompt", params)?, self.agent);
+        Ok(Box::new(move || wait(&rx, agent, true)))
+    }
+
+    /// The number of the last prompt of a session.
+    fn turn(&self, session: &str) -> u64 {
+        self.lock().sessions.get(session).copied().unwrap_or(0)
     }
 
     /// Whether the running process started this session.
     fn has_session(&self, session: &str) -> bool {
         let s = self.lock();
-        s.stdin.is_some() && s.sessions.contains(session)
+        s.stdin.is_some() && s.sessions.contains_key(session)
     }
 
     pub fn notify(&self, method: &str, params: Value) {
@@ -280,6 +306,11 @@ impl Client {
     }
 
     fn send(&self, method: &str, params: Value) -> Result<Value, String> {
+        wait(&self.post(method, params)?, self.agent, false)
+    }
+
+    /// Sends a request, and gives where its reply comes.
+    fn post(&self, method: &str, params: Value) -> Result<Receiver<Result<Value, String>>, String> {
         let (tx, rx) = channel();
         let id = {
             let mut s = self.lock();
@@ -292,7 +323,7 @@ impl Client {
             id
         };
         self.write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        wait(&rx, self.agent, method == "session/prompt")
+        Ok(rx)
     }
 
     fn write(&self, message: &Value) {
@@ -425,7 +456,7 @@ impl Client {
                 if let (Some(session), Some(update)) =
                     (session, params.and_then(|p| p.get("update")))
                 {
-                    deliver(session, Event::Update(update.clone()));
+                    deliver(session, self.turn(session), Event::Update(update.clone()));
                 }
             }
             _ => {}
@@ -446,14 +477,21 @@ impl Client {
             .cloned()
             .unwrap_or_default();
         let session = params.and_then(|p| p.get("sessionId")).and_then(Value::as_str).unwrap_or("");
-        decide(self.agent, session, id, call, options);
+        decide(self.agent, session, self.turn(session), id, call, options);
     }
 }
 
 /// Answers a permission request by the tool's kind: reads and searches run, edits go to the
 /// session's window for review, and the rest is declined and shown in the chat. Only the kind
 /// counts: a delete, a move or an edit outside the folder carries a diff too, and is declined.
-pub(super) fn decide(agent: Agent, session: &str, id: Value, call: Value, options: Vec<Value>) {
+pub(super) fn decide(
+    agent: Agent,
+    session: &str,
+    turn: u64,
+    id: Value,
+    call: Value,
+    options: Vec<Value>,
+) {
     let client = client(agent);
     let kind = call.get("kind").and_then(Value::as_str).unwrap_or("other");
     if agents::allows(kind) {
@@ -464,6 +502,7 @@ pub(super) fn decide(agent: Agent, session: &str, id: Value, call: Value, option
     if reviewable
         && deliver(
             session,
+            turn,
             Event::Permission { id: id.clone(), call: call.clone(), options: options.clone() },
         )
     {
@@ -471,7 +510,8 @@ pub(super) fn decide(agent: Agent, session: &str, id: Value, call: Value, option
     }
     client.respond(id, &options, false);
     // Shown in the chat, so it's clear what the agent wanted and didn't get.
-    deliver(session, Event::Update(json!({"sessionUpdate": "mdow_declined", "toolCall": call})));
+    let declined = json!({"sessionUpdate": "mdow_declined", "toolCall": call});
+    deliver(session, turn, Event::Update(declined));
 }
 
 pub fn explain(agent: Agent, message: &str) -> String {

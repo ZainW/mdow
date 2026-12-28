@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 /// The tools a session has: reading, searching, and edits (each one reviewed).
@@ -44,6 +44,8 @@ struct State {
     waiting: HashMap<String, Sender<Result<Value, String>>>,
     /// The prompt waiting on its result.
     turn: Option<Sender<Result<Value, String>>>,
+    /// The last prompt's number.
+    number: u64,
     cancelled: bool,
     /// Stopped turns whose result hasn't come yet. Claude Code answers messages in order, so
     /// the next results, and what streams before them, belong to those turns, not the new one.
@@ -75,8 +77,17 @@ fn sessions() -> MutexGuard<'static, HashMap<String, Arc<Session>>> {
 }
 
 fn session(params: &Value) -> Result<Arc<Session>, String> {
-    let id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    find(params.get("sessionId").and_then(Value::as_str).unwrap_or(""))
+}
+
+fn find(id: &str) -> Result<Arc<Session>, String> {
     sessions().get(id).cloned().ok_or_else(|| "This chat with Claude has ended.".to_string())
+}
+
+/// [`super::acp::Client::prompt`], answered by Claude Code.
+pub fn prompt(session: &str, turn: u64, text: &str) -> Result<acp::End, String> {
+    let rx = find(session)?.prompt(turn, text)?;
+    Ok(Box::new(move || acp::wait(&rx, Agent::Claude, true)))
 }
 
 /// An ACP request, answered by Claude Code.
@@ -87,14 +98,6 @@ pub fn request(method: &str, params: &Value) -> Result<Value, String> {
             params.get("cwd").and_then(Value::as_str).unwrap_or("/"),
             params.pointer("/_meta/systemPrompt/append").and_then(Value::as_str).unwrap_or(""),
         ),
-        "session/prompt" => {
-            let text: Vec<&str> = params
-                .get("prompt")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect())
-                .unwrap_or_default();
-            session(params)?.prompt(&text.join("\n\n"))
-        }
         "session/set_model" => {
             let model = params.get("modelId").and_then(Value::as_str).unwrap_or("");
             session(params)?.set_model(model)
@@ -299,25 +302,26 @@ impl Session {
         acp::wait(&rx, Agent::Claude, false)
     }
 
-    /// Sends the user's message and waits for the turn's result.
-    fn prompt(&self, text: &str) -> Result<Value, String> {
+    /// Sends the user's message, and gives where the turn's result comes.
+    fn prompt(&self, turn: u64, text: &str) -> Result<Receiver<Result<Value, String>>, String> {
         let (tx, rx) = channel();
         if self.lock().stdin.is_none() {
             return Err("Claude Code stopped.".into());
         }
-        self.begin(tx);
+        self.begin(turn, tx);
         self.write(&json!({
             "type": "user",
             "message": {"role": "user", "content": text},
             "parent_tool_use_id": null,
             "session_id": self.id,
         }));
-        acp::wait(&rx, Agent::Claude, true)
+        Ok(rx)
     }
 
     /// Makes `tx` the turn's waiter. A stopped turn still running: its result isn't this one's.
-    fn begin(&self, tx: Sender<Result<Value, String>>) {
+    fn begin(&self, turn: u64, tx: Sender<Result<Value, String>>) {
         let mut st = self.lock();
+        st.number = turn;
         if st.turn.replace(tx).is_some() {
             st.stale += 1;
         }
@@ -396,7 +400,8 @@ impl Session {
     }
 
     fn update(&self, update: Value) {
-        acp::deliver(&self.id, Event::Update(update));
+        let turn = self.lock().number;
+        acp::deliver(&self.id, turn, Event::Update(update));
     }
 
     fn handle(&self, message: Value) {
@@ -591,7 +596,16 @@ impl Session {
         {
             call["content"] = json!([diff]);
         }
-        self.lock().asked.insert(request_id.clone(), (input, kind == "edit"));
+        let (stale, turn) = {
+            let mut st = self.lock();
+            st.asked.insert(request_id.clone(), (input, kind == "edit"));
+            (st.stale > 0, st.number)
+        };
+        // A stopped turn's: it would stand under the question that came after.
+        if stale {
+            self.answer(&request_id, false);
+            return;
+        }
         let options = vec![
             json!({"optionId": "allow", "kind": "allow_once", "name": "Allow"}),
             json!({"optionId": "reject", "kind": "reject_once", "name": "Reject"}),
@@ -599,6 +613,7 @@ impl Session {
         acp::decide(
             Agent::Claude,
             &self.id,
+            turn,
             json!({"session": self.id, "request": request_id}),
             call,
             options,
@@ -706,17 +721,29 @@ mod tests {
     fn a_stopped_turns_result_doesnt_end_the_next() {
         let s = Session { id: "t".into(), directory: "/".into(), state: Mutex::default() };
         let (old, old_rx) = channel();
-        s.begin(old);
+        s.begin(1, old);
         s.interrupt();
         // Sent again before the stopped turn's result came.
         let (new, new_rx) = channel();
-        s.begin(new);
+        s.begin(2, new);
         assert!(old_rx.recv().is_err(), "the stopped turn's waiter is let go");
         let stream = json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "late"}}});
         s.handle(stream);
         assert!(s.lock().streamed.is_empty(), "the stopped turn's words are dropped");
+        // So is an edit it asks for: declined at once, and shown under nothing.
+        let (tx, shown) = channel();
+        acp::route("t", tx, Arc::new(|| {}));
+        let edit = json!({"type": "control_request", "request_id": "r", "request": {"subtype": "can_use_tool", "tool_name": "Write", "tool_use_id": "w", "input": {"file_path": "/mdow-test.md", "content": "Hi"}}});
+        s.handle(edit.clone());
+        assert!(shown.try_recv().is_err() && s.lock().asked.is_empty());
         s.handle(json!({"type": "result", "subtype": "error_during_execution", "is_error": true}));
         assert!(new_rx.try_recv().is_err());
+        s.handle(edit);
+        assert!(matches!(
+            shown.try_recv(),
+            Ok(crate::companion::service::Cmd::Acp { turn: 2, .. })
+        ));
+        acp::unroute("t");
         s.handle(json!({"type": "result", "subtype": "success", "stop_reason": "end_turn"}));
         assert_eq!(new_rx.try_recv().unwrap().unwrap()["stopReason"], "end_turn");
     }

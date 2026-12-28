@@ -9,7 +9,7 @@ import { Memo } from '~/components/landing/memo'
 import { Receipt } from '~/components/landing/receipt'
 import { Ways } from '~/components/landing/ways'
 import { getReleases } from '~/lib/changelog'
-import { fetchLatestRelease } from '~/lib/github-releases'
+import { latestRelease } from '~/lib/latest-release'
 import {
   absoluteUrl,
   canonical,
@@ -21,11 +21,11 @@ import {
 } from '~/lib/seo'
 
 const loadHomeData = createServerFn({ method: 'GET' }).handler(async () => {
-  const release = await fetchLatestRelease()
+  const { release, confirmed } = await latestRelease()
 
   setResponseHeader(
     'Cache-Control',
-    release ? 'public, max-age=600, s-maxage=600' : 'public, max-age=30, s-maxage=30',
+    confirmed ? 'public, max-age=600, s-maxage=600' : 'public, max-age=30, s-maxage=30',
   )
 
   return { release, version: getReleases()[0]?.version }
@@ -52,7 +52,7 @@ export const Route = createFileRoute('/')({
             'A native, GPU-rendered markdown reader for macOS, Windows and Linux, with a companion that runs Claude Code, Codex, Cursor or OpenCode.',
           applicationCategory: 'UtilitiesApplication',
           operatingSystem: 'macOS, Windows, Linux',
-          softwareVersion: loaderData?.release?.version,
+          softwareVersion: loaderData?.release.version,
           downloadUrl: absoluteUrl('/download'),
           isAccessibleForFree: true,
           license: 'https://opensource.org/license/mit',

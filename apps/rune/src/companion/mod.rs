@@ -150,25 +150,9 @@ impl Companion {
             changed = true;
         }
         if let Some(h) = &self.handle {
-            let msgs: Vec<Msg> = h.rx.try_iter().collect();
-            for msg in msgs {
-                changed = true;
-                match msg {
-                    Msg::Update(u) => self.conversation.apply(u),
-                    Msg::Error(e) => self.conversation.error = Some(e),
-                    Msg::ReviewFailed { tool_call_id, permission_id } => {
-                        let status = if permission_id.is_some() {
-                            ChangeStatus::Pending
-                        } else {
-                            ChangeStatus::Failed
-                        };
-                        self.conversation.mark_reviewed(&tool_call_id, status, permission_id);
-                    }
-                    Msg::Session(shown) => {
-                        shown.apply(self.agent, &mut self.models);
-                        self.session_model = Some(shown);
-                    }
-                }
+            let msgs: Vec<(u64, Msg)> = h.rx.try_iter().collect();
+            for (epoch, msg) in msgs {
+                changed |= self.take(epoch, msg);
             }
         }
         let revision = service::revision();
@@ -202,6 +186,31 @@ impl Companion {
         changed |= self.copy.poll(tx.clock());
         self.tell(tx);
         changed
+    }
+
+    /// Folds in one report about the chat as it was at `epoch`. What was on its way when the user
+    /// stopped a reply or started over belongs to nothing shown now, and is dropped.
+    fn take(&mut self, epoch: u64, msg: Msg) -> bool {
+        if epoch != self.epoch() && !matches!(msg, Msg::Session(_)) {
+            return false;
+        }
+        match msg {
+            Msg::Update(u) => self.conversation.apply(u),
+            Msg::Error(e) => self.conversation.error = Some(e),
+            Msg::ReviewFailed { tool_call_id, permission_id } => {
+                let status = if permission_id.is_some() {
+                    ChangeStatus::Pending
+                } else {
+                    ChangeStatus::Failed
+                };
+                self.conversation.mark_reviewed(&tool_call_id, status, permission_id);
+            }
+            Msg::Session(shown) => {
+                shown.apply(self.agent, &mut self.models);
+                self.session_model = Some(shown);
+            }
+        }
+        true
     }
 
     fn tell(&mut self, tx: &mut Tx) {
@@ -329,7 +338,7 @@ impl Companion {
         }
         self.conversation.begin_request();
         let Some(h) = &self.handle else { return };
-        let epoch = h.epoch.load(Ordering::SeqCst);
+        let epoch = self.epoch();
         h.send(Cmd::Send {
             agent: self.agent,
             text: trimmed.to_string(),
@@ -340,16 +349,19 @@ impl Companion {
         });
     }
 
-    fn bump_epoch(&self) {
-        if let Some(h) = &self.handle {
-            h.epoch.fetch_add(1, Ordering::SeqCst);
-        }
+    fn epoch(&self) -> u64 {
+        self.handle.as_ref().map_or(0, |h| h.epoch.load(Ordering::SeqCst))
+    }
+
+    /// Nothing sent so far is waited for any more. The epoch from here on.
+    fn bump_epoch(&self) -> u64 {
+        self.handle.as_ref().map_or(0, |h| h.epoch.fetch_add(1, Ordering::SeqCst) + 1)
     }
 
     fn stop(&mut self) {
-        self.bump_epoch();
+        let epoch = self.bump_epoch();
         self.conversation.cancel_request();
-        self.send_cmd(Cmd::Stop);
+        self.send_cmd(Cmd::Stop { epoch });
     }
 
     fn new_chat(&mut self) {
@@ -358,11 +370,11 @@ impl Companion {
     }
 
     fn reset_chat(&mut self) {
-        self.bump_epoch();
+        let epoch = self.bump_epoch();
         self.conversation.reset();
         self.expanded.clear();
         self.diff_open.clear();
-        self.send_cmd(Cmd::NewChat);
+        self.send_cmd(Cmd::NewChat { epoch });
     }
 
     pub fn follow_default(&mut self, settings: bool) {
@@ -690,5 +702,36 @@ mod tests {
         c.shutdown();
         assert!(c.conversation.messages.is_empty());
         assert_eq!(c.agent, saved, "and the window that opens after this one closed");
+    }
+
+    #[test]
+    fn what_was_on_its_way_isnt_the_new_chats() {
+        let mut c = Companion::default();
+        c.setup(std::sync::Arc::new(|| {}));
+        let word = |text: &str| Msg::Update(Update::Delta(text.into()));
+        let ask = |c: &mut Companion| {
+            c.conversation.append_user_message("Hello");
+            c.conversation.begin_request();
+            c.epoch()
+        };
+        let first = ask(&mut c);
+        assert!(c.take(first, word("One")));
+        c.stop();
+        let second = ask(&mut c);
+        for late in
+            [word(" late"), Msg::Update(Update::Cancelled("x".into())), Msg::Error("Late".into())]
+        {
+            assert!(!c.take(first, late));
+        }
+        assert!(
+            c.conversation.streaming && c.conversation.error.is_none(),
+            "the next one still runs"
+        );
+        assert!(c.take(second, word("Two")));
+        let said: Vec<_> = c.conversation.messages.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(said, ["Hello", "One", "Hello", "Two"]);
+        c.new_chat();
+        assert!(!c.take(second, word(" late")));
+        assert!(c.conversation.messages.is_empty());
     }
 }

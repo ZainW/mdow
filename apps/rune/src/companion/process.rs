@@ -213,6 +213,8 @@ impl Server {
             .args(["serve", "--hostname=127.0.0.1", "--port=0"])
             .env("PATH", environment_path())
             .env("OPENCODE_SERVER_PASSWORD", &password)
+            // It comes first where both are set, and the user's own server may have set it.
+            .env("OPENCODE_PASSWORD", &password)
             .current_dir(logic::home())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

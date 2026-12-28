@@ -3,6 +3,10 @@ name: Windows
 # Builds and tests Mdow for Windows (the Rune app in apps/rune) as an installer, and uploads it as
 # an artifact. Releases are built by release.yml, which calls this workflow from the same
 # `vX.Y.Z` tags as the Mac app and attaches it to the release.
+#
+# A pull request's installer is checked, not shipped, so it is built the way macos.yml builds its
+# ad hoc app: without LTO. The thin-LTO link of the whole app is most of the job's time on the
+# 4-vCPU Windows runner, and nothing downloads a pull request's installer.
 'on':
   pull_request:
     paths:
@@ -40,10 +44,20 @@ jobs:
             --profile minimal --component clippy
           cargo --version
 
+      # Tags keep Cargo.toml's profile, so a release is built as it ships.
+      - name: Ad hoc build profile
+        if: github.ref_type != 'tag'
+        shell: bash
+        run: |
+          echo "CARGO_PROFILE_RELEASE_LTO=off" >>"$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >>"$GITHUB_ENV"
+
+      # Only main saves: a pull request's cache is scoped to its own branch, so saving there fills
+      # the repository's 10 GB with copies no other pull request can read.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/rune
-          save-if: ${{ github.ref_type != 'tag' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Lint
         working-directory: apps/rune

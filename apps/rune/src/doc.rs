@@ -931,9 +931,14 @@ fn finish(blocks: Vec<Block>, title: Option<String>) -> Doc {
             Block::Heading { level, inlines, slug } => {
                 let text = heading_text(inlines);
                 let base = slugify(&text);
-                let count = seen.entry(base.clone()).or_insert(0);
-                let unique = if *count == 0 { base.clone() } else { format!("{base}-{count}") };
-                *count += 1;
+                // Another heading may already be called what this one would be: "Usage 1".
+                let mut unique = base.clone();
+                while seen.contains_key(&unique) {
+                    let count = seen.entry(base.clone()).or_insert(0);
+                    *count += 1;
+                    unique = format!("{base}-{count}");
+                }
+                seen.insert(unique.clone(), 0);
                 *slug = unique.clone();
                 anchors.insert(unique.clone(), row);
                 headings.push(Heading { level: *level, text, slug: unique, row });
@@ -1054,6 +1059,17 @@ mod tests {
         let slugs: Vec<_> = doc.headings.iter().map(|h| h.slug.as_str()).collect();
         assert_eq!(slugs, ["intro", "intro-1", "usage"]);
         assert_eq!(doc.anchors["usage"], 3);
+    }
+
+    #[test]
+    fn a_heading_named_like_a_numbered_one_keeps_its_own_link() {
+        let doc = parse("# A\n\n# A\n\n# A 1\n\n# A\n");
+        let slugs: Vec<_> = doc.headings.iter().map(|h| h.slug.as_str()).collect();
+        assert_eq!(slugs, ["a", "a-1", "a-1-1", "a-2"], "as GitHub numbers them");
+        assert_eq!(
+            doc.headings.iter().map(|h| doc.anchors[&h.slug]).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
     }
 
     #[test]

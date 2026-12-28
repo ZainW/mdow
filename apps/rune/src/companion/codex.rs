@@ -19,9 +19,9 @@ use super::agents::Agent;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 /// A chat: one thread on the server.
 #[derive(Default)]
@@ -29,6 +29,11 @@ struct Thread {
     directory: String,
     model: String,
     effort: String,
+    /// The last prompt's number, and that of the last one sent: one waits for the reply to the one
+    /// before, or Codex would take both as one turn.
+    asked: u64,
+    sent: u64,
+    sending: Arc<Mutex<()>>,
     /// The turn running now, and who waits on it.
     turn: Option<String>,
     done: Option<Sender<Result<Value, String>>>,
@@ -47,18 +52,26 @@ struct Thread {
 impl Thread {
     /// Makes `tx` the turn's waiter. A stopped turn that hasn't ended yet: its end isn't this
     /// one's.
-    fn begin(&mut self, tx: Sender<Result<Value, String>>) {
+    fn begin(&mut self, number: u64, tx: Sender<Result<Value, String>>) {
         if let Some(old) = self.turn.take() {
             self.stale.insert(old);
         }
+        self.asked = number;
         self.done = Some(tx);
         self.cancelled = false;
+        self.said = false;
+        self.message.clear();
+    }
+
+    /// Whether a turn is one before the last prompt's: all there is, until that one is sent.
+    fn is_old(&self, turn: &str) -> bool {
+        self.sent != self.asked || self.stale.contains(turn)
     }
 }
 
 #[derive(Default)]
 struct State {
-    stdin: Option<ChildStdin>,
+    stdin: Option<Box<dyn Write + Send>>,
     child: Option<Child>,
     next: i64,
     waiting: HashMap<i64, Sender<Result<Value, String>>>,
@@ -89,14 +102,6 @@ pub fn request(method: &str, params: &Value) -> Result<Value, String> {
             params.get("cwd").and_then(Value::as_str).unwrap_or("/"),
             params.pointer("/_meta/systemPrompt/append").and_then(Value::as_str).unwrap_or(""),
         ),
-        "session/prompt" => {
-            let text: Vec<&str> = params
-                .get("prompt")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect())
-                .unwrap_or_default();
-            prompt(&thread_id(params), &text.join("\n\n"))
-        }
         "session/set_model" | "session/set_config_option" => {
             let id = thread_id(params);
             let value = params.get("value").or(params.get("modelId")).and_then(Value::as_str);
@@ -220,7 +225,7 @@ fn start() -> Result<(), String> {
     let generation = {
         let mut st = lock();
         st.generation += 1;
-        st.stdin = child.stdin.take();
+        st.stdin = child.stdin.take().map(|s| Box::new(s) as Box<dyn Write + Send>);
         st.child = Some(child);
         st.errors.clear();
         st.models.clear();
@@ -345,14 +350,32 @@ fn new_thread(directory: &str, instructions: &str) -> Result<Value, String> {
     Ok(json!({"sessionId": id, "configOptions": options}))
 }
 
-fn prompt(id: &str, text: &str) -> Result<Value, String> {
+/// [`super::acp::Client::prompt`], answered by Codex's app server.
+pub fn prompt(id: &str, number: u64, text: &str) -> Result<acp::End, String> {
     let (tx, rx) = channel();
+    let mut st = lock();
+    let t = st.threads.get_mut(id).ok_or("This chat with Codex has ended.")?;
+    t.begin(number, tx);
+    let (id, text) = (id.to_string(), text.to_string());
+    Ok(Box::new(move || {
+        if start_turn(&id, number, &text)? {
+            return acp::wait(&rx, Agent::Codex, true);
+        }
+        Ok(json!({"stopReason": "cancelled"}))
+    }))
+}
+
+/// Starts a prompt's turn. False when it was stopped by then. Only Codex's reply names the turn, so
+/// one stopped before it came is interrupted here.
+fn start_turn(id: &str, number: u64, text: &str) -> Result<bool, String> {
+    let gate = lock().threads.get(id).map(|t| t.sending.clone());
+    let _sending = gate.as_ref().map(|g| g.lock().unwrap_or_else(|e| e.into_inner()));
     let (model, effort) = {
         let mut st = lock();
-        let t = st.threads.get_mut(id).ok_or("This chat with Codex has ended.")?;
-        t.begin(tx);
-        t.said = false;
-        t.message.clear();
+        let Some(t) = st.threads.get_mut(id).filter(|t| t.asked == number && !t.cancelled) else {
+            return Ok(false);
+        };
+        t.sent = number;
         (t.model.clone(), t.effort.clone())
     };
     let mut params = json!({
@@ -366,24 +389,39 @@ fn prompt(id: &str, text: &str) -> Result<Value, String> {
     if !effort.is_empty() {
         params["effort"] = json!(effort);
     }
-    match call("turn/start", params) {
-        Ok(reply) => {
-            if let Some(turn) = reply.pointer("/turn/id").and_then(Value::as_str)
-                && let Some(t) = lock().threads.get_mut(id)
-            {
-                t.turn = Some(turn.to_string());
-            }
-        }
+    let reply = call("turn/start", params);
+    let mut st = lock();
+    let thread = st.threads.get_mut(id);
+    let reply = match reply {
+        Ok(reply) => reply,
         Err(e) => {
-            if let Some(t) = lock().threads.get_mut(id) {
+            if let Some(t) = thread.filter(|t| t.asked == number) {
                 t.done = None;
             }
             return Err(acp::explain(Agent::Codex, &e));
         }
+    };
+    let Some(turn) = reply.pointer("/turn/id").and_then(Value::as_str) else { return Ok(true) };
+    let stopped = match thread {
+        Some(t) if t.asked == number => {
+            t.turn = Some(turn.to_string());
+            t.cancelled
+        }
+        Some(t) => {
+            t.stale.insert(turn.to_string());
+            true
+        }
+        // The chat was closed.
+        None => true,
+    };
+    drop(st);
+    if stopped {
+        send_unanswered("turn/interrupt", json!({"threadId": id, "turnId": turn}));
     }
-    acp::wait(&rx, Agent::Codex, true)
+    Ok(true)
 }
 
+/// Stops a thread's turn. One that has no name yet is stopped by [`start_turn`].
 fn interrupt(id: &str) {
     let turn = {
         let mut st = lock();
@@ -453,7 +491,8 @@ fn default_effort(models: &[Value], model: &str) -> String {
 }
 
 fn update(thread: &str, update: Value) {
-    acp::deliver(thread, Event::Update(update));
+    let number = lock().threads.get(thread).map_or(0, |t| t.asked);
+    acp::deliver(thread, number, Event::Update(update));
 }
 
 fn handle(message: Value) {
@@ -487,9 +526,15 @@ fn notification(method: &str, p: &Value) {
     let stale = {
         let mut st = lock();
         match st.threads.get_mut(&thread) {
-            Some(t) if method == "turn/completed" => t.stale.remove(turn),
-            Some(t) => t.stale.contains(turn),
-            None => false,
+            Some(t) if t.is_old(turn) => {
+                if method == "turn/completed" {
+                    t.stale.remove(turn);
+                } else {
+                    t.stale.insert(turn.to_string());
+                }
+                true
+            }
+            _ => false,
         }
     };
     if stale {
@@ -934,13 +979,21 @@ fn approval(id: Value, method: &str, params: Option<&Value>) {
     let p = params.cloned().unwrap_or(json!({}));
     let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let thread = s("threadId");
-    let (directory, changes) = {
+    let (directory, changes, number, old) = {
         let st = lock();
         match st.threads.get(&thread) {
-            Some(t) => (t.directory.clone(), t.changes.get(&s("itemId")).cloned()),
-            None => (String::new(), None),
+            Some(t) => {
+                let changes = t.changes.get(&s("itemId")).cloned();
+                (t.directory.clone(), changes, t.asked, t.is_old(&s("turnId")))
+            }
+            None => (String::new(), None, 0, false),
         }
     };
+    // A stopped turn's: it would stand under the question that came after.
+    if old && method.ends_with("/requestApproval") {
+        respond(&json!({"rpc": id}), false);
+        return;
+    }
     let call = match method {
         // Codex's parse (`commandActions`) only describes a command (`find … -delete` parses as
         // a search), so whether it runs is Mdow's own reading of the command.
@@ -971,7 +1024,7 @@ fn approval(id: Value, method: &str, params: Option<&Value>) {
         json!({"optionId": "accept", "kind": "allow_once", "name": "Accept"}),
         json!({"optionId": "decline", "kind": "reject_once", "name": "Decline"}),
     ];
-    acp::decide(Agent::Codex, &thread, json!({"rpc": id}), call, options);
+    acp::decide(Agent::Codex, &thread, number, json!({"rpc": id}), call, options);
 }
 
 #[cfg(test)]
@@ -1144,7 +1197,11 @@ mod tests {
         let id = "mdow-test-thread";
         lock().threads.insert(id.into(), Thread { turn: Some("old".into()), ..Thread::default() });
         let (tx, rx) = channel();
-        lock().threads.get_mut(id).unwrap().begin(tx);
+        let mut st = lock();
+        let t = st.threads.get_mut(id).unwrap();
+        t.begin(1, tx);
+        t.sent = 1;
+        drop(st);
         let ended =
             |turn: &str| json!({"threadId": id, "turn": {"id": turn, "status": "interrupted"}});
         notification("turn/started", &json!({"threadId": id, "turn": {"id": "new"}}));
@@ -1156,5 +1213,81 @@ mod tests {
         );
         assert_eq!(rx.try_recv().unwrap().unwrap()["stopReason"], "end_turn");
         lock().threads.remove(id);
+    }
+
+    /// Each message written to the server, as it comes.
+    struct Wire(Sender<Value>);
+
+    impl Write for Wire {
+        fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+            let _ = self.0.send(serde_json::from_slice(line).unwrap());
+            Ok(line.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_turn_stopped_before_it_has_a_name_is_stopped_once_it_does() {
+        let (wire, wrote) = channel();
+        lock().stdin = Some(Box::new(Wire(wire)));
+        let next = || wrote.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        let id = "mdow-test-nameless";
+        lock().threads.insert(id.into(), Thread { directory: "/d".into(), ..Thread::default() });
+        let (tx, shown) = channel();
+        acp::route(id, tx, Arc::new(|| {}));
+        let ask = |number: u64, text: &str| {
+            let end = prompt(id, number, text).unwrap();
+            std::thread::spawn(end)
+        };
+        let named = |request: &Value, turn: &str| {
+            handle(json!({"id": request["id"], "result": {"turn": {"id": turn}}}));
+        };
+        let said = |turn: &str| {
+            let p = json!({"threadId": id, "turnId": turn, "itemId": turn, "delta": turn});
+            notification("item/agentMessage/delta", &p);
+        };
+
+        let first = ask(1, "one");
+        let started = next();
+        assert_eq!(started["method"], "turn/start");
+        interrupt(id);
+        // The next question waits: asked now, it would join the turn being stopped.
+        let second = ask(2, "two");
+        said("first");
+        let edit = json!({"threadId": id, "turnId": "first", "itemId": "e"});
+        approval(json!(70), "item/fileChange/requestApproval", Some(&edit));
+        assert_eq!(next(), json!({"id": 70, "result": {"decision": "decline"}}));
+        named(&started, "first");
+        let stop = next();
+        assert_eq!(
+            (&stop["method"], &stop["params"]["turnId"]),
+            (&json!("turn/interrupt"), &json!("first"))
+        );
+        assert!(first.join().unwrap().is_err(), "nothing waits on the stopped one");
+
+        let started = next();
+        assert_eq!(started["params"]["input"][0]["text"], "two");
+        named(&started, "second");
+        said("first");
+        said("second");
+        let end = |turn: &str, status: &str| {
+            let p = json!({"threadId": id, "turn": {"id": turn, "status": status}});
+            notification("turn/completed", &p);
+        };
+        end("first", "interrupted");
+        end("second", "completed");
+        assert_eq!(second.join().unwrap().unwrap()["stopReason"], "end_turn");
+        match shown.try_recv() {
+            Ok(crate::companion::service::Cmd::Acp { turn: 2, event: Event::Update(u) }) => {
+                assert_eq!(u["content"]["text"], "second");
+            }
+            _ => panic!("the second turn's words"),
+        }
+        assert!(shown.try_recv().is_err(), "and none of the first's");
+        acp::unroute(id);
+        lock().threads.remove(id);
+        lock().stdin = None;
     }
 }
