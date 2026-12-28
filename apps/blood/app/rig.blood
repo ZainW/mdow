@@ -190,8 +190,8 @@ pub fn Rig.presented(r: Rig, key: str) -> Option<ui.Rect> {
     if element(r.scene, key) is .Some(id) { r.scene.rect_of(id) } else { .None }
 }
 
-/// The element drawn last with this key: keys are only told apart from their siblings', so a path
-/// (`sidebar/filter`) says which where two share one.
+/// The first element with this key, so what fades out is declared after what takes its place. Keys are only
+/// told apart from their siblings', so a path (`sidebar/filter`) says which where two share one.
 pub fn element<M>(w: ui.Scene<M>, key: str) -> Option<ui.Id> {
     let ids = w.slab.v.decl.id
     // A tree row's key is a path in its own right, including its slashes.
