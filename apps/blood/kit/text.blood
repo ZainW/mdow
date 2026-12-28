@@ -419,9 +419,13 @@ priv fn words_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: k
             if sp != NO_SPAN {
                 let s = spans[sp.to_u64()]
                 if s.object is .Some(o) {
-                    w = w + o.w
+                    // Rune keeps the words it stands for in the line, a thousandth of a pixel tall, and
+                    // what little they take can move the letters after it a quarter pixel.
+                    let hidden: view str = text[at..stop]
+                    let wide = o.w + advance(mut v, hidden, ty) / ty.size * 0.001 / v.font_box(ty.font()).scale
+                    w = w + wide
                     ink = w
-                    bits.push(Bit { from: at, to: stop, w: o.w, span: sp })
+                    bits.push(Bit { from: at, to: stop, w: wide, span: sp })
                     at = stop
                     continue
                 }
@@ -1144,14 +1148,14 @@ priv fn words_at<Msg>(mut v: ui.View<Msg>, text: str, from: u64, to: u64, ty: ki
     let top = base_y - h / 2.0 - f.middle
     if ty.track != 0.0 {
         let at = from
-        let pen = left
         while at < to {
             let next = std.num.min<u64>(text.next_grapheme(at), to)
             let letter: view str = text[at..next]
-            let w = v.measure_text(letter, ty.font())
-            let _ = v.paint_text(letter, ui.PaintText { at: ui.Rect.new(pen, top, w + ty.size, h), color: ink, font: ty.font() })
             let set: view str = text[from..next]
-            pen = left + advance(mut v, set, ty)
+            let w = v.measure_text(letter, ty.font())
+            // Where the words so far end, less itself: it stands as close to the one before as they are kerned.
+            let pen = left + advance(mut v, set, ty) - ty.track - w
+            let _ = v.paint_text(letter, ui.PaintText { at: ui.Rect.new(pen, top, w + ty.size, h), color: ink, font: ty.font() })
             at = next
         }
         return
