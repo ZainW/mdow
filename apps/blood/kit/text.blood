@@ -344,9 +344,9 @@ pub fn hover_line<Msg>(mut v: ui.View<Msg>, key: str, ty: kit.Type, color: ui.Co
 priv struct Bit { from: u64, to: u64, w: f32, span: u32, route: u32 = 0u32 }
 
 /// What a line can't break inside: bits `lo..hi`, `w` wide with the spaces that end it and `ink`
-/// without.
+/// without. `thin` is how much of that is spaces a line may also break before.
 @derive(Copy)
-priv struct Word { from: u64, to: u64, lo: u64, hi: u64, w: f32, ink: f32, ends: bool, part: bool = false }
+priv struct Word { from: u64, to: u64, lo: u64, hi: u64, w: f32, ink: f32, ends: bool, part: bool = false, thin: f32 = 0.0 }
 
 /// Whether bytes `from..to` may hold emoji or a formula's letters, which the host is then asked
 /// about: symbols from U+2100, a variation selector or anything past the first plane.
@@ -459,7 +459,7 @@ priv fn words_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: k
         if ink == 0.0 && was > 0 && !words[was - 1].ends && !single {
             // Spaces by themselves (the thin one before a code chip) hang after the word before.
             let q = words[was - 1]
-            words[was - 1] = Word { to, hi: bits.len(), w: q.w + w, ends: hard, ..q }
+            words[was - 1] = Word { to, hi: bits.len(), w: q.w + w, ends: hard, thin: q.thin + w, ..q }
         } else { words.push(Word { from: i, to, lo, hi: bits.len(), w, ink, ends: hard }) }
         i = end
     }
@@ -531,6 +531,13 @@ priv fn prettier(words: [kit.Word], mut rows: Vec<kit.Row>, lo: u64, hi: u64, si
     let x: f32 = 0.0
     let ink: f32 = 0.0
     for i in rows[first].lo..last.hi {
+        // Breaking before the thin space of a code chip leaves the same lines, and to Chromium the
+        // chip isn't a word alone on its line then.
+        if i > rows[first].lo && words[i - 1].thin > 0.0 {
+            starts.push(i)
+            begin.push(x - words[i - 1].thin)
+            ends.push(ink)
+        }
         starts.push(i)
         begin.push(x)
         ends.push(ink)
@@ -586,6 +593,8 @@ priv fn prettier(words: [kit.Word], mut rows: Vec<kit.Row>, lo: u64, hi: u64, si
     if lines[n - 1] != count { return }
     let i = n - 1
     let r = hi
+    while i > 0 { if starts[from[i]] == starts[i] { return }; i = from[i] }
+    i = n - 1
     while i > 0 {
         r = r - 1
         let (a, z) = (starts[from[i]], starts[i])
