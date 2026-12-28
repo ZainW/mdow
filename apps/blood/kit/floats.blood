@@ -119,7 +119,10 @@ pub fn floating(p: kit.Pal, radius: f32) -> ui.Style {
 @inline
 fn stand<Msg>(mut v: ui.View<Msg>, key: str, at: kit.Placed, body: |mut ui.View<Msg>| -> ()) {
     let vp = v.vp()
-    let pad = if at.above { ui.Insets { left: at.x, bottom: std.num.max<f32>(vp.h - at.y, 0.0) } } else { ui.Insets { left: at.x, top: at.y } }
+    // Its corner is on a whole pixel, and what is in it keeps its own parts of one from there.
+    let dots = v.font_box(kit.sans(13.0, kit.REGULAR).font()).scale
+    let (x, y) = (to_pixel(at.x, dots), to_pixel(at.y, dots))
+    let pad = if at.above { ui.Insets { left: x, bottom: std.num.max<f32>(vp.h - y, 0.0) } } else { ui.Insets { left: x, top: y } }
     v.col(key, ui.Box { w: .Fill, h: .Fill, pad, justify: if at.above { .End } else { .Start } }) { mut v => body(mut v) }
 }
 
@@ -329,10 +332,10 @@ pub fn help_tip<Msg>(mut v: ui.View<Msg>, look: kit.HelpLook, t: kit.Tips) {
     let l = kit.lay(mut v, words, none, ty, kit.Wrap { width: most })
     let w = std.f32.ceil(l.width) + 14.0
     let h = l.height() + 8.0
-    // 6 points under its control, or 4 over it.
+    // 6 points under its control, or over it.
     let under = kit.Spot { anchor: t.anchor, side: .Below, align: .Center, gap: 6.0, margin: 4.0 }
     let at = under.place(v.vp(), w, h)
-    if at.above { at = kit.Spot { side: .Above, gap: 4.0, ..under }.place(v.vp(), w, h) }
+    if at.above { at = kit.Spot { side: .Above, ..under }.place(v.vp(), w, h) }
     // The ring goes round the card.
     let st = v.style(ui.Style {
         overlay: true, blocks_input: false, bg: .Some(look.fill), radius: look.radius, border_w: 1.0, border: .Some(look.ring)
