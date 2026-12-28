@@ -259,6 +259,12 @@ Blood:
   answer turns out wrong, four times in a row at most.
 - `View.size_of(id)` is the same for the size alone: the node moving asks for no further draw.
   A list's rows are asked this way, so scrolling costs one draw.
+- `Feel` (`slab/feel.blood`; `Scene.feel`, `WindowSpec.feel`): how a window answers, off by default and all on
+  in Mdow, so it moves as Rune's does. What a message starts leaves from the last frame shown; what leaves inside
+  something that leaves goes with it; a fade with `MotionPref.Reduced` is eased over .18 s; a hover goes and a press
+  comes over .1 s; and what's held looks pressed only under the pointer. It's called from `slab/motion.blood`,
+  `routing/projection.blood` and `routing/ephemera.blood`. `feel_tests.blood` has its tests, and upstream's motion
+  tests pass as they are.
 - `View.last_rect(id)` answers like `rect_of` and never asks for a draw: `kit.rows` notes with it
   where each row's texts stand, for finding the letter under the pointer.
 - `View.tell(msg)` sends `msg` to `on` once the frame is laid out, by the queue `Cmds.after` uses

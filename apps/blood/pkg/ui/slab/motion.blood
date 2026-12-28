@@ -95,6 +95,7 @@ pub fn Sprung.from(spring: Option<motion.Spring>, from: motion.Pose, to: f32, t_
 pub fn Sprung.at(s: ui.engine.Sprung, t_ns: u64) -> motion.Pose {
     if t_ns >= s.end_ns { motion.Pose { x: s.seg.target, v: 0.0 } }
     else if t_ns <= s.start_ns { motion.Pose { x: s.seg.x0, v: s.seg.v0 } }
+    else if s.seg.form is .Rest { s.eased_at(t_ns) }
     else { motion.pose(s.seg, (t_ns - s.start_ns).to_f32() / NS_PER_S) }
 }
 
@@ -220,6 +221,10 @@ pub struct Tracks {
     priv styling_count: u64 = 0u64
     priv stretching_count: u64 = 0u64
     morph: Morph
+    feel: ui.Feel = ui.Feel {}
+    /// The present time of the last frame committed.
+    shown_ns: u64 = 0u64
+    lights: ui.engine.Lights = ui.engine.Lights {}
 }
 
 /// Starts with `INITIAL_TRACK_CAP` track slots independent of `cap` (0 when `cap == 0`);
@@ -377,7 +382,10 @@ fn Tracks.put_track(mut t: ui.engine.Tracks, id: ui.Id, prop: ui.Prop, from: mot
         return
     }
     let spring = resolve_spring(t.pref, prop, custom)
-    let track = ui.engine.Moving { id, prop, s: ui.engine.Sprung.from(spring, from, to, t_ns, eps_of(prop)), pin }
+    let s = if t.pref is .Reduced && t.feel.still_secs > 0.0 && prop_channel(prop) is .Fade && spring is .Some(_) {
+        ui.engine.Sprung.eased(from.x, to, t.feel.still_secs, t_ns)
+    } else { ui.engine.Sprung.from(spring, from, to, t_ns, eps_of(prop)) }
+    let track = ui.engine.Moving { id, prop, s, pin }
     let k = track_probe(t, id, prop)
     let at = t.keyed.slots[k]
     if at != NO_SLOT { t.items[at.to_u64()] = track }
@@ -549,6 +557,7 @@ priv fn Tracks.note(mut t: Tracks, p: ui.Prop) {
 
 /// Whether anything is still moving at `t_ns`.
 pub fn Tracks.busy(t: ui.engine.Tracks, t_ns: u64) -> bool {
+    if t.lifting(t_ns) { return true }
     loop (i: u64 = 0) {
         if i >= t.items.len() { break false } else if t.items[i].s.busy(t_ns) { break true } else { continue(i + 1) }
     }
@@ -1184,6 +1193,7 @@ priv fn prune_dead_tracks(decl: ui.engine.Decl, shown: ui.engine.Shown, live_now
 /// retires all tracks (including `.Pinned` explicit animations) for removed nodes.
 pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine.Tracks, animate: bool, t_ns: u64, mut shown: ui.engine.Shown) {
     let live_now = decl.len()
+    let from_ns = t.leaves(t_ns)
     shown.exiting_from = live_now.to_u32()
     // Seal live snapshot boundaries before any early return (including Instant mode) so encode_gpu
     // only treats entries appended below as exiting ghost content.
@@ -1241,7 +1251,7 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
             if !has_tag(decl.shares, tag_of(prev.tags, j)) {
                 let exit_transition = prev.style[j].transition
                 if exit_transition is .Snap { continue }
-                let cur = t.at(id, ui.Prop.Alpha, t_ns)
+                let cur = t.at(id, ui.Prop.Alpha, from_ns)
                 let (cur_a, cur_v) = prev.style[j].opacity_window.apply_pose(cur.x, cur.v)
                 let raw_prev_a = if prev.group_alpha < 1.0 && j >= prev.rotation_from && j < prev.rotation_end {
                     prev.alpha[j] * prev.group_alpha
@@ -1257,7 +1267,7 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
                     } else { 0.0 }
                 } else { cur_v }
                 let start_v = std.num.min<f32>(std.num.max<f32>(scaled_v, -64.0), 0.0)
-                t.transition(id, ui.Prop.Alpha, motion.Pose { x: start_a, v: start_v }, 0.0, t_ns, exit_transition)
+                t.transition(id, ui.Prop.Alpha, motion.Pose { x: start_a, v: start_v }, 0.0, from_ns, exit_transition)
                 ghost(prev, j, src_text, src_icon, use_preedit, fslide, track_payload, mut t, t_ns, live_now, ghost_limit, mut shown)
             }
         }

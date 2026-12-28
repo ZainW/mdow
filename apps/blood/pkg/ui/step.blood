@@ -323,6 +323,15 @@ pub fn Scene.prefer<Msg>(mut w: ui.Scene<Msg>, pref: ui.MotionPref) {
     w.motion.restrict(pref)
 }
 
+/// Sets how the window answers from the next frame on.
+pub fn Scene.feel<Msg>(mut w: ui.Scene<Msg>, feel: ui.Feel) {
+    w.hover_only_paint = false
+    if feel == w.motion.feel { return }
+    w.motion.feels(feel)
+    w.eph.press_follows = feel.press_follows
+    w.pending = w.pending.join(.Paint)
+}
+
 /// How much the window moves, as `Scene.prefer` last said.
 pub fn Scene.preference<Msg>(w: ui.Scene<Msg>) -> ui.MotionPref { w.motion.pref }
 
@@ -1380,6 +1389,7 @@ priv fn can_reuse_shown_pose<Msg>(
         && w.motion.handoffs.len() == 0u64
         && !w.motion.morph.pending
         && !w.motion.sizing && !w.motion.stretching && !w.motion.styling
+        && !(w.motion.feel.lift_secs > 0.0) && !w.motion.feel.press_follows
         && !w.scroll_moved
         && !w.eph.scroll_busy(w.now_ns)
         && w.eph.scroll_clock == w.last_commit_scroll_clock
@@ -4452,6 +4462,7 @@ pub fn Scene.rebase_clock<Msg>(mut w: ui.Scene<Msg>, now_ns: u64) {
             it.s.end_ns = sat_add_u64(it.s.end_ns, now_ns)
         }
     }
+    for l in mut w.motion.lights.going { if l.at_ns == 0u64 { l.at_ns = now_ns } }
     w.slab.v.springs.rebase(now_ns)
     w.draft.springs.rebase(now_ns)
     for sc in mut w.eph.scroll {

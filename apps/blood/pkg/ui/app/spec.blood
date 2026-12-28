@@ -109,6 +109,7 @@ pub struct WindowSpec {
     pub kind: ui.app.WindowKind
     pub theme: ui.tokens.Theme = ui.tokens.Theme.Dark
     pub motion: ui.MotionPref = ui.MotionPref.Full
+    pub feel: ui.Feel = ui.Feel {}
     pub screen_share_private: bool = false
     pub capacity: u64 = 256u64
 }
@@ -127,6 +128,7 @@ impl std.Eq for ui.app.WindowSpec {
         a.kind == b.kind
             && ui.app.theme_eq(a.theme, b.theme)
             && a.motion == b.motion
+            && a.feel == b.feel
             && a.capacity == b.capacity
             && a.screen_share_private == b.screen_share_private
     }
