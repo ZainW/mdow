@@ -27,7 +27,8 @@ another toolkit's asks for that with `ui.Feel` (`pkg/ui/slab/feel.blood`), which
 | `leads` | what a message starts is a step on its way in the first frame that shows it |
 | `together` | what leaves inside something that leaves goes with it |
 | `still_secs` .18 | with less motion, a fade is eased over .18 s |
-| `lift_secs` .1 | a hover goes and a press comes over .1 s; a hover lights up at once |
+| `lift_secs` .1 | a hover goes over .1 s; it lights up at once |
+| `press_secs` .1, `release_secs` .25 | the springs a press comes and goes on, whatever the hover does |
 | `press_follows` | what's held looks pressed only under the pointer |
 
 ## What moves
@@ -39,7 +40,7 @@ Springs are seconds, in / out, with no bounce unless one is named. Rust paths ar
 |---|---|---|---|---|
 | Sidebar, card's place and fade | `ui.rs:53`, `:437` | .3; fade .3 / .24; by keys at once | `app/frame.blood`, `ROOM` | yes |
 | Companion | `app.rs:1951` | .3 / .24; by keys at once | `app/frame.blood`, `body` | yes |
-| Companion's greeting and chat | `companion/view.rs` | cross in .3 / .24, both ways | `app/companion_view.blood`, `screens` | yes; from "Starting" or the setup, the old one is gone at once |
+| Companion's "Starting", setup, greeting and chat | `companion/view.rs`, `runtime commit/apply/exits/retire.rs` | cross in .3 / .24 when something done here changes them; at once when an agent's answer does | `app/companion_view.blood`, `screens` | yes; those with "Starting" or the setup in them by tests and by eye, since a capture never starts an agent |
 | Page on a tab or link | `ui.rs:391` | fades in .3, the old one gone at once | `app/frame.blood`, `page` | yes |
 | Split View | `ui.rs:391` | .3 / .24 | `app/frame.blood`, `card`, `gone_halves` | yes |
 | Settings, Shortcuts, connect | `sheets.rs:69` | .3 / .24 | `app/frame.blood`, `fading` | nearly: see below |
@@ -59,7 +60,7 @@ Springs are seconds, in / out, with no bounce unless one is named. Rust paths ar
 | Segments | `kit-core controls/segmented.rs` | .25 | `app/sheets.blood`, `CONTROL` | yes |
 | Stepper held | `sheets.rs:14` | 400 ms, then every 60 ms | `app/sheets.blood`, `poll` | yes |
 | Hover | `kit-core tokens/kit/helpers.rs:102` | in at once, out .1 s eased | `FEEL` | yes |
-| Press | `kit-core tokens/kit/helpers.rs:111` | in .1 s; gone as the pointer leaves | `FEEL` | yes, but for a press let go outside: see below |
+| Press | `kit-core tokens/kit/helpers.rs:111` | in .1, out .25; goes as the pointer leaves | `FEEL` | yes |
 | Focus ring | `ui.rs:20` | at once, for keys only | `kit/controls.blood`, `focus_ring` | yes |
 | Toast | `ui.rs:140` | .25 / .18, from 8 pt below | `kit/toasts.blood`, `TOAST_RISE` | yes |
 | Picture opens, goes back | `zoom.rs:188`, `reader/blocks.rs:784` | .3 / .24, between its places | `kit/zoom.blood`, `FLIGHT` | yes |
@@ -83,19 +84,16 @@ which is `Resting`. "Before" is the first film of `blood/0.0.25`; what has no nu
 
 | 119 interactions filmed both times | Before | Now |
 |---|---|---|
-| Pixels, summed | 1126 | 67 |
-| At 1.0 or less | 33 | 98 |
+| Pixels, summed | 1126 | 64 |
+| At 1.0 or less | 33 | 99 |
 
 What's left, by how much it shows:
 
-- `press-hold`: pressing a button, sliding off it and letting go. Rust eases its hover and its press as two colours, and
-  Blood as one, so they differ by a few levels for .1 s.
-- `over-switch-*`, `settings-switch`: a switch's track is up to 3 levels off on its way.
-- "Starting" and the companion's setup are gone at once when the chat takes their place; Rust fades them out.
+- `over-switch-*`, `settings-switch`: a switch's knob stands on another part of a pixel as it slides, so its edges differ.
 - `settings-*`, `shortcuts-open`, `sheet-still`: about 2 levels while the sheet fades. Only captures draw Settings and
   Shortcuts in the window. In use both apps open them as windows of their own.
-- `page-end`: for a quarter of a second after End, the rows above the picture stand up to a pixel off. Why isn't known.
-  They come to rest in the same place.
+- `page-end`: Rust slides a page it jumped to onto whole pixels over .08 s, from less than half of one off. Blood is on
+  them from the first frame.
 - The sidebar and the companion are up to 1.3 at the edge of the card as it moves, .11 pt from Rust's.
 
 What says it differs and isn't copied, since it's the Rust app's or the tool's own:
@@ -127,15 +125,15 @@ What says it differs and isn't copied, since it's the Rust app's or the tool's o
 | `companion-reverse` | 1.72 | 0.73 | 0.02 | 433 / 500 | 0.12 | 0.009 | 0 |
 | `companion-key` | 7.42 | 0.01 | 0.03 | 700 / 700 | 0.00 | 0.000 | 0 |
 | `spinner` |  | 3.45 | 9.70 | 1200 / 1200 | 0.00 | 0.000 | 0 |
-| `ask` |  | 0.64 | 0.26 | 700 / 700 | 0.00 | 0.001 | 0 |
+| `ask` |  | 0.60 | 0.26 | 700 / 700 | 0.00 | 0.001 | 0 |
 | `ask-still` |  | 0.79 | 0.27 | 167 / 700 | 0.00 | 0.001 | 0 |
 | `chat-new` |  | 0.97 | 0.05 | 700 / 400 | 0.00 | 0.000 | 0 |
 | `chat-new-still` |  | 0.99 | 0.05 | 167 / 167 | 0.00 | 0.000 | 0 |
-| `answer` |  | 0.07 | 0.24 | 1000 / 1000 | 0.00 | 0.000 | 0 |
-| `answer-still` |  | 0.08 | 0.31 | 0 / 1000 | 0.00 | 0.000 | 0 |
+| `answer` |  | 0.01 | 0.37 | 1000 / 1000 | 0.00 | 0.000 | 0 |
+| `answer-still` |  | 0.11 | 0.28 | 0 / 1000 | 0.00 | 0.000 | 0 |
 | `sidebar-drag` | 0.10 | 0.01 | 0.07 | 250 / 250 | 0.00 | 0.000 | 0 |
-| `tab-new` | 5.57 | 0.31 | 0.26 | 617 / 617 | 0.01 | 0.000 | 0 |
-| `tab-new-many` | 5.78 | 0.25 | 0.21 | 683 / 667 | 0.02 | 0.000 | 0 |
+| `tab-new` | 5.57 | 0.17 | 0.08 | 617 / 617 | 0.01 | 0.000 | 0 |
+| `tab-new-many` | 5.78 | 0.20 | 0.09 | 683 / 667 | 0.02 | 0.000 | 0 |
 | `tab-select` | 14.87 | 0.37 | 0.05 | 433 / 467 | 0.00 | 0.000 | 0 |
 | `tab-close` | 15.33 | 0.47 | 0.04 | 700 / 467 | 0.01 | 0.004 | 13 |
 | `tab-close-two` | 19.44 | 0.66 | 0.65 | 700 / 550 | 0.02 | 0.002 | 5 |
@@ -145,9 +143,9 @@ What says it differs and isn't copied, since it's the Rust app's or the tool's o
 | `tab-hover` | 7.50 | 0.01 | 0.08 | 0 / 0 | 0.00 | 0.000 | 0 |
 | `tab-drag` | 26.83 | 0.34 | 0.05 | 983 / 1000 | 0.63 | 0.000 | 0 |
 | `tab-drag-back` | 28.06 | 0.33 | 0.06 | 800 / 783 | 0.02 | 0.000 | 0 |
-| `quick-open` | 0.80 | 0.26 | 0.24 | 500 / 500 | 0.00 | 0.000 | 0 |
+| `quick-open` | 0.80 | 0.15 | 0.13 | 500 / 500 | 0.00 | 0.000 | 0 |
 | `quick-open-close` | 0.04 | 0.04 | 0.02 | 267 / 0 | 0.00 | 0.000 | 0 |
-| `quick-open-type` | 0.33 | 0.07 | 0.20 | 600 / 600 | 0.00 | 0.000 | 0 |
+| `quick-open-type` | 0.33 | 0.04 | 0.07 | 600 / 600 | 0.00 | 0.000 | 0 |
 | `settings-open` | 22.24 | 2.13 | 0.08 | 700 / 400 | 0.00 | 0.000 | 0 |
 | `settings-close` | 21.75 | 2.27 | 0.02 | 283 / 317 | 0.00 | 0.000 | 0 |
 | `settings-reverse` | 22.24 | 3.71 | 0.02 | 350 / 367 | 0.00 | 0.127 | 0 |
@@ -156,7 +154,7 @@ What says it differs and isn't copied, since it's the Rust app's or the tool's o
 | `menu-open` | 0.85 | 0.10 | 0.09 | 83 / 83 | 0.00 | 0.000 | 0 |
 | `menu-close` | 12.35 | 0.27 | 0.01 | 300 / 333 | 0.00 | 0.000 | 0 |
 | `menu-close-keys` | 11.93 | 0.26 | 0.01 | 300 / 333 | 0.00 | 0.000 | 0 |
-| `quick-open-click-close` | 0.00 | 0.00 | 0.22 | 500 / 0 | 0.00 | 0.000 | 0 |
+| `quick-open-click-close` | 0.00 | 0.10 | 0.22 | 500 / 0 | 0.00 | 0.000 | 0 |
 | `settings-click-close` | 21.67 | 2.21 | 0.07 | 500 / 317 | 0.00 | 0.000 | 0 |
 | `menu-reverse` | 12.67 | 0.29 | 0.02 | 367 / 400 | 0.00 | 0.000 | 0 |
 | `menu-hover` | 0.17 | 0.20 | 0.27 | 100 / 100 | 0.00 | 0.000 | 0 |
@@ -176,7 +174,9 @@ What says it differs and isn't copied, since it's the Rust app's or the tool's o
 | `hover-in` | 0.19 | 0.09 | 0.37 | 0 / 0 | 0.00 | 0.000 | 0 |
 | `hover-out` | 6.66 | 0.56 | 0.29 | 83 / 83 | 0.00 | 0.000 | 0 |
 | `hover-quick` | 2.78 | 0.36 | 0.20 | 183 / 183 | 0.00 | 0.000 | 0 |
-| `press-hold` | 11.58 | 3.24 | 0.11 | 383 / 283 | 0.00 | 0.000 | 0 |
+| `press-hold` | 11.58 | 1.19 | 0.11 | 383 / 367 | 0.00 | 0.000 | 0 |
+| `press-quick` |  | 1.20 | 0.11 | 233 / 217 | 0.00 | 0.000 | 0 |
+| `press-back` |  | 1.19 | 0.11 | 583 / 567 | 0.00 | 0.000 | 0 |
 | `row-hover` | 2.39 | 0.49 | 0.02 | 217 / 200 | 0.00 | 0.000 | 0 |
 | `row-select` | 0.78 | 0.31 | 0.05 | 1000 / 967 | 0.00 | 0.000 | 0 |
 | `focus-ring` | 0.48 | 0.07 | 0.08 | 200 / 200 | 0.00 | 0.000 | 0 |
@@ -186,13 +186,13 @@ What says it differs and isn't copied, since it's the Rust app's or the tool's o
 | `page-down` | 12.33 | 0.81 | 0.02 | 100 / 450 | 0.00 | 0.000 | 0 |
 | `line-down` | 0.19 | 0.00 | 0.03 | 250 / 200 | 0.00 | 0.000 | 0 |
 | `line-held` | 20.88 | 0.01 | 0.04 | 250 / 117 | 0.00 | 0.000 | 0 |
-| `page-end` | 67.56 | 1.32 | 0.04 | 233 / 600 | 0.00 | 0.000 | 0 |
+| `page-end` | 67.56 | 0.91 | 0.04 | 233 / 600 | 0.00 | 0.000 | 0 |
 | `scroll-bar` | 1.23 | 0.73 | 0.04 | 1000 / 1017 | 0.00 | 0.000 | 0 |
 | `scroll-bar-hover` | 0.00 | 0.00 | 0.00 | 0 / 0 | 0.00 | 0.000 | 0 |
 | `caret` | 82.11 | 0.05 | 0.16 | 2100 / 2100 | 0.00 | 0.000 | 0 |
 | `zoom-text` | 2.02 | 2.23 | 0.06 | 17 / 0 | 0.00 | 0.000 | 0 |
 | `split-open` | 31.14 | 0.18 | 0.09 | 400 / 400 | 0.00 | 0.000 | 0 |
-| `split-drag` | 0.28 | 0.77 | 0.51 | 300 / 250 | 0.15 | 0.000 | 0 |
+| `split-drag` | 0.28 | 0.76 | 0.51 | 300 / 250 | 0.15 | 0.000 | 0 |
 | `page-other` | 1.14 | 0.12 | 0.30 | 67 / 67 | 0.00 | 0.000 | 0 |
 | `details-open` | 0.81 | 0.20 | 0.23 | 0 / 0 | 0.00 | 0.000 | 0 |
 | `details-close` | 22.81 | 0.10 | 0.05 | 283 / 317 | 0.00 | 0.000 | 0 |
