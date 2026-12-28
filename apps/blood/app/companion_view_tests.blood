@@ -459,7 +459,7 @@ test "a_diffs_lines_are_selected_apart_from_the_answer_around_it" {
         let i = r.state().companion.conversation.messages.len() - 1
         let answer = 0u32
         let diffs = Set.new<u32>()
-        for p in mdow.companion_messages.pieces(r.state(), i) { if p.group == 1u32 { answer += 1u32 } else { let _ = diffs.insert(p.group) } }
+        for p in mdow.companion_messages.pieces(mdow.companion_view.here(r.state()), i) { if p.group == 1u32 { answer += 1u32 } else { let _ = diffs.insert(p.group) } }
         assert answer > 0u32 && diffs.len() == 1 && !diffs.contains(0u32)
         let line = r.text_at("A quiet") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
         assert line.w > 0.0
@@ -719,5 +719,46 @@ test "a chat started over halfway brings the greeting back from where it is, to 
         assert r.state().companion_panel.asked.is_none()
         for _ in 0..60 { r.frame(1.0 / 60.0) }
         assert r.shows("companion-greeting") == [1.0]
+    }
+}
+
+test "a chat that's dropped fades out as it was, over the greeting, and hears nothing more" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_rig(1100.0, 800.0)?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.companion.demo_ready() }
+        r.update { mut _, mut s, mut _ => s.companion.bench_transcript(1) }
+        for _ in 0..30 { r.frame(0.1) }
+        assert r.shows("companion-list") == [1.0]
+        r.click("companion-new-chat")
+        for _ in 0..4 { r.frame(1.0 / 60.0) }
+        let halves = r.shows("companion-composer")
+        assert halves.len() == 2 && halves[0] > 0.2 && halves[0] < 0.8 && halves[1] > 0.2 && halves[1] < 0.8
+        assert r.shows("companion-list").len() == 1 && r.shows("companion-greeting").len() == 1
+        assert r.state().companion.conversation.messages.is_empty()
+        assert r.state().companion_panel.left is .Some(l) && !l.chat.conversation.messages.is_empty()
+        for _ in 0..60 { r.frame(1.0 / 60.0) }
+        assert r.state().companion_panel.left.is_none() && r.state().companion.dropped.is_none()
+        assert r.shows("companion-list").is_empty() && r.shows("companion-greeting") == [1.0]
+    }
+}
+
+test "a question asked while the last chat fades out leaves only the new one" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = asking()?
+        defer r.close()
+        r.key(.Enter, ui.Mods {})
+        for _ in 0..60 { r.frame(1.0 / 60.0) }
+        r.click("companion-new-chat")
+        for _ in 0..3 { r.frame(1.0 / 60.0) }
+        r.in_field(true)
+        r.input(.Commit { text: "And when does it close?" })
+        r.key(.Enter, ui.Mods {})
+        r.frame(1.0 / 60.0)
+        assert r.state().companion_panel.left.is_none()
+        assert r.shows("companion-list").len() == 1
+        for _ in 0..60 { r.frame(1.0 / 60.0) }
+        assert r.shows("companion-list") == [1.0] && r.shows("companion-greeting").is_empty()
+        assert r.state().companion.conversation.messages.len() >= 1
     }
 }

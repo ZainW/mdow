@@ -307,6 +307,12 @@ pub fn Rows.scroll_part_into_view(mut l: kit.Rows, name: u32, part: ui.Id) {
 pub fn Rows.scroll_top(mut l: kit.Rows) { l.want(.Top) }
 pub fn Rows.scroll_end(mut l: kit.Rows) { l.want(.End) }
 
+/// The rows as they stand, to be drawn as they fade out, while the list starts over.
+pub fn Rows.leave(mut l: kit.Rows) -> kit.Rows {
+    let next = kit.Rows { view: l.view, node: l.node, epoch: l.epoch + 1 }
+    std.mem.replace(mut l, move next)
+}
+
 /// Another document: forgets the rows, their heights and the place.
 pub fn Rows.reset(mut l: kit.Rows) {
     let (view, node, epoch) = (l.view, l.node, l.epoch + 1)

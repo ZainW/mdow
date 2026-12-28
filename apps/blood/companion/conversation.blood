@@ -51,6 +51,14 @@ pub fn Conversation.cancel_request(mut c: Conversation) {
     c.end_turn(.Cancelled, .None)
 }
 
+/// What there is to see of the chat, taken out of it before a `reset`.
+pub fn Conversation.leave(mut c: Conversation) -> Conversation {
+    Conversation {
+        messages: std.mem.take(mut c.messages), streaming: c.streaming, error: c.error.take()
+        warnings: std.mem.take(mut c.warnings), tags: std.mem.take(mut c.tags), turn_started: c.turn_started
+    }
+}
+
 pub fn Conversation.reset(mut c: Conversation) {
     c.streaming_assistant = .None
     c.messages.clear()

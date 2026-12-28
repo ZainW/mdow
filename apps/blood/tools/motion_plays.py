@@ -91,6 +91,8 @@ PLAYS = {
     "spinner": play("the agent is at work", move(600, 400), scene="companion-demo", env={"MDOW_COMPANION_STATE": "working"}, secs=1.2),
     "ask": play("a first question is asked", *[dict(e, t=e["t"] + 0.2) for e in ASKS], scene="companion-demo", env=CURSOR, agent=True),
     "ask-still": play("a first question is asked, with less motion", *[dict(e, t=e["t"] + 0.2) for e in ASKS], scene="companion-demo", env=CURSOR, agent=True, still=True),
+    "chat-new": play("a new chat", click("companion-new-chat", hold=0), scene="companion-demo"),
+    "chat-new-still": play("a new chat, with less motion", click("companion-new-chat", hold=0), scene="companion-demo", still=True),
     "answer": play("an answer comes", *ASKS, scene="companion-demo", env=CURSOR, agent=True, since=("harbour opens", 1.0), secs=6),
     "answer-still": play("an answer comes, with less motion", *ASKS, scene="companion-demo", env=CURSOR, agent=True, since=("harbour opens", 1.0), secs=6, still=True),
     "sidebar-drag": play("the sidebar's edge is dragged", *drag(243, 400, 330, 400)),

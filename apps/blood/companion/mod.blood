@@ -177,6 +177,16 @@ pub struct Told {
     pub error: Option<str> = .None
 }
 
+/// A chat that has just been dropped, as it was last seen, for the panel to fade out.
+pub struct Dropped {
+    pub conversation: companion.conversation.Conversation
+    pub expanded: Set<str>
+    pub diff_open: Map<str, bool>
+    /// The seconds its turn had run, and whether Escape would have stopped that.
+    pub worked: Option<u64>
+    pub stops: bool
+}
+
 pub struct Companion {
     pub open: bool = false
     /// What waits to be done. The loop takes these and hands them to [[companion.service.serve]].
@@ -200,6 +210,8 @@ pub struct Companion {
     pub diff_open: Map<str, bool> = Map.new<str, bool>()
     /// The open model picker.
     pub picker: Option<PickerFor> = .None
+    /// The chat dropped since the panel last took it.
+    pub dropped: Option<Dropped> = .None
     /// The sample `demo` shows.
     pub sample: Sample = Sample {}
 
@@ -463,6 +475,11 @@ pub fn Companion.new_chat(mut c: Companion, prefs: data.prefs.Prefs) {
 
 priv fn Companion.reset_chat(mut c: Companion) {
     c.epoch += 1
+    if c.open && !c.conversation.messages.is_empty() {
+        let worked: Option<u64> = if c.conversation.turn_started is .Some(at) { .Some(c.clock.saturating_sub(at) / 1000) } else { .None }
+        let stops = c.escape_stops()
+        c.dropped = .Some(Dropped { conversation: c.conversation.leave(), expanded: std.mem.take(mut c.expanded), diff_open: std.mem.take(mut c.diff_open), worked, stops })
+    }
     c.conversation.reset()
     c.expanded.clear()
     c.diff_open.clear()

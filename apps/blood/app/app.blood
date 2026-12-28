@@ -565,7 +565,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     s.aside_was = aside
     s.cut_was = s.cut
     if g.reduced_motion {
-        for busy in [s.split_wanes.step(now), s.aside_wanes.step(now), s.fold_wanes.step(now), s.companion_panel.asked_wanes.step(now)] { changed = changed || busy }
+        for busy in [s.split_wanes.step(now), s.aside_wanes.step(now), s.fold_wanes.step(now), s.companion_panel.wanes.step(now)] { changed = changed || busy }
     }
     if s.picture_stays is .Some(at) { changed = true; if at <= now { s.picture_stays = .None } }
     let split_until: Option<f64> = if s.gone_split is .Some(h) { .Some(h.until) } else { .None }
