@@ -160,12 +160,60 @@ priv fn places(d: Drawing, x: f32, y: f32, px: f32) -> Vec<Place> {
     out
 }
 
+/// Where each canvas that draws `paths` starts, in marks, and where the last one ends. A canvas
+/// draws its lines over its fills, whichever came first: a fill over a line starts another.
+priv fn batches(paths: [diagrams.Path], places: [Place]) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    // The lines of the canvas so far.
+    let drawn: Vec<ui.Rect> = []
+    let before: u64 = 0
+    let part: u64 = 0
+    for k in 0..paths.len() {
+        let path: view diagrams.Path = paths[k]
+        while part + 1 < places.len() && k >= places[part].end { part += 1 }
+        let n = marks(path)
+        if n == 0 { continue }
+        if path.fill && !drawn.is_empty() {
+            let whole = reach(path, 0, path.points.len(), places[part])
+            for l in drawn {
+                if l.x < whole.right() && l.right() > whole.x && l.y < whole.bottom() && l.bottom() > whole.y {
+                    if out[out.len() - 1] < before { out.push(before) }
+                    drawn.clear()
+                    break
+                }
+            }
+        }
+        for i in 0..n {
+            if before + i - out[out.len() - 1] == MARKS { out.push(before + i); drawn.clear() }
+            if !path.fill { drawn.push(reach(path, i, 2, places[part])) }
+        }
+        before += n
+    }
+    if before > out[out.len() - 1] { out.push(before) }
+    out
+}
+
+/// What `n` points of `path` from the `first` on reach over, with a line's own width.
+priv fn reach(path: diagrams.Path, first: u64, n: u64, at: Place) -> ui.Rect {
+    let a = place(path, first, at)
+    let (x0, y0, x1, y1) = (a.x, a.y, a.x, a.y)
+    for i in 1..n {
+        let b = place(path, first + i, at)
+        x0 = std.num.min<f32>(x0, b.x)
+        y0 = std.num.min<f32>(y0, b.y)
+        x1 = std.num.max<f32>(x1, b.x)
+        y1 = std.num.max<f32>(y1, b.y)
+    }
+    let half = if path.fill { 0.0 } else { path.width * at.width * 0.5 }
+    ui.Rect.new(x0 - half, y0 - half, x1 - x0 + half * 2.0, y1 - y0 + half * 2.0)
+}
+
 /// Draws `paths` in canvases named after `key`, as many as they need.
 priv fn trace(mut v: ui.View<reader.Msg>, key: str, size: ui.Size, paths: [diagrams.Path], at: [Place], under: ui.Color) {
-    let all: u64 = 0
-    for path in paths { all += marks(path) }
-    for k in 0..(all + MARKS - 1) / MARKS {
-        v.canvas_static("$key-$k", size) { mut canvas => some(mut canvas, paths, k * MARKS, at, under) }
+    let starts = batches(paths, at)
+    for k in 0..starts.len() - 1 {
+        let (from, to) = (starts[k], starts[k + 1])
+        v.canvas_static("$key-$k", size) { mut canvas => some(mut canvas, paths, from, to, at, under) }
         v.decorative()
     }
 }
@@ -174,8 +222,8 @@ priv fn trace(mut v: ui.View<reader.Msg>, key: str, size: ui.Size, paths: [diagr
 priv const CUT_FIRST: u32 = 8u32
 priv const CUT_LAST: u32 = 32u32
 
-/// Draws marks `from` and on, `MARKS` of them.
-priv fn some(mut canvas: ui.canvas.Ctx, paths: [diagrams.Path], from: u64, places: [Place], under: ui.Color) {
+/// Draws marks `from` to `to`.
+priv fn some(mut canvas: ui.canvas.Ctx, paths: [diagrams.Path], from: u64, to: u64, places: [Place], under: ui.Color) {
     let before: u64 = 0
     let part: u64 = 0
     for k in 0..paths.len() {
@@ -184,7 +232,7 @@ priv fn some(mut canvas: ui.canvas.Ctx, paths: [diagrams.Path], from: u64, place
         let at = places[part]
         let n = marks(path)
         let first = std.num.max(from, before) - before
-        let end = std.num.min(std.num.max(from + MARKS, before) - before, n)
+        let end = std.num.min(std.num.max(to, before) - before, n)
         before += n
         if first >= end { continue }
         let ink = shown(path.color, under)
