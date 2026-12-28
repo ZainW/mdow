@@ -85,10 +85,10 @@ pub fn apply(name: str, theme: str, mut g: mdow.Shared, mut s: mdow.App, mut tx:
         "notion-login" => { notion_on(mut g, mut s); g.notion.demo_login(); notion_settings(mut g, mut s) }
         "notion-expired" => { notion_on(mut g, mut s); g.notion.demo_expired(); notion_settings(mut g, mut s) }
         "notion-connected" => { notion_on(mut g, mut s); g.notion.demo(); notion_settings(mut g, mut s) }
-        "settings" => s.sheet = .Some(.Settings)
+        "settings" => { s.sheet = .Some(.Settings); tx.focus("sheet-close", false) }
         "themes-light" => { s.sheet = .Some(.Settings); s.themes_shown = .Some(false) }
         "themes-dark" => { s.sheet = .Some(.Settings); s.themes_shown = .Some(true) }
-        "shortcuts" => s.sheet = .Some(.Shortcuts)
+        "shortcuts" => { s.sheet = .Some(.Shortcuts); tx.focus("sheet-close", false) }
         "files" => {
             sidebar(mut g, mut s, .Files)
             if folder_in_front(s) is .Some(dir) { s.set_folder(mut g, dir) }
