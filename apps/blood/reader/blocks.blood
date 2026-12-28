@@ -547,9 +547,12 @@ pub fn inline_size(size: (f32, f32), line: f32, width: f32) -> (f32, f32) {
     fit(if h > line && h <= line * 2.0 { (w * line / h, line) } else { size }, width)
 }
 
+/// How a picture that was opened large goes back to its place.
+priv const RETURNS: ui.motion.Spring = ui.motion.Spring { duration: 0.24, bounce: 0.0 }
+
 /// An uploaded picture, its corners barely rounded.
 priv fn picture(mut v: ui.View<reader.Msg>, key: str, image: ui.ImageId, size: (f32, f32), p: look.Palette) {
-    let round = v.style(ui.Style { radius: p.r(2.0) })
+    let round = v.style(ui.Style { radius: p.r(2.0), transition: .Curve(RETURNS) })
     v.image_styled(key, ui.Size { w: std.num.max(size.0, 1.0), h: std.num.max(size.1, 1.0) }, image, round)
 }
 
@@ -619,7 +622,7 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
             v.decorative()
             if i.link.is_none() { v.shared_above(id) }
             if i.link.is_none() {
-                let line = v.style(ui.Style { radius: p.r(2.0), border: .Some(reader.edge(p)), border_w: 1.0 })
+                let line = v.style(ui.Style { radius: p.r(2.0), border: .Some(reader.edge(p)), border_w: 1.0, transition: .Curve(RETURNS) })
                 reader.blocks.slab(mut v, "edge", .Fill, .Fill, line)
                 v.shared_above("$id-edge")
             }
