@@ -5,6 +5,8 @@
 
 AT = 0.5
 README = ["README.md"]
+PAGE = ["../motion/page.md"]
+PICTURE = ["../motion/picture.md"]
 TABS = ["README.md", "features.md", "notes/memo.md", "notes/plan.md"]
 
 
@@ -19,6 +21,10 @@ NAMES = {"escape": "Escape", "enter": "Enter", "tab": "Tab", "pagedown": "PageDo
 def press(chord, t=AT):
     *mods, name = chord.split("+")
     return dict(t=t, type="key", name=NAMES.get(name, name), **{"cmd" if m == "mod" else m: True for m in mods})
+
+
+def at_point(x, y, t=AT):
+    return dict(t=t, type="click", x=x, y=y, hold=0)
 
 
 def move(x, y, t=AT):
@@ -45,6 +51,9 @@ def drag(x0, y0, x1, y1, t=AT, secs=0.25, let_go=True, steps=15):
         out.append(dict(t=round(t + secs + 0.05, 4), type="up", x=x1, y=y1))
     return out
 
+
+# The Rust app drops a picture from the one frame in which something is first done to it.
+BLANK = (0, "Rust draws no picture in that frame")
 
 PLAYS = {
     # The window's parts
@@ -80,7 +89,6 @@ PLAYS = {
     "settings-open": play("Settings comes", press("mod+comma")),
     "settings-close": play("Settings goes", press("escape"), scene="settings"),
     "settings-reverse": play("Escape while Settings comes", press("mod+comma"), press("escape", 0.58)),
-    "settings-switch": play("a switch is pressed", click("reload-on-change", hold=0), scene="settings"),
     "shortcuts-open": play("Keyboard Shortcuts comes", press("mod+slash")),
     "sheet-still": play("Settings comes, with less motion", press("mod+comma"), still=True),
     "menu-open": play("More Actions opens", click("more", hold=0)),
@@ -121,5 +129,29 @@ PLAYS = {
     "split-open": play("Split View", press("mod+backslash"), secs=0.6),
     "split-drag": play("the divider between two panes", *drag(710, 400, 850, 400), scene="split", secs=0.6),
     "page-other": play("another document in the same tab", click("sidebar-files", 0.1, hold=0), dict(t=0.5, type="click", x=100, y=145, hold=0), secs=0.6),
+    # A document of its own, for what opens in one
+    "details-open": play("a disclosure opens", at_point(450, 148), docs=PAGE),
+    "details-close": play("a disclosure closes", at_point(450, 148, 0.1), at_point(450, 148), docs=PAGE),
+    "details-reverse": play("a disclosure is closed as it opens", at_point(450, 148), at_point(450, 148, 0.6), docs=PAGE),
     # Pictures
+    "picture-open": play("a picture opens", at_point(700, 400), docs=PICTURE, without=BLANK),
+    "picture-close": play("a picture goes back", at_point(700, 400, 0.1), press("escape", 1.1), at=1.1, docs=PICTURE, without=BLANK),
+    "picture-reverse": play("Escape while a picture opens", at_point(700, 400), press("escape", 0.6), docs=PICTURE, without=BLANK),
+    "picture-pinch": play("two fingers spread over a picture", at_point(700, 400, 0.1), *[dict(t=round(1.1 + i / 60, 4), type="magnify", x=600, y=300, delta=0.05) for i in range(10)], at=1.1, docs=PICTURE, without=BLANK),
+    "picture-step": play("a picture is zoomed by its keys, twice", at_point(700, 400, 0.1), press("mod+=", 1.1), press("mod+=", 1.2), at=1.1, docs=PICTURE, without=BLANK),
+    "picture-twice": play("a double click on a picture", at_point(700, 400, 0.1), at_point(600, 380, 1.1), at_point(600, 380, 1.2), at=1.1, secs=0.9, docs=PICTURE, without=BLANK),
+    "picture-pan": play("a drag over a picture that's zoomed", at_point(700, 400, 0.1), at_point(600, 380, 1.1), at_point(600, 380, 1.2), *drag(600, 380, 420, 300, 1.9), at=1.9, secs=0.9, docs=PICTURE, without=BLANK),
+    # Settings
+    "settings-segment": play("another of three", at_point(794, 200), scene="settings"),
+    "settings-stepper": play("a stepper is held", dict(t=AT, type="down", x=822, y=561), dict(t=1.3, type="up", x=822, y=561), scene="settings", secs=1.1),
+    "settings-switch": play("a switch is pressed", *[wheel(590, 500, -120, round(0.02 * i + 0.02, 3)) for i in range(4)], click("reload-on-change", 1.0, hold=0), at=1.0, scene="settings"),
+    # What a scroll or another motion cuts across
+    "scroll-in-fade": play("the wheel while a page fades in", click("t-2", hold=0), wheel(700, 400, -120, 0.58), docs=TABS),
+    "split-close": play("Split View goes", press("mod+backslash"), scene="split"),
+    # With less motion
+    "menu-still": play("More Actions opens and closes, with less motion", click("more", hold=0), press("escape", 0.8), still=True),
+    "tab-close-still": play("a tab closes, with less motion", press("mod+w"), docs=TABS, still=True),
+    "tab-select-still": play("another tab, with less motion", click("t-2", hold=0), docs=TABS, still=True),
+    "wheel-still": play("one turn of the wheel, with less motion", wheel(700, 400, -120), still=True),
+    "picture-still": play("a picture opens, with less motion", at_point(700, 400), docs=PICTURE, without=BLANK, still=True),
 }

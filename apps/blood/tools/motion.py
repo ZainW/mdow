@@ -210,6 +210,8 @@ def compare(play, name, args):
     row["rest"] = rests
     if active.any():
         d = np.abs(pa - pb).mean(axis=3)[:, active].mean(axis=1)
+        if play.get("without"):
+            d[ms.index(play["without"][0])] = 0.0
         base = max(float(d[0]), float(d[-1]))
         i = int(d[1:].argmax()) + 1
         row["pixels"] = (max(float(d[i]) - base, 0.0), ms[i])
@@ -298,6 +300,8 @@ def main():
         print(line(row), flush=True)
         if args.why and "error" not in row:
             print(f"    moved: {row['moved'][2]}\n    faded: {row['faded'][2]}\n    pixels at rest {row['still']}, over {row['area']} pt²")
+            if PLAYS[name].get("without"):
+                print("    pixels not weighed at {} ms: {}".format(*PLAYS[name]["without"]))
             for who, seen in row["alone"].items():
                 print(f"    only {who}: " + "; ".join(f"{t} ms {what}" for t, what in seen))
         return row
