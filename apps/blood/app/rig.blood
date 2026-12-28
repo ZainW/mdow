@@ -19,6 +19,9 @@ pub struct Rig {
     wake: Option<u64> = .None
     x: f32 = 0.0
     y: f32 = 0.0
+    /// Timers go off by the clock of the frame before, as Rune's do: when that was.
+    timers_behind: bool = false
+    before: u64 = 0
 }
 
 priv const FRAME: u64 = 16_666_667
@@ -42,7 +45,7 @@ pub fn Rig.open(move desk: Desk, id: u64, w: f32, h: f32, dark: bool, scale: ui.
 /// Draws for someone who asked their system for less motion.
 pub fn Rig.keep_still(mut r: Rig) {
     r.desk.shared.reduced_motion = true
-    r.scene.prefer(.Instant)
+    r.scene.prefer(.Reduced)
 }
 
 pub fn Rig.close(mut r: Rig) needs { ui.WindowHost } {
@@ -103,10 +106,12 @@ pub fn Rig.frame(mut r: Rig, secs: f64) needs { ui.WindowHost, std.sys.Fs, Work 
 
 /// Draws the frame at `now`, in nanoseconds.
 pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Work } {
+    if now > r.now { r.before = r.now }
+    let due = (if r.timers_behind { r.before } else { now }).to_f64() / 1.0e9
     r.now = now
     let tx = r.tx()
     r.wake = .None
-    if r.desk.find(r.id) is .Some(i) && r.desk.windows[i].poll(mut r.desk.shared, tx.now, mut tx) { r.scene.invalidate() }
+    if r.desk.find(r.id) is .Some(i) && r.desk.windows[i].poll(mut r.desk.shared, due, mut tx) { r.scene.invalidate() }
     work(mut r.desk)
     if r.desk.find(r.id) is .Some(i) && mdow.frame.blink(mut r.desk.windows[i], mut r.scene, r.desk.shared.reduced_motion, tx.now) is .Some(at) { tx.wake_at(at) }
     if r.desk.find(r.id) is .Some(i) && mdow.pages.pictures(mut r.desk.windows[i], mut r.sh, r.now, mut tx) { r.scene.invalidate() }

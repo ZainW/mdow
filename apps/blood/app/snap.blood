@@ -149,11 +149,13 @@ fn tree(r: Rig, scale: f64) -> Tree {
 /// How many frames a capture waits for pictures and formulas: each runs the work the last asked for.
 priv const SETTLE: u64 = 64
 
+@derive(Copy)
 priv enum Stop { Picture(u64), Tree(u64) }
 
 /// Goes on to frame `to`, playing what comes on the way. A frame shows what happened since the one before
 /// it, and the first step of the motion that started, as Rune's do.
 priv fn play_to(mut r: Rig, events: [Timed], mut next: u64, mut frame: u64, to: u64, fps: f64) needs { ui.WindowHost, std.sys.Fs, Work } fails { Invalid } {
+    r.timers_behind = true
     while frame < to {
         frame += 1
         let now = (frame.to_f64() / fps * 1.0e9 + 0.5).to_u64()

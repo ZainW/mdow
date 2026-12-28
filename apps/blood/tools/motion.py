@@ -78,19 +78,16 @@ def capture(binary, play, out, args):
     return trees, [out / "f" / f"frame_{k:04d}.png" for k in range(n)]
 
 
-def pixels(paths):
+def pixels(paths, width):
     """Each frame averaged over squares of BOX points, where letters' edges no longer count."""
     out = []
     for p in paths:
         im = Image.open(p).convert("RGB")
-        k = round(BOX * im.width / PIXELS[0])
+        k = round(BOX * im.width / width)
         a = np.asarray(im, dtype=np.float32)
         h, w = a.shape[0] // k * k, a.shape[1] // k * k
         out.append(a[:h, :w].reshape(h // k, k, w // k, k, 3).mean(axis=(1, 3)))
     return np.stack(out)
-
-
-PIXELS = [1]
 
 
 def elements(trees, blood):
@@ -113,7 +110,10 @@ def elements(trees, blood):
                 seen = e["opacity"] * e.get("layerOpacity", 1)
             if not (label or text) or role == "group" and not label or e["rect"][2] <= 0 or e["rect"][3] <= 0:
                 continue
-            frame[role, label, text].append((path, e["rect"], seen))
+            # A tab fades whole in one, and what's in it does in the other.
+            if role == "tab" and blood:
+                seen = min([seen] + [x["opacity"] for x in t["elements"] if x["role"] == "text" and x["path"].startswith(path + "/")])
+            frame[role, label, text].append((path, e["rect"], seen, e.get("exiting") and role != "text"))
         out.append(frame)
     return out
 
@@ -157,16 +157,24 @@ def compare(play, name, args):
     for said in {k for f in a + b for k in f}:
         tracks = defaultdict(dict)
         counts = [[sum(map(shows, f.get(said, []))) for f in side] for side in (a, b)]
+        # What's leaving can't be pressed any more: all there is to see of it is its words.
+        live = [[sum(shows(e) and not e[3] for e in f.get(said, [])) for f in side] for side in (a, b)]
         for i in range(n):
             for who, x, y in pairs(a[i].get(said, []), b[i].get(said, [])):
                 tracks[who][i] = x, y
         for track in tracks.values():
-            # A document's own width is what the card shows of it in one, and what it's laid out for in the other.
-            part = slice(0, 2 if said[0] == "document" else 4)
+            # A document's own width is what the card shows of it in one, and what it's laid out for in the
+            # other. The lists of tabs and rows paint nothing of their own.
+            part = slice(0, 2 if said[0] in ("document", "tablist", "tree") else 4)
             d = {i: np.subtract(x[1], y[1])[part] for i, (x, y) in track.items()}
-            o = {i: x[2] - y[2] for i, (x, y) in track.items()}
+            # Of what each comes to: one draws a disabled button faint, and the other in a fainter colour.
+            tops = [top if (top := max(e[side][2] for e in track.values())) > 0.05 else 1.0 for side in (0, 1)]
+            o = {i: x[2] / tops[0] - y[2] / tops[1] for i, (x, y) in track.items()}
             still = max(track) if max(track) == n - 1 else min(track)
             for i, (x, y) in track.items():
+                # What differs before it all begins is no motion.
+                if i == 0:
+                    continue
                 if shows(x) and shows(y):
                     moved.append((float(np.abs(d[i] - d[still]).max()), ms[i], name_of(said)))
                 if inside(x[1], size) or inside(y[1], size):
@@ -176,7 +184,7 @@ def compare(play, name, args):
         if not tracks:
             continue
         for i in range(1, n):
-            by = counts[0][i] - counts[1][i]
+            by = max(live[0][i] - counts[1][i], 0) or -max(live[1][i] - counts[0][i], 0)
             if by != off and by:
                 alone["Rust" if by > 0 else "Blood"].append((ms[i], name_of(said)))
     row["moved"] = max(moved, default=(0.0, 0, ""))
@@ -184,8 +192,7 @@ def compare(play, name, args):
     row["alone"] = {who: sorted(set(x))[:12] for who, x in alone.items()}
     row["alone_frames"] = len({t for x in alone.values() for t, _ in x})
 
-    PIXELS[0] = size[0]
-    pa, pb = pixels(r_png), pixels(b_png)
+    pa, pb = pixels(r_png, size[0]), pixels(b_png, size[0])
     h, w = min(pa.shape[1], pb.shape[1]), min(pa.shape[2], pb.shape[2])
     pa, pb = pa[:, :h, :w], pb[:, :h, :w]
     if play.get("crop"):
