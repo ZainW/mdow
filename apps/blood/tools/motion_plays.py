@@ -52,6 +52,14 @@ def drag(x0, y0, x1, y1, t=AT, secs=0.25, let_go=True, steps=15):
     return out
 
 
+def hover(x, y, *before, t=AT, secs=0.5, **more):
+    """The pointer comes over what's at a point, and is off it a quarter of a second later."""
+    return play(f"over ({x}, {y}) and off", *before, move(x, y, t), move(1178, 797, t + 0.25), at=t, secs=secs, **more)
+
+
+# Turns the settings to their last rows.
+DOWN = [wheel(590, 500, -120, round(0.02 * i + 0.02, 3)) for i in range(4)]
+
 # The Rust app drops a picture from the one frame in which something is first done to it.
 BLANK = (0, "Rust draws no picture in that frame")
 
@@ -156,7 +164,28 @@ PLAYS = {
     # Settings
     "settings-segment": play("another of three", at_point(794, 200), scene="settings"),
     "settings-stepper": play("a stepper is held", dict(t=AT, type="down", x=822, y=561), dict(t=1.3, type="up", x=822, y=561), scene="settings", secs=1.1),
-    "settings-switch": play("a switch is pressed", *[wheel(590, 500, -120, round(0.02 * i + 0.02, 3)) for i in range(4)], click("reload-on-change", 1.0, hold=0), at=1.0, scene="settings"),
+    "settings-switch": play("a switch is pressed", *DOWN, click("reload-on-change", 1.0, hold=0), at=1.0, scene="settings"),
+    # The pointer over every other kind of control, and off it again
+    "over-close": hover(836, 100, scene="settings"),
+    "over-segment": hover(707, 200, scene="settings"),
+    "over-segment-on": hover(622, 200, scene="settings"),
+    "over-theme": hover(500, 259, scene="settings"),
+    "over-button": hover(787, 366, scene="settings"),
+    "over-dropdown": hover(794, 464, scene="settings"),
+    "over-stepper": hover(822, 561, scene="settings"),
+    "over-switch-on": hover(818, 407, *DOWN, t=1.0, scene="settings"),
+    "over-switch-off": hover(818, 729, *DOWN, t=1.0, scene="settings"),
+    "over-mode": hover(92, 56),
+    "over-mode-on": hover(35, 56),
+    "over-foot": hover(218, 778),
+    "over-file": hover(120, 141, scene="files"),
+    "over-recent": hover(120, 100, scene="recents"),
+    "over-find": hover(1108, 68, press("mod+f", 0.1), dict(t=0.3, type="type", text="the", every=0.03), t=0.9, secs=0.4),
+    "over-quick-open": hover(590, 300, scene="quick-open"),
+    "over-theme-row": hover(120, 300, scene="themes"),
+    "over-zoom": hover(621, 772, at_point(700, 400, 0.05), docs=PICTURE, without=BLANK),
+    "over-link": hover(460, 175),
+    "over-code": hover(700, 560, scene="companion-demo"),
     # What a scroll or another motion cuts across
     "scroll-in-fade": play("the wheel while a page fades in", click("t-2", hold=0), wheel(700, 400, -120, 0.58), docs=TABS),
     "split-close": play("Split View goes", press("mod+backslash"), scene="split"),
