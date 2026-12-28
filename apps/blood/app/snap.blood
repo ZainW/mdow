@@ -168,13 +168,20 @@ fn capture(move g: Shared, opt: Options, fonts: Fonts, theme: str) -> u8
     let end = (opt.at ?? 0.0) * 1.0e9
     let stop = if opt.at.is_some() || events.is_empty() { end.to_u64() } else { events[events.len() - 1].at }
     let next: u64 = 0
+    let fresh: u64 = 0
     loop {
+        let played = next
         while next < events.len() && events[next].at <= r.now {
             r.play(events[next])?
             next += 1
         }
         if r.now >= stop { break }
-        let to = std.num.min(r.due() ?? stop, stop)
+        // What was played is drawn at once, as in a window, whether or not anything asks for it. The
+        // window is asked when it wants to wake before a frame is drawn, so it takes another frame to
+        // hear of what that one began, like the time a scroll bar stays.
+        if next > played { fresh = 2 }
+        let to = if fresh > 0 { r.now } else { std.num.min(r.due() ?? stop, stop) }
+        if fresh > 0 { fresh -= 1 }
         if next < events.len() { to = std.num.min(to, events[next].at) }
         r.frame_at(std.num.max(to, r.now + 1))
     }
