@@ -31,8 +31,15 @@ def scenes():
             name, doc, flags = line.split("|")
             flags = flags.split()
             env = dict(f.split("=", 1) for f in flags if re.match("[A-Z_]+=", f))
-            out[name] = doc, env, [f for f in flags if not re.match("[A-Z_]+=", f)]
+            out[name] = doc, env, [f for f in flags if not re.match("[A-Z_]+=|only=", f)]
     return out
+
+
+def shows(name, theme):
+    """Whether a scene is worth drawing in light or in dark: `only=dark` in its flags says it isn't in both."""
+    line = next(l for l in (HERE / "parity/scenes.txt").read_text().splitlines() if l.startswith(name + "|"))
+    only = re.search(r"\bonly=(\w+)", line)
+    return not only or only[1] == theme
 
 
 def script(name, folder):
@@ -44,6 +51,12 @@ def script(name, folder):
         path = folder / f"{name}.json"
         path.write_text(json.dumps(events))
         return path, 2 + int(by[1]) / 3000
+    if by := re.fullmatch(r"theme-(.+)", name):
+        # Rune starts from its defaults with no window, so a theme is picked as a person would pick it.
+        words = by[1].replace("-", " ")
+        path = folder / f"{name}.json"
+        path.write_text(json.dumps([dict(t=0.3, type="type", text=words, every=0.02), dict(t=1.5, type="key", name="Enter")]))
+        return path, 4
     path = HERE / f"parity/scripts/{name}.json"
     return path, max(e.get("t", 0) for e in json.loads(path.read_text())) + 2
 
@@ -75,7 +88,7 @@ def reference(args, scene, theme):
     png, tree = out / f"{scene}.png", out / f"{scene}.json"
     # On a virtual clock a script outruns the pictures it scrolls to: with their turn to arrive missed,
     # they're absent from about half of the draws, so two could agree on it.
-    paced = ["--realtime"] if "--script" in scenes()[scene][2] else []
+    paced = ["--realtime"] if {"--script", "--at"} & set(scenes()[scene][2]) else []
     seen = {}
     try:
         for attempt in range(1, args.tries + 1):
@@ -252,14 +265,14 @@ def main():
     args.ref, args.out = args.ref.resolve(), args.out.resolve()
     if args.draw_refs:
         with ThreadPoolExecutor(args.jobs) as pool:
-            drawn = list(pool.map(lambda c: reference(args, *c), [(s, t) for s in names for t in themes]))
+            drawn = list(pool.map(lambda c: reference(args, *c), [(s, t) for s in names for t in themes if shows(s, t)]))
         print("\n".join(said for said, _ in drawn))
         return int(not all(ok for _, ok in drawn))
     if not MAGICK:
         print("ImageMagick unavailable; skipping pixel scores and triptychs", file=sys.stderr)
     print(f"{'theme scene':38}       words  in view       roles  pairs  median     p95    mean      off  score")
     with ThreadPoolExecutor(args.jobs) as pool:
-        work = [pool.submit(compare, args, s, t) for s in names for t in themes]
+        work = [pool.submit(compare, args, s, t) for s in names for t in themes if shows(s, t)]
         rows = []
         for task in work:
             rows.append(task.result())
