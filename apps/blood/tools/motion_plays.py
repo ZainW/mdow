@@ -180,7 +180,7 @@ PLAYS = {
     "over-foot": hover(218, 778),
     "over-file": hover(120, 141, scene="files"),
     "over-recent": hover(120, 100, scene="recents"),
-    "over-find": hover(1108, 68, press("mod+f", 0.1), dict(t=0.3, type="type", text="the", every=0.03), t=0.9, secs=0.4),
+    "over-find": hover(1108, 68, press("mod+f", 0.1), dict(t=0.3, type="type", text="the", every=0.03), t=0.95, secs=0.37),
     "over-quick-open": hover(590, 300, scene="quick-open"),
     "over-theme-row": hover(120, 300, scene="themes"),
     "over-zoom": hover(621, 772, at_point(700, 400, 0.05), docs=PICTURE, without=BLANK),
