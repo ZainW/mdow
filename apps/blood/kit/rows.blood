@@ -117,6 +117,8 @@ pub struct Rows {
     within: i64 = 0
     /// The view's height, as last drawn.
     view: f32 = 0.0
+    /// Its corner in the window, as last drawn.
+    corner: ui.canvas.Pt = ui.canvas.Pt { x: 0.0, y: 0.0 }
     ask: kit.Ask = .None
     /// Frames an ask has waited for its rows to be measured.
     tries: u32 = 0u32
@@ -136,6 +138,8 @@ pub struct Rows {
     /// Where the element asked for stands in its row, once that is built: its top and its height.
     part: Option<(f32, f32)> = .None
     under: kit.Under = kit.Under.Page
+    /// What the keyboard's ring is on.
+    ringed: ui.Id = ui.Id.none()
     /// The row the pointer is over, for a list whose rows light (`RowsLook.rows_light`).
     pub over: Option<u32> = .None
     /// The zone the pointer is over, by its row and its place there.
@@ -585,6 +589,7 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
     let resized = box.h > 0.0 && std.f32.abs(box.h - l.view) > 0.01
     let (first, end) = l.built(drawn.0, drawn.1, if l.view > 0.0 { l.view } else { w.vp().h })
     if resized { l.view = box.h }
+    l.corner = ui.canvas.Pt { x: box.x, y: box.y }
     let tops: Vec<(u32, f32)> = []
     for i in first..end {
         let .Some(at) = w.rect_near(l.node.index(l.names[i].to_u64()), mut near) else { continue }
@@ -596,6 +601,8 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
     l.row = drawn.0
     l.within = drawn.1
     let again = resized
+    let ringed = if w.focus_visible() { w.focused() } else { ui.Id.none() }
+    if ringed != l.ringed { l.ringed = ringed; again = true }
     if l.ask is .Part(name, id) {
         if tops.find_index({ o => o.0 == name }) is .Some(i) && w.rect_of(id) is .Some(at) { l.part = .Some((at.y - tops[i].1, at.h)) }
     }

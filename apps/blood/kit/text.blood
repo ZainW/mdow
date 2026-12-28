@@ -985,7 +985,10 @@ fn selected_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit
 /// From where to where a selection of each line reaches down the paragraph: the line's height, or
 /// its letters' where they're taller, as far as the next line.
 fn selected_lines<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], base: kit.Type, l: kit.Laid) -> Vec<(f32, f32)> {
-    let out = [(r.top, r.top + r.h) for r in l.rows]
+    // Lines end on whole pixels of the paragraph.
+    let sc = v.font_box(base.font()).scale
+    let out = [(r.top, std.f32.round((r.top + r.h) * sc) / sc) for r in l.rows]
+    for k in 1..out.len() { if out[k - 1].1 > out[k].0 { out[k - 1].1 = out[k].0 } }
     for s in l.segs {
         let k = s.line.to_u64()
         let f = v.font_box(type_of(spans, s.span, base).font())
@@ -1053,6 +1056,8 @@ fn paint_coming<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
             let (top, bottom) = lines[line.to_u64()]
             let at = on_pixels(ui.Rect.new(x + a, y + top, b - a, bottom - top), over.x, over.y, sc)
             let _ = v.paint_rect(ui.PaintRect { at, fill: if exact { for_blend(over.sel_written, over.ground) } else { over.sel_color }, radius: SEL_RADIUS })
+            // A picture has it over itself: `shade_objects`.
+            if exact { for hole in pictured(spans, l, line, at, x, over.x, sc) { let _ = v.paint_rect(ui.PaintRect { at: hole, fill: over.ground }) } }
             for (r, shown) in under {
                 let left = std.num.max<f32>(r.x, at.x)
                 let right = std.num.min<f32>(r.x + r.w, at.x + at.w)
@@ -1122,6 +1127,42 @@ pub fn objects_of<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], l: kit.Laid) {
         })
         v.image_styled("o$i", ui.Size { w, h }, o.image, at)
         v.decorative()
+    }
+}
+
+/// The parts of `at`, a selection of line `line`, that pictures stand on, short of its round ends.
+priv fn pictured(spans: [kit.Span], l: kit.Laid, line: u32, at: ui.Rect, x: f32, from: f32, sc: f32) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for s in l.segs {
+        if s.line != line || s.span == NO_SPAN { continue }
+        let .Some(o) = spans[s.span.to_u64()].object else { continue }
+        if o.image.is_none() { continue }
+        let left = std.num.max<f32>(at.x + SEL_RADIUS, std.f32.round((from + x + s.x + lead_of(spans, s)) * sc) / sc - from)
+        let right = std.num.min<f32>(at.x + at.w - SEL_RADIUS, std.f32.round((from + x + s.x + lead_of(spans, s) + o.w) * sc) / sc - from)
+        if right > left { out.push(ui.Rect.new(left, at.y, right - left, at.h)) }
+    }
+    out
+}
+
+/// The selection over the pictures of a laid-out paragraph's objects, once they are drawn: it tints
+/// them, as Rune's does, where words stand on it in their own ink.
+fn shade_objects<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, l: kit.Laid, over: kit.Over) {
+    if over.sel.is_empty() || !(over.ground.a > 0.0) || !(over.sel_written.a > 0.0) { return }
+    let some = false
+    for s in l.segs { if s.span != NO_SPAN && spans[s.span.to_u64()].object is .Some(o) && !o.image.is_none() { some = true } }
+    if !some { return }
+    let sc = v.font_box(base.font()).scale
+    let lines = selected_lines(mut v, spans, base, l)
+    let i: u64 = 0
+    for (line, a, b) in selected_of(mut v, text, spans, base, l, over.sel) {
+        let (top, bottom) = lines[line.to_u64()]
+        let at = on_pixels(ui.Rect.new(a, top, b - a, bottom - top), over.x, over.y, sc)
+        for h in pictured(spans, l, line, at, 0.0, over.x, sc) {
+            let look = v.style(ui.Style { bg: .Some(for_blend(over.sel_written, over.ground)), offset_x: h.x, offset_y: h.y })
+            v.rect("s$i", ui.Box { w: .Fixed(h.w), h: .Fixed(h.h), style: look })
+            v.decorative()
+            i += 1
+        }
     }
 }
 

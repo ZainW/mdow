@@ -109,11 +109,14 @@ pub struct Pen {
     ink: kit.PageInk
     span: Option<(kit.Point, kit.Point)>
     under: kit.Under
+    ringed: ui.Id
     /// Whether the rows were named anew, so that nothing known of a grid holds.
     fresh: bool
     /// The row's top in the view, and how high the view is.
     top: f32
     view: f32
+    /// Its corner in the window when nothing is scrolled: what rounds to pixels counts from it.
+    stands: (f32, f32)
     /// Pixels to a point.
     scale: f32
     /// The group the next texts are of, which a selection that starts in one of them stays in: Rune's
@@ -276,7 +279,7 @@ pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: 
     if had >= l.texts.len() || l.texts[had].name != pen.name || l.texts[had].index != index { had = rows_text(l, pen.name, index) }
     pen.had = had + 1
     let sel = covered(pen.span, pen.row, index, pen.group, text.len())
-    let at = if had < l.texts.len() && l.texts[had].placed { (l.texts[had].x, l.texts[had].y) } else { (0.0f32, 0.0f32) }
+    let at = if had < l.texts.len() && l.texts[had].placed { (pen.stands.0 + l.texts[had].x, pen.stands.1 + l.texts[had].y) } else { pen.stands }
     let bullet = std.mem.replace(mut pen.bullet, 0.0)
     if had < l.texts.len() && l.texts[had].stamp == stamp && l.texts[had].bullet == bullet && l.texts[had].group == pen.group && l.texts[had].text == text {
         let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, l.texts[had].laid, l.texts[had].stops, sel, at, hits, links, follow)
@@ -314,6 +317,9 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
         sel, sel_color: pen.ink.selection, sel_written: pen.ink.selecting, ground: pen.ink.ground, radius: pen.ink.radius, hit_color: pen.ink.hit, current_color: pen.ink.current
         hit_ink: pen.ink.hit_ink, current_ink: pen.ink.current_ink, x: at.0, y: at.1
     }
+    // Where a paragraph starts from the right, it hangs from its box's right, on the pixel that is drawn at.
+    let rtl = !laid.rows.is_empty() && laid.rows[0].rtl
+    let hung = if rtl { on_pixels(ui.Rect.new(0.0, 0.0, wrap.width, 0.0), at.0, 0.0, pen.scale).w - wrap.width } else { 0.0 }
     let id = ui.Id.none()
     if !pen.held.is_empty() { pen.held = [] }
     for s in laid.segs {
@@ -330,13 +336,27 @@ fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, span
         v.name(text)
         v.part(if pen.level > 0 { .Heading } else { .Text }, pen.level)
         if v.heard() { tell_letters(mut v, text, laid, stops, 0.0, 0.0) }
-        if pen.under is .Link(name, i, link) && name == pen.name && i == index {
+        // The link under the pointer, or else the one Tab went to, has its whole line.
+        let bright = 0u32
+        let ringed = false
+        if pen.under is .Link(name, i, link) && name == pen.name && i == index { bright = link + 1u32 }
+        else if !pen.ringed.is_none() {
+            for i in 0..links.len() { if id.index(i) == pen.ringed { bright = i.to_u32() + 1u32 } }
+            ringed = bright > 0
+        }
+        if bright > 0 {
             let lit: Vec<kit.Span> = []
-            for s in spans { lit.push(if s.link == link + 1u32 { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
-            paint_coming(mut v, text, lit, ty, color, laid, 0.0, 0.0, over, hits, pen.coming(index))
-        } else { paint_coming(mut v, text, spans, ty, color, laid, 0.0, 0.0, over, hits, pen.coming(index)) }
+            for s in spans { lit.push(if s.link == bright { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
+            paint_coming(mut v, text, lit, ty, color, laid, hung, 0.0, over, hits, pen.coming(index))
+        } else { paint_coming(mut v, text, spans, ty, color, laid, hung, 0.0, over, hits, pen.coming(index)) }
         objects_of(mut v, spans, laid)
+        shade_objects(mut v, text, spans, ty, laid, over)
         for i in 0..links.len() { link_of(mut v, text, spans, laid, i, links[i], follow(links[i])) }
+        if ringed {
+            // The line under the link says where the keyboard is: the ring goes round nothing, unseen.
+            v.rect("ring", ui.Box { style: v.style(ui.Style { focus_for: pen.ringed, opacity: 0.001 }) })
+            v.decorative()
+        }
     }
     pen.level = 0
     id
