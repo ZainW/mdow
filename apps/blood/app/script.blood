@@ -8,6 +8,8 @@ priv enum Action {
     Focus(str)
     /// The id of the item picked in the menu that's open; empty closes it.
     Pick(str)
+    /// Words of the agent's, as if it had sent them: a capture starts none.
+    Says(str)
     Mark
 }
 
@@ -103,6 +105,7 @@ priv fn add(mut events: Vec<Timed>, e: std.json.Value) fails { Invalid } {
     match kind {
         "mark" | "key-up" => schedule(mut events, t, .Mark)?
         "menu-pick" => schedule(mut events, t, .Pick(word(e, "id")))?
+        "agent-says" => schedule(mut events, t, .Says(word(e, "text")))?
         "menu-cancel" => schedule(mut events, t, .Pick(""))?
         "type" => {
             let every = number(e, "every", EVERY)
@@ -146,6 +149,7 @@ pub fn script(text: str) -> Vec<Timed> fails { Invalid } {
 pub fn Rig.play(mut r: Rig, e: Timed) needs { std.sys.Fs, ui.WindowHost, Work } fails { Invalid } {
     match e.action {
         .Mark => {}
+        .Says(words) => r.update { mut _, mut s, mut _ => s.companion.hears(words) }
         .Input(ev) => match ev {
             .Key { key, mods } => r.key(key, mods)
             other => r.input(other.clone())

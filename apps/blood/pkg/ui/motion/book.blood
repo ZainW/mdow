@@ -43,6 +43,8 @@ pub struct SpringBook {
     /// Whether a spring moved since the last frame shown, and whether one moved in that frame.
     moved: bool = false
     slid: bool = false
+    /// A draw has counted, so what a draw asks for first from now on has come into the window.
+    opened: bool = false
     scope_depth: u64 = 0u64
     rollback: Vec<ui.engine.SpringRollback> = []
 }
@@ -60,13 +62,16 @@ priv fn SpringBook.find(b: ui.engine.SpringBook, id: ui.Id) -> Option<u64> {
     .None
 }
 
-/// The spring `id` at `now_ns`, on its way to `target`. A new one starts there. The first ask of
+/// The spring `id` at `now_ns`, on its way to `target`. A new one starts there, or at `from` in a
+/// window that's already open. The first ask of
 /// a draw sets the target; a second one with the same name only reads it.
-fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: motion.Token, now_ns: u64) -> f32 {
+fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: motion.Token, now_ns: u64, from: Option<f32> = .None) -> f32 {
     let i = match b.find(id) {
         .Some(i) => i
         .None => {
-            b.items.push(ui.engine.NamedSpring { id, track: ui.motion.Track.rest(target), seen: b.draw })
+            let track = ui.motion.Track.rest(if b.opened { from ?? target } else { target })
+            if !b.probing { track.aim(target, token, b.pref, now_ns) }
+            b.items.push(ui.engine.NamedSpring { id, track, seen: b.draw })
             b.items.len() - 1
         }
     }
@@ -91,6 +96,7 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: mot
 fn SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64) {
     let draw = b.draw
     b.items.retain { s => s.seen == draw }
+    b.opened = true
     b.moved = b.moved || b.moving
     b.moving = false
     for s in b.items {

@@ -300,6 +300,11 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
 /// Where More Actions stands in the header.
 pub fn more_button(s: mdow.App) -> ui.Rect { ui.Rect.new(s.window_width - s.controls.end - GUTTER - 28.0, 6.0, 28.0, 28.0) }
 
+/// The window answers as Rune's do: what a message starts is a frame on its way in the first frame that
+/// shows it, a control takes .1 s to let go of the pointer and to be pressed, and fades with less motion
+/// take .18 s.
+const FEEL: ui.Feel = ui.Feel { leads: true, together: true, still_secs: 0.18, lift_secs: 0.1, press_follows: true }
+
 /// How the card moves over when the sidebar comes or goes, and when the companion does.
 priv const ROOM: motion.Token = motion.Token { enter: motion.Spring { duration: 0.3, bounce: 0.0 }, exit: motion.Spring { duration: 0.3, bounce: 0.0 } }
 
@@ -358,6 +363,17 @@ priv fn leaving(mut v: ui.View<mdow.Msg>, w: f32) {
     v.decorative()
 }
 
+/// The sidebar and the edge it's dragged by, or as they fade out.
+priv fn sidebar_column(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, here: bool, fade: ui.StyleId, mut v: ui.View<mdow.Msg>) {
+    if v.unasked("beside") { return }
+    v.row("beside", ui.Box { w: .Fixed(s.sidebar_width() + EDGE), h: .Fill, style: fade }) { mut v =>
+        if s.themes.is_some() { v.describe(ui.DISABLED, "") }
+        v.col("sidebar-slot", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill }) { mut v => mdow.sidebar.view(g, s, p, mut v) }
+        if s.themes.is_none() { edge(s, pal, mut v) }
+    }
+    if !here && s.themes.is_none() { leaving(mut v, s.sidebar_width() + EDGE) }
+}
+
 /// The sidebar, the card and the companion. The document is laid out for its new width at once;
 /// the card's edges glide there while what's beside it fades in or out.
 priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: ui.Size, mut v: ui.View<mdow.Msg>) {
@@ -369,15 +385,9 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
     let open = v.spring(room_name, if beside { 1.0 } else { 0.0 }, ROOM)
     let seen = v.spring(seen_name, if sidebar { 1.0 } else { 0.0 }, motion.SETTLE)
     let aside = v.spring(aside_name, if with { 1.0 } else { 0.0 }, motion.SETTLE)
-    if (sidebar || seen > 0.0) && !v.unasked("beside") {
-        let fade = coming(g, mut v, seen)
-        v.row("beside", ui.Box { w: .Fixed(s.sidebar_width() + EDGE), h: .Fill, style: fade }) { mut v =>
-            v.col("sidebar-slot", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill }) { mut v => mdow.sidebar.view(g, s, p, mut v) }
-            if s.themes.is_none() { edge(s, pal, mut v) }
-        }
-        // The theme picker, where it's that, stands over it by itself.
-        if !sidebar && s.themes.is_none() { leaving(mut v, s.sidebar_width() + EDGE) }
-    }
+    let fade = coming(g, mut v, seen)
+    let there = sidebar || seen > 0.0
+    if there && s.themes.is_none() { sidebar_column(g, s, p, pal, sidebar, fade, mut v) }
     let picks = appears(g, mut v, "picks", s.themes.is_some())
     if s.themes is .Some(picker) && !v.unasked("picker") {
         // It takes the sidebar's place, so the document it dresses is never under it.
@@ -386,6 +396,8 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
             edge(s, pal, mut v)
         }
     }
+    // What the picker takes the place of fades out over it, and is only seen.
+    if there && s.themes.is_some() { sidebar_column(g, s, p, pal, false, fade, mut v) }
     let width = card_width(s, size.w)
     let room = ui.Insets { left: open * (s.sidebar_width() + EDGE), right: aside * companion_width(s) }
     v.col("card-room", ui.Box { w: .Fill, h: .Fill, pad: room }) { mut v =>
@@ -489,7 +501,8 @@ priv fn page(g: mdow.Shared, s: mdow.App, here: mdow.Pane, list: kit.Rows, id: u
         current: if s.find is .Some(f) && f.pane == id { f.current } else { .None }
         folding: if g.reduced_motion && s.folded is .Some((at, fold)) && at == id && s.fold_wanes.seen > 0.0 { .Some((fold, s.fold_wanes.seen)) } else { .None }
         copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }
-        zoomed: if s.zoomed is .Some(z) && z.pane == id && !(g.reduced_motion && s.picture_stays.is_some()) { .Some((z.row, z.index)) } else { .None }
+        zoomed: if s.zoomed is .Some(z) && z.pane == id { .Some((z.row, z.index)) } else { .None }
+        waning: if g.reduced_motion { s.picture_left() } else { 0.0 }
     }
     v.scope("doc", |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
         if d.error is .Some(kind) { mdow.pages.unreadable(g, d, here.notion_title, kind, shown, p, mut v) }

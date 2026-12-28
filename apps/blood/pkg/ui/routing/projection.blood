@@ -355,7 +355,7 @@ priv fn resolve_hover_node(decl: ui.engine.Decl, eph: ui.engine.Ephemera, st: ui
     if has_fx {
         if inh {
             if hover_ix == std.u64.MAX { hover_ix = resolve_id_ix(decl, eph.hover, limit) }
-            if press_ix == std.u64.MAX { press_ix = resolve_id_ix(decl, eph.press, limit) }
+            if press_ix == std.u64.MAX { press_ix = resolve_id_ix(decl, eph.pressed(), limit) }
             node_state = node_state | inherit_hover_bits(decl, i, limit, hover_ix, press_ix)
         }
         if has_hop {
@@ -400,11 +400,13 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
         && prev.exiting_from.to_u64() == prev.id.len()
     let animate = !instant && kind == ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
     // Viewport rebuilds do not call start_tracks; dropping live tracks for `.Snap` nodes there is a follow-up.
-    if animate { ui.engine.start_tracks(decl, laid, prev, mut motion, t_ns) }
+    let from_ns = motion.leaves(t_ns)
+    if animate { ui.engine.start_tracks(decl, laid, prev, mut motion, from_ns) }
     else {
         motion.revive_returning(decl, prev)
-        motion.follow_opacity(decl, prev, t_ns)
+        motion.follow_opacity(decl, prev, from_ns)
     }
+    motion.lift_frame(t_ns)
     shown.clear()
     shown.cell_medium = laid.is_cell_medium()
     let show_focus = focus_is_visible(decl, eph)
@@ -689,6 +691,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
                 next_fade = !decl.snaps_children(p_ix)
             }
         }
+        let goes_with: ui.Transition = if motion.feel.together && p_node != ui.NO_NODE { shown.style[p_node.to_u64()].transition } else { .Inherit }
         let has_pad = decl.pad[i].specified
         if tracked || motion.styling || inherit_ov || next_fade != cur_fade || has_pad
             || total != 1.0 || total_y != 1.0
@@ -719,7 +722,10 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
                 st[0u64].overlay = true
                 st[0u64].frost = 0.0
             }
-            if next_fade != cur_fade { st[0u64].fade_exit = next_fade }
+            if next_fade != cur_fade {
+                st[0u64].fade_exit = next_fade
+                if next_fade && st[0u64].transition is .Inherit { st[0u64].transition = goes_with }
+            }
         }
         let (node_state, alpha, has_fx) = resolve_hover_node(decl, eph, shown.style[i], i, n, op, p_alpha, show_focus && !shown.ring_set, mut hover_ix, mut press_ix)
         if has_fx { any_hover_fx = true }
@@ -745,6 +751,10 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
         }
         shown.alpha.push(pushed_alpha)
         shown.state.push(node_state)
+        {
+            let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
+            motion.lift(id, decl.kind[i] is ui.engine.Kind.Button, ui.engine.paint_state(node_state, show_focus && !shown.ring_set), t_ns, mut st[0u64])
+        }
         if show_focus && alpha > 0.0 && shown.style[i].focus_for == eph.focus {
             shown.focus_anchor = i.to_u32()
         }
@@ -762,10 +772,11 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
     collect_surfaces(decl, mut shown)
     resolve_tris(decl, mut shown)
     shown.cancel_ime = eph.cancel_ime
+    motion.shown_ns = t_ns
     // Sweep retires completed tracks after presentation. Observe each
     // completion now: another animation can keep the window busy indefinitely.
     shown.scrolling = eph.scroll_busy(t_ns)
-    shown.moving = shown.scrolling
+    shown.moving = shown.scrolling || motion.lifting(t_ns)
     for track in motion.items {
         if track.s.busy(t_ns) { shown.moving = true }
         else if !track.pin.is_settled()

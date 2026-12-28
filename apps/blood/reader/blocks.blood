@@ -21,6 +21,8 @@ pub struct Ctx {
     pub diagrams: view Vec<reader.diagram.Laid>
     /// The picture in this row that's open large.
     pub zoomed: Option<u64>
+    /// How much of it still shows in its place.
+    pub waning: f32 = 0.0
     pub tips: view kit.Tips
 }
 
@@ -622,7 +624,13 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
     let id = reader.Zoomed { pane: c.pane, row: c.row, index }.id()
     let at = ui.Box { w: .Fixed(std.num.max(s.size.0, 1.0)), h: .Fixed(std.num.max(s.size.1, 1.0)) }
     if s.image is .Some(_) && i.link.is_none() && c.zoomed == .Some(index) {
-        v.col("$id-open", at) { _ => {} }
+        v.stack("$id-open", ui.Box { style: v.style(ui.Style { opacity: c.waning }), ..at }) { mut v =>
+            if s.image is .Some(image) && c.waning > 0.0 {
+                picture(mut v, "picture", image, s.size, p)
+                v.decorative()
+                reader.blocks.slab(mut v, "edge", .Fill, .Fill, v.style(ui.Style { radius: p.r(2.0), border: .Some(reader.edge(p)), border_w: 1.0 }))
+            }
+        }
         return
     }
     let alt = doc.trim(i.alt).to_owned()

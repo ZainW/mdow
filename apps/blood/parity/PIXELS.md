@@ -35,7 +35,6 @@ By how much of it there is:
   of the shape, its lines ending on quarters of a pixel above 18 pixels. Only edge pixels differ.
 - Inline code in the companion is 0.1% too wide.
 - A few labels in the Mermaid diagrams and the count in the find bar, by a fraction of a pixel across.
-- A letter beside a caret: Rust draws the caret over it, Blood under it.
 
 Letters are drawn from the same fonts by FreeType here and by Rune's own code there, so another version of FreeType can
 change these numbers. They're from Linux. The Mac's build mixes colours in linear light and hasn't been compared.

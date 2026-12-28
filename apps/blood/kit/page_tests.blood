@@ -417,6 +417,26 @@ test "the keys scroll the page" {
     assert r.a.sides[0].list.offset() == 0.0
 }
 
+test "End goes as far as the page is thought to be, and again to where it turns out to end" {
+    let s = numbered(100)
+    s.blocks[99].above = 1000.0
+    let r = rig([move s], 600.0)
+    r.send(.Down { x: 300.0, y: 50.0 })
+    r.send(.Up { x: 300.0, y: 50.0 })
+    r.send(.Key { key: .End })
+    let _ = r.settle()
+    // Rows are guessed 30 tall, so 20 of them end the page. They turn out 24 tall and the last one 1,024,
+    // and the first of them keeps its place.
+    assert near(r.top(0, 80), 0.0)
+    assert near(r.top(0, 99), 456.0)
+    assert r.a.sides[0].list.visible().1 == 100
+    let _ = r.settle()
+    assert near(r.top(0, 99), 456.0)
+    r.send(.Key { key: .End })
+    let _ = r.settle()
+    assert near(r.top(0, 99), 600.0 - 1024.0)
+}
+
 test "select all copies rows that were never on screen" {
     let r = rig([numbered(11_000)], 600.0)
     r.a.sel.select_all(0)

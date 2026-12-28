@@ -163,8 +163,10 @@ pub fn around(d: LoadedDoc, i: u64, st: ReadStyle) -> (f32, f32) {
 
 /// How tall row `i` is likely to be, with the room around it.
 pub fn row_estimate(d: LoadedDoc, i: u64, st: ReadStyle) -> f32 {
+    // The average has the room around a row in it already.
+    let .Some(h) = reader.estimate.height(d.doc.blocks[i], st.column, st) else { return average_height(d, st) }
     let (top, bottom) = around(d, i, st)
-    top + (reader.estimate.height(d.doc.blocks[i], st.column, st) ?? average_height(d, st)) + bottom
+    top + h + bottom
 }
 
 /// The margin either side of the text in a pane `width` points wide, and the text's own width.
