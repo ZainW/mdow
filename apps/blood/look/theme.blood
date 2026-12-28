@@ -91,6 +91,18 @@ pub struct Palette {
     /// `hover` and `selected` on the chrome, and on what floats.
     pub on_chrome: Ground = Ground {}
     pub on_elevated: Ground = Ground {}
+    /// Washes that views ask for every frame, worked out once in `painted`.
+    pub added_line: ui.Color = ui.Color.clear()
+    pub removed_line: ui.Color = ui.Color.clear()
+    pub added_word: ui.Color = ui.Color.clear()
+    pub removed_word: ui.Color = ui.Color.clear()
+    pub thumb: ui.Color = ui.Color.clear()
+    pub underline_plain: ui.Color = ui.Color.clear()
+    pub underline_link: ui.Color = ui.Color.clear()
+    pub alert_grounds: [ui.Color; 5] = [ui.Color.clear(); 5]
+    pub submit_hover: ui.Color = ui.Color.clear()
+    pub danger_bg: ui.Color = ui.Color.clear()
+    pub danger_border: ui.Color = ui.Color.clear()
 }
 
 /// The id of Mdow's own theme, the default for both light and dark.
@@ -398,6 +410,18 @@ priv fn painted(p: Palette) -> Palette {
     q.mark = kit.for_blend(p.mark, p.paper)
     q.find_match = kit.for_blend(p.find_match, p.paper)
     q.find_current = kit.for_blend(p.find_current, p.paper)
+    q.added_line = q.wash(p.added, 0.12)
+    q.removed_line = q.wash(p.removed, 0.12)
+    q.added_word = q.wash(p.added, 0.22)
+    q.removed_word = q.wash(p.removed, 0.22)
+    q.thumb = q.wash(p.text, 0.2)
+    q.underline_plain = q.wash(p.text, 0.6)
+    q.underline_link = q.wash(p.accent_text, 0.4)
+    let alert_alpha: f32 = if p.dark { 0.09 } else { 0.06 }
+    for i in 0..5 { q.alert_grounds[i] = q.wash(p.alerts[i], alert_alpha) }
+    q.submit_hover = if kit.luminance(p.on_accent) > 0.5 { kit.on(BLACK, 0.1, p.accent) } else { kit.on(WHITE, 0.12, p.accent) }
+    q.danger_bg = q.wash(p.removed, 0.07)
+    q.danger_border = q.wash(p.removed, 0.22)
     q
 }
 
@@ -441,6 +465,17 @@ pub fn Palette.alert(p: Palette, kind: doc.AlertKind) -> (ui.Color, str) {
     }
 }
 
+/// The fill of an alert's card, washed once in `painted`.
+pub fn Palette.alert_ground(p: Palette, kind: doc.AlertKind) -> ui.Color {
+    match kind {
+        .Note => p.alert_grounds[0]
+        .Tip => p.alert_grounds[1]
+        .Important => p.alert_grounds[2]
+        .Warning => p.alert_grounds[3]
+        .Caution => p.alert_grounds[4]
+    }
+}
+
 /// Syntax colours for the highlighter's six roles: `Palette::syntax`, whose name the field has.
 pub fn Palette.token(p: Palette, tok: Tok) -> Option<ui.Color> {
     match tok {
@@ -462,8 +497,8 @@ pub fn Palette.kit(p: Palette) -> kit.Pal {
         line: p.line, strong_line: p.strong_line, hover: p.hover, selected: p.selected
         accent: p.accent, accent_soft: p.accent_soft
         green: p.added, red: p.removed, amber: p.alerts[3], blue: p.alerts[0]
-        added_line: p.wash(p.added, 0.12), removed: p.removed, removed_line: p.wash(p.removed, 0.12)
-        added_word: p.wash(p.added, 0.22), removed_word: p.wash(p.removed, 0.22)
+        added_line: p.added_line, removed: p.removed, removed_line: p.removed_line
+        added_word: p.added_word, removed_word: p.removed_word
     }
 }
 
@@ -504,9 +539,9 @@ pub fn Palette.controls(p: Palette) -> Controls {
         switch_border: if own { .None } else { .Some(p.strong_line) }
         hover: p.hover, pressed: p.selected
         submit: p.accent, on_submit: p.on_accent
-        submit_hover: if kit.luminance(p.on_accent) > 0.5 { kit.on(BLACK, 0.1, p.accent) } else { kit.on(WHITE, 0.12, p.accent) }
+        submit_hover: p.submit_hover
         float_line: p.float_line()
-        danger_bg: p.wash(p.removed, 0.07), danger_border: p.wash(p.removed, 0.22), danger_icon: p.removed
+        danger_bg: p.danger_bg, danger_border: p.danger_border, danger_icon: p.removed
         focus: p.accent
     }
 }
