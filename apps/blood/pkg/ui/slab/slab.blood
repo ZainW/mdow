@@ -358,7 +358,7 @@ pub enum Overscroll {
 pub enum RingAt { Scene, Wide, Within }
 
 /// Visual, padding, clip, motion, and typography style of a declared node; `Decl.styles[0]` is `Style.plain()`.
-@derive(Eq, Hash, Copy)
+@derive(Eq, Copy)
 pub struct Style {
     direction: ui.Direction = .Inherit
     pad: ui.Insets = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, specified: false }
@@ -474,6 +474,111 @@ pub struct Style {
     glass_rim: Option<ui.GlassRim> = Option.None
     /// Optional 2-stop linear gradient surface (`ui.QUAD_GRADIENT`).
     gradient: Option<ui.Gradient> = Option.None
+}
+
+@inline
+priv fn style_hash_bits(v: f32) -> u64 {
+    let b = v.to_bits()
+    if b == 0x8000_0000u32 { 0u64 } else { b.to_u64() }
+}
+
+@inline
+priv fn style_hash_mix(h: u64, w: u64) -> u64 { (h ^ w).wrapping_mul(0x9e37_79b9_7f4a_7c15u64) }
+
+@inline
+priv fn style_hash_option(acc: u64, has: bool, value: u64) -> u64 {
+    if has { style_hash_mix(style_hash_mix(acc, 0xd6e8_feb8_6659_fd93u64), value) }
+    else { style_hash_mix(acc, 0x9e37_79b9_7f4a_7c15u64) }
+}
+
+@inline
+priv fn style_hash_dir(d: ui.Direction) -> u64 {
+    match d { .Inherit => 0u64, .LeftToRight => 1u64, .RightToLeft => 2u64 }
+}
+
+@inline
+priv fn style_hash_align(a: ui.TextAlign) -> u64 {
+    match a { .Left => 0u64, .Center => 1u64, .Right => 2u64 }
+}
+
+/// Style is interned through a hash table whose equality check is exact; hash with four
+/// independent multiply lanes over the fields so one intern does not serialize sixty mixes.
+impl std.Hash for Style {
+    fn hash(s: Self) -> u64 {
+        let a: u64 = 0x243f_6a88_85a3_08d3u64
+        let b: u64 = 0x1319_8a2e_0370_7344u64
+        let c: u64 = 0xa409_3822_299f_31d0u64
+        let d: u64 = 0x082e_fa98_ec4e_6c89u64
+        a = style_hash_mix(a, style_hash_dir(s.direction))
+        let pd = s.pad
+        a = style_hash_mix(a, style_hash_bits(pd.left) | (style_hash_bits(pd.top) << 32))
+        b = style_hash_mix(b, style_hash_bits(pd.right) | (style_hash_bits(pd.bottom) << 32))
+        c = style_hash_mix(c, if pd.specified { 1u64 } else { 0u64 })
+        a = style_hash_mix(a, style_hash_bits(s.radius))
+        b = style_hash_option(b, s.radii.is_some(), match s.radii { .Some(v) => v.hash(), .None => 0u64 })
+        c = style_hash_mix(c, if s.squircle { 1u64 } else { 0u64 })
+        let corners: u64 = match s.corners {
+            .Sharp => 0u64, .Rounded => 1u64, .Squircle => 2u64, .Capsule => 3u64, .Circle => 4u64
+        }
+        d = style_hash_mix(d, corners)
+        a = style_hash_mix(a, style_hash_bits(s.border_w))
+        b = style_hash_option(b, s.bg.is_some(), match s.bg { .Some(v) => v.hash(), .None => 0u64 })
+        c = style_hash_option(c, s.hover_bg.is_some(), match s.hover_bg { .Some(v) => v.hash(), .None => 0u64 })
+        d = style_hash_option(d, s.pressed_bg.is_some(), match s.pressed_bg { .Some(v) => v.hash(), .None => 0u64 })
+        a = style_hash_option(a, s.border.is_some(), match s.border { .Some(v) => v.hash(), .None => 0u64 })
+        b = style_hash_option(b, s.hover_border.is_some(), match s.hover_border { .Some(v) => v.hash(), .None => 0u64 })
+        c = style_hash_option(c, s.pressed_border.is_some(), match s.pressed_border { .Some(v) => v.hash(), .None => 0u64 })
+        d = style_hash_option(d, s.color.is_some(), match s.color { .Some(v) => v.hash(), .None => 0u64 })
+        a = style_hash_option(a, s.hover_color.is_some(), match s.hover_color { .Some(v) => v.hash(), .None => 0u64 })
+        b = style_hash_option(b, s.pressed_color.is_some(), match s.pressed_color { .Some(v) => v.hash(), .None => 0u64 })
+        c = style_hash_option(c, s.caret_ink.is_some(), match s.caret_ink { .Some(v) => v.hash(), .None => 0u64 })
+        let f = s.font
+        a = style_hash_mix(a, style_hash_bits(f.scale) | (style_hash_bits(f.size_pt) << 32))
+        b = style_hash_mix(b, f.face.to_u64()
+            | (style_hash_align(f.align) << 8)
+            | ((if f.explicit_face { 1u64 } else { 0u64 }) << 16)
+            | ((if f.trim_line_height { 1u64 } else { 0u64 }) << 17)
+            | ((if f.tabular_digits { 1u64 } else { 0u64 }) << 18))
+        c = style_hash_mix(c, style_hash_bits(f.line_height) | (style_hash_bits(f.letter_spacing) << 32))
+        d = style_hash_option(d, s.text_align.is_some(), match s.text_align { .Some(v) => style_hash_align(v), .None => 0u64 })
+        a = style_hash_mix(a, if s.text_trim is .Cap { 1u64 } else { 0u64 })
+        b = style_hash_mix(b, if s.skip_text_measure { 1u64 } else { 0u64 })
+        c = style_hash_mix(c, style_hash_bits(s.shadow_blur) | (style_hash_bits(s.shadow_dy) << 32))
+        d = style_hash_mix(d, style_hash_bits(s.shadow_alpha) | (style_hash_bits(s.scale) << 32))
+        a = style_hash_mix(a, style_hash_bits(s.rotation) | (style_hash_bits(s.anchor_x) << 32))
+        b = style_hash_mix(b, style_hash_bits(s.anchor_y) | (style_hash_bits(s.opacity) << 32))
+        c = style_hash_option(c, s.hover_opacity.is_some(), match s.hover_opacity { .Some(v) => style_hash_bits(v), .None => 0u64 })
+        d = style_hash_option(d, s.pressed_opacity.is_some(), match s.pressed_opacity { .Some(v) => style_hash_bits(v), .None => 0u64 })
+        a = style_hash_mix(a, if s.inherit_hover { 1u64 } else { 0u64 })
+        let ow = s.opacity_window
+        b = style_hash_mix(b, style_hash_bits(ow.start) | (style_hash_bits(ow.end) << 32))
+        c = style_hash_mix(c, style_hash_bits(s.offset_x) | (style_hash_bits(s.offset_y) << 32))
+        let tr: u64 = match s.transition {
+            .Inherit => 0u64
+            .Snap => 1u64
+            .Curve(sp) => style_hash_mix(style_hash_mix(2u64, style_hash_bits(sp.duration)), style_hash_bits(sp.bounce))
+        }
+        d = style_hash_mix(d, tr)
+        a = style_hash_mix(a, (if s.animate { 1u64 } else { 0u64 })
+            | ((if s.fade_enter { 1u64 } else { 0u64 }) << 1)
+            | ((if s.fade_exit { 1u64 } else { 0u64 }) << 2)
+            | ((if s.snap_children { 1u64 } else { 0u64 }) << 3))
+        b = style_hash_mix(b, s.focus_for.hash())
+        let ra: u64 = match s.ring_at { .Scene => 0u64, .Wide => 1u64, .Within => 2u64 }
+        c = style_hash_mix(c, ra)
+        d = style_hash_mix(d, style_hash_bits(s.enter_dy))
+        a = style_hash_mix(a, (if s.vibrancy { 1u64 } else { 0u64 })
+            | ((if s.clip_children { 1u64 } else { 0u64 }) << 1)
+            | ((if s.overlay { 1u64 } else { 0u64 }) << 2)
+            | ((if s.blocks_input { 1u64 } else { 0u64 }) << 3)
+            | ((if s.group_opacity { 1u64 } else { 0u64 }) << 4))
+        b = style_hash_mix(b, style_hash_bits(s.frost))
+        let gl: u64 = match s.glass { .Flat => 0u64, .Surface => 1u64, .Pill => 2u64 }
+        c = style_hash_mix(c, gl | (match s.overscroll { .None => 0u64, .Stretch => 1u64 } << 4) | (s.scroll_fade_top.to_u64() << 8))
+        d = style_hash_option(d, s.glass_rim.is_some(), match s.glass_rim { .Some(v) => v.hash(), .None => 0u64 })
+        a = style_hash_option(a, s.gradient.is_some(), match s.gradient { .Some(v) => v.hash(), .None => 0u64 })
+        std.hash.mix64(a) ^ std.hash.mix64(b) ^ std.hash.mix64(c) ^ std.hash.mix64(d)
+    }
 }
 
 @budget(max_heap_allocs: 0)
