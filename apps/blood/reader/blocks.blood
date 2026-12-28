@@ -93,11 +93,11 @@ priv fn dress(c: Ctx, s: reader.inline.Span, base: kit.Type, mut out: kit.Span) 
         .None => {}
         .Plain => {
             out.underline = true
-            out.under = c.p.wash(c.p.text, 0.6)
+            out.under = c.p.underline_plain
         }
         .Link => {
             out.underline = true
-            out.under = c.p.wash(c.p.accent_text, 0.4)
+            out.under = c.p.underline_link
         }
     }
     if s.marked {
@@ -307,7 +307,7 @@ priv fn alert(c: Ctx, mut pen: kit.Pen, mut n: u64, kind: doc.AlertKind, title: 
     if named.is_empty() { named = label.upper() }
     let gutter = if emoji.is_empty() { 0.0 } else { std.f32.round(st.size * 1.75) }
     let size = std.num.max(std.f32.round(st.size * 0.72), 11.0)
-    let ground = p.wash(tint, if p.dark { 0.09 } else { 0.06 })
+    let ground = p.alert_ground(kind)
     let card = v.style(ui.Style { bg: .Some(ground), radius: p.r(6.0), clip_children: true })
     let bar = v.style(ui.Style { bg: .Some(tint) })
     v.row("note", ui.Box { w: .Fixed(width), style: card }) { mut v =>
