@@ -105,6 +105,8 @@ PLAYS = {
     "settings-click-close": play("Settings goes, that a click opened", click("settings", 0.1, hold=0), press("escape", 0.9), at=0.9),
     "menu-reverse": play("Escape while a menu opens", click("more", hold=0), press("escape", 0.56)),
     "menu-hover": play("the pointer goes down a menu", click("more", 0.1, hold=0), move(1050, 60, 0.9), move(1050, 90, 0.95), move(1050, 150, 1.0), at=0.9),
+    "menu-leave": play("the pointer leaves an open menu", click("more", 0.1, hold=0), move(1050, 90, 0.9), move(600, 500, 1.0), at=0.9),
+    "menu-keys": play("the arrows, after the pointer", click("more", 0.1, hold=0), move(1050, 90, 0.7), press("down", 0.9), press("down", 1.0), press("up", 1.1), at=0.9),
     "menu-context": play("a menu at the pointer", dict(t=AT, type="click", button="secondary", x=700, y=330)),
     "tooltip": play("a tip after a wait", over("companion", 0.2), at=0.5, secs=0.8),
     "tooltip-next": play("the next button's tip, at once", over("companion", 0.1), over("quick-open", 0.9), at=0.9, secs=0.5),
