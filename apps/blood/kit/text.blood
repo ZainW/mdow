@@ -134,7 +134,7 @@ pub fn fit_middle<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) 
 /// One line cut at its start: `.truncate_head()`. Needs its width in points.
 pub fn line_head<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32) {
     let shown = fit_head(mut v, text, ty, width)
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font() })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_of(mut v, ty) })
     v.text_box(key, shown, .Fixed(width), .Fixed(ty.line_height()), st)
     v.describe(0u8, text)
 }
@@ -142,7 +142,7 @@ pub fn line_head<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, co
 /// One line cut in its middle: `.truncate_middle()`. Needs its width in points.
 pub fn line_middle<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32) {
     let shown = fit_middle(mut v, text, ty, width)
-    let st = v.style(ui.Style { color: .Some(color), font: ty.font() })
+    let st = v.style(ui.Style { color: .Some(color), font: ty.font(), offset_y: drop_of(mut v, ty) })
     v.text_box(key, shown, .Fixed(width), .Fixed(ty.line_height()), st)
     v.describe(0u8, text)
 }
@@ -1101,6 +1101,7 @@ pub fn objects_of<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], l: kit.Laid) {
         let at = v.style(ui.Style {
             offset_x: s.x + lead_of(spans, s) + (o.w - w) / 2.0
             offset_y: l.rows[s.line.to_u64()].base - spans[s.span.to_u64()].raise - o.up + (tall - h) / 2.0
+            skip_text_measure: true
         })
         v.image_styled("o$i", ui.Size { w, h }, o.image, at)
         v.decorative()

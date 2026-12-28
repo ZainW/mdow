@@ -363,7 +363,8 @@ priv fn list_of(c: Ctx, mut pen: kit.Pen, mut n: u64, l: doc.List, width: f32, i
             v.row_ix(i, ui.Box {}) { mut v =>
                 v.part(.Listitem)
                 v.position(i + 1, l.items.len())
-                v.row("marker", ui.Box { w: .Fixed(marker), h: .Fixed(line), align: .Center }) { mut v =>
+                // Only a task's box is in the middle of the line. A bullet from another face may be taller.
+                v.row("marker", ui.Box { w: .Fixed(marker), h: .Fixed(line), align: if l.items[i].task.is_some() { .Center } else { .Start } }) { mut v =>
                     if l.items[i].task is .Some(done) {
                         let size = std.f32.round(st.size * 0.95)
                         let tick = v.style(if done { ui.Style { bg: .Some(p.accent), radius: p.r(4.0) } }
