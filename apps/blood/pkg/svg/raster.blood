@@ -1,11 +1,15 @@
-/// Analytic anti-aliased scanline rasterizer (exact fixed-point signed-area
+/// Anti-aliased scanline rasterizer (each pixel sampled on four lines, a line's ends falling on
+/// quarters of a pixel, as tiny-skia does it, which Mdow in Rust draws with: a fixed-point
 /// prefix sum over an L1-resident single-row delta buffer with scanline-bucketed
 /// edge table, AVX2 8-wide SIMD span scanning/blending, and zero-allocation scratch).
 namespace svg
 
 priv const FP_SHIFT: u32 = 16
 priv const FP_ONE: i32 = 65536
-priv const FP_ONE_F: f32 = 65536.0f32
+/// The lines a pixel is sampled on, and what one of them counts for.
+priv const LINES: i32 = 4
+priv const LINES_F: f32 = 4.0f32
+priv const FP_LINE: i32 = 16384
 priv const FP_TWO_MASK: i32 = 131071
 priv const EDGE_NONE: u32 = 0xFFFF_FFFF
 priv const MAX_CANVAS_DIM: u64 = 32768
@@ -13,6 +17,8 @@ priv const MAX_CANVAS_BYTES: u64 = 256 * 1024 * 1024
 priv const MAX_RASTER_EDGES: u64 = 1_048_576
 // Building stops this far below `MAX_RASTER_EDGES`, so the chords that close a cut contour still fit.
 priv const RASTER_EDGE_RESERVE: u64 = 8
+/// What `cubic_edges` cuts a curve into at most: three parts of 64 lines.
+priv const MOST_CUBIC_EDGES: u64 = 192
 // Curve subdivision steps one fill may take; later curves in that fill become straight chords.
 priv const MAX_FILL_CURVE_STEPS: u64 = 4_194_304
 
@@ -250,6 +256,8 @@ pub struct RasterScratch {
     pub min_y: u64,
     pub max_y: u64,
     priv curve_stack: Vec<f64>,
+    /// Whether a pixel is all in or all out by where its middle is: `shape-rendering: crispEdges`.
+    whole: bool,
     /// Curve subdivision steps taken since `render_svg_into` last reset it.
     priv curve_steps: u64 = 0,
     /// What the last fill cost, in pixels, and the most one may.
@@ -266,6 +274,7 @@ pub fn raster_scratch_new(width: u64, height: u64) -> RasterScratch {
         min_y: height,
         max_y: 0,
         curve_stack: Vec.with_capacity<f64>(0),
+        whole: false,
         curve_steps: 0,
         cost: 0,
         room: 18446744073709551615,
@@ -324,16 +333,18 @@ priv fn push_edge_f32(mut edges: Vec<Edge>, mut heads: [u32], mut min_y: u64, mu
         !(e.y0 >= 0.0f32) || !(e.y1 <= e.hff) || !(e.y1 > e.y0) {
         return
     }
-    let sy = e.y0.to_i32().to_u64()
+    // From the first of the lines whose middle the edge passes to the last.
+    let s0 = (e.y0 * LINES_F + 0.5f32).to_i32()
+    let s1 = (e.y1 * LINES_F + 0.5f32).to_i32()
+    if s1 <= s0 { return }
+    let y0 = s0.to_f32() / LINES_F
+    let sy = (s0 / LINES).to_u64()
     if sy >= e.h { return }
-    let ey_i = e.y1.to_i32()
-    let ey = (if ey_i.to_f32() < e.y1 { ey_i + 1i32 } else { ey_i }).to_u64()
-    if ey > e.h { ey = e.h }
-    if ey <= sy { return }
+    let ey = ((s1 + LINES - 1) / LINES).to_u64()
     let idx = edges.len().to_u32()
     let prev = heads[sy]
     heads[sy] = idx
-    edges.push(Edge { x: e.x0, dx_dy: e.dx_dy, y0: e.y0, y1: e.y1, dir: e.dir, next: prev })
+    edges.push(Edge { x: e.x0 + (y0 + 0.5f32 / LINES_F - e.y0) * e.dx_dy, dx_dy: e.dx_dy, y0, y1: s1.to_f32() / LINES_F, dir: e.dir, next: prev })
     if sy < min_y { min_y = sy }
     if ey > max_y { max_y = ey }
 }
@@ -537,6 +548,13 @@ priv fn flatten_cubic_edges_fast(
     let max_y = fmax_fin(fmax_fin(y0, y1), fmax_fin(y2, y3))
     if max_y <= 0.0 || min_y >= hf { return }
     if fmin_fin(fmin_fin(x0, x1), fmin_fin(x2, x3)) > wf_cull { return }
+    if steps < step_limit && edges.len() + MOST_CUBIC_EDGES < MAX_RASTER_EDGES - RASTER_EDGE_RESERVE &&
+        within_reach(x0, y0) && within_reach(x1, y1) && within_reach(x2, y2) && within_reach(x3, y3) {
+        let had = edges.len()
+        cubic_edges(mut edges, mut heads, mut min_y_out, mut max_y_out, [x0, x1, x2, x3], [y0, y1, y2, y3], h, hf, hff, wf_cull)
+        steps += edges.len() - had + 1
+        return
+    }
     // Tolerance ~0.18 px -> 16 * tol^2 ~= 0.52.
     let limit = 0.52
     if steps >= step_limit || cubic_is_flat(x0, y0, x1, y1, x2, y2, x3, y3, limit) {
@@ -562,6 +580,138 @@ priv fn flatten_cubic_edges_fast(
     }
     if sp >= 8 {
         add_edge_fast(mut edges, mut heads, mut min_y_out, mut max_y_out, stack[sp - 8], stack[sp - 7], x3, y3, h, hf, hff, wf_cull)
+    }
+}
+
+/// Whether a curve through here can be cut the way tiny-skia cuts one, in whole numbers.
+@inline
+priv fn within_reach(x: f64, y: f64) -> bool { std.f64.abs(x) < 65536.0 && std.f64.abs(y) < 65536.0 }
+
+/// How many times tiny-skia halves a curve that strays (`dx`, `dy`) from its chord, in 64ths of a
+/// quarter pixel: `diff_to_shift`, with a cubic's `more` of one.
+priv fn halvings(dx: i32, dy: i32, more: i32) -> i32 {
+    let a = if dx < 0 { 0 - dx } else { dx }
+    let b = if dy < 0 { 0 - dy } else { dy }
+    let far = ((if a > b { a + b / 2 } else { b + a / 2 }) + 16) / 32
+    let bits: i32 = 32 - far.to_u32().leading_zeros().to_i32()
+    clamp_i32(bits / 2 + more, 1, 6)
+}
+
+@inline
+priv fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 { if v < lo { lo } else if v > hi { hi } else { v } }
+
+@inline
+priv fn fine(v: f64) -> i32 { (v * 256.0).to_i32() }
+
+/// A cubic's farther stray from its chord, a third and two thirds of the way: `cubic_delta_from_line`.
+priv fn stray(a: i32, b: i32, c: i32, d: i32) -> i32 {
+    let one = ((a.to_i64() * 8 - b.to_i64() * 15 + c.to_i64() * 6 + d.to_i64()) * 19) >> 9
+    let two = ((a.to_i64() + b.to_i64() * 6 - c.to_i64() * 15 + d.to_i64() * 8) * 19) >> 9
+    let far = std.num.max<i64>(if one < 0 { 0 - one } else { one }, if two < 0 { 0 - two } else { two })
+    std.num.min<i64>(far, 1000000000).to_i32()
+}
+
+/// Where along a cubic it turns between up and down, in order, into `at`: how many times.
+priv fn cubic_turns(y: [f64; 4], mut at: [f64; 2]) -> u64 {
+    let a = y[3] - y[0] + 3.0 * (y[1] - y[2])
+    let b = 2.0 * (y[0] - y[1] - y[1] + y[2])
+    let c = y[1] - y[0]
+    let n: u64 = 0
+    if std.f64.abs(a) < 1.0e-9 {
+        let t = -c / b
+        if b != 0.0 && t > 0.0 && t < 1.0 { at[0] = t; n = 1 }
+        return n
+    }
+    let under = b * b - 4.0 * a * c
+    if under < 0.0 { return 0 }
+    let q = -0.5 * (b + (if b < 0.0 { -std.f64.sqrt(under) } else { std.f64.sqrt(under) }))
+    let t0 = q / a
+    let t1 = if q != 0.0 { c / q } else { t0 }
+    for t in [fmin_fin(t0, t1), fmax_fin(t0, t1)] {
+        if t > 0.0 && t < 1.0 && (n == 0 || t > at[0]) { at[n] = t; n += 1 }
+    }
+    n
+}
+
+@inline
+priv fn cubic_at(p: [f64; 4], t: f64) -> f64 {
+    let u = 1.0 - t
+    u * u * u * p[0] + 3.0 * u * u * t * p[1] + 3.0 * u * t * t * p[2] + t * t * t * p[3]
+}
+
+/// The control values of a cubic's part between `a` and `b`.
+priv fn cubic_part(p: [f64; 4], a: f64, b: f64) -> [f64; 4] {
+    let p0 = cubic_at(p, a)
+    let p3 = cubic_at(p, b)
+    let third = (b - a) / 3.0
+    [p0, p0 + cubic_slope(p, a) * third, p3 - cubic_slope(p, b) * third, p3]
+}
+
+@inline
+priv fn cubic_slope(p: [f64; 4], t: f64) -> f64 {
+    let u = 1.0 - t
+    3.0 * (u * u * (p[1] - p[0]) + 2.0 * u * t * (p[2] - p[1]) + t * t * (p[3] - p[2]))
+}
+
+/// A quadratic's value where `a` and `b` meet: at one place when they are the same, else the middle
+/// point of its part between them.
+@inline
+priv fn quad_at(p: [f64; 3], a: f64, b: f64) -> f64 {
+    (1.0 - a) * (1.0 - b) * p[0] + ((1.0 - a) * b + a * (1.0 - b)) * p[1] + a * b * p[2]
+}
+
+/// Cuts a cubic into the straight edges tiny-skia fills it by: first where it turns between up and
+/// down, then each part into equal steps, as many as it strays from its chord for.
+@overflow(wrap)
+priv fn cubic_edges(
+    mut edges: Vec<Edge>, mut heads: [u32], mut min_y_out: u64, mut max_y_out: u64, x: [f64; 4], y: [f64; 4],
+    h: u64, hf: f64, hff: f32, wf_cull: f64,
+) {
+    let turns: [f64; 2] = [0.0, 0.0]
+    let n = cubic_turns(y, mut turns)
+    let from: f64 = 0.0
+    for part in 0..n + 1 {
+        let to = if part < n { turns[part] } else { 1.0 }
+        let px = if n == 0 { x } else { cubic_part(x, from, to) }
+        let py = if n == 0 { y } else { cubic_part(y, from, to) }
+        from = to
+        let steps = 1i32 << halvings(stray(fine(px[0]), fine(px[1]), fine(px[2]), fine(px[3])), stray(fine(py[0]), fine(py[1]), fine(py[2]), fine(py[3])), 1)
+        let ax = px[0]; let ay = py[0]
+        for i in 1..steps + 1 {
+            let t = i.to_f64() / steps.to_f64()
+            let bx = if i == steps { px[3] } else { cubic_at(px, t) }
+            let by = if i == steps { py[3] } else { cubic_at(py, t) }
+            add_edge_fast(mut edges, mut heads, mut min_y_out, mut max_y_out, ax, ay, bx, by, h, hf, hff, wf_cull)
+            ax = bx; ay = by
+        }
+    }
+}
+
+/// `cubic_edges` for a quadratic.
+@overflow(wrap)
+priv fn quad_edges(
+    mut edges: Vec<Edge>, mut heads: [u32], mut min_y_out: u64, mut max_y_out: u64, x: [f64; 3], y: [f64; 3],
+    h: u64, hf: f64, hff: f32, wf_cull: f64,
+) {
+    let bend = y[0] - y[1] - y[1] + y[2]
+    let turn = if bend != 0.0 { (y[0] - y[1]) / bend } else { 0.0 }
+    let turns = turn > 0.0 && turn < 1.0
+    let ax = x[0]; let ay = y[0]
+    for part in 0..(if turns { 2u64 } else { 1u64 }) {
+        let from = if part == 1 { turn } else { 0.0 }
+        let to = if turns && part == 0 { turn } else { 1.0 }
+        let ex = if to == 1.0 { x[2] } else { quad_at(x, to, to) }
+        let ey = if to == 1.0 { y[2] } else { quad_at(y, to, to) }
+        let dx = (fine(quad_at(x, from, to)) * 2 - fine(ax) - fine(ex)) >> 2
+        let dy = (fine(quad_at(y, from, to)) * 2 - fine(ay) - fine(ey)) >> 2
+        let steps = 1i32 << halvings(dx, dy, 0)
+        for i in 1..steps + 1 {
+            let t = from + (to - from) * i.to_f64() / steps.to_f64()
+            let bx = if i == steps { ex } else { quad_at(x, t, t) }
+            let by = if i == steps { ey } else { quad_at(y, t, t) }
+            add_edge_fast(mut edges, mut heads, mut min_y_out, mut max_y_out, ax, ay, bx, by, h, hf, hff, wf_cull)
+            ax = bx; ay = by
+        }
     }
 }
 
@@ -621,6 +771,39 @@ priv fn abort_edges(mut sc: RasterScratch, h: u64) {
 /// Fills `sc.edges` from `path`. A path that reaches `MAX_RASTER_EDGES` is cut there and its current
 /// contour closed, like a stroke that reaches `MAX_STROKE_POINTS`.
 priv fn build_edges(path: PathBuf, tf: Transform, w: u64, h: u64, mut sc: RasterScratch) {
+    if !sc.whole { cut_edges(path, tf, w, h, mut sc); return }
+    // At a quarter of the size a line is a row of pixels and its steps are whole ones.
+    cut_edges(path, tf_mul(tf_scale(0.25, 0.25), tf), (w + 3) / 4, (h + 3) / 4, mut sc)
+    whole_edges(w, h, mut sc)
+}
+
+/// Turns the edges of a drawing cut at a quarter of its size into its own: upright ones a pixel
+/// tall, each where the edge passes the middle of that row, on the nearest whole pixel.
+@cold
+priv fn whole_edges(w: u64, h: u64, mut sc: RasterScratch) {
+    let (from, to) = (sc.min_y, sc.max_y)
+    let was = std.mem.replace(mut sc.edges, Vec.with_capacity<Edge>(64))
+    raster_ensure_size(mut sc, w, h)
+    if from < to { for y in from..to { sc.heads[y] = EDGE_NONE } }
+    clear_edges(mut sc, h)
+    let wide = w.to_i32().to_f32()
+    for e in was {
+        let y0 = (e.y0 * LINES_F).to_i32()
+        let y1 = std.num.min((e.y1 * LINES_F).to_i32(), h.to_i32())
+        for y in y0..std.num.max(y0, y1) {
+            let x = std.f32.floor(e.x * LINES_F + (y - y0).to_f32() * e.dx_dy + 0.5f32)
+            if x >= wide { continue }
+            let row = y.to_u64()
+            let top = y.to_f32()
+            sc.edges.push(Edge { x: if x > 0.0f32 { x } else { 0.0f32 }, dx_dy: 0.0f32, y0: top, y1: top + 1.0f32, dir: e.dir, next: sc.heads[row] })
+            sc.heads[row] = (sc.edges.len() - 1).to_u32()
+            if row < sc.min_y { sc.min_y = row }
+            if row + 1 > sc.max_y { sc.max_y = row + 1 }
+        }
+    }
+}
+
+priv fn cut_edges(path: PathBuf, tf: Transform, w: u64, h: u64, mut sc: RasterScratch) {
     clear_edges(mut sc, h)
     if !tf.is_finite() { return }
     raster_ensure_size(mut sc, w, h)
@@ -656,7 +839,14 @@ priv fn build_edges(path: PathBuf, tf: Transform, w: u64, h: u64, mut sc: Raster
                 }
                 if !has_sub && has_closed { has_sub = true; has_closed = false; cx = sx; cy = sy }
                 if has_sub {
-                    flatten_cubic_edges_fast(mut sc.edges, mut heads, mut sc.curve_stack, mut sc.curve_steps, step_limit, mut min_y, mut max_y, cx, cy, cx + (2.0 / 3.0) * (qp.x - cx), cy + (2.0 / 3.0) * (qp.y - cy), ep.x + (2.0 / 3.0) * (qp.x - ep.x), ep.y + (2.0 / 3.0) * (qp.y - ep.y), ep.x, ep.y, h, hf, hff, wf_cull)
+                    if sc.curve_steps < step_limit && sc.edges.len() + MOST_CUBIC_EDGES < MAX_RASTER_EDGES - RASTER_EDGE_RESERVE &&
+                        within_reach(cx, cy) && within_reach(qp.x, qp.y) && within_reach(ep.x, ep.y) {
+                        let had = sc.edges.len()
+                        quad_edges(mut sc.edges, mut heads, mut min_y, mut max_y, [cx, qp.x, ep.x], [cy, qp.y, ep.y], h, hf, hff, wf_cull)
+                        sc.curve_steps += sc.edges.len() - had + 1
+                    } else {
+                        flatten_cubic_edges_fast(mut sc.edges, mut heads, mut sc.curve_stack, mut sc.curve_steps, step_limit, mut min_y, mut max_y, cx, cy, cx + (2.0 / 3.0) * (qp.x - cx), cy + (2.0 / 3.0) * (qp.y - cy), ep.x + (2.0 / 3.0) * (qp.x - ep.x), ep.y + (2.0 / 3.0) * (qp.y - ep.y), ep.x, ep.y, h, hf, hff, wf_cull)
+                    }
                     cx = ep.x; cy = ep.y
                 }
             }
@@ -696,95 +886,37 @@ priv fn edges_cost(edges: [Edge], wf: f32) -> u64 {
     if cells < 1.0e15 { cells.to_u64() * 24 } else { 1_000_000_000_000_000 }
 }
 
-@inline
-priv fn fp_round(v: f32) -> i32 {
-    // Callers pass values bounded by [-FP_ONE, FP_ONE] after edge finiteness checks.
-    if v >= 0.0f32 { (v + 0.5f32).to_i32() } else { (v - 0.5f32).to_i32() }
-}
-
+/// Adds the `n` lines from the one an edge meets at `x`, `q` of winding on each, to a row, and answers
+/// where the edge meets the line after them.
 @inline(always)
 @overflow(wrap)
-priv fn add_cell_delta(mut delta: [i32], ix: u64, a: i32, tot: i32, w: u64, mut rmax: u64) {
-    delta[ix] += a
-    delta[ix + 1] += tot - a
-    let hi = if ix + 2 <= w { ix + 2 } else { w }
-    if hi > rmax { rmax = hi }
-}
-
-@overflow(wrap)
-priv fn accum_row_seg_wide(
-    mut delta: [i32], x0: f32, x1: f32, dy_fp: i32, w: u64, wf: f32,
-    mut left_wind: i32, mut rmin: u64, mut rmax: u64,
-) {
-    if delta.len <= w { return }
-    let dx = x1 - x0
-    if dx < 1e-4f32 {
-        let cx = if x0 < 0.0f32 { 0.0f32 } else { x0 }
-        let ix_i = cx.to_i32()
-        let ix = ix_i.to_u64()
-        if ix >= w { return }
-        if ix < rmin { rmin = ix }
-        add_cell_delta(mut delta, ix, fp_round(dy_fp.to_f32() * (1.0f32 - (cx - ix_i.to_f32()))), dy_fp, w, mut rmax)
-        return
-    }
-    let inv_dx = 1.0f32 / dx
-    let rem_fp = dy_fp
-    let cur_x = x0
-    if cur_x < 0.0f32 {
-        let lw = fp_round(dy_fp.to_f32() * (-cur_x * inv_dx))
-        left_wind += lw; rem_fp -= lw; cur_x = 0.0f32
-    }
-    let clipped_right = x1 > wf
-    let end_x = if clipped_right { wf } else { x1 }
-    let ix_i = cur_x.to_i32()
-    let ix = ix_i.to_u64()
-    if ix >= w { return }
-    if ix < rmin { rmin = ix }
-    let cell_f = ix_i.to_f32()
-    if !clipped_right && end_x < cell_f + 1.0f32 {
-        add_cell_delta(mut delta, ix, fp_round(rem_fp.to_f32() * (1.0f32 - ((cur_x + end_x) * 0.5f32 - cell_f))), rem_fp, w, mut rmax)
-        return
-    }
-    let dy_inv_dx = dy_fp.to_f32() * inv_dx
-    while ix < w && cur_x < end_x {
-        let cell_right = cell_f + 1.0f32
-        let next_x = if end_x < cell_right { end_x } else { cell_right }
-        let seg_fp = if next_x >= end_x && !clipped_right { rem_fp } else { fp_round(dy_inv_dx * (next_x - cur_x)) }
-        rem_fp -= seg_fp
-        let a = fp_round(seg_fp.to_f32() * (1.0f32 - ((cur_x + next_x) * 0.5f32 - cell_f)))
-        delta[ix] += a
-        delta[ix + 1] += seg_fp - a
-        cur_x = next_x; cell_f = cell_right; ix += 1
-    }
-    let hi = if ix + 1 <= w { ix + 1 } else { w }
-    if hi > rmax { rmax = hi }
-}
-
-@inline(always)
-@overflow(wrap)
-priv fn accum_row_seg_fp(
-    mut delta: [i32], x0_in: f32, x1_in: f32, dy_fp: i32, w: u64, wf: f32,
-    mut left_wind: i32, mut rmin: u64, mut rmax: u64,
-) {
-    if dy_fp == 0 { return }
-    let x0 = if x1_in < x0_in { x1_in } else { x0_in }
-    let x1 = if x1_in < x0_in { x0_in } else { x1_in }
-    if x1 <= 0.0f32 { left_wind += dy_fp; return }
-    if x0 >= wf { return }
-    if x0 >= 0.0f32 && x1 <= wf {
-        let ix_i = x0.to_i32()
-        let ix = ix_i.to_u64()
-        if ix >= w { return }
-        let cf = ix_i.to_f32()
-        let narrow = x1 - x0 < 1e-4f32
-        if narrow || (x1 < wf && x1 < cf + 1.0f32) {
-            let pos = if narrow { x0 } else { (x0 + x1) * 0.5f32 }
-            if ix < rmin { rmin = ix }
-            add_cell_delta(mut delta, ix, fp_round(dy_fp.to_f32() * (1.0f32 - (pos - cf))), dy_fp, w, mut rmax)
-            return
+priv fn accum_lines(mut delta: [i32], x: f32, dx_dy: f32, n: i32, q: i32, w: u64, wf: f32, mut left_wind: i32, mut rmin: u64, mut rmax: u64) -> f32 {
+    if delta.len <= w { return x }
+    let step = dx_dy / LINES_F
+    let at = x
+    let i: i32 = 0
+    while i < n {
+        // An upright edge meets every line of the row at one place.
+        let lines = if dx_dy == 0.0f32 { n } else { 1i32 }
+        if at < wf {
+            let cell = if at <= 0.0f32 { 0i32 } else { (at * LINES_F + 0.5f32).to_i32() }
+            if cell == 0 { left_wind += q * lines }
+            else {
+                let ix = (cell / LINES).to_u64()
+                if ix < w {
+                    let a = q / LINES * (LINES - cell % LINES) * lines
+                    if ix < rmin { rmin = ix }
+                    delta[ix] += a
+                    delta[ix + 1] += q * lines - a
+                    let hi = if ix + 2 <= w { ix + 2 } else { w }
+                    if hi > rmax { rmax = hi }
+                }
+            }
         }
+        at += step * lines.to_f32()
+        i += lines
     }
-    accum_row_seg_wide(mut delta, x0, x1, dy_fp, w, wf, mut left_wind, mut rmin, mut rmax)
+    at
 }
 
 @inline
@@ -922,19 +1054,12 @@ priv fn step_scanline_edges_fast(
         while i < alen {
             let eidx = act[i].to_u64()
             let e = edges[eidx]
-            if e.y1 > y1_row {
-                let x0 = e.x
-                let x1 = x0 + e.dx_dy
-                let dy_fp = if e.dir > 0.0f32 { FP_ONE } else { 0 - FP_ONE }
-                accum_row_seg_fp(mut delta, x0, x1, dy_fp, w, wf, mut left_wind, mut rmin, mut rmax)
-                edges[eidx].x = x1
-                i += 1
-            } else {
-                let dy = e.y1 - yf
-                if dy > 0.0f32 {
-                    let x0 = e.x
-                    accum_row_seg_fp(mut delta, x0, x0 + dy * e.dx_dy, fp_round((dy * e.dir) * FP_ONE_F), w, wf, mut left_wind, mut rmin, mut rmax)
-                }
+            let q = if e.dir > 0.0f32 { FP_LINE } else { 0 - FP_LINE }
+            let through = e.y1 > y1_row
+            let n = if through { LINES } else { ((e.y1 - yf) * LINES_F).to_i32() }
+            edges[eidx].x = accum_lines(mut delta, e.x, e.dx_dy, n, q, w, wf, mut left_wind, mut rmin, mut rmax)
+            if through { i += 1 }
+            else {
                 alen -= 1
                 act[i] = act[alen]
             }
@@ -949,16 +1074,9 @@ priv fn step_scanline_edges_fast(
             let e = edges[eidx]
             let next = e.next
             let ey1 = if e.y1 < y1_row { e.y1 } else { y1_row }
-            let dy = ey1 - e.y0
-            let x0 = e.x
-            let x1 = x0 + dy * e.dx_dy
-            if dy > 0.0f32 {
-                accum_row_seg_fp(mut delta, x0, x1, fp_round((dy * e.dir) * FP_ONE_F), w, wf, mut left_wind, mut rmin, mut rmax)
-            }
-            if e.y1 > y1_row {
-                edges[eidx].x = x1
-                active.push(head)
-            }
+            let q = if e.dir > 0.0f32 { FP_LINE } else { 0 - FP_LINE }
+            edges[eidx].x = accum_lines(mut delta, e.x, e.dx_dy, ((ey1 - e.y0) * LINES_F).to_i32(), q, w, wf, mut left_wind, mut rmin, mut rmax)
+            if e.y1 > y1_row { active.push(head) }
             head = next
         }
     }

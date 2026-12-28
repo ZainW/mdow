@@ -326,6 +326,8 @@ pub struct App {
     pub picture_zoom: kit.ImageZoom = kit.ImageZoom.new()
     /// Until when the picture that opened stays in its page with less motion: the preview fades in over it.
     pub picture_stays: Option<f64> = .None
+    /// Whether the open picture had the keyboard's ring in its page, and gets it back.
+    pub picture_ringed: bool = false
     pub companion: companion.Companion = companion.Companion {}
     /// What its panel keeps between frames.
     pub companion_panel: mdow.companion_view.Panel = mdow.companion_view.Panel {}

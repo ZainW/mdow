@@ -198,6 +198,27 @@ test "a_closed_picture_gets_the_focus_back" {
     }
 }
 
+test "an opened picture's Close has the keyboard, ringed only where the picture was" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = with_pictures(dir, "# A\n\n![Chart](a.svg)\n")?
+        defer r.close()
+        let z = r.picture(1)
+        r.enlarge(z)
+        assert r.has_focus(kit.IMAGE_ZOOM_CLOSE) && !r.scene.focus_visible()
+        r.tap(.Escape)
+        assert r.has_focus(z.id()) && !r.scene.focus_visible()
+        // A key brings the ring out, and the next picture opens with it.
+        r.update { mut _, mut _, mut tx => tx.focus(z.id(), true) }
+        r.frame(1.0 / 60.0)
+        r.tap(.Enter)
+        assert r.has_focus(kit.IMAGE_ZOOM_CLOSE) && r.scene.focus_visible()
+        r.tap(.Enter)
+        assert r.state().zoomed == .None && r.has_focus(z.id()) && r.scene.focus_visible()
+    }
+}
+
 test "an opened picture fits its margins, fades out past them, and closes from beside it" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?

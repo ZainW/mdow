@@ -165,7 +165,7 @@ pub fn oklch_mapped(l: f32, c: f32, h: f32) -> ui.Color {
 
 /// `fg` laid over the opaque `fill` in linear light.
 priv fn opaque_over(fg: ui.Color, fill: ui.Color) -> ui.Color {
-    if fg.a < 1.0 { kit.over(fg, fill) } else { kit.alpha(fg, 1.0) }
+    if fg.a < 1.0 { kit.alpha(kit.mix(fill, fg, fg.a), 1.0) } else { kit.alpha(fg, 1.0) }
 }
 
 priv fn worst_contrast(fg: ui.Color, fills: [ui.Color]) -> f32 {

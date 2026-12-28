@@ -9,7 +9,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
 
 priv fn surface(p: look.Palette, id: ui.Id) -> ui.Style {
     ui.Style {
-        bg: .Some(p.elevated), border: .Some(p.line), border_w: 1.0, radius: p.r(9.0), focus_for: id, inherit_hover: true
+        bg: .Some(p.elevated), border: .Some(p.line), border_w: 1.0, border_exact: true, radius: p.r(9.0), focus_for: id, inherit_hover: true
         hover_bg: .Some(p.on_elevated.hover), pressed_bg: .Some(p.on_elevated.selected)
     }
 }

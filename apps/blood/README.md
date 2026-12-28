@@ -30,7 +30,7 @@ The app is signed for the Mac that built it only. Another Mac refuses to open a 
 | `tools/build.sh --dev -o bin/mdow` | builds it with lld when available; run it with `bin/mdow FILE` |
 | `tools/test.sh PACKAGE` | runs a package's tests (`mdow`, `reader`, `companion`, …); takes `blood test`'s flags |
 | `bin/mdow --snap out.png --scene NAME FILE` | draws a scene with no window; `--list-scenes` and `--help` list the rest |
-| `tools/refs.sh`, then `python3 -I tools/parity.py --all` | compares every scene with Rust's, in pixels and in what a screen reader is told |
+| `tools/refs.sh`, then `python3 -I tools/parity.py --all` | compares every scene with Rust's, in pixels and in what a screen reader is told; `parity/PIXELS.md` has the results |
 | `uv run tools/motion.py --all` | plays every interaction in both apps and compares them frame by frame; `parity/MOTION.md` has the results |
 | `python3 -I tools/tests_ported.py` | lists Rust's tests with none of the same name here, and why; `--all` shows every pair |
 | `python3 -I tools/speak.py --compare` | starts this app and Rust's on an accessibility bus of their own, and compares what a screen reader gets |

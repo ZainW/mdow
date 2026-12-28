@@ -187,7 +187,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, centered: 
         if unmatched || !results.is_empty() { mentions(s, results, about.folder, p, room, mut v) }
         let card = v.style(ui.Style {
             bg: .Some(p.paper), radius: p.r(16.0), border_w: 1.0, border: .Some(if lit { mdow.companion_messages.over(p.accent, 0.45, p.paper) } else { p.strong_line })
-            shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: kit.on(p.shadow, p.shadow.a * 0.5, p.chrome).a
+            shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: kit.on(p.shadow, p.shadow.a * 0.5, p.chrome).a, shadow_tint: p.shadow
         })
         v.col("card", ui.Box { w: .Fixed(room), style: card }) { mut v =>
             let tags = c.tags(about.page)
@@ -230,21 +230,25 @@ priv fn foot(s: mdow.App, about: companion.Context, input: kit.TextEdit, streami
         if model.effort is .Some(e) { model_w += kit.width_of(mut v, e, kit.sans(12.0, 400.0)) + 5.0 }
         let doc_w: f32 = if about.name is .Some(n) { kit.width_of(mut v, n, named) + 33.0 } else { 0.0 }
         let free = room - 16.0 - 28.0 - 32.0 - 6.0 - (if about.name.is_some() { 8.0 } else { 6.0 })
-        let fit = std.num.min<f32>(free / (doc_w + model_w), 1.0)
+        // Each gives up a share of what is inside its padding.
+        let inner = model_w - 16.0 + (if about.name.is_some() { doc_w - 16.0 } else { 0.0 })
+        let lost = std.num.clamp<f32>((doc_w + model_w - free) / std.num.max<f32>(inner, 1.0), 0.0, 1.0)
+        doc_w -= (doc_w - 16.0) * lost
+        model_w -= (model_w - 16.0) * lost
         if about.name is .Some(name) {
             let reach = if c.agent.edits() { "and suggest edits" } else { "but can’t edit it" }
             let help = "${c.agent.name()} can read ${about.path.clone() ?? ""} $reach."
-            v.row("companion-chip-doc", ui.Box { w: .Fixed(doc_w * fit), h: .Fixed(28.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.row("companion-chip-doc", ui.Box { w: .Fixed(doc_w), h: .Fixed(28.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 kit.say(mut v, name, 0u8, help)
                 kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.secondary)
-                let w = doc_w * fit - 33.0
-                kit.line(mut v, "t", kit.fit_end(mut v, name, named, w + 0.5), named, p.secondary, .Fixed(w))
+                let w = doc_w - 33.0
+                kit.line(mut v, "t", kit.fit_end(mut v, name, named, w), named, p.secondary, .Fixed(w))
             }
             mdow.companion_messages.tip(s, help, mut v)
             v.input_pointer_only()
         }
         v.spacer("room", .Fill, .Fixed(1.0))
-        model_button(s, model, model_w * fit, p, mut v)
+        model_button(s, model, model_w, p, mut v)
         send_button(s, input, streaming, p, mut v)
     }
 }
@@ -308,7 +312,9 @@ priv fn model_button(s: mdow.App, m: Model, width: f32, p: look.Palette, mut v: 
         kit.press(mut v, send(.Model(ui.Rect.new(s.window_width - 160.0, s.window_height - 42.0, width, 24.0))), "Model: ${m.label}", flags, m.help)
         v.part(.Combobox)
         v.traits(ui.OPENS | ui.FOLDS)
-        kit.line(mut v, "t", kit.fit_end(mut v, m.label, named, left + 0.5), named, ink, .Fixed(std.num.max<f32>(left, 0.0)))
+        kit.line(mut v, "t", kit.fit_end(mut v, m.label, named, left), named, ink, .Fixed(std.num.max<f32>(left, 0.0)))
+        // The whole of it, where it's cut.
+        v.describe(0u8, m.label)
         if m.effort is .Some(e) {
             v.spacer("gap", .Fixed(5.0), .Fixed(1.0))
             kit.label(mut v, "effort", e, quiet, p.tertiary)
@@ -379,7 +385,7 @@ priv fn cut_tip(s: mdow.App, id: ui.Id, name: str, folder: str, folder_x: f32, m
 }
 
 priv fn mentions(s: mdow.App, results: [str], folder: Option<str>, p: look.Palette, room: f32, mut v: ui.View<mdow.Msg>) {
-    let float = v.style(ui.Style { bg: .Some(p.elevated), radius: p.r(10.0), border_w: 1.0, border: .Some(p.float_line()), shadow_dy: 3.0, shadow_blur: 20.0, shadow_alpha: p.shadow.a })
+    let float = v.style(ui.Style { bg: .Some(p.elevated), radius: p.r(10.0), border_w: 1.0, border: .Some(p.float_line()), shadow_dy: 3.0, shadow_blur: 20.0, shadow_alpha: p.shadow.a, shadow_tint: p.shadow })
     let ty = kit.sans(12.5, 400.0)
     let small = kit.mono(10.5, 400.0)
     let lit = if results.is_empty() { 0 } else { std.num.min(s.companion_panel.mention_index, results.len() - 1) }
@@ -405,7 +411,7 @@ priv fn mentions(s: mdow.App, results: [str], folder: Option<str>, p: look.Palet
                     v.part(.Option)
                     v.traits(if i == lit { ui.LIT } else { 0u16 })
                     kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.tertiary)
-                    kit.line(mut v, "t", kit.fit_end(mut v, name, ty, a * fit + 0.5), ty, p.text, .Fixed(a * fit))
+                    kit.line(mut v, "t", kit.fit_end(mut v, name, ty, a * fit), ty, p.text, .Fixed(a * fit))
                     v.spacer("room", .Fill, .Fixed(1.0))
                     if !from.is_empty() { kit.line_head(mut v, "from", from, small, p.tertiary, b * fit + 0.5) }
                 }

@@ -1530,7 +1530,7 @@ test "WindowHost text methods and HostTextOps dispatch perform zero heap allocat
                 let sample_view = sample.view_of()
                 let word = sample_view[0..HOST_SAMPLE_WORD_LEN.to_u64()]
                 let raw_width = ui.WindowHost.measure_text(
-                    handle, word, BODY_SIZE_PT, ui.FACE_REGULAR.to_u64(), b"",
+                    handle, word, BODY_SIZE_PT, box_of(ui.FACE_REGULAR.to_u32()), b"",
                 )
                 let expected_width = if std.f32.is_finite(raw_width) && raw_width > 0.0 {
                     raw_width

@@ -44,6 +44,7 @@ pub fn Skin.style(s: kit.Skin, radius: f32, enabled: bool) -> ui.Style {
         pressed_bg: if enabled { .Some(press) } else { .None }
         border_w: if s.border.a > 0.0 { 1.0 } else { 0.0 }
         border: if s.border.a > 0.0 { .Some(s.border) } else { .None }
+        border_exact: true
         radius
         ring_at: .Wide
     }

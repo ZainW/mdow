@@ -135,10 +135,11 @@ pub fn clip_rounded_to(parent: ui.Rect, parent_radii: [f32; 4], area: ui.Rect, a
 /// Non-finite or non-positive widths leave `rect` unchanged; borders spanning the full width or
 /// height collapse to `empty_clip()` (never `ui.Rect.zero()`, which means unclipped). Outer radii
 /// are clamped to `min(w, h) * 0.5` first, then reduced by `border_w` and clamped at `0.0` for
-/// concentric inner arcs.
+/// concentric inner arcs. With `grid`, pixels to a point, the border is as thick as it is drawn.
 @budget(max_heap_allocs: 0)
-pub fn inner_clip_box(style: ui.Style, rect: ui.Rect) -> (ui.Rect, [f32; 4]) {
+pub fn inner_clip_box(style: ui.Style, rect: ui.Rect, grid: f32 = 0.0) -> (ui.Rect, [f32; 4]) {
     let bw = ui.nonneg_f32(style.border_w)
+    if bw > 0.0 && grid > 0.0 && !style.border_exact { bw = std.num.max<f32>(std.f32.floor(bw * grid + 0.015625), 1.0) / grid }
     if bw == 0.0 {
         return (rect, ui.engine.resolve_corner_radii(style, rect))
     }
@@ -477,7 +478,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
                 let clips = decl.clips_children(p_ix) || is_scroll || is_list
                 let p_inner = p_pres
                 if clips {
-                    let (inner, own_r) = inner_clip_box(shown.style[p_ix], p_pres)
+                    let (inner, own_r) = inner_clip_box(shown.style[p_ix], p_pres, shown.grid)
                     p_inner = inner
                     let (nc, nr) = clip_rounded_to(shown.clip[p_ix], shown.clip_radii_at(p_ix), inner, own_r)
                     p_clip = nc
@@ -784,6 +785,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
         }
     }
     settle_ring(decl, eph, show_focus, mut shown)
+    stand_on_grid(decl, eph, prev, t_ns, mut shown)
 }
 
 @budget(max_heap_allocs: 0)
@@ -796,7 +798,7 @@ priv fn emit_canvas_rec(decl: ui.engine.Decl, rec: ui.canvas.Rec, t_ns: u64, nod
     let base_r = shown.clip_radii_at(node)
     let (clip, clip_r) = if own_clip {
         if has_style {
-            let (inner, own_r) = inner_clip_box(shown.style[node], at)
+            let (inner, own_r) = inner_clip_box(shown.style[node], at, shown.grid)
             clip_rounded_to(shown.clip[node], base_r, inner, own_r)
         } else {
             clip_rounded_to(shown.clip[node], base_r, at, [0.0, 0.0, 0.0, 0.0])

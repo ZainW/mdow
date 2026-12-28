@@ -198,7 +198,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
             kit.popup_menu(mut v, pal, "popup", "Context menu", popup.menu, 0.0) { act => mdow.Msg.Popup(act) }
         }
         if s.tip_due.is_none() {
-            kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.float_line(), radius: p.r(5.0), shadow: p.shadow.a }, s.tips)
+            kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.float_line(), radius: p.r(5.0), shadow: p.shadow }, s.tips)
         }
     }
     v.on_window_key { k => Option.Some(mdow.Msg.Key(k.key, k.mods, k.repeat)) }
@@ -425,12 +425,14 @@ priv fn edge(s: mdow.App, pal: kit.Pal, mut v: ui.View<mdow.Msg>) {
 priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: ui.Size, mut v: ui.View<mdow.Msg>) {
     if v.unasked("card") { return }
     let sheet = v.style(ui.Style {
-        bg: .Some(p.paper), radius: p.radius, border_w: 1.0, border: .Some(p.line)
-        shadow_dy: 1.0, shadow_blur: 3.0, shadow_alpha: p.shadow.a * 0.5
+        bg: .Some(p.paper), radius: p.radius
+        shadow_dy: 1.0, shadow_blur: 3.0, shadow_alpha: p.shadow.a * 0.5, shadow_tint: p.shadow
     })
     v.stack("card", ui.Box { w: .Fill, h: .Fill, style: sheet }) { mut v =>
-        // The clip is on a box inside: on the card itself it would cut the card's shadow off.
-        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true, radius: p.radius }) }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
+        // The clip is on a box inside: on the card itself it would cut the card's shadow off. The
+        // border is there too, or the page would be drawn over it.
+        let page = v.style(ui.Style { clip_children: true, radius: p.radius, border_w: 1.0, border: .Some(p.line) })
+        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: page }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
             let tab: view mdow.Tab = s.tab()
             let two = tab.panes.len() > 1
             let seen = v.spring("halves", if two { 1.0 } else { 0.0 }, motion.SETTLE)
@@ -544,14 +546,16 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
 
 /// Find, over the top right corner of a pane `width` wide.
 priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette, pal: kit.Pal, words: ui.StyleId, mut v: ui.View<mdow.Msg>) {
-    v.row("find-bar", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 10.0 - kit.RING, right: 14.0 - kit.RING } }) { mut v =>
+    v.row("find-bar", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 10.0, right: 14.0 } }) { mut v =>
         let wide = std.num.clamp(width - 28.0, 160.0, 380.0)
-        let bar = v.style(kit.floating(pal, 6.0))
-        v.col("bar", ui.Box { w: .Fixed(wide + kit.RING * 2.0), h: .Fixed(36.0 + kit.RING * 2.0), style: bar }) { mut v =>
+        // It has a line inside its edge as well as the ring outside.
+        let bar = v.style(ui.Style { border: .Some(p.line), border_w: 0.5, ..kit.floating(pal, 6.0) })
+        v.col("bar", ui.Box { w: .Fixed(wide), h: .Fixed(36.0), style: bar }) { mut v =>
+            kit.floating_ring(mut v, pal, wide, 36.0, 6.0)
             // The bar is there at once, and what's in it fades in.
-            v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, style: words, pad: ui.Insets.xy(4.0 + kit.RING, 0.0) }) { mut v =>
-                kit.say(mut v, "Find in document", 0u8, "")
-                v.part(.Search)
+            kit.say(mut v, "Find in document", 0u8, "")
+            v.part(.Search)
+            v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, style: words, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                 let missing = f.missing()
                 let status = f.status()
                 let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()

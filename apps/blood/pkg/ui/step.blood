@@ -618,7 +618,10 @@ priv fn uncover_focus<Msg>(mut w: ui.Scene<Msg>) {
     if id.is_none() || !w.eph.focus.is_none() || w.pending_focus is .Some { return }
     if w.slab.v.decl.find(id) is .Some && ui.engine.focus_occluded(w.slab.v.decl, w.slab.shown, id) { return }
     w.eph.covered = ui.Id.none()
-    if w.authority.right(id.bits) is .Some(r) && r.enabled && r.target.window == w.routing.window { w.pending_focus = .Some(r.target) }
+    if w.authority.right(id.bits) is .Some(r) && r.enabled && r.target.window == w.routing.window {
+        w.pending_focus = .Some(r.target)
+        w.eph.pointer_focus = false
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -634,7 +637,11 @@ priv fn resolve_pending_focus<Msg>(mut w: Scene<Msg>) -> Option<ui.authority.Tar
     if ui.engine.ring_visible(w.slab.v.decl, w.slab.shown, id) {
         if w.auto_confirm {
             if !w.eph.focus.is_none() && w.eph.focus != id { return .None }
+            // Who asked may have wanted no ring, and that holds while it waits. With the focus
+            // here already it's only how a pointer left it.
+            let hushed = w.eph.pointer_focus && w.eph.focus.is_none()
             let _ = focus_button(mut w.eph, id)
+            w.eph.pointer_focus = hushed
             w.eph.focus_owner = .Some(target.owner)
             let _ = ui.engine.place_field_focus(mut w, id)
             ui.engine.sync_focus_shown(w.slab.v.decl, w.eph, mut w.slab.shown)
@@ -1527,6 +1534,8 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
                 ui.engine.ensure_track_capacity(mut w.motion, w.slab.v.decl, w.slab.shown, kind)
             }
             w.slab.swap_shown()
+            if w.slab.v.measure.px > 0.0 { w.slab.shown.grid = w.slab.v.measure.px }
+            w.slab.shown.gliding = springing(w)
             w.prev_pose_gen = old_shown_gen
             ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
             w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())

@@ -83,7 +83,7 @@ pub fn spans(c: Ctx, flat: reader.inline.Flat, base: kit.Type, color: ui.Color) 
 
 /// Gives `out` the look `s` names.
 priv fn dress(c: Ctx, s: reader.inline.Span, base: kit.Type, mut out: kit.Span) {
-    if s.mono { out.ty = kit.code(base.size).lh_pt(base.line_height()) }
+    if s.mono { out.ty = kit.code(base.size).weighted(base.weight).lh_pt(base.line_height()) }
     if s.weight > 0.0 { out.ty = out.ty.weighted(s.weight) }
     if s.size > 0.0 { out.ty = out.ty.sized(s.size) }
     if s.italic { out.ty = out.ty.slanted() }
@@ -171,10 +171,10 @@ pub fn blocks(c: Ctx, mut pen: kit.Pen, mut n: u64, list: [doc.Block], width: f3
 }
 
 /// A diagram, or its source when `diagrams` doesn't draw it.
-priv fn diagram(c: Ctx, mut pen: kit.Pen, src: str, scene: Option<diagrams.Scene>, width: f32, mut v: ui.View<reader.Msg>) {
-    if scene is .Some(s) {
+priv fn diagram(c: Ctx, mut pen: kit.Pen, src: str, drawing: Option<reader.diagram.Drawing>, width: f32, mut v: ui.View<reader.Msg>) {
+    if drawing is .Some(d) {
         pen.skip(1)
-        reader.diagram.draw(c, s, width, mut v)
+        reader.diagram.draw(c, d, width, mut v)
     } else { code(c, mut pen, src, "mermaid", .Whole, .None, src, width, mut v) }
 }
 
@@ -198,11 +198,11 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
         .Mermaid(src) => {
             let of = reader.diagram.setting(c, width, mut v)
             if c.diagrams.find_index({ l => l.of == of && l.src == src }) is .Some(i) {
-                diagram(c, mut pen, src, c.diagrams[i].scene, width, mut v)
+                diagram(c, mut pen, src, c.diagrams[i].drawing, width, mut v)
             } else {
-                let scene = reader.diagram.scene(c, src, width, mut v)
-                diagram(c, mut pen, src, scene, width, mut v)
-                v.tell(.Diagram(reader.diagram.Laid { src: src.clone(), of, scene: move scene }))
+                let drawing = reader.diagram.scene(c, src, width, mut v)
+                diagram(c, mut pen, src, drawing, width, mut v)
+                v.tell(.Diagram(reader.diagram.Laid { src: src.clone(), of, drawing: move drawing }))
             }
         }
         .Math(tex) => {
@@ -274,6 +274,8 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
                 if c.folding is .Some((at, left)) && at == id { seen = left }
                 if shown {
                     v.col("body", folds) { mut v => blocks(c, mut pen, mut n, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v) }
+                    v.part(.Region)
+                    v.name(reader.inline.plain(summary))
                 } else if seen > 0.0 {
                     v.stack("gone", ui.Box { w: .Fixed(width), h: .Fixed(0.0) }) { mut v =>
                         // The page no longer has these texts, so what's drawn here counts for nothing.
@@ -377,7 +379,8 @@ priv fn list_of(c: Ctx, mut pen: kit.Pen, mut n: u64, l: doc.List, width: f32, i
             v.row_ix(i, ui.Box {}) { mut v =>
                 v.part(.Listitem)
                 v.position(i + 1, l.items.len())
-                v.row("marker", ui.Box { w: .Fixed(marker), h: .Fixed(line), align: .Center }) { mut v =>
+                // Only a task's box is in the middle of the line. A bullet from another face may be taller.
+                v.row("marker", ui.Box { w: .Fixed(marker), h: .Fixed(line), align: if l.items[i].task.is_some() { .Center } else { .Start } }) { mut v =>
                     if l.items[i].task is .Some(done) {
                         let size = std.f32.round(st.size * 0.95)
                         let tick = v.style(if done { ui.Style { bg: .Some(p.accent), radius: p.r(4.0) } }
@@ -542,10 +545,10 @@ priv fn copy_button(c: Ctx, id: u64, whole: str, over: bool, mut v: ui.View<read
     let skin = kit.Skin { fill: p.elevated, hover: p.hover, press: p.selected, ink: p.secondary, border: p.line }
     // All but unseen, not hidden: Tab and a screen reader pass over what is hidden.
     let st = v.style(ui.Style { opacity: if copied || over { 1.0 } else { 0.004 }, hover_opacity: .Some(1.0), ..skin.style(p.r(3.0), true) })
-    v.row("copy-${c.pane}-$id", ui.Box { w: .Fixed(70.0), h: .Fixed(reader.COPY_HEIGHT), gap: 4.0, align: .Center, justify: .Center, style: st }) { mut v =>
+    v.row("copy-${c.pane}-$id", ui.Box { w: .Fixed(70.0), h: .Fixed(reader.COPY_HEIGHT), gap: 6.0, align: .Center, justify: .Center, style: st }) { mut v =>
         kit.press(mut v, reader.Msg.CopyCode(id, whole.clone()), "Copy Code", 0u8, "")
-        kit.icon(mut v, "icon", if copied { kit.icons.CHECK } else { kit.icons.COPY }, 13.0, p.secondary)
-        kit.face(mut v, "label", if copied { "Copied" } else { "Copy" }, kit.sans(12.0, kit.MEDIUM), p.secondary, p.secondary)
+        kit.icon(mut v, "icon", if copied { kit.icons.CHECK } else { kit.icons.COPY }, 11.0, p.secondary)
+        kit.face(mut v, "label", if copied { "Copied" } else { "Copy" }, kit.sans(11.0, kit.REGULAR), p.secondary, p.secondary)
     }
 }
 
