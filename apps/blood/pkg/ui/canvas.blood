@@ -720,7 +720,8 @@ pub fn drifted(st: ui.engine.StrokeInst, d: ui.canvas.Drift, t_ns: u64) -> ui.en
             scale_alpha(st, lo + (1.0 - lo) * wave)
         }
         ui.canvas.Drift.Radar { period_ns, at, behind, ahead, still } => {
-            let gone: f32 = cycle(t_ns, period_ns) - at
+            // It steps, 30 times a second, as rune-kit's does.
+            let gone: f32 = cycle(t_ns - t_ns % 33_333_333u64, period_ns) - at
             let since: f32 = gone - std.f32.floor(gone)
             if still > 0.0 { ui.engine.StrokeInst { ink: times(st.ink, radar_level(since, behind, ahead) / still), ..st } } else { st }
         }
