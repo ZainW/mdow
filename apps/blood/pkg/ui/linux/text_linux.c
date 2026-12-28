@@ -116,6 +116,8 @@ typedef struct {
     float      lift;         // how far up a picture of it is drawn, to start on a whole pixel
     // Its own TrueType programs fit its glyphs to the pixel grid; without them they are drawn as designed.
     bool       programs;
+    // Its shapes are icons, large enough for Ink.quarters.
+    bool       icons;
     // They are run as fit_small says.
     bool       small;
     // The same size for the older interpreter: a size that changes hands runs the face's program again.
@@ -479,11 +481,15 @@ typedef struct {
     uint32_t   w, h;
     FT_Pos     left, top;
     float      x, y;
+    // Lines start and end on quarters of a row, as Skia's do: Rune draws its icons so. Strokes of
+    // about a pixel it draws another way, which plain area is nearer to.
+    bool       quarters;
 } Ink;
 
 static void ink_line(Ink *k, float x1, float y1) {
     float x0 = k->x, y0 = k->y, way = 1.0f;
     k->x = x1; k->y = y1;
+    if (k->quarters) { y0 = floorf(y0 * 4.0f + 0.5f) * 0.25f; y1 = floorf(y1 * 4.0f + 0.5f) * 0.25f; }
     if (y0 == y1) return;
     if (y0 > y1) { float s = x0; x0 = x1; x1 = s; s = y0; y0 = y1; y1 = s; way = -1.0f; }
     float slope = (x1 - x0) / (y1 - y0), x = x0;
@@ -672,6 +678,8 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
     }
     f->cap_px = cap_px > 0.0f ? cap_px : 0.0f;
     f->programs = runs_programs(face, (float)px_q6 / 64.0f);
+    // A font of private characters alone is one of icons. Mdow's have strokes of 1.5 on a grid of 24.
+    f->icons = os2 && os2->usFirstCharIndex >= 0xE000u && px_q6 > 18u * 64u;
     f->small = f->programs && px_q6 < 21u * 64u;
     f->whole_pens = px_q6 <= 24u * 64u && draws_cjk(face);
     f->last_use = ++t->clock;
@@ -772,7 +780,7 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t 
         t->atlas_full = true;
         return NULL;
     }
-    Ink ink = { 0 };
+    Ink ink = { .quarters = f->icons };
     if (!err && f->face.ft->glyph->format == FT_GLYPH_FORMAT_OUTLINE) err = ink_of(&f->face.ft->glyph->outline, &ink) ? 0 : 1;
     FT_Set_Transform(f->face.ft, NULL, NULL);
     uint32_t gw = err ? 0u : ink.w, gh = err ? 0u : ink.h;
