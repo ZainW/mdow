@@ -34,9 +34,9 @@ pub struct HistoryLimit { edits: u64 = 64, bytes: u64 = 1_048_576 }
 
 /// One writer. Revision zero names the initial value. Only apply changes it.
 pub struct Document {
-    priv text: str
+    pub text: str
     priv newlines: u64
-    priv rev: u64
+    pub rev: u64
     priv history: History
     priv last_delta: Option<EditDelta>
 }

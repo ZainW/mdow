@@ -46,7 +46,7 @@ pub struct View<Msg> {
     /// First `Decl` index declared in this `View`'s scope (non-zero inside `View.scope`); guards
     /// last-node mutators and message slots against editing an enclosing scope's node.
     priv msg_floor: u64 = 0u64
-    priv last_closed: u32 = ui.NO_NODE
+    pub last_closed: u32 = ui.NO_NODE
     /// Strict ancestor `Id`s of `hovered` in the prior committed `Decl` (nearest parent first).
     priv hover_trail: Vec<ui.Id> = []
     /// Lazily allocated cache of host single-line text widths resolved between draw passes.

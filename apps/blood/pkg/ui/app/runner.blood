@@ -371,7 +371,7 @@ priv fn diff_window_props<WinId, Msg>(
 /// instances across explicit pull-yield turns. Always release via `defer runner.close()`.
 pub struct Runner<WinId, Msg> {
     pub sh: ui.app.Shell<WinId, Msg>
-    priv live: Vec<ui.app.WindowSlot<WinId, Msg>>
+    pub live: Vec<ui.app.WindowSlot<WinId, Msg>>
     /// Where the slots behind a leased one wait while it moves (`vec_lift_opt`); empty in between.
     priv aside: Vec<ui.app.WindowSlot<WinId, Msg>> = []
     priv fds: Vec<LiveFd>

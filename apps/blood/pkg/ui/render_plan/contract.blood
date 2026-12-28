@@ -9,7 +9,7 @@ pub struct PassId { index: u32 }
 pub struct Texture { slot: u32, epoch: u64, gen: u64, device_gen: u64 }
 
 @derive(Copy, Eq)
-pub struct Fence { priv epoch: u64, priv device_gen: u64, priv serial: u64 }
+pub struct Fence { priv epoch: u64, priv device_gen: u64, pub serial: u64 }
 
 /// All dependencies point strictly backward. Color, Glass, Glyphs, External,
 /// Composite, single-sample Scene and Resolve produce readable color. A glass

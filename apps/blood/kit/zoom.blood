@@ -31,7 +31,7 @@ priv struct ZoomGlide { priv from: ZoomView, priv to: ZoomView, priv at: u64 }
 
 @derive(Copy)
 pub struct ImageZoom {
-    priv shown: ZoomView = ZoomView {}
+    pub shown: ZoomView = ZoomView {}
     priv glide: Option<ZoomGlide> = .None
     priv grab: Option<ZoomView> = .None
 }
