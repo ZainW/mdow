@@ -59,6 +59,7 @@ priv fn row_rev(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: l
     let h = mix(h, page.list.across_rev(name))
     let zr: u64 = if page.zoomed is .Some(z) && z.0 == i { 1u64 + z.1 } else { 0u64 }
     let h = mix(h, zr)
+    let h = mix_f(h, page.waning)
     let h = mix(h, match page.folding {
         .Some((at, left)) => ui.stamp_mix(at, left.to_bits().to_u64())
         .None => 0u64
@@ -66,9 +67,9 @@ priv fn row_rev(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: l
     let h = mix(h, details_rev(d.doc.blocks[i], d.toggled))
     let h = mix(h, hits.len())
     for hit in hits {
-        let h = mix(h, hit.text)
-        let h = mix(h, hit.range.start)
-        let h = mix(h, hit.range.end)
+        h = mix(h, hit.text)
+        h = mix(h, hit.range.start)
+        h = mix(h, hit.range.end)
         h = mix(h, if hit.current { 1u64 } else { 0u64 })
     }
     h
