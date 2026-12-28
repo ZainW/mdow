@@ -59,6 +59,10 @@ priv fn row_rev(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: l
     let h = mix(h, page.list.across_rev(name))
     let zr: u64 = if page.zoomed is .Some(z) && z.0 == i { 1u64 + z.1 } else { 0u64 }
     let h = mix(h, zr)
+    let h = mix(h, match page.folding {
+        .Some((at, left)) => ui.stamp_mix(at, left.to_bits().to_u64())
+        .None => 0u64
+    })
     let h = mix(h, details_rev(d.doc.blocks[i], d.toggled))
     let h = mix(h, hits.len())
     for hit in hits {
@@ -96,7 +100,7 @@ priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.
             let completed = false
             defer { if completed { v.end_memo(move m) } else { v.abort_memo(move m) } }
             let c = reader.blocks.Ctx {
-                p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, diagrams: d.diagrams, zoomed, tips: page.tips
+                p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, folding: page.folding, diagrams: d.diagrams, zoomed, tips: page.tips
             }
             let g = v.open_row(key, box)
             defer v.end(move g)
@@ -110,7 +114,7 @@ priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.
         }
     } else {
         let c = reader.blocks.Ctx {
-            p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, diagrams: d.diagrams, zoomed, tips: page.tips
+            p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, folding: page.folding, diagrams: d.diagrams, zoomed, tips: page.tips
         }
         let pictures: u64 = 0
         v.row(key, box) { mut v =>

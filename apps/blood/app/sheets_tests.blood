@@ -26,6 +26,12 @@ priv fn settings() -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.W
     r
 }
 
+/// Whether a box sent to the graphics card, x, y, width and height, is the one laid out at `at`: it's
+/// drawn with its edges on whole pixels, so up to half of one away.
+pub fn stands_at(b: [f32; 4], at: ui.Rect) -> bool {
+    (b[0] - at.x).abs() < 0.51 && (b[1] - at.y).abs() < 0.51 && (b[0] + b[2] - at.x - at.w).abs() < 0.51 && (b[1] + b[3] - at.y - at.h).abs() < 0.51
+}
+
 pub fn Rig.settings_rect(r: Rig, key: str) -> ui.Rect {
     let .Some(rect) = r.presented(key) else { assert false; return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
     rect
@@ -53,6 +59,25 @@ test "a switch flips once from anywhere in its row" {
         r.pointer_up(row.x + 20.0, row.y + row.h / 2.0)
         r.frame(1.0 / 60.0)
         assert r.state().prefs.open_in_tabs
+    }
+}
+
+test "a switch lights under the pointer" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        r.wheel(550.0, 700.0, 0.0, 400.0)
+        r.frame(2.0)
+        let at = r.settings_rect("open-in-tabs")
+        let greens: Vec<f32> = []
+        for x in [at.x - 100.0, at.x + at.w / 2.0] {
+            r.pointer_move(x, at.y + at.h / 2.0)
+            r.frame(1.0)
+            for q in r.sh.core.fb.quads {
+                if stands_at(std.simd.f32x4.to_array(q.rect), at) { greens.push(std.simd.f16x4.to_array(q.fill)[1].to_f32()) }
+            }
+        }
+        assert greens.len() == 2 && greens[0] != greens[1]
     }
 }
 
@@ -374,7 +399,7 @@ test "a switch that is on has no edge" {
             let edges: Vec<f32> = []
             for q in r.sh.core.fb.quads {
                 let b = std.simd.f32x4.to_array(q.rect)
-                if (b[0] - at.x).abs() < 0.1 && (b[1] - at.y).abs() < 0.1 && (b[2] - at.w).abs() < 0.1 && (b[3] - at.h).abs() < 0.1 {
+                if stands_at(b, at) {
                     edges.push(std.simd.f16x4.to_array(q.border)[0].to_f32())
                 }
             }
@@ -397,7 +422,7 @@ test "a shortcut's key is a cap of its own" {
         let edges: Vec<f32> = []
         for q in r.sh.core.fb.quads {
             let b = std.simd.f32x4.to_array(q.rect)
-            if (b[0] - cap.x).abs() < 0.1 && (b[1] - cap.y).abs() < 0.1 && (b[2] - cap.w).abs() < 0.1 && (b[3] - cap.h).abs() < 0.1 {
+            if stands_at(b, cap) {
                 edges.push(std.simd.f16x4.to_array(q.border)[0].to_f32())
             }
         }

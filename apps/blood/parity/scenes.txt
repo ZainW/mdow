@@ -33,3 +33,121 @@ page-2|README.md|--script scroll-1200
 page-3|README.md|--script scroll-1800
 page-4|README.md|--script scroll-2400
 page-5|README.md|--script scroll-9000
+# Every kind of block, in a window tall enough for all of it. The Rust app reads a large
+# drawing in its own time, so those with one are drawn five seconds in, on a real clock.
+blocks|../more/blocks.md|--size 1180x2400
+tables|../more/tables.md|--size 1180x1500
+code|../more/code.md|--size 1180x2400
+alerts|../more/alerts.md|--size 1180x1700
+html|../more/html.md|--at 5 --size 1180x1500
+media|../more/media.md|--at 5 --size 1180x2400
+cjk|../more/cjk.md|--size 1180x1300
+emoji|../more/emoji.md|--size 1180x1000
+diagrams-1|../more/diagrams-1.md|--size 1180x3600
+diagrams-2|../more/diagrams-2.md|--size 1180x3600
+diagrams-3|../more/diagrams-3.md|--size 1180x3600
+diagrams-4|../more/diagrams-4.md|--size 1180x3600
+bidi|../more/bidi.md|
+blocks-narrow|../more/blocks.md|--size 520x3000
+tables-narrow|../more/tables.md|--size 520x1800
+code-narrow|../more/code.md|--size 520x2400
+alerts-narrow|../more/alerts.md|--size 520x2000
+blocks-wide|../more/blocks.md|--size 1800x2400
+# Files with nothing in them, no file, and names with no room.
+empty|../more/empty.md|
+missing|../more/nowhere.md|
+long-title|../more/long-title.md|
+long-title-narrow|../more/long-title.md|--size 640x1000
+split-tables|../more/tables.md|--scene split
+split-long|../more/long-title.md|--scene split
+tabs|README.md|notes/memo.md notes/plan.md notes/rfc-0042.md
+tabs-many|README.md|notes/memo.md notes/plan.md notes/rfc-0042.md notes/todo.md notes/lasagne.md notes/postmortem.md features.md
+folder|notes|
+# Driven through the keyboard and the pointer.
+find|README.md|--script find
+find-next|README.md|--script find-next
+find-none|README.md|--script find-none
+zoom-in|README.md|--script zoom-in
+zoom-out|README.md|--script zoom-out
+sidebar-wide|README.md|--script sidebar-wide
+sidebar-slim|README.md|--script sidebar-slim
+select|README.md|--script select
+select-all|README.md|--script select-all
+tab-1|README.md|--script tab-1
+tab-3|README.md|--script tab-3
+tab-6|README.md|--script tab-6
+tab-10|README.md|--script tab-10
+back-tab-2|README.md|--script back-tab-2
+hover-header|README.md|--script hover-header
+hover-tab|README.md|notes/memo.md --script hover-tab
+hover-new|README.md|--script hover-new
+hover-more|README.md|--script hover-more
+hover-mode|README.md|--script hover-mode
+hover-row|README.md|--script hover-row
+hover-link|README.md|--script hover-link
+hover-cog|README.md|--script hover-cog
+hover-box|README.md|--script hover-box
+press-header|README.md|--script press-header
+press-tab|README.md|notes/memo.md --script press-tab
+press-row|README.md|--script press-row
+press-cog|README.md|--script press-cog
+press-mode|README.md|--script press-mode
+menu-tab|README.md|notes/memo.md --script menu-tab
+menu-link|README.md|--script menu-link
+menu-row|README.md|--script menu-row
+menu-more|README.md|--script menu-more
+code-hover|../more/code.md|--script code-hover
+quick-open-typed|README.md|--scene quick-open --script type-memo
+quick-open-none|README.md|--scene quick-open --script type-none
+quick-open-down|README.md|--scene quick-open --script down-2
+search-none|README.md|--scene search --script type-none
+files-typed|README.md|--scene files --script files-typed
+files-none|README.md|--scene files --script files-none
+settings-focus|README.md|--scene settings --script tab-6
+companion-typed|README.md|--scene companion --script type-memo
+companion-picker|README.md|--scene companion --script open-picker
+toast|../more/gone.md|--script open-gone
+themes-typed|README.md|--scene themes --script type-memo
+split-dragged|README.md|--scene split --script sidebar-wide
+# Each of the other themes, picked from the list. Only its own appearance shows it.
+theme-abyssal-trench|README.md|only=dark --scene themes --script theme-abyssal-trench
+theme-alpine-milk|README.md|only=light --scene themes --script theme-alpine-milk
+theme-basalt-shore|README.md|only=dark --scene themes --script theme-basalt-shore
+theme-buttercream-diner|README.md|only=light --scene themes --script theme-buttercream-diner
+theme-cathode-amber|README.md|only=dark --scene themes --script theme-cathode-amber
+theme-charcoal-atelier|README.md|only=dark --scene themes --script theme-charcoal-atelier
+theme-cinder-peak|README.md|only=dark --scene themes --script theme-cinder-peak
+theme-coastal-linen|README.md|only=light --scene themes --script theme-coastal-linen
+theme-cobalt-foundry|README.md|only=dark --scene themes --script theme-cobalt-foundry
+theme-ember-hollow|README.md|only=dark --scene themes --script theme-ember-hollow
+theme-glacier-mint|README.md|only=light --scene themes --script theme-glacier-mint
+theme-heliotrope-haze|README.md|only=dark --scene themes --script theme-heliotrope-haze
+theme-ink-meridian|README.md|only=dark --scene themes --script theme-ink-meridian
+theme-ivory-gallery|README.md|only=light --scene themes --script theme-ivory-gallery
+theme-juniper-smoke|README.md|only=dark --scene themes --script theme-juniper-smoke
+theme-lavender-postcard|README.md|only=light --scene themes --script theme-lavender-postcard
+theme-merino-dark|README.md|only=dark --scene themes --script theme-merino-dark
+theme-merino-light|README.md|only=light --scene themes --script theme-merino-light
+theme-midnight-tundra|README.md|only=dark --scene themes --script theme-midnight-tundra
+theme-misty-forest|README.md|only=dark --scene themes --script theme-misty-forest
+theme-moss-cathedral|README.md|only=dark --scene themes --script theme-moss-cathedral
+theme-neon-arcade|README.md|only=dark --scene themes --script theme-neon-arcade
+theme-newsprint-fog|README.md|only=light --scene themes --script theme-newsprint-fog
+theme-nocturne-rose|README.md|only=dark --scene themes --script theme-nocturne-rose
+theme-orchard-breeze|README.md|only=light --scene themes --script theme-orchard-breeze
+theme-oxblood-library|README.md|only=dark --scene themes --script theme-oxblood-library
+theme-peach-veranda|README.md|only=light --scene themes --script theme-peach-veranda
+theme-petrol-lagoon|README.md|only=dark --scene themes --script theme-petrol-lagoon
+theme-phosphor-archive|README.md|only=dark --scene themes --script theme-phosphor-archive
+theme-polar-aurora|README.md|only=dark --scene themes --script theme-polar-aurora
+theme-porcelain-morning|README.md|only=light --scene themes --script theme-porcelain-morning
+theme-roasted-umber|README.md|only=dark --scene themes --script theme-roasted-umber
+theme-saffron-nightfall|README.md|only=dark --scene themes --script theme-saffron-nightfall
+theme-silver-point-dark|README.md|only=dark --scene themes --script theme-silver-point-dark
+theme-silver-point-light|README.md|only=light --scene themes --script theme-silver-point-light
+theme-sonoran-dusk|README.md|only=dark --scene themes --script theme-sonoran-dusk
+theme-static-noir|README.md|only=dark --scene themes --script theme-static-noir
+theme-sunlit-parchment|README.md|only=light --scene themes --script theme-sunlit-parchment
+theme-terracotta-noon|README.md|only=light --scene themes --script theme-terracotta-noon
+theme-velvet-dusk|README.md|only=dark --scene themes --script theme-velvet-dusk
+theme-whitby-bay|README.md|only=dark --scene themes --script theme-whitby-bay

@@ -26,7 +26,7 @@ const LEADING: f32 = 96.0
 const TRAILING: f32 = 96.0
 const PANE_MIN: f32 = 200.0
 /// Where find's words are typed.
-const FIND_FIELD: str = "find-bar/bar/query/edit/f"
+const FIND_FIELD: str = "find-bar/bar/in/query/edit/f"
 
 /// How wide the tab strip is in a window `w` wide.
 fn strip_width(s: mdow.App, w: f32) -> f32 { std.num.max(w - LEADING - TRAILING - s.controls.start - s.controls.end - 16.0, 0.0) }
@@ -42,7 +42,7 @@ pub fn companion_max_width(s: mdow.App) -> f32 {
     std.f32.round(std.num.clamp(s.window_width - sidebar - companion.MIN_CARD, companion.MIN_WIDTH, companion.MAX_WIDTH))
 }
 
-priv fn companion_shown(s: mdow.App) -> bool { s.companion.open && !(s.themes.is_some() && s.companion_hides_sidebar()) }
+fn companion_shown(s: mdow.App) -> bool { s.companion.open && !(s.themes.is_some() && s.companion_hides_sidebar()) }
 
 /// The card's width in a window `w` wide.
 fn card_width(s: mdow.App, w: f32) -> f32 {
@@ -65,7 +65,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
                 s.select_tab(i)
                 tx.focus("t-${s.tab().id}", true)
             }
-            .Close(i) => s.close_tab(i, mut tx)
+            .Close(i) => s.close_tab(g, i, mut tx)
             .Reorder { from, to } => s.move_tab(from, to)
         }
         .Edge(act) => {
@@ -108,6 +108,8 @@ pub struct Caret {
     /// The field, and where in it the caret stands.
     at: Option<(ui.Id, ui.Rect)> = .None
     since: f64 = 0.0
+    /// When something was last done, which may have brought the field.
+    brought: f64 = 0.0
     pub out: bool = false
 }
 
@@ -123,7 +125,11 @@ pub fn blink<M>(mut s: mdow.App, mut w: ui.Scene<M>, still: bool, now: f64) -> O
     for m in w.slab.v.decl.marks {
         if m.edit_rect is .Some(place) && w.slab.v.decl.id[m.node.to_u64()] == field { at = .Some((field, place)) }
     }
-    if at != s.caret.at { s.caret = Caret { at, since: now } }
+    // One that has just come has been lit since what brought it.
+    if at != s.caret.at {
+        let brought = s.caret.brought
+        s.caret = Caret { at, since: if s.caret.at.is_none() && now - brought < 0.1 { brought } else { now }, brought }
+    }
     let gone = now - s.caret.since
     let next: Option<f64> = .None
     if at.is_none() || still || !s.watched || gone >= BLINK_REST { s.caret.out = false } else {
@@ -169,6 +175,7 @@ pub fn cursor(w: ui.Scene<mdow.Event>, s: mdow.App) -> ui.PointerCursor {
 /// Everything in the window `s`: its panel, or its header, sidebar, card and what floats over them.
 pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
     let p = s.palette(g)
+    p.settled = s.fading.wears == .Some(p.id)
     let pal = p.kit()
     let size = v.vp()
     let ground = v.style(ui.Style { bg: .Some(p.chrome) })
@@ -191,7 +198,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
             kit.popup_menu(mut v, pal, "popup", "Context menu", popup.menu, 0.0) { act => mdow.Msg.Popup(act) }
         }
         if s.tip_due.is_none() {
-            kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.float_line(), radius: p.r(5.0), shadow: p.shadow.a }, s.tips)
+            kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.float_line(), radius: p.r(5.0), shadow: p.shadow }, s.tips)
         }
     }
     v.on_window_key { k => Option.Some(mdow.Msg.Key(k.key, k.mods, k.repeat)) }
@@ -244,6 +251,12 @@ priv fn said(caps: [str]) -> str {
     out
 }
 
+/// `t` as the strip shows it.
+pub fn tab_item(g: mdow.Shared, t: mdow.Tab) -> kit.TabItem {
+    let page = if t.path() is .Some(path) { g.notion.page_id(path).is_some() } else { false }
+    kit.TabItem { id: "t-${t.id}", title: t.title(), icon: .Some(if page { kit.icons.NOTION } else { kit.icons.DOC }) }
+}
+
 priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width: f32, mut v: ui.View<mdow.Msg>) {
     if v.unasked("header") { return }
     v.row("header", ui.Box { w: .Fill, h: .Fixed(HEADER), gap: 8.0, align: .Center }) { mut v =>
@@ -255,19 +268,17 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
         }
         let items: Vec<kit.TabItem> = []
         let pending = s.companion.pending_review_paths()
-        for t in s.tabs {
-            let page = false
-            let waiting = false
-            if t.path() is .Some(path) {
-                page = g.notion.page_id(path).is_some()
-                waiting = pending.any({ q => q == path })
-            }
-            items.push(kit.TabItem { id: "t-${t.id}", title: t.title(), icon: .Some(if page { kit.icons.NOTION } else { kit.icons.DOC }), attention: waiting })
+        for i in 0..s.tabs.len() {
+            for t in s.gone_tabs { if t.at == i { items.push(t.item.clone()) } }
+            let t: view mdow.Tab = s.tabs[i]
+            let waiting = if t.path() is .Some(path) { pending.any({ q => q == path }) } else { false }
+            items.push(kit.TabItem { attention: waiting, ..tab_item(g, t) })
         }
+        for t in s.gone_tabs { if t.at >= s.tabs.len() { items.push(t.item.clone()) } }
         v.row("tabs", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
             let look = kit.TabLook {
                 ground: p.chrome, hover: p.on_chrome.hover, selected: p.on_chrome.selected, lit: p.on_chrome.lit
-                ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0)
+                ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0), still: g.reduced_motion, eases: p.settled
                 separator: kit.Pal { paper: p.elevated, ..pal }.layer(if p.dark { 2 } else { 3 })
             }
             kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(s, width), true, s.tips, { move act => mdow.Msg.Tip(move act) }) { act => mdow.Msg.Frame(.Tab(act)) }
@@ -289,31 +300,90 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
 /// Where More Actions stands in the header.
 pub fn more_button(s: mdow.App) -> ui.Rect { ui.Rect.new(s.window_width - s.controls.end - GUTTER - 28.0, 6.0, 28.0, 28.0) }
 
-/// How the card moves over when what stands beside it comes or goes.
-priv const SLIDE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.28, bounce: 0.0 }, exit: motion.Spring { duration: 0.28, bounce: 0.0 } }
+/// How the card moves over when the sidebar comes or goes, and when the companion does.
+priv const ROOM: motion.Token = motion.Token { enter: motion.Spring { duration: 0.3, bounce: 0.0 }, exit: motion.Spring { duration: 0.3, bounce: 0.0 } }
 
-/// The look of what is `open` of the way in. Never wholly clear: the toolkit gives nothing unseen
-/// the keyboard, and a field is typed in from its first frame.
-priv fn coming(mut v: ui.View<mdow.Msg>, open: f32) -> ui.StyleId {
-    v.style(ui.Style { opacity: std.num.max<f32>(open, 0.01), fade_exit: true, transition: .Curve(SLIDE.exit) })
+/// What fades in where it stands and is gone at once.
+pub const ENTERS: ui.Style = ui.Style { fade_enter: true, transition: .Curve(motion.SETTLE.enter) }
+
+/// For what is there or not and is gone at once: how it looks as it comes. Every draw has to ask,
+/// also while it isn't there. It shows a little from its first frame, for what isn't seen takes
+/// neither the keyboard nor the pointer.
+pub fn appears(g: mdow.Shared, mut v: ui.View<mdow.Msg>, name: str, there: bool) -> ui.StyleId {
+    let seen = v.spring(name, if there { 1.0 } else { 0.0 }, APPEARS)
+    if g.reduced_motion { return v.style(ENTERS) }
+    v.style(ui.Style { opacity: std.num.max<f32>(seen, 0.01) })
+}
+
+priv const APPEARS: motion.Token = motion.Token { enter: motion.SETTLE.enter, exit: motion.Spring { duration: 0.01, bounce: 0.0 } }
+
+/// What is on its way in or out: the first draw of something new gives it its entrance, and the
+/// next one, once that has begun, its way out. A style has one spring for both.
+/// `was` is whether the last frame had it.
+pub fn fading(was: bool) -> ui.Style {
+    let by = if was { motion.SETTLE.exit } else { motion.SETTLE.enter }
+    ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(by) }
+}
+
+/// What fades in over the window, as the last frame had it.
+@derive(Eq, Copy)
+pub struct Fading {
+    pub sheet: bool = false
+    /// The palette it was in.
+    pub wears: Option<u32> = .None
+}
+
+/// Notes what the last frame had. Whether that takes another one, to give what's new its way out.
+pub fn drawn(g: mdow.Shared, mut s: mdow.App) -> bool {
+    let now = Fading { sheet: s.sheet.is_some(), wears: .Some(s.palette(g).id) }
+    let again = now != s.fading
+    s.fading = now
+    let open = s.zoomed.is_some()
+    if std.mem.replace(mut s.picture_zoom.came, open) != open { again = true }
+    again
+}
+
+/// The look of what is `open` of the way in. Never wholly clear while it's wanted: the toolkit
+/// gives nothing unseen the keyboard, and a field is typed in from its first frame. With less
+/// motion the number is there at once, and the toolkit fades it in by itself.
+priv fn coming(g: mdow.Shared, mut v: ui.View<mdow.Msg>, open: f32) -> ui.StyleId {
+    if g.reduced_motion { return v.style(ENTERS) }
+    v.style(ui.Style { opacity: std.num.max<f32>(open, 0.01) })
+}
+
+/// Something on its way out takes no more presses.
+priv fn leaving(mut v: ui.View<mdow.Msg>, w: f32) {
+    let over = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("leaving", ui.Box { w: .Fixed(w), h: .Fill, style: over }) { _ => }
+    v.decorative()
 }
 
 /// The sidebar, the card and the companion. The document is laid out for its new width at once;
 /// the card's edges glide there while what's beside it fades in or out.
 priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: ui.Size, mut v: ui.View<mdow.Msg>) {
-    let beside = s.sidebar_shown() || s.themes.is_some()
+    let sidebar = s.sidebar_shown() && s.themes.is_none()
+    let beside = sidebar || s.themes.is_some()
     let with = companion_shown(s)
-    let open = v.spring("beside", if beside { 1.0 } else { 0.0 }, SLIDE)
-    let aside = v.spring("aside", if with { 1.0 } else { 0.0 }, SLIDE)
-    if beside && !v.unasked("beside") {
-        let fade = coming(mut v, open)
+    // A spring under another name starts where it's going: what the keys do is done at once.
+    let (room_name, seen_name, aside_name) = if s.cut { ("beside-b", "sidebar-b", "aside-b") } else { ("beside", "sidebar", "aside") }
+    let open = v.spring(room_name, if beside { 1.0 } else { 0.0 }, ROOM)
+    let seen = v.spring(seen_name, if sidebar { 1.0 } else { 0.0 }, motion.SETTLE)
+    let aside = v.spring(aside_name, if with { 1.0 } else { 0.0 }, motion.SETTLE)
+    if (sidebar || seen > 0.0) && !v.unasked("beside") {
+        let fade = coming(g, mut v, seen)
         v.row("beside", ui.Box { w: .Fixed(s.sidebar_width() + EDGE), h: .Fill, style: fade }) { mut v =>
-            // The theme picker takes the sidebar's place, so the document it dresses is never under it.
-            v.col("sidebar-slot", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill }) { mut v =>
-                if s.themes is .Some(picker) { mdow.themes.view(g, s, picker, p, size.h, mut v) }
-                else { mdow.sidebar.view(g, s, p, mut v) }
-            }
-            kit.panel_edge(mut v, pal, "sidebar-resize", s.sidebar_width(), kit.EdgeLook { label: "Sidebar width", least: data.prefs.SIDEBAR_WIDTHS.0, most: s.sidebar_max_width() }) { act => mdow.Msg.Frame(.Edge(act)) }
+            v.col("sidebar-slot", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill }) { mut v => mdow.sidebar.view(g, s, p, mut v) }
+            if s.themes.is_none() { edge(s, pal, mut v) }
+        }
+        // The theme picker, where it's that, stands over it by itself.
+        if !sidebar && s.themes.is_none() { leaving(mut v, s.sidebar_width() + EDGE) }
+    }
+    let picks = appears(g, mut v, "picks", s.themes.is_some())
+    if s.themes is .Some(picker) && !v.unasked("picker") {
+        // It takes the sidebar's place, so the document it dresses is never under it.
+        v.row("picker", ui.Box { w: .Fixed(s.sidebar_width() + EDGE), h: .Fill, style: v.style(ui.Style { blocks_input: true }) }) { mut v =>
+            v.col("sidebar-slot", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill }) { mut v => mdow.themes.view(g, s, picker, p, size.h, picks, mut v) }
+            edge(s, pal, mut v)
         }
     }
     let width = card_width(s, size.w)
@@ -323,33 +393,107 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
             card(g, s, p, pal, ui.Size { w: width, h: std.num.max(size.h - HEADER - GUTTER, 0.0) }, mut v)
         }
     }
-    if with && !v.unasked("aside") {
-        let fade = coming(mut v, aside)
+    let wanes = g.reduced_motion && !with && s.aside_wanes.seen > 0.0
+    if (with || aside > 0.0 || wanes) && !v.unasked("aside") {
+        let fade = if wanes { v.style(ui.Style { opacity: s.aside_wanes.seen }) } else { coming(g, mut v, aside) }
         v.row("aside", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-            v.col("companion-slot", ui.Box { w: .Fixed(companion_width(s)), h: .Fill, style: fade }) { mut v => mdow.companion_view.panel(g, s, p, mut v) }
+            v.stack("companion-slot", ui.Box { w: .Fixed(companion_width(s)), h: .Fill, style: fade }) { mut v =>
+                mdow.companion_view.panel(g, s, p, mut v)
+                if !with { leaving(mut v, companion_width(s)) }
+            }
         }
     }
+}
+
+/// The edge the sidebar and the theme picker are dragged wider by.
+priv fn edge(s: mdow.App, pal: kit.Pal, mut v: ui.View<mdow.Msg>) {
+    kit.panel_edge(mut v, pal, "sidebar-resize", s.sidebar_width(), kit.EdgeLook { label: "Sidebar width", least: data.prefs.SIDEBAR_WIDTHS.0, most: s.sidebar_max_width() }) { act => mdow.Msg.Frame(.Edge(act)) }
 }
 
 priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: ui.Size, mut v: ui.View<mdow.Msg>) {
     if v.unasked("card") { return }
     let sheet = v.style(ui.Style {
-        bg: .Some(p.paper), radius: p.radius, border_w: 1.0, border: .Some(p.line)
-        shadow_dy: 1.0, shadow_blur: 3.0, shadow_alpha: p.shadow.a * 0.5
+        bg: .Some(p.paper), radius: p.radius
+        shadow_dy: 1.0, shadow_blur: 3.0, shadow_alpha: p.shadow.a * 0.5, shadow_tint: p.shadow
     })
     v.stack("card", ui.Box { w: .Fill, h: .Fill, style: sheet }) { mut v =>
-        // The clip is on a box inside: on the card itself it would cut the card's shadow off.
-        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true, radius: p.radius }) }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
+        // The clip is on a box inside: on the card itself it would cut the card's shadow off. The
+        // border is there too, or the page would be drawn over it.
+        let page = v.style(ui.Style { clip_children: true, radius: p.radius, border_w: 1.0, border: .Some(p.line) })
+        v.stack("clip", ui.Box { w: .Fill, h: .Fill, style: page }) { mut v => v.stack("page", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
             let tab: view mdow.Tab = s.tab()
-            if tab.panes.len() < 2 { pane(g, s, 0, size, p, pal, mut v) } else {
+            let two = tab.panes.len() > 1
+            let seen = v.spring("halves", if two { 1.0 } else { 0.0 }, motion.SETTLE)
+            let halves = if g.reduced_motion { v.style(ENTERS) } else { v.style(ui.Style { opacity: std.num.max<f32>(seen, 0.01) }) }
+            if !two {
+                let left = if g.reduced_motion { s.split_wanes.seen } else { seen }
+                if s.gone_split is .Some(h) && h.stayed == tab.panes[0].id && left > 0.0 {
+                    gone_halves(g, s, h, size, p, v.style(ui.Style { opacity: left }), mut v)
+                }
+                pane(g, s, 0, size, p, pal, mut v)
+            } else {
                 let limits = kit.split_limits(size.w, PANE_MIN, PANE_MIN)
                 let at = std.num.clamp(tab.split, limits.min, limits.max)
                 // Less the 1 point divider between them.
-                kit.split_pane(mut v, pal, "split", tab.split, limits, { act => mdow.Msg.Frame(.Split(act)) },
-                    { mut v => pane(g, s, 0, ui.Size { w: (size.w - 1.0) * at, h: size.h }, p, pal, mut v) },
-                    { mut v => pane(g, s, 1, ui.Size { w: (size.w - 1.0) * (1.0 - at), h: size.h }, p, pal, mut v) })
+                v.stack("halves", ui.Box { w: .Fill, h: .Fill, style: halves }) { mut v =>
+                    kit.split_pane(mut v, pal, "split", tab.split, limits, { act => mdow.Msg.Frame(.Split(act)) },
+                        { mut v => pane(g, s, 0, ui.Size { w: (size.w - 1.0) * at, h: size.h }, p, pal, mut v) },
+                        { mut v => pane(g, s, 1, ui.Size { w: (size.w - 1.0) * (1.0 - at), h: size.h }, p, pal, mut v) })
+                }
             }
         } }
+    }
+}
+
+/// The two halves of a Split View that has closed, under the page that takes their place. They fade
+/// out as they were, and take no more presses.
+priv fn gone_halves(g: mdow.Shared, s: mdow.App, h: mdow.GoneSplit, size: ui.Size, p: look.Palette, style: ui.StyleId, mut v: ui.View<mdow.Msg>) {
+    let limits = kit.split_limits(size.w, PANE_MIN, PANE_MIN)
+    let first = (size.w - 1.0) * std.num.clamp(h.split, limits.min, limits.max)
+    v.row("gone-halves", ui.Box { w: .Fill, h: .Fill, style }) { mut v =>
+        for i in 0u64..2u64 {
+            if i == 1 { v.rect("between", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(p.line) }) }) }
+            let here: view mdow.Pane = if i == 0 { s.tab().panes[0] } else { h.other }
+            let half = ui.Size { w: if i == 0 { first } else { size.w - 1.0 - first }, h: size.h }
+            v.stack_ix(i, ui.Box { w: .Fixed(half.w), h: .Fill }) { mut v =>
+                if here.doc is .Some(d) && !d.html { page(g, s, here, if i == 0 { h.list } else { here.list }, GONE + i, half, p, mut v) }
+                if i == h.focus { focused_line(p, mut v) }
+            }
+        }
+    }
+    v.decorative()
+    v.rect("gone-cover", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: true }) })
+    v.decorative()
+}
+
+/// The panes of a closed Split View: no pane has their numbers, so what they say goes nowhere.
+priv const GONE: u64 = 1u64 << 62
+
+/// The line over the pane with the keyboard.
+priv fn focused_line(p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let line = v.style(ui.Style { bg: .Some(p.accent) })
+    v.col("focused", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: p.radius, right: p.radius, top: 1.0 } }) { mut v =>
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed(2.0), style: line })
+        v.decorative()
+    }
+}
+
+/// The document in `here` as pane `id` shows it, scrolled as `list` is.
+priv fn page(g: mdow.Shared, s: mdow.App, here: mdow.Pane, list: kit.Rows, id: u64, size: ui.Size, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let .Some(d) = here.doc else { return }
+    let none: Vec<reader.Match> = []
+    let shown = reader.Page {
+        pane: id, width: size.w, height: size.h, prefs: s.prefs, style: s.read_style()
+        list, selection: s.selection, media: s.media, tips: s.tips
+        matches: matches(s, id, none)
+        current: if s.find is .Some(f) && f.pane == id { f.current } else { .None }
+        folding: if g.reduced_motion && s.folded is .Some((at, fold)) && at == id && s.fold_wanes.seen > 0.0 { .Some((fold, s.fold_wanes.seen)) } else { .None }
+        copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }
+        zoomed: if s.zoomed is .Some(z) && z.pane == id && !(g.reduced_motion && s.picture_stays.is_some()) { .Some((z.row, z.index)) } else { .None }
+    }
+    v.scope_memo("doc", s.doc_memo, |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
+        if d.error is .Some(kind) { mdow.pages.unreadable(g, d, here.notion_title, kind, shown, p, mut v) }
+        else { reader.document(d, shown, p, mut v) }
     }
 }
 
@@ -363,36 +507,23 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
     let tab: view mdow.Tab = s.tab()
     let here: view mdow.Pane = tab.panes[i]
     let id = here.id
-    v.stack("pane-$id", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    // A document that comes to the front fades in over the paper; one opened in its place doesn't.
+    // In a split the two come in as one.
+    let face = v.style(if tab.panes.len() > 1 { ui.Style {} } else { ENTERS })
+    v.stack("pane-$id", ui.Box { w: .Fill, h: .Fill, style: face }) { mut v =>
         if here.doc is .Some(d) && d.html && d.error.is_none() {
             // WebKit draws the page, in a view of its own over this one.
             let finding = s.find is .Some(f) && f.pane == id
             v.col("web", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: if finding { 56.0 } else { 0.0 } } }) { mut v =>
                 v.surface("page", id.to_u32(), .Fill, .Fill)
             }
-        } else if here.doc is .Some(d) {
-            let none: Vec<reader.Match> = []
-            let page = reader.Page {
-                pane: id, width: size.w, height: size.h, prefs: s.prefs, style: s.read_style()
-                list: here.list, selection: s.selection, media: s.media, tips: s.tips
-                matches: matches(s, id, none)
-                current: if s.find is .Some(f) && f.pane == id { f.current } else { .None }
-                copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }
-                zoomed: if s.zoomed is .Some(z) && z.pane == id { .Some((z.row, z.index)) } else { .None }
-            }
-            v.scope_memo("doc", s.doc_memo, |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
-                if d.error is .Some(kind) { mdow.pages.unreadable(g, d, here.notion_title, kind, page, p, mut v) }
-                else { reader.document(d, page, p, mut v) }
-            }
+        } else if here.doc.is_some() {
+            page(g, s, here, here.list, id, size, p, mut v)
         } else { mdow.welcome.view(g, s, p, size.h, mut v) }
-        if tab.panes.len() > 1 && i == tab.focused() {
-            let line = v.style(ui.Style { bg: .Some(p.accent) })
-            v.col("focused", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: p.radius, right: p.radius, top: 1.0 } }) { mut v =>
-                v.rect("line", ui.Box { w: .Fill, h: .Fixed(2.0), style: line })
-                v.decorative()
-            }
-        }
-        if s.find is .Some(f) && f.pane == id { find_bar(f, size.w, s.tips, p, pal, mut v) }
+        if tab.panes.len() > 1 && i == tab.focused() { focused_line(p, mut v) }
+        let finding = s.find is .Some(f) && f.pane == id
+        let words = appears(g, mut v, "finds", finding)
+        if s.find is .Some(f) && finding { find_bar(f, size.w, s.tips, p, pal, words, mut v) }
     }
     if tab.panes.len() > 1 {
         v.on_input { move e => if e.kind is .Down { button: .Left, .. } { ui.Reply.Send(mdow.Msg.Frame(.Pane(id))) } else { ui.Reply.Pass } }
@@ -401,42 +532,47 @@ priv fn pane(g: mdow.Shared, s: mdow.App, i: u64, size: ui.Size, p: look.Palette
 }
 
 /// Find, over the top right corner of a pane `width` wide.
-priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette, pal: kit.Pal, mut v: ui.View<mdow.Msg>) {
-    v.row("find-bar", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 10.0 - kit.RING, right: 14.0 - kit.RING } }) { mut v =>
+priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette, pal: kit.Pal, words: ui.StyleId, mut v: ui.View<mdow.Msg>) {
+    v.row("find-bar", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 10.0, right: 14.0 } }) { mut v =>
         let wide = std.num.clamp(width - 28.0, 160.0, 380.0)
-        let bar = v.style(kit.floating(pal, 6.0))
-        v.row("bar", ui.Box { w: .Fixed(wide + kit.RING * 2.0), h: .Fixed(36.0 + kit.RING * 2.0), gap: 4.0, align: .Center, style: bar, pad: ui.Insets.xy(4.0 + kit.RING, 0.0) }) { mut v =>
+        // It has a line inside its edge as well as the ring outside.
+        let bar = v.style(ui.Style { border: .Some(p.line), border_w: 0.5, ..kit.floating(pal, 6.0) })
+        v.col("bar", ui.Box { w: .Fixed(wide), h: .Fixed(36.0), style: bar }) { mut v =>
+            kit.floating_ring(mut v, pal, wide, 36.0, 6.0)
+            // The bar is there at once, and what's in it fades in.
             kit.say(mut v, "Find in document", 0u8, "")
             v.part(.Search)
-            let missing = f.missing()
-            let status = f.status()
-            let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()
-            let said = if status.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, status, ty)) + 8.0 }
-            // What the divider, the three buttons and the gaps between them leave.
-            let room = wide - 8.0 - 3.0 * 28.0 - 5.0 - 4.0 * 4.0 - (if status.is_empty() { 0.0 } else { said + 4.0 })
-            v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0) }) { mut v =>
-                let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true, pad: ui.Insets { left: 8.0 } }
-                kit.text_edit_with(mut v, pal, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
-                    v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
-                    v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))
+            v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, style: words, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                let missing = f.missing()
+                let status = f.status()
+                let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()
+                let said = if status.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, status, ty)) + 8.0 }
+                // What the divider, the three buttons and the gaps between them leave.
+                let room = wide - 8.0 - 3.0 * 28.0 - 5.0 - 4.0 * 4.0 - (if status.is_empty() { 0.0 } else { said + 4.0 })
+                v.row("query", ui.Box { w: .Fixed(room), h: .Fixed(28.0) }) { mut v =>
+                    let look = kit.Field { label: "Find in document", placeholder: "Find", icon: .Some(kit.glyphs.SEARCH), icon_size: 14.0, plain: true, pad: ui.Insets { left: 8.0 } }
+                    kit.text_edit_with(mut v, pal, "edit", look, f.query, { move act => mdow.Msg.Frame(.FindEdit(move act)) }) { mut v =>
+                        v.on_key(.Enter, ui.Mods {}, .Frame(.FindStep(true)))
+                        v.on_key(.Enter, ui.Mods { shift: true }, .Frame(.FindStep(false)))
+                    }
                 }
-            }
-            if !status.is_empty() {
-                v.row("status", ui.Box { w: .Fixed(said), h: .Fixed(12.0), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                    v.name(status)
-                    v.part(.Status)
-                    kit.label(mut v, "label", status, ty, if missing { p.removed } else { p.secondary })
+                if !status.is_empty() {
+                    v.row("status", ui.Box { w: .Fixed(said), h: .Fixed(12.0), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                        v.name(status)
+                        v.part(.Status)
+                        kit.label(mut v, "label", status, ty, if missing { p.removed } else { p.secondary })
+                        v.decorative()
+                    }
+                }
+                v.row("divider", ui.Box { w: .Fixed(5.0), h: .Fixed(20.0), justify: .Center }) { mut v =>
+                    let line = v.style(ui.Style { bg: .Some(p.float_line()) })
+                    v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: line })
                     v.decorative()
                 }
+                chrome_button(tips, p, "prev", Button { glyph: kit.glyphs.CHEVRON_UP, label: "Previous match", keys: "mod+shift+g", enabled: !missing, floats: true }, .Frame(.FindStep(false)), mut v)
+                chrome_button(tips, p, "next", Button { glyph: kit.glyphs.CHEVRON_DOWN, label: "Next match", keys: "mod+g", enabled: !missing, floats: true }, .Frame(.FindStep(true)), mut v)
+                chrome_button(tips, p, "close", Button { glyph: kit.glyphs.CLOSE, label: "Close", keys: "escape", floats: true }, .Frame(.FindClose), mut v)
             }
-            v.row("divider", ui.Box { w: .Fixed(5.0), h: .Fixed(20.0), justify: .Center }) { mut v =>
-                let line = v.style(ui.Style { bg: .Some(p.float_line()) })
-                v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: line })
-                v.decorative()
-            }
-            chrome_button(tips, p, "prev", Button { glyph: kit.glyphs.CHEVRON_UP, label: "Previous match", keys: "mod+shift+g", enabled: !missing, floats: true }, .Frame(.FindStep(false)), mut v)
-            chrome_button(tips, p, "next", Button { glyph: kit.glyphs.CHEVRON_DOWN, label: "Next match", keys: "mod+g", enabled: !missing, floats: true }, .Frame(.FindStep(true)), mut v)
-            chrome_button(tips, p, "close", Button { glyph: kit.glyphs.CLOSE, label: "Close", keys: "escape", floats: true }, .Frame(.FindClose), mut v)
         }
     }
 }

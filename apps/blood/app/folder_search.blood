@@ -143,12 +143,12 @@ priv fn hit_row(s: mdow.App, p: look.Palette, path: str, hit: data.search.Hit, k
     let st = v.style(mdow.sidebar.row_style(p, on))
     let room = s.sidebar_width() - 50.0
     let ty = kit.sans(12.0, kit.REGULAR)
-    let shown = kit.fit_end(mut v, hit.snippet, ty, room + 0.5)
+    let shown = kit.fit_end(mut v, hit.snippet, ty, room)
     let cut = shown != hit.snippet
     let end = std.num.min(hit.range.end, if cut { shown.len().saturating_sub(3) } else { shown.len() })
     let none: Vec<kit.Span> = []
     let laid = kit.lay(mut v, shown, none, ty, kit.Wrap { width: room + 1.0, single: true })
-    let over = kit.Over { hit_color: if on { p.on_chrome.found_selected } else { p.on_chrome.found }, hit_ink: p.text, radius: p.r(4.0) }
+    let over = kit.Over { hit_color: if on { p.on_chrome.found_selected } else { p.on_chrome.found }, hit_ink: p.text, radius: 4.0, hit_pad: 1.5 }
     let keys: Vec<mdow.sidebar.RowKey> = []
     // Only the pointer takes the keyboard back to the document.
     for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {

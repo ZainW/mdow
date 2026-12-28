@@ -117,6 +117,8 @@ pub struct Rows {
     within: i64 = 0
     /// The view's height, as last drawn.
     view: f32 = 0.0
+    /// Its corner in the window, as last drawn.
+    corner: ui.canvas.Pt = ui.canvas.Pt { x: 0.0, y: 0.0 }
     ask: kit.Ask = .None
     /// Frames an ask has waited for its rows to be measured.
     tries: u32 = 0u32
@@ -136,6 +138,8 @@ pub struct Rows {
     /// Where the element asked for stands in its row, once that is built: its top and its height.
     part: Option<(f32, f32)> = .None
     under: kit.Under = kit.Under.Page
+    /// What the keyboard's ring is on.
+    ringed: ui.Id = ui.Id.none()
     /// The row the pointer is over, for a list whose rows light (`RowsLook.rows_light`).
     pub over: Option<u32> = .None
     /// The zone the pointer is over, by its row and its place there.
@@ -207,8 +211,10 @@ pub enum RowsAct {
 
 /// Where rows that only touch the view's top edge stop counting as read.
 priv const TOUCHING: f32 = 2.0
-/// How much of the view a Page Down moves.
+/// How much of the view a press on the bar's track moves.
 priv const PAGE: f32 = 0.875
+/// How much of it a Page Down does.
+priv const KEY_PAGE: f32 = 0.9
 priv const LINE: f32 = 40.0
 /// Rune's notch of a wheel on Linux is 120 points; the host's is 36.
 priv const NOTCH: f32 = 120.0 / 36.0
@@ -299,7 +305,12 @@ fn Rows.put(mut l: kit.Rows, y: i64) {
 /// Holds the page where `a` says.
 pub fn Rows.scroll_to_anchor(mut l: kit.Rows, a: kit.Anchor) { l.want(.To(a)) }
 /// Puts row `name`'s top `offset` points under the top of the view.
-pub fn Rows.scroll_to(mut l: kit.Rows, name: u32, offset: f64) { l.want(.To(kit.Anchor { name, offset })) }
+pub fn Rows.scroll_to(mut l: kit.Rows, name: u32, offset: f64) {
+    l.want(.To(kit.Anchor { name, offset }))
+    // Going somewhere shows the bar, as the wheel does.
+    let to = l.spot(l.view)
+    if l.heights.top(to.0) + to.1 != l.at() { l.bar.stirred = true }
+}
 /// Glides to where row `name` is in the middle of the view.
 pub fn Rows.scroll_center(mut l: kit.Rows, name: u32) { l.glide_to(.Center(name)) }
 /// Glides to where the current find match in row `name` is in the middle of the view.
@@ -332,7 +343,7 @@ pub fn Rows.reset(mut l: kit.Rows) {
     l = kit.Rows { view, node, epoch }
 }
 
-/// Eases the page `points` down (up below zero), as a key or a notch of the wheel does. Another
+/// Eases the page `points` down (up below zero), as a notch of the wheel does. Another
 /// before it's done adds to it. False when the page is at that end. `now` is the window's clock in
 /// seconds.
 pub fn Rows.scroll_by(mut l: kit.Rows, points: f32, now: f64) -> bool {
@@ -362,7 +373,9 @@ pub fn Rows.step_by(mut l: kit.Rows, points: f32) -> bool {
     let was = l.at()
     l.want(.None)
     l.put(was + units(points))
-    l.at() != was
+    if l.at() == was { return false }
+    l.bar.stirred = true
+    true
 }
 
 /// Scrolls `distance` points at an even speed over `seconds`: how a script times the frames of a
@@ -379,6 +392,9 @@ priv fn nanos(secs: f64) -> u64 { if secs > 0.0 { (secs * 1.0e9).to_u64() } else
 pub fn Rows.moving(l: kit.Rows) -> bool { l.ease is .Some(_) }
 
 /// How much of a cubic Bezier from (0, 0) to (1, 1) is done at `x` of its time.
+/// `x` of the way through, eased in and out: CSS's `ease-in-out`.
+pub fn ease_in_out(x: f64) -> f64 { if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { bezier(x, 0.42, 0.0, 0.58, 1.0) } }
+
 fn bezier(x: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
     let lo: f64 = 0.0
     let hi: f64 = 1.0
@@ -538,7 +554,8 @@ fn Rows.highlight_in(l: kit.Rows, name: u32) -> Option<(f32, f32)> {
 /// Carries out what the pointer, a key or a frame sent.
 pub fn Rows.apply(mut l: kit.Rows, move act: kit.RowsAct) {
     if act is .Bar { .. } || act is .BarOver { .. } || act is .BarRelease { l.bar.stirred = true }
-    let scrolls = act is .Wheel { .. } || act is .Key { .. } || act is .Top || act is .End
+    // An arrow key shows it as the wheel does, and the keys that go further don't: that's Rune's way.
+    let scrolls = match act { .Wheel { .. } => true, .Key { views, .. } => views == 0.0, _ => false }
     let was = l.at()
     l.carry_out(move act)
     // At an end of the page there was nowhere to go.
@@ -553,7 +570,13 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
             l.ease = .None
             l.put(l.at() + units(dy))
         } else { let _ = l.scroll_by(dy * NOTCH, now.to_f64() / 1.0e9) }
-        .Key { views, points, now } => { let _ = l.scroll_by(views * l.view + points, now.to_f64() / 1.0e9) }
+        // The keys go there at once: only a notch of the wheel glides.
+        .Key { views, points, now: _ } => {
+            l.ask = .None
+            l.moves += 1
+            l.ease = .None
+            l.put(l.at() + units(views * l.view + points))
+        }
         .Top => l.scroll_top()
         .End => l.scroll_end()
         .Drawn { epoch, rows, node, texts, across, zones, grids, current } => {
@@ -616,6 +639,7 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
     let resized = box.h > 0.0 && std.f32.abs(box.h - l.view) > 0.01
     let (first, end) = l.built(drawn.0, drawn.1, if l.view > 0.0 { l.view } else { w.vp().h })
     if resized { l.view = box.h }
+    l.corner = ui.canvas.Pt { x: box.x, y: box.y }
     let tops: Vec<(u32, f32)> = []
     for i in first..end {
         let .Some(at) = w.rect_near(l.node.index(l.names[i].to_u64()), mut near) else { continue }
@@ -629,6 +653,8 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
     l.row = drawn.0
     l.within = drawn.1
     let again = resized
+    let ringed = if w.focus_visible() { w.focused() } else { ui.Id.none() }
+    if ringed != l.ringed { l.ringed = ringed; again = true }
     if l.ask is .Part(name, id) {
         if tops.find_index({ o => o.0 == name }) is .Some(i) && w.rect_of(id) is .Some(at) { l.part = .Some((at.y - tops[i].1, at.h)) }
     }
@@ -671,7 +697,7 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
             if l.move_across(a.name, a.index, into_view(at.x - part.x, at.w, part.w)) { again = true }
         }
     }
-    if w.preference() is .Instant {
+    if !(w.preference() is .Full) {
         l.arrive()
         if l.ease is .Some(e) { l.ease = .Some(kit.Ease { secs: 0.001, ..e }) }
     }

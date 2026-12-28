@@ -69,7 +69,7 @@ pub service HostTextProbe {
 /// Live `HostTextProbe` backed by `ui.WindowHost.measure_text` and `ui.WindowHost.font_metrics`.
 pub layer HostTextProbe.Live: HostTextProbe needs { ui.WindowHost } {
     fn measure(handle: u64, text: [u8], size_pt: f32, face: u32) -> f32 {
-        measure_host_text(handle, text, size_pt, face)
+        ui.WindowHost.measure_text(handle, text, size_pt, box_of(face), text[0u64..0u64])
     }
     fn metrics(handle: u64, size_pt: f32, face: u8) -> Option<ui.FontMetrics> {
         let slots: [f32; 4] = [0.0; 4]
@@ -262,6 +262,11 @@ fn host_fallback_width(fallback_adv: f32, sc: f32, text: [u8], key: u32 = 0u32) 
     let tracking = if (key & 0x40000u32) != 0u32 { -em } else { em }
     ui.nonneg_f32(ui.nonneg_f32(fallback_adv) * sc + tracking * 13.0 * sc) * scalars.to_f32()
 }
+
+/// `face` as layout asks for a width in it: on Linux how wide a box round the text is, not the text
+/// (`UI_MEASURE_BOX`).
+@inline
+fn box_of(face: u32) -> u64 { face.to_u64() | (if std.os.target() is .Linux { 0x1_0000_0000u64 } else { 0u64 }) }
 
 /// Invariant font/host parameters for a single measurement, wrap, or chunk pass.
 @derive(Copy)

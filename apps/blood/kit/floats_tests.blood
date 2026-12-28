@@ -44,7 +44,7 @@ fn deck_draw(s: Deck, mut v: ui.View<DeckMsg>) {
         let items = deck_items()
         kit.menu(mut v, p, "menu", "Diff layout", s.menu, items, 0.0) { a => DeckMsg.Menu(a) }
         kit.toasts(mut v, p, s.toasts)
-        if v.now_ns >= s.tips.show_ns { kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.line, radius: 5.0, shadow: 0.1 }, s.tips) }
+        if v.now_ns >= s.tips.show_ns { kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.line, radius: 5.0, shadow: p.shadow }, s.tips) }
     }
 }
 
@@ -186,9 +186,15 @@ test "a menu's rows are pressed and pointed at, and say where they stand" {
     assert said.starts_with("Split") && said.contains("2 of 5")
     assert w.a11y.speak(menu.index(0)).contains("checked")
     assert w.a11y.speak(menu.index(5)).contains("Ctrl+W")
-    // The pointer on Snooze opens its submenu beside it.
+    // The pointer resting on Snooze opens its submenu beside it, after a fifth of a second.
     let .Some(r) = w.rect_of(menu.index(4)) else { assert false; return }
     w.input_with(mut s, .Move { x: r.x + 20.0, y: r.y + 10.0 }, deck_draw, deck_on)
+    deck_step(mut w, s)
+    assert s.menu.lit.len() == 1 && s.menu.lit[0] == 4
+    let .Some(due) = s.menu.due() else { assert false; return }
+    let rows = deck_items()
+    assert !s.menu.turn(due - 1, rows) && s.menu.turn(due, rows) && s.menu.due() is .None
+    w.invalidate()
     deck_step(mut w, s)
     assert s.menu.lit.len() == 2 && s.menu.lit[0] == 4
     let sub = ui.key("root").child("menu").child("sub1").child("at").child("menu")
@@ -202,6 +208,69 @@ test "a menu's rows are pressed and pointed at, and say where they stand" {
     assert s.menu.open
     deck_press(mut w, mut s, 500.0, 350.0)
     assert !s.menu.open
+}
+
+/// The pointer moves on a row of the first level, whose submenu is beside it.
+fn on(mut m: kit.MenuState, rows: [kit.MenuItem], ix: u64, x: f32, y: f32, at_ns: u64) {
+    let _ = m.apply(.Point { level: 0, ix, x, y, at_ns, sub: .Some(ui.Rect.new(162.0, 0.0, 160.0, 60.0)) }, rows)
+}
+
+test "an open submenu waits for a pointer on its way to it, and not for one going elsewhere" {
+    let ms: u64 = 1_000_000
+    let sub: Vec<kit.MenuItem> = [item(11u32, "Small"), item(12u32, "Large")]
+    let more: Vec<kit.MenuItem> = [item(21u32, "Red")]
+    let rows: Vec<kit.MenuItem> = [
+        kit.MenuItem { title: "Size", sub: move sub }, kit.MenuItem { title: "Colour", sub: move more }
+        item(3u32, "Close"), kit.MenuItem { enabled: false, ..item(4u32, "Print") }
+    ]
+    let m = kit.MenuState {}
+    m.show(ui.Rect.new(0.0, 0.0, 0.0, 0.0))
+    // It opens after 200 ms on its row, counted from when the pointer came.
+    on(mut m, rows, 0, 20.0, 14.0, 0)
+    on(mut m, rows, 0, 30.0, 14.0, 150 * ms)
+    assert m.lit[..] == [0u64] && !m.turn(199 * ms, rows)
+    assert m.turn(200 * ms, rows) && m.lit[..] == [0u64, kit.NO_ROW]
+    // Straight down to the next one: that takes over after 100 ms.
+    on(mut m, rows, 0, 30.0, 20.0, 300 * ms)
+    on(mut m, rows, 1, 30.0, 40.0, 310 * ms)
+    assert m.lit[..] == [0u64, kit.NO_ROW] && !m.turn(409 * ms, rows)
+    assert m.turn(410 * ms, rows) && m.lit[..] == [1u64, kit.NO_ROW]
+    // Towards the submenu, across another row: it stays for 100 ms after the last such move.
+    on(mut m, rows, 1, 60.0, 40.0, 500 * ms)
+    on(mut m, rows, 2, 90.0, 57.0, 510 * ms)
+    on(mut m, rows, 2, 110.0, 58.0, 590 * ms)
+    assert !m.turn(610 * ms, rows) && m.due() == .Some(690 * ms)
+    // Into it, and nothing waits any more.
+    let _ = m.apply(.Point { level: 1, ix: 0, x: 170.0, y: 50.0, at_ns: 650 * ms, sub: .None }, rows)
+    assert m.due() is .None && m.lit[..] == [1u64, 0]
+    // Back out onto a row that opens nothing: that only closes it.
+    on(mut m, rows, 2, 120.0, 64.0, 700 * ms)
+    assert m.turn(800 * ms, rows) && m.lit[..] == [2u64] && m.due() is .None
+    // The light goes with the pointer, and a row left early opens nothing.
+    let _ = m.apply(.Leave { level: 0, ix: 2 }, rows)
+    assert m.lit[..] == [kit.NO_ROW]
+    on(mut m, rows, 0, 20.0, 14.0, 900 * ms)
+    let _ = m.apply(.Leave { level: 0, ix: 0 }, rows)
+    assert m.due() is .None && !m.turn(2000 * ms, rows)
+    // A row that can't be picked closes another's submenu too.
+    let _ = m.apply(.Press { level: 0, ix: 0 }, rows)
+    on(mut m, rows, 3, 20.0, 100.0, 2100 * ms)
+    assert m.turn(2200 * ms, rows) && m.lit[..] == [kit.NO_ROW]
+}
+
+test "a pointer creeping towards a submenu holds it for a second and no longer" {
+    let sub = ui.Rect.new(162.0, 0.0, 160.0, 60.0)
+    let a = kit.MenuAim {}
+    let ms: u64 = 1_000_000
+    a.step(20.0, 30.0, 0, .Some(sub))
+    assert a.until_ns == 0
+    for i in 1u64..30 { a.step(20.0 + i.to_f32(), 30.0, i * 50 * ms, .Some(sub)) }
+    assert a.until_ns == 1050 * ms
+    // To the side it neither starts nor ends; away from it, it ends.
+    assert kit.towards(60.0, 30.0, 60.0, 31.0, sub) == .Beside
+    assert kit.towards(60.0, 30.0, 55.0, 30.0, sub) == .Away
+    // The same on the other side, where there's no room on the right.
+    assert kit.towards(200.0, 30.0, 190.0, 32.0, ui.Rect.new(0.0, 0.0, 150.0, 60.0)) == .Towards
 }
 
 test "a tip follows the pointer onto a control and goes with a press or the pointer" {

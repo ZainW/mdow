@@ -14,6 +14,8 @@ pub enum Effect {
     /// The same, once the element shows: something closing over it is still in the way.
     FocusWhenShown(str, bool)
     Blur
+    /// Give the keyboard back to what had it before a menu or a sheet took it, if it's still there.
+    GiveBack(Held)
     /// Scroll the nearest scroll view (or the one with the first key) to show an element.
     ScrollIntoView(str)
     ScrollIntoViewIn(str, str)
@@ -28,6 +30,10 @@ pub enum Effect {
     Mac(mdow.mac.Ask)
 }
 
+/// What had the keyboard, whether with its ring, and whether the pointer finds what's under it too.
+@derive(Copy)
+pub struct Held { pub id: ui.Id = ui.Id.none(), pub ring: bool = false, pub repoint: bool = false }
+
 /// What a handler does to its window and the system beyond the app's state: Rune's `Tx`, by its
 /// names.
 pub struct Tx {
@@ -39,6 +45,8 @@ pub struct Tx {
     pub pressed: bool = false
     /// Whether the keyboard moved the focus last, so that rings show.
     pub focus_visible: bool = false
+    /// What has the keyboard as the handler is called.
+    pub focused: ui.Id = ui.Id.none()
     pub effects: Vec<Effect> = []
 }
 

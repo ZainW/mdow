@@ -20,6 +20,16 @@ test "a notch of the wheel over a page scrolls it by as many points as Rune's" {
     }
 }
 
+test "what a disclosure opened is a region with its name" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = page_rig("parity/more/html.md")?
+        defer r.close()
+        r.frame(0.1)
+        let named = [e.label.clone() for e in tree(r, 1.0).elements if e.role == "region"]
+        assert named == ["Open details"]
+    }
+}
+
 test "a document is set again in the font picked in Settings" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let r = page_rig("parity/docs/README.md")?

@@ -128,7 +128,7 @@ priv fn shade_at(s: Shade, lut: [u32], x: f64, y: f64) -> u32 {
 
 /// Paints `s` on `canvas` as far as `cover` covers it, in the box given.
 @overflow(wrap)
-priv fn shade_cover(mut canvas: Canvas, cover: Canvas, s: Shade, lut: [u32], crisp: bool, x0: u64, y0: u64, x1: u64, y1: u64) {
+priv fn shade_cover(mut canvas: Canvas, cover: Canvas, s: Shade, lut: [u32], x0: u64, y0: u64, x1: u64, y1: u64) {
     if ((s.kind is .Linear) || (s.kind is .Radial)) && lut.len < 256 { return }
     let w = canvas.width
     let n = std.num.min(canvas.pixels.len(), cover.pixels.len())
@@ -140,7 +140,6 @@ priv fn shade_cover(mut canvas: Canvas, cover: Canvas, s: Shade, lut: [u32], cri
         let py = y.to_i32().to_f64() + 0.5
         for x in x0..x1 {
             let c = std.bytes.load_u32_le(cov, off) >> 24u32
-            if crisp { c = if c >= 128u32 { 255u32 } else { 0u32 } }
             if c != 0u32 {
                 let col = shade_at(s, lut, x.to_i32().to_f64() + 0.5, py)
                 let src = if c == 255u32 { col } else { scale_premul(col, c) }

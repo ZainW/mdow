@@ -47,6 +47,9 @@ pub struct Pal {
     pub removed_word: ui.Color
     /// How round corners are, of what they'd be: 0 in a theme with square ones.
     pub round: f32 = 1.0
+    /// Round the edge of what floats, and the colour of what it casts.
+    pub float_line: ui.Color = ui.Color.clear()
+    pub shadow: ui.Color = ui.Color.clear()
 }
 
 /// `0xRRGGBB` as a colour.
@@ -62,6 +65,14 @@ pub fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
     ui.Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
 }
 
+/// `t` of the way from one opaque colour to another as Rune eases a fill: through OKLab, exact at both ends.
+pub fn ease_colour(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    if t <= 0.0 { return a }
+    if t >= 1.0 { return b }
+    let (x, y) = (to_oklab(a), to_oklab(b))
+    from_oklab([x[0] + (y[0] - x[0]) * t, x[1] + (y[1] - x[1]) * t, x[2] + (y[2] - x[2]) * t])
+}
+
 /// Relative luminance: Rune's `Color::luminance`.
 pub fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
 
@@ -72,10 +83,19 @@ pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
     (std.num.max<f32>(la, lb) + 0.05) / (std.num.min<f32>(la, lb) + 0.05)
 }
 
+/// Whether the renderer lays one colour over another in sRGB, as Rune does. It does on Linux; on a
+/// Mac it mixes in linear light, and `for_blend` makes up for it.
+pub const MIXES_ENCODED: bool = std.os.target() is .Linux
+
 /// `top` laid over an opaque `bottom`: the colour a translucent fill comes to on a surface.
 pub fn over(top: ui.Color, bottom: ui.Color) -> ui.Color {
+    if MIXES_ENCODED {
+        return ui.Color { r: laid(top.r, bottom.r, top.a), g: laid(top.g, bottom.g, top.a), b: laid(top.b, bottom.b, top.a), a: 1.0 }
+    }
     ui.Color { r: bottom.r + (top.r - bottom.r) * top.a, g: bottom.g + (top.g - bottom.g) * top.a, b: bottom.b + (top.b - bottom.b) * top.a, a: 1.0 }
 }
+
+priv fn laid(top: f32, bottom: f32, a: f32) -> f32 { dec(enc(bottom) + (enc(top) - enc(bottom)) * a) }
 
 fn enc(v: f32) -> f32 {
     let c = ui.clamp01(v)
@@ -89,13 +109,13 @@ fn dec(v: f32) -> f32 {
 
 /// A translucent colour as it must be painted over the opaque `bg` to look as Rune paints it.
 /// Rune lays one colour over another in sRGB, as CSS does, and Mdow's washes (a hover, a
-/// hairline, a diff tint) were chosen there. Blood lays them in linear light, where white at 12%
+/// hairline, a diff tint) were chosen there. On a Mac Blood lays them in linear light, where white at 12%
 /// over a dark card comes out nearly twice as bright. This solves the alpha again, as Rune's
 /// `theme::srgb_equivalent` does, and then the colour, so the result over `bg` is exactly the one
 /// meant; over a ground near it, near enough. Every wash in a `Pal` has been through it, against the
 /// paper; a wash of your own (`alpha(c, 0.2)`) has not, so make it with `on`.
 pub fn for_blend(c: ui.Color, bg: ui.Color) -> ui.Color {
-    if c.a >= 0.999 || c.a <= 0.0 { return c }
+    if MIXES_ENCODED || c.a >= 0.999 || c.a <= 0.0 { return c }
     let cs: [f32; 3] = [c.r, c.g, c.b]
     let bs: [f32; 3] = [bg.r, bg.g, bg.b]
     let w: [f32; 3] = [0.2126, 0.7152, 0.0722]

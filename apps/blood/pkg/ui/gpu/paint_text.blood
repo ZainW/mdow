@@ -17,6 +17,8 @@ pub struct PaintText {
     pub scale: f32 = 1.0
     pub trim_cap: bool = false
     pub rtl: bool = false
+    /// Its left goes to the nearest whole pixel, as a field's words do.
+    pub on_pixel: bool = false
     pub shift_x: f32 = 0.0
     pub shift_y: f32 = 0.0
     pub fade_y: f32 = 0.0
@@ -53,6 +55,7 @@ priv fn text_align_code(a: ui.TextAlign) -> u8 {
 namespace ui.engine
 
 priv const PT_FLAG_TRIM_CAP: u8 = 16u8
+priv const PT_FLAG_ON_PIXEL: u8 = 32u8
 
 /// Compact retained-node-free text mark stored in `Decl.paint_texts` (68 bytes, `Copy`).
 @derive(Copy, Eq)
@@ -94,7 +97,7 @@ fn emit_paint_texts_at(
     while end < total && decl.paint_texts[end].node.to_u64() == i { end += 1u64 }
     if end == from { return end }
 
-    let box = shown.presented[i]
+    let box = shown.words_at(i)
     let alpha = shown.alpha[i]
     if !(box.w > 0.0 && box.h > 0.0 && alpha > 0.0 && alpha <= 1.0) { return end }
     if !ui.paint_bounds_ok(box) { return end }
@@ -102,7 +105,7 @@ fn emit_paint_texts_at(
     let base_r = shown.clip_radii_at(i)
     let st = shown.style[i]
     let (run_clip, run_r) = if st.clip_children {
-        let (inner, own_r) = ui.engine.inner_clip_box(st, box)
+        let (inner, own_r) = ui.engine.inner_clip_box(st, box, shown.grid)
         ui.engine.clip_rounded_to(base_clip, base_r, inner, own_r)
     } else {
         (base_clip, base_r)
@@ -139,6 +142,7 @@ fn emit_paint_texts_at(
             run_tr.w *= it.scale
             run_tr.h *= it.scale
         }
+        if (it.flags & PT_FLAG_ON_PIXEL) != 0u8 && shown.grid > 0.0 { run_tr.x = whole(steady(run_tr.x * shown.grid)) / shown.grid }
         if !ui.paint_bounds_ok(run_tr) { continue }
         let shifted_tr = ui.Rect.new(run_tr.x + it.shift_x * scale, run_tr.y + it.shift_y * scale_y, run_tr.w, run_tr.h)
         if !ui.paint_bounds_ok(shifted_tr) { continue }
@@ -216,6 +220,7 @@ pub fn View.paint_text<Msg>(mut v: ui.View<Msg>, text: str, mark: ui.PaintText) 
         let flags: u8 = pin_code(mark.pin_x)
             | (pin_code(mark.pin_y) << 2u8)
             | (if mark.trim_cap { 16u8 } else { 0u8 })
+            | (if mark.on_pixel { 32u8 } else { 0u8 })
         let rgb: [u8; 3] = [
             ui.linear_to_srgb_u8(mark.color.r),
             ui.linear_to_srgb_u8(mark.color.g),

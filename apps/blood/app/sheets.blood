@@ -1,11 +1,9 @@
 /// Settings (⌘,) and Keyboard Shortcuts (⌘/): windows of their own, or sheets over a capture’s one window.
 namespace mdow.sheets
 
-pub fn rule(mut v: ui.View<mdow.Msg>, key: str, p: look.Palette, width: f32) {
-    v.row(key, ui.Box { h: .Fixed(0.0) }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(p.line), offset_y: -0.5 })
-        v.rect("line", ui.Box { w: .Fixed(width), h: .Fixed(0.5), style: st })
-    }
+/// The line under a header or a row of a card, over the row's last half point. Call it first in the row.
+pub fn under(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, width, 0.5), pin_y: .End, edges: .Foot, fill: p.line })
 }
 
 @derive(Copy, Eq)
@@ -143,7 +141,10 @@ priv fn title(sheet: mdow.Sheet) -> str { if sheet == .Settings { "Settings" } e
 pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {
     let h = std.num.clamp(height - 160.0, 240.0, 600.0) + 48.0
     let dim = p.scrim(if p.dark { 0.35 } else { 0.12 })
-    let layer = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(dim) })
+    let fades = mdow.frame.fading(s.fading.sheet)
+    // The dimming is another colour in another theme, which comes on at once.
+    if s.fading.sheet && !p.settled { fades.transition = .Snap }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(dim), ..fades })
     v.stack("sheet-layer", ui.Box { h: .Fill, style: layer }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Sheets(.Close))
         v.rect("scrim", ui.Box { h: .Fill })
@@ -159,13 +160,14 @@ pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, hei
         v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             let st = v.style(ui.Style {
                 bg: .Some(p.elevated), radius: p.r(14.0), border_w: 1.0, border: .Some(p.float_line())
-                shadow_dy: 20.0, shadow_blur: 60.0, shadow_alpha: p.shadow.a, clip_children: true
+                shadow_dy: 20.0, shadow_blur: 60.0, shadow_alpha: p.shadow.a, shadow_tint: p.shadow, clip_children: true
             })
             v.col("sheet", ui.Box { w: .Fixed(560.0), h: .Fixed(h), style: st }) { mut v =>
                 v.describe_dialog()
                 v.traits(ui.MODAL)
                 v.name(title(sheet))
                 v.row("header", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+                    under(mut v, p, 560.0)
                     kit.line(mut v, "title", title(sheet), kit.sans(15.0, kit.SEMIBOLD), p.text, .Fill)
                     mdow.frame.chrome_button(s.tips, p, "sheet-close", mdow.frame.Button { glyph: kit.icons.CLOSE, label: "Close", floats: true }, .Sheets(.Close), mut v)
                 }
@@ -184,6 +186,7 @@ pub fn window_view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palet
     let width = v.width()
     v.col("panel-window", ui.Box { h: .Fill, style: st }) { mut v =>
         v.row("header", ui.Box { h: .Fixed(look.HEADER_HEIGHT), align: .Center, justify: .Center }) { mut v =>
+            under(mut v, p, width)
             kit.label(mut v, "title", title(sheet), kit.sans(13.0, kit.SEMIBOLD), p.text)
         }
         body(g, s, sheet, p, width, mut v)
@@ -191,7 +194,6 @@ pub fn window_view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palet
 }
 
 priv fn body(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
-    rule(mut v, "under-header", p, width)
     v.scroll(BODY, ui.Box { h: .Fill }) { mut v =>
         v.col("content", ui.Box { pad: ui.Insets.all(20.0), gap: 18.0 }) { mut v =>
             match sheet {
@@ -233,7 +235,7 @@ pub fn paragraph(mut v: ui.View<mdow.Msg>, key: str, text: str, ty: kit.Type, in
         v.describe(0u8, text)
         for i in 0..lines.rows.len() {
             let row = lines.rows[i]
-            kit.line_aligned(mut v, "line-$i", text[row.from..row.to], ty, ink, .Fill, align)
+            kit.line_aligned(mut v, "line-$i", text[row.from..row.to], ty, ink, .Fill, align, row.top - i.to_f32() * ty.line_height())
             v.decorative()
         }
     }
@@ -250,23 +252,41 @@ pub fn setting(mut v: ui.View<mdow.Msg>, p: look.Palette, label: str, detail: st
     }
 }
 
-pub fn switch(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, key: str, label: str, detail: str, enabled: bool, toggle: Toggle) {
+/// Where a row is in its card: one with another after it has a line at its foot.
+@derive(Copy, Eq)
+pub enum Place { Among, Last }
+
+/// How a switch goes over, and the segment chosen.
+priv const CONTROL: motion.Token = kit.both(0.25)
+
+pub fn switch(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, key: str, label: str, detail: str, enabled: bool, toggle: Toggle, place: Place = Place.Last) {
     let c = p.controls()
     v.row("$key-row", row_box()) { mut v =>
+        if place is .Among { under(mut v, p, width) }
         v.on_click(.Sheets(.Flip(toggle)))
         v.pointer_only()
         setting(mut v, p, label, detail, width - 80.0)
         // On, a theme's border is its accent, which the track is filled with.
         let edge: Option<ui.Color> = if enabled { .None } else { c.switch_border }
+        let way = v.spring("way", if enabled { 1.0 } else { 0.0 }, CONTROL)
         let st = v.style(ui.Style {
-            bg: .Some(if enabled { p.accent } else { c.switch_off }), radius: 8.0
+            bg: .Some(kit.ease_colour(c.switch_off, p.accent, way)), radius: 8.0
+            // Under the pointer: the wash when it's off, a tenth of the background over the accent when on.
+            hover_bg: .Some(kit.ease_colour(kit.over(c.hover, c.switch_off), kit.over(kit.on(p.elevated, 0.1, p.accent), p.accent), way))
             border: edge, border_w: if edge.is_some() { 1.0 } else { 0.0 }
         })
-        v.row(key, ui.Box { w: .Fixed(36.0), h: .Fixed(16.0), align: .Center, justify: if enabled { .End } else { .Start }, pad: ui.Insets.all(1.0), style: st }) { mut v =>
-            kit.press(mut v, .Sheets(.Flip(toggle)), label, 0, "")
-            v.describe_switch(enabled)
-            let thumb = v.style(ui.Style { bg: .Some(c.knob), radius: 7.0 })
-            v.rect("thumb", ui.Box { w: .Fixed(21.0), h: .Fixed(14.0), style: thumb })
+        // The track stands in a box that paints nothing: it keeps its height on the pixels, where
+        // one centred straight in the row would give some up for equal gaps.
+        v.row("$key-place", ui.Box { w: .Fixed(36.0), h: .Fixed(16.0) }) { mut v =>
+            v.row(key, ui.Box { w: .Fixed(36.0), h: .Fixed(16.0), align: .Center, pad: ui.Insets { left: 1.0 + 13.0 * way, top: 1.0, right: 1.0, bottom: 1.0 }, style: st }) { mut v =>
+                kit.press(mut v, .Sheets(.Flip(toggle)), label, 0, "")
+                v.describe_switch(enabled)
+                let thumb = v.style(ui.Style {
+                    bg: .Some(c.knob), radius: 7.0, shadow_dy: 0.5, shadow_blur: 0.5
+                    shadow_alpha: kit.on(kit.shade(1.0), if p.dark { 0.3 } else { 0.12 }, if enabled { p.accent } else { c.switch_off }).a
+                })
+                v.rect("thumb", ui.Box { w: .Fixed(21.0), h: .Fixed(14.0), style: thumb })
+            }
         }
     }
 }
@@ -315,6 +335,7 @@ priv fn stepper(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, s: mdow.A
     let more = Step { zoom, up: true }
     let label = if zoom { "Zoom" } else { "Text size" }
     v.row(label, row_box()) { mut v =>
+        under(mut v, p, width)
         setting(mut v, p, label, if zoom { "Scales the page. Zoom In and Zoom Out change it." } else { "" }, width - 156.0)
         v.row("stepper", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
             step_button(mut v, s, p, if zoom { "zoom-out" } else { "text-smaller" }, if zoom { "Zoom Out" } else { "Smaller Text" }, kit.icons.MINUS, less)
@@ -324,7 +345,7 @@ priv fn stepper(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, s: mdow.A
     }
 }
 
-priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: Segment, label: str, detail: str, names: Vec<str>, current: str) {
+priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: Segment, label: str, detail: str, names: Vec<str>, current: str, last: bool = false) {
     let c = p.controls()
     let ty = kit.sans(13.0, kit.REGULAR).lh_pt(13.0)
     let n = names.len()
@@ -332,24 +353,27 @@ priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: 
     for name in names { cell = std.num.max(cell, kit.width_of(mut v, name, ty) + 24.0) }
     let selected = names.find_index({ name => name == current }) ?? 0
     v.row(label, row_box()) { mut v =>
+        if !last { under(mut v, p, width) }
         setting(mut v, p, label, detail, width - 44.0 - cell * n.to_f32())
         let track = v.style(ui.Style { radius: p.r(6.0) })
         v.row("segments", ui.Box { w: .Fixed(cell * n.to_f32()), h: .Fixed(28.0), style: track }) { mut v =>
             kit.say(mut v, label, 0, "")
             v.part(.Radiogroup)
-            look.ringed(mut v, ui.Rect.new(0.0, 0.0, cell * n.to_f32(), 28.0), p.r(6.0), c.track, 0.5, p.line)
-            look.ringed(mut v, ui.Rect.new(cell * selected.to_f32(), 0.0, cell, 28.0), p.r(6.0), c.segment, 0.5, kit.on(p.text, 0.2, p.paper))
+            kit.ringed(mut v, ui.Rect.new(0.0, 0.0, cell * n.to_f32(), 28.0), p.r(6.0), c.track, 0.5, p.line)
+            let at = v.spring("chosen", cell * selected.to_f32(), CONTROL)
+            kit.ringed(mut v, ui.Rect.new(at, 0.0, cell, 28.0), p.r(6.0), c.segment, 0.5, kit.alpha(p.text, 0.2))
             let whole = v.scope_id()
             for i in 0..n {
                 let here = i == selected
                 // The ring goes round the segment chosen.
-                let st = v.style(ui.Style { radius: p.r(6.0), focus_for: if here { whole } else { ui.Id.none() } })
+                let hover: Option<ui.Color> = if here { .None } else { .Some(kit.over(c.hover, c.track)) }
+                let st = v.style(ui.Style { radius: p.r(6.0), hover_bg: hover, focus_for: if here { whole } else { ui.Id.none() } })
                 v.row("segment$i", ui.Box { w: .Fixed(cell), h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
                     kit.press(mut v, .Sheets(.Pick(which, i)), names[i], if here { ui.CHECKED } else { 0 }, "")
                     v.pointer_only()
                     v.part(.Radio)
                     v.position(i + 1, n)
-                    kit.label(mut v, "label", names[i], ty, if here { p.text } else { p.secondary })
+                    kit.face(mut v, "label", names[i], ty, if here { p.text } else { p.secondary }, p.text)
                 }
             }
         }
@@ -377,11 +401,8 @@ priv fn settings(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, mut v
             "Automatic follows your Omarchy theme. Light and Dark use the themes below."
         } else { "Automatic follows your system between the two themes below." }
         segmented(mut v, p, width, .Mode, "Mode", help, [a.name() for a in data.prefs.APPEARANCES], pr.appearance.name())
-        rule(mut v, "after-mode", p, width)
         mdow.themes.gallery(s, false, p, width, mut v)
-        rule(mut v, "after-light", p, width)
         mdow.themes.gallery(s, true, p, width, mut v)
-        rule(mut v, "after-dark", p, width)
         v.row("try", row_box()) { mut v =>
             let keys = data.platform.keys("mod+shift+l")
             let room = width - 44.0 - look.button_width(mut v, "Try Themes")
@@ -392,33 +413,28 @@ priv fn settings(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, mut v
     v.col("reading", ui.Box { gap: 8.0 }) { mut v =>
         group(mut v, p, width, "controls", "Reading", "") { mut v =>
             v.row("body", row_box()) { mut v =>
+                under(mut v, p, width)
                 setting(mut v, p, "Text font", "", width)
                 dropdown(mut v, p, "body-font", "Text font", pr.body_font.name(), .Body, false)
             }
-            rule(mut v, "after-body", p, width)
             v.row("code", row_box()) { mut v =>
+                under(mut v, p, width)
                 setting(mut v, p, "Code font", "", width)
                 dropdown(mut v, p, "code-font", "Code font", pr.code_font.name(), .Code, false)
             }
-            rule(mut v, "after-code", p, width)
             stepper(mut v, p, width, s, false)
-            rule(mut v, "after-size", p, width)
             stepper(mut v, p, width, s, true)
-            rule(mut v, "after-zoom", p, width)
             segmented(mut v, p, width, .Spacing, "Line spacing", "", [a.name() for a in data.prefs.LINE_SPACINGS], pr.line_spacing.name())
-            rule(mut v, "after-spacing", p, width)
-            segmented(mut v, p, width, .Width, "Text width", "", [a.name() for a in data.prefs.READING_WIDTHS], pr.reading_width.name())
+            segmented(mut v, p, width, .Width, "Text width", "", [a.name() for a in data.prefs.READING_WIDTHS], pr.reading_width.name(), true)
         }
         v.row("reset", ui.Box { justify: .End }) { mut v =>
             look.button(mut v, p, "reset-reading", "Reset Reading Settings", .Ghost, !pr.reading_is_default(), .Sheets(.Reset))
         }
     }
     group(mut v, p, width, "documents", "Documents", "") { mut v =>
-        switch(mut v, p, width, "open-in-tabs", "Open documents in tabs", "When off, a document replaces the one you’re reading.", pr.open_in_tabs, .Tabs)
-        rule(mut v, "after-tabs", p, width)
-        switch(mut v, p, width, "reload-on-change", "Reload when the file changes", "Updates the page and keeps your place.", pr.reload_on_change, .Reload)
+        switch(mut v, p, width, "open-in-tabs", "Open documents in tabs", "When off, a document replaces the one you’re reading.", pr.open_in_tabs, .Tabs, .Among)
+        switch(mut v, p, width, "reload-on-change", "Reload when the file changes", "Updates the page and keeps your place.", pr.reload_on_change, .Reload, if data.platform.MAC { .Among } else { .Last })
         if data.platform.MAC {
-            rule(mut v, "after-reload", p, width)
             switch(mut v, p, width, "darken-html", "Darken HTML pages", "Inverts pages that have no dark version when Mdow is dark.", pr.darken_html, .Html)
         }
     }
@@ -430,18 +446,19 @@ priv fn shortcuts(g: mdow.Shared, p: look.Palette, width: f32, mut v: ui.View<md
     let keycap = v.style(ui.Style { radius: p.r(5.0), bg: .Some(p.well), border_w: 1.0, border: .Some(p.line) })
     for (name, items) in mdow.menu.shortcuts() {
         group(mut v, p, width, name, name, "") { mut v =>
-            let first = true
-            for (label, chord) in items {
-                if (!data.platform.MAC && chord == "mod+ctrl+f") || (chord == "mod+shift+k" && !g.notion.is_on()) { continue }
-                if !first { rule(mut v, "before-$label", p, width) }
-                first = false
+            let shown = [i.clone() for i in items if !((!data.platform.MAC && i.1 == "mod+ctrl+f") || (i.1 == "mod+shift+k" && !g.notion.is_on()))]
+            for at in 0..shown.len() {
+                let (label, chord) = shown[at].clone()
                 let keys = data.platform.keys(chord)
                 v.row(label, ui.Box { align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                    if at + 1 < shown.len() { under(mut v, p, width) }
                     kit.line(mut v, "label", label, kit.sans(13.0, kit.REGULAR), p.text, .Fill)
-                    v.row("key0", ui.Box { w: .Hug, min_w: 19.0, h: .Fixed(19.0), align: .Center, justify: .Center, pad: ui.Insets.xy(7.0, 0.0), style: keycap }) { mut v =>
-                        v.name(keys)
-                        kit.label(mut v, "chord", keys, kit.sans(12.0, kit.MEDIUM), p.secondary)
-                        v.decorative()
+                    v.row("keys", ui.Box { w: .Hug }) { mut v =>
+                        v.row("key0", ui.Box { w: .Hug, min_w: 19.0, h: .Fixed(19.0), align: .Center, justify: .Center, pad: ui.Insets.xy(7.0, 0.0), style: keycap }) { mut v =>
+                            v.name(keys)
+                            kit.label(mut v, "chord", keys, kit.sans(12.0, kit.MEDIUM), p.secondary)
+                            v.decorative()
+                        }
                     }
                 }
             }

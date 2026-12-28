@@ -124,6 +124,12 @@ priv fn rows(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, mut grid: kit
         let tall: f32 = 0.0
         v.stack_ix(r, ui.Box {}) { mut v =>
             v.part(.Row)
+            // The line under a row lies on it, taking no room.
+            if r < t.rows.len() || r == 0 {
+                let across: f32 = 0.0
+                for w in grid.widths { across += w }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, across, if r == 0 { 1.0 } else { 0.5 }), pin_y: .End, edges: .Foot, fill: if r == 0 { p.strong_line } else { p.line } })
+            }
             v.row("cells", ui.Box {}) { mut v =>
                 for i in 0..count {
                     v.col_ix(i, ui.Box { w: .Fixed(grid.widths[i]), pad: ui.Insets { left: side(i > 0), right: side(i + 1 < count), top: PAD, bottom: PAD } }) { mut v =>
@@ -144,14 +150,6 @@ priv fn rows(c: reader.blocks.Ctx, mut pen: kit.Pen, t: doc.Table, mut grid: kit
                 }
             }
             if !known { grid.line(tall + PAD * 2.0) }
-            // The line under a row lies on it, taking no room.
-            if r < t.rows.len() || r == 0 {
-                v.col("foot", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-                    let (h, by) = pen.rule(grid, line - 1, if r == 0 { 1.0 } else { 0.5 })
-                    let rule = v.style(ui.Style { bg: .Some(if r == 0 { p.strong_line } else { p.line }), offset_y: by })
-                    reader.blocks.slab(mut v, "edge", .Fill, .Fixed(h), rule)
-                }
-            }
         }
     }
     if gap > 0.0 { v.col("rest", ui.Box { h: .Fixed(gap) }) { _ => {} } }

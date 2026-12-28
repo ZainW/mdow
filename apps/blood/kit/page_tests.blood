@@ -201,8 +201,10 @@ test "twenty thousand rows build only the ones near the view" {
     assert r.a.sides[0].list.visible().1 == 25
     assert near(r.top(0, 3), 72.0)
     r.a.sides[0].list.scroll_to(12_000, 0.0)
-    let took = r.settle()
-    assert took < 6
+    // It's there in five frames, while the bar that shows it's going somewhere still fades in.
+    for _ in 0..5 { let _ = r.frame(16) }
+    assert near(r.top(0, 12_000), 0.0)
+    let _ = r.settle()
     assert near(r.top(0, 12_000), 0.0)
     assert r.a.sides[0].list.visible().0 == 12_000
     assert r.w.node_count() < 400
@@ -403,10 +405,10 @@ test "the keys scroll the page" {
     r.send(.Up { x: 300.0, y: 50.0 })
     r.send(.Key { key: .PageDown })
     let _ = r.settle()
-    assert std.f32.abs(r.a.sides[0].list.offset() - 525.0) < 0.1
+    assert std.f32.abs(r.a.sides[0].list.offset() - 540.0) < 0.1
     r.send(.Key { key: .Up })
     let _ = r.settle()
-    assert std.f32.abs(r.a.sides[0].list.offset() - 485.0) < 0.1
+    assert std.f32.abs(r.a.sides[0].list.offset() - 500.0) < 0.1
     r.send(.Key { key: .End })
     let _ = r.settle()
     assert r.a.sides[0].list.visible().1 == 400

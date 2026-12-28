@@ -1,6 +1,19 @@
 /// Every command the menus and keys run, and the document's and files' own menus.
 namespace mdow
 
+/// Whether a menu, a sheet or Quick Open has the keyboard to itself.
+fn App.holds_keys(s: App) -> bool { s.popup.is_some() || s.sheet.is_some() || s.quick_open.is_some() }
+
+/// Remembers what had the keyboard as one of those opened, and gives it back once none is there,
+/// unless the handler gave it to something else. `had` is whether one was there before.
+fn App.give_back(mut s: App, had: bool, mut tx: Tx) {
+    if s.popup.is_none() && (s.sheet.is_some() || s.quick_open.is_some()) { s.held.repoint = true }
+    if s.holds_keys() == had { return }
+    if !had { s.held = Held { id: tx.focused, ring: tx.focus_visible, repoint: s.popup.is_none() }; return }
+    for e in tx.effects { if e is .Focus(_, _) | .FocusWhenShown(_, _) | .Blur { return } }
+    if s.zoomed.is_none() { tx.push(.GiveBack(s.held)) }
+}
+
 /// Whether something over the document has the keys.
 pub fn App.covered(s: App) -> bool { s.quick_open.is_some() || s.sheet.is_some() || s.zoomed.is_some() }
 
@@ -40,6 +53,9 @@ priv fn App.focus_folder_search(mut s: App) {
 priv fn App.close_themes(mut s: App, mut tx: Tx) {
     if s.themes.is_some() { s.themes = .None; tx.blur() }
 }
+
+/// What the keys ask for beside the card is there at once: only a press has it glide.
+priv fn App.cut_for_keys(mut s: App, tx: Tx) { if !tx.pressed || tx.focus_visible { s.cut = !s.cut } }
 
 pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std.sys.Fs } {
     if s.panel.is_some() {
@@ -86,7 +102,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             else if s.sheet.is_some() { s.sheet = .None }
             else if s.quick_open.is_some() { s.quick_open = .None }
             else if s.themes.is_some() { s.close_themes(mut tx) }
-            else { s.close_tab(s.active, mut tx) }
+            else { s.close_tab(g, s.active, mut tx) }
         }
         .CloseWindow => tx.close_window()
         .Quit => {
@@ -131,6 +147,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             let selected = data.space.trim(s.selection.text())
             if !selected.is_empty() && !selected.contains("\n") { s.search_query.replace_text(selected) }
             s.focus_folder_search()
+            s.cut_for_keys(tx)
         }
         .FindNext => {
             if s.find.is_none() { s.start_find(mut tx) }
@@ -148,9 +165,12 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
                 s.find_changed()
             }
         }
-        .ToggleSidebar => if !s.make_room_for_sidebar() {
-            s.prefs = g.prefs.update { mut p => p.sidebar_open = !p.sidebar_open }
-            let _ = s.make_room_for_sidebar()
+        .ToggleSidebar => {
+            if !s.make_room_for_sidebar() {
+                s.prefs = g.prefs.update { mut p => p.sidebar_open = !p.sidebar_open }
+                let _ = s.make_room_for_sidebar()
+            }
+            s.cut_for_keys(tx)
         }
         .Sidebar(mode) => {
             let shown = s.sidebar_shown()
@@ -163,20 +183,30 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             }
             let _ = s.make_room_for_sidebar()
             if mode == .Search && s.prefs.sidebar_open { s.focus_folder_search() }
+            s.cut_for_keys(tx)
         }
         .ToggleCompanion => {
             let path: Option<str> = if s.here().path() is .Some(p) { .Some(p.to_owned()) } else { .None }
             let folder = s.tab().folder.clone()
             s.companion.toggle(s.prefs, path, folder)
+            s.cut_for_keys(tx)
         }
         .ToggleSplit => {
             let id = s.id()
             let ti = s.front()
+            let was: Option<kit.Rows> = if s.tabs[ti].panes.len() > 1 { .Some(s.tabs[ti].panes[0].list.clone()) } else { .None }
             // The page gets another width: hold it by the row at its top.
             let place = s.tabs[ti].panes[0].list.anchors(1)
             for a in place { s.tabs[ti].panes[0].list.scroll_to_anchor(a) }
+            s.gone_split = .None
+            s.split_wanes = Wane {}
             if s.tabs[ti].panes.len() > 1 {
-                s.tabs[ti].panes.truncate(1)
+                let focus = s.tabs[ti].focus
+                let split = s.tabs[ti].split
+                let stayed = s.tabs[ti].panes[0].id
+                s.tabs[ti].panes.truncate(2)
+                let other = s.tabs[ti].panes.pop() ?? Pane { id }
+                if was is .Some(list) { s.split_wanes.begin(); s.gone_split = .Some(GoneSplit { stayed, list: move list, other: move other, split, focus, until: s.clock + 0.6 }) }
                 s.tabs[ti].focus = 0
             } else {
                 let pane = Pane { id, notion_title: s.here().notion_title.clone() }
@@ -327,6 +357,7 @@ pub fn App.leave_find(mut s: App, mut tx: Tx) {
 pub fn App.on_key(mut s: App, mut g: Shared, key: ui.KeyIn, mut tx: Tx) -> bool needs { std.sys.Fs } {
     let mods = mdow.menu.chord_mods(tx.mods)
     let plain = !mods.shift && !mods.opt && !mods.ctrl
+    s.caret.since = tx.now
     if key is .Char { ch: 'a' } && mods.cmd && plain && !s.covered() { return mdow.companion_view.select_all(mut s) || s.select_all() }
     // A field with the keyboard has copied what's selected in it already.
     if key is .Char { ch: 'c' | 'x' } && mods.cmd && plain && !s.covered() && !s.selection.text().is_empty() {
@@ -334,7 +365,7 @@ pub fn App.on_key(mut s: App, mut g: Shared, key: ui.KeyIn, mut tx: Tx) -> bool 
         return true
     }
     if key is .Escape {
-        if std.mem.take(mut s.zoomed) is .Some(z) { tx.focus_when_shown(z.id(), tx.focus_visible) }
+        if s.zoomed.is_some() { s.close_picture(mut tx) }
         else if s.sheet.is_some() { s.sheet = .None }
         else if s.quick_open.is_some() { s.quick_open = .None }
         else if s.themes.is_some() { s.close_themes(mut tx) }

@@ -5,6 +5,25 @@ namespace ui
 @derive(Copy, Eq)
 pub enum Pin { Start, Center, End }
 
+/// How a mark's edges meet the pixels.
+@derive(Copy, Eq)
+pub enum Edges {
+    /// Each edge on the nearest whole pixel.
+    Whole
+    /// Its left and right edges stay between pixels, as a mark behind some letters of a line does.
+    SoftSides
+    /// A rule along the foot of what is above it: as thick as a border so wide is, which is whole
+    /// pixels and at least one, and up from the pixel its bottom edge is nearest.
+    Foot
+    /// A line under words: from a whole pixel down, exactly as thick as it says.
+    Underline
+    /// `at` is a box on whole pixels, and the border goes round the outside of it, exactly as thick
+    /// as it says.
+    Around
+    /// A caret: from a whole pixel, whole pixels wide, as tall as it says wherever its ends fall.
+    Caret
+}
+
 /// `at` is in local points. For Center and End, its position is an offset
 /// from the centered or trailing position within the presented group.
 /// `material` selects a registered custom fragment pipeline slot (`1..=ui.engine.MAX_MATERIALS`,
@@ -21,6 +40,7 @@ pub struct PaintRect {
     pin_y: Pin = .Start
     border_w: f32 = 0.0
     border_color: Color = Color.clear()
+    edges: Edges = .Whole
     material: u32 = 0u32
 }
 
@@ -81,17 +101,22 @@ pub fn is_material_kind(kind: u32) -> bool {
 fn emit_paint_rect(p: ui.PaintRect, i: u64, s: ui.engine.Shown, own_clip: bool, mut bands: DrawBands, mut fb: FrameBuffers) {
     let (border_w, border_col) = ui.normalized_border(p)
     if !p.emits(border_w) { return }
-    let box = s.presented[i]
+    let box = s.at(i)
     let alpha = s.alpha[i]
     if !(box.w > 0.0 && box.h > 0.0 && alpha > 0.0 && alpha <= 1.0) { return }
     if !ui.paint_bounds_ok(box) || !ui.paint_bounds_ok(s.clip[i]) { return }
     let scale = s.scale_at(i)
-    let rect = ui.resolve_paint_rect(p, box, scale, s.scale_y_at(i))
+    let scale_y = s.scale_y_at(i)
+    let rect = s.mark_at(i, ui.resolve_paint_rect(p, s.words_at(i), scale, scale_y), p.edges)
+    if p.edges is .Around {
+        let out = border_w * scale
+        rect = ui.Rect.new(rect.x - out, rect.y - out, rect.w + out * 2.0, rect.h + out * 2.0)
+    }
     let base_r = s.clip_radii_at(i)
     let (clip, clip_r) = if own_clip {
         ui.engine.clip_rounded_to(s.clip[i], base_r, box, resolve_corner_radii(s.style[i], box))
     } else if s.style[i].clip_children {
-        let (inner, own_r) = ui.engine.inner_clip_box(s.style[i], box)
+        let (inner, own_r) = ui.engine.inner_clip_box(s.style[i], box, s.grid)
         ui.engine.clip_rounded_to(s.clip[i], base_r, inner, own_r)
     } else {
         (s.clip[i], base_r)
@@ -104,6 +129,7 @@ fn emit_paint_rect(p: ui.PaintRect, i: u64, s: ui.engine.Shown, own_clip: bool, 
         | (if own_clip { ui.engine.QUAD_FIELD_MARK } else { 0u32 })
     let kind = if p.material > 0u32 { QUAD_MATERIAL_BASE + p.material } else { QUAD_RECT }
     let q = quad(rect, clip, kind, flags, p.radius * scale, border_w * scale, p.fill, border_col, 0.0, 0.0, 0.0, alpha)
+    if p.edges is .Around { q = q.with_exact_border() }
     fb.quads.push(apply_quad_clip(q, clip, clip_r, mut fb))
 }
 

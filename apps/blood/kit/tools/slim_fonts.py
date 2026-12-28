@@ -1,10 +1,11 @@
 """The fonts in kit/assets/fonts, from Rune's of the same names: python3 -I kit/tools/slim_fonts.py [RUNE_FONTS].
 
-Mdow draws every glyph with FreeType's own light hinting (`FT_LOAD_TARGET_LIGHT`), which never runs a
-TrueType font's programs, and looks glyphs up by number. So a font's programs (`fpgm`, `prep`, `cvt `
-and each glyph's instructions), its glyphs' names (`post`) and the licence's text in `name`, which
-`licenses/` holds, are left out. Outlines, widths, kerning, substitutions and characters stay as they
-were, which the script checks before it writes.
+Rune runs a TrueType font's programs where it has a font program (`fpgm`: Charter) and draws the
+outlines as designed where it hasn't (Inter, Geist Mono). So the programs of the first stay, and those
+of the others (`prep`, `cvt `, `gasp` and each glyph's instructions) are left out. Glyphs are looked up
+by number, so their names (`post`) go too, and the licence's text in `name`, which `licenses/` holds.
+Outlines, widths, kerning, substitutions and characters stay as they were, which the script checks
+before it writes.
 """
 from pathlib import Path
 import struct
@@ -79,11 +80,13 @@ def total(data):
 
 def slim(font):
     t = tables(font)
-    for tag in ('fpgm', 'prep', 'cvt ', 'gasp'):
-        t.pop(tag, None)
+    hinted = 'fpgm' in t
+    if not hinted:
+        for tag in ('prep', 'cvt ', 'gasp'):
+            t.pop(tag, None)
     glyf, loca = bytearray(), [0]
     for g in glyphs(t):
-        glyf += outline(g)
+        glyf += g if hinted else outline(g)
         glyf += b'\0' * (len(glyf) % 2)
         loca.append(len(glyf))
     long = len(glyf) >= 1 << 17
@@ -93,7 +96,7 @@ def slim(font):
     struct.pack_into('>I', head, 8, 0)
     struct.pack_into('>h', head, 50, long)
     t['head'] = bytes(head)
-    if len(t['maxp']) == 32:
+    if not hinted and len(t['maxp']) == 32:
         # maxTwilightPoints to maxSizeOfInstructions: what the programs may use.
         t['maxp'] = t['maxp'][:14] + struct.pack('>7H', 1, 0, 0, 0, 0, 0, 0) + t['maxp'][28:]
     t['post'] = struct.pack('>I', 0x30000) + t['post'][4:32]
