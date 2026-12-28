@@ -79,7 +79,7 @@ priv fn Rig.rests(mut r: Rig) {
     assert !r.w.wants_frame()
     assert !r.w.slab.shown.moving
     assert r.w.motion.items.len() == 0u64
-    assert r.w.motion.lights.going.len() == 0u64
+    assert !r.w.motion.lifting(r.t)
 }
 
 test "a plain Feel leaves the toolkit's own way: a fade starts from its frame, and a hover ends at once" {
@@ -217,12 +217,37 @@ test "a press eases in, and one let go halfway goes back from where it was" {
     let half = r.fill()
     assert half > first && half < 219.0
     r.put(.Up { x: 50.0, y: 20.0 })
-    r.pass(FRAME)
-    assert r.fill() < half && r.fill() > 121.0
-    for _ in 0..7 { r.pass(FRAME) }
+    // It turns with the speed it had, as anything on a spring does.
+    let last: f32 = 220.5
+    for _ in 0..4 { r.pass(FRAME); assert r.fill() < last && r.fill() > 121.0; last = r.fill() }
+    assert last < half
+    for _ in 0..20 { r.pass(FRAME) }
     assert near(r.fill(), 120.0, 1.0)
     assert r.app.clicks == 1u64
     r.rests()
+}
+
+test "a press that goes with the pointer goes slower than the hover it was on" {
+    let r = Rig.new(ALL, .Full)
+    r.over()
+    r.put(.Down { x: 50.0, y: 20.0 })
+    for _ in 0..30 { r.pass(FRAME) }
+    r.off()
+    for _ in 0..7 { r.pass(FRAME) }
+    // The hover's 80 steps are gone by now, and there's still some of the press's 100.
+    let left = r.fill()
+    assert left > 45.0 && left < 80.0
+    r.pass(FRAME)
+    assert r.fill() < left
+    // The pointer is back, still holding: the hover is there at once, and the press goes on from where it is.
+    let press = r.fill() - 40.0
+    r.over()
+    r.pass(FRAME)
+    assert r.fill() > 120.0 + press - 5.0 && r.fill() < 219.0
+    r.put(.Up { x: 50.0, y: 20.0 })
+    r.off()
+    r.rests()
+    assert near(r.fill(), 40.0, 0.5)
 }
 
 test "what's held looks pressed only while the pointer is on it" {
@@ -232,7 +257,7 @@ test "what's held looks pressed only while the pointer is on it" {
     for _ in 0..8 { r.pass(FRAME) }
     assert near(r.fill(), 220.0, 1.0)
     r.off()
-    for _ in 0..8 { r.pass(FRAME) }
+    for _ in 0..30 { r.pass(FRAME) }
     assert near(r.fill(), 40.0, 1.0)
     assert !r.w.wants_frame()
     r.over()

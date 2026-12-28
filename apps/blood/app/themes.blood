@@ -232,7 +232,7 @@ priv fn option(mut v: ui.View<mdow.Msg>, g: mdow.Shared, s: mdow.App, t: ThemePi
     let name = c.name()
     let ty = kit.sans(13.0, kit.MEDIUM)
     let room = width - 78.0 - (if current { 23.0 } else { 0.0 })
-    let help = if kit.width_of(mut v, name, ty) > room { name.clone() } else { "" }
+    let help = if kit.is_cut(mut v, name, ty, room) { name.clone() } else { "" }
     let at = ui.Rect.new(58.0, (40.0 - ty.line_height()) / 2.0, room, ty.line_height())
     let id = v.scope_id().child(c.key())
     let st = v.style(ui.Style {
@@ -376,7 +376,8 @@ priv fn swatches(mut v: ui.View<mdow.Msg>, s: mdow.App, p: look.Palette, dark: b
                         }
                     }
                     let at = ui.Rect.new(6.0, 71.0 + (16.0 - ty.line_height()) / 2.0, 106.0, ty.line_height())
-                    if chosen || long > 106.0 {
+                    let cut = kit.is_cut(mut v, item.name, ty, 106.0)
+                    if chosen || cut {
                         v.on_input { move e => match e.kind {
                             .Key { key, .. } if chosen && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => match key {
                                 .Left | .Up => .Send(.Themes(.Select(dark, (i + n - 1) % n)))
@@ -385,7 +386,7 @@ priv fn swatches(mut v: ui.View<mdow.Msg>, s: mdow.App, p: look.Palette, dark: b
                                 .End => .Send(.Themes(.Select(dark, n - 1)))
                                 _ => .Pass
                             }
-                            _ => mdow.sidebar.cut_tip(s, id, at, if long > 106.0 { item.name } else { "" }, e)
+                            _ => mdow.sidebar.cut_tip(s, id, at, if cut { item.name } else { "" }, e)
                         } }
                         if !chosen { v.input_pointer_only() }
                     }

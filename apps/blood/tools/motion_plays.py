@@ -143,6 +143,8 @@ PLAYS = {
     "hover-out": play("and leaves it", over("companion", 0.3), move(600, 400, 0.5), secs=0.3),
     "hover-quick": play("over three buttons in a tenth of a second", over("quick-open"), over("companion", 0.55), over("more", 0.6), secs=0.4),
     "press-hold": play("a button is held and let go", over("quick-open", 0.2), dict(t=0.5, type="down", key="quick-open"), move(600, 400, 0.7), dict(t=0.8, type="up", x=600, y=400), secs=0.6),
+    "press-quick": play("a button is held for a twentieth of a second and left", over("quick-open", 0.2), dict(t=0.5, type="down", key="quick-open"), move(600, 400, 0.55), dict(t=0.7, type="up", x=600, y=400), secs=0.6),
+    "press-back": play("a held button is left and come back to", over("quick-open", 0.2), dict(t=0.5, type="down", key="quick-open"), move(600, 400, 0.65), over("quick-open", 0.72), move(600, 400, 0.9), dict(t=1.0, type="up", x=600, y=400), secs=0.8),
     "row-hover": play("the pointer goes down the outline", over("outline-1"), over("outline-3", 0.56), over("outline-5", 0.62), secs=0.4),
     "row-select": play("a heading in the outline", click("outline-3", hold=0), secs=1.0),
     "focus-ring": play("Tab, twice", press("tab"), press("tab", 0.7), secs=0.5),

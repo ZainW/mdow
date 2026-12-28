@@ -224,7 +224,7 @@ pub struct Tracks {
     feel: ui.Feel = ui.Feel {}
     /// The present time of the last frame committed.
     shown_ns: u64 = 0u64
-    lights: ui.engine.Lights = ui.engine.Lights {}
+    lights: Vec<ui.engine.Lit> = []
 }
 
 /// Starts with `INITIAL_TRACK_CAP` track slots independent of `cap` (0 when `cap == 0`);

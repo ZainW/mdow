@@ -87,7 +87,7 @@ fn draw_rows<Msg>(mut v: ui.View<Msg>, key: str, l: kit.Rows, kept: kit.Rows, fr
             node = v.scope_id()
             // Scrolled by whole pixels: a row's own parts of a pixel are the same wherever it is, so
             // nothing in it moves against the rest.
-            let gone = pt(l.heights.top(top) + within)
+            let gone = pt(l.heights.top(top) + within - l.carried)
             let nudge = v.style(ui.Style { offset_y: gone - to_pixel(gone, scale) })
             if !look.label.is_empty() { v.name(look.label) }
             if look.document { v.part(.Document) }

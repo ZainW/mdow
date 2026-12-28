@@ -58,6 +58,12 @@ pub fn line_aligned<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type,
 @inline
 pub fn width_of<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type) -> f32 { advance(mut v, text, ty) }
 
+/// The width a line may have in `room` before it's cut: Rune lets it stick out by half a pixel.
+fn room_for<Msg>(mut v: ui.View<Msg>, ty: kit.Type, room: f32) -> f32 { room + 0.5 / v.font_box(ty.font()).scale }
+
+/// Whether `text` is cut in `room`: `.help_when_truncated()` shows its tip then.
+pub fn is_cut<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> bool { width_of(mut v, text, ty) > room_for(mut v, ty, room) }
+
 /// The longest prefix of `text` (in bytes, on a letter's edge) no wider than `room`.
 pub fn fit_prefix<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> u64 {
     let n = text.len()
@@ -94,10 +100,10 @@ pub fn prev_boundary(text: str, at: u64) -> u64 {
     text.floor_char_boundary(at - 1)
 }
 
-/// `text` cut at its end to fit `room`, give or take half a pixel, with "…": what `line` shows, as
+/// `text` cut at its end to fit `width`, with "…": what `line` shows, as
 /// a string.
 pub fn fit_end<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, width: f32) -> str {
-    let room = width + 0.5 / v.font_box(ty.font()).scale
+    let room = room_for(mut v, ty, width)
     if v.measure_text(text, ty.font()) <= room { return text.clone() }
     let ell = v.measure_text("…", ty.font())
     let keep = fit_prefix(mut v, text, ty, room - ell)
@@ -113,9 +119,10 @@ pub fn fit_end<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, width: f32) ->
     "${head}…"
 }
 
-/// `text` cut at its start to fit `room`, keeping its end: `.truncate_head()`, for a path whose
+/// `text` cut at its start to fit `width`, keeping its end: `.truncate_head()`, for a path whose
 /// file name matters more than its folders.
-pub fn fit_head<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> str {
+pub fn fit_head<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, width: f32) -> str {
+    let room = room_for(mut v, ty, width)
     let n = text.len()
     if v.measure_text(text, ty.font()) <= room { return text.clone() }
     let avail = room - v.measure_text("…", ty.font())
@@ -131,9 +138,10 @@ pub fn fit_head<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) ->
     "…${tail}"
 }
 
-/// `text` cut in its middle to fit `room`, keeping as many letters of both ends as go in it and
+/// `text` cut in its middle to fit `width`, keeping as many letters of both ends as go in it and
 /// the odd one at the front: `.truncate_middle()`.
-pub fn fit_middle<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) -> str {
+pub fn fit_middle<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, width: f32) -> str {
+    let room = room_for(mut v, ty, width)
     if text.is_empty() || v.measure_text(text, ty.font()) <= room { return text.clone() }
     let at: Vec<u64> = [0u64]
     while at[at.len() - 1] < text.len() { at.push(next_boundary(text, at[at.len() - 1])) }
@@ -146,7 +154,9 @@ pub fn fit_middle<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type, room: f32) 
         let from = kept - kept / 2
         while from > 0 && text.byte(at[from - 1]) == 32u8 { from -= 1 }
         let head: view str = text[0..at[from]]
-        let tail: view str = text[at[letters - kept / 2]..text.len()]
+        let back = letters - kept / 2
+        while back < letters && text.byte(at[back]) == 32u8 { back += 1 }
+        let tail: view str = text[at[back]..text.len()]
         let cut = "${head}…${tail}"
         if v.measure_text(cut, ty.font()) <= room { lo = kept; best = cut } else { hi = kept - 1 }
     }

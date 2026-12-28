@@ -4472,7 +4472,7 @@ pub fn Scene.rebase_clock<Msg>(mut w: ui.Scene<Msg>, now_ns: u64) {
             it.s.end_ns = sat_add_u64(it.s.end_ns, now_ns)
         }
     }
-    for l in mut w.motion.lights.going { if l.at_ns == 0u64 { l.at_ns = now_ns } }
+    w.motion.lights_from(now_ns)
     w.slab.v.springs.rebase(now_ns)
     w.draft.springs.rebase(now_ns)
     for sc in mut w.eph.scroll {

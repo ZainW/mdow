@@ -50,22 +50,43 @@ const FLAT_MODELS: u64 = 12
 /// A file's edit, read from its diff.
 pub struct Diffed { len: u64, pub hunks: Vec<Vec<mdow.companion_messages.DiffLine>> }
 
-pub struct Asked {
-    pub input: kit.TextEdit
-    /// The field had the keyboard. It keeps the look of that, without the caret.
-    pub lit: bool
-    until: f64
+/// What stands under the header.
+@derive(Eq, Copy)
+pub enum Screen { Starting, SetUp, Greeting, Talk }
+
+/// The screen of `c`.
+fn screen(c: companion.Companion) -> Screen {
+    if !c.is_available() && c.status.is_none() { .Starting } else if to_set_up(c).is_some() { .SetUp } else if c.conversation.messages.is_empty() { .Greeting } else { .Talk }
 }
 
-/// A chat that was dropped, with what was read of it, while it fades out.
-pub struct Left {
-    pub chat: companion.Dropped
-    list: kit.Rows
-    names: Vec<u32>
+/// A screen as it was before something was done, which made another take its place if it's kept in
+/// `Panel.gone`. It fades out there with the companion, the message and the rows it had.
+pub struct Gone {
+    pub screen: Screen
+    c: companion.Companion
+    pub input: kit.TextEdit
+    /// The field had the keyboard. It keeps the look of that, without the caret.
+    lit: bool
+    list: kit.Rows = kit.Rows {}
+    names: Vec<u32> = []
     version: u64
-    replies: Map<str, mdow.companion_reply.Reply>
-    diffs: Map<str, Diffed>
-    pub written: Asked
+    replies: Map<str, mdow.companion_reply.Reply> = Map.new<str, mdow.companion_reply.Reply>()
+    diffs: Map<str, Diffed> = Map.new<str, Diffed>()
+    at: f64
+}
+
+/// What a screen is drawn from: the panel as it is, or a screen that's gone.
+pub struct Seen {
+    pub c: view companion.Companion
+    pub input: view kit.TextEdit
+    pub lit: bool
+    list: view kit.Rows
+    names: view Vec<u32>
+    version: u64
+    replies: view Map<str, mdow.companion_reply.Reply>
+    diffs: view Map<str, Diffed>
+    now: f64
+    pub gone: bool
 }
 
 /// What the panel keeps beside the conversation itself, which is `companion.Companion`'s.
@@ -92,12 +113,13 @@ pub struct Panel {
     pub diffs: Map<str, Diffed> = Map.new<str, Diffed>()
     /// The glyph for a reply's pictures, once there is one.
     pub broken: kit.BrokenPicture = kit.BrokenPicture {}
-    /// The first question as it stood in the greeting's field, while the greeting fades out, and with less
-    /// motion how much of that still shows.
-    pub asked: Option<Asked> = .None
-    /// The chat before this one, while it fades out in the same way.
-    pub left: Option<Left> = .None
+    /// The screen that stands there, and those before it while they fade out. With less motion `wanes` has
+    /// how much of them still shows.
+    stands: Option<Screen> = .None
+    pub gone: Vec<Gone> = []
     pub wanes: mdow.Wane = mdow.Wane {}
+    /// The screen came by something done here. One that came by itself, as an agent is ready, is there at once.
+    eases: bool = false
     /// When the newest word that fades in starts to.
     newest_word: f64 = -1.0
     names: Vec<u32> = []
@@ -126,7 +148,9 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
     match move m {
         .Agent(at) => agent_menu(mut s, at)
         .NewChat => {
+            let was = as_it_is(s, tx.now)
             s.companion.new_chat(s.prefs)
+            leaves(mut s, move was)
             s.companion_panel.follow = true
         }
         .Unheard => {}
@@ -188,28 +212,44 @@ priv fn edge_limits(s: mdow.App) -> kit.SplitLimits {
     kit.SplitLimits { min: companion.MIN_WIDTH, max: mdow.frame.companion_max_width(s), direction: .Reverse }
 }
 
-/// The field as it is, for the screen that takes it along on its way out.
-priv fn Panel.written(p: Panel, now: f64) -> Asked { Asked { input: kit.TextEdit.new(p.input.text.clone()), lit: p.input.focused, until: now + 0.6 } }
+/// How long a screen is kept to fade out, in seconds.
+priv const LEAVES: f64 = 0.6
 
-/// Keeps `chat` and what was read of it until it has faded out.
-priv fn Panel.leaves(mut p: Panel, move chat: companion.Dropped, now: f64) {
-    let written = p.written(now)
-    p.left = .Some(Left {
-        chat: move chat, list: p.list.leave(), names: std.mem.take(mut p.names), version: p.version
-        replies: std.mem.take(mut p.replies), diffs: std.mem.take(mut p.diffs), written: move written
-    })
-    p.version += 1
+/// The screen as it is, before something is done that may put another in its place.
+priv fn as_it_is(s: mdow.App, now: f64) -> Gone {
+    let panel: view Panel = s.companion_panel
+    Gone { screen: screen(s.companion), c: s.companion.still(), input: kit.TextEdit.new(panel.input.text.clone()), lit: panel.input.focused, version: panel.version, at: now }
+}
+
+/// Has `was` fade out if another screen stands there now.
+priv fn leaves(mut s: mdow.App, move was: Gone) {
+    let stands = screen(s.companion)
+    if s.companion.open && stands != was.screen { s.companion_panel.leaves(stands, move was) }
+}
+
+priv fn Panel.leaves(mut p: Panel, stands: Screen, move was: Gone) {
+    p.stands = .Some(stands)
+    p.eases = true
     p.wanes.begin()
+    let gone = move was
+    if gone.screen == .SetUp { gone.list = p.setup.leave() }
+    if gone.screen == .Talk {
+        gone.list = p.list.leave()
+        gone.names = std.mem.take(mut p.names)
+        gone.replies = std.mem.take(mut p.replies)
+        gone.diffs = std.mem.take(mut p.diffs)
+        p.version += 1
+    }
+    p.gone.retain { x => x.screen != gone.screen }
+    p.gone.push(move gone)
 }
 
 /// Sends `text` about what the window shows, and goes to the end to follow the answer.
 fn ask(g: mdow.Shared, mut s: mdow.App, text: str, now: f64) {
     let about = context(g, s)
-    if s.companion.conversation.messages.is_empty() {
-        s.companion_panel.asked = .Some(s.companion_panel.written(now))
-        s.companion_panel.wanes.begin()
-    }
+    let was: Option<Gone> = if s.companion.conversation.messages.is_empty() { .Some(as_it_is(s, now)) } else { .None }
     s.companion.send(s.prefs, text, about, now)
+    if was is .Some(was) { leaves(mut s, move was) }
     s.companion_panel.follow = true
 }
 
@@ -304,7 +344,9 @@ priv fn model_item(o: companion.types.ModelOption, current: Option<str>) -> kit.
 pub fn picked(mut g: mdow.Shared, mut s: mdow.App, menu: u32, id: str, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
     if menu == AGENT_MENU {
         if companion.agents.Agent.from_raw(id) is .Some(agent) {
+            let was = as_it_is(s, tx.now)
             s.prefs = g.prefs.update { mut p => s.companion.choose_agent(mut p, agent) }
+            leaves(mut s, move was)
             s.companion_panel.follow = true
             focus_input(mut tx)
         }
@@ -326,13 +368,13 @@ pub fn sync(mut s: mdow.App, now: f64, calm: bool, mut tx: mdow.Tx) -> bool {
     if s.companion_panel.copied is .Some((_, until)) {
         if now >= until { s.companion_panel.copied = .None; changed = true } else { tx.wake_at(until) }
     }
-    if s.companion.dropped.take() is .Some(chat) { s.companion_panel.leaves(move chat, now) }
+    let stands = screen(s.companion)
+    if s.companion_panel.stands != .Some(stands) { s.companion_panel.stands = .Some(stands); s.companion_panel.eases = false }
     // What comes back on its way out isn't leaving any more.
-    if s.companion.conversation.messages.is_empty() { s.companion_panel.asked = .None } else { s.companion_panel.left = .None }
-    let gone: Option<f64> = if s.companion_panel.asked is .Some(a) { .Some(a.until) } else if s.companion_panel.left is .Some(l) { .Some(l.written.until) } else { .None }
-    if gone is .Some(at) {
-        if now >= at { s.companion_panel.asked = .None; s.companion_panel.left = .None; changed = true } else { tx.wake_at(at) }
-    }
+    let before = s.companion_panel.gone.len()
+    s.companion_panel.gone.retain { x => x.screen != stands && now < x.at + LEAVES }
+    if s.companion_panel.gone.len() != before { changed = true }
+    for x in s.companion_panel.gone { tx.wake_at(x.at + LEAVES) }
     // Settings and scenes only say which picker is open.
     if s.companion.picker is .Some(target) && !s.companion_panel.picking.up { mdow.companion_picker.open(mut s, target, mut tx); changed = true }
     if s.companion.picker.is_none() { s.companion_panel.picking.up = false }
@@ -450,58 +492,62 @@ pub fn panel(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.M
     }
 }
 
-/// What stands under the header: one of these, which fades in when another has made way for it.
-@derive(Eq, Copy)
-priv enum Screen { Starting, SetUp, Greeting, Talk }
-
-/// The screen there is, and over it the greeting as it fades out once something has been asked, or a chat
-/// that was dropped.
+/// The screen there is, and over it those that something done here made leave.
 priv fn screens(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
-    let c: view companion.Companion = s.companion
-    let steps = to_set_up(c)
-    let now: Screen = if !c.is_available() && c.status.is_none() { .Starting } else if steps.is_some() { .SetUp } else if c.conversation.messages.is_empty() { .Greeting } else { .Talk }
-    let names = ["starting", "set-up", "greeting", "talk"]
+    let now = screen(s.companion)
+    let panel: view Panel = s.companion_panel
+    let shown: Vec<f32> = []
     let all = [Screen.Starting, Screen.SetUp, Screen.Greeting, Screen.Talk]
-    let seen: f32 = 1.0
-    let greeting: f32 = 0.0
-    let chat: f32 = 0.0
-    for i in 0..4 {
-        let to = v.spring(names[i], if all[i] == now { 1.0 } else { 0.0 }, motion.SETTLE)
-        if all[i] == now { seen = to } else if all[i] == .Greeting { greeting = to } else if all[i] == .Talk { chat = to }
-    }
+    // One that came by itself shows whole from its first frame.
+    for at in all { shown.push(v.spring(key_of(at), if at == now { 1.0 } else { 0.0 }, if panel.eases { motion.SETTLE } else { kit.both(0.01) })) }
     // The toolkit's springs stand still with less motion.
-    if g.reduced_motion { greeting = s.companion_panel.wanes.seen; chat = greeting; seen = 1.0 - greeting }
-    v.col("screen", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: std.num.max<f32>(seen, 0.01) }) }) { mut v =>
-        if now == .Starting {
-            v.row("companion-starting", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-                mdow.companion_messages.dots(p, mut v)
-                kit.label(mut v, "t", "Starting ${c.agent.name()}…", kit.sans(12.5, 500.0), p.secondary)
-            }
-        }
-        else if steps is .Some(steps) { setup(Setup { s, list: s.companion_panel.setup, selection: s.selection, steps, p, width }, mut v) }
-        else if now == .Greeting { empty(g, s, p, width, mut v) }
-        else {
-            v.col("companion-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v => conversation(s, p, width, mut v) }
-            under(g, s, c.conversation, p, width, mut v)
-            mdow.companion_composer.view(g, s, p, width, false, mut v)
-        }
-    }
+    let wanes = panel.wanes.seen
+    let seen = if !panel.eases { 1.0 } else if g.reduced_motion { 1.0 - wanes } else { shown[index_of(now)] }
+    v.col("screen", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: std.num.max<f32>(seen, 0.01) }) }) { mut v => one(g, s, now, live(s), p, width, mut v) }
     // What's leaving is seen over it, and hears nothing.
-    if now == .Talk && s.companion_panel.asked.is_some() && greeting > 0.0 {
-        v.stack("gone", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: greeting }) }) { mut v =>
+    for i in 0..panel.gone.len() {
+        let was = panel.gone[i].screen
+        let left = if g.reduced_motion { wanes } else { shown[index_of(was)] }
+        if was == now || left <= 0.0 { continue }
+        v.col("gone-${key_of(was)}", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: left }) }) { mut v =>
             v.describe(ui.DISABLED, "")
-            empty(g, s, p, width, mut v)
+            one(g, s, was, panel.gone[i].seen(), p, width, mut v)
         }
         v.decorative()
     }
-    if now != .Talk && s.companion_panel.left is .Some(l) && chat > 0.0 {
-        v.col("gone", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: chat }) }) { mut v =>
-            v.describe(ui.DISABLED, "")
-            v.col("companion-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v => dropped(s, l, p, width, mut v) }
-            under(g, s, l.chat.conversation, p, width, mut v)
-            mdow.companion_composer.view(g, s, p, width, false, mut v, true)
+}
+
+priv fn index_of(at: Screen) -> u64 { match at { .Starting => 0, .SetUp => 1, .Greeting => 2, .Talk => 3 } }
+
+priv fn key_of(at: Screen) -> str { match at { .Starting => "starting", .SetUp => "set-up", .Greeting => "greeting", .Talk => "talk" } }
+
+/// The panel as it is.
+fn live(s: mdow.App) -> Seen from { s } {
+    Seen {
+        c: s.companion, input: s.companion_panel.input, lit: s.companion_panel.input.focused
+        list: if screen(s.companion) == .SetUp { s.companion_panel.setup } else { s.companion_panel.list }
+        names: s.companion_panel.names, version: s.companion_panel.version, replies: s.companion_panel.replies, diffs: s.companion_panel.diffs
+        now: s.clock, gone: false
+    }
+}
+
+priv fn Gone.seen(x: Gone) -> Seen from { x } {
+    Seen { c: x.c, input: x.input, lit: x.lit, list: x.list, names: x.names, version: x.version, replies: x.replies, diffs: x.diffs, now: x.at, gone: true }
+}
+
+priv fn one(g: mdow.Shared, s: mdow.App, at: Screen, o: Seen, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    match at {
+        .Starting => v.row("companion-starting", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+            mdow.companion_messages.dots(p, mut v)
+            kit.label(mut v, "t", "Starting ${o.c.agent.name()}…", kit.sans(12.5, 500.0), p.secondary)
         }
-        v.decorative()
+        .SetUp => if to_set_up(o.c) is .Some(steps) { setup(Setup { s, agent: o.c.agent, list: o.list, selection: s.selection, steps, p, width }, if o.gone { unheard } else { said_by_setup }, mut v) }
+        .Greeting => empty(g, s, o, p, width, mut v)
+        .Talk => {
+            v.col("companion-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v => conversation(s, o, p, width, mut v) }
+            under(g, s, o.c.conversation, p, width, mut v)
+            mdow.companion_composer.view(g, s, o, p, width, false, mut v)
+        }
     }
 }
 
@@ -533,30 +579,16 @@ priv fn page_ink(p: look.Palette) -> kit.PageInk {
     }
 }
 
-priv fn conversation(s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+priv fn conversation(s: mdow.App, o: Seen, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
     let look = mdow.companion_messages.Look { p, width: width - LEADING - TRAILING, now: s.clock }
-    let chat = here(s)
-    talk(Talk { chat, list: s.companion_panel.list, selection: s.selection, version: s.companion_panel.version, look }, said_by_list, mut v)
+    talk(Talk { chat: chat_of(s, o), list: o.list, selection: s.selection, version: o.version, look }, if o.gone { unheard } else { said_by_list }, mut v)
 }
 
-/// The chat there is.
-fn here(s: mdow.App) -> mdow.companion_messages.Chat from { s } {
+fn chat_of(s: mdow.App, o: Seen) -> mdow.companion_messages.Chat from { s, o } {
     mdow.companion_messages.Chat {
-        app: s, conversation: s.companion.conversation, expanded: s.companion.expanded, diff_open: s.companion.diff_open
-        names: s.companion_panel.names, replies: s.companion_panel.replies, diffs: s.companion_panel.diffs
-        worked: s.companion.working_for(s.clock), stops: s.companion.escape_stops()
+        app: s, conversation: o.c.conversation, expanded: o.c.expanded, diff_open: o.c.diff_open, names: o.names, replies: o.replies, diffs: o.diffs
+        worked: o.c.working_for(o.now), stops: o.c.escape_stops()
     }
-}
-
-/// A chat on its way out, as it was.
-priv fn dropped(s: mdow.App, l: Left, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
-    let look = mdow.companion_messages.Look { p, width: width - LEADING - TRAILING, now: s.clock }
-    let c: view companion.Dropped = l.chat
-    let chat = mdow.companion_messages.Chat {
-        app: s, conversation: c.conversation, expanded: c.expanded, diff_open: c.diff_open, names: l.names, replies: l.replies
-        diffs: l.diffs, worked: c.worked, stops: c.stops
-    }
-    talk(Talk { chat, list: l.list, selection: s.selection, version: l.version, look }, unheard, mut v)
 }
 
 priv fn talk(t: Talk, says: fn(move kit.PageAct) -> mdow.Msg, mut v: ui.View<mdow.Msg>) {
@@ -673,6 +705,7 @@ fn to_set_up(c: companion.Companion) -> Option<Steps> {
 /// What the set-up screen is drawn from, lent as one as `Talk` is.
 struct Setup {
     s: view mdow.App
+    agent: companion.agents.Agent
     list: view kit.Rows
     selection: view kit.Selection
     steps: view Steps
@@ -680,9 +713,9 @@ struct Setup {
     width: f32
 }
 
-priv fn setup(t: Setup, mut v: ui.View<mdow.Msg>) {
+priv fn setup(t: Setup, says: fn(move kit.PageAct) -> mdow.Msg, mut v: ui.View<mdow.Msg>) {
     let look = kit.RowsLook { pane: SETUP, version: 0, sizing: t.width.to_bits().to_u64(), ink: page_ink(t.p) }
-    kit.rows(mut v, "companion-setup", t.list, t.selection, [1u32], look, |_| 240.0, |_| setup_pieces(t.steps), said_by_setup, |mut v, mut pen, list, _| setup_row(t, mut pen, list, mut v))
+    kit.rows(mut v, "companion-setup", t.list, t.selection, [1u32], look, |_| 240.0, |_| setup_pieces(t.steps), { move act => says(move act) }, |mut v, mut pen, list, _| setup_row(t, mut pen, list, mut v))
 }
 
 priv fn said_by_setup(move act: kit.PageAct) -> mdow.Msg { send(.Setup(move act)) }
@@ -696,7 +729,7 @@ priv fn setup_pieces(steps: Steps) -> Vec<kit.Piece> {
 
 priv fn setup_row(t: Setup, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let (p, steps, room) = (t.p, t.steps, t.width - LEADING - TRAILING)
-    let agent = t.s.companion.agent
+    let agent = t.agent
     pen.group = kit.ALONE
     v.col("steps", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets { left: LEADING, right: TRAILING, top: 16.0, bottom: 16.0 } }) { mut v =>
         v.col("title", ui.Box { pad: ui.Insets { bottom: 2.0 } }) { mut v => let _ = kit.para(mut v, "t", steps.title, kit.serif(19.0, 400.0), p.text, room) }
@@ -784,9 +817,9 @@ fn suggestions(document: Option<str>) -> Vec<Suggestion> {
 }
 
 /// A greeting and the composer in the middle, suggestions under it.
-priv fn empty(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+priv fn empty(g: mdow.Shared, s: mdow.App, o: Seen, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
     let about = context(g, s)
-    let agent = s.companion.agent
+    let agent = o.c.agent
     let scope = about.name.clone()
     if scope.is_none() && about.folder is .Some(f) { scope = .Some(data.files.display_name(f)) }
     v.col("companion-empty", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -802,8 +835,8 @@ priv fn empty(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, mut v: u
             let none: Vec<kit.Span> = []
             let _ = kit.para_with(mut v, "says", says, none, kit.sans(12.5, 400.0).lh_pt(18.0), p.secondary, kit.Wrap { width: width - 40.0, align: .Center })
         }
-        mdow.companion_composer.view(g, s, p, width, true, mut v)
-        if notice(s.companion.conversation) is .Some(error) {
+        mdow.companion_composer.view(g, s, o, p, width, true, mut v)
+        if notice(o.c.conversation) is .Some(error) {
             v.col("notice", ui.Box { w: .Fill, pad: ui.Insets { left: LEADING, right: TRAILING, top: 8.0 } }) { mut v =>
                 mdow.companion_messages.note("companion-notice", kit.companion.icons.WARNING, error, p, width - LEADING - TRAILING, mut v)
             }

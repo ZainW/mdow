@@ -417,6 +417,18 @@ test "the keys scroll the page" {
     assert r.a.sides[0].list.offset() == 0.0
 }
 
+test "a row stays on its pixel as those over the view turn out taller by part of one" {
+    let s = numbered(100)
+    for b in mut s.blocks { b.above = 6.3 }
+    let r = rig([move s], 600.0)
+    let guessed = r.a.sides[0].list.heights.top(50)
+    r.a.sides[0].list.scroll_to(50, 0.0)
+    let _ = r.settle()
+    let list: view kit.Rows = r.a.sides[0].list
+    assert list.row == 50 && list.heights.top(50) > guessed
+    assert list.heights.top(50) - list.carried == guessed
+}
+
 test "End goes as far as the page is thought to be, and again to where it turns out to end" {
     let s = numbered(100)
     s.blocks[99].above = 1000.0

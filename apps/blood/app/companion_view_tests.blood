@@ -459,7 +459,7 @@ test "a_diffs_lines_are_selected_apart_from_the_answer_around_it" {
         let i = r.state().companion.conversation.messages.len() - 1
         let answer = 0u32
         let diffs = Set.new<u32>()
-        for p in mdow.companion_messages.pieces(mdow.companion_view.here(r.state()), i) { if p.group == 1u32 { answer += 1u32 } else { let _ = diffs.insert(p.group) } }
+        for p in mdow.companion_messages.pieces(mdow.companion_view.chat_of(r.state(), mdow.companion_view.live(r.state())), i) { if p.group == 1u32 { answer += 1u32 } else { let _ = diffs.insert(p.group) } }
         assert answer > 0u32 && diffs.len() == 1 && !diffs.contains(0u32)
         let line = r.text_at("A quiet") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
         assert line.w > 0.0
@@ -694,14 +694,14 @@ test "the greeting fades out with its question as the conversation fades in, and
         for _ in 0..4 { r.frame(1.0 / 60.0) }
         let halves = r.shows("companion-composer")
         assert halves.len() == 2 && halves[0] > 0.2 && halves[0] < 0.8 && halves[1] > 0.2 && halves[1] < 0.8
-        assert r.state().companion_panel.asked is .Some(a) && a.input.text == "When does it open?"
+        assert r.state().companion_panel.gone[0].input.text == "When does it open?"
         // What's typed now is the next question's.
         r.input(.Commit { text: "And" })
         r.frame(1.0 / 60.0)
         assert r.state().companion_panel.input.text == "And"
         for _ in 0..60 { r.frame(1.0 / 60.0) }
         assert r.shows("companion-composer") == [1.0]
-        assert r.state().companion_panel.asked.is_none()
+        assert r.state().companion_panel.gone.is_empty()
     }
 }
 
@@ -716,7 +716,7 @@ test "a chat started over halfway brings the greeting back from where it is, to 
         r.frame(1.0 / 60.0)
         let back = r.shows("companion-greeting")
         assert back.len() == 1 && (back[0] - left).abs() < 0.2
-        assert r.state().companion_panel.asked.is_none()
+        assert !r.state().companion_panel.gone.any({ x => x.screen == .Greeting })
         for _ in 0..60 { r.frame(1.0 / 60.0) }
         assert r.shows("companion-greeting") == [1.0]
     }
@@ -736,9 +736,9 @@ test "a chat that's dropped fades out as it was, over the greeting, and hears no
         assert halves.len() == 2 && halves[0] > 0.2 && halves[0] < 0.8 && halves[1] > 0.2 && halves[1] < 0.8
         assert r.shows("companion-list").len() == 1 && r.shows("companion-greeting").len() == 1
         assert r.state().companion.conversation.messages.is_empty()
-        assert r.state().companion_panel.left is .Some(l) && !l.chat.conversation.messages.is_empty()
+        assert r.state().companion_panel.gone[0].screen == .Talk
         for _ in 0..60 { r.frame(1.0 / 60.0) }
-        assert r.state().companion_panel.left.is_none() && r.state().companion.dropped.is_none()
+        assert r.state().companion_panel.gone.is_empty()
         assert r.shows("companion-list").is_empty() && r.shows("companion-greeting") == [1.0]
     }
 }
@@ -755,10 +755,100 @@ test "a question asked while the last chat fades out leaves only the new one" {
         r.input(.Commit { text: "And when does it close?" })
         r.key(.Enter, ui.Mods {})
         r.frame(1.0 / 60.0)
-        assert r.state().companion_panel.left.is_none()
+        assert !r.state().companion_panel.gone.any({ x => x.screen == .Talk })
         assert r.shows("companion-list").len() == 1
         for _ in 0..60 { r.frame(1.0 / 60.0) }
         assert r.shows("companion-list") == [1.0] && r.shows("companion-greeting").is_empty()
         assert r.state().companion.conversation.messages.len() >= 1
+    }
+}
+
+/// A window whose companion says how OpenCode is set up.
+priv fn setting_up(calm: bool = false) -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
+    let r = companion_rig(1100.0, 800.0)?
+    if calm { r.keep_still() }
+    r.update { mut _, mut s, mut _ =>
+        s.companion.open = true
+        s.companion.land(.State(.{ agent: .OpenCode, status: .Some(.{ availability: .Missing }) }))
+    }
+    for _ in 0..10 { r.frame(0.1) }
+    r
+}
+
+priv fn Rig.pick_agent(mut r: Rig, id: str) needs { std.sys.Fs } {
+    r.update { mut g, mut s, mut tx => let _ = mdow.companion_view.picked(mut g, mut s, mdow.companion_view.AGENT_MENU, id, mut tx) }
+}
+
+priv fn Rig.steps(mut r: Rig, n: u64) needs { ui.WindowHost, std.sys.Fs, Work } { for _ in 0..n { r.frame(1.0 / 60.0) } }
+
+test "the set-up screen and the one that says an agent starts cross as the agent is picked" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = setting_up()?
+        defer r.close()
+        assert r.shows("companion-setup") == [1.0] && r.shows("companion-starting").is_empty()
+        r.pick_agent("cursor")
+        r.steps(4)
+        let (out, in_) = (r.shows("companion-setup"), r.shows("companion-starting"))
+        assert out.len() == 1 && out[0] > 0.2 && out[0] < 0.8 && in_.len() == 1 && in_[0] > 0.2 && in_[0] < 0.8
+        // Changed back halfway, it comes back from where it is.
+        r.pick_agent("opencode")
+        r.steps(1)
+        let back = r.shows("companion-setup")
+        assert back.len() == 1 && (back[0] - out[0]).abs() < 0.2 && r.shows("companion-starting").len() == 1
+        r.steps(60)
+        assert r.shows("companion-setup") == [1.0] && r.shows("companion-starting").is_empty()
+        assert r.state().companion_panel.gone.is_empty()
+    }
+}
+
+test "a screen that comes by itself is there at once, and what's fading out goes on" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = setting_up()?
+        defer r.close()
+        r.pick_agent("cursor")
+        r.steps(4)
+        let out = r.shows("companion-setup")[0]
+        r.update { mut _, mut s, mut _ => s.companion.land(.State(.{ agent: .Cursor, status: .Some(.{ availability: .Available }), models: .{ stale: false } })) }
+        r.steps(1)
+        assert r.shows("companion-greeting") == [1.0] && r.shows("companion-starting").is_empty()
+        let still = r.shows("companion-setup")
+        assert still.len() == 1 && still[0] < out && still[0] > out - 0.3
+        r.steps(60)
+        assert r.shows("companion-greeting") == [1.0] && r.shows("companion-setup").is_empty()
+    }
+}
+
+test "with less motion the set-up screen fades out too, and a screen that comes by itself doesn't" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = setting_up(true)?
+        defer r.close()
+        r.pick_agent("cursor")
+        r.steps(5)
+        let (out, in_) = (r.shows("companion-setup"), r.shows("companion-starting"))
+        assert out.len() == 1 && out[0] > 0.2 && out[0] < 0.8 && in_.len() == 1 && (in_[0] + out[0] - 1.0).abs() < 0.01
+        r.steps(20)
+        r.update { mut _, mut s, mut _ => s.companion.land(.State(.{ agent: .Cursor, status: .Some(.{ availability: .Available }), models: .{ stale: false } })) }
+        r.steps(1)
+        assert r.shows("companion-greeting") == [1.0] && r.shows("companion-starting").is_empty()
+    }
+}
+
+test "a chat dropped for another agent goes with the model it had" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_rig(1100.0, 800.0)?
+        defer r.close()
+        let models = companion.types.ModelState { stale: false, current: .Some("a/x"), options: [.{ value: "a/x", name: "Model X", provider_id: "a", provider_name: "A" }] }
+        r.update { mut _, mut s, mut _ =>
+            s.companion.open = true
+            s.companion.land(.State(.{ agent: .OpenCode, status: .Some(.{ availability: .Available }), models: models.clone() }))
+        }
+        r.steps(1)
+        r.update { mut g, mut s, mut _ => mdow.companion_view.ask(g, mut s, "Hello?", 0.0) }
+        r.steps(60)
+        r.pick_agent("cursor")
+        r.steps(3)
+        assert r.shows("companion-list").len() == 1 && r.shows("companion-starting").len() == 1
+        assert r.state().companion_panel.gone[0].screen == .Talk && r.text_at("Model X").is_some()
+        assert r.state().companion.conversation.messages.is_empty()
     }
 }
