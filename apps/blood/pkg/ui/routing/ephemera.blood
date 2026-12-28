@@ -167,6 +167,8 @@ pub struct Ephemera {
     hover: ui.Id
     /// The button a press landed on, until it is released.
     press: ui.Id
+    /// Whether what's held looks it only under the pointer (`Feel.press_follows`).
+    press_follows: bool = false
     grip: Option<ui.authority.Pick> = .None
     grip_serial: u64 = 0
     /// Deferred touch-down target on a plain text field held until tap release.
@@ -258,11 +260,15 @@ fn Ephemera.follow_pointer(mut e: ui.engine.Ephemera, ev: ui.Input, serial: u64)
     false
 }
 
+/// The node that looks pressed: the one that's held, though not off the pointer with `Feel.press_follows`.
+@budget(max_heap_allocs: 0)
+fn Ephemera.pressed(e: ui.engine.Ephemera) -> ui.Id { if e.press_follows && e.hover != e.press { ui.Id.none() } else { e.press } }
+
 /// The `Shown.state` bits of the node `id`.
 @budget(max_heap_allocs: 0)
 pub fn Ephemera.state(e: ui.engine.Ephemera, id: ui.Id) -> u8 {
     let hover = if !id.is_none() && e.hover == id { ui.engine.HOVER } else { 0u8 }
-    let press = if !id.is_none() && e.press == id { ui.engine.PRESS } else { 0u8 }
+    let press = if !id.is_none() && e.pressed() == id { ui.engine.PRESS } else { 0u8 }
     let focus = if !id.is_none() && e.focus == id { ui.engine.FOCUS } else { 0u8 }
     hover | press | focus
 }

@@ -327,3 +327,21 @@ test "the toast is centred above the foot of the window" {
     assert r.y + r.h == 400.0 - 28.0 && r.x + r.w / 2.0 == 300.0
     assert w.a11y.speak(pill.child("words")).starts_with("Link copied")
 }
+
+test "a toast's words are set where they come to rest, and slide there with it" {
+    let w = ui.Scene.open<DeckMsg>(256, 600.0, 400.0)
+    let s = Deck {}
+    let words = ui.key("root").child("toast").child("toast-text").child("words")
+    deck_step(mut w, s)
+    s.toasts.show("Link copied", 2.5, 0)
+    let on_the_way: Vec<(f32, f32)> = []
+    for i in 0..60u64 {
+        w.input_with(mut s, .Tick { now_ns: 1_000_000_000 + i * 16_666_667 }, deck_draw, deck_on)
+        w.invalidate()
+        deck_step(mut w, s)
+        if w.rect_of(words) is .Some(at) && w.rect_of(ui.key("root").child("toast").child("toast-text")) is .Some(pill) { on_the_way.push((at.y, pill.y)) }
+    }
+    let end = on_the_way[on_the_way.len() - 1]
+    assert on_the_way.any({ p => p.1 > end.1 + 2.0 })
+    for p in on_the_way { assert (p.0 - end.0).abs() < 0.01 }
+}

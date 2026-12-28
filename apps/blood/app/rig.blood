@@ -35,6 +35,7 @@ pub fn Rig.open(move desk: Desk, id: u64, w: f32, h: f32, dark: bool, scale: ui.
     }
     desk.shared.fonts = fonts.dir.clone()
     let r = Rig { desk: move desk, id, scene: ui.Scene.open<Event>(1024, w, h), sh }
+    r.scene.feel(mdow.frame.FEEL)
     if r.desk.find(id) is .Some(i) {
         r.desk.windows[i].window_width = w
         r.desk.windows[i].window_height = h
@@ -189,8 +190,8 @@ pub fn Rig.presented(r: Rig, key: str) -> Option<ui.Rect> {
     if element(r.scene, key) is .Some(id) { r.scene.rect_of(id) } else { .None }
 }
 
-/// The element drawn last with this key: keys are only told apart from their siblings', so a path
-/// (`sidebar/filter`) says which where two share one.
+/// The first element with this key, so what fades out is declared after what takes its place. Keys are only
+/// told apart from their siblings', so a path (`sidebar/filter`) says which where two share one.
 pub fn element<M>(w: ui.Scene<M>, key: str) -> Option<ui.Id> {
     let ids = w.slab.v.decl.id
     // A tree row's key is a path in its own right, including its slashes.

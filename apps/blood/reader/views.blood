@@ -100,7 +100,7 @@ priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.
             let completed = false
             defer { if completed { v.end_memo(move m) } else { v.abort_memo(move m) } }
             let c = reader.blocks.Ctx {
-                p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, folding: page.folding, diagrams: d.diagrams, zoomed, tips: page.tips
+                p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, folding: page.folding, diagrams: d.diagrams, zoomed, waning: page.waning, tips: page.tips
             }
             let g = v.open_row(key, box)
             defer v.end(move g)
@@ -114,7 +114,7 @@ priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.
         }
     } else {
         let c = reader.blocks.Ctx {
-            p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, folding: page.folding, diagrams: d.diagrams, zoomed, tips: page.tips
+            p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, folding: page.folding, diagrams: d.diagrams, zoomed, waning: page.waning, tips: page.tips
         }
         let pictures: u64 = 0
         v.row(key, box) { mut v =>

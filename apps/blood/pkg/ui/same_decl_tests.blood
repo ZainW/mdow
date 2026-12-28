@@ -229,3 +229,25 @@ test "a caret goes and comes back with a paint and no draw" {
     assert w.step_with(p, mut sh, ui.OutlineText {}, draw_caret) is .Paint
     assert sh.core.fb.quads.len() == quads
 }
+
+priv fn draw_written(p: Page, mut v: ui.View<bool>) {
+    v.row("line", ui.Box { w: .Fixed(p.wide), h: .Fixed(24.0) }, |mut v| {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 60.0, 20.0), fill: ui.Color.from_rgb(0x808080, 1.0) })
+        let _ = v.paint_text("Find", ui.PaintText { at: ui.Rect.new(0.0, 0.0, 60.0, 20.0), color: ui.Color.from_rgb(0x000000, 1.0), font: ui.Font.sized(13.0, 0u8) })
+        let _ = v.paint_caret(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.5, 20.0), fill: ui.Color.from_rgb(0xffffff, 1.0) })
+    })
+}
+
+priv fn layer_of(q: ui.engine.QuadInst) -> u32 { (q.flags & ui.engine.QUAD_OVERLAY_BAND_MASK) >> ui.engine.QUAD_OVERLAY_BAND_SHIFT }
+
+test "a caret is drawn over the letter it stands at, and other marks under it" {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(Page {}, mut sh, ui.OutlineText {}, draw_written)
+    let fb = sh.core.fb
+    let n = fb.quads.len()
+    assert n >= 2 && fb.runs.len() == 1
+    let letters = std.simd.f32x4.to_array(fb.runs[0].clip)[1].to_bits() & ui.engine.MAX_DRAW_BAND
+    assert layer_of(fb.quads[n - 1]) > letters
+    assert layer_of(fb.quads[n - 2]) <= letters
+}

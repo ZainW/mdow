@@ -50,6 +50,8 @@ pub struct Page {
     pub copied: Option<u64> = .None
     /// The picture open large, by row and index: its place in the page stays empty.
     pub zoomed: Option<(u64, u64)> = .None
+    /// With less motion: how much of it still shows there.
+    pub waning: f32 = 0.0
 }
 
 /// Why a Notion page isn't here to read.

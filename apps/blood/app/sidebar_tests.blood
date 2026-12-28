@@ -127,6 +127,34 @@ test "the_tabs_share_the_width_and_stay_put" {
     }
 }
 
+/// How red the Files tab is under the pointer.
+priv fn red_of_files(r: Rig) -> f32 {
+    let .Some(id) = element(r.scene, "sidebar-files/in") else { return -1.0 }
+    let .Some(at) = r.scene.slab.shown.find(id) else { return -1.0 }
+    (r.scene.slab.shown.style[at].hover_bg ?? ui.Color.clear()).r
+}
+
+test "a tab pressed under the pointer eases to its new look" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.frame(1.0)
+        let before = red_of_files(r)
+        assert r.click("sidebar-files")
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        let halfway = red_of_files(r)
+        for _ in 0..60 { r.frame(1.0 / 60.0) }
+        let after = red_of_files(r)
+        assert before != after
+        assert (halfway - before) * (after - halfway) > 0.0
+    }
+}
+
 test "one_list_replaces_another_in_a_frame" {
     provide { std.sys.Host, ui.WindowHost, SidebarWork } {
         let temp = std.r#test.TempDir.new()?

@@ -32,6 +32,7 @@ fn shell(d: Desk, mut sh: ui.app.Shell<u64, Event>) {
             kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(ui.app.Size.new(min_w, min_h)), visible: !s.hidden }
             theme: if s.dark(d.shared) { .Dark } else { .Light }
             motion: if d.shared.reduced_motion { .Reduced } else { .Full }
+            feel: mdow.frame.FEEL
             capacity: 1024
         })
         sh.on_close(Event { window: key, msg: .Close })

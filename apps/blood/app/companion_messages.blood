@@ -42,13 +42,27 @@ fn names(c: companion.conversation.Conversation) -> Vec<u32> {
 
 fn reply_key(id: str, part: u64) -> str { "$id-$part" }
 
-pub fn row(s: mdow.App, k: Look, mut pen: kit.Pen, l: kit.Rows, i: u64, mut v: ui.View<mdow.Msg>) {
-    let c: view companion.conversation.Conversation = s.companion.conversation
+/// What the messages are drawn from: the chat there is, or one that was dropped and fades out.
+pub struct Chat {
+    pub app: view mdow.App
+    pub conversation: view companion.conversation.Conversation
+    pub expanded: view Set<str>
+    pub diff_open: view Map<str, bool>
+    pub names: view Vec<u32>
+    pub replies: view Map<str, mdow.companion_reply.Reply>
+    pub diffs: view Map<str, mdow.companion_view.Diffed>
+    /// The seconds its turn has run, and whether Escape stops that.
+    pub worked: Option<u64>
+    pub stops: bool
+}
+
+pub fn row(s: Chat, k: Look, mut pen: kit.Pen, l: kit.Rows, i: u64, mut v: ui.View<mdow.Msg>) {
+    let c: view companion.conversation.Conversation = s.conversation
     // The gap between messages is each row's own space under it.
     v.col("m", ui.Box { w: .Fill, pad: ui.Insets { left: LEADING, right: TRAILING, top: if i == 0 { 10.0 } else { 0.0 }, bottom: 16.0 } }) { mut v =>
         if i < c.messages.len() {
             if c.messages[i].role == .User { user_message(s, c.messages[i], k, mut pen, l, mut v) }
-            else { reply(s, c.messages[i], i + 1 == c.messages.len() || l.over == .Some(s.companion_panel.names[i]), k, mut pen, l, mut v) }
+            else { reply(s, c.messages[i], i + 1 == c.messages.len() || l.over == .Some(s.names[i]), k, mut pen, l, mut v) }
         } else {
             let n = i - c.messages.len()
             if failed(c) && n == 0 { turn_error(s, c, k, mut pen, l, mut v) } else {
@@ -59,9 +73,9 @@ pub fn row(s: mdow.App, k: Look, mut pen: kit.Pen, l: kit.Rows, i: u64, mut v: u
     }
 }
 
-pub fn pieces(s: mdow.App, i: u64) -> Vec<kit.Piece> {
+pub fn pieces(s: Chat, i: u64) -> Vec<kit.Piece> {
     let out: Vec<kit.Piece> = []
-    let c: view companion.conversation.Conversation = s.companion.conversation
+    let c: view companion.conversation.Conversation = s.conversation
     if i >= c.messages.len() {
         if failed(c) && i == c.messages.len() { out.push(kit.Piece { text: why(c), group: kit.ALONE }) }
         return out
@@ -72,12 +86,12 @@ pub fn pieces(s: mdow.App, i: u64) -> Vec<kit.Piece> {
     while j < m.parts.len() {
         if is_step(m.parts[j]) {
             let end = steps_end(m, j)
-            if s.companion.expanded.contains("${m.id}/act$j") { for n in j..end { step_pieces(s, m, n, mut out) } }
+            if s.expanded.contains("${m.id}/act$j") { for n in j..end { step_pieces(s, m, n, mut out) } }
             j = end
             continue
         }
         match m.parts[j] {
-            .Text(_) => if s.companion_panel.replies.get_view(reply_key(m.id, j)) is .Some(r) { mdow.companion_reply.pieces(r, mut out) }
+            .Text(_) => if s.replies.get_view(reply_key(m.id, j)) is .Some(r) { mdow.companion_reply.pieces(r, mut out) }
             .Change(ch) => { for f in ch.files { diff_pieces(s, ch, f, mut out) } }
             _ => {}
         }
@@ -124,7 +138,7 @@ pub fn words(key: str, text: str, ty: kit.Type, ink: ui.Color, wrap: kit.Wrap, m
 }
 
 /// The question as a card across the transcript, with what it carried on a strip above it.
-priv fn user_message(s: mdow.App, m: companion.types.Message, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn user_message(s: Chat, m: companion.types.Message, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let ground = over(p.well, 0.55, p.chrome)
     let card = v.style(ui.Style { bg: .Some(ground), border: .Some(p.line), border_w: 1.0, radius: p.r(10.0) })
@@ -135,7 +149,7 @@ priv fn user_message(s: mdow.App, m: companion.types.Message, k: Look, mut pen: 
                 kit.icon(mut v, "icon", kit.icons.DOC, 11.0, p.accent)
                 kit.line(mut v, "t", carried, kit.mono(11.0, 500.0), p.secondary, .Fill)
             }
-            hint(s, "Sent with this message: $carried", mut v)
+            hint(s.app, "Sent with this message: $carried", mut v)
             hairline("line", p, mut v)
         }
         v.col("words", ui.Box { w: .Fill, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
@@ -251,22 +265,22 @@ fn summary(m: companion.types.Message, from: u64, end: u64) -> str {
 }
 
 /// How long the turn has run, and how to stop it.
-priv fn elapsed(s: mdow.App, now: f64) -> str {
-    let .Some(seconds) = s.companion.working_for(now) else { return "" }
-    if seconds < 1 { "" } else if s.companion.escape_stops() { "${duration(seconds.to_f64())} · Esc to stop" } else { duration(seconds.to_f64()) }
+priv fn elapsed(s: Chat) -> str {
+    let .Some(seconds) = s.worked else { return "" }
+    if seconds < 1 { "" } else if s.stops { "${duration(seconds.to_f64())} · Esc to stop" } else { duration(seconds.to_f64()) }
 }
 
 priv fn elapsed_type() -> kit.Type { kit.sans(11.5, 400.0).tabular() }
 
 /// The agent's reading and thinking between stretches of answer, folded into one line that opens
 /// to its steps.
-priv fn activity(s: mdow.App, m: companion.types.Message, from: u64, end: u64, live: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn activity(s: Chat, m: companion.types.Message, from: u64, end: u64, live: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let id = "${m.id}/act$from"
-    let open = s.companion.expanded.contains(id)
+    let open = s.expanded.contains(id)
     let label = if live { live_label(m.parts[end - 1]) } else { summary(m, from, end) }
     let ty = kit.sans(12.5, 400.0)
-    let since = if live { elapsed(s, k.now) } else { "" }
+    let since = if live { elapsed(s) } else { "" }
     let since_w: f32 = if since.is_empty() { 0.0 } else { std.f32.ceil(kit.width_of(mut v, since, elapsed_type())) }
     let room = k.width - 15.0 - (if live { 24.0 } else { 0.0 }) - (if since.is_empty() { 0.0 } else { since_w + 6.0 })
     let wide = std.num.min<f32>(kit.width_of(mut v, label, ty) + 0.5, room)
@@ -279,7 +293,7 @@ priv fn activity(s: mdow.App, m: companion.types.Message, from: u64, end: u64, l
             if !since.is_empty() { kit.line(mut v, "since", since, elapsed_type(), p.tertiary, .Fixed(since_w)) }
             kit.icon(mut v, "chevron", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 9.0, p.tertiary)
         }
-        tip(s, if open { "Hide the steps" } else { "Show the steps" }, mut v)
+        tip(s.app, if open { "Hide the steps" } else { "Show the steps" }, mut v)
         if open {
             v.col("steps", ui.Box { w: .Fixed(k.width), pad: ui.Insets { top: 8.0 } }) { mut v =>
                 for i in from..end { step(s, m, i, live && i + 1 == end, i + 1 == end, k, mut pen, l, mut v) }
@@ -321,7 +335,7 @@ priv fn details(t: companion.types.ToolPart) -> Vec<(str, str, bool)> {
     out
 }
 
-priv fn step(s: mdow.App, m: companion.types.Message, i: u64, live: bool, last: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn step(s: Chat, m: companion.types.Message, i: u64, live: bool, last: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let part: view companion.types.Part = m.parts[i]
     let bad = part is .Tool(t) && (t.state == .Error || tool_kind(t) == "declined")
@@ -354,12 +368,12 @@ priv fn long(text: str) -> bool {
     n > 280
 }
 
-priv fn thought(s: mdow.App, m: companion.types.Message, i: u64, text: str, live: bool, width: f32, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn thought(s: Chat, m: companion.types.Message, i: u64, text: str, live: bool, width: f32, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let seconds = thought_secs(m, i)
     let title = if live { "Thinking…" } else if seconds >= 1.0 { "Thought for ${duration(seconds)}" } else { "Thought" }
     let key = "${m.id}/thought$i"
-    let whole = s.companion.expanded.contains(key)
+    let whole = s.expanded.contains(key)
     let body = data.space.trim(text)
     v.col("thought", ui.Box { w: .Fixed(width), gap: 4.0 }) { mut v =>
         v.row("title", ui.Box { h: .Fixed(18.0), align: .Center }) { mut v => kit.label(mut v, "t", title, kit.sans(12.0, 500.0), p.secondary) }
@@ -374,7 +388,7 @@ priv fn thought(s: mdow.App, m: companion.types.Message, i: u64, text: str, live
     }
 }
 
-priv fn tool(s: mdow.App, m: companion.types.Message, i: u64, t: companion.types.ToolPart, width: f32, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn tool(s: Chat, m: companion.types.Message, i: u64, t: companion.types.ToolPart, width: f32, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let (verb, rest) = split_title(t.name)
     let line = if rest.is_empty() { verb.clone() } else { "$verb  $rest" }
@@ -383,7 +397,7 @@ priv fn tool(s: mdow.App, m: companion.types.Message, i: u64, t: companion.types
     if !verb.is_empty() { spans.push(kit.Span { from: 0, to: verb.len(), ty: kit.sans(12.0, 500.0), color: p.secondary }) }
     if line.len() > verb.len() { spans.push(kit.Span { from: verb.len(), to: line.len(), ty: kit.mono(11.0, 400.0).lh_pt(ty.line_height()), color: p.tertiary }) }
     let key = "${m.id}/tool$i"
-    let open = s.companion.expanded.contains(key)
+    let open = s.expanded.contains(key)
     let more = details(t)
     let running = t.state is .Pending | .Running
     let room = width - (if running { 15.0 } else { 0.0 }) - (if more.is_empty() { 0.0 } else { 13.0 })
@@ -399,15 +413,15 @@ priv fn tool(s: mdow.App, m: companion.types.Message, i: u64, t: companion.types
                 }
             }
         }
-        if more.is_empty() { hint(s, t.name, mut v) } else { tip(s, t.name, mut v) }
+        if more.is_empty() { hint(s.app, t.name, mut v) } else { tip(s.app, t.name, mut v) }
         if open { for d in more { detail_box(d.0, d.1, d.2, width, p, mut pen, l, mut v) } }
     }
 }
 
-priv fn step_pieces(s: mdow.App, m: companion.types.Message, i: u64, mut out: Vec<kit.Piece>) {
+priv fn step_pieces(s: Chat, m: companion.types.Message, i: u64, mut out: Vec<kit.Piece>) {
     match m.parts[i] {
         .Thinking { text, .. } => out.push(kit.Piece { text: data.space.trim(text) })
-        .Tool(t) => if s.companion.expanded.contains("${m.id}/tool$i") { for d in details(t) { out.push(kit.Piece { text: d.1.clone() }) } }
+        .Tool(t) => if s.expanded.contains("${m.id}/tool$i") { for d in details(t) { out.push(kit.Piece { text: d.1.clone() }) } }
         _ => {}
     }
 }
@@ -445,19 +459,19 @@ priv fn detail_words(body: str, ty: kit.Type, ink: ui.Color, inner: f32, mut pen
 // MARK: The reply
 
 /// "Thinking…" with its dots and how long it has been.
-priv fn working(s: mdow.App, label: str, k: Look, mut v: ui.View<mdow.Msg>) {
+priv fn working(s: Chat, label: str, k: Look, mut v: ui.View<mdow.Msg>) {
     v.row("companion-working", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
         kit.say(mut v, "$label…", 0u8, "")
         v.part(.Status)
         dots(k.p, mut v)
         kit.label(mut v, "t", "$label…", kit.sans(12.5, 500.0), k.p.secondary)
-        let since = elapsed(s, k.now)
+        let since = elapsed(s)
         if !since.is_empty() { kit.label(mut v, "since", since, elapsed_type(), k.p.tertiary) }
     }
 }
 
 /// `lit`: its copy button shows, as it is the latest or the pointer is over it.
-priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn reply(s: Chat, m: companion.types.Message, lit: bool, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let streaming = m.status == .Some(.Streaming)
     pen.group = ANSWER
@@ -471,8 +485,8 @@ priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut p
                 continue
             }
             match m.parts[i] {
-                .Text(t) => if !data.space.trim(t).is_empty() && s.companion_panel.replies.get_view(reply_key(m.id, i)) is .Some(r) {
-                    v.col("companion-reply-${m.id}-$i", ui.Box { w: .Fixed(k.width) }) { mut v => mdow.companion_reply.draw(r, mdow.companion_reply.Look { p, broken: s.companion_panel.broken, now: k.now }, k.width, mut pen, l, mut v) }
+                .Text(t) => if !data.space.trim(t).is_empty() && s.replies.get_view(reply_key(m.id, i)) is .Some(r) {
+                    v.col("companion-reply-${m.id}-$i", ui.Box { w: .Fixed(k.width) }) { mut v => mdow.companion_reply.draw(r, mdow.companion_reply.Look { p, broken: s.app.companion_panel.broken, now: k.now }, k.width, mut pen, l, mut v) }
                 }
                 .Change(ch) => change_card(s, ch, k, mut pen, l, mut v)
                 .Status(t) => note("companion-status-${m.id}-$i", kit.companion.icons.BANG, t, p, k.width, mut v)
@@ -489,7 +503,7 @@ priv fn reply(s: mdow.App, m: companion.types.Message, lit: bool, k: Look, mut p
         if m.status == .Some(.Cancelled) { note("companion-stopped-${m.id}", kit.icons.STOP, "Stopped", p, k.width, mut v) }
         if !m.citations.is_empty() { sources(s, m, k, mut v) }
         if m.status == .Some(.Complete) && !data.space.trim(m.content).is_empty() {
-            let copied = s.companion_panel.copied is .Some(x) && x.0 == m.id
+            let copied = s.app.companion_panel.copied is .Some(x) && x.0 == m.id
             copy_reply(m, copied, lit || copied, p, mut v)
         }
     }
@@ -514,7 +528,7 @@ priv fn copy_reply(m: companion.types.Message, copied: bool, stays: bool, p: loo
 /// Why the turn failed.
 priv fn why(c: companion.conversation.Conversation) -> str { c.error.clone() ?? "The agent stopped without saying why. Try again." }
 
-priv fn turn_error(s: mdow.App, c: companion.conversation.Conversation, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn turn_error(s: Chat, c: companion.conversation.Conversation, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let look = p.controls()
     let retry = ""
@@ -534,10 +548,10 @@ priv fn turn_error(s: mdow.App, c: companion.conversation.Conversation, k: Look,
     }
 }
 
-priv fn sources(s: mdow.App, m: companion.types.Message, k: Look, mut v: ui.View<mdow.Msg>) {
+priv fn sources(s: Chat, m: companion.types.Message, k: Look, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let id = "${m.id}/sources"
-    let open = s.companion.expanded.contains(id)
+    let open = s.expanded.contains(id)
     let n = m.citations.len()
     let label = if n == 1 { "1 document read" } else { "$n documents read" }
     v.col("dis-$id-group", ui.Box { w: .Fixed(k.width), gap: 4.0 }) { mut v =>
@@ -556,7 +570,7 @@ priv fn sources(s: mdow.App, m: companion.types.Message, k: Look, mut v: ui.View
     }
 }
 
-priv fn source(s: mdow.App, c: companion.types.Citation, i: u64, k: Look, mut v: ui.View<mdow.Msg>) {
+priv fn source(s: Chat, c: companion.types.Citation, i: u64, k: Look, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let ty = kit.mono(11.0, 400.0)
     let shown = kit.fit_middle(mut v, c.label, ty, k.width - 18.0)
@@ -566,7 +580,7 @@ priv fn source(s: mdow.App, c: companion.types.Citation, i: u64, k: Look, mut v:
         kit.icon(mut v, "icon", kit.icons.DOC, 12.0, p.tertiary)
         kit.face(mut v, "t", shown, ty, p.secondary, p.accent_text)
     }
-    tip(s, c.path, mut v)
+    tip(s.app, c.path, mut v)
 }
 
 // MARK: Edits
@@ -579,7 +593,7 @@ pub fn edit_title(files: [companion.types.FileChange]) -> str {
     }
 }
 
-priv fn change_card(s: mdow.App, ch: companion.types.ChangePart, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn change_card(s: Chat, ch: companion.types.ChangePart, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let settled = ch.status == .Rejected || ch.status == .Failed
     let waits = ch.awaiting_review()
@@ -603,7 +617,7 @@ priv fn change_card(s: mdow.App, ch: companion.types.ChangePart, k: Look, mut pe
         v.row("head", ui.Box { w: .Fixed(k.width), h: .Fixed(34.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             kit.icon(mut v, "icon", if added { kit.companion.icons.DOC_PLUS } else { kit.companion.icons.PENCIL }, 13.0, p.tertiary)
             kit.line_middle(mut v, "title", title, kit.mono(11.5, 500.0), if settled { p.secondary } else { p.text }, room)
-            hint(s, title, mut v)
+            hint(s.app, title, mut v)
             v.spacer("room", .Fill, .Fixed(1.0))
             if plus > 0 || minus > 0 {
                 v.row("counts", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
@@ -720,14 +734,14 @@ priv fn side(text: str) -> Option<(u64, u64)> {
 fn diff_key(ch: companion.types.ChangePart, f: companion.types.FileChange) -> str { "${ch.tool_call_id}:${f.path}" }
 
 /// The lines of `f` that show, by hunk, and how many there are in all.
-priv fn shown_lines(s: mdow.App, ch: companion.types.ChangePart, f: companion.types.FileChange) -> (Vec<(u64, u64)>, u64, bool) {
+priv fn shown_lines(s: Chat, ch: companion.types.ChangePart, f: companion.types.FileChange) -> (Vec<(u64, u64)>, u64, bool) {
     let out: Vec<(u64, u64)> = []
     let key = diff_key(ch, f)
-    let .Some(read) = s.companion_panel.diffs.get_view(key) else { return (out, 0, true) }
+    let .Some(read) = s.diffs.get_view(key) else { return (out, 0, true) }
     let total: u64 = 0
     for h in read.hunks { total += h.len() }
     let settled = ch.status == .Rejected || ch.status == .Failed
-    let all = (s.companion.diff_open.get_cloned(key) ?? !settled) || total <= PREVIEW_LINES
+    let all = (s.diff_open.get_cloned(key) ?? !settled) || total <= PREVIEW_LINES
     let left = if all { total } else { PREVIEW_LINES }
     for i in 0..read.hunks.len() {
         if left == 0 { break }
@@ -738,14 +752,14 @@ priv fn shown_lines(s: mdow.App, ch: companion.types.ChangePart, f: companion.ty
     (out, total, all)
 }
 
-priv fn diff_pieces(s: mdow.App, ch: companion.types.ChangePart, f: companion.types.FileChange, mut out: Vec<kit.Piece>) {
+priv fn diff_pieces(s: Chat, ch: companion.types.ChangePart, f: companion.types.FileChange, mut out: Vec<kit.Piece>) {
     let group = diff_group(out.len())
-    let .Some(read) = s.companion_panel.diffs.get_view(diff_key(ch, f)) else { return }
+    let .Some(read) = s.diffs.get_view(diff_key(ch, f)) else { return }
     for (h, n) in shown_lines(s, ch, f).0 { for i in 0..n { out.push(kit.Piece { text: read.hunks[h][i].text.clone(), group }) } }
 }
 
 /// A unified diff, long ones cut to a preview so the conversation stays readable.
-priv fn diff(s: mdow.App, ch: companion.types.ChangePart, f: companion.types.FileChange, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
+priv fn diff(s: Chat, ch: companion.types.ChangePart, f: companion.types.FileChange, k: Look, mut pen: kit.Pen, l: kit.Rows, mut v: ui.View<mdow.Msg>) {
     let p = k.p
     let well = v.style(ui.Style { bg: .Some(p.well) })
     let (shown, total, all) = shown_lines(s, ch, f)
@@ -756,7 +770,7 @@ priv fn diff(s: mdow.App, ch: companion.types.ChangePart, f: companion.types.Fil
         return
     }
     let key = diff_key(ch, f)
-    let .Some(read) = s.companion_panel.diffs.get_view(key) else { return }
+    let .Some(read) = s.diffs.get_view(key) else { return }
     pen.group = diff_group(pen.count())
     v.col("diff", ui.Box { w: .Fixed(k.width), pad: ui.Insets.xy(0.0, 4.0), style: well }) { mut v =>
         for (h, n) in shown {

@@ -47,14 +47,18 @@ priv const TOAST_RISE: motion.Token = motion.Token { enter: motion.Spring { dura
 pub fn toasts<Msg>(mut v: ui.View<Msg>, p: Pal, t: Toasts) {
     let up = v.spring("toast-up", if t.text.is_empty() { 0.0 } else { 1.0 }, TOAST_RISE)
     if t.text.is_empty() && !(up > 0.0) { return }
-    let layer = v.style(ui.Style { overlay: true, blocks_input: false, opacity: up, offset_y: 8.0 * (1.0 - up) })
+    let low = 8.0 * (1.0 - up)
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, opacity: up, offset_y: low })
     v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 28.0 }, style: layer }) { mut v =>
         let st = v.style(ui.Style {
             bg: .Some(p.elevated), border: .Some(p.float_line), border_w: 1.0, radius: 8.0 * p.round,
             shadow_dy: 6.0, shadow_blur: 20.0, shadow_alpha: p.shadow.a, shadow_tint: p.shadow
         })
         v.row("toast-text", ui.Box { w: .Hug, pad: ui.Insets.xy(14.0, 8.0), style: st }) { mut v =>
-            kit.label(mut v, "words", if t.text.is_empty() { t.said } else { t.text }, kit.sans(12.5, kit.MEDIUM), p.text)
+            // Set where it comes to rest and slid from there, between pixels, as Rune moves words. Set on the
+            // way it would hop from one whole pixel to the next.
+            kit.line_aligned(mut v, "words", if t.text.is_empty() { t.said } else { t.text }, kit.sans(12.5, kit.MEDIUM), p.text, .Hug, .Left, -low)
+            let _ = v.slide_text(0.0, low, 0.0)
         }
     }
 }

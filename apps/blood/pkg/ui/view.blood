@@ -3275,6 +3275,14 @@ pub fn View.spring<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: moti
     v.springs.at(scope_id(v).child(name), target, token, v.now_ns)
 }
 
+/// `View.spring` for something that comes into the window: the first draw to ask starts at `from`,
+/// and goes on to `target`. What the window's own first draw asks for is at `target` already.
+pub fn View.spring_from<Msg>(mut v: ui.View<Msg>, name: str, from: f32, target: f32, token: motion.Token) -> f32 {
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    v.springs.at(scope_id(v).child(name), target, token, v.now_ns, .Some(from))
+}
+
 /// Interpolate the fixed width and/or height of the target node (open container, just-closed
 /// container, or leaf) before placement. Fill and Hug remain constraints. Use the style's
 /// transition, or REFLOW by default.

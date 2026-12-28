@@ -421,6 +421,9 @@ pub fn pressable(s: mdow.App, p: look.Palette, key: str, move msg: mdow.Msg, nam
 
 pub fn selected(on: bool) -> u8 { if on { ui.SELECTED } else { 0 } }
 
+priv const TAB_LIT: motion.Token = motion.Token { enter: motion.SETTLE.enter, exit: motion.SETTLE.enter }
+priv const TAB_INK: motion.Token = kit.both(0.15)
+
 priv fn tabs(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     v.row("sidebar-modes-tablist", ui.Box { gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v =>
         kit.say(mut v, "Sidebar", 0, "")
@@ -435,7 +438,11 @@ priv fn tabs(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
                 .Search => kit.icons.SEARCH
             }
             let on = mode == s.prefs.sidebar_mode
-            let st = v.style(row_style(p, on))
+            // Under the pointer it eases from one look to the other too, and so does its icon.
+            let lit = v.spring("lit-${tab_key(mode)}", if on { 1.0 } else { 0.0 }, TAB_LIT)
+            let inked = v.spring("ink-${tab_key(mode)}", if on { 1.0 } else { 0.0 }, TAB_INK)
+            let g = p.on_chrome
+            let st = v.style(ui.Style { hover_bg: .Some(kit.ease_colour(g.hover, g.lit, lit)), ..row_style(p, on) })
             let keys: Vec<RowKey> = [
                 RowKey { key: .Left, msg: .Sidebar(.Tab((i + 3) % 4, true)) }, RowKey { key: .Right, msg: .Sidebar(.Tab((i + 1) % 4, true)) }
                 RowKey { key: .Home, msg: .Sidebar(.Tab(0, true)) }, RowKey { key: .End, msg: .Sidebar(.Tab(3, true)) }
@@ -443,7 +450,7 @@ priv fn tabs(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
             ]
             pressable(s, p, tab_key(mode), .Sidebar(.Tab(i, false)), mode.name(), selected(on), What { part: .Tab, pos: i + 1, of: 4 }, on,
                 ui.Box { h: .Fixed(28.0), align: .Center, justify: .Center, style: st }, move keys, mut v) { mut v =>
-                kit.icon(mut v, "icon", glyph, 15.0, if on { p.text } else { p.secondary })
+                kit.icon(mut v, "icon", glyph, 15.0, kit.ease_colour(p.secondary, p.text, inked))
             }
             kit.tip(mut v, s.tips, mode.name(), []) { move act => mdow.Msg.Tip(move act) }
         }
