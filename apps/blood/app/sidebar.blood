@@ -616,7 +616,7 @@ priv fn outline(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdo
             let st = if on { active } else { normal }
             let ty = kit.sans(12.5, kit.REGULAR)
             let left = 10.0 + depth.to_f32() * 12.0
-            let cut = kit.width_of(mut v, h.text, ty) > s.sidebar_width() - left - 24.0
+            let cut = kit.is_cut(mut v, h.text, ty, s.sidebar_width() - left - 24.0)
             pressable(s, p, key, .Sidebar(.Heading(pane.id, h.row)), h.text, selected(on), What { part: .Treeitem, level: depth + 1, pos: i + 1, of: heads.len() }, stop == i,
                 ui.Box { style: st, h: .Fixed(26.0), align: .Center, pad: ui.Insets { left, right: 8.0 } }, [], mut v) { mut v =>
                 kit.line(mut v, "label", h.text, ty, if on { p.text } else { p.secondary }, .Fill)
@@ -737,7 +737,7 @@ priv fn tree(s: mdow.App, p: look.Palette, m: TreeModel, mut v: ui.View<mdow.Msg
                 let left = 8.0 + node.depth.to_f32() * 12.0
                 let ty = kit.sans(12.5, kit.REGULAR)
                 let id = v.scope_id().child(node.entry.path)
-                let cut = kit.width_of(mut v, node.entry.name, ty) > s.sidebar_width() - left - 46.0
+                let cut = kit.is_cut(mut v, node.entry.name, ty, s.sidebar_width() - left - 46.0)
                 let flags = selected(on) | (if open { ui.EXPANDED } else { 0u8 })
                 pressable(s, p, node.entry.path, .Sidebar(.File(i)), node.entry.name, flags, What { part: .Treeitem, level: node.depth + 1, pos: row + 1, of: m.visible_len(), traits: (if node.entry.dir { ui.FOLDS } else { 0u16 }) | (if on { ui.LIT } else { 0u16 }) }, false,
                     ui.Box { style: st, h: .Fixed(26.0), align: .Center, gap: 6.0, pad: ui.Insets { left, right: 8.0 } }, [], mut v) { mut v =>
@@ -775,7 +775,7 @@ priv fn files_view(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
         v.row("section", ui.Box { pad: ui.Insets { left: 18.0, right: 18.0, top: 8.0, bottom: 4.0 } }) { mut v =>
             kit.line(mut v, "title", name, ty, p.tertiary, .Fill)
         }
-        if kit.width_of(mut v, name, ty) > s.sidebar_width() - 36.0 {
+        if kit.is_cut(mut v, name, ty, s.sidebar_width() - 36.0) {
             kit.tip(mut v, s.tips, name, []) { move a => mdow.Msg.Tip(move a) }
         }
         if s.tab().files.model.visible_len() == 0 {
