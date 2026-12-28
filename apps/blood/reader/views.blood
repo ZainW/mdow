@@ -57,6 +57,7 @@ priv fn row_rev(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: l
     let h = mix(h, page.list.under_rev(name))
     let h = mix(h, page.list.zone_rev(name))
     let h = mix(h, page.list.across_rev(name))
+    let h = mix(h, page.list.ringed_rev())
     let zr: u64 = if page.zoomed is .Some(z) && z.0 == i { 1u64 + z.1 } else { 0u64 }
     let h = mix(h, zr)
     let h = mix_f(h, page.waning)

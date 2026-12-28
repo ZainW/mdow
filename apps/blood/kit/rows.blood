@@ -176,6 +176,9 @@ pub fn Rows.zone_rev(l: kit.Rows, name: u32) -> u64 {
     }
 }
 
+/// Stamp of the keyboard ring id the list draws on a row's link, for a memo of that row.
+pub fn Rows.ringed_rev(l: kit.Rows) -> u64 { l.ringed.bits }
+
 /// Stamp of the sideways positions of row `name`'s parts.
 pub fn Rows.across_rev(l: kit.Rows, name: u32) -> u64 {
     let h = 0u64
