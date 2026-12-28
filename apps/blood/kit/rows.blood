@@ -783,7 +783,7 @@ fn Rows.move_on(mut l: kit.Rows, now: u64) -> bool {
 }
 
 /// Rune's `GLIDE`, and how many views away a longer way than that starts.
-priv const GLIDE: ui.motion.Spring = ui.motion.Spring { duration: 0.32, bounce: 0.0 }
+priv const GLIDE: motion.Spring = motion.Spring { duration: 0.32, bounce: 0.0 }
 priv const REACH: f32 = 2.0
 
 /// Glides on towards what `e` goes to.
@@ -796,8 +796,8 @@ priv fn Rows.glide_on(mut l: kit.Rows, e: kit.Ease, now: u64) {
         far = std.num.min<f32>(std.num.max<f32>(far, 0.0 - most), most)
     }
     let secs: f32 = if e.seen && now > e.began { std.num.min<f64>((now - e.began).to_f64() / 1.0e9, 0.1).to_f32() } else { 0.0 }
-    let m = ui.motion.Value { x: far, v: e.speed, to: 0.0 }
-    if !ui.motion.advance(mut m, GLIDE, secs, 0.5) {
+    let m = motion.Value { x: far, v: e.speed, to: 0.0 }
+    if !motion.advance(mut m, GLIDE, secs, 0.5) {
         // The last of it by the row itself, as measured.
         l.want(e.to)
         return

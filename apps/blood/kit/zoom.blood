@@ -31,10 +31,12 @@ priv struct ZoomGlide { priv from: ZoomView, priv to: ZoomView, priv at: u64 }
 
 @derive(Copy)
 pub struct ImageZoom {
-    pub shown: ZoomView = ZoomView {}
+    priv shown: ZoomView = ZoomView {}
     priv glide: Option<ZoomGlide> = .None
     priv grab: Option<ZoomView> = .None
 }
+
+pub fn ImageZoom.shown(z: ImageZoom) -> ZoomView { z.shown }
 
 pub fn ImageZoom.new() -> ImageZoom { ImageZoom {} }
 pub fn ImageZoom.reset(mut z: ImageZoom) { z = ImageZoom.new() }
@@ -139,8 +141,8 @@ pub fn ImageZoom.apply(mut z: ImageZoom, act: ZoomAct) -> ZoomDone {
 }
 
 /// How a picture flies into the preview, and how the page and the controls fade.
-priv const FLIGHT: ui.motion.Spring = ui.motion.Spring { duration: 0.3, bounce: 0.0 }
-priv const FADE: ui.motion.Spring = ui.motion.Spring { duration: 0.3, bounce: 0.0 }
+priv const FLIGHT: motion.Spring = motion.Spring { duration: 0.3, bounce: 0.0 }
+priv const FADE: motion.Spring = motion.Spring { duration: 0.3, bounce: 0.0 }
 
 /// What the page fades behind while `image_preview` is `open`. Install it first in the root stack
 /// and leave it there: a picture flying back to its place in the page is drawn over it, where the
