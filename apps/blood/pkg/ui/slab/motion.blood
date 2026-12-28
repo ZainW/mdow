@@ -353,6 +353,13 @@ pub fn Tracks.has_track(t: ui.engine.Tracks, id: ui.Id, prop: ui.Prop) -> bool {
     slot(t, id, prop) < t.items.len()
 }
 
+/// Whether any property of `id` has a track. A style pass over a frame with
+/// one animated control asks this once per node instead of probing every lane.
+pub fn Tracks.has_any(t: ui.engine.Tracks, id: ui.Id) -> bool {
+    for it in t.items { if it.id == id { return true } }
+    false
+}
+
 pub fn Tracks.is_pinned(t: ui.engine.Tracks, id: ui.Id, prop: ui.Prop) -> bool {
     let i = slot(t, id, prop)
     i < t.items.len() && t.items[i].pin is .Pinned { .. }
