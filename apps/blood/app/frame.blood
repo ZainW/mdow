@@ -540,9 +540,9 @@ priv fn find_bar(f: mdow.FindState, width: f32, tips: kit.Tips, p: look.Palette,
         v.col("bar", ui.Box { w: .Fixed(wide), h: .Fixed(36.0), style: bar }) { mut v =>
             kit.floating_ring(mut v, pal, wide, 36.0, 6.0)
             // The bar is there at once, and what's in it fades in.
+            kit.say(mut v, "Find in document", 0u8, "")
+            v.part(.Search)
             v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, style: words, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                kit.say(mut v, "Find in document", 0u8, "")
-                v.part(.Search)
                 let missing = f.missing()
                 let status = f.status()
                 let ty = kit.sans(11.0, kit.REGULAR).lh_pt(12.0).tabular()
