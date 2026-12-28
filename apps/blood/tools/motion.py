@@ -17,8 +17,8 @@ For each interaction, in points and fractions, from the trigger on:
   rest     when the last pixel changes, in ms after the trigger (Rust / Blood)
   moved    the largest difference in an element's place or size at the same frame, less what differs at rest
   faded    the largest difference in an element's opacity
-  pixels   the worst frame's mean difference over the part that changes (0..255, averaged over 4 pt), less that at rest
-  resting  that difference at rest, which is not motion, but which a wrong end would show in
+  pixels   the worst frame's mean difference over the part that changes (0..255, averaged over 4 pt), less that before or after, whichever is less
+  resting  that difference at the end: letters and icons drawn otherwise, or a wrong end
   alone    frames in which one app shows an element that the other doesn't
 A contact sheet per interaction has Rust above, Blood below, and their difference.
 """
@@ -226,11 +226,12 @@ def compare(play, name, args):
         d = np.abs(pa - pb).mean(axis=3)[:, active].mean(axis=1)
         if play.get("without"):
             d[ms.index(play["without"][0])] = 0.0
-        base = max(float(d[0]), float(d[-1]))
+        # The smaller of the two ends: one that comes to rest somewhere else mustn't hide behind that.
+        base = min(float(d[0]), float(d[-1]))
         i = int(d[1:].argmax()) + 1
         row["pixels"] = (max(float(d[i]) - base, 0.0), ms[i])
         row["pixels_all"] = [round(float(x), 2) for x in d]
-        row["still"] = round(base, 2)
+        row["still"] = round(float(d[-1]), 2)
         ys, xs = np.nonzero(active)
         box = [xs.min() * BOX, ys.min() * BOX, (xs.max() + 1) * BOX, (ys.max() + 1) * BOX]
         if play.get("crop"):
