@@ -363,6 +363,17 @@ priv fn leaving(mut v: ui.View<mdow.Msg>, w: f32) {
     v.decorative()
 }
 
+/// The sidebar and the edge it's dragged by, or as they fade out.
+priv fn sidebar_column(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, here: bool, fade: ui.StyleId, mut v: ui.View<mdow.Msg>) {
+    if v.unasked("beside") { return }
+    v.row("beside", ui.Box { w: .Fixed(s.sidebar_width() + EDGE), h: .Fill, style: fade }) { mut v =>
+        if s.themes.is_some() { v.describe(ui.DISABLED, "") }
+        v.col("sidebar-slot", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill }) { mut v => mdow.sidebar.view(g, s, p, mut v) }
+        if s.themes.is_none() { edge(s, pal, mut v) }
+    }
+    if !here && s.themes.is_none() { leaving(mut v, s.sidebar_width() + EDGE) }
+}
+
 /// The sidebar, the card and the companion. The document is laid out for its new width at once;
 /// the card's edges glide there while what's beside it fades in or out.
 priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: ui.Size, mut v: ui.View<mdow.Msg>) {
@@ -374,15 +385,9 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
     let open = v.spring(room_name, if beside { 1.0 } else { 0.0 }, ROOM)
     let seen = v.spring(seen_name, if sidebar { 1.0 } else { 0.0 }, motion.SETTLE)
     let aside = v.spring(aside_name, if with { 1.0 } else { 0.0 }, motion.SETTLE)
-    if (sidebar || seen > 0.0) && !v.unasked("beside") {
-        let fade = coming(g, mut v, seen)
-        v.row("beside", ui.Box { w: .Fixed(s.sidebar_width() + EDGE), h: .Fill, style: fade }) { mut v =>
-            v.col("sidebar-slot", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill }) { mut v => mdow.sidebar.view(g, s, p, mut v) }
-            if s.themes.is_none() { edge(s, pal, mut v) }
-        }
-        // The theme picker, where it's that, stands over it by itself.
-        if !sidebar && s.themes.is_none() { leaving(mut v, s.sidebar_width() + EDGE) }
-    }
+    let fade = coming(g, mut v, seen)
+    let there = sidebar || seen > 0.0
+    if there && s.themes.is_none() { sidebar_column(g, s, p, pal, sidebar, fade, mut v) }
     let picks = appears(g, mut v, "picks", s.themes.is_some())
     if s.themes is .Some(picker) && !v.unasked("picker") {
         // It takes the sidebar's place, so the document it dresses is never under it.
@@ -391,6 +396,8 @@ priv fn body(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
             edge(s, pal, mut v)
         }
     }
+    // What the picker takes the place of fades out over it, and is only seen.
+    if there && s.themes.is_some() { sidebar_column(g, s, p, pal, false, fade, mut v) }
     let width = card_width(s, size.w)
     let room = ui.Insets { left: open * (s.sidebar_width() + EDGE), right: aside * companion_width(s) }
     v.col("card-room", ui.Box { w: .Fill, h: .Fill, pad: room }) { mut v =>

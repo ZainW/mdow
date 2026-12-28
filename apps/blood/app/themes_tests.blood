@@ -126,6 +126,24 @@ test "the picker never covers the document" {
     }
 }
 
+test "the sidebar fades out over the picker, which takes the pointer from its first frame" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        r.open_themes()
+        r.frame(1.0 / 60.0)
+        let .Some(old) = element(r.scene, "beside") else { assert false; return }
+        let .Some(new) = element(r.scene, "picker") else { assert false; return }
+        let (over, under) = (r.scene.slab.shown.find(old) ?? 0, r.scene.slab.shown.find(new) ?? 0)
+        assert over > under
+        assert r.scene.slab.shown.alpha[over] > 0.5 && r.scene.slab.shown.alpha[over] < 1.0
+        r.point_at_theme("alpine-milk")
+        assert r.highlighted() == "Alpine Milk"
+        r.frame(1.0)
+        assert r.presented("picker").is_some() && r.presented("beside").is_none()
+    }
+}
+
 test "a theme only passed over is neither worn nor kept" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let r = themes_runtime(false)?
