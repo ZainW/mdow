@@ -110,15 +110,17 @@ fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Channel<O
             .On { slot, msg } => {
                 let mods = ui.Mods {}
                 let ring = false
+                let focused = ui.Id.none()
                 let leased = if slot is .Some(ix) { r.take_slot(ix) } else { Option<ui.app.WindowSlot<u64, Event>>.None }
                 if move leased is .Some(w) && slot is .Some(ix) {
                     mods = w.session.scene.input_mods
                     ring = w.session.scene.focus_visible()
+                    focused = w.session.scene.focused()
                     r.restore_slot(ix, move w)
                 }
                 let sink = r.begin_on_any(slot)
                 let asked = std.sys.Clock.now()
-                update(mut g, move msg, r.now_ns(), mods, ring)
+                update(mut g, move msg, r.now_ns(), mods, ring, focused)
                 for s in mut g.windows { g.perf.asked(mut s, asked) }
                 pump = r.end_on_any(slot, move sink)
             }

@@ -19,6 +19,9 @@ pub struct Rig {
     wake: Option<u64> = .None
     x: f32 = 0.0
     y: f32 = 0.0
+    /// Timers go off by the clock of the frame before, as Rune's do: when that was.
+    timers_behind: bool = false
+    before: u64 = 0
 }
 
 priv const FRAME: u64 = 16_666_667
@@ -39,6 +42,12 @@ pub fn Rig.open(move desk: Desk, id: u64, w: f32, h: f32, dark: bool, scale: ui.
     r
 }
 
+/// Draws for someone who asked their system for less motion.
+pub fn Rig.keep_still(mut r: Rig) {
+    r.desk.shared.reduced_motion = true
+    r.scene.prefer(.Reduced)
+}
+
 pub fn Rig.close(mut r: Rig) needs { ui.WindowHost } {
     r.scene.close()
     r.sh.close()
@@ -48,7 +57,7 @@ pub fn Rig.close(mut r: Rig) needs { ui.WindowHost } {
 pub fn Rig.state(r: Rig) -> view App from { r } { r.desk.windows[r.desk.find(r.id) ?? 0] }
 
 fn Rig.tx(r: Rig) -> Tx {
-    Tx { now: r.now.to_f64() / 1.0e9, mods: r.mods, focus_visible: r.scene.focus_visible() }
+    Tx { now: r.now.to_f64() / 1.0e9, mods: r.mods, focus_visible: r.scene.focus_visible(), focused: r.scene.focused() }
 }
 
 /// Does what a handler asked of this window, and keeps the rest for `asked`.
@@ -62,6 +71,7 @@ fn Rig.settle(mut r: Rig, move tx: Tx) {
             .Focus(key, ring) => r.later.push(.Focus(move key, ring))
             .FocusWhenShown(key, ring) => r.later.push(.FocusWhenShown(move key, ring))
             .Blur => r.later.push(.Blur)
+            .GiveBack(held) => r.later.push(.GiveBack(held))
             .ScrollIntoView(key) => r.later.push(.ScrollIntoView(move key))
             .ScrollIntoViewIn(view_key, key) => r.later.push(.ScrollIntoViewIn(move view_key, move key))
             .ScrollTo(key, y) => r.later.push(.ScrollTo(move key, y))
@@ -97,12 +107,14 @@ pub fn Rig.frame(mut r: Rig, secs: f64) needs { ui.WindowHost, std.sys.Fs, Work 
 
 /// Draws the frame at `now`, in nanoseconds.
 pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Work } {
+    if now > r.now { r.before = r.now }
+    let due = (if r.timers_behind { r.before } else { now }).to_f64() / 1.0e9
     r.now = now
     let tx = r.tx()
     r.wake = .None
-    if r.desk.find(r.id) is .Some(i) && r.desk.windows[i].poll(mut r.desk.shared, tx.now, mut tx) { r.scene.invalidate() }
+    if r.desk.find(r.id) is .Some(i) && r.desk.windows[i].poll(mut r.desk.shared, due, mut tx) { r.scene.invalidate() }
     work(mut r.desk)
-    if r.desk.find(r.id) is .Some(i) && mdow.frame.blink(mut r.desk.windows[i], mut r.scene, r.desk.shared.reduced_motion, tx.now) is .Some(at) { tx.wake_at(at) }
+    if r.desk.find(r.id) is .Some(i) && mdow.frame.blink(mut r.desk.windows[i], mut r.scene, r.desk.shared.reduced_motion, due) is .Some(at) { tx.wake_at(at) }
     if r.desk.find(r.id) is .Some(i) && mdow.pages.pictures(mut r.desk.windows[i], mut r.sh, r.now, mut tx) { r.scene.invalidate() }
     let changed = !tx.effects.is_empty()
     r.settle(move tx)
@@ -119,14 +131,6 @@ pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Wor
         r.scene.invalidate()
         r.step()
     }
-}
-
-/// When something wants the next frame.
-pub fn Rig.due(r: Rig) -> Option<u64> {
-    let due = r.scene.next_deadline_ns()
-    if r.scene.wants_frame_now() { due = .Some(r.now + FRAME) }
-    if r.wake is .Some(at) && (due.is_none() || at < (due ?? 0)) { due = .Some(at) }
-    due
 }
 
 /// Routes one input through the window.
@@ -230,6 +234,14 @@ fn reach<M: std.Clone>(mut w: ui.Scene<M>, e: Effect) {
             w.eph.pointer_focus = !ring
         }
         .Blur => w.focus_now(ui.Id.none())
+        .GiveBack(held) => {
+            if w.rect_of(held.id).is_some() {
+                w.focus_now(held.id)
+                w.eph.pointer_focus = !held.ring
+            }
+            // The next frame looks again for what's under a pointer that hasn't moved.
+            if held.repoint { w.scroll_moved = true }
+        }
         .ScrollIntoView(key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
         .ScrollIntoViewIn(_, key) => if element(w, key) is .Some(id) { reveal(mut w, id) }
         .ScrollTo(key, y) => if element(w, key) is .Some(id) && w.scroll_range_for(id.bits) is .Some(range) {

@@ -1,0 +1,13 @@
+namespace kit.tests
+
+test "a fill eases through OKLab, as the frames of Rust's switch show" {
+    let (on, off) = (kit.hex(0xB95A33u32), kit.hex(0xE0DED9u32))
+    assert kit.ease_colour(on, off, 0.0) == on && kit.ease_colour(on, off, 1.0) == off
+    // Straight in linear light, halfway would be a greyer pink: Rust's has more red in it, and less green and blue.
+    let half = kit.ease_colour(on, off, 0.5)
+    let straight = kit.mix(on, off, 0.5)
+    assert half.r > straight.r && half.g < straight.g && half.b < straight.b
+    // Two greys pass through greys.
+    let grey = kit.ease_colour(kit.hex(0x202020u32), kit.hex(0xE0E0E0u32), 0.5)
+    assert (grey.r - grey.g).abs() < 0.001 && (grey.g - grey.b).abs() < 0.001
+}

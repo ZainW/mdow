@@ -62,3 +62,27 @@ test "an_html_page_fills_its_pane_below_the_find_bar_and_hides_behind_a_layer" {
         assert r.state().covered()
     }
 }
+
+test "the caret in the find field is lit again by a key, and not by the pointer passing a button" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        let r = shell_rig([dir.join("README.md")?])?
+        defer r.close()
+        r.press(.Char { ch: 'f' }, ui.Mods { cmd: true })
+        r.settle_down(3)
+        r.press(.Char { ch: 'a' }, ui.Mods {})
+        r.frame(TURN)
+        let lit = r.state().caret.since
+        assert !r.state().caret.out
+        r.frame(0.3)
+        let .Some(at) = r.presented("quick-open") else { assert false; return }
+        r.pointer_move(at.x + 4.0, at.y + 4.0)
+        r.frame(TURN)
+        assert r.state().tip_due.is_some() && r.state().caret.since == lit
+        r.press(.Enter, ui.Mods {})
+        r.frame(TURN)
+        assert r.state().caret.since > lit + 0.3
+    }
+}

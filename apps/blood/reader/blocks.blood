@@ -16,6 +16,8 @@ pub struct Ctx {
     pub copied: Option<u64>
     /// The `<details>` the reader opened or closed.
     pub toggled: view Set<u64>
+    /// The one that's closing with less motion, and how much of what it held still shows.
+    pub folding: Option<(u64, f32)>
     pub diagrams: view Vec<reader.diagram.Laid>
     /// The picture in this row that's open large.
     pub zoomed: Option<u64>
@@ -264,10 +266,20 @@ pub fn block(c: Ctx, mut pen: kit.Pen, mut n: u64, b: doc.Block, width: f32, ink
                     }
                     v.col("summary", ui.Box {}) { mut v => paragraph(c, mut pen, summary, 400.0, ink, width - indent, mut v) }
                 }
+                let folds = ui.Box { w: .Fixed(width), pad: ui.Insets { left: indent, top: st.block_spacing() } }
+                // It opens at once, and fades out over what comes up in its place.
+                let seen = v.spring("open", if shown { 1.0 } else { 0.0 }, FOLDS)
+                if c.folding is .Some((at, left)) && at == id { seen = left }
                 if shown {
-                    v.col("body", ui.Box { pad: ui.Insets { left: indent, top: st.block_spacing() } }) { mut v =>
-                        blocks(c, mut pen, mut n, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v)
+                    v.col("body", folds) { mut v => blocks(c, mut pen, mut n, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v) }
+                } else if seen > 0.0 {
+                    v.stack("gone", ui.Box { w: .Fixed(width), h: .Fixed(0.0) }) { mut v =>
+                        // The page no longer has these texts, so what's drawn here counts for nothing.
+                        let (spare, pictures) = (pen.clone(), n)
+                        let style = v.style(ui.Style { opacity: seen })
+                        v.col("body", ui.Box { style, ..folds }) { mut v => blocks(c, mut spare, mut pictures, list, width - indent, ink, depth, reader.BLOCK_GAP, mut v) }
                     }
+                    v.decorative()
                 }
             }
             if !shown {
@@ -547,9 +559,15 @@ pub fn inline_size(size: (f32, f32), line: f32, width: f32) -> (f32, f32) {
     fit(if h > line && h <= line * 2.0 { (w * line / h, line) } else { size }, width)
 }
 
+/// How what a `<details>` holds comes and goes.
+priv const FOLDS: motion.Token = motion.Token { enter: motion.Spring { duration: 0.01, bounce: 0.0 }, exit: motion.SETTLE.exit }
+
+/// How a picture that was opened large goes back to its place.
+priv const RETURNS: motion.Spring = motion.Spring { duration: 0.24, bounce: 0.0 }
+
 /// An uploaded picture, its corners barely rounded.
 priv fn picture(mut v: ui.View<reader.Msg>, key: str, image: ui.ImageId, size: (f32, f32), p: look.Palette) {
-    let round = v.style(ui.Style { radius: p.r(2.0) })
+    let round = v.style(ui.Style { radius: p.r(2.0), transition: .Curve(RETURNS) })
     v.image_styled(key, ui.Size { w: std.num.max(size.0, 1.0), h: std.num.max(size.1, 1.0) }, image, round)
 }
 
@@ -619,7 +637,7 @@ priv fn shot(c: Ctx, i: doc.Image, s: Shot, index: u64, mut v: ui.View<reader.Ms
             v.decorative()
             if i.link.is_none() { v.shared_above(id) }
             if i.link.is_none() {
-                let line = v.style(ui.Style { radius: p.r(2.0), border: .Some(reader.edge(p)), border_w: 1.0 })
+                let line = v.style(ui.Style { radius: p.r(2.0), border: .Some(reader.edge(p)), border_w: 1.0, transition: .Curve(RETURNS) })
                 reader.blocks.slab(mut v, "edge", .Fill, .Fill, line)
                 v.shared_above("$id-edge")
             }

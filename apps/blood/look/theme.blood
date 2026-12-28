@@ -50,6 +50,9 @@ pub struct Palette {
     /// light and dark, anything else a Rex or Omarchy theme.
     pub id: u32
     pub dark: bool
+    /// The window's last frame was drawn in it too. A theme comes on at once, so only then may a
+    /// colour ease.
+    pub settled: bool = false
     /// The corner radius of the document card and the cards like it.
     pub radius: f32
     /// The window itself: sidebar, tab bar and the margin around the document.
