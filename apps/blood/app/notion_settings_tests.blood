@@ -32,7 +32,7 @@ priv fn Rig.section(mut r: Rig) needs { std.sys.Fs, ui.WindowHost, Work } {
 }
 
 priv fn Rig.accessible(r: Rig) -> str {
-    std.text.from_utf8_lossy(r.scene.a11y.curr.bytes.view_of())
+    std.text.from_utf8_lossy(r.scene.a11y.curr.bytes())
 }
 
 test "a pasted token connects and disconnecting asks for one again" {

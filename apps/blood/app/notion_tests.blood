@@ -146,7 +146,7 @@ test "settings_connect_with_it_and_say_which_way_failed" {
             r.desk.shared.notion.land(replies.remove(0)?)
             let _approval = r.desk.shared.notion.jobs.remove(0)?
             r.frame(0.1)
-            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes).contains("PE7-XCD")
+            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes()).contains("PE7-XCD")
             assert r.presented("notion-token").is_none()
             assert r.asked.any({ e => e is .OpenUrl(url) && url.contains("PE7-XCD") })
             assert r.desk.shared.notion.login_to_open(false).is_none()
@@ -157,7 +157,7 @@ test "settings_connect_with_it_and_say_which_way_failed" {
             r.frame(0.1)
             r.frame(0.1)
             assert r.desk.shared.notion.account().listed
-            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes).contains("Connected to Acme")
+            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes()).contains("Connected to Acme")
             r.desk.windows[0].watcher.close()
         }
     }
@@ -242,7 +242,7 @@ test "a_page_that_cannot_be_read_says_why" {
             r.frame(0.05)
             assert r.desk.shared.notion.reading(HIDDEN) == .Failed("Notion couldn’t find that page.")
             assert r.state().prefs.recents.is_empty()
-            let words = std.text.from_utf8_lossy(r.scene.a11y.curr.bytes)
+            let words = std.text.from_utf8_lossy(r.scene.a11y.curr.bytes())
             assert words.contains("couldn’t find that page") && !words.contains("page.md")
             assert r.click("open-in-notion")
             assert r.asked.any({ e => e is .OpenUrl(u) && u == url })
@@ -250,7 +250,7 @@ test "a_page_that_cannot_be_read_says_why" {
             assert r.desk.shared.notion.reading(HIDDEN) == .Loading
             r.desk.shared.notion.disconnect()
             r.frame(0.05)
-            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes).contains("Connect Notion")
+            assert std.text.from_utf8_lossy(r.scene.a11y.curr.bytes()).contains("Connect Notion")
             assert r.click("error-retry")
             assert r.desk.shared.notion_wanted
             r.desk.windows[0].watcher.close()
@@ -508,7 +508,7 @@ test "bench_notion_titles" {
     }
 }
 
-priv fn Rig.words(r: Rig) -> str { std.text.from_utf8_lossy(r.scene.a11y.curr.bytes) }
+priv fn Rig.words(r: Rig) -> str { std.text.from_utf8_lossy(r.scene.a11y.curr.bytes()) }
 
 priv fn Rig.settled(mut r: Rig) needs { ui.WindowHost, std.sys.Fs, Work } { for _ in 0..4 { r.frame(0.5) } }
 

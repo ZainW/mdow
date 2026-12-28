@@ -607,7 +607,7 @@ test "a table's rows tell a screen reader no place" {
         defer r.close()
         let sem = r.scene.a11y.curr
         let rows: u64 = 0
-        for node in sem.nodes {
+        for node in sem.nodes() {
             if !(node.part is .Row) { continue }
             rows += 1
             assert node.pos_in_set == 0 && node.set_size == 0

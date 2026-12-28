@@ -6,7 +6,7 @@ priv fn measure(mut r: ui.app.Runner<u64, Event>, mut g: Desk) needs { mdow.mac.
     for i in 0..g.windows.len() {
         let key = g.windows[i].key
         let .Some(ix) = r.find_slot(key) else { continue }
-        let frames = r.live[ix].session.scene.frames
+        let frames = r.frame_count(ix)
         if frames == g.windows[i].frames { continue }
         g.windows[i].frames = frames
         if key == mdow.windows.MAIN { g.perf.frame(g.windows[i]) }
