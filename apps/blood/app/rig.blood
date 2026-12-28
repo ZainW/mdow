@@ -35,6 +35,7 @@ pub fn Rig.open(move desk: Desk, id: u64, w: f32, h: f32, dark: bool, scale: ui.
     }
     desk.shared.fonts = fonts.dir.clone()
     let r = Rig { desk: move desk, id, scene: ui.Scene.open<Event>(1024, w, h), sh }
+    r.scene.feel(mdow.frame.FEEL)
     if r.desk.find(id) is .Some(i) {
         r.desk.windows[i].window_width = w
         r.desk.windows[i].window_height = h

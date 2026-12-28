@@ -300,6 +300,11 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
 /// Where More Actions stands in the header.
 pub fn more_button(s: mdow.App) -> ui.Rect { ui.Rect.new(s.window_width - s.controls.end - GUTTER - 28.0, 6.0, 28.0, 28.0) }
 
+/// The window answers as Rune's do: what a message starts is a frame on its way in the first frame that
+/// shows it, a control takes .1 s to let go of the pointer and to be pressed, and fades with less motion
+/// take .18 s.
+const FEEL: ui.Feel = ui.Feel { leads: true, together: true, still_secs: 0.18, lift_secs: 0.1, press_follows: true }
+
 /// How the card moves over when the sidebar comes or goes, and when the companion does.
 priv const ROOM: motion.Token = motion.Token { enter: motion.Spring { duration: 0.3, bounce: 0.0 }, exit: motion.Spring { duration: 0.3, bounce: 0.0 } }
 
