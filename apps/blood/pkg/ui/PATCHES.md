@@ -1,12 +1,18 @@
 # Patches to the vendored toolkit
 
-`pkg/ui` is Blood's `ui` as vendored, plus the changes below. Each is here because Mdow can't be
-drawn or run without it. An update of the vendored copy has to carry these diffs over.
+`pkg/ui` is vendored from v0.0.25 (`427981f4d5a53da52eaa1f70b75170bd23c2de46`), plus the
+changes below. Each is here because Mdow can't be drawn or run without it. An update of the
+vendored copy has to carry these diffs over.
 
-Two sets: the app shell's hooks (window placement, capture, quit), and the kit's (fonts, the
-pointer, and Wayland's scale, cursor and input method). Where a patch changes more than the Linux
-host (`linux/`), its heading names the files; none changes the ABI structs or the Mac and Windows
-hosts, whose new calls answer that they can't. "The tests", at the end, says what the suite's verdict is.
+Two sets: the app shell's hooks (window placement, capture, quit), and the kit's (fonts, pointer
+details, and Wayland's scale, input method and file drops). Where a patch changes more than the
+Linux host (`linux/`), its heading names the files; none changes the ABI structs or the Mac and
+Windows hosts, whose new calls answer that they can't. "The tests", at the end, says what the
+suite's verdict is.
+
+Dropped in this update because upstream v0.0.25 provides them: right and middle buttons, pointer
+and wheel modifiers, `wp_cursor_shape_v1`/X11 cursor shapes, and the `smoke_linux.c` PNG pixel-free
+order.
 
 ## The app shell
 
@@ -39,7 +45,6 @@ hosts, whose new calls answer that they can't. "The tests", at the end, says wha
   deflate match. Check that length with `memcmp` before extending shorter matches byte by byte.
   Adler-32 uses 32-byte weighted sums so the compiler can vectorize the loop.
   Each PNG chunk uses a local lookup table to update CRC-32 one byte at a time.
-- `linux/smoke_linux.c`: check the last rectangle in the decoded PNG before freeing its pixels.
 - Tests of files that aren't vendored are gone: `android_vk_tests.blood`, and the lines about
   `examples/smoke.blood` and `tools/ui-preview/build.sh` in the Windows, macOS and rounded clip tests.
 
@@ -150,23 +155,6 @@ comment, a job's log or a file in Ask is more. It is 4,096 now.
 
 ## Pointer
 
-### Right and middle buttons (`shell_linux.c`, `shell_linux.h`, `wayland_linux.c`, `x11_linux.c`)
-
-Both Linux backends delivered only the left button; every other press was dropped before the
-toolkit saw it, so `on_input` never heard `Down { button: .Right }`. Mdow's context menus, and
-middle-click to close a tab, need them.
-
-`push_button` packs a press as the Mac host does: modifiers in bits 0 to 3 of `HostEvent.mods`, the
-button in bits 16 and 17 (0 left, 1 right, 2 middle). The Blood side already decoded exactly that
-(`ui.engine.button_from_mods`). Wayland: `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`. X11: buttons 1, 3
-and 2. Side buttons are still ignored.
-
-### Modifiers on presses and on the wheel
-
-Presses and wheel events carried no modifier keys on Linux, so Shift-click (extend a selection,
-pick a range of lines) and Ctrl-click were ordinary clicks. They now carry Cmd, Shift, Alt and
-Ctrl as key events do.
-
 ### The horizontal wheel
 
 Wayland's horizontal axis and X11's buttons 6 and 7 were ignored. They now arrive as the wheel's
@@ -192,15 +180,6 @@ round(points x scale) pixels at buffer scale 1 and a viewport says how large it 
 scale (the window moved to another screen, the setting changed) resizes the buffer and sends the
 app a resize, so text is drawn again at the new scale. Without both globals the old whole-number
 path runs.
-
-### Cursor shapes (`wayland_linux.c`, `shell_linux.c`)
-
-`Window.set_cursor` returned 0 for every real window and no cursor was ever named, so the pointer
-kept whatever the last window under it had left: often a resize arrow, over the whole window. With
-`wp_cursor_shape_v1` the host names its cursor each time the pointer enters and whenever the app
-asks for another (arrow, hand, I-beam, the two resize arrows). A compositor without that protocol
-still gets none: there is no `libwayland-cursor` fallback, which would add a library to every
-link line.
 
 ### Typing through an input method (`wayland_linux.c`, `shell_linux.c`, `third_party/`)
 
@@ -322,7 +301,8 @@ storage still grows only as it is used. Two tests that spelled out the old numbe
 `Style.offset_x` and `offset_y` move a box and its descendants without moving its siblings.
 Mdow uses them to scroll and reorder tabs in a clipped strip, and to pan a zoomed picture
 past the top or leading edge. Layout, pointer hit testing and accessibility all see the shift.
-Two tests that pin the size of `Style` say 432 bytes for 424.
+The four tests that pin the size of `Style` say 464 bytes (upstream v0.0.25's 456 plus the two
+signed offsets).
 
 ## Unhandled window keys (`view.blood`, `slab/slab.blood`, `step.blood`)
 
@@ -543,8 +523,13 @@ and says so where it was changed:
 | `s_tier_layout_tests`, "P0-2 theme-bold" | **Test.** It expects twelve bold Ws to be wider than twelve regular ones. In Arial, and so in the Liberation Sans a Linux machine answers for sans-serif, W is the same width in both. The host does use the bold face. | The test's text is "Billing title fill", wider in bold in every family. |
 | `mac_shell_tests`, "macOS shell syncs NSWindow appearance" | **Test.** It asserts `set_glass` succeeds; glass behind a window is the Mac's (`CAP_GLASS`). | The test expects `set_glass` to answer what `CAP_GLASS` says. |
 
+Other fork-shaped expectations in the v0.0.25 tests: the two Style-size pins in `overscroll_tests` and
+`scale_xy_tests` say 464 bytes (the four pins match); `window_host_tests` expects the runner's
+`vec_lift_opt` in close/prune; `linux_shell_tests` expects the horizontal wheel on X11 buttons 6/7
+and omits the absent `a11y_linux.c` probes.
+
 `pkg/ui/linux_shell_tests.blood` compiles the Linux host with `-Wall -Wextra -Wshadow -Werror` and
-links it with a fixed list of files; it passes (26 of 26), which is why new protocol code is
+links it with a fixed list of files; it passes (61 of 61), which is why new protocol code is
 included from `wayland_linux.c`.
 - `pump.blood` (new): `Scene.input_with` in steps (`begin_routing`, `Router.drawn`, `begin_handling`,
   `end_handling`), so a caller's handlers may touch the outside world. The closures `input_with` takes can't.
@@ -555,7 +540,7 @@ included from `wayland_linux.c`.
   features empties it.
 - `View.unasked(key)` (`view.blood`): in a draw made only to ask one node's `on_input`, whether that node is
   outside child `key`, so that what takes long to declare can be left out. `InputRequest.within` holds the ids
-  the node stood in when last shown.
+  the node stood in when last shown, in a fixed inline `Trail` of up to 16 ids so warm probes allocate nothing.
 - `View.font_box` keeps each font's finished box in the measure cache until the host's faces change, instead of
   looking up its seven measures every time.
 - A rebuild that declares exactly what is on screen (`slab/same_decl.blood`) is finished as a paint: no layout, no
@@ -592,3 +577,10 @@ included from `wayland_linux.c`.
 
 - What `View.tell` says in a draw between two inputs is kept when the frame takes that draw as its own (`post_told` in
   `step.blood`). It was lost, or came with the next event.
+
+## Private state
+
+The engine records keep their fields private. Where Mdow reads one, it asks a method: `View.target_id`
+(what a following press or input attaches to), `SemTree.nodes()` and `SemTree.bytes()` (the tree and names a
+reader sees), `Runner.frame_count(slot)`, and `kit.ImageZoom.shown` in `kit`. `Document`'s text and revision,
+`Fence`'s serial and `Runner.live` have no outside readers.

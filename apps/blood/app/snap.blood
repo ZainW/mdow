@@ -40,6 +40,8 @@ priv fn role_of(role: ui.engine.Role) -> str {
         .Embed => "embed"
         .Heading => "heading"
         .Dialog => "dialog"
+        .RadioButton => "radio"
+        .Image => "image"
     }
 }
 
@@ -55,7 +57,7 @@ priv fn is_glyph(text: str) -> bool {
     text.len() == 3 && text.byte(0) == 0xEE
 }
 
-priv fn span(bytes: Vec<u8>, at: u32, len: u32) -> str {
+priv fn span(bytes: [u8], at: u32, len: u32) -> str {
     std.text.from_utf8_lossy(bytes[at.to_u64()..at.to_u64() + len.to_u64()])
 }
 
@@ -92,11 +94,11 @@ fn tree(r: Rig, scale: f64) -> Tree {
         let description = span(d.bytes, said, said_len)
         let text = span(d.bytes, d.text_at[i], d.text_len[i])
         if sem.find(id) is .Some(ix) {
-            let node = sem.nodes[ix]
+            let node = sem.nodes()[ix]
             role = role_of(node.role)
             flags = node.flags
-            if !(node.role is .Label) { label = span(sem.bytes, node.label_at, node.label_len) }
-            description = span(sem.bytes, node.value_at, node.value_len)
+            if !(node.role is .Label) { label = span(sem.bytes(), node.label_at, node.label_len) }
+            description = span(sem.bytes(), node.value_at, node.value_len)
         } else if d.msg[i] is .Some(_) { role = "button" }
         if role == "scrollview" { role = "group" }
         if role == "group" && !label.is_empty() && (flags & ui.DISABLED) != 0 { role = "button" }

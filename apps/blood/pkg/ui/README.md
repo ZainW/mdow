@@ -1,7 +1,8 @@
-# `ui`
+# ui
 
-This is Blood 0.0.19's README. Here the package has the patches in `PATCHES.md` and only what Mdow needs:
-`examples/`, `ui.desktop`, `ui.web`, `ui.android`, `ui.terminal` and Blood's own `docs/` aren't in this copy.
+This is vendored from Blood 0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46) with the patches listed in
+`PATCHES.md` and only what Mdow needs: `examples/`, `ui.desktop`, `ui.web`, `ui.android` and
+`ui.terminal` aren't in this copy.
 
 `ui` draws native desktop windows on the GPU. It has layout, text, controls, keyboard and screen reader support, and animation. You describe the window in a `draw` function and change your state in an `on` function when the user does something.
 
@@ -71,10 +72,16 @@ Your program needs these to build and open a window:
 | Platform | Needs |
 |---|---|
 | macOS | Xcode Command Line Tools 16.3 or newer |
-| Linux | Clang 19 or newer, a Vulkan driver, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz, FriBidi and Fontconfig |
+| Linux | Clang 19 or newer, a Vulkan driver, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz, FriBidi and Fontconfig (the renderer uses the vendored `pkg/bgpu-native`, not wgpu-native) |
 | Windows | Experimental. `ui` uses Win32, Direct3D 12 and DirectWrite. See the [Windows guide](../../docs/windows-bootstrap.md). |
 
-On Linux, the build still succeeds without the development packages other than FriBidi's, but `ui.run` returns `2`.
+On Linux, a build without the development packages still supports headless tests. Opening a native window or rendering a PNG needs the renderer; without it, `ui.run` returns `2`.
+
+### Linux renderer
+
+This vendored copy links the renderer through `pkg/bgpu-native` (`bgpu`), not the upstream
+`wgpu-native` shared library. The include directory and Vulkan backend are wired by the package's
+`ffi` section, and the SPIR-V shaders are committed in `linux/shaders_spirv.h`.
 
 ## Layout
 
@@ -142,7 +149,7 @@ To make a variant of a style, write `ui.Style { radius: 10.0, ..base }` or use a
 
 ## Clicks and keys
 
-`v.on_click(msg)` makes the node declared just before it clickable, by pointer and by keyboard. Call it first inside a container to make the whole container clickable. `v.key(key, mods, msg)` adds a shortcut.
+`v.on_click(msg)` makes the preceding leaf or container clickable, by pointer and by keyboard. Call it either first inside a container or immediately after the container closes to make the whole container clickable. `v.key(key, mods, msg)` adds a shortcut.
 
 ```blood
 v.row_ix(i, ui.Box { style: row, gap: 8.0 }) { mut v =>
@@ -184,14 +191,18 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 | `cmds.send(msg)` | sends another message |
 | `cmds.after(delay, msg)` | sends a message after a delay |
 | `cmds.focus(id)` | moves keyboard focus to a node |
-| `cmds.animate(id, prop, to, token)` | animates a `ui.Prop` such as `.Alpha` toward `to`, with a motion token such as `ui.motion.SETTLE` |
+| `cmds.animate(id, prop, to, token)` | animates a `ui.Prop` such as `.Alpha` toward `to`, with a motion token such as `motion.SETTLE` |
 | `cmds.quit()` | closes the app |
 | `cmds.fullscreen()` | enters or leaves full screen |
 | `cmds.push(effect)` | queues any other `ui.Effect` |
 
 ## Animation
 
-Set `animate: true` or `transition: .Curve(spring)` with a `ui.motion.Spring` on a style to animate its changes. `fade_enter` and `fade_exit` fade nodes in and out. `v.spring_size()` animates changes to a fixed width or height. Call it right after a leaf such as `v.rect`, or first inside a container. `v.spring(name, target, token)` returns a number that springs toward `target`, for use in `draw`.
+Set `scale` on a style to scale the whole group after layout. The anchor is a fraction of the group's bounds: `anchor_x: 0.0, anchor_y: 0.0` fixes the top left and both default to 0.5 (center). A scale of 1 keeps the natural size. Picking and accessibility follow the presented bounds. For example, `ui.Style { scale: if down { 0.97 } else { 1.0 }, animate: true }` springs a button and its contents together. Use `.Scale` for an explicit track.
+
+Set `animate: true` or `transition: .Curve(spring)` with a `motion.Spring` on a style to animate its changes. `fade_enter` and `fade_exit` fade nodes in and out. `v.spring_size()` animates changes to a fixed width or height. Call it right after a leaf such as `v.rect`, first inside a container, or immediately after a container closes. `v.spring(name, target, token)` returns a number that springs toward `target`, for use in `draw`.
+To name `motion.*` types or tokens directly (such as `motion.Spring` or `motion.SETTLE`), add
+`Dep { name: "motion", source: .Blood }` to your `package.blood`.
 
 ## Test without a window
 
@@ -225,15 +236,31 @@ test "clicking Add counts up" {
 - `v.on_click` does nothing on a scroll container or a text field.
 - Reading `v.width()` or `v.height()`, or using `v.list`, rebuilds the whole frame on every resize. `v.vp()` reads the size without that.
 - The heights passed to `ui.VList.from` and the offset passed to `scroll_to` use 1/64-point units. Convert with `ui.engine.units(pt)`. `push`, `prepend` and `resize` take points.
-- `v.canvas` draws at most 256 strokes and 128 triangles. It drops the rest. Use `v.tris` for larger triangle meshes.
-- A `v.key` shortcut takes its key before a focused text field's own editing and before Tab and Enter handling.
+- `v.canvas` draws at most 256 strokes and 128 triangles; extras are counted in `Ctx.dropped()`
+  (and `Rec.dropped`) and reported by `ui.lint_layout`. Use `v.tris` for larger triangle meshes.
+- Key order is `v.on_key`, then `v.on_input` (unless it returns `.Pass`; `Hotkey` skips it), then a
+  focused editable single-line `v.field` or `v.text_field`'s own typing, caret (including Up and
+  Down on macOS), delete, select-all, paste, undo, redo, and selected-text copy and cut keys, then
+  `v.key`, then Tab, Enter, Escape, and other defaults. Empty-selection copy and cut fall through
+  to `v.key`, as do keys on `v.platform_field`. `Backspace` and `Delete` stay claimed even when the
+  field is empty, so holding a key does not spill into a window-level `v.key`. Attach `v.on_key`
+  right after the field to override it (for example, `.Up` and `.Down` for a picker, or
+  `v.on_key(.Backspace, ui.Mods {}, msg)` guarded by `if query.is_empty()` for a scope chip).
 - `v.key` matches modifiers exactly. On Linux and Windows, Ctrl maps to `cmd` and Super or the Windows key maps to `ctrl`.
-- Controls answer only the left mouse button. On Linux an `on_input` also gets the right and middle ones.
+- On the desktop (macOS, X11, Wayland, and Windows), left, right, and middle mouse buttons reach
+  `v.on_input`; built-in controls and text fields act only on the left button, and extra buttons
+  beyond middle are not delivered.
 - Single-line text fields turn tabs and line breaks into spaces and drop other control characters.
 - The `frost` style works only on macOS. It needs `overlay: true` and a fill that is not fully opaque, and at most 8 frosted nodes draw per frame.
-- On Linux the toolkit's own scroll containers go up and down only; an `on_input` gets the wheel's sideways part, and its modifier keys. Triangle edges are not antialiased. The app tells screen readers what the tree holds: Mdow does so with `pkg/atspi`.
+- On Linux there is no screen reader support, no input method under Wayland, and no horizontal scrolling. Triangle edges are not antialiased.
 
 ## Further reading
 
 - [Native UI guide](../../docs/guide/ui.md): the short reference, also printed by `blood guide ui`.
 - [`ui.tokens`](tokens/README.md): shared themes, keys and text measurement.
+
+### Paragraph spacing
+
+Set `ui.Font.line_height` to the baseline interval in points. With `trim_line_height: true` (the default), one line has its natural height and each additional line adds one interval. Set it to false for a full line box on every line. Zero keeps host metrics.
+
+On Android, `letter_spacing` is additional space in points. Paint shapes each run with that spacing, including emoji and joining scripts. Pass the same font to measurement and drawing. The host key uses the low byte for the face and the next eleven bits for tracking (steps of 1/4096 em up to 1/16 em and 3/4096 em above it, sign in bit 18) and `tabular_digits` (bit 17). Set `tabular_digits: true` for aligned numbers. Android requests OpenType `tnum` without changing the typeface.

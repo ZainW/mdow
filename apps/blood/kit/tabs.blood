@@ -209,7 +209,7 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, items: [TabItem], i: u
     let place = v.style(ui.Style {
         offset_x: i.to_f32() * pitch + tab_shift(drag, i, pitch), bg: .Some(fill), radius: look.radius
         fade_enter: true, fade_exit: true, animate: !held
-        transition: if held { .Snap } else { .Curve(ui.motion.REFLOW.enter) }
+        transition: if held { .Snap } else { .Curve(motion.REFLOW.enter) }
     })
     let key = item.id.clone()
     let start: f32 = 28.0

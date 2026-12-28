@@ -290,7 +290,7 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
 pub fn more_button(s: mdow.App) -> ui.Rect { ui.Rect.new(s.window_width - s.controls.end - GUTTER - 28.0, 6.0, 28.0, 28.0) }
 
 /// How the card moves over when what stands beside it comes or goes.
-priv const SLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.28, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.28, bounce: 0.0 } }
+priv const SLIDE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.28, bounce: 0.0 }, exit: motion.Spring { duration: 0.28, bounce: 0.0 } }
 
 /// The look of what is `open` of the way in. Never wholly clear: the toolkit gives nothing unseen
 /// the keyboard, and a field is typed in from its first frame.

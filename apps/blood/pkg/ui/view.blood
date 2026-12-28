@@ -7,6 +7,17 @@ struct KeyScope {
     id: ui.Id
 }
 
+/// Pruning state for a scratch event probe draw (`View.is_probe == true`).
+@derive(Copy, Eq)
+enum ProbePrune {
+    /// Normal draw or unpruned fallback probe (target missing, duplicated, or unnamed ancestor).
+    Off
+    /// Enter only containers whose `Id` lies in `probe_trail`, stopping once consumed/replied.
+    Active
+    /// Inside a `View.scope` entered after an outer handler already consumed/replied to the probe.
+    Satisfied
+}
+
 namespace ui
 
 /// Phase 1's writer. Only this draw's declaration and message slots are published.
@@ -46,9 +57,15 @@ pub struct View<Msg> {
     /// First `Decl` index declared in this `View`'s scope (non-zero inside `View.scope`); guards
     /// last-node mutators and message slots against editing an enclosing scope's node.
     priv msg_floor: u64 = 0u64
-    pub last_closed: u32 = ui.NO_NODE
+    priv last_closed: u32 = ui.NO_NODE
     /// Strict ancestor `Id`s of `hovered` in the prior committed `Decl` (nearest parent first).
     priv hover_trail: Vec<ui.Id> = []
+    /// Target ancestor `Id`s (plus the target itself for `on_drag`) allowed during a pruned probe draw.
+    priv probe_trail: Vec<ui.Id> = []
+    /// Active pruning mode while `is_probe` is true; always `.Off` on normal draws.
+    priv probe_prune: ui.engine.ProbePrune = .Off
+    /// Set when a scratch probe reached its target field, even if the stale basis rejected the edit.
+    probe_target_seen: bool = false
     /// Lazily allocated cache of host single-line text widths resolved between draw passes.
     priv measure: ui.engine.TextMeasureCache = ui.engine.TextMeasureCache.empty()
     vw: f32
@@ -139,6 +156,7 @@ pub fn View.new<Msg>(cap: u64, vw: f32, vh: f32) -> ui.View<Msg> {
         open: Vec.with_capacity<u32>(open_cap)
         next_ord
         hover_trail: Vec.with_capacity<ui.Id>(open_cap)
+        probe_trail: Vec.with_capacity<ui.Id>(std.num.min<u64>(cap, 16u64))
         vw: ui.nonneg_f32(vw)
         vh: ui.nonneg_f32(vh)
         now_ns: 0u64
@@ -167,6 +185,9 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.input_request = .None
     v.input_reply = 0u8
     v.is_probe = false
+    v.probe_prune = .Off
+    v.probe_target_seen = false
+    v.probe_trail.clear()
     v.last_closed = ui.NO_NODE
     v.request_consumed = false
     v.reply = .None
@@ -200,7 +221,10 @@ pub fn View.vp<Msg>(v: ui.View<Msg>) -> ui.Size {
     ui.Size { w: v.vw, h: v.vh }
 }
 
-/// Returns the total number of nodes declared so far in `v` (across the whole frame declaration).
+/// Returns the number of nodes declared so far in this pass; during a pruned scratch probe
+/// (`v.is_probe == true`), skipped closure-container bodies emit only their opening node (and
+/// trailing `begin_memo` blocks skip once answered), so only nodes emitted in the current pass
+/// are counted and a conditional handler gated on this count may trigger one automatic unpruned retry.
 @budget(max_heap_allocs: 0)
 pub fn View.node_count<Msg>(v: ui.View<Msg>) -> u64 {
     v.decl.len()
@@ -252,20 +276,28 @@ pub fn View.hover_within<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> bool {
     false
 }
 
+priv fn fill_ancestor_trail(d: ui.engine.Decl, start: u64, mut trail: Vec<ui.Id>, require_named: bool) -> bool {
+    let n = d.len()
+    loop (cur: u64 = start) {
+        let p = d.parent[cur]
+        if p == ui.NO_NODE { break true }
+        let pi = p.to_u64()
+        if pi >= cur || pi >= n { break !require_named }
+        let pid = d.id[pi]
+        if pid.is_none() {
+            if require_named { break false }
+            continue(pi)
+        }
+        trail.push(pid)
+        continue(pi)
+    }
+}
+
 priv fn fill_hover_trail(d: ui.engine.Decl, hover: ui.Id, mut trail: Vec<ui.Id>) {
     trail.clear()
     if hover.is_none() || d.len() == 0u64 { return }
     let .Some(node) = d.find(hover) else { return }
-    let n = d.len()
-    loop (cur: u64 = node.to_u64()) {
-        let p = d.parent[cur]
-        if p == ui.NO_NODE { break }
-        let pi = p.to_u64()
-        if pi >= cur || pi >= n { break }
-        let pid = d.id[pi]
-        if !pid.is_none() { trail.push(pid) }
-        continue(pi)
-    }
+    let _ = fill_ancestor_trail(d, node.to_u64(), mut trail, false)
 }
 
 /// Internal to `pkg/ui`: seeds hover state and strict ancestor trail from `prior` after `v.begin()`.
@@ -274,16 +306,50 @@ fn View.seed_hover<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, hover: ui.Id
     fill_hover_trail(prior, hover, mut v.hover_trail)
 }
 
+/// A short fixed-capacity list of node ids, stored inline so input probes allocate nothing.
+@derive(Copy)
+pub struct Trail {
+    bits: [u64; 16] = [0u64; 16]
+    len: u8 = 0u8
+    overflow: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+fn Trail.push(mut t: Trail, id: u64) {
+    if t.overflow { return }
+    if t.len.to_u64() >= 16u64 { t.overflow = true; return }
+    t.bits[t.len.to_u64()] = id
+    t.len += 1u8
+}
+
+@budget(max_heap_allocs: 0)
+fn Trail.has(t: Trail, id: u64) -> bool {
+    for i in 0..t.len.to_u64() {
+        if t.bits[i] == id { return true }
+    }
+    false
+}
+
 /// The node `key` of `shown` and those it is in, for `InputRequest.within`.
-fn trail_of(shown: ui.engine.Decl, key: u64) -> Vec<u64> {
+@budget(max_heap_allocs: 0)
+fn trail_of(shown: ui.engine.Decl, key: u64) -> ui.Trail {
+    let out = ui.Trail {}
     // The window's own keys are in no node.
-    if key == std.u64.MAX { return [key] }
+    if key == std.u64.MAX { out.push(key); return out }
     let id = ui.Id { bits: key }
-    if shown.find(id).is_none() { return [] }
-    let trail: Vec<ui.Id> = []
-    fill_hover_trail(shown, id, mut trail)
-    let out = [key]
-    for at in trail { out.push(at.bits) }
+    let .Some(node) = shown.find(id) else { return out }
+    out.push(key)
+    let n = shown.len()
+    let cur = node.to_u64()
+    loop (at: u64 = cur) {
+        let p = shown.parent[at]
+        if p == ui.NO_NODE { break }
+        let pi = p.to_u64()
+        if pi >= at || pi >= n { break }
+        let pid = shown.id[pi]
+        if !pid.is_none() { out.push(pid.bits) }
+        continue(pi)
+    }
     out
 }
 
@@ -293,9 +359,9 @@ fn trail_of(shown: ui.engine.Decl, key: u64) -> Vec<u64> {
 pub fn View.unasked<Msg>(v: ui.View<Msg>, key: str) -> bool {
     if !v.is_probe || v.request is .Some(_) || v.drag_request is .Some(_) { return false }
     let .Some(r) = v.input_request else { return true }
-    if r.within.is_empty() { return false }
+    if r.within.len == 0u8 || r.within.overflow { return false }
     let id = v.scope_id().child(key).bits
-    !r.within.any({ at => at == id })
+    !r.within.has(id)
 }
 
 /// Where the last layout put node `id`, if the draw before this one asked too. A node's rect is
@@ -416,6 +482,52 @@ fn View.rects_stale<Msg>(v: ui.View<Msg>, laid: ui.engine.Laid) -> bool {
     false
 }
 
+/// Internal to `pkg/ui`: seeds the pruned probe ancestor trail from `prior` for `target`.
+/// When `include_self` is true (used by `on_drag`, which attaches inside the container body),
+/// `target` itself is kept in `probe_trail`. Falls back to an unpruned probe (`.Off`) when
+/// `target` is absent, appears more than once in `prior`, or has an unnamed/malformed ancestor.
+fn View.seed_probe<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, target: ui.Id, include_self: bool) {
+    v.probe_trail.clear()
+    v.probe_prune = .Off
+    let n = prior.len()
+    if target.is_none() || n == 0u64 { return }
+    let found = n
+    for i in 0u64..n {
+        if prior.id[i] == target {
+            if found != n { return }
+            found = i
+        }
+    }
+    if found == n { return }
+    if include_self {
+        v.probe_trail.push(target)
+    }
+    if fill_ancestor_trail(prior, found, mut v.probe_trail, true) {
+        v.probe_prune = .Active
+    } else {
+        v.probe_trail.clear()
+    }
+}
+
+/// Internal to `pkg/ui`: clears probe mode and pruning state without dropping trail capacity.
+@budget(max_heap_allocs: 0)
+fn View.end_probe<Msg>(mut v: ui.View<Msg>) {
+    v.is_probe = false
+    v.probe_prune = .Off
+    v.probe_target_seen = false
+    v.probe_trail.clear()
+}
+
+/// Internal to `pkg/ui`: true when a pruned probe draw has already satisfied its request.
+@budget(max_heap_allocs: 0)
+fn View.probe_done<Msg>(v: ui.View<Msg>) -> bool {
+    match v.probe_prune {
+        .Off => false
+        .Satisfied => true
+        .Active => v.request_consumed || v.reply is .Some(_)
+    }
+}
+
 /// Internal to `pkg/ui`: captures `hover`'s strict ancestor trail from `v.decl`, calls `v.begin()`,
 /// and retains the seeded hover state without reallocating the trail buffer on warm frames.
 /// The declaration `v` had goes to `spare`, and `v` draws into the one there.
@@ -447,7 +559,7 @@ pub fn View.measure_bytes<Msg>(mut v: ui.View<Msg>, text: [u8], font: ui.Font) -
     let size_pt = font.effective_pt()
     if !(sc > 0.0) || !(size_pt > 0.0) { return 0.0 }
     v.reads_measure = true
-    let (w, missed) = v.measure.lookup_or_queue(text, size_pt, sc, font.face)
+    let (w, missed) = v.measure.lookup_or_queue(text, size_pt, sc, font.face, font.feature_bits())
     if missed { v.measure_miss = true }
     w
 }
@@ -482,7 +594,8 @@ pub struct FontBox { pub ascent: f32, pub descent: f32, pub cap: f32, pub strike
 /// with no window, asked of the host otherwise, and right before the frame is shown.
 pub fn View.font_box<Msg>(mut v: ui.View<Msg>, font: ui.Font) -> ui.FontBox {
     let pt = font.effective_pt()
-    if v.measure.font_box(pt, font.face) is .Some(known) {
+    let face_key = font.face.to_u32() | (font.feature_bits() << 8u32)
+    if v.measure.font_box(pt, face_key) is .Some(known) {
         v.reads_measure = true
         return known
     }
@@ -501,7 +614,7 @@ pub fn View.font_box<Msg>(mut v: ui.View<Msg>, font: ui.Font) -> ui.FontBox {
         return ui.FontBox { ascent: pt * 0.96, descent: pt * 0.24, cap: pt * 0.7, strike: pt * 0.3, strike_h: 1.0, middle: pt * 0.36, scale: 1.0 }
     }
     let box = ui.FontBox { ascent, descent, cap, strike, strike_h, middle, scale }
-    if known { v.measure.keep_font_box(pt, font.face, box) }
+    if known { v.measure.keep_font_box(pt, face_key, box) }
     box
 }
 
@@ -697,10 +810,32 @@ priv fn put_id<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, w: ui.
     put_id_styled(mut v, id, kind, w, h, gap, msg, text, font, 0u32)
 }
 
+/// The current container's direction, for custom gestures and directional artwork.
+pub fn View.rtl<Msg>(v: ui.View<Msg>) -> bool {
+    if v.open.len() == 0 { return false }
+    let parent = v.open[v.open.len() - 1].to_u64()
+    v.decl.styles[v.decl.style[parent].to_u64()].direction == .RightToLeft
+}
+
+// Resolve when attaching a style: the same StyleId can appear under either direction.
+priv fn directed_slot<Msg>(mut v: ui.View<Msg>, slot: u32, leaf: bool, font: ui.Font) -> u32 {
+    let dir = v.decl.styles[slot.to_u64()].direction
+    if dir == .LeftToRight || (dir == .Inherit && !v.rtl()) { return slot }
+    let st = v.decl.styles[slot.to_u64()]
+    st.direction = .RightToLeft
+    if leaf {
+        // Containers mirror their children's boxes in grow_w. Leaves inset the ink here.
+        st.pad = ui.Insets { left: st.pad.right, right: st.pad.left, ..st.pad }
+        if st.text_align == .None && font.align == .Left { st.text_align = .Some(.Right) }
+    }
+    v.decl.intern_style(ui.engine.NO_SLOT, st)
+}
+
 priv fn put_id_styled<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, w: ui.Sizing, h: ui.Sizing, gap: f32, msg: Option<u32>, text: str, font: ui.Font, style_slot: u32) -> u32 {
     let ix = v.decl.id.len()
     let depth = v.open.len()
     let parent = if depth > 0 { v.open[depth - 1] } else { ui.NO_NODE }
+    let resolved = directed_slot(mut v, style_slot, true, font)
     v.decl.id.push(id)
     v.decl.kind.push(kind)
     v.decl.w.push(w)
@@ -708,7 +843,7 @@ priv fn put_id_styled<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind,
     v.decl.gap.push(gap)
     v.decl.parent.push(parent)
     v.decl.end.push((ix + 1).to_u32())
-    v.decl.style.push(style_slot)
+    v.decl.style.push(resolved)
     v.decl.justify.push(ui.Justify.Start)
     v.decl.min_w.push(0.0)
     v.decl.max_w.push(0.0)
@@ -732,7 +867,8 @@ priv fn open_box_id<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, g
     let ix = v.decl.id.len()
     let depth = v.open.len()
     let parent = if depth > 0 { v.open[depth - 1] } else { ui.NO_NODE }
-    let slot = resolve_style_slot(v.decl, b.style)
+    let raw = resolve_style_slot(v.decl, b.style)
+    let slot = directed_slot(mut v, raw, false, ui.Font.body())
     v.decl.id.push(id)
     v.decl.kind.push(kind)
     v.decl.w.push(b.w)
@@ -877,7 +1013,7 @@ pub fn View.open_list<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, at: ui.List
 pub fn View.row<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_row(key, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped row keyed by a byte slice without allocating a `str`.
@@ -886,15 +1022,18 @@ pub fn View.row<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.Vie
 pub fn View.row_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_row_bytes(key, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped vertical column.
+/// During scratch event probes, container `body` closures outside the target's ancestor path
+/// (or after the probe is answered) are skipped; use explicit `open_*`/`end` when a probe must
+/// execute a side effect inside a sibling body.
 @inline
 pub fn View.col<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_col(key, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped vertical column keyed by a byte slice without allocating a `str`.
@@ -903,7 +1042,7 @@ pub fn View.col<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.Vie
 pub fn View.col_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_col_bytes(key, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped stack whose children lay over each other, back to front in declaration order.
@@ -911,7 +1050,7 @@ pub fn View.col_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box, body: |mut
 pub fn View.stack<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_stack(key, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped stack keyed by a byte slice without allocating a `str`.
@@ -920,7 +1059,7 @@ pub fn View.stack<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.V
 pub fn View.stack_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_stack_bytes(key, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped scrollable vertical column.
@@ -928,7 +1067,7 @@ pub fn View.stack_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box, body: |m
 pub fn View.scroll<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_scroll(key, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped repeated row keyed by `ix` (same identity domain as `item`).
@@ -936,7 +1075,7 @@ pub fn View.scroll<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.
 pub fn View.row_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_row_ix(ix, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped repeated column keyed by `ix` (same identity domain as `item`).
@@ -944,7 +1083,7 @@ pub fn View.row_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: |mut ui.V
 pub fn View.col_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_col_ix(ix, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped repeated stack keyed by `ix` (same identity domain as `item`).
@@ -952,7 +1091,7 @@ pub fn View.col_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: |mut ui.V
 pub fn View.stack_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_stack_ix(ix, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped repeated row keyed by `(name, ix)` (`v.id_at(name, ix)`) without allocating a key string.
@@ -960,7 +1099,7 @@ pub fn View.stack_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: |mut ui
 pub fn View.row_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_row_at(name, ix, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped repeated column keyed by `(name, ix)` (`v.id_at(name, ix)`) without allocating a key string.
@@ -968,7 +1107,7 @@ pub fn View.row_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, body
 pub fn View.col_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_col_at(name, ix, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped repeated stack keyed by `(name, ix)` (`v.id_at(name, ix)`) without allocating a key string.
@@ -976,7 +1115,7 @@ pub fn View.col_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, body
 pub fn View.stack_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_stack_at(name, ix, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped grid whose columns are `cols`, filled row by row.
@@ -984,7 +1123,7 @@ pub fn View.stack_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, bo
 pub fn View.grid<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.GridTrack], body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_grid(key, b, cols)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped window of a virtual list.
@@ -992,7 +1131,7 @@ pub fn View.grid<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.GridTr
 pub fn View.list<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, at: ui.ListAt, body: |mut ui.View<Msg>| -> ()) {
     let g: ui.Group = v.open_list(key, b, at)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares an auto-keyed vertical column with `w: .Fill, h: .Hug` and child spacing `gap`.
@@ -1001,7 +1140,7 @@ pub fn View.vstack<Msg>(mut v: ui.View<Msg>, gap: f32, body: |mut ui.View<Msg>| 
     let id = next_auto_id(mut v)
     let g: ui.Group = open_box_id(mut v, id, ui.engine.Kind.Col { align: ui.Align.Start }, gap, ui.Box { w: .Fill, h: .Hug, gap })
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares an auto-keyed horizontal row with `w: .Fill, h: .Hug, align: .Center` and child spacing `gap`.
@@ -1010,7 +1149,7 @@ pub fn View.hstack<Msg>(mut v: ui.View<Msg>, gap: f32, body: |mut ui.View<Msg>| 
     let id = next_auto_id(mut v)
     let g: ui.Group = open_box_id(mut v, id, ui.engine.Kind.Row { align: .Center }, gap, ui.Box { w: .Fill, h: .Hug, gap, align: .Center })
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares an auto-keyed stack with `w: .Fill, h: .Fill`.
@@ -1019,7 +1158,7 @@ pub fn View.zstack<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
     let id = next_auto_id(mut v)
     let g: ui.Group = open_box_id(mut v, id, ui.engine.Kind.Stack, 0.0, ui.Box { w: .Fill, h: .Fill })
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares an auto-keyed vertical column configured by `b`.
@@ -1028,7 +1167,7 @@ pub fn View.vstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<M
     let id = next_auto_id(mut v)
     let g: ui.Group = open_box_id(mut v, id, ui.engine.Kind.Col { align: b.align }, b.gap, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares an auto-keyed horizontal row configured by `b`.
@@ -1037,7 +1176,7 @@ pub fn View.hstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<M
     let id = next_auto_id(mut v)
     let g: ui.Group = open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align }, b.gap, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares an auto-keyed stack configured by `b`.
@@ -1046,7 +1185,7 @@ pub fn View.zstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<M
     let id = next_auto_id(mut v)
     let g: ui.Group = open_box_id(mut v, id, ui.engine.Kind.Stack, 0.0, b)
     defer v.end(move g)
-    body(mut v)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
 }
 
 /// Declares a scoped vertical column, forwarding borrowed context `ctx` into `body`.
@@ -1054,7 +1193,7 @@ pub fn View.zstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<M
 pub fn View.col_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ()) {
     let g: ui.Group = v.open_col(key, b)
     defer v.end(move g)
-    body(mut v, ctx)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v, ctx) }
 }
 
 /// Declares a scoped row, forwarding borrowed context `ctx` into `body`.
@@ -1062,7 +1201,7 @@ pub fn View.col_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, bo
 pub fn View.row_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ()) {
     let g: ui.Group = v.open_row(key, b)
     defer v.end(move g)
-    body(mut v, ctx)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v, ctx) }
 }
 
 /// Declares a scoped stack, forwarding borrowed context `ctx` into `body`.
@@ -1070,7 +1209,7 @@ pub fn View.row_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, bo
 pub fn View.stack_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ()) {
     let g: ui.Group = v.open_stack(key, b)
     defer v.end(move g)
-    body(mut v, ctx)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v, ctx) }
 }
 
 /// Declares a scoped scrollable vertical column, forwarding borrowed context `ctx` into `body`.
@@ -1078,7 +1217,7 @@ pub fn View.stack_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, 
 pub fn View.scroll_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ()) {
     let g: ui.Group = v.open_scroll(key, b)
     defer v.end(move g)
-    body(mut v, ctx)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v, ctx) }
 }
 
 /// Declares a scoped grid whose columns are `cols`, forwarding borrowed context `ctx` into `body`.
@@ -1086,7 +1225,7 @@ pub fn View.scroll_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C,
 pub fn View.grid_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.GridTrack], ctx: C, body: |mut ui.View<Msg>, C| -> ()) {
     let g: ui.Group = v.open_grid(key, b, cols)
     defer v.end(move g)
-    body(mut v, ctx)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v, ctx) }
 }
 
 /// Declares a scoped repeated column keyed by `ix`, forwarding borrowed context `ctx` into `body`.
@@ -1094,7 +1233,7 @@ pub fn View.grid_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui
 pub fn View.col_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ()) {
     let g: ui.Group = v.open_col_ix(ix, b)
     defer v.end(move g)
-    body(mut v, ctx)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v, ctx) }
 }
 
 /// Declares a scoped repeated row keyed by `ix`, forwarding borrowed context `ctx` into `body`.
@@ -1102,7 +1241,7 @@ pub fn View.col_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, 
 pub fn View.row_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ()) {
     let g: ui.Group = v.open_row_ix(ix, b)
     defer v.end(move g)
-    body(mut v, ctx)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v, ctx) }
 }
 
 /// Declares a scoped repeated stack keyed by `ix`, forwarding borrowed context `ctx` into `body`.
@@ -1110,7 +1249,7 @@ pub fn View.row_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, 
 pub fn View.stack_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ()) {
     let g: ui.Group = v.open_stack_ix(ix, b)
     defer v.end(move g)
-    body(mut v, ctx)
+    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v, ctx) }
 }
 
 /// Declares a memoized vertical column keyed by `key`, rebuilding when `rev` changes.
@@ -1124,7 +1263,7 @@ pub fn View.col_rev<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, rev: u64, b: 
         }
         let g: ui.Group = v.open_col(key, b)
         defer v.end(move g)
-        body(mut v)
+        if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
         completed = true
     }
 }
@@ -1140,7 +1279,7 @@ pub fn View.row_rev<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, rev: u64, b: 
         }
         let g: ui.Group = v.open_row(key, b)
         defer v.end(move g)
-        body(mut v)
+        if !v.is_probe || ui.engine.probe_enter(v) { body(mut v) }
         completed = true
     }
 }
@@ -1194,6 +1333,21 @@ priv fn scope_sf_abort<Msg>(mut v: ui.View<Msg>, snap: ui.engine.SimpleFieldScop
     v.simple_fields.rollback_scope(snap, was_probe)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn scope_sp_enter<Msg>(mut v: ui.View<Msg>) -> ui.engine.SpringScope {
+    v.springs.enter_scope()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scope_sp_commit<Msg>(mut v: ui.View<Msg>) {
+    v.springs.leave_scope()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scope_sp_abort<Msg>(mut v: ui.View<Msg>, snap: ui.engine.SpringScope) {
+    v.springs.rollback_scope(snap)
+}
+
 namespace ui.engine
 
 /// Zero-allocation placeholder `Decl` used while `View.scope` temporarily moves `v.decl` into
@@ -1241,13 +1395,19 @@ priv fn clone_input_event(ev: ui.InputEvent) -> ui.InputEvent {
 
 priv fn clone_input_request(req: Option<ui.engine.InputRequest>) -> Option<ui.engine.InputRequest> {
     match req {
-        .Some(r) => .Some(ui.engine.InputRequest { key: r.key, event: clone_input_event(r.event), within: r.within.clone() })
+        .Some(r) => .Some(ui.engine.InputRequest { key: r.key, event: clone_input_event(r.event), within: r.within })
         .None => .None
     }
 }
 
 priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, had_reply: bool) -> ui.View<Child> {
     let child_scope_id = scope_id(v).child(key)
+    let child_probe_prune: ui.engine.ProbePrune = match v.probe_prune {
+        .Off => .Off
+        .Satisfied => .Satisfied
+        .Active => if had_reply { .Satisfied } else { .Active }
+    }
+    let take_probe_trail = v.probe_prune is .Active && !had_reply
     let req: Option<ui.engine.FieldRequest> = if had_reply { .None } else { std.mem.replace(mut v.request, .None) }
     let dreq: Option<ui.engine.DragRequest> = if had_reply { .None } else { v.drag_request }
     if !had_reply { v.drag_request = .None }
@@ -1281,6 +1441,9 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, 
         msg_floor
         last_closed: ui.NO_NODE
         hover_trail: std.mem.replace(mut v.hover_trail, [])
+        probe_trail: if take_probe_trail { std.mem.replace(mut v.probe_trail, []) } else { [] }
+        probe_prune: child_probe_prune
+        probe_target_seen: false
         measure: std.mem.replace(mut v.measure, ui.engine.TextMeasureCache.empty())
         vw: v.vw
         vh: v.vh
@@ -1336,6 +1499,9 @@ priv fn scope_restore_buffers<Msg, Child>(
         v.input_request = std.mem.replace(mut child.input_request, .None)
     }
     v.hover_trail = std.mem.replace(mut child.hover_trail, [])
+    if v.probe_prune is .Active && !had_reply {
+        v.probe_trail = std.mem.replace(mut child.probe_trail, [])
+    }
     v.measure = std.mem.replace(mut child.measure, ui.engine.TextMeasureCache.empty())
     v.reads_viewport = v.reads_viewport || child.reads_viewport
     v.reads_hover = v.reads_hover || child.reads_hover
@@ -1365,6 +1531,7 @@ priv fn scope_rollback<Msg>(
     start_stops: u64,
     msg_base: u64,
     sf_snap: ui.engine.SimpleFieldScope,
+    sp_snap: ui.engine.SpringScope,
     had_reply: bool,
     was_probe: bool,
     saved_consumed: bool,
@@ -1388,6 +1555,7 @@ priv fn scope_rollback<Msg>(
     v.request_consumed = saved_consumed
     v.last_closed = if saved_last_closed != ui.NO_NODE && saved_last_closed.to_u64() >= start_nodes { ui.NO_NODE } else { saved_last_closed }
     scope_sf_abort(mut v, sf_snap, was_probe)
+    scope_sp_abort(mut v, sp_snap)
     v.memo.recording = .None
     v.memo_poisoned = true
 }
@@ -1407,6 +1575,7 @@ priv fn scope_restore_abort<Msg, Child>(
     saved_ord: u32,
     msg_base: u64,
     sf_snap: ui.engine.SimpleFieldScope,
+    sp_snap: ui.engine.SpringScope,
     had_reply: bool,
     entry_probe: bool,
     saved_consumed: bool,
@@ -1420,7 +1589,7 @@ priv fn scope_restore_abort<Msg, Child>(
         || child.drag_request is .Some(_) || v.drag_request is .Some(_)
         || child.input_request is .Some(_) || v.input_request is .Some(_)
     scope_restore_buffers<Msg, Child>(mut v, mut child, start_nodes, start_open, start_scopes, saved_ord, had_reply, true)
-    scope_rollback<Msg>(mut v, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, msg_base, sf_snap, had_reply, was_probe, saved_consumed, move saved_request, saved_drag_request, move saved_input_request, saved_input_reply, saved_last_closed)
+    scope_rollback<Msg>(mut v, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, msg_base, sf_snap, sp_snap, had_reply, was_probe, saved_consumed, move saved_request, saved_drag_request, move saved_input_request, saved_input_reply, saved_last_closed)
 }
 
 /// Runs `body` against a child `View<Child>` backed by `v`'s own declaration and field buffers
@@ -1464,6 +1633,7 @@ pub fn View.scope<Msg, Child>(
     let saved_input_reply = v.input_reply
     let saved_last_closed = v.last_closed
     let sf_snap = scope_sf_enter(mut v)
+    let sp_snap = scope_sp_enter(mut v)
     let msg_base = v.msgs.len()
     let child = scope_enter<Msg, Child>(mut v, key, start_open, had_reply)
     let restored = false
@@ -1474,9 +1644,9 @@ pub fn View.scope<Msg, Child>(
             let restore_request = std.mem.replace(mut saved_request, .None)
             let restore_input = std.mem.replace(mut saved_input_request, .None)
             if !restored {
-                scope_restore_abort<Msg, Child>(mut v, mut child, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, start_open, start_scopes, saved_ord, msg_base, sf_snap, had_reply, entry_probe, saved_consumed, move restore_request, saved_drag_request, move restore_input, saved_input_reply, saved_last_closed)
+                scope_restore_abort<Msg, Child>(mut v, mut child, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, start_open, start_scopes, saved_ord, msg_base, sf_snap, sp_snap, had_reply, entry_probe, saved_consumed, move restore_request, saved_drag_request, move restore_input, saved_input_reply, saved_last_closed)
             } else {
-                scope_rollback<Msg>(mut v, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, msg_base, sf_snap, had_reply, was_probe, saved_consumed, move restore_request, saved_drag_request, move restore_input, saved_input_reply, saved_last_closed)
+                scope_rollback<Msg>(mut v, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, msg_base, sf_snap, sp_snap, had_reply, was_probe, saved_consumed, move restore_request, saved_drag_request, move restore_input, saved_input_reply, saved_last_closed)
             }
         }
     }
@@ -1491,6 +1661,7 @@ pub fn View.scope<Msg, Child>(
     let child_consumed = child.request_consumed
     let child_input_reply = child.input_reply
     let child_last_closed = child.last_closed
+    let child_probe_target_seen = child.probe_target_seen
     was_probe = entry_probe || child_consumed || child.request is .Some(_) || v.request is .Some(_) || child.drag_request is .Some(_) || v.drag_request is .Some(_)
         || child.input_request is .Some(_) || v.input_request is .Some(_)
     scope_restore_buffers<Msg, Child>(mut v, mut child, start_nodes, start_open, start_scopes, saved_ord, had_reply, false)
@@ -1529,10 +1700,12 @@ pub fn View.scope<Msg, Child>(
         }
     }
     scope_sf_commit(mut v, sf_snap)
+    scope_sp_commit(mut v)
     if !had_reply {
         v.request_consumed = saved_consumed || child_consumed
         v.input_reply = child_input_reply
     }
+    if !had_reply && child_probe_target_seen { v.probe_target_seen = true }
     if child_last_closed != ui.NO_NODE && child_last_closed.to_u64() >= start_nodes {
         v.last_closed = child_last_closed
     }
@@ -1647,20 +1820,36 @@ pub fn View.button_box<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: ui.Siz
     let _ = put_styled(mut v, key, .Button, w, h, 0.0, .Some(at), label, style)
 }
 
-/// Attaches a click message to the node declared last (for example immediately inside an open
-/// `row`/`col`/`stack`/`grid`/`list` trailing block, or right after a `rect`/`text`/`icon`),
-/// making it a pointer and keyboard-focusable control without wrapping an invisible `button_box`.
-/// Calling `on_click` again on the same node replaces its message in place. No-op when no node
-/// has been declared in the current `View.scope`, on a `Scroll` container, or on a text-field
-/// `Button` (which owns a field binding rather than a press message).
-/// Index of the last node declared in the current `View.scope`, or `.None` when none exists yet.
+/// Index of the target node in the current `View.scope`: the node most recently closed (container
+/// or leaf, including memo replays), or the innermost open container when nothing has closed inside
+/// it yet; `.None` when no node has been declared in the current `View.scope`.
 @inline(always)
 @budget(max_heap_allocs: 0)
 fn last_scoped_node<Msg>(v: ui.View<Msg>) -> Option<u32> {
-    let n = v.decl.len()
-    if n <= v.msg_floor { .None } else { .Some((n - 1u64).to_u32()) }
+    if v.last_closed != ui.NO_NODE {
+        let ix = v.last_closed.to_u64()
+        if ix >= v.msg_floor && ix < v.decl.len() {
+            return .Some(v.last_closed)
+        }
+    }
+    let depth = v.open.len()
+    if depth > 0u64 {
+        let top = v.open[depth - 1u64]
+        let ix = top.to_u64()
+        if ix >= v.msg_floor && ix < v.decl.len() {
+            return .Some(top)
+        }
+    }
+    .None
 }
 
+/// Attaches a click message to the current target node in `View.scope` — either immediately inside
+/// an open `row`/`col`/`stack`/`grid`/`list` block before its children, immediately after that
+/// container closes (including memoized `row_rev`/`col_rev` replays), or right after a leaf such
+/// as `rect`/`text`/`icon` — making it a pointer and keyboard-focusable control without wrapping an
+/// invisible `button_box`. Calling `on_click` again on the same node replaces its message in place.
+/// No-op when no node has been declared in the current `View.scope`, on a `Scroll` container, or on
+/// a text-field `Button` (which owns a field binding rather than a press message).
 pub fn View.on_click<Msg>(mut v: ui.View<Msg>, move msg: Msg) {
     let .Some(node) = last_scoped_node(v) else { return }
     let ix = node.to_u64()
@@ -1677,7 +1866,7 @@ pub fn View.on_click<Msg>(mut v: ui.View<Msg>, move msg: Msg) {
         }
     }
     v.decl.has_routes = true
-    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+    v.memo_edit(ix)
 }
 
 /// Lifecycle stage of a pointer drag gesture delivered to `View.on_drag`.
@@ -1728,9 +1917,10 @@ pub fn DragEvent.ratio_y(ev: ui.DragEvent) -> f32 {
     }
 }
 
-/// Attaches a continuous pointer-drag handler to the node declared last in the current `View.scope`
-/// (matching `View.on_click`: buttons, containers, rects, text, or icons; no-op on empty scopes,
-/// `Scroll` containers, or text-field buttons).
+/// Attaches a continuous pointer-drag handler to the current target node in `View.scope`
+/// (matching `View.on_click`: first inside an open container, right after a closed container, or
+/// right after a button, rect, text, or icon; no-op on empty scopes, `Scroll` containers, or
+/// text-field buttons).
 ///
 /// While pressed, `send` receives `Start`, `Move` (even outside the control), `End`, and `Cancel`
 /// events carrying logical coordinates and the control's presented rect at press time. Returning
@@ -1738,6 +1928,9 @@ pub fn DragEvent.ratio_y(ev: ui.DragEvent) -> f32 {
 /// dragged control suppresses its pointer click message (keyboard `Activate` still fires it).
 /// If called more than once on the same node, the first handler wins (unlike `View.on_click`).
 /// Pair drag-only nodes with `on_click` or `key` bindings for keyboard accessibility.
+/// During scratch drag probes, container `body` closures outside this target's ancestor path
+/// (or after the drag request is handled) are skipped; use explicit `open_*`/`end` when a probe
+/// must execute a side effect inside a sibling body.
 @inline
 pub fn View.on_drag<Msg>(mut v: ui.View<Msg>, send: |ui.DragEvent| -> Option<Msg>) {
     if ui.engine.mark_draggable_last(mut v) {
@@ -1773,25 +1966,27 @@ pub enum Reply<Msg> {
 pub enum InputKind {
     /// Pointer button pressed; `clicks` counts consecutive presses of the same button on the same node within 400 ms and 4 pt.
     Down { button: ui.Button, clicks: u32 }
-    /// Pointer moved over the node, or anywhere while this node holds pointer capture.
+    /// Pointer moved over the node or its child controls, or anywhere while this node holds pointer capture.
     Move
     /// Captured pointer button released.
     Up { button: ui.Button }
     /// Active pointer capture cancelled (for example window blur or `Input.Cancel`).
     Cancel
-    /// Pointer left this node while not holding pointer capture, or after a captured release outside the node.
+    /// Pointer left this subtree while uncaptured, or was released outside it after capture.
     Leave
     /// Wheel or trackpad scroll (`+dx` right, `+dy` down; `precise` is true for point-precise devices).
     Wheel { dx: f32, dy: f32, precise: bool }
     /// Two fingers spread or closed on a touchpad: `scale` is since the last one, over 1 when they spread.
     Pinch { scale: f32 }
     /// Key pressed while this node holds keyboard focus (`repeat` is true on OS auto-repeat).
+    /// Named keys (including `Space`, `Tab`, `Enter`, and `Backspace`) and shortcut chords arrive here rather than as `Text`.
     Key { key: ui.KeyIn, repeat: bool }
     /// Key released while this node holds keyboard focus.
     KeyUp { key: ui.KeyIn }
     /// Modifier key state changed while this node holds keyboard focus (inspect `mods`).
     Mods
     /// Committed UTF-8 text while this node holds keyboard focus (from `EV_TEXT` or `EV_COMMIT`).
+    /// Ordinary printable keys and IME commits arrive here; a plain space bar press arrives as `Key { key: .Space, .. }` instead (unless committed by an IME or dead-key sequence).
     Text { text: str }
     /// The clipboard's text, on the paste chord (Cmd+V, Ctrl+V on Linux) while this node holds
     /// keyboard focus. Delivered in place of the chord's `Key`; `text` is empty when the
@@ -1819,15 +2014,30 @@ pub struct InputEvent {
 }
 
 /// Attaches a raw input handler to the node just closed in the current `View.scope`, containers
-/// included (unlike `View.on_click` and `View.on_drag`, which target the last declared descendant).
+/// included (unlike `View.on_click` and `View.on_drag`, calling `on_input` inside an open container
+/// before any child closes is a no-op).
 /// No-op before any node is closed in the current container or scope, or on `Scroll` containers
 /// (wrap a `scroll` in a `col` or `stack` to intercept its input).
 ///
+/// Uncaptured `Move` reaches the hit control and its enclosing handlers, innermost first.
+/// Buttons and drag handles keep their own visual hover and left-button actions.
 /// A `Down` returning `.Send` or `.Take` captures the pointer until `Up` or `Cancel` and moves
 /// keyboard focus to the node. Non-left presses never click or drag a control and go to the
-/// nearest node with `on_input`. Key order is `on_key`, then `on_input`, then `key`, then the
-/// toolkit's own keys. If called more than once on the same node, the first handler wins.
+/// nearest node with `on_input`. Key order is `on_key`, then non-`Hotkey` `on_input` (unless it
+/// returns `.Pass`), then eligible focused editable single-line field keys (see `View.key`), then
+/// `key`, then remaining toolkit defaults; named keys (including `KeyIn.Space` for a plain space
+/// bar press) and shortcut chords arrive as `InputKind.Key`, while printable characters and IME
+/// commits arrive as `InputKind.Text`. If called more than once on the same node, the first handler
+/// wins.
 /// End matches on `e.kind` with `_ => .Pass` so future variants stay source-compatible.
+/// During scratch input probes, container `body` closures outside this target's ancestor path
+/// (or after the request is answered) are skipped, and the target container's own `body` is
+/// skipped too since `on_input` attaches after closing. If that pruned pass misses a handler
+/// entirely, `Scene` automatically retries the probe once unpruned, but the retry only rescues
+/// an unanswered registration: it does not rescue a `v.node_count()` conditional that attaches
+/// a different `on_input` handler in each branch, even if the alternate returns `.Pass`.
+/// Select handlers using stable state or explicit `open_*`/`end` containers (or compute a
+/// descendant `Id` via `v.scope_id().child(...)` / `v.id_at(...)`).
 @inline
 pub fn View.on_input<Msg>(mut v: ui.View<Msg>, send: |move ui.InputEvent| -> ui.Reply<Msg>) {
     if ui.engine.mark_input_last(mut v) {
@@ -1881,7 +2091,7 @@ pub fn View.edit_cursor<Msg>(mut v: ui.View<Msg>, rect: ui.Rect) {
     let .Some(node) = last_scoped_node(v) else { return }
     v.decl.custom_edit = true
     v.memo_poisoned = true
-    v.decl.marks.push(ui.engine.Mark { node, edit_rect: .Some(rect), flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node, edit_rect: .Some(rect), flags: 0u8, value_at: 0u32, value_len: 0u32 })
     v.memo_edit(node.to_u64())
 }
 
@@ -1926,7 +2136,26 @@ pub struct FieldBinding {
     kind: ui.authority.FieldKind
     value_len: u32 = 0
     read_only: bool = false
+    pub input_owner: FieldBinding.InputOwner = .Scene
     editor: Option<EditorTarget> = .None
+    /// Scrollable top inset (pt) above a multiline field's resting text rect.
+    pub top_inset: f32 = 0.0
+    /// Vertical scroll offset (pt, >= 0) applied when the scene paints a multiline field.
+    pub scroll_y: f32 = 0.0
+    /// Dismiss the focused multiline platform editor on a downward swipe at scroll top.
+    pub swipe_dismiss: bool = false
+    /// Keep the caret visible (2 px margin) on user edits and stop on user vertical drag.
+    pub follow_caret: bool = false
+    /// Smooth unanimated docked IME height steps (0.5 < |step| <= 80 dp) while focused.
+    pub smooth_ime_step: bool = false
+}
+
+/// Whether a declared field is edited by `Scene` (`View.field` / `View.text_field`) or by a
+/// native platform editor (`View.platform_field`).
+@derive(Copy, Eq, Show)
+pub enum FieldBinding.InputOwner {
+    Scene
+    Platform
 }
 
 pub struct FieldRequest {
@@ -1956,26 +2185,40 @@ pub struct InputRequest {
     key: u64
     event: ui.InputEvent
     /// The node `key` and those it stood in when last shown, or none when it wasn't.
-    within: Vec<u64> = []
+    within: ui.Trail = ui.Trail {}
 }
 
-/// Returns `true` if `d.marks` marks `node` as draggable (O(log M) over preorder `d.marks`).
+@derive(Copy)
+priv enum MarkKind {
+    Draggable
+    InputHandler
+}
+
+/// Lower bound of `target` in preorder-sorted `d.marks`.
 @budget(max_heap_allocs: 0)
-fn is_draggable_node(d: ui.engine.Decl, node: u64) -> bool {
-    let n = d.marks.len()
-    if n == 0u64 || node > std.u32.MAX.to_u64() { return false }
-    let target = node.to_u32()
+priv fn mark_lower_bound(d: ui.engine.Decl, target: u32) -> u64 {
     let lo: u64 = 0u64
-    let hi: u64 = n
+    let hi: u64 = d.marks.len()
     loop {
-        if lo >= hi { break () }
+        if lo >= hi { break lo }
         let mid = lo + (hi - lo) / 2u64
         if d.marks[mid].node < target { lo = mid + 1u64 } else { hi = mid }
     }
-    let i = lo
+}
+
+@budget(max_heap_allocs: 0)
+priv fn has_node_mark(d: ui.engine.Decl, node: u64, kind: MarkKind) -> bool {
+    let n = d.marks.len()
+    if n == 0u64 || node > std.u32.MAX.to_u64() { return false }
+    let target = node.to_u32()
+    let i = mark_lower_bound(d, target)
     loop {
         if i >= n || d.marks[i].node != target { return false }
-        if d.marks[i].draggable { return true }
+        let matched = match kind {
+            .Draggable => d.marks[i].draggable
+            .InputHandler => d.marks[i].input_handler
+        }
+        if matched { return true }
         i = i + 1u64
     }
 }
@@ -2028,62 +2271,64 @@ fn is_keys_only(d: ui.engine.Decl, node: u64) -> bool {
     false
 }
 
+/// Returns `true` if `d.marks` marks `node` as draggable (O(log M) over preorder `d.marks`).
+@budget(max_heap_allocs: 0)
+fn is_draggable_node(d: ui.engine.Decl, node: u64) -> bool {
+    has_node_mark(d, node, .Draggable)
+}
+
 /// Returns `true` if `d.marks` marks `node` as an input handler (O(log M) over preorder `d.marks`).
 @budget(max_heap_allocs: 0)
 fn is_input_handler_node(d: ui.engine.Decl, node: u64) -> bool {
+    has_node_mark(d, node, .InputHandler)
+}
+
+/// Inserts `m` into `d.marks` preserving non-decreasing `node` preorder (O(1) fast path when
+/// appending at the back, keeping declaration order among marks on the same `node`).
+pub fn insert_mark_sorted(mut d: ui.engine.Decl, m: ui.engine.Mark) {
     let n = d.marks.len()
-    if n == 0u64 || node > std.u32.MAX.to_u64() { return false }
-    let target = node.to_u32()
+    if n == 0u64 || d.marks[n - 1u64].node <= m.node {
+        d.marks.push(m)
+        return
+    }
     let lo: u64 = 0u64
     let hi: u64 = n
     loop {
         if lo >= hi { break () }
         let mid = lo + (hi - lo) / 2u64
-        if d.marks[mid].node < target { lo = mid + 1u64 } else { hi = mid }
+        if d.marks[mid].node <= m.node { lo = mid + 1u64 } else { hi = mid }
     }
-    let i = lo
-    loop {
-        if i >= n || d.marks[i].node != target { return false }
-        if d.marks[i].input_handler { return true }
-        i = i + 1u64
-    }
+    d.marks.push(m)
+    if lo < n { d.marks.copy_within(lo + 1u64, lo, n - lo) }
+    d.marks[lo] = m
 }
 
-/// Marks the last scoped node in `v` draggable if eligible; returns `false` for empty scopes,
+/// Marks the target scoped node in `v` draggable if eligible; returns `false` for empty scopes,
 /// `Scroll` containers, and text-field buttons.
 pub fn mark_draggable_last<Msg>(mut v: ui.View<Msg>) -> bool {
-    let n = v.decl.len()
-    if n <= v.msg_floor { return false }
-    let ix = n - 1u64
-    let node = ix.to_u32()
+    let .Some(node) = ui.last_scoped_node(v) else { return false }
+    let ix = node.to_u64()
     let k = v.decl.kind[ix]
     if k is ui.engine.Kind.Scroll { return false }
     if k is ui.engine.Kind.Button && v.decl.msg[ix] is .None && ui.engine.field_flags(v.decl, ix).1 {
         return false
     }
-    let already = loop (j: u64 = v.decl.marks.len()) {
-        if j == 0u64 { break false }
-        let mk = v.decl.marks[j - 1u64]
-        if mk.node != node { break false }
-        if mk.draggable { break true }
-        continue(j - 1u64)
-    }
-    if !already {
-        v.decl.marks.push(ui.engine.Mark { node, draggable: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    if !has_node_mark(v.decl, ix, .Draggable) {
+        insert_mark_sorted(mut v.decl, ui.engine.Mark { node, draggable: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
     }
     v.decl.has_routes = true
-    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+    v.memo_edit(ix)
     true
 }
 
-/// Consumes `v.drag_request` if it targets the last node declared in `v`.
+/// Consumes `v.drag_request` if it targets the current scoped node in `v`.
 /// Sets `v.request_consumed = true` even when the caller returns `.None` so later `begin_memo`
 /// blocks in the same scratch probe draw skip mutating `MemoBook`.
 @budget(max_heap_allocs: 0)
 pub fn take_drag_event<Msg>(mut v: ui.View<Msg>) -> Option<ui.DragEvent> {
     let .Some(req) = v.drag_request else { return .None }
-    let n = v.decl.len()
-    if n <= v.msg_floor || v.decl.id[n - 1u64].bits != req.key { return .None }
+    let .Some(node) = ui.last_scoped_node(v) else { return .None }
+    if v.decl.id[node.to_u64()].bits != req.key { return .None }
     v.drag_request = .None
     v.request_consumed = true
     .Some(req.event)
@@ -2098,14 +2343,7 @@ pub fn mark_input_last<Msg>(mut v: ui.View<Msg>) -> bool {
     if ix < v.msg_floor || ix >= v.decl.len() { return false }
     if v.decl.kind[ix] is ui.engine.Kind.Scroll || v.decl.id[ix].is_none() { return false }
     let n = v.decl.marks.len()
-    let lo: u64 = 0u64
-    let hi: u64 = n
-    loop {
-        if lo >= hi { break () }
-        let mid = lo + (hi - lo) / 2u64
-        if v.decl.marks[mid].node < node { lo = mid + 1u64 } else { hi = mid }
-    }
-    let pos = lo
+    let pos = mark_lower_bound(v.decl, node)
     let already = false
     loop {
         if pos >= n || v.decl.marks[pos].node != node { break () }
@@ -2129,6 +2367,30 @@ pub fn mark_input_last<Msg>(mut v: ui.View<Msg>) -> bool {
     v.decl.has_routes = true
     v.memo_edit(ix)
     true
+}
+
+/// Internal hook called by `@inline` container helpers during a probe draw (`v.is_probe`).
+/// Returns `false` to skip the just-opened container's `body` when the probe is pruned and the
+/// request is already satisfied or the container is not on the target's ancestor trail.
+@budget(max_heap_allocs: 0)
+pub fn probe_enter<Msg>(v: ui.View<Msg>) -> bool {
+    match v.probe_prune {
+        .Off => true
+        .Satisfied => false
+        .Active => {
+            if v.request_consumed || v.reply is .Some(_) { return false }
+            let depth = v.open.len()
+            if depth == 0u64 { return true }
+            let node = v.open[depth - 1u64].to_u64()
+            if node >= v.decl.len() { return true }
+            let id = v.decl.id[node]
+            if id.is_none() { return true }
+            for i in 0u64..v.probe_trail.len() {
+                if v.probe_trail[i] == id { return true }
+            }
+            false
+        }
+    }
 }
 
 /// Consumes `v.input_request` if it targets the last closed node in `v`; sets
@@ -2503,12 +2765,21 @@ fn View.sync_simple_field_owners<Msg>(mut v: View<Msg>, a: ui.authority.ControlR
 
 priv fn declare_field_styled<Msg>(mut v: View<Msg>, key: str, label: str, w: Sizing, h: Sizing, font: Font, style_slot: u32, text: str,
     selection: ui.FieldSelection, rev: u64, kind: ui.authority.FieldKind, read_only: bool) {
+    declare_field_with_hint(
+        mut v, key, label, label, w, h, font, style_slot, text, selection, rev, kind, read_only,
+        .Scene,
+    )
+}
+
+priv fn declare_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str, hint: str, w: Sizing, h: Sizing, font: Font, style_slot: u32, text: str,
+    selection: ui.FieldSelection, rev: u64, kind: ui.authority.FieldKind, read_only: bool,
+    input_owner: ui.engine.FieldBinding.InputOwner) {
     v.decl.has_routes = true
     let id = scope_id(v).child(key)
-    // An empty editable field displays its label as placeholder text; read-only empties stay blank.
+    // An empty editable field displays its hint; read-only empties stay blank.
     // Branch directly around `put_id_styled` so a >23-byte heap `str` is borrowed instead of copied into a local.
     let node = if text.len == 0 && !read_only {
-        put_id_styled(mut v, id, .Button, w, h, 0.0, .None, label, font, style_slot)
+        put_id_styled(mut v, id, .Button, w, h, 0.0, .None, hint, font, style_slot)
     } else {
         put_id_styled(mut v, id, .Button, w, h, 0.0, .None, text, font, style_slot)
     }
@@ -2521,7 +2792,10 @@ priv fn declare_field_styled<Msg>(mut v: View<Msg>, key: str, label: str, w: Siz
         value_at: v.decl.text_at[node.to_u64()], value_len
     })
     let first_stop = v.field_stops.len().to_u32()
-    v.fields.push(ui.engine.FieldBinding { node, id, selection, text_rev: rev, kind, value_len, read_only, first_stop, stop_count: 0 })
+    v.fields.push(ui.engine.FieldBinding {
+        node, id, selection, text_rev: rev, kind, value_len, read_only, input_owner,
+        first_stop, stop_count: 0,
+    })
 }
 
 /// Flat `Copy` layout and styling descriptor passed to [[View.field]] and [[View.text_field]].
@@ -2535,6 +2809,16 @@ pub struct FieldSpec {
     /// Explicit font override; `.None` uses `style`'s font (or `ui.Font.body()` when unset).
     font: Option<ui.Font> = Option.None
     style: ui.StyleId = ui.StyleId.none()
+    /// Scrollable top inset (pt) above a multiline platform field's resting text rect.
+    pub top_inset: f32 = 0.0
+    /// Vertical scroll offset (pt, >= 0) applied when the scene paints a multiline platform field.
+    pub scroll_y: f32 = 0.0
+    /// Dismiss the focused multiline platform editor on a downward swipe at scroll top.
+    pub swipe_dismiss: bool = false
+    /// Keep the caret visible (2 px margin) on user edits and stop on user vertical drag.
+    pub follow_caret: bool = false
+    /// Smooth unanimated docked IME height steps (0.5 < |step| <= 80 dp) while focused.
+    pub smooth_ime_step: bool = false
 }
 
 @budget(max_heap_allocs: 0)
@@ -2545,6 +2829,33 @@ priv fn resolve_field_slot_font(d: ui.engine.Decl, spec: ui.FieldSpec) -> (u32, 
         .None => if slot.to_u64() < d.styles.len() { d.styles[slot.to_u64()].font } else { Font.body() }
     }
     (slot, font)
+}
+
+/// Declare a field whose platform editor owns input and selection.
+/// The scene still paints its text while it is not focused.
+pub fn View.platform_field<Msg>(mut v: View<Msg>, key: str, label: str, value: str,
+    selection: ui.FieldSelection, rev: u64, multiline: bool, spec: ui.FieldSpec) {
+    v.platform_field_with_hint(key, label, label, value, selection, rev, multiline, spec)
+}
+
+/// Keep the accessible field name separate from its empty-state example.
+pub fn View.platform_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str, hint: str, value: str,
+    selection: ui.FieldSelection, rev: u64, multiline: bool, spec: ui.FieldSpec) {
+    let (slot, font) = resolve_field_slot_font(v.decl, spec)
+    declare_field_with_hint(mut v, key, label, hint, spec.w, spec.h, font, slot, value, selection, rev,
+        if multiline { .MultiLine } else { .SingleLine }, false, .Platform)
+    if multiline && v.fields.len() > 0u64 {
+        let last = v.fields.len() - 1u64
+        if spec.top_inset > 0.0 && std.f32.is_finite(spec.top_inset) {
+            v.fields[last].top_inset = spec.top_inset
+        }
+        if spec.scroll_y > 0.0 && std.f32.is_finite(spec.scroll_y) {
+            v.fields[last].scroll_y = spec.scroll_y
+        }
+        v.fields[last].swipe_dismiss = spec.swipe_dismiss
+        v.fields[last].follow_caret = spec.follow_caret
+        v.fields[last].smooth_ime_step = spec.smooth_ime_step
+    }
 }
 
 priv fn text_field_declare<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec) -> Option<ui.FieldChange> {
@@ -2562,6 +2873,13 @@ priv fn text_field_declare<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.Te
 /// Declares a single-line text field bound to caller-owned `ui.TextField` `f`.
 /// Accepts bare `fn` pointers as well as inline and capturing closures. No function or message
 /// slot is retained in the field route.
+///
+/// While focused and editable, the field claims its typing, caret (including `Up` and `Down` on
+/// macOS), delete, select-all, paste, undo, redo, and selected-text copy/cut keys ahead of
+/// `View.key`, even inside the same modal or overlay. `Backspace` and `Delete` stay claimed when
+/// the field is empty so holding them cannot spill into a window-level `View.key`. Attach
+/// `v.on_key` right after `v.text_field` to override a key (for example, `.Up`/`.Down` in a
+/// picker, or `v.on_key(.Backspace, ui.Mods {}, msg)` when the value is empty).
 @inline
 pub fn View.text_field<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec, send: |move ui.FieldChange| -> Msg) {
     let emitted = text_field_declare(mut v, key, label, f, spec)
@@ -2570,11 +2888,14 @@ pub fn View.text_field<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextFi
 
 priv fn take_field_change<Msg>(mut v: View<Msg>, f: ui.TextField) -> Option<ui.FieldChange> {
     if v.request is .Some(request) {
-        if !f.read_only && request.route.target.owner.key == v.last_id().bits
-            && request.route.kind is .SingleLine && f.accepts(request.route.text_rev, request.change) {
-            let pending = move v.request
-            v.request = .None
-            if pending is .Some(item) { return .Some(move item.change) }
+        if request.route.target.owner.key == v.last_id().bits {
+            v.probe_target_seen = true
+            if !f.read_only
+                && request.route.kind is .SingleLine && f.accepts(request.route.text_rev, request.change) {
+                let pending = move v.request
+                v.request = .None
+                if pending is .Some(item) { return .Some(move item.change) }
+            }
         }
     }
     .None
@@ -2662,18 +2983,30 @@ pub fn View.field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec:
     if emitted is .Some(next) { v.reply = .Some(send(move next)) }
 }
 
-/// The identity of the last declaration, for linking its paint-only affordances.
+/// The identity of the last declaration emitted in this pass (during a pruned scratch probe
+/// skipped closure-container bodies emit only their opening node), for linking its paint-only
+/// affordances; across a closed populated container compute descendant `Id`s via
+/// `v.scope_id().child(...)` / `v.id_at(...)` or use `open_*`/`end`.
+/// The identity of the node a following `on_input`/`on_click` attaches to: the node closed last
+/// in the current scope, or the innermost open container when nothing has closed inside it yet.
+@budget(max_heap_allocs: 0)
+pub fn View.target_id<Msg>(v: ui.View<Msg>) -> ui.Id {
+    let .Some(ix) = last_scoped_node(v) else { return ui.NO_KEY }
+    v.decl.id[ix.to_u64()]
+}
+
 @budget(max_heap_allocs: 0)
 pub fn View.last_id<Msg>(v: ui.View<Msg>) -> ui.Id {
     if v.decl.len() == 0 { ui.Id.none() } else { v.decl.id[v.decl.len() - 1] }
 }
 
-/// Tags the node declared last as a shared element: when another node takes `tag` in a later
-/// frame, it grows out of this one's rect instead of fading in, and this one leaves no ghost.
+/// Tags the target node in the current scope (open container, just-closed container, or leaf)
+/// as a shared element: when another node takes `tag` in a later frame, it grows out of this one's
+/// rect instead of fading in, and this one leaves no ghost.
 pub fn View.shared<Msg>(mut v: ui.View<Msg>, tag: str) {
     let .Some(node) = last_scoped_node(v) else { return }
     v.decl.shares.push(ui.engine.Share { node, tag: ui.key(tag) })
-    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+    v.memo_edit(node.to_u64())
 }
 
 /// `shared`, for one that flies over the window: until it's there it's drawn on the overlay layer,
@@ -2718,6 +3051,10 @@ pub fn View.style<Msg>(mut v: ui.View<Msg>, s: ui.Style) -> ui.StyleId {
         pad
         radius: ui.nonneg_f32(s.radius)
         border_w: ui.nonneg_f32(s.border_w)
+        scale: ui.nonneg_f32(s.scale)
+        rotation: if std.f32.is_finite(s.rotation) { s.rotation } else { 0.0 }
+        anchor_x: ui.clamp01(s.anchor_x)
+        anchor_y: ui.clamp01(s.anchor_y)
         opacity: ui.clamp01(s.opacity)
         hover_opacity: match s.hover_opacity { .Some(a) => .Some(ui.clamp01(a)), .None => .None }
         pressed_opacity: match s.pressed_opacity { .Some(a) => .Some(ui.clamp01(a)), .None => .None }
@@ -2748,25 +3085,45 @@ pub fn View.lookup_style<Msg>(v: ui.View<Msg>, id: ui.StyleId) -> ui.Style {
 /// midway would slide it twice.
 ///
 /// ```blood
-/// let open = v.spring("sidebar", if s.sidebar { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+/// let open = v.spring("sidebar", if s.sidebar { 1.0 } else { 0.0 }, motion.SETTLE)
 /// ```
-pub fn View.spring<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.motion.Token) -> f32 {
+pub fn View.spring<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: motion.Token) -> f32 {
     // A memo would hold the number still.
     v.memo.recording = .None
     v.memo_poisoned = true
     v.springs.at(scope_id(v).child(name), target, token, v.now_ns)
 }
 
-/// Interpolate the fixed width and/or height of the last node before placement.
-/// Fill and Hug remain constraints. Use the style's transition, or REFLOW by default.
+/// Interpolate the fixed width and/or height of the target node (open container, just-closed
+/// container, or leaf) before placement. Fill and Hug remain constraints. Use the style's
+/// transition, or REFLOW by default.
 @budget(max_heap_allocs: 0)
 pub fn View.spring_size<Msg>(mut v: View<Msg>) {
     let .Some(node) = last_scoped_node(v) else { return }
     let n = v.decl.sprung.len()
-    if n == 0 || v.decl.sprung[n - 1] != node {
+    if n == 0u64 || v.decl.sprung[n - 1u64] < node {
         v.decl.sprung.push(node)
-        v.edit_gen = v.edit_gen.wrapping_add(1u64)
+        v.memo_edit(node.to_u64())
+        return
     }
+    if v.decl.sprung[n - 1u64] == node { return }
+    let lo: u64 = 0u64
+    let hi: u64 = n
+    loop {
+        if lo >= hi { break () }
+        let mid = lo + (hi - lo) / 2u64
+        if v.decl.sprung[mid] < node { lo = mid + 1u64 } else { hi = mid }
+    }
+    if lo < n && v.decl.sprung[lo] == node { return }
+    v.decl.sprung.push(node)
+    let k = n
+    loop {
+        if k <= lo { break () }
+        v.decl.sprung[k] = v.decl.sprung[k - 1u64]
+        k = k - 1u64
+    }
+    v.decl.sprung[lo] = node
+    v.memo_edit(node.to_u64())
 }
 
 pub fn View.spacer<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing) {
@@ -2894,6 +3251,9 @@ pub fn canvas_finish(mut d: ui.engine.Decl, node: u32, from: u32, c: ui.canvas.C
 /// drift, accumulated clip, opacity (`shown.alpha`), and `Style.overlay` into `Shown.live` and
 /// `encode_gpu` translates them to `shown.presented[node]`, allocating nothing warm. A stroke
 /// whose style has a `Drift` sets `Rec.drifts` so subsequent `Paint` frames re-evaluate it with no `draw`.
+/// One canvas holds at most `ui.canvas.CTX_STROKES` (256) strokes and `ui.canvas.CTX_TRIS` (128)
+/// triangles; extras are not drawn, increment `Rec.dropped`, and are flagged by `ui.lint_layout`.
+/// Split larger drawings across canvases or use `View.tris` for larger triangle meshes.
 @inline
 pub fn View.canvas<Msg>(
     mut v: ui.View<Msg>,
@@ -3010,10 +3370,16 @@ pub fn View.system_symbol_styled<Msg>(mut v: ui.View<Msg>, key: str, symbol: str
 
 
 
-/// Sends `msg` when `key` is pressed with exactly `mods` held. Bindings are matched before the
-/// window's own keys (Tab moves focus, Enter or Space presses, Left and Right move the caret).
-/// Window/scope shortcuts are gated by active modal barriers, prefer the topmost overlay over
-/// base bindings, and lose to a matching `View.on_key` binding on the currently focused node.
+/// Sends `msg` when `key` is pressed with exactly `mods` held. Key order is matching `View.on_key`
+/// on the focused node, then non-`Hotkey` `View.on_input` (unless it returns `.Pass`), then an
+/// admitted, unoccluded, focused scene-edited single-line field's typing and editing keys (not
+/// behind a full-viewport modal, and excluding `View.platform_field`), then `View.key`, then the
+/// remaining toolkit defaults (`Tab` focus traversal, `Enter` or `Space` button activation,
+/// `Escape` selection collapse, and caret keys on non-editable text). Claimed field keys are
+/// unmodified or shifted `Space` and non-function-key `Char`, `ui.edit_key` move, delete,
+/// select-all, paste, undo, and redo, copy and cut when text is selected, and `Up`/`Down` on
+/// macOS; empty-selection copy and cut fall through to `View.key`. Window/scope shortcuts are
+/// gated by active modal barriers and prefer the topmost overlay over base bindings.
 /// Scoped shortcuts whose enclosing scope node is fully covered by a non-enclosing active modal
 /// backdrop in front of it (when the scope node has positive presented bounds) are gated by that
 /// backdrop, while window-wide modal key isolation (including enclosing ancestor
@@ -3030,8 +3396,8 @@ pub fn View.key<Msg>(mut v: ui.View<Msg>, key: ui.KeyIn, mods: ui.Mods, move msg
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
 }
 
-/// Attaches a focus-owned key binding to the last declared node in the current scope (for a
-/// closed non-empty container, that is its last declared descendant, not the container itself).
+/// Attaches a focus-owned key binding to the target node in the current scope (open container
+/// before children, just-closed container, or leaf).
 /// Fires only when that node currently holds keyboard focus (`Scene` focus) and is not disabled
 /// or blocked behind an active modal backdrop, taking precedence over window shortcuts
 /// (`View.key`) and the window's default editing keys. The focused node must also have finite
@@ -3055,6 +3421,19 @@ pub fn View.on_key<Msg>(mut v: ui.View<Msg>, key: ui.KeyIn, mods: ui.Mods, move 
 
 namespace ui.engine
 
+/// Payload kind for `Mark.extra` (0 is the node's semantic value from `View.describe`).
+pub const MARK_RADIO: u8 = 1u8
+pub const MARK_IMAGE: u8 = 2u8
+pub const MARK_LIVE_POLITE: u8 = 3u8
+pub const MARK_CLICK_LABEL: u8 = 4u8
+pub const MARK_RANGE: u8 = 5u8
+pub const MARK_RANGE_ADJ: u8 = 6u8
+pub const MARK_SLIDER: u8 = 7u8
+pub const MARK_TRAVERSAL: u8 = 8u8
+pub const MARK_FOCUS_REQ: u8 = 9u8
+pub const MARK_PANE_TITLE: u8 = 10u8
+pub const MARK_LOCALE: u8 = 11u8
+
 /// What `View.describe` said about node `node`: its flags, and a value of `value_len` bytes
 /// of `Decl.bytes` from `value_at`.
 @derive(Copy, Eq)
@@ -3062,6 +3441,7 @@ pub struct Mark {
     node: u32
     is_switch: bool = false
     is_dialog: bool = false
+    is_heading: bool = false
     multiline_field: bool = false
     field_label: Option<(u32, u32)> = Option.None
     /// `View.name`: the node's accessible name, bytes of `Decl.bytes`, in place of its own text.
@@ -3076,6 +3456,7 @@ pub struct Mark {
     keys_only: bool = false
     draggable: bool = false
     input_handler: bool = false
+    pub extra: u8 = 0u8
     edit_rect: Option<ui.Rect> = .None
     /// `View.part` and `View.traits`.
     part: ui.Part = .Plain
@@ -3086,26 +3467,39 @@ pub struct Mark {
     flags: u8
     value_at: u32
     value_len: u32
+    pub aux0: u32 = 0u32
+    pub aux1: u32 = 0u32
+    pub aux2: u32 = 0u32
 }
 
 namespace ui
 
-/// Omit the last node and its paint-only subtree from accessibility hit testing and
-/// `lint_layout` pill-padding and sibling-overlap checks.
+/// Omit the target node (open container, just-closed container, or leaf) and its paint-only
+/// subtree from accessibility hit testing and `lint_layout` pill-padding and sibling-overlap checks.
 /// Use for ornaments over a control that already owns the name and action.
 pub fn View.decorative<Msg>(mut v: ui.View<Msg>) {
     let .Some(node) = last_scoped_node(v) else { return }
-    v.decl.marks.push(ui.engine.Mark {
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
         node, decorative: true, flags: 0u8, value_at: 0u32, value_len: 0u32
     })
-    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+    v.memo_edit(node.to_u64())
+}
+
+/// Mark the preceding text as a screen reader heading without changing its style.
+pub fn View.describe_heading<Msg>(mut v: ui.View<Msg>) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    if !(v.decl.kind[node.to_u64()] is ui.engine.Kind.Text) { return }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, is_heading: true, flags: 0u8, value_at: 0u32, value_len: 0u32
+    })
+    v.memo_edit(node.to_u64())
 }
 
 /// Leaves the node declared last out of the Tab order: a row that passes a press on to the switch
 /// in it, or an option of a list whose field keeps the keyboard. It is still pressed as before.
 pub fn View.pointer_only<Msg>(mut v: ui.View<Msg>) {
     let .Some(node) = last_scoped_node(v) else { return }
-    v.decl.marks.push(ui.engine.Mark {
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
         node, pointer_only: true, flags: 0u8, value_at: 0u32, value_len: 0u32
     })
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
@@ -3115,7 +3509,7 @@ pub fn View.pointer_only<Msg>(mut v: ui.View<Msg>) {
 /// presses: a link in a text whose page takes every press, drag and move itself.
 pub fn View.keys_only<Msg>(mut v: ui.View<Msg>) {
     let .Some(node) = last_scoped_node(v) else { return }
-    v.decl.marks.push(ui.engine.Mark {
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
         node, keys_only: true, flags: 0u8, value_at: 0u32, value_len: 0u32
     })
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
@@ -3129,7 +3523,7 @@ pub fn View.name<Msg>(mut v: ui.View<Msg>, name: str) {
     if name.is_empty() { return }
     let at = v.decl.bytes.len().to_u32()
     std.buf.push_str(mut v.decl.bytes.items, name)
-    v.decl.marks.push(ui.engine.Mark {
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
         node, name: .Some((at, name.len().to_u32())), flags: 0u8, value_at: 0u32, value_len: 0u32
     })
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
@@ -3140,7 +3534,7 @@ pub fn View.name<Msg>(mut v: ui.View<Msg>, name: str) {
 pub fn View.position<Msg>(mut v: ui.View<Msg>, pos: u64, of: u64) {
     let .Some(node) = last_scoped_node(v) else { return }
     if pos == 0u64 || of == 0u64 { return }
-    v.decl.marks.push(ui.engine.Mark {
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
         node, pos: pos.to_u32(), of: of.to_u32(), flags: 0u8, value_at: 0u32, value_len: 0u32
     })
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
@@ -3151,19 +3545,120 @@ pub fn View.describe_switch<Msg>(mut v: ui.View<Msg>, checked: bool) {
     let .Some(node) = last_scoped_node(v) else { return }
     // A button, or a control drawn from several nodes that `on_click` made one.
     if !(v.decl.kind[node.to_u64()] is ui.engine.Kind.Button) && v.decl.msg[node.to_u64()] is .None { return }
-    v.decl.marks.push(ui.engine.Mark {
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
         node, is_switch: true, flags: if checked { ui.CHECKED } else { 0u8 },
         value_at: 0u32, value_len: 0u32
     })
-    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+    v.memo_edit(node.to_u64())
+}
+
+/// Mark the target control as a radio button with its checked state.
+pub fn View.describe_radio<Msg>(mut v: ui.View<Msg>, checked: bool) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, extra: ui.engine.MARK_RADIO, flags: if checked { ui.CHECKED } else { 0u8 },
+        value_at: 0u32, value_len: 0u32
+    })
+    v.memo_edit(node.to_u64())
+}
+
+/// Mark the target node as an image with an accessible label (empty keeps its existing label).
+pub fn View.describe_image<Msg>(mut v: ui.View<Msg>, label: str) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    let at = v.decl.bytes.len().to_u32()
+    if label.len() > 0u64 { std.buf.push_str(mut v.decl.bytes.items, label) }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, extra: ui.engine.MARK_IMAGE, flags: 0u8, value_at: at, value_len: label.len().to_u32()
+    })
+    v.memo_edit(node.to_u64())
+}
+
+/// Mark the target node as a polite accessibility live region.
+pub fn View.describe_live_polite<Msg>(mut v: ui.View<Msg>) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, extra: ui.engine.MARK_LIVE_POLITE, flags: 0u8, value_at: 0u32, value_len: 0u32
+    })
+    v.memo_edit(node.to_u64())
+}
+
+/// Set a custom screen-reader label for the target node's click action.
+pub fn View.describe_click_label<Msg>(mut v: ui.View<Msg>, label: str) {
+    if label.len() == 0u64 { return }
+    let .Some(node) = last_scoped_node(v) else { return }
+    let at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, label)
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, extra: ui.engine.MARK_CLICK_LABEL, flags: 0u8, value_at: at, value_len: label.len().to_u32()
+    })
+    v.memo_edit(node.to_u64())
+}
+
+/// Attach a floating-point range (`current` in `min..=max`) to the target node.
+/// Set `adjustable` to expose step/set-progress actions, and `slider` for a seek-bar role.
+pub fn View.describe_range<Msg>(mut v: ui.View<Msg>, current: f32, min: f32, max: f32, adjustable: bool = false, slider: bool = false) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    let extra = if slider { ui.engine.MARK_SLIDER } else if adjustable { ui.engine.MARK_RANGE_ADJ } else { ui.engine.MARK_RANGE }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, extra, flags: 0u8, value_at: 0u32, value_len: 0u32,
+        aux0: std.f32.to_bits(current), aux1: std.f32.to_bits(min), aux2: std.f32.to_bits(max),
+    })
+    v.memo_edit(node.to_u64())
+}
+
+/// Set the target node's (and, for a container, its subtree's) screen-reader traversal index.
+pub fn View.describe_traversal<Msg>(mut v: ui.View<Msg>, index: i32) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    let biased: u32 = if index >= 0 { 0x80000000u32 + index.to_u32() } else { 0x7fffffffu32 - (-(index + 1)).to_u32() }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, extra: ui.engine.MARK_TRAVERSAL, flags: 0u8, value_at: 0u32, value_len: 0u32,
+        aux0: biased ^ 0x80000000u32,
+    })
+    v.memo_edit(node.to_u64())
+}
+
+/// Request screen-reader focus on the target node (or its first emitted descendant) once per
+/// non-zero `seq` token, without moving keyboard focus or drawing a focus ring.
+pub fn View.request_a11y_focus<Msg>(mut v: ui.View<Msg>, seq: u64) {
+    if seq == 0u64 { return }
+    let .Some(node) = last_scoped_node(v) else { return }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, extra: ui.engine.MARK_FOCUS_REQ, flags: 0u8, value_at: 0u32, value_len: 0u32,
+        aux0: (seq & 0xffffffffu64).to_u32(), aux1: (seq >> 32u64).to_u32(),
+    })
+    v.memo_edit(node.to_u64())
+}
+
+/// Set an accessibility pane title on the target container (announced when the pane appears or disappears).
+pub fn View.describe_pane_title<Msg>(mut v: ui.View<Msg>, title: str) {
+    if title.len() == 0u64 { return }
+    let .Some(node) = last_scoped_node(v) else { return }
+    let at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, title)
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, extra: ui.engine.MARK_PANE_TITLE, flags: 0u8, value_at: at, value_len: title.len().to_u32()
+    })
+    v.memo_edit(node.to_u64())
+}
+
+/// Tag the target node's spoken label with a BCP-47 language tag so screen readers pick that locale's voice.
+pub fn View.describe_locale<Msg>(mut v: ui.View<Msg>, bcp47: str) {
+    if bcp47.len() == 0u64 { return }
+    let .Some(node) = last_scoped_node(v) else { return }
+    let at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, bcp47)
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, extra: ui.engine.MARK_LOCALE, flags: 0u8, value_at: at, value_len: bcp47.len().to_u32()
+    })
+    v.memo_edit(node.to_u64())
 }
 
 priv fn push_describe_mark<Msg>(mut v: ui.View<Msg>, node: u32, flags: u8, value_at: u32, value_len: u32) {
-    v.decl.marks.push(ui.engine.Mark { node, flags, value_at, value_len })
-    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node, flags, value_at, value_len })
+    v.memo_edit(node.to_u64())
 }
 
-/// Tells a screen reader more about the node declared last: its `flags` (`CHECKED`,
+/// Tells a screen reader more about the target node (open container, just-closed container, or leaf): its `flags` (`CHECKED`,
 /// `EXPANDED`, `SELECTED`, `DISABLED`, `SELECTABLE`, `READ_ONLY`) and its `value`, such as a field's text.
 /// Appends `value` in a single bulk copy into `Decl.bytes`.
 pub fn View.describe<Msg>(mut v: ui.View<Msg>, flags: u8, value: str) {

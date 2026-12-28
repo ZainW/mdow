@@ -104,7 +104,7 @@ pub fn View.heard<Msg>(v: ui.View<Msg>) -> bool { v.listened }
 
 priv fn push_part_mark<Msg>(mut v: ui.View<Msg>, part: ui.Part, level: u64, traits: u16) {
     let .Some(node) = last_scoped_node(v) else { return }
-    v.decl.marks.push(ui.engine.Mark {
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
         node, part, level: std.num.min<u64>(level, 255).to_u8(), traits, flags: 0u8, value_at: 0u32, value_len: 0u32
     })
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
@@ -118,7 +118,7 @@ pub fn View.traits<Msg>(mut v: ui.View<Msg>, traits: u16) { if traits != 0 { pus
 
 priv fn push_fact<Msg>(mut v: ui.View<Msg>, fact: ui.Fact, at: u64) {
     let .Some(node) = last_scoped_node(v) else { return }
-    v.decl.marks.push(ui.engine.Mark {
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
         node, fact, flags: 0u8, value_at: at.to_u32(), value_len: (v.decl.bytes.len() - at).to_u32()
     })
     v.edit_gen = v.edit_gen.wrapping_add(1u64)

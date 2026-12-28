@@ -45,13 +45,13 @@ static void ui_measure_open(void);
 #include "shaders_spirv.h"
 #include "../ui_clips.h"
 
-#define MAX_QUADS       4096u
-#define MAX_TRIS        4096u
-#define MAX_STROKES     4096u
+#define INITIAL_QUADS   4096u
+#define INITIAL_TRIS    4096u
+#define INITIAL_STROKES 4096u
 #define MAX_GLYPHS      32768u
 #define MAX_CLIPS       16384u
 _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
-#define MAX_IMAGE_INSTS 1024u
+#define INITIAL_IMAGE_INSTS 1024u
 // Image ids are 1..MAX_IMAGES; 0 names none.
 #define MAX_IMAGES      256u
 #define MAX_IMAGE_DIM   16384u
@@ -157,6 +157,11 @@ struct UiGpu {
     StrokeInst         *strokes;
     ImageInst          *imgs;
     uint32_t            icon_run_prefix;
+    uint32_t            quad_cap, tri_cap, stroke_cap, image_cap;
+    uint32_t            max_dim, max_buffer;
+    uint64_t            max_storage;
+    WGPUCompositeAlphaMode panel_alpha_mode;
+    bool                theme_light;
     Draw               *draws;
     uint32_t            draw_n, draw_cap;
     bool                draws_lost;
@@ -347,7 +352,7 @@ static WGPUTextureFormat srgb_of(WGPUTextureFormat f) {
 
 // Picks the swapchain format (an sRGB one, or an 8-bit one drawn through an sRGB view of it) and
 // an opaque alpha mode, before any pipeline is made for that format.
-static void choose_surface_format(UiGpu *g) {
+static void choose_surface_format(UiGpu *g, UiSurfaceKind kind) {
     WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
     if (wgpuSurfaceGetCapabilities(g->surface, g->adapter, &caps) != WGPUStatus_Success) return;
     WGPUTextureFormat pick = WGPUTextureFormat_Undefined;
@@ -363,8 +368,16 @@ static void choose_surface_format(UiGpu *g) {
         g->view_fmt = srgb_of(pick);
     }
     g->alpha_mode = WGPUCompositeAlphaMode_Auto;
+    g->panel_alpha_mode = WGPUCompositeAlphaMode_Auto;
     for (size_t i = 0; i < caps.alphaModeCount; i++) {
-        if (caps.alphaModes[i] == WGPUCompositeAlphaMode_Opaque) { g->alpha_mode = WGPUCompositeAlphaMode_Opaque; break; }
+        WGPUCompositeAlphaMode mode = caps.alphaModes[i];
+        if (mode == WGPUCompositeAlphaMode_Opaque) g->alpha_mode = mode;
+        if (mode == WGPUCompositeAlphaMode_Premultiplied) {
+            g->panel_alpha_mode = mode;
+        } else if (kind == UI_SURFACE_XCB && mode == WGPUCompositeAlphaMode_Inherit &&
+                   g->panel_alpha_mode == WGPUCompositeAlphaMode_Auto) {
+            g->panel_alpha_mode = mode;
+        }
     }
     wgpuSurfaceCapabilitiesFreeMembers(caps);
 }
@@ -379,14 +392,14 @@ bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx) {
     return true;
 }
 
-static uint32_t px_of(uint32_t pt, float scale) {
+static uint32_t px_of(uint32_t pt, float scale, uint32_t max_dim) {
     float px = roundf((float)pt * scale);
-    return !(px >= 1.0f) ? 1u : (px > (float)MAX_IMAGE_DIM ? MAX_IMAGE_DIM : (uint32_t)px);
+    return !(px >= 1.0f) ? 1u : (px > (float)max_dim ? max_dim : (uint32_t)px);
 }
 
 // Sizes the swapchain (windowed) or the offscreen target (headless) to the window in pixels.
 static bool configure_targets(UiGpu *g) {
-    uint32_t pw = px_of(g->width_pt, g->scale), ph = px_of(g->height_pt, g->scale);
+    uint32_t pw = px_of(g->width_pt, g->scale, g->max_dim), ph = px_of(g->height_pt, g->scale, g->max_dim);
     if (g->headless) {
         if (g->target_tex && g->px_w == pw && g->px_h == ph) return true;
         if (g->target_view) wgpuTextureViewRelease(g->target_view);
@@ -458,14 +471,42 @@ static bool make_pipelines(UiGpu *g) {
     return pipeline(g, DRAW_QUADS) && pipeline(g, DRAW_GLYPHS);
 }
 
+static WGPUBindGroup make_frame_group(UiGpu *g) {
+    WGPUBindGroupEntry be[10];
+    memset(be, 0, sizeof(be));
+    WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
+    for (uint32_t b = 0; b < 6; b++) {
+        be[b].binding = b;
+        be[b].buffer = bufs[b];
+        be[b].size = wgpuBufferGetSize(bufs[b]);
+    }
+    be[8].binding = 8; be[8].buffer = g->tri_buf; be[8].size = wgpuBufferGetSize(g->tri_buf);
+    be[6].binding = 6; be[6].textureView = g->atlas_view;
+    be[7].binding = 7; be[7].sampler = g->nearest;
+    be[9].binding = 9; be[9].textureView = g->color_view;
+    WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    bgd.layout = g->frame_bgl; bgd.entryCount = 10; bgd.entries = be;
+    return wgpuDeviceCreateBindGroup(g->device, &bgd);
+}
+
 static bool make_resources(UiGpu *g) {
+    WGPULimits lim = WGPU_LIMITS_INIT;
+    if (wgpuDeviceGetLimits(g->device, &lim) != WGPUStatus_Success) return false;
+    g->max_storage = lim.maxStorageBufferBindingSize < lim.maxBufferSize ? lim.maxStorageBufferBindingSize : lim.maxBufferSize;
+    g->max_buffer = lim.maxBufferSize;
+    g->max_dim = lim.maxTextureDimension2D;
+    if (g->max_dim < UI_ATLAS_DIM) return false;
+    g->quad_cap = INITIAL_QUADS;
+    g->tri_cap = INITIAL_TRIS;
+    g->stroke_cap = INITIAL_STROKES;
+    g->image_cap = INITIAL_IMAGE_INSTS;
     g->uni_buf = make_buffer(g, WGPUBufferUsage_Uniform, sizeof(Uniforms));
-    g->quad_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)MAX_QUADS * sizeof(QuadInst));
+    g->quad_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)g->quad_cap * sizeof(QuadInst));
     g->glyph_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)MAX_GLYPHS * sizeof(GlyphInst));
     g->clip_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)MAX_CLIPS * sizeof(ClipRect));
-    g->tri_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)MAX_TRIS * sizeof(TriInst));
-    g->stroke_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)MAX_STROKES * sizeof(StrokeInst));
-    g->image_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)MAX_IMAGE_INSTS * sizeof(ImageInst));
+    g->tri_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)g->tri_cap * sizeof(TriInst));
+    g->stroke_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)g->stroke_cap * sizeof(StrokeInst));
+    g->image_buf = make_buffer(g, WGPUBufferUsage_Storage, (uint64_t)g->image_cap * sizeof(ImageInst));
     if (!g->tri_buf || !g->uni_buf || !g->quad_buf || !g->glyph_buf || !g->clip_buf || !g->stroke_buf || !g->image_buf) return false;
 
     WGPUTextureDescriptor ad = WGPU_TEXTURE_DESCRIPTOR_INIT;
@@ -489,21 +530,7 @@ static bool make_resources(UiGpu *g) {
     g->linear = wgpuDeviceCreateSampler(g->device, &sd);
     if (!g->atlas_view || !g->color_view || !g->nearest || !g->linear) return false;
 
-    WGPUBindGroupEntry be[10];
-    memset(be, 0, sizeof(be));
-    WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
-    for (uint32_t b = 0; b < 6; b++) {
-        be[b].binding = b;
-        be[b].buffer = bufs[b];
-        be[b].size = wgpuBufferGetSize(bufs[b]);
-    }
-    be[8].binding = 8; be[8].buffer = g->tri_buf; be[8].size = wgpuBufferGetSize(g->tri_buf);
-    be[6].binding = 6; be[6].textureView = g->atlas_view;
-    be[7].binding = 7; be[7].sampler = g->nearest;
-    be[9].binding = 9; be[9].textureView = g->color_view;
-    WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    bgd.layout = g->frame_bgl; bgd.entryCount = 10; bgd.entries = be;
-    g->frame_bg = wgpuDeviceCreateBindGroup(g->device, &bgd);
+    g->frame_bg = make_frame_group(g);
     return g->frame_bg != NULL;
 }
 
@@ -511,11 +538,44 @@ static bool make_resources(UiGpu *g) {
 static bool make_lists(UiGpu *g) {
     if (g->text) ui_text_set_scale(g->text, g->scale);
     else g->text = ui_text_create(g->scale);
-    g->quads = calloc(MAX_QUADS, sizeof(QuadInst));
+    g->quads = calloc(g->quad_cap, sizeof(QuadInst));
     g->glyphs = calloc(MAX_GLYPHS, sizeof(GlyphInst));
     g->clips = calloc(MAX_CLIPS, sizeof(ClipRect));
-    g->imgs = calloc(MAX_IMAGE_INSTS, sizeof(ImageInst));
+    g->imgs = calloc(g->image_cap, sizeof(ImageInst));
     return g->text && g->quads && g->glyphs && g->clips && g->imgs;
+}
+
+// Doubles a frame's storage buffer until `need` instances fit. False when it cannot.
+static bool grow_storage(UiGpu *g, WGPUBuffer *buf, void **cpu, uint32_t *cap, uint64_t need, size_t stride) {
+    if (need <= *cap) return true;
+    uint64_t limit = g->max_storage / stride;
+    if (limit > UINT32_MAX) limit = UINT32_MAX;
+    uint64_t next = *cap;
+    while (next < need && next < limit) next *= 2u;
+    if (next > limit) next = limit;
+    if (next <= *cap) return false;
+    void *items = calloc((size_t)next, stride);
+    if (!items) return false;
+    WGPUBuffer grown = make_buffer(g, WGPUBufferUsage_Storage, next * stride);
+    if (!grown) { free(items); return false; }
+    WGPUBuffer old = *buf;
+    *buf = grown;
+    WGPUBindGroup group = make_frame_group(g);
+    if (!group) { *buf = old; wgpuBufferRelease(grown); free(items); return false; }
+    wgpuBindGroupRelease(g->frame_bg);
+    g->frame_bg = group;
+    wgpuBufferRelease(old);
+    free(*cpu);
+    *cpu = items;
+    *cap = (uint32_t)next;
+    return true;
+}
+
+static void reserve_frame(UiGpu *g, uint64_t quads, uint64_t tris, uint64_t strokes, uint64_t images) {
+    if (!grow_storage(g, &g->quad_buf, (void **)&g->quads, &g->quad_cap, quads, sizeof(QuadInst))) return;
+    if (!grow_storage(g, &g->tri_buf, (void **)&g->tris, &g->tri_cap, tris, sizeof(TriInst))) return;
+    if (!grow_storage(g, &g->stroke_buf, (void **)&g->strokes, &g->stroke_cap, strokes, sizeof(StrokeInst))) return;
+    (void)grow_storage(g, &g->image_buf, (void **)&g->imgs, &g->image_cap, images, sizeof(ImageInst));
 }
 
 // NVIDIA's Vulkan driver takes half a second to load and then finds no card, on a machine that has
@@ -661,7 +721,7 @@ static bool find_card(UiGpu *g, bool sure) {
     }
     if (!g->headless && !make_surface(g)) return false;
     if (!find_adapter(g)) return false;
-    if (!g->headless) choose_surface_format(g);
+    if (!g->headless) choose_surface_format(g, g->window.kind);
     return true;
 }
 
@@ -786,6 +846,13 @@ static UiGpu *new_gpu(void) {
     g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
     g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
     g->scale = 1.0f;
+    g->quad_cap = INITIAL_QUADS;
+    g->tri_cap = INITIAL_TRIS;
+    g->stroke_cap = INITIAL_STROKES;
+    g->image_cap = INITIAL_IMAGE_INSTS;
+    g->max_dim = MAX_IMAGE_DIM;
+    g->max_storage = 134217728ull;
+    g->max_buffer = 268435456ull;
     return g;
 }
 
@@ -900,6 +967,29 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
     return NULL;
 }
 
+void ui_gpu_enable_transparency(UiGpu *g) {
+    if (!g) return;
+    if (g->panel_alpha_mode != WGPUCompositeAlphaMode_Auto && g->alpha_mode != g->panel_alpha_mode) {
+        g->alpha_mode = g->panel_alpha_mode;
+        g->surface_ok = false;
+        g->kept.shown = false;
+    }
+}
+
+void ui_gpu_set_theme(UiGpu *g, bool light) {
+    if (!g) return;
+    g->theme_light = light;
+    g->kept.shown = false;
+}
+
+uint32_t ui_gpu_max_dim(const UiGpu *g) {
+    return g ? g->max_dim : UI_MAX_IMAGE_DIM;
+}
+
+void ui_gpu_retire_swapchain(UiGpu *g) {
+    if (g) g->surface_ok = false;
+}
+
 void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
     if (!g) return;
     uint32_t next_w = width_pt > 0 ? width_pt : g->width_pt;
@@ -947,7 +1037,7 @@ static uint32_t image_index(uint32_t id) {
 }
 
 uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
-    if (!g || !rgba || w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM) return 0;
+    if (!g || !rgba || w == 0 || h == 0 || w > g->max_dim || h > g->max_dim) return 0;
     if ((uint64_t)w * (uint64_t)h * 4u > len) return 0;
     g->kept.shown = false;
     // Pictures are the card's, and a frame with one waits for it anyway.
@@ -1233,9 +1323,14 @@ static bool prepare_frame(
     const ClipRect *clips, uint32_t clip_count,
     float sidebar_w_pt, Frame *frame
 ) {
-    ui_text_begin_frame(g->text);
+    bool fresh = ui_text_begin_frame(g->text);
     g->draw_n = 0u;
     g->draws_lost = false;
+    bool sidebar = isfinite(sidebar_w_pt) && sidebar_w_pt > 0.0f;
+    if (!g->warm && g->device) {
+        reserve_frame(g, (quads ? (uint64_t)quad_count : 0u) + (sidebar ? 1u : 0u),
+            tris ? tri_count : 0u, strokes ? stroke_count : 0u, images ? image_count : 0u);
+    }
 
     uint32_t base_mask[UI_BAND_MASK_WORDS] = { 0 };
     uint32_t ov_mask[UI_BAND_MASK_WORDS] = { 0 };
@@ -1259,7 +1354,7 @@ static bool prepare_frame(
     if (fb_cn > 0u) memcpy(g->clips, clips, (size_t)fb_cn * sizeof(ClipRect));
 
     uint32_t part_base_q = 0u, ov_q = 0u, base_q_max = 0u, ov_q_max = 0u;
-    uint32_t q_cap = (MAX_QUADS > qn) ? (MAX_QUADS - qn) : 0u;
+    uint32_t q_cap = (g->quad_cap > qn) ? (g->quad_cap - qn) : 0u;
     ui_partition_quads_banded(quads, quad_count, fb_cn, g->quads + qn, q_cap,
         &part_base_q, &base_q_max, prim_base_mask, &ov_q, &ov_q_max, prim_ov_mask);
     uint32_t base_q = qn + part_base_q;
@@ -1270,7 +1365,7 @@ static bool prepare_frame(
     if (ov_q_max > ov_max_band) ov_max_band = ov_q_max;
 
     uint32_t base_i = 0u, ov_i = 0u, base_i_max = 0u, ov_i_max = 0u;
-    ui_partition_images_banded(images, image_count, fb_cn, g->imgs, MAX_IMAGE_INSTS,
+    ui_partition_images_banded(images, image_count, fb_cn, g->imgs, g->image_cap,
         &base_i, &base_i_max, prim_base_mask, &ov_i, &ov_i_max, prim_ov_mask);
     uint32_t in_n = base_i + ov_i;
     ui_band_mask_or(base_mask, prim_base_mask);
@@ -1282,11 +1377,11 @@ static bool prepare_frame(
     // paint_live already emits base strokes before overlay strokes, each naming one of the frame's
     // clips, so when bands are also non-decreasing we upload directly; otherwise fall back to
     // ui_partition_strokes_banded into a lazily allocated split buffer.
-    uint32_t sn = strokes ? (stroke_count < MAX_STROKES ? stroke_count : MAX_STROKES) : 0u;
+    uint32_t sn = strokes ? (stroke_count < g->stroke_cap ? stroke_count : g->stroke_cap) : 0u;
     uint32_t base_s = 0u, ov_s = 0u, base_s_max = 0u, ov_s_max = 0u;
     bool strokes_sorted = true;
     if (sn > 0u) {
-        strokes_sorted = strokes_direct_banded(strokes, sn, stroke_count, MAX_STROKES, fb_cn,
+        strokes_sorted = strokes_direct_banded(strokes, sn, stroke_count, g->stroke_cap, fb_cn,
             &base_s, &base_s_max, prim_base_mask, &ov_s_max, prim_ov_mask);
         if (strokes_sorted) {
             ov_s = sn - base_s;
@@ -1295,9 +1390,9 @@ static bool prepare_frame(
             if (base_s_max > base_max_band) base_max_band = base_s_max;
             if (ov_s_max > ov_max_band) ov_max_band = ov_s_max;
         } else {
-            if (!g->strokes) g->strokes = calloc(MAX_STROKES, sizeof(StrokeInst));
+            if (!g->strokes) g->strokes = calloc(g->stroke_cap, sizeof(StrokeInst));
             if (g->strokes) {
-                ui_partition_strokes_banded(strokes, stroke_count, fb_cn, g->strokes, MAX_STROKES,
+                ui_partition_strokes_banded(strokes, stroke_count, fb_cn, g->strokes, g->stroke_cap,
                     &base_s, &base_s_max, prim_base_mask, &ov_s, &ov_s_max, prim_ov_mask);
                 sn = base_s + ov_s;
                 ui_band_mask_or(base_mask, prim_base_mask);
@@ -1314,9 +1409,9 @@ static bool prepare_frame(
 
     uint32_t tn = 0u, base_t = 0u, ov_t = 0u, base_t_max = 0u, ov_t_max = 0u;
     if (tris && tri_count > 0u) {
-        if (!g->tris) g->tris = calloc(MAX_TRIS, sizeof(TriInst));
+        if (!g->tris) g->tris = calloc(g->tri_cap, sizeof(TriInst));
         if (!g->tris) return false;
-        ui_partition_tris_banded(tris, tri_count, fb_cn, g->tris, MAX_TRIS,
+        ui_partition_tris_banded(tris, tri_count, fb_cn, g->tris, g->tri_cap,
             &base_t, &base_t_max, prim_base_mask, &ov_t, &ov_t_max, prim_ov_mask);
         tn = base_t + ov_t;
         ui_band_mask_or(base_mask, prim_base_mask);
@@ -1348,7 +1443,6 @@ static bool prepare_frame(
         ui_band_mask_or(ov_mask, ov_g_mask);
     }
 
-    uint32_t cn = fb_cn;
     uint32_t base_g_first[UI_MAX_DRAW_BAND + 1u];
     uint32_t base_g_count[UI_MAX_DRAW_BAND + 1u];
     uint32_t ov_g_first[UI_MAX_DRAW_BAND + 1u];
@@ -1357,25 +1451,29 @@ static bool prepare_frame(
     // priority; draw_layer emits the icon glyph ranges ahead of caller glyphs in each band.
     const TextRun *caller_runs = runs ? (runs + ic_prefix) : NULL;
     uint32_t caller_rn = run_count - ic_prefix;
-    uint32_t base_g = shape_layer_glyphs(g->text, caller_runs, caller_rn, text_bytes, text_len, false,
-        g->glyphs, 0u, g->clips, &cn, fb_cn, base_max_band, base_g_mask,
-        base_max_band ? base_g_first : NULL, base_max_band ? base_g_count : NULL);
-    uint32_t ov_g = shape_layer_glyphs(g->text, caller_runs, caller_rn, text_bytes, text_len, true,
-        g->glyphs, base_g, g->clips, &cn, fb_cn, ov_max_band, ov_g_mask,
-        ov_max_band ? ov_g_first : NULL, ov_max_band ? ov_g_count : NULL);
     uint32_t base_ig_first[UI_MAX_DRAW_BAND + 1u];
     uint32_t base_ig_count[UI_MAX_DRAW_BAND + 1u];
     uint32_t ov_ig_first[UI_MAX_DRAW_BAND + 1u];
     uint32_t ov_ig_count[UI_MAX_DRAW_BAND + 1u];
-    uint32_t base_ig = 0u, ov_ig = 0u;
-    if (ic_prefix > 0u && runs) {
-        base_ig = shape_layer_glyphs(g->text, runs, ic_prefix, text_bytes, text_len, false,
-            g->glyphs, base_g + ov_g, g->clips, &cn, fb_cn, base_max_band, base_ig_mask,
-            base_max_band ? base_ig_first : NULL, base_max_band ? base_ig_count : NULL);
-        ov_ig = shape_layer_glyphs(g->text, runs, ic_prefix, text_bytes, text_len, true,
-            g->glyphs, base_g + ov_g + base_ig, g->clips, &cn, fb_cn, ov_max_band, ov_ig_mask,
-            ov_max_band ? ov_ig_first : NULL, ov_max_band ? ov_ig_count : NULL);
-    }
+    uint32_t cn, base_g, ov_g, base_ig, ov_ig;
+    do {
+        cn = fb_cn;
+        base_g = shape_layer_glyphs(g->text, caller_runs, caller_rn, text_bytes, text_len, false,
+            g->glyphs, 0u, g->clips, &cn, fb_cn, base_max_band, base_g_mask,
+            base_max_band ? base_g_first : NULL, base_max_band ? base_g_count : NULL);
+        ov_g = shape_layer_glyphs(g->text, caller_runs, caller_rn, text_bytes, text_len, true,
+            g->glyphs, base_g, g->clips, &cn, fb_cn, ov_max_band, ov_g_mask,
+            ov_max_band ? ov_g_first : NULL, ov_max_band ? ov_g_count : NULL);
+        base_ig = ov_ig = 0u;
+        if (ic_prefix > 0u && runs) {
+            base_ig = shape_layer_glyphs(g->text, runs, ic_prefix, text_bytes, text_len, false,
+                g->glyphs, base_g + ov_g, g->clips, &cn, fb_cn, base_max_band, base_ig_mask,
+                base_max_band ? base_ig_first : NULL, base_max_band ? base_ig_count : NULL);
+            ov_ig = shape_layer_glyphs(g->text, runs, ic_prefix, text_bytes, text_len, true,
+                g->glyphs, base_g + ov_g + base_ig, g->clips, &cn, fb_cn, ov_max_band, ov_ig_mask,
+                ov_max_band ? ov_ig_first : NULL, ov_max_band ? ov_ig_count : NULL);
+        }
+    } while (!fresh && (fresh = ui_text_begin_frame(g->text)));
     *frame = (Frame){
         .quads = qn, .tris = tn, .images = in_n, .stroke_n = sn, .glyphs = base_g + ov_g + base_ig + ov_ig, .clips = cn,
         .strokes = strokes_sorted ? strokes : g->strokes,
@@ -1452,13 +1550,20 @@ static uint64_t draw_frame(UiGpu *g, const Frame *frame) {
     g->prev_clip_count = cn;
 
     // A window on screen gets the opaque backing the Mac window keeps behind its content (sRGB 22,
-    // 22, 24). An offscreen frame starts clear, as the Mac's does: what read_pixels and a saved PNG
-    // hold is what was drawn, with nothing behind it.
+    // 22, 24, or 236 in light theme). An offscreen frame starts clear, as the Mac's does: what
+    // read_pixels and a saved PNG hold is what was drawn, with nothing behind it.
+    bool transparent = g->alpha_mode == WGPUCompositeAlphaMode_Premultiplied ||
+                       g->alpha_mode == WGPUCompositeAlphaMode_Inherit;
+    WGPUColor clear_col = (transparent || g->post_next || (g->headless && !g->backed))
+        ? (WGPUColor){0}
+        : g->theme_light
+            ? (WGPUColor){ srgb_to_lin(236), srgb_to_lin(236), srgb_to_lin(236), 1.0 }
+            : (WGPUColor){ srgb_to_lin(22), srgb_to_lin(22), srgb_to_lin(24), 1.0 };
     WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     ca.view = view;
     ca.loadOp = WGPULoadOp_Clear;
     ca.storeOp = WGPUStoreOp_Store;
-    ca.clearValue = (g->post_next || (g->headless && !g->backed)) ? (WGPUColor){0} : (WGPUColor){ srgb_to_lin(22), srgb_to_lin(22), srgb_to_lin(24), 1.0 };
+    ca.clearValue = clear_col;
     WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
     rpd.colorAttachmentCount = 1;
     rpd.colorAttachments = &ca;
@@ -1560,7 +1665,7 @@ static Paint painting(UiGpu *g, const Frame *frame) {
     return (Paint){
         .draws = g->draws, .draw_n = g->draw_n, .quads = g->quads, .glyphs = g->glyphs,
         .clips = g->clips, .clip_n = frame->clips, .atlas = ui_text_atlas(g->text), .color = ui_text_color(g->text), .scale = g->scale,
-        .backing = { 22, 22, 24 }, .w = px_of(g->width_pt, g->scale), .h = px_of(g->height_pt, g->scale),
+        .backing = { g->theme_light ? 236 : 22, g->theme_light ? 236 : 22, g->theme_light ? 236 : 24 }, .w = px_of(g->width_pt, g->scale, g->max_dim), .h = px_of(g->height_pt, g->scale, g->max_dim),
     };
 }
 
@@ -2080,9 +2185,20 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
     return NULL;
 }
 
+uint32_t ui_gpu_max_dim(const UiGpu *g) {
+    (void)g;
+    return UI_MAX_IMAGE_DIM;
+}
+
+void ui_gpu_enable_transparency(UiGpu *g) { (void)g; }
+
+void ui_gpu_set_theme(UiGpu *g, bool light) { (void)g; (void)light; }
+
 void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
     (void)g; (void)width_pt; (void)height_pt; (void)scale;
 }
+
+void ui_gpu_retire_swapchain(UiGpu *g) { (void)g; }
 
 uint64_t ui_gpu_render_scene(
     UiGpu *g,
@@ -2193,18 +2309,88 @@ static uint64_t ui_measure_fnv1a(const uint8_t *bytes, size_t len) {
 
 #define MEASURE_WIDTH_CAP       1024u
 #define MEASURE_WIDTH_MAX_BYTES 96u
+_Static_assert((MEASURE_WIDTH_CAP & (MEASURE_WIDTH_CAP - 1u)) == 0u, "MEASURE_WIDTH_CAP must be power of two");
 
 typedef struct {
-    const UiText *owner;
-    uint64_t      hash;
-    float         width_pt;
-    uint32_t      px_q4;
-    uint16_t      size_milli;
-    uint8_t       face;
-    uint8_t       len;
-    bool          used;
-    uint8_t       bytes[MEASURE_WIDTH_MAX_BYTES];
+    uint64_t owner_id;
+    uint64_t hash;
+    float    width_pt;
+    uint32_t px_q4;
+    uint32_t scale_bits;
+    uint16_t size_milli;
+    uint8_t  face;
+    uint8_t  len;
+    bool     used;
+    // Set while stored for a registered user face of this window, so invalidation scans widths once.
+    const void *owner;
+    uint8_t  bytes[MEASURE_WIDTH_MAX_BYTES];
 } MeasureWidthEntry;
+
+static uint32_t ui_measure_scale_bits(float sc) {
+    uint32_t bits = 0u;
+    memcpy(&bits, &sc, sizeof(bits));
+    return bits;
+}
+
+static uint64_t ui_measure_width_hash(
+    uint64_t owner_id, const uint8_t *text, size_t text_len,
+    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint8_t face
+) {
+    uint64_t wh = ui_measure_fnv1a(text, text_len);
+    wh = (wh ^ (uint64_t)text_len) * 1099511628211uLL;
+    for (uint32_t b = 0u; b < 8u; b++) {
+        wh = (wh ^ ((owner_id >> (b * 8u)) & 0xFFuLL)) * 1099511628211uLL;
+    }
+    for (uint32_t b = 0u; b < 4u; b++) {
+        wh = (wh ^ (((uint64_t)px_q4 >> (b * 8u)) & 0xFFuLL)) * 1099511628211uLL;
+    }
+    for (uint32_t b = 0u; b < 4u; b++) {
+        wh = (wh ^ (((uint64_t)scale_bits >> (b * 8u)) & 0xFFuLL)) * 1099511628211uLL;
+    }
+    wh = (wh ^ (uint64_t)(size_milli & 0xFFu)) * 1099511628211uLL;
+    wh = (wh ^ (uint64_t)(size_milli >> 8u)) * 1099511628211uLL;
+    wh = (wh ^ (uint64_t)face) * 1099511628211uLL;
+    wh = (wh ^ (wh >> 30)) * 0xbf58476d1ce4e5b9uLL;
+    wh = (wh ^ (wh >> 27)) * 0x94d049bb133111ebuLL;
+    wh ^= wh >> 31;
+    return wh == 0uLL ? 1uLL : wh;
+}
+
+static uint32_t ui_measure_width_slot(uint64_t wh) {
+    return (uint32_t)(wh ^ (wh >> 32)) & (MEASURE_WIDTH_CAP - 1u);
+}
+
+static bool ui_measure_width_matches(
+    const MeasureWidthEntry *we, uint64_t owner_id, uint64_t wh,
+    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint8_t face,
+    const uint8_t *text, size_t text_len
+) {
+    if (text_len > MEASURE_WIDTH_MAX_BYTES || (!text && text_len > 0u)) return false;
+    return we->used && we->owner_id == owner_id && we->hash == wh &&
+           we->px_q4 == px_q4 && we->scale_bits == scale_bits &&
+           we->size_milli == size_milli && we->face == face &&
+           we->len == (uint8_t)text_len &&
+           (text_len == 0u || memcmp(we->bytes, text, text_len) == 0);
+}
+
+static void ui_measure_width_store(
+    MeasureWidthEntry *we, uint64_t owner_id, uint64_t wh, float width_pt,
+    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint8_t face,
+    const uint8_t *text, size_t text_len
+) {
+    if (text_len > MEASURE_WIDTH_MAX_BYTES || (!text && text_len > 0u)) return;
+    we->owner_id = owner_id;
+    we->hash = wh;
+    we->width_pt = width_pt;
+    we->px_q4 = px_q4;
+    we->scale_bits = scale_bits;
+    we->size_milli = size_milli;
+    we->face = face;
+    we->len = (uint8_t)text_len;
+    if (text_len > 0u) memcpy(we->bytes, text, text_len);
+    we->owner = NULL;
+    we->used = true;
+}
 
 #if UI_LINUX_MEASURE_DIRECT_HB
 UI_LINUX_DEP_LIB("harfbuzz");
@@ -2237,6 +2423,7 @@ const UiFaceStyle *ui_text_face_style(const UiText *t, uint32_t face);
 
 typedef struct {
     const UiText   *owner;
+    uint64_t        id;
     uint8_t         face;
     bool            used;
     MeasureFaceFile file;
@@ -2265,6 +2452,7 @@ typedef struct {
     MeasureRegFace    reg_faces[MEASURE_REG_CAP];
     MeasureSizedFont  fonts[MEASURE_FONT_CAP];
     uint64_t          clock;
+    uint64_t          next_reg_id;
     MeasureWidthEntry widths[MEASURE_WIDTH_CAP];
 } UiMeasureCtx;
 
@@ -2349,11 +2537,13 @@ static bool ui_measure_ensure_init_locked(void) {
     return true;
 }
 
+#if UI_LINUX_HAS_WGPU
 static void ui_measure_open(void) {
     pthread_mutex_lock(&g_measure_mu);
     (void)ui_measure_ensure_init_locked();
     pthread_mutex_unlock(&g_measure_mu);
 }
+#endif
 
 static const MeasureFaceFile *ui_measure_system_locked(uint32_t slot) {
     MeasureFaceFile *ff = &g_measure.sys_faces[slot];
@@ -2399,22 +2589,32 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, 
     return slot;
 }
 
+static const MeasureRegFace *ui_measure_find_reg_locked(const UiText *t, uint8_t face) {
+    for (uint32_t i = 0u; i < MEASURE_REG_CAP; i++) {
+        if (g_measure.reg_faces[i].used &&
+            g_measure.reg_faces[i].owner == t &&
+            g_measure.reg_faces[i].face == face) {
+            return &g_measure.reg_faces[i];
+        }
+    }
+    return NULL;
+}
+
 #if UI_LINUX_HAS_WGPU
-static void ui_measure_clear_widths_for_locked(const UiText *t) {
-    for (uint32_t i = 0; i < MEASURE_WIDTH_CAP; i++) {
-        if (g_measure.widths[i].used && g_measure.widths[i].owner == t) {
-            g_measure.widths[i].used = false;
+static bool ui_measure_slot_file(const UiText *t, uint32_t slot, MeasureFaceFile *out);
+
+static void ui_measure_clear_widths_for_locked(MeasureWidthEntry *widths, uint64_t owner_id) {
+    if (!widths || owner_id == 0uLL) return;
+    for (uint32_t i = 0u; i < MEASURE_WIDTH_CAP; i++) {
+        if (widths[i].used && widths[i].owner_id == owner_id) {
+            widths[i].used = false;
         }
     }
 }
 
-static bool ui_measure_slot_file(const UiText *t, uint32_t slot, MeasureFaceFile *out);
-
-// Notes the file the shaper took for a slot, so both open the same one.
 static void ui_measure_note_face(const UiText *t, uint32_t face, bool registered) {
     if (!t || face < UI_FACE_USER || face >= UI_FACE_SLOTS) return;
     pthread_mutex_lock(&g_measure_mu);
-    ui_measure_clear_widths_for_locked(t);
     uint32_t slot = MEASURE_REG_CAP;
     uint32_t free_ix = MEASURE_REG_CAP;
     for (uint32_t i = 0; i < MEASURE_REG_CAP; i++) {
@@ -2424,10 +2624,17 @@ static void ui_measure_note_face(const UiText *t, uint32_t face, bool registered
         }
         if (!g_measure.reg_faces[i].used && free_ix == MEASURE_REG_CAP) free_ix = i;
     }
+    if (slot < MEASURE_REG_CAP) {
+        ui_measure_clear_widths_for_locked(g_measure.widths, g_measure.reg_faces[slot].id);
+    }
     MeasureFaceFile file;
     if (registered && ui_measure_slot_file(t, face, &file)) {
         if (slot == MEASURE_REG_CAP) slot = free_ix;
-        if (slot < MEASURE_REG_CAP) g_measure.reg_faces[slot] = (MeasureRegFace){ .owner = t, .face = (uint8_t)face, .used = true, .file = file };
+        if (slot < MEASURE_REG_CAP) {
+            uint64_t id = ++g_measure.next_reg_id;
+            if (id == 0uLL) id = ++g_measure.next_reg_id;
+            g_measure.reg_faces[slot] = (MeasureRegFace){ .owner = t, .id = id, .face = (uint8_t)face, .used = true, .file = file };
+        }
     } else if (slot < MEASURE_REG_CAP) {
         memset(&g_measure.reg_faces[slot], 0, sizeof(g_measure.reg_faces[slot]));
     }
@@ -2437,14 +2644,24 @@ static void ui_measure_note_face(const UiText *t, uint32_t face, bool registered
 static void ui_measure_forget_widths(const UiText *t) {
     if (!t) return;
     pthread_mutex_lock(&g_measure_mu);
-    ui_measure_clear_widths_for_locked(t);
+    for (uint32_t i = 0u; i < MEASURE_WIDTH_CAP; i++) {
+        if (g_measure.widths[i].used && g_measure.widths[i].owner == t) {
+            g_measure.widths[i].used = false;
+            g_measure.widths[i].owner = NULL;
+        }
+    }
     pthread_mutex_unlock(&g_measure_mu);
 }
 
 static void ui_measure_forget_text(const UiText *t) {
     if (!t) return;
     pthread_mutex_lock(&g_measure_mu);
-    ui_measure_clear_widths_for_locked(t);
+    for (uint32_t i = 0u; i < MEASURE_WIDTH_CAP; i++) {
+        if (g_measure.widths[i].used && g_measure.widths[i].owner == t) {
+            g_measure.widths[i].used = false;
+            g_measure.widths[i].owner = NULL;
+        }
+    }
     for (uint32_t i = 0; i < MEASURE_REG_CAP; i++) {
         if (g_measure.reg_faces[i].used && g_measure.reg_faces[i].owner == t) {
             memset(&g_measure.reg_faces[i], 0, sizeof(g_measure.reg_faces[i]));
@@ -2510,25 +2727,21 @@ float ui_text_measure(
     bool custom_family = family != NULL && family_len > 0 && family_len < MEASURE_PATH_CAP &&
                          memchr(family, 0, (size_t)family_len) == NULL;
 
+    uint32_t scale_bits = ui_measure_scale_bits(sc);
+    uint64_t owner_id = 0uLL;
     uint64_t wh = 0uLL;
     uint32_t wslot = 0u;
     bool cacheable = !custom_family && text_len <= MEASURE_WIDTH_MAX_BYTES;
-    if (cacheable) {
-        wh = ui_measure_fnv1a(text, (size_t)text_len);
-        wh = (wh ^ (uint64_t)(uintptr_t)t) * 1099511628211uLL;
-        wh = (wh ^ px_q4) * 1099511628211uLL;
-        wh = (wh ^ size_milli) * 1099511628211uLL;
-        wh = (wh ^ face) * 1099511628211uLL;
-        if (wh == 0uLL) wh = 1uLL;
-        wslot = (uint32_t)(wh ^ (wh >> 32)) & (MEASURE_WIDTH_CAP - 1u);
-    }
 
     pthread_mutex_lock(&g_measure_mu);
+    const MeasureRegFace *reg = (!custom_family && face >= UI_FACE_USER)
+        ? ui_measure_find_reg_locked(t, face) : NULL;
     if (cacheable) {
+        owner_id = reg ? reg->id : 0uLL;
+        wh = ui_measure_width_hash(owner_id, text, (size_t)text_len, px_q4, scale_bits, size_milli, face);
+        wslot = ui_measure_width_slot(wh);
         const MeasureWidthEntry *we = &g_measure.widths[wslot];
-        if (we->used && we->owner == t && we->hash == wh && we->px_q4 == px_q4 &&
-            we->size_milli == size_milli && we->face == face && we->len == (uint8_t)text_len &&
-            memcmp(we->bytes, text, (size_t)text_len) == 0) {
+        if (ui_measure_width_matches(we, owner_id, wh, px_q4, scale_bits, size_milli, face, text, (size_t)text_len)) {
             float cached = we->width_pt;
             pthread_mutex_unlock(&g_measure_mu);
             return cached;
@@ -2554,12 +2767,8 @@ float ui_text_measure(
     }
     if (!ff) {
         if (face >= UI_FACE_USER) {
-            for (uint32_t i = 0; i < MEASURE_REG_CAP; i++) {
-                if (g_measure.reg_faces[i].used && g_measure.reg_faces[i].owner == t && g_measure.reg_faces[i].face == face) {
-                    ff = &g_measure.reg_faces[i].file;
-                    break;
-                }
-            }
+            if (custom_family) reg = ui_measure_find_reg_locked(t, face);
+            if (reg) ff = &reg->file;
         } else {
             ff = ui_measure_system_locked(face);
         }
@@ -2646,16 +2855,11 @@ float ui_text_measure(
     }
     float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
     if (cacheable) {
-        MeasureWidthEntry *we = &g_measure.widths[wslot];
-        we->owner = t;
-        we->hash = wh;
-        we->width_pt = out_pt;
-        we->px_q4 = px_q4;
-        we->size_milli = size_milli;
-        we->face = face;
-        we->len = (uint8_t)text_len;
-        memcpy(we->bytes, text, (size_t)text_len);
-        we->used = true;
+        ui_measure_width_store(
+            &g_measure.widths[wslot], owner_id, wh, out_pt,
+            px_q4, scale_bits, size_milli, face, text, (size_t)text_len
+        );
+        g_measure.widths[wslot].owner = reg ? (const void *)t : NULL;
     }
     pthread_mutex_unlock(&g_measure_mu);
     return out_pt;
@@ -2665,7 +2869,28 @@ float ui_text_measure(
 // Headerless fallback compiled only when -DUI_LINUX_HAS_TEXT=1 is forced without HarfBuzz/FreeType/
 // Fontconfig headers (e.g. mock ui_text_shape outside-judge tests). Real desktop builds always use
 // the direct single-pass HarfBuzz measurer above.
+typedef struct {
+    const UiText *owners[UI_MAX_WINDOWS];
+    uint64_t      ids[UI_MAX_WINDOWS];
+    uint32_t      next_slot;
+    uint64_t      next_id;
+} MeasureMockOwners;
+
 static MeasureWidthEntry g_mock_widths[MEASURE_WIDTH_CAP] = { 0 };
+static MeasureMockOwners g_mock_owners = { 0 };
+
+static uint64_t ui_measure_mock_owner_id(MeasureMockOwners *tab, const UiText *t) {
+    for (uint32_t i = 0u; i < UI_MAX_WINDOWS; i++) {
+        if (tab->ids[i] != 0uLL && tab->owners[i] == t) return tab->ids[i];
+    }
+    uint32_t dst = tab->next_slot % UI_MAX_WINDOWS;
+    tab->next_slot = (dst + 1u) % UI_MAX_WINDOWS;
+    uint64_t id = ++tab->next_id;
+    if (id == 0uLL) id = ++tab->next_id;
+    tab->owners[dst] = t;
+    tab->ids[dst] = id;
+    return id;
+}
 
 static uint32_t ui_linux_utf8_scalars(const uint8_t *s, uint64_t len) {
     uint32_t n = 0;
@@ -2742,20 +2967,16 @@ float ui_text_measure(
         face = UI_FACE_MONO;
     }
     uint32_t px_q4 = ui_linux_px_q4(size_milli, sc);
+    uint32_t scale_bits = ui_measure_scale_bits(sc);
+    uint64_t owner_id = 0uLL;
     uint64_t wh = 0uLL;
     uint32_t wslot = 0u;
     if (text_len <= MEASURE_WIDTH_MAX_BYTES) {
-        wh = ui_measure_fnv1a(text, (size_t)text_len);
-        wh = (wh ^ (uint64_t)(uintptr_t)t) * 1099511628211uLL;
-        wh = (wh ^ px_q4) * 1099511628211uLL;
-        wh = (wh ^ size_milli) * 1099511628211uLL;
-        wh = (wh ^ face) * 1099511628211uLL;
-        if (wh == 0uLL) wh = 1uLL;
-        wslot = (uint32_t)(wh ^ (wh >> 32)) & (MEASURE_WIDTH_CAP - 1u);
+        owner_id = ui_measure_mock_owner_id(&g_mock_owners, t);
+        wh = ui_measure_width_hash(owner_id, text, (size_t)text_len, px_q4, scale_bits, size_milli, face);
+        wslot = ui_measure_width_slot(wh);
         const MeasureWidthEntry *we = &g_mock_widths[wslot];
-        if (we->used && we->owner == t && we->hash == wh && we->px_q4 == px_q4 &&
-            we->size_milli == size_milli && we->face == face && we->len == (uint8_t)text_len &&
-            memcmp(we->bytes, text, (size_t)text_len) == 0) {
+        if (ui_measure_width_matches(we, owner_id, wh, px_q4, scale_bits, size_milli, face, text, (size_t)text_len)) {
             return we->width_pt;
         }
     }
@@ -2780,16 +3001,10 @@ float ui_text_measure(
         }
     }
     if (text_len <= MEASURE_WIDTH_MAX_BYTES) {
-        MeasureWidthEntry *we = &g_mock_widths[wslot];
-        we->owner = t;
-        we->hash = wh;
-        we->width_pt = out_pt;
-        we->px_q4 = px_q4;
-        we->size_milli = size_milli;
-        we->face = face;
-        we->len = (uint8_t)text_len;
-        memcpy(we->bytes, text, (size_t)text_len);
-        we->used = true;
+        ui_measure_width_store(
+            &g_mock_widths[wslot], owner_id, wh, out_pt,
+            px_q4, scale_bits, size_milli, face, text, (size_t)text_len
+        );
     }
     return out_pt;
 }
