@@ -411,7 +411,34 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
     shown.focus_visible = show_focus
     if n > 0u64 { shown.style.reserve(n) }
     let restoring = motion.morph.pending && !(motion.pref is .Instant)
-    let tracked = motion.items.len() != 0 || restoring
+    // Read each property global and the few styled ids once so a frame
+    // with only colour transitions does not probe every node for every lane.
+    let has_x = false
+    let has_y = false
+    let has_scale = false
+    let has_alpha = false
+    let has_surface = false
+    let surface_overflow = false
+    let surface_n = 0u64
+    let surface_ids: [ui.Id; 32] = [ui.NO_KEY; 32]
+    for it in motion.items {
+        match it.prop {
+            .X => has_x = true
+            .Y => has_y = true
+            .Scale => has_scale = true
+            .Alpha => has_alpha = true
+            .Radius | .Border | .Red | .Green | .Blue | .FillAlpha => {
+                has_surface = true
+                let seen = false
+                for k in 0..surface_n { if surface_ids[k] == it.id { seen = true; break } }
+                if !seen {
+                    if surface_n < 32u64 { surface_ids[surface_n] = it.id; surface_n += 1u64 }
+                    else { surface_overflow = true }
+                }
+            }
+            _ => {}
+        }
+    }
     let any_overlay = decl.has_overlay
     let any_scale_xy = eph.scale_xy_len > 0u64
     let p_stack: [ParentCache; 32] = [ParentCache {}; 32]
@@ -598,8 +625,8 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             }
         }
         if restoring { motion.resume_row(decl, eph, i, l, p_dx, p_dy, t_ns) }
-        let dx = if tracked { decl.style_of(i).direction.horizontal(motion.at(id, ui.Prop.X, t_ns).x) } else { 0.0 }
-        let dy = if tracked { motion.at(id, ui.Prop.Y, t_ns).x } else { 0.0 }
+        let dx = if has_x { decl.style_of(i).direction.horizontal(motion.at(id, ui.Prop.X, t_ns).x) } else { 0.0 }
+        let dy = if has_y { motion.at(id, ui.Prop.Y, t_ns).x } else { 0.0 }
         shown.id.push(id)
         shown.kind.push(decl.kind[i])
         shown.laid.push(l)
@@ -646,7 +673,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             shown.style[i].rotation = 0.0
         }
         let local = shown.style[i].scale
-        let scale = if tracked { ui.nonneg_f32(motion.value(id, .Scale, local, t_ns).x) } else { local }
+        let scale = if has_scale { ui.nonneg_f32(motion.value(id, .Scale, local, t_ns).x) } else { local }
         let total = parent_scale * scale
         let total_y = parent_scale_y * scale
         if scale != 1.0 {
@@ -690,16 +717,22 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             }
         }
         let has_pad = decl.pad[i].specified
-        if tracked || motion.styling || inherit_ov || next_fade != cur_fade || has_pad
+        let styled = false
+        if motion.styling && has_surface {
+            if surface_overflow { styled = true } else {
+                for k in 0..surface_n { if surface_ids[k] == id { styled = true; break } }
+            }
+        }
+        if has_alpha || styled || inherit_ov || next_fade != cur_fade || has_pad
             || total != 1.0 || total_y != 1.0
         {
             let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
-            if tracked {
+            if has_alpha {
                 op = motion.opacity(id, op, t_ns).x
                 st[0u64].opacity = op
             }
             if has_pad { st[0u64].pad = decl.pad[i] }
-            if motion.styling { motion.surface_at(id, mut st[0u64], t_ns) }
+            if styled { motion.surface_at(id, mut st[0u64], t_ns) }
             if total != 1.0 {
                 st[0u64].shadow_blur *= total
                 st[0u64].radius *= total
