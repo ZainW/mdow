@@ -87,11 +87,8 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Ms
 
 namespace mdow
 
-/// How long less motion takes to fade: Rune's `REDUCED_FADE`, but for the frame it starts in.
-priv const STAYS: f64 = 0.15
-
 pub fn App.open_picture(mut s: App, z: reader.Zoomed, mut tx: Tx) {
-    s.picture_stays = .Some(tx.now + STAYS)
+    s.picture_wanes.begin()
     mdow.zoom.show(mut s, z)
     tx.focus(kit.IMAGE_ZOOM_KEY, tx.focus_visible)
 }

@@ -19,7 +19,7 @@ priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.
     }
     let zoomed: Option<u64> = if page.zoomed is .Some(z) && z.0 == i { .Some(z.1) } else { .None }
     let c = reader.blocks.Ctx {
-        p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, folding: page.folding, diagrams: d.diagrams, zoomed, tips: page.tips
+        p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, folding: page.folding, diagrams: d.diagrams, zoomed, waning: page.waning, tips: page.tips
     }
     let pictures: u64 = 0
     let (top, bottom) = around(d, i, st)
