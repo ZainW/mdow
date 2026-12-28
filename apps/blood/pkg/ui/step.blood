@@ -628,8 +628,9 @@ priv fn resolve_pending_focus<Msg>(mut w: Scene<Msg>) -> Option<ui.authority.Tar
     if ui.engine.ring_visible(w.slab.v.decl, w.slab.shown, id) {
         if w.auto_confirm {
             if !w.eph.focus.is_none() && w.eph.focus != id { return .None }
-            // Who asked may have wanted no ring, and that holds while it waits.
-            let hushed = w.eph.pointer_focus
+            // Who asked may have wanted no ring, and that holds while it waits. With the focus
+            // here already it's only how a pointer left it.
+            let hushed = w.eph.pointer_focus && w.eph.focus.is_none()
             let _ = focus_button(mut w.eph, id)
             w.eph.pointer_focus = hushed
             w.eph.focus_owner = .Some(target.owner)
