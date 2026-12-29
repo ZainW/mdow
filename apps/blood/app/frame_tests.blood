@@ -312,6 +312,30 @@ test "a_folder_deleted_and_made_again_still_reloads_the_document" {
     }
 }
 
+test "a_folder_swapped_for_one_without_the_document_shows_why" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch-swap")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = data.paths.join(root, "sub")
+        let page = data.paths.join(folder, "doc.md")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.make_dir_all(data.paths.join(root, "empty"))?
+        std.sys.write_text(page, "# One\n")?
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [page.clone()])?
+        defer r.close()
+        defer r.desk.windows[0].watcher.close()
+        r.frame(0.0)
+        std.sys.Fs.rename(folder, data.paths.join(root, "old"))?
+        std.sys.Fs.rename(data.paths.join(root, "empty"), folder)?
+        for _ in 0..20 {
+            let _ = r.desk.windows[0].watcher.wait(20)
+            r.frame(0.2)
+        }
+        assert r.state().here().doc is .Some(d) && d.error == .Some(data.files.ErrorKind.NotFound)
+    }
+}
+
 test "a_document_that_goes_away_shows_why" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?

@@ -801,7 +801,9 @@ pub fn App.handle_changes(mut s: App, changes: [str], mut tx: Tx) -> bool needs 
         for p in t.panes {
             let .Some(here) = p.path() else { continue }
             let path = here.to_owned()
-            if !open.contains(path) && real.contains(data.files.real(path)) { open.push(move path) }
+            let at = data.files.real(path)
+            // A folder that changed may have been swapped for one without the document.
+            if !open.contains(path) && real.any({ c => data.files.strip_prefix(at, c).is_some() }) { open.push(move path) }
         }
     }
     let now = s.clock

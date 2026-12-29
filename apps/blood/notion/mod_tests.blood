@@ -395,6 +395,16 @@ test "an_offline_resume_checks_the_token_once_when_online" {
             assert asked.contains("/v1/users/me")
             assert !asked.contains("/v1/search") && !asked.contains("/v1/pages")
             assert std.sys.Fs.read_text(page)? == saved
+            // The page in front asks on every change here. It's let try, and then not again at once.
+            next.read(PROPOSAL, false)
+            settle(mut next)?
+            std.sys.write_text(dir.join("requests")?, "")?
+            next.read(PROPOSAL, false)
+            settle(mut next)?
+            assert std.sys.Fs.read_text(dir.join("requests")?)? == ""
+            next.read(PROPOSAL, true)
+            settle(mut next)?
+            assert std.sys.Fs.read_text(dir.join("requests")?)? == "/v1/users/me\n"
             std.sys.Fs.remove(dir.join("offline")?)?
             std.sys.write_text(dir.join("requests")?, "")?
             next.list()

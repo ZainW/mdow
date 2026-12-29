@@ -452,6 +452,10 @@ priv fn valid_id(id: str) -> bool {
 pub fn Notion.read(mut n: Notion, id: str, force: bool) {
     if n.st.status != .On || !valid_id(id) { return }
     let .Some(way) = n.st.way else { return }
+    if n.st.pages.get_view(id) is .Some(page) {
+        if page.busy { return }
+        if page.done is .Some(at) && !force && n.now - at < FRESH { return }
+    }
     if n.st.unverified {
         let known = for i in 0..n.st.waiting.reads.len() {
             if n.st.waiting.reads[i].0 == id {
@@ -465,10 +469,6 @@ pub fn Notion.read(mut n: Notion, id: str, force: bool) {
         }
         n.check_resume()
         return
-    }
-    if n.st.pages.get_view(id) is .Some(page) {
-        if page.busy { return }
-        if page.done is .Some(at) && !force && n.now - at < FRESH { return }
     }
     n.st.pages.insert(id.clone(), Page { busy: true })
     n.revision += 1

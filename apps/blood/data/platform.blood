@@ -137,7 +137,7 @@ priv fn ask_to_reveal(path: str)
     try { desktop.reveal_path(path)? } catch { _ => fail Unanswered {} }
 }
 
-/// Runs a helper and forgets it: nothing to read back, and a failure leaves things as they were.
+/// Runs a helper and says whether it succeeded. One still running after `HANDOVER` has, and is left to it.
 priv fn run(program: str, args: [str]) -> bool needs { std.sys.Process } {
     let command = std.sys.Command { args: args.to_vec(), ..std.sys.command(program) }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
