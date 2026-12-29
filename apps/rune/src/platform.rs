@@ -1,34 +1,55 @@
 //! What Rune leaves to the app on each system: the default text editor, the Mac's recent
 //! documents list, where settings live, and how shortcuts are written.
 
-use crate::app::App;
+use crate::app::{App, Cmd};
 use rune::{KeyPlatform, Keybind, OpenWithRequest, Tx};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 pub const MAC: bool = cfg!(target_os = "macos");
 pub const WINDOWS: bool = cfg!(windows);
+
+/// How long a helper is waited for before it is left running.
+const HANDOVER: Duration = Duration::from_secs(2);
 
 /// The user's home folder.
 pub fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_default()
 }
 
-/// Runs a helper and forgets it: nothing to read back, and a failure leaves things as they were.
+/// Runs a helper on a thread of its own and says whether it succeeded. A helper still running
+/// after the handover is left detached.
 fn run(program: &str, args: &[&std::ffi::OsStr]) -> bool {
-    Command::new(program)
+    let mut child = match Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|mut child| {
-            // Reap it, so helpers that exit at once don't linger as zombies.
-            std::thread::spawn(move || {
+    {
+        Ok(child) => child,
+        Err(_) => return false,
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if started.elapsed() >= HANDOVER => {
+                // Reap it later, so helpers that exit don't linger as zombies.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return true;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => {
+                let _ = child.kill();
                 let _ = child.wait();
-            });
-        })
-        .is_ok()
+                return false;
+            }
+        }
+    }
 }
 
 /// The desktop entry that opens a type by default, like `org.gnome.TextEditor.desktop`.
@@ -44,11 +65,15 @@ fn default_app(mime: &str) -> Option<String> {
 }
 
 /// Opens the file in the default text editor.
-pub fn open_in_editor(path: &Path, tx: &mut Tx) {
+pub fn open_in_editor(path: &Path, tx: &mut Tx, key: &str) {
     if MAC {
         let _ = tx.open_with(
             OpenWithRequest::new("/usr/bin/open", [path]).arg("-t"),
-            |_: &mut App, _, _| {},
+            |app: &mut App, result, _| {
+                if result.is_err() {
+                    app.show_toast("Couldn’t open a text editor.".into());
+                }
+            },
         );
         return;
     }
@@ -56,20 +81,39 @@ pub fn open_in_editor(path: &Path, tx: &mut Tx) {
         // Windows has no default editor to ask for, and the app for .md may be Mdow itself.
         let notepad = std::env::var_os("SystemRoot")
             .map_or_else(|| "notepad.exe".into(), |root| Path::new(&root).join("notepad.exe"));
-        run(&notepad.to_string_lossy(), &[path.as_os_str()]);
+        let program = notepad.to_string_lossy().into_owned();
+        let file = path.to_path_buf();
+        let key = key.to_string();
+        std::thread::spawn(move || {
+            if !run(&program, &[file.as_os_str()]) {
+                crate::windows::send(&key, Cmd::Toast("Couldn’t open a text editor.".into()));
+            }
+        });
         return;
     }
     // Omarchy knows the editor.
     let fallback = path.to_path_buf();
-    let _ =
-        tx.open_paths_with_then("omarchy-launch-editor", [path], move |_: &mut App, result, _| {
+    let _ = tx.open_paths_with_then(
+        "omarchy-launch-editor",
+        [path],
+        move |app: &mut App, result, _| {
             if result.is_err() {
-                std::thread::spawn(move || open_in_desktop_editor(&fallback));
+                let fallback = fallback.clone();
+                let key = app.key.clone();
+                std::thread::spawn(move || {
+                    if !open_in_desktop_editor(&fallback) {
+                        crate::windows::send(
+                            &key,
+                            Cmd::Toast("Couldn’t open a text editor.".into()),
+                        );
+                    }
+                });
             }
-        });
+        },
+    );
 }
 
-fn open_in_desktop_editor(path: &Path) {
+fn open_in_desktop_editor(path: &Path) -> bool {
     let ours = |app: &str| app.starts_with(crate::APP_ID);
     // The app for plain text is the editor. The app for markdown may well be Mdow itself, and
     // opening the file there again isn't editing it.
@@ -77,11 +121,10 @@ fn open_in_desktop_editor(path: &Path) {
     if let Some(app) = editor
         && run("gtk-launch", &[app.trim_end_matches(".desktop").as_ref(), path.as_os_str()])
     {
-        return;
+        return true;
     }
-    if !default_app("text/markdown").is_some_and(|app| ours(&app)) {
-        run("xdg-open", &[path.as_os_str()]);
-    }
+    !default_app("text/markdown").is_some_and(|app| ours(&app))
+        && run("xdg-open", &[path.as_os_str()])
 }
 
 /// Whether opening the file could run it.
@@ -111,17 +154,21 @@ fn runs(_: &Path, ext: &str) -> bool {
 
 /// Opens a linked file in its app, but only shows apps, folders, scripts and other executables in
 /// the file manager: a link in a document should never run something.
-pub fn open_with_default_app(path: &Path, tx: &mut Tx) {
+pub fn open_with_default_app(path: &Path, tx: &mut Tx, key: &str) {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     if path.is_dir() || runs(path, &ext) {
-        let _ = tx.reveal_path(path);
+        if tx.reveal_path(path).is_err() {
+            crate::windows::send(key, Cmd::Toast("Couldn’t open the folder.".into()));
+        }
         return;
     }
-    let _ = tx.open_path(path);
+    if tx.open_path(path).is_err() {
+        crate::windows::send(key, Cmd::Toast("Couldn’t open the file.".into()));
+    }
 }
 
 /// The size to open a window at, and whether to centre it. Windows opens one at the size asked for
@@ -351,6 +398,16 @@ mod tests {
         assert_eq!(fs::read(&current).unwrap(), br#"{"textSize":22}"#);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_fails_is_a_failure() {
+        use std::ffi::OsStr;
+        let sh = |code: &str| run("/bin/sh", &[OsStr::new("-c"), OsStr::new(code)]);
+        assert!(sh("exit 0"));
+        assert!(!sh("exit 3"));
+        assert!(!sh("kill -TERM $$"));
+    }
+
     #[test]
     fn links_to_programs_are_shown_and_others_opened() {
         let dir = crate::tests::TempDir::new("open");
@@ -363,7 +420,7 @@ mod tests {
         let mut rt = rune::Runtime::new(app, crate::ui::view, (800.0, 600.0), env);
         rt.update(|_, tx| {
             for path in [&image, &script, &dir.to_path_buf()] {
-                open_with_default_app(path, tx);
+                open_with_default_app(path, tx, "test");
             }
         });
         rt.frame(0.0);
