@@ -110,3 +110,8 @@ test "stray_and_broken_tags_lose_nothing_else" {
         let _ = text(broken)
     }
 }
+
+test "an address in a struck title's link keeps its @" {
+    assert title("~a~ [b](https://url.test/@me)") == "<del>a</del> <a href=\"https://url.test/@me\">b</a>"
+    assert title("~a~ [b](mailto:c@url.test)") == "<del>a</del> <a href=\"mailto:c@url.test\">b</a>"
+}

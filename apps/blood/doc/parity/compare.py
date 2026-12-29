@@ -46,8 +46,9 @@ def build():
         if target.exists():
             shutil.rmtree(target)
         shutil.copytree(BLOOD / folder, target)
+    toolchain = re.search(r'toolchain: "[^"]+"', (BLOOD / "workspace.blood").read_text()).group()
     (work / "workspace.blood").write_text(
-        'Workspace { members: ["doc", "pkg/md", "main"], default: ["main"] }\n'
+        'Workspace { members: ["doc", "pkg/md", "main"], default: ["main"], ' + toolchain + " }\n"
     )
     (work / "main/package.blood").write_text(
         'Package { name: "dump", entry: "dump.main", deps: [Dep { name: "doc" }] }\n'
@@ -121,6 +122,14 @@ def samples():
             ]))
         parts += ["[r]: /docs", "[^b]: Second", "[^a]: First **note**"]
         yield "generated", i, "\n\n".join(parts).encode(), "md"
+    # Bare addresses, whole and broken by entities, escapes and marks.
+    bits = [
+        "me", "a_b", "a.b", "a-b", "+", "@", "@", "&#64;", "&commat;", "\\@", "\\.", "&#46;", ".", "_", "*", "~~", "**",
+        "url.test", "x.org", "www.", "https://", "mailto:", "xmpp:", "/", "/@me", ":", ",", "(", ")", "<", ">", "&amp;",
+        " ", " ", "`c@d.e`", "[a@b.co](u)", "[", "]", "é", "1", "\n", "!", "?", "|",
+    ]
+    for i in range(20000):
+        yield "addresses", i, "".join(rng.choices(bits, k=rng.randint(2, 9))).encode(), "md"
     for i in range(300):
         items = rng.choices([
             "<h1>Top</h1>", "<p>Text with <em>a</em> and <strong>b</strong>.</p>",

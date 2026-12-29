@@ -635,7 +635,8 @@ priv fn inline_html(markdown: str) -> str {
     if markdown.contains("~") { options.flavor = .Gfm; source = no_bare_links(markdown) }
     options.unsafe_html = true
     let rendered = md.to_html_with(source, options)
-    let html = notion.trim(rendered).to_owned().replace("\u{E000}", "@")
+    // In a link's address the stand-in for `@` comes out percent-encoded.
+    let html = notion.trim(rendered).to_owned().replace("\u{E000}", "@").replace("%EE%80%80", "@")
     if html.starts_with("<p>") && html.ends_with("</p>") {
         return html[3..html.len() - 4].clone().replace("\n", " ")
     }
