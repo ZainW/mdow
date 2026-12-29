@@ -521,6 +521,11 @@ test "a memoised diagram follows layout arriving, width, zoom, theme, content an
     let before = r.canvases()
     r.send(.Move { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0 })
     assert r.canvases() > before
+    r.send(.Move { x: 5.0, y: 5.0 })
+    assert r.canvases() == before
+    let beta = r.find("Beta") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    r.send(.Move { x: beta.x + beta.w / 2.0, y: beta.y + beta.h / 2.0 })
+    assert r.canvases() > before
 
     let next = reader.of_text("```mermaid\nflowchart LR\n  C[Gamma] --> D[Delta]\n```\n")
     next.version = 1
