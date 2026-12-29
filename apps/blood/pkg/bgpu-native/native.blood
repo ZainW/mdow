@@ -82,6 +82,7 @@ pub extern service Names {
     @c_symbol("bgpu_native_write_buffer") fn write_buffer_at() -> std.ffi.CFn<fn(u64, u32, u64, [u8])>
     @c_symbol("bgpu_native_texture") fn texture_at() -> std.ffi.CFn<fn(u64, u32, u32, u32, u32) -> u32>
     @c_symbol("bgpu_native_view") fn view_at() -> std.ffi.CFn<fn(u64, u32, u32) -> u32>
+    @c_symbol("bgpu_native_texture_size") fn texture_size_at() -> std.ffi.CFn<fn(u64, u32) -> u64>
     @c_symbol("bgpu_native_write_texture") fn write_texture_at() -> std.ffi.CFn<fn(u64, u32, u32, u32, u32, u32, [u8])>
     @c_symbol("bgpu_native_sampler") fn sampler_at() -> std.ffi.CFn<fn(u64, bool) -> u32>
     @c_symbol("bgpu_native_group_layout") fn group_layout_at() -> std.ffi.CFn<fn(u64, [u32]) -> u32>
@@ -116,6 +117,7 @@ pub fn keep() needs { Names } {
     all |= Names.write_buffer_at().raw()
     all |= Names.texture_at().raw()
     all |= Names.view_at().raw()
+    all |= Names.texture_size_at().raw()
     all |= Names.write_texture_at().raw()
     all |= Names.sampler_at().raw()
     all |= Names.group_layout_at().raw()
@@ -276,6 +278,15 @@ pub fn view_of(card: u64, id: u32, format: u32) -> u32 {
             c.keep(c.devices[0].create_view(t, .{ format: format_of(format) }))
         })
     } }
+}
+
+/// A texture's first mip level, width in the high 32 bits and height in the low 32.
+@c_fn("bgpu_native_texture_size")
+pub fn texture_size(card: u64, id: u32) -> u64 {
+    on(card, 0u64, |mut c: Card| -> u64 {
+        let .Some(t) = c.texture(id) else { return 0 }
+        (t.width().to_u64() << 32u64) | t.height().to_u64()
+    })
 }
 
 /// Whole rows, from `y` on.
