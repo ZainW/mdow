@@ -715,3 +715,11 @@ test "a wheel that cannot move a list sends nothing unless something outside lis
     let _ = r.frame(16)
     assert r.a.rows_msgs == 0u64
 }
+
+test "a sideways wheel tells only when its part can move, by notches too" {
+    let l = kit.Rows { across: [kit.Across { name: 3u32, index: 0u32, id: ui.Id.none(), most: 40.0 }] }
+    assert !l.across_moves(3u32, 0u32, -30.0) && l.across_moves(3u32, 0u32, 30.0)
+    l.across[0].x = 40.0
+    assert l.across_moves(3u32, 0u32, -30.0) && !l.across_moves(3u32, 0u32, 30.0)
+    assert !l.across_moves(4u32, 0u32, 30.0)
+}

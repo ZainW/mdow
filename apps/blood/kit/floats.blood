@@ -268,6 +268,9 @@ pub fn Tips.apply(mut t: kit.Tips, move act: kit.TipAct) {
     }
 }
 
+/// Whether a tip is up or on its way, for something else done to put away.
+pub fn Tips.pending(t: kit.Tips) -> bool { t.target != 0 && !t.quiet }
+
 /// Puts the tip away: call it in `on` for every message that isn't a tip's own, so a press or
 /// a key takes the tip down as it does in Rune.
 pub fn Tips.dismiss(mut t: kit.Tips) {

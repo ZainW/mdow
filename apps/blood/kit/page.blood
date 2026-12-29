@@ -285,7 +285,7 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 if std.f32.abs(side) > std.f32.abs(dy) || e.mods.shift {
                     let .Some(i) = l.across_at(e.x, e.y) else { return ui.Reply.Pass }
                     let dx = if precise { side } else { side * NOTCH }
-                    if !look.keep_wheel && !l.across_moves(l.across[i].name, l.across[i].index, dx, precise) { return ui.Reply.Pass }
+                    if !look.keep_wheel && !l.across_moves(l.across[i].name, l.across[i].index, dx) { return ui.Reply.Pass }
                     return ui.Reply.Send(send(.Rows(.Across { name: l.across[i].name, index: l.across[i].index, dx })))
                 }
                 if dy == 0.0 { ui.Reply.Pass } else if !look.keep_wheel && !l.wheel_moves(dy, precise) { ui.Reply.Pass }

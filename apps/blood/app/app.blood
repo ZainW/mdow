@@ -482,6 +482,9 @@ pub fn App.tip(mut s: App, move act: kit.TipAct, mut tx: Tx) {
     s.tips.apply(move act)
 }
 
+/// Whether a wheel that moves nothing still does something: it puts a tip away, or lights the caret.
+pub fn App.wheel_tells(s: App) -> bool { s.tips.pending() || s.focus_visible }
+
 /// Whether the window is drawn dark.
 pub fn App.dark(s: App, g: Shared) -> bool { s.palette(g).dark }
 
