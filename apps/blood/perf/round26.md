@@ -230,8 +230,9 @@ All changes are under `apps/blood`. Changes outside `pkg/ui`, `pkg/md` and `pkg/
 
 ## Left over
 
-- The Mac `metallib` was not rebuilt on Linux; `pkg/ui/build-metallib.sh --check` passes against the
-  merged shader source, but the checked-in Metal library can only be rebuilt on a Mac.
+- `pkg/ui/mac/shaders.metallib` is still the library built from 0.0.25's shaders, and only a Mac can rebuild it. Its
+  recorded source hash says so: the app compiles the new shaders at start instead of loading it, and
+  `tools/package-mac.sh` stops until `pkg/ui/mac/build-metallib.sh` has run.
 - Full `ui --all-reaching --asan` still hits the pre-existing cohort-runtime LeakSanitizer report;
   targeted Wayland sanitizer runs are clean.
 - Pre-existing lint warnings remain in untouched `app/find_tests.blood`,
@@ -292,3 +293,18 @@ Final checks after the fix: `blood check` ok; `blood lint` on the four touched B
 `doc` 41, `reader` 40, `notion` 59, `mdow` 284, `svg` 126, `diagrams --all-reaching` 546, `media`
 39, all 0 failed. `resolved/md` was resynced and `REBUILD=1 merge.sh md` reproduces the worktree
 (including `PATCHES.md`); `REBUILD=1 merge.sh ui` still cleanly reproduces `resolved/ui`.
+
+## Final benchmarks
+
+`main` is 0.0.25 with the scrolling and review fixes, medians on a shared machine (load 8 to 11):
+
+| | Rust | main | 0.0.26 |
+| --- | ---: | ---: | ---: |
+| window on screen, ms | 22.0 | 12.6 | 12.2 |
+| launch, Minstr | 1485.9 | 229.6 | 229.0 |
+| memory after launch, MB | 112.0 | 35.2 | 35.1 |
+| scrolling `long.md`, Minstr/s | 745.6 | 504.8 | 457.5 |
+| scrolling `features.md`, Minstr/s | 193.1 | 158.4 | 158.0 |
+
+Three rounds of `act` had 0.0.26 opening `long.md` in 17.8 ms against 13.9. It was noise: 15 rounds of two copies of each
+had 14.5 and 14.9 ms against `main`'s 15.1 and 14.4, and 613.6 and 612.1 Minstr for the whole script against 616.7 and 617.5.

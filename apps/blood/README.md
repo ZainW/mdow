@@ -20,6 +20,9 @@ A Mac needs Blood 0.0.26 and Xcode's command line tools, and draws with Metal:
 tools/package-mac.sh --install    # builds "Mdow (Blood).app" into ~/Applications
 ```
 
+If it says the Metal library is stale, run `sh pkg/ui/mac/build-metallib.sh` first and commit what it writes: the shaders
+have changed since the library was last built, and only a Mac can build it.
+
 The app is signed for the Mac that built it only. Another Mac refuses to open a copy that was downloaded.
 
 ## Work on it
